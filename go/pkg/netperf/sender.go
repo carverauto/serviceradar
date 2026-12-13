@@ -49,8 +49,7 @@ const (
 	// abandonedOpenGrace is how long a canceled test waits for the answer to an
 	// OpenSession call already in flight, so it can release what it reserved. A
 	// test that preempts this one waits at most this long for an unreachable
-	// responder, plus the bestEffortClose limit when the answer is an accepted
-	// session.
+	// responder, including any attempt to close a late accepted session.
 	abandonedOpenGrace = 2 * time.Second
 )
 
@@ -252,7 +251,23 @@ func (s *Sender) RunTest(ctx context.Context, req TestRequest) (*TestResult, err
 		ExecutionSource: req.ExecutionSource,
 	}
 
-	openResp, retryMs, busyExhausted, err := s.openSessionWithRetry(ctx, client, openReq)
+	// Only the OpenSession reply identifies the reserved session. Let an
+	// in-flight attempt finish after cancellation and share that grace period
+	// with the close RPC if the responder accepted the session.
+	graceCtx, cancelGrace := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelGrace()
+	stopGrace := context.AfterFunc(ctx, func() {
+		timer := time.NewTimer(abandonedOpenGrace)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancelGrace()
+		case <-graceCtx.Done():
+		}
+	})
+	defer stopGrace()
+
+	openResp, retryMs, busyExhausted, err := s.openSessionWithRetry(ctx, graceCtx, client, openReq)
 	if err != nil {
 		result.Error = err.Error()
 		result.RetryAfterMs = retryMs
@@ -272,9 +287,11 @@ func (s *Sender) RunTest(ctx context.Context, req TestRequest) (*TestResult, err
 
 	if err := ctx.Err(); err != nil {
 		result.Error = err.Error()
-		s.bestEffortClose(client, sessionID[:], nil)
+		_, _ = client.CloseSession(graceCtx, &netperfpb.CloseSessionRequest{SessionId: sessionID[:]})
 		return result, err
 	}
+	stopGrace()
+	cancelGrace()
 
 	if req.Protocol == netperfpb.NetperfProtocol_NETPERF_PROTOCOL_UDP && len(openResp.GetUdpSessionKey()) != UDPKeySize {
 		err = fmt.Errorf("%w: invalid udp_session_key length %d", ErrSessionRejected, len(openResp.GetUdpSessionKey()))
@@ -345,12 +362,18 @@ func (s *Sender) bestEffortClose(client netperfpb.NetworkPerfPeerServiceClient, 
 
 func (s *Sender) openSessionWithRetry(
 	ctx context.Context,
+	graceCtx context.Context,
 	client netperfpb.NetworkPerfPeerServiceClient,
 	req *netperfpb.OpenSessionRequest,
 ) (*netperfpb.OpenSessionResponse, uint32, bool, error) {
 	maxRetries := max(0, s.cfg.MaxBusyRetries)
 	for attempt := 0; ; attempt++ {
-		resp, err := s.openSession(ctx, client, req)
+		if err := ctx.Err(); err != nil {
+			return nil, 0, false, err
+		}
+		rpcCtx, cancel := context.WithTimeout(graceCtx, s.cfg.DialTimeout+s.cfg.RPCTimeout)
+		resp, err := client.OpenSession(rpcCtx, req)
+		cancel()
 		if err == nil && resp.GetAccepted() {
 			return resp, 0, false, nil
 		}
@@ -380,28 +403,6 @@ func (s *Sender) openSessionWithRetry(
 		case <-timer.C:
 		}
 	}
-}
-
-// openSession makes one OpenSession call. The responder reserves a session and
-// its bandwidth when it accepts, and only its answer names the session to close.
-// So when ctx ends while the call is in flight, openSession still waits up to
-// abandonedOpenGrace for that answer. RunTest then closes an accepted session,
-// instead of leaving it reserved until the responder expires it.
-func (s *Sender) openSession(
-	ctx context.Context,
-	client netperfpb.NetworkPerfPeerServiceClient,
-	req *netperfpb.OpenSessionRequest,
-) (*netperfpb.OpenSessionResponse, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.DialTimeout+s.cfg.RPCTimeout)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() { time.AfterFunc(abandonedOpenGrace, cancel) })
-	defer stop()
-
-	return client.OpenSession(rpcCtx, req)
 }
 
 func classifyBusyResponse(resp *netperfpb.OpenSessionResponse, err error, attempt int) (bool, time.Duration) {

@@ -468,14 +468,27 @@ func TestSenderClosesASessionAcceptedWhileItWasCanceled(t *testing.T) {
 func TestSenderCanceledBeforeItStartsOpensNoSession(t *testing.T) {
 	t.Parallel()
 
-	responder := &busyStubPeerServer{}
-	sender, req := newSenderToPeer(t, responder)
+	responder, sender, privateKey, keyID := setupLoopbackPair(t, 1)
+	addr, err := net.ResolveTCPAddr("tcp", responder.ListenAddr())
+	require.NoError(t, err)
+	req := TestRequest{
+		TargetAddress:    addr.IP.String(),
+		TargetPort:       uint32(addr.Port),
+		ResponderAgentID: "agent-hub-01",
+		PolicyID:         "policy-loopback-1",
+		Protocol:         netperfpb.NetperfProtocol_NETPERF_PROTOCOL_TCP,
+		Direction:        netperfpb.NetperfDirection_NETPERF_DIRECTION_DOWNLOAD,
+		BandwidthBps:     1_000_000,
+		DurationSec:      5,
+		Parallel:         1,
+		Permit:           makeLoopbackPermit(t, privateKey, keyID),
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := sender.RunTest(ctx, req)
+	_, err = sender.RunTest(ctx, req)
 	require.ErrorIs(t, err, context.Canceled)
-	require.Zero(t, responder.calls.Load())
+	require.Zero(t, responder.SnapshotMetrics().SessionsTotal)
 }
 
 func TestSenderUDPDownloadContextCancelAndResponderClose(t *testing.T) {
