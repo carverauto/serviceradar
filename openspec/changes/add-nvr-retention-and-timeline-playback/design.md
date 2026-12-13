@@ -575,8 +575,8 @@ Transitions:
    entry that has no job (R5).
 7. **Retention**: `verified` to `deleting` to `deleted` (C3, C3a; a crash in
    `deleting` resumes, C1); a HEAD mismatch makes the copy `missing`. A DELETE
-   refused by a provider object lock or legal hold returns the entry to
-   `verified`, never leaves it in `deleting`, and records
+   refused by a provider object lock or legal hold returns an entry whose
+   objects are all still present to `verified`, and records
    `archive_last_error_class = blocked_by_provider`; until a daily retry
    succeeds its bytes are non-reapable (C3a), the reaper skips it and its
    local copy stays kind (a).
@@ -1294,9 +1294,9 @@ policy may be `local_only` while archiving is enabled for others (E1).
 
 A kind (a) block whose archive copy was deleted is not unarchived and is never
 re-archived (C6). A kind (c) block in `deleting` resumes after a crash: each
-retention pass re-enqueues `ArchiveRetentionJob` for every entry in `deleting`
-without a job, which repeats the idempotent versioned DELETE and the HEAD 404
-check (C3) and then moves the entry to `deleted`. A `missing` entry's local
+`ArchiveRetentionJob` pass first resumes entries in `deleting`, which repeats
+the idempotent versioned DELETE and the HEAD 404 check (C3) and then moves the
+entry to `deleted`. A `missing` entry's local
 copy stays kind (c), and a `blocked_by_provider` entry stays `verified` and
 kind (a), per the A6 table. Evicting kind (a) whose archive copy was deleted,
 or evicting kind (b), removes the last copy; the
@@ -1607,10 +1607,11 @@ That stays true: deletion uses a third credential role.
   view says "Object retention not enforced: no delete credential" and shows the
   growing archive size. Nothing is deleted.
 
-Deletion executor: a core-elx Oban job (`ArchiveRetentionJob`) per due entry,
-issuing signed DELETE then HEAD for each of the three objects through
-`ServiceRadar.HTTP.EgressClient` with the existing SigV4 signer
-(`ArchiveStorageHTTP.sign/6`). It runs in core-elx, not the NVR, because archive
+Deletion executor: a core-elx Oban job (`ArchiveRetentionJob`) that runs one
+bounded pass every five minutes, not one job per entry, so an unreachable
+provider cannot queue work for every due entry. For each entry it issues signed
+HEAD, DELETE and HEAD requests for the three objects with the existing SigV4
+signer and bounded transport (`ArchiveStorageHTTP`), through the egress proxy. It runs in core-elx, not the NVR, because archive
 copies must expire even when their NVR member or volume is gone. This needs a
 provider egress rule for core-elx: a chart NetworkPolicy value, which is install
 topology (settings change open question 11).
@@ -1627,7 +1628,9 @@ Versioned and locked buckets:
   delete and marks `archive_state = missing` with class `object_changed`.
 - A provider refusal from object lock or a legal hold is reported as
   `blocked_by_provider` and retried daily, not hot; the entry stays `verified`
-  (A6 transition 7).
+  (A6 transition 7). If an earlier object of the same entry was already
+  deleted, the copy is no longer whole: the entry stays `deleting` with that
+  class and is retried daily.
 
 Verified absence: after DELETE, HEAD must answer 404 for the deleted key (or
 for the deleted version on versioned buckets). Only then does the entry move to

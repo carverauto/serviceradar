@@ -495,6 +495,7 @@ Without a selected retention credential, object retention SHALL be reported as n
 #### Scenario: Provider lock refuses a delete
 - **WHEN** retention or the reaper deletes an archive copy and the provider refuses for an object lock or legal hold
 - **THEN** the entry SHALL stay `verified`, not `deleting`, with last error class `blocked_by_provider`, and the delete SHALL be retried daily
+- **AND** if an earlier object of that copy was already deleted, the entry SHALL instead stay `deleting` with the same error class and be retried daily
 - **AND** its bytes SHALL count as non-reapable, the reaper SHALL skip it, and its local copy SHALL stay kind (a)
 - **AND** the archive delete blocked by provider alarm SHALL be raised once the refusal has lasted 24 hours
 

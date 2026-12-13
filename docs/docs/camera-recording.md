@@ -351,6 +351,23 @@ the recorded footage prefix.
   retention shorter than a limited maximum local age displays a non-blocking
   **Single-copy local tail warning** (archive objects will expire before local
   copies age out).
+  - `ArchiveRetentionJob` on `core-elx` runs every 5 minutes and deletes copies
+    whose `archived_at` is older than their retention, oldest first, at most 500
+    per pass. A camera's own retention override wins over this setting, and a
+    plan maximum caps both. **Shortening the retention permanently deletes the
+    copies that are now too old, starting with the next pass.**
+  - Each object must still match its archive receipt (ETag and length) or the
+    copy is marked `missing` and left alone. A copy is marked `deleted` only
+    after a `HEAD` confirms that every object is gone. The bucket must answer
+    `404` for a missing object: AWS S3 does so only if the credential may also
+    list the bucket (`s3:ListBucket`), and answers `403` otherwise, which leaves
+    the copy in `deleting`.
+  - On a versioned bucket the credential also needs permission to delete object
+    versions (`s3:DeleteObjectVersion` on AWS S3).
+  - A delete the provider refuses (object lock, legal hold or missing
+    permission) is shown as `Delete blocked by provider` and retried daily.
+  - Held recordings, quarantined recordings and local copies are never deleted
+    by this job. Nothing is deleted while the deployment recovery gate is closed.
 - **Optional object-tier byte budget (`C3a`):** Set `object_budget_mode` to
   `unlimited` (default) or `limited` (`object_budget_bytes >= 1 GiB` /
   `1,073,741,824` bytes), with `object_high_water_percent` (default `90%`,
@@ -782,9 +799,9 @@ and background runtime workers in `core-elx` and `serviceradar-nvr`:
     `C1` watermarks and age ceilings with `PD5` hold checks, NVR
     `POST /v1/blocks/<id>/reclaim`, and lookup verification, capped at 500
     blocks per pass while the deployment recovery gate and member inventory are
-    ready). Expired object deletion (`ArchiveRetentionJob`) and self-hosted
-    capacity reaping (gated behind the disabled Phase 1 reaper flag) remain
-    pending background jobs; when local reclamation cannot run (for example
+    ready). Expired archive objects are deleted by `ArchiveRetentionJob`.
+    Self-hosted capacity reaping (gated behind the disabled Phase 1 reaper flag)
+    remains a pending background job; when local reclamation cannot run (for example
     while the recovery gate is closed or `local_only_full_policy` is
     `stop_when_full`), NVR spools retain sealed blocks and refuse new capture
     admission once spool budget is reached. Local timeline
