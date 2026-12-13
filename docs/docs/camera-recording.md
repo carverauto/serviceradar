@@ -72,7 +72,7 @@ row has been saved yet.
 Open **Settings -> System -> Camera Recording -> Recording & Storage**
 (`/settings/recording`), or search the Settings command palette (`Ctrl+K` /
 `Cmd+K`) for `camera`, `nvr`, `vms`, `recording`, `archive`, `s3`, `bucket`,
-`retention`, or `playback`. Opening the view requires at least one of
+`storage`, `cost`, `retention`, or `playback`. Opening the view requires at least one of
 `settings.recording.view`, `settings.recording.manage`, or
 `settings.recording.operate`.
 
@@ -186,27 +186,33 @@ protected against deletion by `GuardCredentialDestroy` while referenced.
 
 ### 3. Storage (`?tab=storage`)
 
-The **Storage** tab answers how much space recordings use, how fast that grows,
-and what it costs.
+The **Storage** tab shows disk use and free space on each recorder. With an
+active archive destination, it also shows how much ServiceRadar stores across
+all prefixes in that bucket. **Free** measures room left under the space limit.
 
-- **Object storage (S3):** bytes used, free space inside the space limit, the
-  average uploaded and removed per day over the last seven complete UTC days, and
-  the size the archive is heading for once every camera reaches its retention. A
-  chart and table show each of the last 30 days. Figures cover what ServiceRadar
-  stored in the active destination's bucket, under any prefix. Without a
-  working delete credential nothing is deleted, so the archive grows until the space limit and
-  uploads then pause.
-- **Estimated cost:** enter your provider's price per GB per month in US dollars
-  (`settings.recording.manage`). The tab then shows the monthly storage cost at
-  today's size and at the size the archive is heading for. When recordings are
-  kept without a time or space limit, it shows what each month adds instead. The
-  estimate leaves out requests, downloads and minimum-duration charges. It is not
-  shown when the storage comes with a hosted plan.
-- **Recorders:** used and free disk space per recorder, as reported by the
-  recorder.
+- **Going in** averages uploads and removals over the last seven complete UTC
+  days. It skips days before the first upload and counts idle days after it.
+  The 30-day upload chart includes today. Choose **Show as table** to see both
+  uploads and removals. Deleting footage counts as a removal on the deletion
+  date and leaves the original upload total intact.
+- **Heading for** estimates how much space each camera needs at its upload rate
+  and retention period. The total includes footage that cannot be deleted and
+  is capped at the space limit. Without a working delete credential, footage
+  never expires. If uploads continue without a time or space limit, the tab
+  shows **Keeps growing**.
+- **Estimated object storage cost** appears only on self-hosted installations
+  with an active archive destination. With
+  [`settings.recording.manage`](./rbac-and-roles.md#camera-recording-holds-and-storage-settings),
+  enter your provider's monthly price per GB in US dollars and select
+  **Save price**. Clear the field and save to remove the estimate.
+  The estimate uses GiB, so it can differ from a bill
+  based on decimal GB. It excludes requests, downloads and minimum-duration
+  charges. You see the monthly cost at today's size and at the projected size.
+  For an archive that keeps growing, the second figure shows how much another
+  30 days of uploads kept indefinitely would add to the monthly bill.
 
-To bound the cost, set a space limit or a shorter retention on the **Retention**
-tab.
+To control costs, set a space limit on the **Retention** tab. Shorter retention
+can also reduce storage use when the delete credential works.
 
 ### 4. Cameras (`?tab=cameras`)
 
@@ -404,15 +410,17 @@ the recorded footage prefix.
     by this job. Nothing is deleted while the deployment recovery gate is closed,
     and a pass that is running when it closes stops before the next delete.
     A deployment without a recovery gate can run retention.
-- **Optional space limit (`C3a`):** There is no limit until you set one. On
-  self-hosted installs, set **Space limit** to **Limited**, enter the space in
-  GiB (1 or more), choose what happens **When space runs out**, and save.
-  **Overwrite the oldest footage** is `reap_oldest` below, and **Pause uploads**
-  is `stop_archiving`. These are stored as
-  `object_budget_mode` (`unlimited` by default, or `limited`) and
-  `object_budget_bytes`, with `object_high_water_percent` (default `90%`,
-  `50..95%`), `object_low_water_percent` (default `80%`, `40..(high - 5)%`), and
-  `object_capacity_policy`. On hosted installs, the applied storage entitlement
+- **Optional space limit (`C3a`):** Self-hosted installations default to **No
+  limit**. To set a limit, choose **Limited** under **Space limit**, enter at
+  least 1 GiB, and choose what happens **When space runs out** before saving.
+  The field displays up to two decimal places. The limit is stored in bytes
+  (`object_budget_bytes`) and the mode in `object_budget_mode`. The choices
+  **Overwrite the oldest footage** and **Pause uploads and keep new footage on
+  the recorders** set `object_capacity_policy` to `reap_oldest` and
+  `stop_archiving`, respectively. The watermarks are
+  `object_high_water_percent` (default `90%`,
+  `50..95%`) and `object_low_water_percent` (default `80%`, `40..(high - 5)%`).
+  On hosted installs, the applied storage entitlement
   sets the limit and policy. Until it applies, or if recordings are disabled,
   uploads wait and no footage is deleted for capacity.
   - `stop_archiving` (default behavior when unset): holds archive upload jobs
@@ -826,8 +834,8 @@ through custom role profiles (see [Roles & Permissions](./rbac-and-roles.md)):
 | `devices.view` | `viewer`, `helpdesk`, `operator`, `admin` | Required alongside camera permissions to resolve camera inventory, list camera sources and stream profiles in Settings, and open `/cameras/:camera_source_id/recordings`. |
 | `devices.cameras.recordings.view` | `admin` | Open `/cameras/:camera_source_id/recordings` (Timeline and Published modes), query timeline coverage, issue HLS VOD playlists, fetch clip thumbnails, and stream verified init/fragment bytes (`auto`, `local`, or `archive`). |
 | `devices.cameras.recordings.hold` | `admin` | Place and release `investigation` or `export` holds on the camera Timeline, and authorize **Accept Archive Loss** on `/settings/recording?tab=health` when an entry is covered by an active hold. |
-| `settings.recording.view` | `admin` | Open `/settings/recording` and inspect recorder status, desired/applied storage budgets, archive bindings, redacted credential names, block locations, policies, retention projections, and health summaries. |
-| `settings.recording.manage` | `admin` | Register immutable `operator:<name>` archive destinations, choose the active destination, toggle `archive_enabled`, save per-camera `CameraRecordingPolicy` rows, save deployment `retention` settings, and save per-member `NVRStorageSettings` budgets and reserves. |
+| `settings.recording.view` | `admin` | See [recording settings access](./rbac-and-roles.md#camera-recording-holds-and-storage-settings). |
+| `settings.recording.manage` | `admin` | See [recording settings changes](./rbac-and-roles.md#camera-recording-holds-and-storage-settings). |
 | `settings.credentials.manage` | `admin` | Required *in addition to* `settings.recording.manage` to list and change the writer, reader, or retention `s3_compatible` credentials on `/settings/recording?tab=archive`. |
 | `settings.recording.operate` | `admin` | Run supervised recorder operations (bounded captures, manual archive uploads, connectivity probes, retrieval checks) and execute audited **Health** tab actions (quarantine export/preserve intent, confirmed quarantine delete intent, missing-archive re-archive, and unheld missing-archive loss acceptance). |
 
