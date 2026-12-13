@@ -2,6 +2,7 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
   use ExUnit.Case, async: true
 
   alias Ash.Error.Forbidden
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Camera.RecordingHolds
@@ -663,6 +664,60 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
                held_local_pinned_bytes: 0,
                held_archive_missing_count: 0
              }
+    end
+
+    test "counts another bucket of the same control-plane storage, and not an operator's old one" do
+      active = "00000000-0000-4000-8000-000000000211"
+      other = "00000000-0000-4000-8000-000000000212"
+
+      for {active_ref, other_ref, counted} <- [
+            {"example-storage", "example-storage", 5_000_000},
+            {"example-storage", "another-storage", 0},
+            {"operator:example", "operator:example", 0}
+          ] do
+        bindings =
+          for {id, ref, bucket} <- [{active, active_ref, "new"}, {other, other_ref, "old"}] do
+            %{
+              id: id,
+              provisioning_ref: ref,
+              endpoint: "https://objects.example.com",
+              bucket: bucket
+            }
+          end
+
+        stored = %{
+          id: "00000000-0000-4000-8000-000000000411",
+          storage_id: "00000000-0000-4000-8000-000000000111",
+          block_key: String.duplicate("a", 64),
+          local_state: :evicted,
+          archive_state: :verified,
+          archive_binding_id: other,
+          media_bytes: 5_000_000,
+          archived_at: ~U[2026-11-16 00:00:00Z]
+        }
+
+        assert {:ok, %{archive: archive}} =
+                 RetentionCalculator.usage_summary(
+                   actor: SystemActor.system(:retention_test),
+                   now: ~U[2026-11-17 00:00:00Z],
+                   loaders: %{
+                     settings_loader: fn ->
+                       {:ok,
+                        %{
+                          RecordingArchiveSettings.default_settings()
+                          | active_archive_binding_id: active
+                        }}
+                     end,
+                     bindings_loader: fn -> {:ok, bindings} end,
+                     all_receipts_loader: fn -> {:ok, []} end,
+                     catalog_loader: fn -> {:ok, [stored]} end,
+                     blocks_loader: fn -> {:ok, []} end
+                   }
+                 )
+
+        assert {active_ref, other_ref, archive.archive_used_bytes} ==
+                 {active_ref, other_ref, counted}
+      end
     end
 
     test "C.19 & PD5: integrates accepted holds into held_archive_bytes, non_reapable_bytes, held_local_pinned_bytes, and disjoint C1a pinned_bytes without double-counting" do

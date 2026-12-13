@@ -808,11 +808,8 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
         MapSet.new([active_str])
 
       active ->
-        ep = field(active, :endpoint)
-        bucket = field(active, :bucket)
-
         bindings
-        |> Enum.filter(&(field(&1, :endpoint) == ep and field(&1, :bucket) == bucket))
+        |> Enum.filter(&ArchiveBinding.same_storage?(active, &1))
         |> MapSet.new(&to_string(field(&1, :id)))
     end
   end

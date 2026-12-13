@@ -1723,7 +1723,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
         if is_binary(endpoint) and is_binary(bucket) do
           matching_ids =
             for b <- bindings,
-                fetch_val(b, :endpoint) == endpoint and fetch_val(b, :bucket) == bucket,
+                ArchiveBinding.same_storage?(active_b, b),
                 into: MapSet.new([active_id_str]),
                 do: to_string(fetch_val(b, :id))
 

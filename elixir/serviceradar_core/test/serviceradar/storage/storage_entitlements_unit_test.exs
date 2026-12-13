@@ -450,22 +450,32 @@ defmodule ServiceRadar.Storage.StorageEntitlementsUnitTest do
     entry_id = "00000000-0000-7000-8000-000000000805"
     hold_id = "00000000-0000-7000-8000-000000000806"
 
+    # The footage is in the bucket the storage used before the active one.
+    active_binding_id = "00000000-0000-4000-8000-000000000807"
+
+    buckets =
+      for {id, bucket} <- [{binding_id, "example-1"}, {active_binding_id, "example-2"}] do
+        %{
+          id: id,
+          provisioning_ref: "example-storage",
+          endpoint: "https://objects.example.com",
+          bucket: bucket
+        }
+      end
+
     usage_loaders = %{
       settings_loader: fn ->
         {:ok,
          %{
            RecordingArchiveSettings.default_settings()
            | archive_enabled: true,
-             active_archive_binding_id: binding_id,
+             active_archive_binding_id: active_binding_id,
              object_budget_mode: :limited,
              object_budget_bytes: 100_000_000_000,
              object_capacity_policy: :reap_oldest
          }}
       end,
-      bindings_loader: fn ->
-        {:ok,
-         [%{id: binding_id, endpoint: "https://objects.example.com", bucket: "example-bucket"}]}
-      end,
+      bindings_loader: fn -> {:ok, buckets} end,
       receipts_loader: fn ->
         {:ok,
          [

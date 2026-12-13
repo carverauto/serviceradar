@@ -69,7 +69,9 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   SELECT retained.id
   FROM platform.camera_archive_bindings AS active
   JOIN platform.camera_archive_bindings AS retained
-    ON retained.endpoint = active.endpoint AND retained.bucket = active.bucket
+    ON (retained.endpoint = active.endpoint AND retained.bucket = active.bucket)
+    OR (retained.provisioning_ref = active.provisioning_ref
+      AND active.provisioning_ref NOT LIKE 'operator:%')
   WHERE active.id = $1::text::uuid
   """
 
