@@ -25,7 +25,7 @@ defmodule ServiceRadarRecording.MixProject do
       {:membrane_cmaf_format, "0.7.2"},
       {:bundlex, github: "membraneframework/bundlex", tag: "v1.5.4", override: true},
       # Keep Ratio's transitive Decimal/Numbers constraints aligned with core.
-      {:decimal, "~> 3.1 and >= 3.1.2", override: true},
+      {:decimal, "~> 3.2 and >= 3.2.1", override: true},
       {:numbers, "~> 5.2.5", override: true},
       # membrane_opus_format requires Credo in every Mix environment.
       {:credo, "~> 1.7", runtime: false},
