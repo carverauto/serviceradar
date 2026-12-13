@@ -72,6 +72,41 @@ defmodule Palisade.OIDC.ClientTest do
 
       assert {:error, :disallowed_host} = Client.authorize_url(config)
     end
+
+    test "string-keyed extra_params cannot duplicate or override protected OIDC params and preserves existing query" do
+      config =
+        base_config(%{
+          authorization_endpoint: "https://1.1.1.1/authorize?tenant=initial",
+          discovery_url: nil
+        })
+
+      assert {:ok, url, session} =
+               Client.authorize_url(config,
+                 extra_params: %{
+                   "redirect_uri" => "https://evil.example.com/cb",
+                   "state" => "attacker-state",
+                   "nonce" => "attacker-nonce",
+                   "code_challenge" => "attacker-challenge",
+                   "tenant_hint" => "acme"
+                 }
+               )
+
+      parsed = URI.parse(url)
+      pairs = parsed.query |> URI.query_decoder() |> Enum.to_list()
+      keys = Enum.map(pairs, &elem(&1, 0))
+
+      assert length(Enum.filter(keys, &(&1 == "redirect_uri"))) == 1
+      assert length(Enum.filter(keys, &(&1 == "state"))) == 1
+      assert length(Enum.filter(keys, &(&1 == "nonce"))) == 1
+      assert length(Enum.filter(keys, &(&1 == "code_challenge"))) == 1
+
+      params = Map.new(pairs)
+      assert params["tenant"] == "initial"
+      assert params["tenant_hint"] == "acme"
+      assert params["redirect_uri"] == "https://app.example.com/auth/callback"
+      assert params["state"] == session.state
+      assert params["nonce"] == session.nonce
+    end
   end
 
   describe "exchange_code/4 and refresh_tokens/3" do
@@ -198,6 +233,84 @@ defmodule Palisade.OIDC.ClientTest do
                )
     end
 
+    test "verify_id_token/3 enforces OIDC azp on multi-audience tokens and rejects logout+jwt/at+jwt typ",
+         %{jwk: jwk, jwks: jwks} do
+      base_id = %{
+        "iss" => @issuer,
+        "sub" => "user-123",
+        "nonce" => "nonce-xyz",
+        "exp" => @now + 300,
+        "iat" => @now
+      }
+
+      # Multi-audience without azp -> rejected
+      multi_no_azp = sign(jwk, "oidc-1", Map.put(base_id, "aud", ["other-client", "web-client"]))
+
+      assert {:error, :invalid_azp} =
+               Client.verify_id_token(base_config(), multi_no_azp,
+                 jwks: jwks,
+                 nonce: "nonce-xyz",
+                 now: @now
+               )
+
+      # Multi-audience with mismatched azp -> rejected
+      multi_wrong_azp =
+        sign(
+          jwk,
+          "oidc-1",
+          Map.merge(base_id, %{"aud" => ["other-client", "web-client"], "azp" => "other-client"})
+        )
+
+      assert {:error, :invalid_azp} =
+               Client.verify_id_token(base_config(), multi_wrong_azp,
+                 jwks: jwks,
+                 nonce: "nonce-xyz",
+                 now: @now
+               )
+
+      # Multi-audience with matching azp -> accepted
+      multi_ok_azp =
+        sign(
+          jwk,
+          "oidc-1",
+          Map.merge(base_id, %{"aud" => ["other-client", "web-client"], "azp" => "web-client"})
+        )
+
+      assert {:ok, _} =
+               Client.verify_id_token(base_config(), multi_ok_azp,
+                 jwks: jwks,
+                 nonce: "nonce-xyz",
+                 now: @now
+               )
+
+      # Single-audience with mismatched azp -> rejected
+      single_wrong_azp =
+        sign(jwk, "oidc-1", Map.merge(base_id, %{"aud" => "web-client", "azp" => "other-client"}))
+
+      assert {:error, :invalid_azp} =
+               Client.verify_id_token(base_config(), single_wrong_azp,
+                 jwks: jwks,
+                 nonce: "nonce-xyz",
+                 now: @now
+               )
+
+      # Access/logout token typ confusion rejected by default
+      {_prot, at_tok} =
+        jwk
+        |> JOSE.JWT.sign(
+          %{"alg" => "EdDSA", "kid" => "oidc-1", "typ" => "at+jwt"},
+          Map.put(base_id, "aud", "web-client")
+        )
+        |> JOSE.JWS.compact()
+
+      assert {:error, :invalid_typ} =
+               Client.verify_id_token(base_config(), at_tok,
+                 jwks: jwks,
+                 nonce: "nonce-xyz",
+                 now: @now
+               )
+    end
+
     test "verify_logout_token/3 validates BCL rules (rejects nonce, requires sub or sid, checks event)",
          %{
            jwk: jwk,
@@ -238,6 +351,33 @@ defmodule Palisade.OIDC.ClientTest do
 
       assert {:error, :invalid_events} =
                Client.verify_logout_token(base_config(), wrong_event, jwks: jwks, now: @now)
+
+      # Rejects non-object backchannel-logout event value
+      bad_event_val =
+        sign(
+          jwk,
+          "oidc-1",
+          Map.merge(base_bcl, %{
+            "sid" => "sess-1",
+            "events" => %{"http://schemas.openid.net/event/backchannel-logout" => false}
+          })
+        )
+
+      assert {:error, :invalid_events} =
+               Client.verify_logout_token(base_config(), bad_event_val, jwks: jwks, now: @now)
+
+      # Rejects missing iat
+      no_iat = sign(jwk, "oidc-1", base_bcl |> Map.delete("iat") |> Map.put("sid", "sess-1"))
+
+      assert {:error, :missing_iat} =
+               Client.verify_logout_token(base_config(), no_iat, jwks: jwks, now: @now)
+
+      # Rejects stale exp-less logout token beyond max_age_seconds + clock skew
+      stale =
+        sign(jwk, "oidc-1", Map.merge(base_bcl, %{"sid" => "sess-1", "iat" => @now - 700}))
+
+      assert {:error, :token_expired} =
+               Client.verify_logout_token(base_config(), stale, jwks: jwks, now: @now)
     end
   end
 

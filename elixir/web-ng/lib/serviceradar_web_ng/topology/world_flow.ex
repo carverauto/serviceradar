@@ -1,5 +1,5 @@
 defmodule ServiceRadarWebNG.Topology.WorldFlow do
-  @moduledoc "Bounded interface attribution and honest coverage for rendered topology bundles."
+  @moduledoc "Attributes measured interface rates to topology tile bundles and individual detail page links."
 
   @packet_families ["unicast_packets", "multicast_packets", "broadcast_packets"]
   @max_request_bytes 1_048_576
@@ -54,6 +54,29 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
     }
   end
 
+  @doc "Projects detail rows with the Unix millisecond at which each observed rate leaves the freshness window."
+  def scene_rates(%{edges: edges, query: %{freshness_seconds: seconds}}) do
+    measurements =
+      Enum.map(edges, fn %{forward: forward, reverse: reverse} ->
+        [
+          {forward.observed_packets_per_second, forward.packet_interval},
+          {reverse.observed_packets_per_second, reverse.packet_interval},
+          {forward.observed_octets_per_second, forward.octet_interval},
+          {reverse.observed_octets_per_second, reverse.octet_interval}
+        ]
+      end)
+
+    %{
+      rates: Enum.map(measurements, fn row -> Enum.map(row, &elem(&1, 0)) end),
+      fresh_until: Enum.map(measurements, fn row -> Enum.map(row, &fresh_until(&1, seconds)) end)
+    }
+  end
+
+  defp fresh_until({nil, _interval}, _seconds), do: nil
+
+  defp fresh_until({_rate, %{earliest_observed_at: at}}, seconds),
+    do: at |> DateTime.shift(second: seconds) |> DateTime.to_unix(:millisecond)
+
   defp edge_summary(edge, relations, rates, request) do
     values = Enum.map(relations, &relation_rates(&1, rates, request))
 
@@ -69,8 +92,7 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
   end
 
   defp relation_rates(relation, rates, request) do
-    source = if eligibility(relation) == :physical, do: endpoint_pair(relation, :source)
-    target = if eligibility(relation) == :physical, do: endpoint_pair(relation, :target)
+    {source, target} = endpoints(relation)
     forward = directional_rates(source, target, rates, request)
     reverse = directional_rates(target, source, rates, request)
 
@@ -81,7 +103,7 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
 
   defp directional_rates(source, target, rates, request) do
     %{
-      packets: choose(source, target, rates, @packet_families, request),
+      packets: choose(source, target, rates, :packets, request),
       octets: choose(source, target, rates, ["octets"], request)
     }
   end
@@ -97,6 +119,14 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
   end
 
   defp endpoint(nil, _direction, _rates, _families, _request), do: :unknown
+
+  # A directional total already includes every packet class.
+  defp endpoint(pair, direction, rates, :packets, request) do
+    case endpoint(pair, direction, rates, ["packets"], request) do
+      :unknown -> endpoint(pair, direction, rates, @packet_families, request)
+      result -> result
+    end
+  end
 
   defp endpoint({id, index}, direction, rates, families, request) do
     rows = Enum.map(families, &Map.get(rates, {id, index, direction, &1}))
@@ -204,16 +234,39 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
   end
 
   defp pairs(relation) do
-    if eligibility(relation) == :physical do
-      Enum.reject([endpoint_pair(relation, :source), endpoint_pair(relation, :target)], &is_nil/1)
-    else
-      []
+    {source, target} = endpoints(relation)
+    Enum.reject([source, target], &is_nil/1)
+  end
+
+  defp endpoints(relation) do
+    case eligibility(relation) do
+      :physical -> {endpoint_pair(relation, :source), endpoint_pair(relation, :target)}
+      _excluded -> {nil, nil}
     end
   end
 
-  # The canonical writer normalizes legacy "direct" to "direct-physical".
-  # Interface counters on hosted, inferred or attachment edges describe shared
-  # ports and cannot be attributed to those individual relationships.
+  # The SRTO v1 physical count represents admitted interface measurements.
+  # A dedicated port qualifies only on the side verified by the publisher.
+  defp eligibility(
+         %{
+           kind: "CANONICAL_TOPOLOGY",
+           evidence_class: "direct-logical",
+           role: "wireguard",
+           telemetry_eligible: true,
+           dedicated_endpoint: :both
+         } = relation
+       ) do
+    if endpoint_pair(relation, :source) && endpoint_pair(relation, :target), do: :physical, else: :shared_interface
+  end
+
+  defp eligibility(%{telemetry_eligible: true, dedicated_endpoint: side} = relation) when side in [:source, :target] do
+    cond do
+      not dedicated?(relation) -> :ineligible
+      is_nil(endpoint_pair(relation, side)) -> :shared_interface
+      true -> :physical
+    end
+  end
+
   defp eligibility(relation) do
     cond do
       Map.get(relation, :telemetry_eligible) != true ->
@@ -239,6 +292,14 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
         :physical
     end
   end
+
+  defp dedicated?(%{kind: "ATTACHED_TO", evidence_class: "direct-physical", dedicated_endpoint: :target}), do: true
+  defp dedicated?(%{kind: "HOSTED_ON", evidence_class: "hosted-virtual", dedicated_endpoint: :target}), do: true
+  defp dedicated?(%{kind: "EGRESSES_TO", evidence_class: "external-egress", dedicated_endpoint: :source}), do: true
+  defp dedicated?(_relation), do: false
+
+  defp endpoint_pair(%{dedicated_endpoint: :target}, :source), do: nil
+  defp endpoint_pair(%{dedicated_endpoint: :source}, :target), do: nil
 
   # Degree is computed across the complete immutable world by the native
   # metadata index. A page-local duplicate check cannot prove exclusivity.

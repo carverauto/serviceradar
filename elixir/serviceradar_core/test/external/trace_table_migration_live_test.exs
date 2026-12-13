@@ -27,6 +27,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
   alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
+  alias ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration
+  alias ServiceRadar.Analytics.StarRocks.TraceWriteGate
   alias ServiceRadar.Observability.OtelTraceSummary
 
   require Ash.Query
@@ -942,6 +944,105 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         assert scans != []
         assert Enum.all?(scans, fn {selected, total} -> total == 5 and selected <= 3 end)
       end
+    end
+  end
+
+  describe "the online trace table migration" do
+    test "converts a populated legacy warehouse online with concurrent spans and flips layout",
+         ctx do
+      legacy_warehouse!(ctx)
+      assert layout(ctx) == :legacy
+
+      cross_midnight = "a040000000000000000000000000000a"
+      recent_trace = "b041000000000000000000000000000b"
+      live_trace = "c042000000000000000000000000000c"
+
+      # Initial legacy spans across multiple days, including a trace crossing midnight.
+      spans!(ctx, [
+        span(cross_midnight, "s1", at(-3, ~T[23:50:00])),
+        span(cross_midnight, "s2", at(-2, ~T[00:10:00]), parent: "s1"),
+        span(recent_trace, "r1", at(-1, ~T[10:00:00]))
+      ])
+
+      # Concurrent span arriving on legacy otel_traces during the hourly backfill copy.
+      concurrent_span =
+        span(live_trace, "l1", at(-1, ~T[10:05:00]), created: DateTime.utc_now())
+
+      query =
+        after_statement(
+          ctx,
+          ~r/^INSERT INTO #{ctx.database}\.otel_traces__migrate /i,
+          [concurrent_span]
+        )
+
+      {:ok, wm_agent} = Agent.start_link(fn -> nil end)
+
+      opts = [
+        query: query,
+        database: ctx.database,
+        replication_num: 1,
+        retention_days: 7,
+        throttle_ms: 0,
+        try_lock: fn fun -> fun.(fn -> :ok end) end,
+        with_summary_lock: fn fun ->
+          fun.(fn wm ->
+            Agent.update(wm_agent, fn _ -> wm end)
+            {:ok, wm}
+          end)
+        end,
+        write_gate: %{
+          pause_cluster: fn ms -> TraceWriteGate.pause_cluster(ms, nodes: [node()]) end,
+          drain_cluster: fn ms -> TraceWriteGate.drain_cluster(ms, nodes: [node()]) end,
+          resume_cluster: fn -> TraceWriteGate.resume_cluster(nodes: [node()]) end
+        }
+      ]
+
+      assert {:ok, :migrated} = TraceTableOnlineMigration.run(opts)
+      assert layout(ctx) == :partitioned
+      refute TraceWriteGate.paused?()
+      assert %DateTime{} = Agent.get(wm_agent, & &1)
+
+      # Every span — initial and concurrent during backfill — survived the swap.
+      assert span_ids(ctx, cross_midnight) == ["s1", "s2"]
+      assert span_ids(ctx, recent_trace) == ["r1"]
+      assert span_ids(ctx, live_trace) == ["l1"]
+
+      # Partitioned summaries derived ascending by day preserve cross-midnight ownership.
+      assert rows_of(ctx, cross_midnight) == [
+               {cross_midnight, day(-3), at(-2, ~T[00:10:00]), 2}
+             ]
+
+      assert rows_of(ctx, recent_trace) == [{recent_trace, day(-1), at(-1, ~T[10:00:00]), 1}]
+      assert rows_of(ctx, live_trace) == [{live_trace, day(-1), at(-1, ~T[10:05:00]), 1}]
+
+      # Both rollups recreated with their shipped async refresh cadences.
+      for {view, cadence} <- [
+            {"traces_stats_5m", "EVERY(INTERVAL 1 MINUTE)"},
+            {"spans_red_1h", "EVERY(INTERVAL 5 MINUTE)"}
+          ] do
+        {:ok, %{rows: [[_name, ddl | _]]}} =
+          ctx.query.("SHOW CREATE MATERIALIZED VIEW #{ctx.database}.#{view}")
+
+        assert ddl =~ cadence
+        refute ddl =~ "MANUAL"
+      end
+
+      # Staging tables dropped and retention applied to otel_trace_summaries.
+      assert {:ok, %{rows: []}} =
+               ctx.query.(
+                 "SELECT table_name FROM information_schema.tables " <>
+                   "WHERE table_schema = '#{ctx.database}' " <>
+                   "AND table_name IN ('otel_traces__migrate', 'otel_trace_summaries__migrate')"
+               )
+
+      {:ok, %{rows: [[_t, summaries_ddl | _]]}} =
+        ctx.query.("SHOW CREATE TABLE #{ctx.database}.otel_trace_summaries")
+
+      assert summaries_ddl =~ ~s("partition_live_number" = "7")
+
+      # Re-running against the now-partitioned warehouse is a no-op.
+      assert {:ok, :already_partitioned} =
+               TraceTableOnlineMigration.run(Keyword.put(opts, :query, ctx.query))
     end
   end
 

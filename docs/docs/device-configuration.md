@@ -26,6 +26,18 @@ The Logs tab runs a bounded `in:logs device_id:"..." time:last_24h` SRQL query a
 
 Provider-neutral northbound action results are shown in the device Action History section for users with `northbound.actions.view`. Retained Ansible-provider invocations are excluded; canonical Ansible evidence appears only in the Ansible Operations history under `ansible.runs.view`. Launch feedback should direct operators to Action History, and target summaries should omit nil or unavailable fields.
 
+### Interfaces
+
+The **Interfaces** tab stays available while the device has retained interface
+inventory, regardless of when the interfaces were last observed. The tab and
+the device query bar's default Interfaces query use the same SRQL inventory
+query, which asks for the latest row per interface without a time filter.
+The **Last observed** column shows the timestamp of each displayed inventory row.
+
+If the inventory query returns no rows, the tab can infer interfaces from
+SNMP metrics collected in the last 24 hours. A notice identifies these rows as
+inferred from SNMP metrics.
+
 ## Editing a Device IP Address
 
 Saving an IP already assigned to another non-deleted device in the same

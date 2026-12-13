@@ -14,8 +14,8 @@ defmodule ServiceRadar.Dgraph do
   Calls are asynchronous NIFs (see `ServiceRadar.Dgraph.Call`): a stalled
   Dgraph holds no scheduler, and every call ends by its deadline with
   `{:error, reason}`. Single-item reads and writes get `:item_deadline_ms`
-  (default 30 s). Whole-graph reads and pruning get `:bulk_deadline_ms`
-  (default 300 s). The canonical rebuild is a sequence of chunk calls, each
+  (default 30 s). Whole-graph reads, pruning, and chunked bulk writes get
+  `:bulk_deadline_ms` (default 300 s). The canonical rebuild is a sequence of chunk calls, each
   with the item deadline, and has no deadline as a whole. Calls beyond the
   native in-flight limit wait for a slot (per-item and bulk calls have
   separate pools), and that wait counts against the deadline.
@@ -107,6 +107,9 @@ defmodule ServiceRadar.Dgraph do
   `device.interfaces` edges, so the request count does not grow with the
   interface count. Each interface's `:device_id` must name a device in
   `devices`, and device ids must not repeat.
+
+  An id-only device with no interfaces is created only when missing, incurring
+  no write if it already exists.
 
   Returns `{:ok, skipped}` with the ids of devices that were not written
   because more than one Device vertex carries the id.
@@ -218,6 +221,26 @@ defmodule ServiceRadar.Dgraph do
         :item,
         false,
         &Native.replace_contained_edge(url, edge_map(edge), &1)
+      )
+    end
+  end
+
+  @doc """
+  Replace a batch of `hypervisor_enrichment_v1` `HOSTED_ON` edges and their
+  `CONTAINS` twins in chunked atomic Dgraph transactions.
+  """
+  @spec replace_hosted_containment_edges([map()]) :: write_result()
+  def replace_hosted_containment_edges([]), do: :ok
+
+  def replace_hosted_containment_edges(edges) when is_list(edges) do
+    with {:ok, url} <- url() do
+      edge_maps = Enum.map(edges, &edge_map/1)
+
+      call(
+        :replace_hosted_containment_edges,
+        :bulk,
+        false,
+        &Native.replace_hosted_containment_edges(url, edge_maps, &1)
       )
     end
   end

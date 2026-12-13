@@ -92,7 +92,7 @@ type Config struct {
 	DirsToSkip     []string `json:"dirs_to_skip"`
 	NetworkOnline  bool     `json:"network_online"`
 	ReadSymlinks   bool     `json:"read_symlinks"`
-	MaxFileSize    int      `json:"max_file_size"`
+	MaxFileSize    int64    `json:"max_file_size"`
 	MaxInodes      int      `json:"max_inodes"`
 }
 
@@ -1070,7 +1070,7 @@ func computeConfigHash(cfg Config) string {
 		DirsToSkip        []string `json:"dirs_to_skip"`
 		NetworkOnline     bool     `json:"network_online"`
 		ReadSymlinks      bool     `json:"read_symlinks"`
-		MaxFileSize       int      `json:"max_file_size"`
+		MaxFileSize       int64    `json:"max_file_size"`
 		MaxInodes         int      `json:"max_inodes"`
 		Sources           []string `json:"sources"`
 		DpkgStatusPath    string   `json:"dpkg_status_path"`

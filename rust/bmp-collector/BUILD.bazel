@@ -32,3 +32,28 @@ rust_test(
         normal_dev = True,
     ),
 )
+
+# Live end-to-end check: real serviceradar-bmp-collector binary against a real
+# JetStream nats-server, driven over TCP with synthetic BMP/BGP wire frames.
+rust_test(
+    name = "bmp_live_e2e_test",
+    size = "small",
+    srcs = ["tests/bmp_live_e2e.rs"],
+    data = [
+        ":serviceradar-bmp-collector",
+        "//third_party/binaries:nats_server_linux_amd64",
+    ],
+    env = {
+        "BMP_COLLECTOR_BIN": "$(rootpath :serviceradar-bmp-collector)",
+        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+    },
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)

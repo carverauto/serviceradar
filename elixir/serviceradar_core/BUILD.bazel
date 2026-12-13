@@ -973,6 +973,8 @@ ALL_TEST_SRCS = glob(
         "test/serviceradar/event_writer/flow_startup_warnings_nats_test.exs",
         # Real JetStream publish of flow observations. Its target stages nats-server.
         "test/serviceradar/flow_attribution/observations_nats_test.exs",
+        # Core's add-on return coordinator. Its target stages nats-server.
+        "test/serviceradar/edge/addon_returns_nats_test.exs",
         # Runs the log collector's generator, which its own target below stages.
         NORMALIZED_LOG_PARITY_TEST_SRC,
     ],
@@ -1623,6 +1625,23 @@ ex_unit_test(
     elixir_opts = [
         "-r",
         "test/test_helper.exs",
+    ],
+    deps = [":erlang_app"],
+)
+
+# Core's add-on return coordinator on a disposable JetStream broker: returns waiting for an
+# offline agent neither stall other instances nor are evicted or reordered.
+ex_unit_test(
+    name = "addon_returns_nats_test",
+    size = "medium",
+    srcs = ["test/serviceradar/edge/addon_returns_nats_test.exs"],
+    data = [
+        "test/cluster_test_helper.exs",
+        "@nats_server_linux_amd64//:nats_server",
+    ],
+    elixir_opts = [
+        "-r",
+        "test/cluster_test_helper.exs",
     ],
     deps = [":erlang_app"],
 )

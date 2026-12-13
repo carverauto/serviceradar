@@ -503,7 +503,7 @@ traversal. If you are near one of these, reconsider the shape.
 | Substitutions per template | 200 |
 | Filters per substitution | 4 |
 
-YAML decoding additionally runs in a heap-bounded process with a five-second
+YAML decoding additionally runs in a heap-bounded process with a 15-second
 budget, so an expansion bomb comes back as a parse error instead of a memory
 event.
 

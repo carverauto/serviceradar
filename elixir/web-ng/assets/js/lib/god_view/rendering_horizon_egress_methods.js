@@ -135,7 +135,10 @@ export const godViewRenderingHorizonEgressMethods = {
               d.interactionKey === selectedKey || d.interactionKey === hoveredKey,
             ),
           getWidth: (d) => {
-            const base = String(d?.egress_source || "").toLowerCase() === "manual" ? 3.5 : 2.2
+            const primary =
+              d?.egress_primary === true ||
+              (d?.egress_primary !== false && String(d?.egress_source || "").toLowerCase() === "manual")
+            const base = primary ? 3.5 : 2.0
             return d.interactionKey === selectedKey || d.interactionKey === hoveredKey ? base + 1.8 : base
           },
           widthUnits: "pixels",

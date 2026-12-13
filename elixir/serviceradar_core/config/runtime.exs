@@ -8,6 +8,7 @@ alias Cluster.Strategy.Kubernetes.DNS
 alias Geolix.Adapter.MMDB2
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
+alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.Edge.RemoteAccessSSHCACommandSigner
 alias ServiceRadar.EventWriter.Config
 alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
@@ -1251,6 +1252,21 @@ if config_env() == :prod do
       _ -> :file
     end
 
+  # ADDON_RECORDS, the core-owned stream of records native add-ons relay (a discard-old buffer
+  # the coordinator creates or reconciles at start; its max_age is a fixed 7 days). Unset or
+  # blank means 1 GiB / R3; an invalid size or replica count fails boot naming the variable.
+  config :serviceradar_core, AddonRecordsStream,
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES",
+        AddonRecordsStream.default_max_bytes()
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_ADDON_RECORDS_REPLICAS",
+        AddonRecordsStream.default_replicas()
+      )
+
   config :serviceradar_core, ExposureDimensionRelay,
     max_bytes:
       StateBucketSizing.bytes_from_env!(
@@ -1281,6 +1297,35 @@ if config_env() == :prod do
       StateBucketSizing.replicas_from_env!(
         "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_REPLICAS",
         RuleBucket.default_replicas()
+      )
+
+  config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
+    enabled:
+      System.get_env(
+        "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
+        System.get_env("SERVICERADAR_CAMERA_RECORDING_ENABLED", "false")
+      ) == "true",
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES",
+        67_108_864
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
+        1
+      )
+
+  config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES",
+        67_108_864
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_ADDON_RETURNS_REPLICAS",
+        3
       )
 
   config :serviceradar_core, ServiceRadar.Repo, repo_opts
@@ -1821,8 +1866,8 @@ if config_env() == :prod do
   # EVENT_WRITER_NATS_* setting applies as given, so a writer pointed at another server
   # never inherits core's TLS or credentials.
   present_env = fn name ->
-    case System.get_env(name) do
-      value when value in [nil, ""] -> nil
+    case name |> System.get_env("") |> String.trim() do
+      "" -> nil
       value -> value
     end
   end
@@ -1842,10 +1887,7 @@ if config_env() == :prod do
          present_env.("EVENT_WRITER_NATS_CREDS_FILE")}
     end
 
-  event_writer_default = if event_writer_creds == nil, do: "false", else: "true"
-
-  event_writer_enabled =
-    System.get_env("EVENT_WRITER_ENABLED", event_writer_default) in ~w(true 1 yes)
+  event_writer_enabled = Config.enabled_from_env(event_writer_creds != nil)
 
   config :serviceradar_core, ServiceRadar.NATS.Connection,
     host: nats_uri.host || "localhost",
@@ -2025,6 +2067,22 @@ if config_env() == :prod do
           stream_name: "ARANCINI_CAUSAL",
           subject: "arancini.updates.>",
           processor: AnalyticsSignals,
+          batch_size: 100,
+          batch_timeout: 1_000
+        },
+        %{
+          name: "ARANCINI_PEERS",
+          stream_name: "ARANCINI_CAUSAL",
+          subject: "arancini.peers.>",
+          processor: AnalyticsSignals,
+          batch_size: 100,
+          batch_timeout: 1_000
+        },
+        %{
+          name: "ARANCINI_ROUTERS",
+          stream_name: "ARANCINI_CAUSAL",
+          subject: "arancini.routers.>",
+          processor: ServiceRadar.EventWriter.Processors.BmpRouterState,
           batch_size: 100,
           batch_timeout: 1_000
         },

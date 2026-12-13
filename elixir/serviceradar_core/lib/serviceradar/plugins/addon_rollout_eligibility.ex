@@ -4,7 +4,8 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
 
   Approval remains the security boundary. This module only selects a newer
   package when its provenance is trusted, its approved capabilities stay inside
-  the source ceiling, and the target agent can run it. Semantic-version order,
+  the source ceiling, it declares no device the current package did not, and
+  the target agent can run it. Semantic-version order,
   release channels, blocked candidates and agent availability are decided here;
   what counts as the same artifact, as trusted, as within the ceiling and as
   compatible with an agent is the `ServiceRadar.Plugins.RolloutArtifact`
@@ -16,6 +17,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
   therefore moves to the package that rule names among the eligible ones.
   """
 
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.LatestApprovedPluginPackage
   alias ServiceRadar.Plugins.RolloutArtifact
 
@@ -31,6 +33,10 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
       reconcile choose it. When the implementation's
       `explicit_selection_ignores_channel?/0` is true, a selected candidate may
       be on any release channel.
+    * `:device_baseline` - the package whose approved devices bound the
+      candidate's, `current` by default; `:operator_selected` when an operator
+      chose this approved candidate, which is itself the explicit approval of
+      its devices.
   """
   @spec latest_candidate(RolloutArtifact.package(), [RolloutArtifact.package()], map(), keyword()) ::
           {:ok, RolloutArtifact.package()}
@@ -39,6 +45,8 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
   def latest_candidate(current, packages, source, opts \\ []) do
     artifact = RolloutArtifact.implementation(source)
     blocked_ids = MapSet.new(Keyword.get(opts, :blocked_candidate_ids, []), &to_string/1)
+
+    device_baseline = Keyword.get(opts, :device_baseline, current)
 
     any_channel? =
       Keyword.get(opts, :selected, false) and artifact.explicit_selection_ignores_channel?()
@@ -55,11 +63,39 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
         :none
 
       candidates ->
-        case Enum.find(candidates, &artifact.within_capability_ceiling?(&1, source)) do
-          nil -> {:blocked, :capability_ceiling_exceeded, hd(candidates)}
+        case Enum.find(candidates, &within_approved_scope?(artifact, &1, device_baseline, source)) do
+          nil -> {:blocked, scope_block_reason(artifact, hd(candidates), source), hd(candidates)}
           candidate -> {:ok, candidate}
         end
     end
+  end
+
+  # A candidate stays within the reviewed scope: its approved capabilities fit
+  # the source ceiling and, unless an operator selected it, it declares no
+  # device the baseline package declared under an approval still in force. A
+  # baseline that is absent or not approved, such as one restaged by a
+  # rebuild, approves no device.
+  defp within_approved_scope?(artifact, candidate, device_baseline, source) do
+    artifact.within_capability_ceiling?(candidate, source) and
+      devices_approved?(artifact, candidate, device_baseline)
+  end
+
+  # Within the ceiling, only its devices can have refused the candidate.
+  defp scope_block_reason(artifact, candidate, source) do
+    if artifact.within_capability_ceiling?(candidate, source),
+      do: :device_review_required,
+      else: :capability_ceiling_exceeded
+  end
+
+  defp devices_approved?(_artifact, _candidate, :operator_selected), do: true
+
+  defp devices_approved?(artifact, candidate, baseline) do
+    approved_requires =
+      if is_map(baseline) and artifact.trusted_approved?(baseline),
+        do: Map.get(baseline, :requires),
+        else: %{}
+
+    AddonRequirements.devices_within?(Map.get(candidate, :requires), approved_requires)
   end
 
   @spec classify_target(RolloutArtifact.package(), map() | nil, DateTime.t(), keyword()) ::

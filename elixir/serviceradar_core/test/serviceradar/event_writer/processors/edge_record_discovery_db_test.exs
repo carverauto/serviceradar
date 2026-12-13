@@ -42,9 +42,11 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Infrastructure.Partition
+  alias ServiceRadar.Ingestion.WorkerBudget
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Inventory.SyncIngestorQueue
   alias ServiceRadar.Inventory.SyncIngestRun
   alias ServiceRadar.Inventory.SyncRunLedger
   alias ServiceRadar.Repo
@@ -382,6 +384,153 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
       assert_received {:ack_action, {:nack, 10_000}}
     end
 
+    test "coordinator handoff between receiving a chunk and committing it nacks and redelivers without losing records" do
+      previous_queue = Application.fetch_env(:serviceradar_core, :sync_ingestor_queue_server)
+      previous_coalesce = Application.fetch_env(:serviceradar_core, :sync_ingestor_coalesce_ms)
+      Application.put_env(:serviceradar_core, :sync_ingestor_async, true)
+      Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 500)
+
+      if !Process.whereis(WorkerBudget), do: start_supervised!({WorkerBudget, pool_size: 8})
+      tasks = start_supervised!({Task.Supervisor, []})
+      name = :"edge_handoff_queue_#{System.unique_integer([:positive])}"
+      Application.put_env(:serviceradar_core, :sync_ingestor_queue_server, name)
+
+      queue_1 =
+        start_supervised!(
+          Supervisor.child_spec({SyncIngestorQueue, name: name, task_supervisor: tasks},
+            id: :edge_handoff_queue
+          )
+        )
+
+      on_exit(fn ->
+        restore_app_env(:sync_ingestor_queue_server, previous_queue)
+        restore_app_env(:sync_ingestor_coalesce_ms, previous_coalesce)
+      end)
+
+      {agent_id, partition, source_id} = sync_source!()
+
+      frame =
+        discovery_frame(
+          @sync_page_contract,
+          sync_page(source_id, ["src-handoff-1", "src-handoff-2"], chunk_index: 0),
+          2,
+          bytes_per_row: 16_384,
+          agent_id: agent_id,
+          partition: partition
+        )
+
+      test = self()
+      message = bulk_message(frame, test, 1, 1)
+
+      delivery =
+        Task.async(fn ->
+          with_log(fn -> EdgeRecord.process_batch([message]) end)
+        end)
+
+      # Wait until the old coordinator queue has received the chunk in RAM but has not committed.
+      assert eventually_true(fn -> :sys.get_state(queue_1).bytes > 0 end)
+      assert Task.yield(delivery, 20) == nil
+      assert ledger_count(frame.record) == 0
+
+      # Force coordinator handoff before commit.
+      :ok = stop_supervised!(:edge_handoff_queue)
+
+      {first_result, first_log} = Task.await(delivery, 5_000)
+
+      assert {:incomplete, 0, [{failed, %EdgeRecordTransientError{} = transient}]} = first_result
+      assert inspect(transient.reason) =~ "sync_ingest_queue_unavailable"
+      refute first_log =~ "[error]"
+      assert ledger_count(frame.record) == 0
+
+      Pipeline.ack(:ack_ref, [], [Message.failed(failed, transient)])
+      assert_received {:ack_action, {:nack, 10_000}}
+
+      # Start replacement coordinator queue and redeliver the chunk; all records commit cleanly.
+      Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 20)
+
+      _queue_2 =
+        start_supervised!(
+          Supervisor.child_spec({SyncIngestorQueue, name: name, task_supervisor: tasks},
+            id: :edge_handoff_queue
+          )
+        )
+
+      redelivered = bulk_message(frame, test, 2, 1)
+      {second_result, second_log} = with_log(fn -> EdgeRecord.process_batch([redelivered]) end)
+
+      assert {:ok, 1} = second_result
+      refute second_log =~ "[error]"
+      assert ledger_count(frame.record) == 1
+      assert length(partition_devices(frame)) == 2
+    end
+
+    test "an out-of-order final sync chunk defers activation as running without error log or failed status" do
+      {agent_id, partition, source_id} = sync_source!()
+
+      final_batch = %SyncPageBatchV1{
+        sync_meta: %SyncMetaV1{
+          sync_service_id: source_id,
+          sync_run_id: "run-incomplete-deferred",
+          chunk_index: 1,
+          total_chunks: 2,
+          total_devices: 2,
+          is_final: true,
+          population: %SyncPopulationReportV1{
+            raw_rows: 2,
+            valid_occurrences: 2,
+            distinct_source_ids: 2
+          }
+        },
+        devices: [
+          %SyncDeviceRecordV1{
+            uid: "src-final-only",
+            ip: "192.0.2.77",
+            hostname: "armis-final.example.com",
+            mac: "00:53:00:00:00:77",
+            source: "armis",
+            is_available: true,
+            metadata: %{
+              "armis_device_id" => "src-final-only",
+              "integration_id" => "src-final-only",
+              "integration_type" => "armis",
+              "sync_service_id" => source_id
+            }
+          }
+        ]
+      }
+
+      frame =
+        discovery_frame(
+          @sync_page_contract,
+          final_batch,
+          1,
+          bytes_per_row: 16_384,
+          agent_id: agent_id,
+          partition: partition
+        )
+
+      test = self()
+      message = bulk_message(frame, test, 1, 1)
+
+      {result, log} = with_log(fn -> EdgeRecord.process_batch([message]) end)
+
+      assert {:incomplete, 0,
+              [{failed, %EdgeRecordTransientError{reason: :sync_run_incomplete} = transient}]} =
+               result
+
+      refute log =~ "[error]"
+      assert ledger_count(frame.record) == 0
+
+      Pipeline.ack(:ack_ref, [], [Message.failed(failed, transient)])
+      assert_received {:ack_action, {:nack, 10_000}}
+
+      source =
+        IntegrationSource.get_by_id!(source_id, actor: SystemActor.system(:edge_record_test))
+
+      assert source.sync_status == :running
+      assert is_nil(source.last_error_message)
+    end
+
     test "a page without a sync run id is refused at decode" do
       batch = %SyncPageBatchV1{
         sync_meta: %SyncMetaV1{sync_service_id: "svc-synthetic-1"},
@@ -496,6 +645,48 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
   end
 
   defp chunk_offset(opts), do: Keyword.get(opts, :chunk_index, 0)
+
+  defp bulk_message(frame, test_pid, delivery_count, stream_sequence) do
+    %Message{
+      data: frame.record_bytes,
+      metadata: %{
+        headers: frame.headers,
+        subject: "telemetry.edge-record.v1.bulk.p07",
+        dead_letter_after: 20,
+        max_deliver: -1,
+        jetstream_ack: %{
+          stream: "TELEMETRY_EDGE_RECORD_V1_BULK",
+          delivery_count: delivery_count,
+          stream_sequence: stream_sequence
+        }
+      },
+      acknowledger:
+        {Pipeline, :ack_ref,
+         %{
+           ack_fun: fn action ->
+             send(test_pid, {:ack_action, action})
+             :ok
+           end
+         }}
+    }
+  end
+
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:serviceradar_core, key, value)
+  defp restore_app_env(key, :error), do: Application.delete_env(:serviceradar_core, key)
+
+  defp eventually_true(check, attempts \\ 100) do
+    cond do
+      check.() ->
+        true
+
+      attempts <= 1 ->
+        false
+
+      true ->
+        Process.sleep(10)
+        eventually_true(check, attempts - 1)
+    end
+  end
 
   defp sync_run_row(source_id) do
     SyncIngestRun

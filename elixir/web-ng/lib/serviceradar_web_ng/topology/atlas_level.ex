@@ -17,6 +17,24 @@ defmodule ServiceRadarWebNG.Topology.AtlasLevel do
   @text_bytes 256
   @read_model_bytes 1_048_576
 
+  @doc "Marks the published tree pairs on this page, keeping the other observations as evidence."
+  def page_edges(%{nodes: nodes, relations: relations}) do
+    positions = List.to_tuple(nodes)
+
+    Enum.map(relations, fn edge ->
+      source = elem(positions, edge.source)
+      target = elem(positions, edge.target)
+
+      edge
+      |> Map.take([:id, :topology_class, :evidence_class, :role, :stale, :last_seen])
+      |> Map.merge(%{
+        source: source.device_id,
+        target: target.device_id,
+        layout_tree: source.parent_id == target.device_id or target.parent_id == source.device_id
+      })
+    end)
+  end
+
   @spec enrich(map(), %{String.t() => map()}) :: {:ok, map()} | {:error, atom()}
   def enrich(level, devices_by_id) do
     nodes = Enum.map(level.nodes, &enrich_node(&1, devices_by_id))

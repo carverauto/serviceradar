@@ -5,6 +5,7 @@ go_library(
     name = "edgerecord",
     srcs = [
         "ack_receipt.go",
+        "addon_record.go",
         "assignment.go",
         "bumblebee.go",
         "canonical.go",
@@ -59,6 +60,7 @@ go_test(
     name = "edgerecord_test",
     srcs = [
         "ack_receipt_test.go",
+        "addon_record_test.go",
         "asn_corpus_test.go",
         "assignment_test.go",
         "bounds_precedence_test.go",
@@ -74,8 +76,8 @@ go_test(
         "hello_capabilities_test.go",
         "k8s_public_endpoints_test.go",
         "late_admission_test.go",
-        "lower_bound_corpus_test.go",
         "local_binding_test.go",
+        "lower_bound_corpus_test.go",
         "metric_batch_test.go",
         "mtr_completion_corpus_test.go",
         "optional_presence_corpus_test.go",
@@ -90,8 +92,8 @@ go_test(
         "raw_decode_test.go",
         "record_admit_corpus_test.go",
         "record_payload_encoding_test.go",
-        "recovery_test.go",
         "recovery_resolution_test.go",
+        "recovery_test.go",
         "scalar_corpus_test.go",
         "scheduled_mtr_test.go",
         "semantic_envelope_corpus_test.go",
@@ -115,6 +117,7 @@ go_test(
     ],
     embed = [":edgerecord"],
     deps = [
+        "//go/pkg/addon",
         "//go/pkg/edge/projection",
         "//proto",
         "//proto/agent/addon/v1:addonpb",

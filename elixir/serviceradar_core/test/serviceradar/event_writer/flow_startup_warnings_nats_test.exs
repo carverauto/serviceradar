@@ -35,6 +35,7 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
   # connected to.
   @release_env %{
     "EVENT_WRITER_ENABLED" => "true",
+    "NATS_CREDS_FILE" => "/run/serviceradar/creds/core.creds",
     "CLOAK_KEY" => Base.encode64(:binary.copy(<<7>>, 32)),
     "DATABASE_URL" => "ecto://user:pass@localhost/flow_startup_warnings_test",
     "SERVICERADAR_ASH_OBAN_SCHEDULER_ENABLED" => "false"
@@ -83,6 +84,7 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
       ]
 
     assert is_list(release), "release config must enable the EventWriter"
+    release = put_in(release, [:nats, :creds_file], nil)
     Application.put_env(:serviceradar_core, ServiceRadar.EventWriter, release)
 
     [executable] =

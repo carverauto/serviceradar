@@ -134,6 +134,27 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
     assert user["nats"]["sub"] == %{"deny" => [">", "$SYS.>"]}
 
     assert user["exp"] == DateTime.to_unix(DateTime.shift(now, hour: 1))
+
+    broad = Map.put(permissions, "subscribe", [">"])
+    assert {:ok, _} = Authority.set_infrastructure_permissions(id, 1, broad, opts)
+
+    assert Enum.any?(1..40, fn _ ->
+             Process.sleep(250)
+
+             with {:ok, reply} <- request_decision(client, request, issuer_nkey),
+                  jwt when is_binary(jwt) <- reply["nats"]["jwt"] do
+               updated = verify_response(jwt, issuer_nkey)
+               sub = updated["nats"]["sub"]
+
+               updated["name"] != user["name"] and sub["allow"] == [">"] and
+                 Enum.all?(
+                   ["$SYS.>", "camera.recording.>", "_INBOX.serviceradar-integrity-forwarder.>"],
+                   &(&1 in sub["deny"])
+                 )
+             else
+               _ -> false
+             end
+           end)
   end
 
   @tag timeout: 180_000

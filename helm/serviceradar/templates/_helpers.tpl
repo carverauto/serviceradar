@@ -227,6 +227,23 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- end -}}
 {{- end -}}
 
+{{- define "serviceradar.cameraRecordingEventsEnabled" -}}
+{{- $recording := default (dict) .Values.cameraRecordingEvents -}}
+{{- include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.enabled" "value" $recording.enabled "default" (default false .Values.nvr.enabled)) -}}
+{{- end -}}
+
+{{- define "serviceradar.recordingEvidenceEnabled" -}}
+{{- $config := default (dict) (default (dict) .Values.webNg).recordingEvidence -}}
+{{- $enabled := eq (include "serviceradar.strictBool" (dict "name" "webNg.recordingEvidence.enabled" "value" $config.enabled "default" false)) "true" -}}
+{{- if and $enabled (not (has $config.profile (list "production" "test"))) -}}
+  {{- fail "webNg.recordingEvidence.profile must be production or test" -}}
+{{- end -}}
+{{- if and $enabled (ne (include "serviceradar.cameraRecordingEventsEnabled" .) "true") -}}
+  {{- fail "webNg.recordingEvidence.enabled requires cameraRecordingEvents.enabled" -}}
+{{- end -}}
+{{- $enabled -}}
+{{- end -}}
+
 {{/*
 Hooks for the commercial ServiceRadar Vantage addon, which deploys its own
 services. vantage.enabled turns on the serviceradar-vantage and
@@ -495,8 +512,26 @@ every key of the Secret, private keys included.
 */}}
 {{- define "serviceradar.natsInventoryVolume" -}}
 {{- $files := include "serviceradar.natsInventoryCertificateFiles" . | fromJsonArray -}}
+{{- $certs := include "serviceradar.addonCertificates" . | fromJsonArray -}}
 - name: nats-infrastructure-certs
-{{- if $files }}
+{{- if $certs }}
+  projected:
+    sources:
+      {{- if $files }}
+      - secret:
+          name: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
+          items:
+{{ include "serviceradar.runtimeCertItems" $files | indent 12 }}
+      {{- end }}
+      {{- range $certs }}
+      - secret:
+          name: {{ .secretName | quote }}
+          optional: true
+          items:
+            - key: {{ .certificateKey | quote }}
+              path: {{ printf "addon-%s.pem" .identity | quote }}
+      {{- end }}
+{{- else if $files }}
   secret:
     secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
     items:
@@ -1710,6 +1745,8 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- $ewEdgeRecordRecovery := default (dict) (index $ewStreams "telemetry_edge_record_recovery_v1") -}}
 {{- $ewExposureTransitions := default (dict) (index $ewStreams "exposure_transitions") -}}
 {{- $ewExposureDimensions := default (dict) (index $ewStreams "exposure_dimensions") -}}
+{{- $ewAddonRecords := default (dict) (index $ewStreams "addon_records") -}}
+{{- $ewAddonReturns := default (dict) (index $ewStreams "addon_returns") -}}
 {{- $entries = concat $entries (list
   (dict "id" "notifications" "stream" "NOTIFICATIONS" "source" "core.eventWriter.streams.notifications.maxBytes" "value" $ewNotifications.maxBytes "replicaSource" "core.eventWriter.streams.notifications.replicas" "replicaValue" $ewNotifications.replicas "counted" true)
   (dict "id" "telemetry_edge_record_v1_bulk" "stream" "TELEMETRY_EDGE_RECORD_V1_BULK" "source" "core.eventWriter.streams.telemetry_edge_record_v1_bulk.maxBytes" "value" $ewEdgeRecord.maxBytes "replicaSource" "core.eventWriter.streams.telemetry_edge_record_v1_bulk.replicas" "replicaValue" $ewEdgeRecord.replicas "counted" true)
@@ -1719,6 +1756,8 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
   (dict "id" "telemetry_edge_record_recovery_v1" "stream" "TELEMETRY_EDGE_RECORD_RECOVERY_V1" "source" "core.eventWriter.streams.telemetry_edge_record_recovery_v1.maxBytes" "value" $ewEdgeRecordRecovery.maxBytes "replicaSource" "core.eventWriter.streams.telemetry_edge_record_recovery_v1.replicas" "replicaValue" $ewEdgeRecordRecovery.replicas "counted" true)
   (dict "id" "exposureTransitions" "stream" "EXPOSURE_TRANSITIONS" "source" "core.eventWriter.streams.exposure_transitions.maxBytes" "value" $ewExposureTransitions.maxBytes "replicaSource" "core.eventWriter.streams.exposure_transitions.replicas" "replicaValue" $ewExposureTransitions.replicas "counted" true)
   (dict "id" "exposureDimensions" "stream" "EXPOSURE_DIMENSIONS" "source" "core.eventWriter.streams.exposure_dimensions.maxBytes" "value" $ewExposureDimensions.maxBytes "replicaSource" "core.eventWriter.streams.exposure_dimensions.replicas" "replicaValue" $ewExposureDimensions.replicas "counted" true)
+  (dict "id" "addonRecords" "stream" "ADDON_RECORDS" "source" "core.eventWriter.streams.addon_records.maxBytes" "value" $ewAddonRecords.maxBytes "replicaSource" "core.eventWriter.streams.addon_records.replicas" "replicaValue" $ewAddonRecords.replicas "replicaFloor" true "counted" true)
+  (dict "id" "addonReturns" "stream" "ADDON_RETURNS" "source" "core.eventWriter.streams.addon_returns.maxBytes" "value" $ewAddonReturns.maxBytes "replicaSource" "core.eventWriter.streams.addon_returns.replicas" "replicaValue" $ewAddonReturns.replicas "replicaFloor" true "counted" true)
   (dict "id" "exposureRecovery" "stream" "EXPOSURE_RECOVERY" "source" "fixed exposure recovery reservation" "value" "64Mi" "replicaSource" "fixed exposure recovery replicas" "replicaValue" 3 "counted" true)
   (dict "id" "fieldsurvey" "stream" (printf "OBJ_%s" (default "serviceradar_fieldsurvey" $fieldSurvey.jetstreamBucket)) "source" "webNg.fieldSurveyArtifactStore.jetstreamMaxBucketBytes" "value" $fieldSurvey.jetstreamMaxBucketBytes "replicaSource" "" "replicaValue" nil "counted" true)
   (dict "id" "threatIntel" "stream" "OBJ_serviceradar_threat_intel" "source" "core.threatIntelRawPayloadStore.jetstreamMaxBucketBytes" "value" $threatIntel.jetstreamMaxBucketBytes "replicaSource" "" "replicaValue" nil "counted" true)
@@ -1736,6 +1775,17 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 ) -}}
 {{- end -}}
 
+{{- $events := .Values.cameraRecordingEvents -}}
+{{- $capture := eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
+{{- $removed := eq (include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.decommissioned" "value" $events.decommissioned "default" false)) "true" -}}
+{{- if and $capture $removed -}}{{ fail "cameraRecordingEvents cannot be enabled and decommissioned" }}{{- end -}}
+{{- if not $removed -}}
+{{- $recordingBytes := $events.maxBytes -}}
+{{- if kindIs "invalid" $recordingBytes -}}
+{{- $recordingBytes = (get (dict "tenant-2g" "3Mi" "medium" "32Mi") $profileName | default "64Mi") -}}
+{{- end -}}
+{{- $entries = append $entries (dict "id" "cameraRecordingEvents" "stream" "CAMERA_RECORDING_EVENTS" "source" "cameraRecordingEvents.maxBytes" "value" $recordingBytes "replicaSource" "cameraRecordingEvents.replicas" "replicaValue" $events.replicas "counted" true) -}}
+{{- end -}}
 {{- $sizes := dict -}}
 {{- $full := int64 0 -}}
 {{- $spread := int64 0 -}}
@@ -1764,17 +1814,25 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- if ne $r $configuredR -}}
 {{- $capNote = printf " (capped from R%d by nats.replicas)" $configuredR -}}
 {{- end -}}
+{{- $budgetR := $r -}}
+{{- if $e.replicaFloor -}}
+{{- $floorR := int64 (include "serviceradar.jetstreamEffectiveReplicas" (dict "root" $ "value" (index $profileReplicas $e.id) "what" "files/jetstream-profiles.yaml replicas")) -}}
+{{- if gt $floorR $budgetR -}}
+{{- $budgetR = $floorR -}}
+{{- $capNote = printf "%s (budgeted at the profile's R%d: an existing stream's replicas are never lowered)" $capNote $floorR -}}
+{{- end -}}
+{{- end -}}
 {{- $bucket := "not counted" -}}
 {{- if $e.counted -}}
-{{- if ge $r $natsReplicas -}}
+{{- if ge $budgetR $natsReplicas -}}
 {{- $full = add $full $mb -}}
 {{- $bucket = "full" -}}
 {{- else -}}
-{{- $spread = add $spread (mul $mb $r) -}}
+{{- $spread = add $spread (mul $mb $budgetR) -}}
 {{- if gt $mb $largest -}}{{- $largest = $mb -}}{{- end -}}
 {{- $bucket = "spread" -}}
 {{- end -}}
-{{- $lines = append $lines (printf "%s: %d bytes (%.2f GiB) x R%d%s, %s [%s]" $e.stream $mb (divf $mb 1073741824) $r $capNote $bucket $src) -}}
+{{- $lines = append $lines (printf "%s: %d bytes (%.2f GiB) x R%d%s, %s [%s]" $e.stream $mb (divf $mb 1073741824) $budgetR $capNote $bucket $src) -}}
 {{- end -}}
 {{- $_ := set $sizes $e.id (dict "stream" $e.stream "maxBytes" (printf "%d" $mb) "replicas" (printf "%d" $r) "source" $src "bucket" $bucket) -}}
 {{- end -}}

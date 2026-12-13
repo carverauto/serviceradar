@@ -349,7 +349,7 @@ func TestNewPushLoopInstallsAWXCallbackEnvelopeResolver(t *testing.T) {
 	}
 	gateway := agentgateway.NewGatewayClient("127.0.0.1:50051", nil, logger.NewTestLogger())
 
-	_ = NewPushLoop(server, gateway, time.Second, logger.NewTestLogger())
+	_ = newTestPushLoop(t, server, gateway, time.Second, logger.NewTestLogger())
 
 	installed := manager.awxCallbackCredentialEnvelopeResolver()
 	resolver, ok := installed.(*controlPlaneAutomationLaunchEnvelopeResolver)

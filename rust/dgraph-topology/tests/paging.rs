@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dgraph_topology::{EdgeKind, EdgeWrite, TopologyClient};
+use dgraph_topology::{DeviceWrite, EdgeKind, EdgeWrite, InterfaceWrite, TopologyClient};
 use proto_dgraph::api;
 use proto_dgraph::api::dgraph_server::{Dgraph, DgraphServer};
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ const SNAPSHOT: u64 = 73;
 enum Block {
     Nodes,
     Edges,
+    Egress,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -47,15 +48,22 @@ struct PageCall {
     bytes: usize,
 }
 
+type RecordedMutation = (String, Value, Value);
+type MutationBatch = (String, Vec<RecordedMutation>);
+
 #[derive(Default)]
 struct Fixture {
     nodes: Vec<Value>,
     edges: Vec<Value>,
+    /// Stored `EGRESSES_TO` edges, current and stale.
+    egress: Vec<Value>,
     fault: Option<Fault>,
     calls: Vec<PageCall>,
     queries: Vec<String>,
     mutations: Vec<Value>,
     mutation_contracts: Vec<(String, String, Value)>,
+    allow_multi_mutation: bool,
+    mutation_batches: Vec<MutationBatch>,
     mutation_response: Value,
     snapshot_established: bool,
     faults_delivered: usize,
@@ -101,11 +109,35 @@ impl Fixture {
 
     fn query(&mut self, request: api::Request) -> Result<api::Response, Status> {
         if !request.mutations.is_empty() {
-            if request.read_only || request.mutations.len() != 1 {
+            if request.read_only || (!self.allow_multi_mutation && request.mutations.len() != 1) {
                 return self.violation("edge upsert must use one write mutation");
             }
             if request.query.contains("aged as uid") {
                 return self.age(&request);
+            }
+            if self.allow_multi_mutation {
+                let mut batch = Vec::with_capacity(request.mutations.len());
+                for mutation in &request.mutations {
+                    let set = if mutation.set_json.is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_slice(&mutation.set_json)
+                            .map_err(|err| Status::invalid_argument(err.to_string()))?
+                    };
+                    let delete = if mutation.delete_json.is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_slice(&mutation.delete_json)
+                            .map_err(|err| Status::invalid_argument(err.to_string()))?
+                    };
+                    batch.push((mutation.cond.clone(), set, delete));
+                }
+                self.mutation_batches.push((request.query, batch));
+                return Ok(api::Response {
+                    json: serde_json::to_vec(&self.mutation_response()).expect("mutation response"),
+                    txn: Some(api::TxnContext::default()),
+                    ..Default::default()
+                });
             }
             let mutation = &request.mutations[0];
             self.mutations.push(
@@ -153,6 +185,8 @@ impl Fixture {
             Block::Nodes
         } else if query.contains("type(TopologyEdge)") {
             Block::Edges
+        } else if query.contains(r#"(func:eq(topo.kind,"EGRESSES_TO")"#) {
+            Block::Egress
         } else {
             return self.violation("unexpected source query type");
         };
@@ -173,10 +207,14 @@ impl Fixture {
         let source = match block {
             Block::Nodes => &self.nodes,
             Block::Edges => &self.edges,
+            Block::Egress => &self.egress,
         };
+        let current_only =
+            block == Block::Egress && query.contains("@filter(NOTeq(topo.stale,true))");
         let mut rows: Vec<Value> = source
             .iter()
             .filter(|row| uid(row["uid"].as_str().expect("fixture UID")) > after)
+            .filter(|row| !current_only || row["topo.stale"] != json!(true))
             .take(first)
             .cloned()
             .collect();
@@ -199,7 +237,7 @@ impl Fixture {
             }
         }
 
-        let active_fault = self.fault.filter(|_| block == Block::Edges && after > 0);
+        let active_fault = self.fault.filter(|_| block != Block::Nodes && after > 0);
         let mut context = Some(api::TxnContext {
             start_ts: SNAPSHOT,
             ..Default::default()
@@ -506,6 +544,385 @@ async fn hosted_replacement_rejects_missing_or_ambiguous_endpoint_identities() {
         .with_last_seen("2030-02-03T04:05:06Z");
         assert!(server.client.replace_hosted_edge(&edge).await.is_err());
     }
+}
+
+#[tokio::test]
+async fn hosted_containment_batch_dedupes_hosts_and_guards_deletes() {
+    let server = RunningServer::start(Fixture {
+        allow_multi_mutation: true,
+        mutation_response: json!({
+            "src0": [{"uid": "0x1"}],
+            "src1": [{"uid": "0x2"}],
+            "host0": [{"uid": "0x10"}]
+        }),
+        ..Fixture::default()
+    })
+    .await;
+
+    let make_edge = |guest: &str, host: &str, ts: &str| {
+        EdgeWrite::new(
+            guest,
+            host,
+            EdgeKind::HostedOn,
+            "virtualization_inventory",
+            "hosted-virtual",
+            "hypervisor_enrichment_v1",
+        )
+        .with_last_seen(ts)
+    };
+
+    // Guest A repeats with an older timestamp after a newer one: newest must win.
+    // Both guests share the same host, which must be queried once as host0.
+    let edges = vec![
+        make_edge(
+            "sr:guest-a.example.test",
+            "sr:host-1.example.test",
+            "2030-02-03T05:00:00Z",
+        ),
+        make_edge(
+            "sr:guest-a.example.test",
+            "sr:host-stale.example.test",
+            "2030-02-03T04:00:00Z",
+        ),
+        make_edge(
+            "sr:guest-b.example.test",
+            "sr:host-1.example.test",
+            "2030-02-03T05:00:00Z",
+        ),
+    ];
+
+    server
+        .client
+        .replace_hosted_containment_edges(&edges)
+        .await
+        .expect("batched hosted+contained replacement");
+
+    let fixture = server.fixture.lock().expect("fixture lock");
+    assert_eq!(fixture.mutation_batches.len(), 1, "one txn for the chunk");
+    let (query, batch) = &fixture.mutation_batches[0];
+    assert!(
+        query.contains("host0(func: eq(device.id, \"sr:host-1.example.test\"))"),
+        "{query}"
+    );
+    assert!(
+        !query.contains("host1("),
+        "shared host should be looked up once: {query}"
+    );
+    assert!(
+        !query.contains("sr:host-stale.example.test"),
+        "older duplicate guest must be dropped: {query}"
+    );
+    assert!(
+        query.contains("src0(func: eq(device.id, \"sr:guest-a.example.test\"))"),
+        "{query}"
+    );
+    assert!(
+        query.contains("src1(func: eq(device.id, \"sr:guest-b.example.test\"))"),
+        "{query}"
+    );
+    assert_eq!(
+        batch.len(),
+        12,
+        "6 guarded mutations per unique guest (3 HOSTED_ON + 3 CONTAINS)"
+    );
+
+    // Every delete entry must guard its exact uid(var) target with gt(len(var), 0)
+    // so empty variables never trigger blank-node UID allocations.
+    let mut guarded_deletes = 0usize;
+    for (cond, _set, delete) in batch {
+        if delete == &json!({}) {
+            continue;
+        }
+        let entries: Vec<&Value> = match delete {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(_) => vec![delete],
+            other => panic!("unexpected delete payload shape: {other}"),
+        };
+        assert!(
+            !entries.is_empty(),
+            "delete payload must name at least one target: cond={cond}"
+        );
+        let inner = cond
+            .strip_prefix("@if(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("expected @if(...) condition, got {cond}"));
+        let conjuncts: Vec<&str> = inner.split(" AND ").map(str::trim).collect();
+        for entry in entries {
+            let uid = entry["uid"]
+                .as_str()
+                .expect("delete target must carry a uid reference");
+            let var = uid
+                .strip_prefix("uid(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| panic!("expected uid(<var>) delete target, got {uid}"));
+            let expected_guard = format!("gt(len({var}), 0)");
+            assert!(
+                conjuncts.contains(&expected_guard.as_str()),
+                "delete mutation must guard {var} with {expected_guard}: cond={cond} delete={delete}"
+            );
+            assert!(
+                query.contains(&format!("{var} as uid")),
+                "delete variable {var} must be bound in query: {query}"
+            );
+            guarded_deletes += 1;
+        }
+    }
+    assert_eq!(
+        guarded_deletes, 8,
+        "each of the 2 unique guests has 2 HOSTED_ON and 2 CONTAINS delete mutations"
+    );
+    assert_eq!(batch[0].1["topo.kind"], "HOSTED_ON");
+    assert_eq!(
+        batch[0].2,
+        json!({}),
+        "same-host/create mutation has no delete_json"
+    );
+    assert_eq!(batch[3].1["topo.kind"], "CONTAINS");
+    assert_eq!(
+        batch[3].2,
+        json!({}),
+        "same-host/create CONTAINS mutation has no delete_json"
+    );
+}
+
+#[tokio::test]
+async fn hosted_containment_batch_rejects_missing_or_ambiguous_endpoints() {
+    for response in [
+        json!({"src0": [], "host0": [{"uid": "0x10"}]}),
+        json!({"src0": [{"uid": "0x1"}], "host0": [{"uid": "0x10"}, {"uid": "0x11"}]}),
+    ] {
+        let server = RunningServer::start(Fixture {
+            allow_multi_mutation: true,
+            mutation_response: response,
+            ..Fixture::default()
+        })
+        .await;
+        let edge = EdgeWrite::new(
+            "sr:guest.example.test",
+            "sr:host.example.test",
+            EdgeKind::HostedOn,
+            "virtualization_inventory",
+            "hosted-virtual",
+            "hypervisor_enrichment_v1",
+        )
+        .with_last_seen("2030-02-03T04:05:06Z");
+        assert!(
+            server
+                .client
+                .replace_hosted_containment_edges(&[edge])
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn hosted_containment_batch_chunks_at_50_breaks_ties_last_wins_and_guards_invalid_batches() {
+    let mut response = serde_json::Map::new();
+    for index in 0..50 {
+        response.insert(
+            format!("src{index}"),
+            json!([{"uid": format!("0x{:x}", index + 1)}]),
+        );
+    }
+    response.insert("host0".to_owned(), json!([{"uid": "0x100"}]));
+    response.insert("host1".to_owned(), json!([{"uid": "0x101"}]));
+
+    let server = RunningServer::start(Fixture {
+        allow_multi_mutation: true,
+        mutation_response: Value::Object(response),
+        ..Fixture::default()
+    })
+    .await;
+
+    let make_edge = |guest: &str, host: &str, ts: &str| {
+        EdgeWrite::new(
+            guest,
+            host,
+            EdgeKind::HostedOn,
+            "virtualization_inventory",
+            "hosted-virtual",
+            "hypervisor_enrichment_v1",
+        )
+        .with_last_seen(ts)
+    };
+
+    // Empty batch is a zero-RPC no-op.
+    server
+        .client
+        .replace_hosted_containment_edges(&[])
+        .await
+        .expect("empty hosted batch");
+    assert!(
+        server
+            .fixture
+            .lock()
+            .expect("fixture lock")
+            .mutation_batches
+            .is_empty(),
+        "empty batch must send zero Dgraph RPCs"
+    );
+
+    // An invalid edge anywhere in the batch fails validation before any RPC is sent.
+    let invalid_batch = vec![
+        make_edge(
+            "sr:guest-valid.example.test",
+            "sr:host-a.example.test",
+            "2030-02-03T05:00:00Z",
+        ),
+        make_edge(
+            "sr:guest-self.example.test",
+            "sr:guest-self.example.test",
+            "2030-02-03T05:00:00Z",
+        ),
+    ];
+    assert!(
+        server
+            .client
+            .replace_hosted_containment_edges(&invalid_batch)
+            .await
+            .is_err()
+    );
+    assert!(
+        server
+            .fixture
+            .lock()
+            .expect("fixture lock")
+            .mutation_batches
+            .is_empty(),
+        "invalid batch must fail before writing any chunk"
+    );
+
+    // 62 unique guests on 2 shared hosts (matching demo scale), plus:
+    // - guest 0 repeated with an equal instant in a different timezone offset: last entry wins;
+    // - guest 1 repeated with an older observation before a newer one: newer entry wins.
+    let mut edges = Vec::with_capacity(64);
+    edges.push(make_edge(
+        "sr:guest-00.example.test",
+        "sr:host-tie-loser.example.test",
+        "2030-02-03T05:00:00Z",
+    ));
+    edges.push(make_edge(
+        "sr:guest-01.example.test",
+        "sr:host-older-loser.example.test",
+        "2030-02-03T04:00:00Z",
+    ));
+    for index in 0..62 {
+        let host = if index % 2 == 0 {
+            "sr:host-a.example.test"
+        } else {
+            "sr:host-b.example.test"
+        };
+        let ts = if index == 0 {
+            "2030-02-03T07:00:00+02:00"
+        } else {
+            "2030-02-03T05:00:00Z"
+        };
+        edges.push(make_edge(
+            &format!("sr:guest-{index:02}.example.test"),
+            host,
+            ts,
+        ));
+    }
+
+    server
+        .client
+        .replace_hosted_containment_edges(&edges)
+        .await
+        .expect("62-guest chunked hosted+contained replacement");
+
+    let fixture = server.fixture.lock().expect("fixture lock");
+    assert_eq!(
+        fixture.mutation_batches.len(),
+        2,
+        "62 unique guests must split into 2 transactions (50 + 12)"
+    );
+    assert_eq!(
+        fixture.mutation_batches[0].1.len(),
+        50 * 6,
+        "first chunk carries 50 guests x 6 guarded mutations"
+    );
+    assert_eq!(
+        fixture.mutation_batches[1].1.len(),
+        12 * 6,
+        "second chunk carries remaining 12 guests x 6 guarded mutations"
+    );
+
+    let (chunk0_query, _) = &fixture.mutation_batches[0];
+    let (chunk1_query, _) = &fixture.mutation_batches[1];
+    assert!(chunk0_query.contains("src49(") && !chunk0_query.contains("src50("));
+    assert!(chunk1_query.contains("src11(") && !chunk1_query.contains("src12("));
+    for (query, _) in &fixture.mutation_batches {
+        assert!(
+            !query.contains("sr:host-tie-loser.example.test"),
+            "equal-timestamp duplicate must keep the last entry: {query}"
+        );
+        assert!(
+            !query.contains("sr:host-older-loser.example.test"),
+            "older duplicate before newer must be dropped: {query}"
+        );
+        assert!(
+            !query.contains("host2("),
+            "only the two winning shared hosts should be queried per chunk: {query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn upsert_device_graphs_skips_existing_id_only_devices() {
+    let server = RunningServer::start(Fixture {
+        allow_multi_mutation: true,
+        mutation_response: json!({
+            "dev0": [{"uid": "0x1"}],
+            "dev1": [{"uid": "0x2"}],
+            "dev2": [{"uid": "0x3"}],
+            "dev3": [{"uid": "0x4"}, {"uid": "0x5"}]
+        }),
+        ..Fixture::default()
+    })
+    .await;
+
+    let devices = [
+        DeviceWrite::new("sr:bare.example.test"),
+        DeviceWrite::new("sr:with-ip.example.test").with_ip("192.0.2.10"),
+        DeviceWrite::new("sr:with-iface.example.test"),
+        DeviceWrite::new("sr:ambiguous-bare.example.test"),
+    ];
+    let interfaces = [InterfaceWrite::new(
+        "sr:with-iface.example.test/eth0",
+        "sr:with-iface.example.test",
+    )];
+
+    let skipped = server
+        .client
+        .upsert_device_graphs(&devices, &interfaces)
+        .await
+        .expect("device graph batch");
+    assert_eq!(
+        skipped,
+        vec!["sr:ambiguous-bare.example.test".to_owned()],
+        "ambiguous id-only device must still be reported as skipped"
+    );
+
+    let fixture = server.fixture.lock().expect("fixture lock");
+    let (_query, batch) = &fixture.mutation_batches[0];
+    assert_eq!(
+        batch[0].0, "@if(eq(len(dv0), 0))",
+        "id-only device with no interfaces skips rewrite when present"
+    );
+    assert_eq!(
+        batch[1].0, "@if(le(len(dv1), 1))",
+        "device with attributes updates when present"
+    );
+    assert_eq!(
+        batch[2].0, "@if(le(len(dv2), 1))",
+        "device with interfaces updates when present"
+    );
+    assert_eq!(
+        batch[3].0, "@if(eq(len(dv3), 0))",
+        "ambiguous id-only device also uses create-if-missing guard"
+    );
 }
 
 fn argument(
@@ -1601,4 +2018,200 @@ fn unsupported<T>() -> Result<Response<T>, Status> {
     Err(Status::unimplemented(
         "not a canonical read protocol operation",
     ))
+}
+
+#[tokio::test]
+async fn bulk_writes_keep_every_indexed_learned_port_readable() {
+    use dgraph_topology::{EdgeKind, EdgeWrite};
+
+    let seen = "2030-01-02T00:00:00Z";
+    for (kind, name) in [EdgeKind::AttachedTo, EdgeKind::InferredTo]
+        .into_iter()
+        .flat_map(|kind| ["", "lan1"].map(|name| (kind, name)))
+    {
+        let reports = [31, 32].map(|index| {
+            EdgeWrite::mapper_evidence(
+                "sr:ochre.example.test",
+                "sr:jade.example.test",
+                kind,
+                "SNMP-L2",
+                "inferred-segment",
+            )
+            .with_interfaces(name, index, "02:00:00:00:85:45", 0)
+            .with_last_seen(seen)
+        });
+        let one = json!([{"uid": "0x1"}]);
+        let writer = RunningServer::start(Fixture {
+            allow_multi_mutation: true,
+            mutation_response: json!({"src0": one, "dst0": one, "src1": one, "dst1": one}),
+            ..Default::default()
+        })
+        .await;
+        let [first, second] = &reports;
+        for batch in [
+            [first.clone(), second.clone(), first.clone()],
+            [second.clone(), first.clone(), second.clone()],
+        ] {
+            let skipped = writer.client.upsert_edges(&batch).await.expect("upsert");
+            assert!(skipped.is_empty());
+        }
+        let mut stored = std::collections::BTreeMap::new();
+        for (_, batch) in &writer
+            .fixture
+            .lock()
+            .expect("fixture lock")
+            .mutation_batches
+        {
+            assert_eq!(batch.len(), 2);
+            for (_, node, _) in batch {
+                let mut row = node.clone();
+                row["topo.src"] = json!([{"device.id": "sr:ochre.example.test"}]);
+                row["topo.dst"] = json!([{"device.id": "sr:jade.example.test"}]);
+                stored.insert(row["topo.link_key"].to_string(), row);
+            }
+        }
+        let edges = stored
+            .into_values()
+            .enumerate()
+            .map(|(i, mut row)| {
+                row["uid"] = json!(format!("{:#x}", i + 1));
+                row
+            })
+            .collect();
+        let reader = RunningServer::start(Fixture {
+            edges,
+            ..Default::default()
+        })
+        .await;
+        let view = reader
+            .client
+            .query_topology_view("2030-01-01T00:00:00Z")
+            .await
+            .expect("view");
+        let ports: Vec<_> = view
+            .edges()
+            .iter()
+            .map(|edge| {
+                (
+                    edge.kind().to_owned(),
+                    edge.edge().local_if_index_ab(),
+                    edge.edge().local_if_name_ab().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            ports,
+            [
+                (kind.as_str().to_owned(), 31, name.to_owned()),
+                (kind.as_str().to_owned(), 32, name.to_owned()),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn topology_view_reads_every_current_egress_claim_or_fails() {
+    let port = |index: usize| {
+        json!({
+            "uid": format!("{:#x}", 4096 + index),
+            "topo.kind": "EGRESSES_TO",
+            "topo.if_name_ab": format!("wan{index}"),
+            "topo.if_index_ab": index,
+            "topo.src": [{"uid": "0x1", "device.id": "sr:edge-1.example.test"}],
+            "topo.dst": [{"uid": "0x2", "ext.id": "asn:64501", "ext.kind": "ASN"}]
+        })
+    };
+    let with = |index: usize, key: &str, value: Value| {
+        let mut row = port(index);
+        row[key] = value;
+        row
+    };
+    let mut egress: Vec<_> = (1..=600).map(port).collect();
+    let mut repeated = port(600);
+    repeated["uid"] = json!(format!("{:#x}", 4096 + 601));
+    egress.extend([
+        repeated,
+        with(602, "topo.stale", json!(true)),
+        with(
+            603,
+            "topo.src",
+            json!([{"uid": "0x1", "device.id": "sr:edge-1.example.test", "ext.stale": true}]),
+        ),
+        with(
+            604,
+            "topo.src",
+            json!([{"uid": "0x2", "ext.id": "asn:64501"}]),
+        ),
+        with(
+            605,
+            "topo.dst",
+            json!([{"uid": "0x3", "prefix.cidr": "198.51.100.0/24", "ext.stale": true}]),
+        ),
+        with(606, "topo.dst", json!([{"uid": "0x4"}])),
+    ]);
+    let fixture = |fault| Fixture {
+        nodes: vec![device(1)],
+        edges: vec![json!({
+            "uid": "0x10",
+            "topo.kind": "CANONICAL_TOPOLOGY",
+            "topo.link_key": "invented-cable",
+            "topo.src": [{"device.id": "sr:edge-1.example.test"}],
+            "topo.dst": [{"device.id": "sr:core-1.example.test"}]
+        })],
+        egress: egress.clone(),
+        fault,
+        ..Default::default()
+    };
+
+    let server = RunningServer::start(fixture(None)).await;
+    let view = server
+        .client
+        .query_topology_view("2030-01-01T00:00:00Z")
+        .await
+        .expect("complete view");
+    let expected: BTreeSet<_> = (1..=600)
+        .map(|index| (index, "asn:64501"))
+        .chain([(605, "198.51.100.0/24"), (606, "0x4")])
+        .collect();
+    assert_eq!(view.egress_claims().len(), expected.len());
+    assert_eq!(
+        view.egress_claims()
+            .iter()
+            .map(|claim| {
+                let index = claim.if_index.expect("claimed index");
+                assert_eq!(claim.src_id, "sr:edge-1.example.test");
+                assert_eq!(claim.if_name, Some(format!("wan{index}")));
+                (index, claim.dst_id.as_str())
+            })
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+    assert_eq!(view.nodes().len(), 1);
+    assert_eq!(view.edges().len(), 1);
+    {
+        let fixture = server.fixture.lock().expect("fixture lock");
+        fixture.assert_protocol();
+        let pages = fixture
+            .calls
+            .iter()
+            .filter(|call| call.block == Block::Egress);
+        assert_eq!(pages.count(), 3);
+    }
+
+    for fault in [
+        Fault::MissingBlock,
+        Fault::ChangedTimestamp,
+        Fault::ServerFailure,
+    ] {
+        let server = RunningServer::start(fixture(Some(fault))).await;
+        let result = server
+            .client
+            .query_topology_view("2030-01-01T00:00:00Z")
+            .await;
+        assert!(result.is_err(), "{fault:?}");
+        let fixture = server.fixture.lock().expect("fixture lock");
+        assert_eq!(fixture.faults_delivered, 1, "{fault:?}");
+        let last = fixture.calls.last().expect("a faulted page");
+        assert_eq!(last.block, Block::Egress, "{fault:?}");
+    }
 }

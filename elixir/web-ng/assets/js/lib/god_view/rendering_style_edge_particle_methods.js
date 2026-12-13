@@ -51,10 +51,20 @@ export const godViewRenderingStyleEdgeParticleMethods = {
       const baseline = 1.05 + Math.min(1.0, Math.log10(Math.max(1, edge.weight || 1)) * 0.7)
       const trafficSignal = cap > 0 ? utilization : bpsSignal
       const intensity = Math.max(0.9, (baseline * 0.45) + (trafficSignal * 3.0))
-      const abWeight = totalDirectionalPps > 0 ? (ppsAb / Math.max(1, totalDirectionalPps))
-        : (totalDirectionalBps > 0 ? (bpsAb / Math.max(1, totalDirectionalBps)) : 1.0)
-      const baWeight = totalDirectionalPps > 0 ? (ppsBa / Math.max(1, totalDirectionalPps))
-        : (totalDirectionalBps > 0 ? (bpsBa / Math.max(1, totalDirectionalBps)) : 0.0)
+      const mixedUnits = (ppsAb > 0 && ppsBa === 0 && bpsBa > 0) || (ppsBa > 0 && ppsAb === 0 && bpsAb > 0)
+      let abWeight = 1
+      let baWeight = 0
+      if (totalDirectionalPps > 0 && !mixedUnits) {
+        abWeight = ppsAb / Math.max(1, totalDirectionalPps)
+        baWeight = ppsBa / Math.max(1, totalDirectionalPps)
+      } else if (mixedUnits && (bpsAb === 0 || bpsBa === 0)) {
+        // Both directions have traffic, but packets and bits cannot define a ratio.
+        abWeight = 0.5
+        baWeight = 0.5
+      } else if (totalDirectionalBps > 0) {
+        abWeight = bpsAb / Math.max(1, totalDirectionalBps)
+        baWeight = bpsBa / Math.max(1, totalDirectionalBps)
+      }
       const baseSpeed = Math.min(0.11, 0.045 + (intensity * 0.014))
       const tubeWidth = typeof this.edgeWidthPixels === "function" ? this.edgeWidthPixels(cap, pps, bps) : 3.2
       const laneSeparation = Math.max(0.35, Math.min(2.6, tubeWidth * 0.22))

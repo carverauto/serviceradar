@@ -103,7 +103,7 @@ func TestApplyConfigResponseMissingPluginSectionRevokesPriorAssignmentsBeforeAck
 			}
 			defer manager.unregisterStreamingExecution(executionID)
 
-			loop := NewPushLoop(&Server{
+			loop := newTestPushLoop(t, &Server{
 				config:        &ServerConfig{AgentID: "agent-plugin-downgrade"},
 				pluginManager: manager,
 			}, nil, 30*time.Second, logger.NewTestLogger())
@@ -144,7 +144,7 @@ func TestApplyConfigResponseMissingPluginSectionRevokesPriorAssignmentsBeforeAck
 // be evaluated and applied.
 func TestApplyConfigResponseBumblebeeTransientDefersWithoutSkippingLaterSections(t *testing.T) {
 	dir := t.TempDir()
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config: &ServerConfig{
 			AgentID: "agent-1",
 			Bumblebee: &BumblebeeStatusConfig{
@@ -227,7 +227,7 @@ func TestApplyConfigResponseTransientAddonFailureStillAppliesLaterSections(t *te
 func TestApplyConfigResponseNetprobeParseErrorCommitsAndReportsSection(t *testing.T) {
 	netprobeSidecar := agentnetprobe.NewSidecar(agentnetprobe.SidecarConfig{Logger: zerolog.Nop()})
 	manager := &recordingSidecarLifecycleManager{}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config:          &ServerConfig{AgentID: "agent-1"},
 		netprobeSidecar: netprobeSidecar,
 		sidecarManager:  manager,
@@ -306,7 +306,7 @@ func TestApplyConfigResponseNetprobeParseErrorCommitsAndReportsSection(t *testin
 func TestApplyConfigResponsePermanentFailureNotReattemptedForIdenticalPayload(t *testing.T) {
 	netprobeSidecar := agentnetprobe.NewSidecar(agentnetprobe.SidecarConfig{Logger: zerolog.Nop()})
 	manager := &recordingSidecarLifecycleManager{}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config:          &ServerConfig{AgentID: "agent-1"},
 		netprobeSidecar: netprobeSidecar,
 		sidecarManager:  manager,
@@ -726,7 +726,7 @@ func osPackageSidecarAssignment(addonID, binaryPath string) *proto.AddonAssignme
 func newAddonManagerPushLoop(t *testing.T, manager agentaddon.AddonManager) *PushLoop {
 	t.Helper()
 
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config:       &ServerConfig{AgentID: "agent-test"},
 		addonManager: manager,
 	}, nil, 30*time.Second, logger.NewTestLogger())
@@ -1199,7 +1199,7 @@ func TestEscalatedSectionRetriesAfterLaterConfigHash(t *testing.T) {
 func TestNotModifiedRetriesCommittedBodyAfterDeferredVersion(t *testing.T) {
 	dir := t.TempDir()
 	manager := &gateAddonManager{fail: true}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config: &ServerConfig{
 			AgentID: "agent-test",
 			Bumblebee: &BumblebeeStatusConfig{
@@ -1402,7 +1402,7 @@ func TestVisibilityEscalationRecoveryActivatesBlockedNetprobe(t *testing.T) {
 		startAttachErr: errStartAttachTest,
 	}
 	addons := &recordingAddonManager{}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config:          &ServerConfig{AgentID: "agent-test"},
 		addonManager:    addons,
 		netprobeSidecar: agentnetprobe.NewSidecar(agentnetprobe.SidecarConfig{Logger: zerolog.Nop()}),
@@ -1522,7 +1522,7 @@ func TestMismatchedVisibilityFailureBlocksNetprobeOnAddonRetry(t *testing.T) {
 		startAttachErr: errStartAttachTest,
 	}
 	manager := &gateAddonManager{fail: true}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config:          &ServerConfig{AgentID: "agent-test"},
 		addonManager:    manager,
 		netprobeSidecar: agentnetprobe.NewSidecar(agentnetprobe.SidecarConfig{Logger: zerolog.Nop()}),
@@ -1793,7 +1793,7 @@ func TestBlockedNetprobeKeepsEscalatedAddonFailure(t *testing.T) {
 			ConfigPath: filepath.Join(dir, "netprobe.json"),
 		}},
 	}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config: &ServerConfig{AgentID: "agent-test"},
 		addonManager: agentaddon.NewManager(agentaddon.Config{
 			RuntimeDir: filepath.Join(dir, "addons"),
@@ -1877,7 +1877,7 @@ func TestMatchingTransientAddonCommitsWhenVisibilityEscalates(t *testing.T) {
 			ConfigPath: filepath.Join(dir, "netprobe.json"),
 		}},
 	}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config: &ServerConfig{AgentID: "agent-test"},
 		addonManager: agentaddon.NewManager(agentaddon.Config{
 			RuntimeDir: filepath.Join(dir, "addons"),
@@ -1968,7 +1968,7 @@ func TestChangedAddonPayloadCommitsWhenVisibilityEscalates(t *testing.T) {
 			ConfigPath: configPath,
 		}},
 	}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config: &ServerConfig{AgentID: "agent-test"},
 		addonManager: agentaddon.NewManager(agentaddon.Config{
 			RuntimeDir: filepath.Join(dir, "addons"),
@@ -2069,7 +2069,7 @@ func openPostCommitAddonTransient(t *testing.T) (*PushLoop, *gateAddonManager, *
 		startAttachErr: errStartAttachTest,
 	}
 	manager := &gateAddonManager{}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config:          &ServerConfig{AgentID: "agent-test"},
 		addonManager:    manager,
 		netprobeSidecar: agentnetprobe.NewSidecar(agentnetprobe.SidecarConfig{Logger: zerolog.Nop()}),
@@ -2139,7 +2139,7 @@ func openPostCommitAddonTransient(t *testing.T) (*PushLoop, *gateAddonManager, *
 func TestPostCommitAddonTransientRetriesUntilSuccess(t *testing.T) {
 	dir := t.TempDir()
 	manager := &gateAddonManager{}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config: &ServerConfig{
 			AgentID: "agent-test",
 			Bumblebee: &BumblebeeStatusConfig{
@@ -2471,7 +2471,7 @@ func TestTransientVisibilityFailureEscalatesAndCommitsWhenUnrelatedAddonUpdates(
 		startAttachErr: errStartAttachTest,
 	}
 	addons := &recordingAddonManager{}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config:          &ServerConfig{AgentID: "agent-test"},
 		addonManager:    addons,
 		netprobeSidecar: agentnetprobe.NewSidecar(agentnetprobe.SidecarConfig{Logger: zerolog.Nop()}),
@@ -2536,7 +2536,7 @@ func TestFailingConfigSectionReportedInAgentStatusWithReason(t *testing.T) {
 		}},
 		startAttachErr: errStartAttachTest,
 	}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config: &ServerConfig{
 			AgentID: "agent-test",
 			Bumblebee: &BumblebeeStatusConfig{

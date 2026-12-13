@@ -95,8 +95,8 @@ func durablePublishSubjects() []string {
 // Subjects core publishes besides the durable ones, the edge-record
 // projectors' republish targets among them (MetricsBatchProjection's
 // metrics.<family>.<type>.<name>, so a sweep summary is
-// metrics.sweep.sweep.<name>; TelemetryBatch; OtlpRelay; the edge-record dead
-// letter).
+// metrics.sweep.sweep.<name>; TelemetryBatch; OtlpRelay; AddonRecord's
+// addons.records.<addon_id>.v1; the edge-record dead letter).
 func coreAllowedSubjects() []string {
 	return []string{
 		"scans.results.run01",
@@ -115,6 +115,7 @@ func coreAllowedSubjects() []string {
 		"logs.otel",
 		"otel.metrics.raw",
 		"otel.metrics.derived",
+		"addons.records.ref-addon.v1",
 		"telemetry.edge-record-dlq.v1.bulk.synthetic",
 		"vulnerability.assessment.transitions.7",
 		"metrics.exposure_transitions",

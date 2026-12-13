@@ -28,7 +28,7 @@ import (
 )
 
 func TestEndpointInventoryForceFreshSingleFlight(t *testing.T) {
-	pl := NewPushLoop(&Server{}, nil, 0, nil)
+	pl := newTestPushLoop(t, &Server{}, nil, 0, nil)
 
 	if !pl.tryAcquireEndpointInventoryFreshScanSlot() {
 		t.Fatal("first endpoint inventory force-fresh slot acquisition failed")

@@ -456,8 +456,21 @@ trace layout from both trace tables:
   Summaries expire by that day under the `traces` retention. A summary can
   expire before some of its spans.
 - **Legacy.** A warehouse that already applied the earlier trace schema stays
-  on that layout, even if its trace tables are empty. The summary worker
-  prunes its single summary row per trace according to the `traces` retention.
+  on that layout across restarts and upgrades, even if its trace tables are
+  empty. The summary worker prunes its single summary row per trace according
+  to the `traces` retention. Operators can convert an existing legacy warehouse
+  to the partitioned layout online by enqueueing
+  `ServiceRadar.Jobs.MigrateStarRocksTraceTablesWorker.enqueue/1` (runs in the
+  background on the Oban `:maintenance` queue, off pod startup). The migration
+  copies in-retention spans and derives partitioned summaries into staging
+  tables while legacy tables continue serving, takes a bounded writer pause
+  (default 15 seconds, during which JetStream retains and redelivers incoming
+  spans with backoff) to run the final catch-up and two-step atomic swap,
+  invalidates cached layout state across cluster nodes, restores
+  `traces_stats_5m` and `spans_red_1h`, applies `traces` retention to
+  `otel_trace_summaries`, and drops the legacy staging tables. If draining or
+  final catch-up exceeds the pause bound, it aborts without swapping and
+  resumes writers immediately so a later run can resume from warehouse state.
 
 The JSON:API summary index uses the trace ID as the resource ID. On the
 partitioned layout it returns the newest matching summary for each trace,

@@ -12,6 +12,54 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSysmonNetworkPointIdentity(t *testing.T) {
+	t.Parallel()
+
+	for _, index := range []int32{0, 19} {
+		sample := &sysmon.MetricSample{Network: []sysmon.NetworkMetric{{
+			Interface: "uplink0", IfIndex: index, BytesSent: 811, BytesRecv: 940, PacketsSent: 8, PacketsRecv: 4,
+		}}}
+		points := sysmonNetworkMetrics(sample, 123)
+		require.Len(t, points, 4)
+		metrics := map[string]float64{}
+		for _, m := range points {
+			require.Len(t, m.Points, 1)
+			point := m.Points[0]
+			require.Equal(t, index, point.IfIndex)
+			require.Equal(t, "uplink0", entry(point.Attributes, "interface"))
+			require.Equal(t, "sysmon.network", m.MetricType)
+			require.Equal(t, uint32(64), m.CounterWidth)
+			require.True(t, m.IsMonotonic)
+			metrics[m.Name] = point.Value
+		}
+		require.Equal(t, map[string]float64{
+			"network.bytes_sent": 811, "network.bytes_recv": 940,
+			"network.packets_sent": 8, "network.packets_recv": 4,
+		}, metrics)
+	}
+}
+
+func TestSysmonNetworkPointInventory(t *testing.T) {
+	t.Parallel()
+	sample := &sysmon.MetricSample{Network: []sysmon.NetworkMetric{{
+		Interface: "port-b", IfIndex: 31, Kind: "physical", OperState: "up", MAC: "02:00:00:00:00:72",
+	}}}
+	points := sysmonNetworkMetrics(sample, 123)
+	require.Len(t, points, 4)
+	for _, metric := range points {
+		p := metric.Points[0]
+		require.Len(t, p.Attributes, 1)
+		require.Equal(t, "port-b", entry(p.Attributes, "interface"))
+		if metric.Name == "network.bytes_recv" {
+			require.Equal(t, "physical", entry(p.Metadata, "interface_kind"))
+			require.Equal(t, "up", entry(p.Metadata, "oper_state"))
+			require.Equal(t, "02:00:00:00:00:72", entry(p.Metadata, "interface_mac"))
+		} else {
+			require.Empty(t, p.Metadata)
+		}
+	}
+}
+
 func TestBuildSysmonMetricBatch(t *testing.T) {
 	t.Parallel()
 

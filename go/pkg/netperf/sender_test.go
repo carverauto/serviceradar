@@ -349,6 +349,148 @@ func TestSenderBusyExhaustedSetsRetryAfterWithoutFalseFailure(t *testing.T) {
 	require.Equal(t, int32(2), stub.calls.Load())
 }
 
+// lateAnswerPeerServer accepts a session but answers only once the test lets it,
+// and records which sessions are closed.
+type lateAnswerPeerServer struct {
+	netperfpb.UnimplementedNetworkPerfPeerServiceServer
+	sessionID []byte
+	accepted  chan struct{}
+	answer    chan struct{}
+	closed    chan []byte
+}
+
+func (p *lateAnswerPeerServer) OpenSession(context.Context, *netperfpb.OpenSessionRequest) (*netperfpb.OpenSessionResponse, error) {
+	close(p.accepted)
+	<-p.answer
+	return &netperfpb.OpenSessionResponse{Accepted: true, SessionId: p.sessionID}, nil
+}
+
+func (p *lateAnswerPeerServer) CloseSession(_ context.Context, req *netperfpb.CloseSessionRequest) (*netperfpb.CloseSessionResponse, error) {
+	p.closed <- req.GetSessionId()
+	return &netperfpb.CloseSessionResponse{}, nil
+}
+
+// newSenderToPeer returns a Sender connected to responder over in-memory mTLS,
+// and a request for it.
+func newSenderToPeer(t *testing.T, responder netperfpb.NetworkPerfPeerServiceServer) (*Sender, TestRequest) {
+	t.Helper()
+
+	pki := newTestPKI(t)
+	creds, owned, err := buildServerTransportCredentials(pki.agentSecurity(t, "agent-hub-01", 310), nil, nil, logger.NewTestLogger())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if owned != nil {
+			_ = owned.Close()
+		}
+	})
+
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer(grpc.Creds(creds))
+	netperfpb.RegisterNetworkPerfPeerServiceServer(srv, responder)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	sender, err := NewSender(SenderConfig{
+		AgentID:     "agent-spoke-01",
+		PartitionID: "default",
+		Security:    pki.agentSecurity(t, "agent-spoke-01", 311),
+		Logger:      logger.NewTestLogger(),
+		DialContext: func(ctx context.Context, _ string) (net.Conn, error) {
+			return lis.DialContext(ctx)
+		},
+	})
+	require.NoError(t, err)
+
+	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x5b}, ed25519.SeedSize))
+	return sender, TestRequest{
+		TargetAddress:    "127.0.0.1",
+		ResponderAgentID: "agent-hub-01",
+		PolicyID:         "policy-loopback-1",
+		Protocol:         netperfpb.NetperfProtocol_NETPERF_PROTOCOL_TCP,
+		Direction:        netperfpb.NetperfDirection_NETPERF_DIRECTION_DOWNLOAD,
+		BandwidthBps:     1_000_000,
+		DurationSec:      5,
+		Parallel:         1,
+		Permit:           makeLoopbackPermit(t, priv, []byte("0123456789abcdef")),
+	}
+}
+
+// A responder reserves a session and its bandwidth when it accepts, and the
+// sender learns the session's ID only from the answer. A test canceled between
+// the two still closes the session, so a preempted test does not hold the
+// responder's capacity until the session expires.
+func TestSenderClosesASessionAcceptedWhileItWasCanceled(t *testing.T) {
+	t.Parallel()
+
+	const waitLimit = 30 * time.Second
+
+	responder := &lateAnswerPeerServer{
+		sessionID: bytes.Repeat([]byte{0x5a}, UDPSessionSize),
+		accepted:  make(chan struct{}),
+		answer:    make(chan struct{}, 1),
+		closed:    make(chan []byte, 1),
+	}
+	sender, req := newSenderToPeer(t, responder)
+	t.Cleanup(func() { close(responder.answer) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErr := make(chan error, 1)
+	go func() {
+		_, err := sender.RunTest(ctx, req)
+		runErr <- err
+	}()
+
+	select {
+	case <-responder.accepted:
+	case err := <-runErr:
+		t.Fatalf("the test ended before the responder accepted its session: %v", err)
+	case <-time.After(waitLimit):
+		t.Fatal("the responder never received OpenSession")
+	}
+	cancel()
+	responder.answer <- struct{}{}
+
+	select {
+	case err := <-runErr:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(waitLimit):
+		t.Fatal("the canceled test did not end")
+	}
+	select {
+	case id := <-responder.closed:
+		require.Equal(t, responder.sessionID, id)
+	default:
+		t.Fatal("the canceled test left its accepted session open on the responder")
+	}
+}
+
+func TestSenderCanceledBeforeItStartsOpensNoSession(t *testing.T) {
+	t.Parallel()
+
+	responder, sender, privateKey, keyID := setupLoopbackPair(t, 1)
+	addr, err := net.ResolveTCPAddr("tcp", responder.ListenAddr())
+	require.NoError(t, err)
+	req := TestRequest{
+		TargetAddress:    addr.IP.String(),
+		TargetPort:       uint32(addr.Port),
+		ResponderAgentID: "agent-hub-01",
+		PolicyID:         "policy-loopback-1",
+		Protocol:         netperfpb.NetperfProtocol_NETPERF_PROTOCOL_TCP,
+		Direction:        netperfpb.NetperfDirection_NETPERF_DIRECTION_DOWNLOAD,
+		BandwidthBps:     1_000_000,
+		DurationSec:      5,
+		Parallel:         1,
+		Permit:           makeLoopbackPermit(t, privateKey, keyID),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = sender.RunTest(ctx, req)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, responder.SnapshotMetrics().SessionsTotal)
+}
+
 func TestSenderUDPDownloadContextCancelAndResponderClose(t *testing.T) {
 	t.Parallel()
 

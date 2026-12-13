@@ -163,7 +163,8 @@ export const godViewLifecycleBootstrapStateDefaultsMethods = {
     // hidden, so this does not reintroduce the endpoint hairball.
     this.state.topologyLayers = {
       backbone: true,
-      inferred: false,
+      inferred: true,
+      last_known: false,
       endpoints: true,
       mtr_paths: true,
       horizon_egress: false,

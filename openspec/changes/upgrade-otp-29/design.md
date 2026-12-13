@@ -6,7 +6,7 @@ Use the immutable OTP 29.1.3 Ubuntu 24.04 archives from Hex for the Linux amd64 
 
 ## OpenSSL runtime layer
 
-The Ubuntu 24.04 OTP archive uses OpenSSL 3.0. Package the crypto NIF and callback from the matching OTP 29.1.3 Ubuntu 26.04 builds with Debian's OpenSSL 3.5.9 CLI, libraries, and legacy provider. The NIFs and OpenSSL libraries we package require glibc symbols available on Ubuntu 24.04. Keep the Ubuntu 24.04 BEAM executable and OTP applications and load the paired libraries from the release process's search path. The shared Elixir image rule adds this layer to each supported architecture. [Hex build recipe](https://github.com/hexpm/bob/blob/main/priv/scripts/otp/otp-ubuntu-24.04.dockerfile), [Debian OpenSSL source package](https://tracker.debian.org/pkg/openssl)
+The Ubuntu 24.04 OTP archive uses OpenSSL 3.0. Package the crypto NIF and callback from the matching OTP 29.1.3 Ubuntu 26.04 builds with Debian's OpenSSL 3.5.10 CLI, libraries, and legacy provider. The NIFs and OpenSSL libraries we package require glibc symbols available on Ubuntu 24.04. Keep the Ubuntu 24.04 BEAM executable and OTP applications and load the paired libraries from the release process's search path. The shared Elixir image rule adds this layer to each supported architecture. [Hex build recipe](https://github.com/hexpm/bob/blob/main/priv/scripts/otp/otp-ubuntu-24.04.dockerfile), [Debian OpenSSL source package](https://tracker.debian.org/pkg/openssl)
 
 ## Runtime qualification
 

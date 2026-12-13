@@ -501,6 +501,12 @@ spec:
         - name: SERVICERADAR_VANTAGE_RPC_ENABLED
           value: "true"
         {{- end }}
+        {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
+        - name: SERVICERADAR_RECORDING_EVIDENCE_ENABLED
+          value: "true"
+        - name: SERVICERADAR_RECORDING_EVIDENCE_PROFILE
+          value: {{ .Values.webNg.recordingEvidence.profile | quote }}
+        {{- end }}
         {{- if $agentReleasePublicKey }}
         - name: SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY
           value: {{ $agentReleasePublicKey | quote }}
@@ -846,9 +852,10 @@ spec:
         {{- end }}
         {{- end }}
         {{- include "serviceradar.graph.env" $ | nindent 8 }}
+        {{- $chartManagedEnv := list "SERVICERADAR_MCP_ENABLED" "SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED" "SERVICERADAR_MCP_REFRESH_TTL_SECONDS" "SERVICERADAR_TOPOLOGY_BITMAP_ENABLED" "SERVICERADAR_TOPOLOGY_BITMAP_TAG_KEYS" "SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX" "SERVICERADAR_RECORDING_EVIDENCE_ENABLED" "SERVICERADAR_RECORDING_EVIDENCE_PROFILE" }}
         {{- with .Values.webNg.extraEnv }}
         {{- range $name, $value := . }}
-        {{- if not (has $name (list "SERVICERADAR_MCP_ENABLED" "SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED" "SERVICERADAR_MCP_REFRESH_TTL_SECONDS" "SERVICERADAR_TOPOLOGY_BITMAP_ENABLED" "SERVICERADAR_TOPOLOGY_BITMAP_TAG_KEYS" "SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX")) }}
+        {{- if not (has $name $chartManagedEnv) }}
         - name: {{ $name | quote }}
           value: {{ $value | quote }}
         {{- end }}
@@ -856,7 +863,7 @@ spec:
         {{- end }}
         {{- with .Values.webNg.extraEnvValueFrom }}
         {{- range $name, $valueFrom := . }}
-        {{- if not (has $name (list "SERVICERADAR_MCP_ENABLED" "SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED" "SERVICERADAR_MCP_REFRESH_TTL_SECONDS" "SERVICERADAR_TOPOLOGY_BITMAP_ENABLED" "SERVICERADAR_TOPOLOGY_BITMAP_TAG_KEYS" "SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX")) }}
+        {{- if not (has $name $chartManagedEnv) }}
         - name: {{ $name | quote }}
           valueFrom:
 {{- toYaml $valueFrom | nindent 12 }}

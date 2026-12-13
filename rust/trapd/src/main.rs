@@ -89,10 +89,11 @@ async fn main() -> Result<()> {
     env_logger::Builder::from_env(Env::default().default_filter_or("info")).init();
 
     let cli = Cli::parse();
-    let config_path = cli
-        .config
-        .clone()
-        .unwrap_or_else(|| "/etc/serviceradar/trapd.json".to_string());
+    let config_path = resolve_config_path(
+        cli.config.as_deref(),
+        std::env::var("CONFIG_PATH").ok().as_deref(),
+    );
+    config_bootstrap::wait_for_nats_if_configured().await?;
     let pinned_path = config_bootstrap::pinned_path_from_env();
     let mut bootstrap = Bootstrap::new(BootstrapOptions {
         service_name: "trapd".to_string(),
@@ -594,6 +595,14 @@ async fn serve_with_tls(
     .context("trapd gRPC server failed")
 }
 
+fn resolve_config_path(cli_config: Option<&str>, env_config: Option<&str>) -> String {
+    cli_config
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| env_config.filter(|value| !value.trim().is_empty()))
+        .unwrap_or("/etc/serviceradar/trapd.json")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -823,5 +832,21 @@ mod value_format_tests {
         let built = build_message(&pdu, source);
         assert!(built.varbinds.is_empty());
         assert_eq!(built.body, "SNMP trap from 192.0.2.1");
+    }
+
+    #[test]
+    fn resolves_config_path() {
+        assert_eq!(
+            resolve_config_path(Some("/cli/trapd.json"), Some("/env/trapd.json")),
+            "/cli/trapd.json"
+        );
+        assert_eq!(
+            resolve_config_path(None, Some("/env/trapd.json")),
+            "/env/trapd.json"
+        );
+        assert_eq!(
+            resolve_config_path(None, None),
+            "/etc/serviceradar/trapd.json"
+        );
     }
 }

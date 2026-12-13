@@ -1,7 +1,7 @@
 defmodule Palisade.MixProject do
   use Mix.Project
 
-  @version "0.3.0"
+  @version "0.3.1"
   @source_url "https://github.com/carverauto/serviceradar/tree/staging/elixir/palisade"
 
   def project do
@@ -29,11 +29,9 @@ defmodule Palisade.MixProject do
 
   defp description do
     """
-    Trust-boundary and OIDC/JWT auth primitives for Elixir web services:
-    SSRF-safe outbound URL policy and fetch, PKCE, tokens, redirect and
-    __Host- cookie validation, OIDC discovery/JWKS/client, JWT verifier,
-    and plugs for security headers, client IP, rate limiting, connection
-    caps and malformed-request rejection.
+    Trust-boundary and OIDC primitives for Elixir services: SSRF-safe
+    fetch, PKCE, JWT verification, an OIDC client, and plugs for headers,
+    client IP, rate limits, and connection caps.
     """
   end
 

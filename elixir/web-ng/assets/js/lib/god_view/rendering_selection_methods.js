@@ -1,8 +1,11 @@
 import {dashboardUserTimeHtml} from "../../utils/dashboard_user_time"
 import {
+  formatHorizonHealthSources,
   formatLossPct,
   formatPortSpeedMbps,
   formatRttUs,
+  horizonEdgeHealth,
+  horizonEdgePathLabel,
   horizonEntityBadges,
   horizonInspectUrl,
   horizonNodeDisplayLabel,
@@ -91,6 +94,10 @@ export const godViewRenderingSelectionMethods = {
       ? `${entity.kind || "EGRESSES_TO"}`
       : horizonNodeDisplayLabel(entity)
     const badges = horizonEntityBadges(entity)
+    const health = entity.health ? horizonEdgeHealth(entity) : ""
+    const healthSources = formatHorizonHealthSources(entity)
+    const roleLabel =
+      entity.egress_primary === true ? "primary" : entity.egress_primary === false ? "secondary" : ""
     const inspectUrl = horizonInspectUrl(entity, entity.connectedNodes || [])
     const speed = formatPortSpeedMbps(entity.port_speed_mbps)
     const rtt = formatRttUs(entity.avg_rtt_us)
@@ -105,13 +112,17 @@ export const godViewRenderingSelectionMethods = {
             .join("")}</div>`
         : "",
       isEdge
-        ? `<div>Path: ${this.escapeHtml(entity.src_id)} → ${this.escapeHtml(entity.dst_id)}</div>`
+        ? `<div>Path: ${this.escapeHtml(horizonEdgePathLabel(entity))}</div>`
         : `<div>ID: <span class="font-mono break-all">${this.escapeHtml(entity.id || "unknown")}</span></div>`,
+      health ? `<div>Health: ${this.escapeHtml(health)}</div>` : "",
+      ...healthSources.map((line) => `<div>${this.escapeHtml(line)}</div>`),
       !isEdge && entity.kind ? `<div>Kind: ${this.escapeHtml(entity.kind)}</div>` : "",
       entity.asn ? `<div>ASN: AS${this.escapeHtml(entity.asn)}</div>` : "",
       entity.border_asn ? `<div>Border ASN: AS${this.escapeHtml(entity.border_asn)}</div>` : "",
       entity.ip ? `<div>IP: ${this.escapeHtml(entity.ip)}</div>` : "",
-      entity.egress_source ? `<div>Egress Source: ${this.escapeHtml(entity.egress_source)}</div>` : "",
+      entity.egress_source
+        ? `<div>Egress Source: ${this.escapeHtml(roleLabel ? `${entity.egress_source} (${roleLabel})` : entity.egress_source)}</div>`
+        : "",
       entity.if_name ? `<div>Interface: ${this.escapeHtml(entity.if_name)}</div>` : "",
       speed ? `<div>Port Speed: ${this.escapeHtml(speed)}</div>` : "",
       entity.outage_state ? `<div>Outage State: ${this.escapeHtml(entity.outage_state)}</div>` : "",
@@ -270,19 +281,30 @@ export const godViewRenderingSelectionMethods = {
       ? (() => {
           const dev = egressInfo.device || {}
           const speed = formatPortSpeedMbps(dev.port_speed_mbps)
-          const upstreamBadges = (egressInfo.connectedNodes || [])
-            .slice(0, 4)
-            .map((ext) => {
-              const label = horizonNodeDisplayLabel(ext)
-              const badges = horizonEntityBadges(ext).join(" ")
-              return `<div>${this.escapeHtml(badges ? `${label} ${badges}` : label)}</div>`
+          const edgeSummaries = (egressInfo.edges || [])
+            .slice(0, 6)
+            .map((edge) => {
+              const pathLabel = horizonEdgePathLabel(edge, dev.label || dev.id)
+              const badges = horizonEntityBadges(edge).join(" ")
+              const sources = formatHorizonHealthSources(edge)
+              return [
+                `<div>${this.escapeHtml(badges ? `${pathLabel} ${badges}` : pathLabel)}</div>`,
+                ...sources.map((line) => `<div class="text-[11px] opacity-80">${this.escapeHtml(line)}</div>`),
+              ].join("")
             })
             .join("")
-          const primaryTarget = (egressInfo.connectedNodes || []).find(
-            (ext) => String(ext?.kind || "").toLowerCase() === "saastarget",
-          )
+          const upstreamBadges =
+            edgeSummaries ||
+            (egressInfo.connectedNodes || [])
+              .slice(0, 4)
+              .map((ext) => {
+                const label = horizonNodeDisplayLabel(ext)
+                const badges = horizonEntityBadges(ext).join(" ")
+                return `<div>${this.escapeHtml(badges ? `${label} ${badges}` : label)}</div>`
+              })
+              .join("")
           const primaryAsn = (egressInfo.connectedNodes || []).find((ext) => ext?.asn)
-          const inspectUrl = horizonInspectUrl(primaryTarget || primaryAsn || dev, egressInfo.connectedNodes || [])
+          const inspectUrl = horizonInspectUrl(primaryAsn || dev, egressInfo.connectedNodes || [])
           return [
             `<div class="mt-2 border-t border-base-content/10 pt-2 space-y-0.5">`,
             `<div class="text-[10px] uppercase tracking-wide text-base-content/60">Internet Egress / Horizon</div>`,

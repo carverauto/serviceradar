@@ -81,15 +81,15 @@ base64 = "0.22"
 bb8 = "0.8"
 bgpkit-parser = { version = "0.20", default-features = false }
 bytes = "1"
-capnp = "0.27"
-capnpc = "0.27"
+capnp = "0.28"
+capnpc = "0.28"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10.4"
 clap = "4"
 # Without the default features: no plots, no rayon. The measurements print to the log.
 criterion = { version = "0.8", default-features = false }
 crossbeam-channel = "0.5"
-deep_causality = "0.19"
+deep_causality = "0.20"
 deep_causality_algebra = "0.4"
 deep_causality_core = "0.14"
 deep_causality_data_structures = "0.11"
@@ -215,12 +215,12 @@ tower = "0.5"
 tower-http = { version = "0.7", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std"] }
-ultragraph = "0.9"
+ultragraph = "0.10"
 ureq = "3.3"
 urlencoding = "2"
 uuid = { version = "1", default-features = false, features = ["std"] }
 which = "8.0"
-x509-cert = { version = "=0.2.5", default-features = false, features = ["std"] }
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 zen-engine = "2.0"
 zen-expression = "2.0"
 zeroize = { version = "1", default-features = false }

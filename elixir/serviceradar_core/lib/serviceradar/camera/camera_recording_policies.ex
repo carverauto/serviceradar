@@ -24,6 +24,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.NVRArchiveReceipt
   alias ServiceRadar.Camera.NVRStorageSettings
@@ -336,7 +337,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
 
   Supports `:loaders` (`settings_loader`, `policies_loader`, `profiles_loader` /
   `profile_loader`, `catalog_loader`, `holds_loader`, `all_receipts_loader`,
-  `bindings_loader`, `storage_settings_loader`) and direct option overrides
+  `archive_usage_loader`, `bindings_loader`, `storage_settings_loader`) and direct option overrides
   (`:local_budget_bytes`, `:pinned_bytes`, `:non_reapable_bytes`, `:usage_bytes`,
   `:max_sessions`, `:max_blocks`, `:measured_archive_goodput_bytes_per_sec`,
   `:storage_id_by_member`) so LiveView `phx-change="preview_policy"` and `:db_free`
@@ -353,7 +354,13 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
          {:ok, existing_policies} <- load_policies(loaders),
          {:ok, catalog_entries} <- load_catalog_entries(loaders),
          {:ok, holds} <- load_accepted_holds(loaders),
-         {:ok, receipts} <- load_receipts(loaders) do
+         {:ok, receipts} <- load_receipts(loaders),
+         {:ok, archive_usage} <-
+           load_archive_usage(
+             fetch_field(base_settings, :active_archive_binding_id),
+             now,
+             loaders
+           ) do
       entitlement = StorageEntitlements.effective_state(opts)
       settings = RecordingArchiveSettings.apply_entitlement_bounds(base_settings, entitlement)
       profiles_by_id = build_profiles_index(existing_policies, candidate_change, opts, loaders)
@@ -383,7 +390,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
           merged_policies,
           profiles_by_id,
           catalog_entries,
-          holds,
+          archive_usage,
           receipts,
           settings,
           opts,
@@ -653,7 +660,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
          merged_policies,
          profiles_by_id,
          catalog_entries,
-         holds,
+         archive_usage,
          receipts,
          settings,
          opts,
@@ -687,9 +694,6 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
         }
       end)
 
-    {default_usage_bytes, default_non_reapable} =
-      estimate_object_usage_and_non_reapable(catalog_entries, receipts, holds)
-
     calc =
       RetentionCalculator.calculate_object_retention(policy_specs, %{
         object_budget_mode: settings.object_budget_mode,
@@ -697,8 +701,8 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
         object_high_water_percent: settings.object_high_water_percent || 90,
         object_low_water_percent: settings.object_low_water_percent || 80,
         object_capacity_policy: settings.object_capacity_policy,
-        non_reapable_bytes: Keyword.get(opts, :non_reapable_bytes, default_non_reapable),
-        usage_bytes: Keyword.get(opts, :usage_bytes, default_usage_bytes),
+        non_reapable_bytes: Keyword.get(opts, :non_reapable_bytes, archive_usage.pinned_bytes),
+        usage_bytes: Keyword.get(opts, :usage_bytes, archive_usage.stored_bytes),
         non_reapable_growth_bytes_per_day:
           Keyword.get(opts, :non_reapable_growth_bytes_per_day, 0.0)
       })
@@ -733,16 +737,16 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
           into: %{},
           do: {to_string(id), r}
 
-    matching_verified =
+    matching =
       Enum.filter(catalog_entries, fn entry ->
         fetch_field(entry, :local_state) not in [:quarantined, "quarantined"] and
-          fetch_field(entry, :archive_state) in [:verified, "verified", :deleting, "deleting"] and
+          RetentionCalculator.counts_in_archive_rate?(entry, cutoff_7d) and
           to_string(fetch_field(entry, :camera_source_id) || "") == cam_id and
           to_string(fetch_field(entry, :stream_profile_id) || "") == prof_id
       end)
 
     {oldest, b24, b7} =
-      Enum.reduce(matching_verified, {nil, 0, 0}, fn entry, {old_acc, s24, s7} ->
+      Enum.reduce(matching, {nil, 0, 0}, fn entry, {old_acc, s24, s7} ->
         bytes = archived_entry_bytes(entry, receipts_by_id)
         ts = fetch_field(entry, :archived_at) || fetch_field(entry, :sealed_at)
         next_old = min_dt(old_acc, ts)
@@ -779,63 +783,6 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
 
       _ ->
         max(0, int_or_zero(fetch_field(entry, :media_bytes)))
-    end
-  end
-
-  defp estimate_object_usage_and_non_reapable(catalog_entries, receipts, holds) do
-    receipts_by_id =
-      for r <- receipts,
-          id = fetch_field(r, :id),
-          not is_nil(id),
-          into: %{},
-          do: {to_string(id), r}
-
-    Enum.reduce(catalog_entries, {0, 0}, fn entry, {used, non_reapable} ->
-      accumulate_entry_object_totals(entry, {used, non_reapable}, receipts_by_id, holds)
-    end)
-  end
-
-  defp accumulate_entry_object_totals(entry, {used, non_reapable}, receipts_by_id, holds) do
-    local_state = fetch_field(entry, :local_state)
-    archive_state = fetch_field(entry, :archive_state)
-
-    cond do
-      local_state in [:quarantined, "quarantined"] and
-          archive_state in [
-            :verified,
-            "verified",
-            :deleting,
-            "deleting",
-            :pending,
-            "pending",
-            :failed_retryable,
-            "failed_retryable"
-          ] ->
-        q_bytes = max(0, int_or_zero(fetch_field(entry, :quarantined_bytes)))
-        {used + q_bytes, non_reapable + q_bytes}
-
-      archive_state in [:verified, "verified", :deleting, "deleting"] ->
-        bytes = archived_entry_bytes(entry, receipts_by_id)
-        blocked? = fetch_field(entry, :archive_last_error_class) == "blocked_by_provider"
-
-        held_arch? =
-          archive_state in [:verified, "verified"] and
-            Enum.any?(holds, fn h ->
-              norm_h =
-                if is_nil(fetch_field(h, :state)), do: Map.put(h, :state, :accepted), else: h
-
-              ServiceRadar.Camera.RecordingHolds.hold_protects_entry?(norm_h, entry)
-            end)
-
-        nr_add = if blocked? or held_arch?, do: bytes, else: 0
-        {used + bytes, non_reapable + nr_add}
-
-      archive_state in [:pending, "pending", :failed_retryable, "failed_retryable"] ->
-        bytes = max(0, int_or_zero(fetch_field(entry, :media_bytes)))
-        {used + bytes, non_reapable + bytes}
-
-      true ->
-        {used, non_reapable}
     end
   end
 
@@ -1358,7 +1305,6 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
           :nvr_archive_receipt_id,
           :media_bytes,
           :quarantined_bytes,
-          :archive_last_error_class,
           :sealed_at,
           :archived_at
         ])
@@ -1415,6 +1361,14 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
           :verified_at
         ])
         |> Ash.read(actor: @system_actor)
+    end
+  end
+
+  defp load_archive_usage(binding_id, now, loaders) do
+    case Map.get(loaders, :archive_usage_loader) do
+      loader when is_function(loader, 1) -> loader.(binding_id)
+      _ when map_size(loaders) > 0 -> ArchiveCapacity.usage(nil, now)
+      _ -> ArchiveCapacity.usage(binding_id, now)
     end
   end
 

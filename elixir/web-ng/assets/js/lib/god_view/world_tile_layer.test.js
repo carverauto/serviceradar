@@ -1,3 +1,4 @@
+import {Window} from "happy-dom"
 import {describe, expect, it, vi} from "vitest"
 import {AttributeManager, Deck, OrthographicViewport} from "@deck.gl/core"
 import ViewManager from "../../../node_modules/@deck.gl/core/dist/lib/view-manager.js"
@@ -6,6 +7,7 @@ import {luma} from "@luma.gl/core"
 import {godViewLifecycleDomSetupMethods} from "./lifecycle_dom_setup_methods"
 import WorldTileLayer from "./world_tile_layer"
 import WorldMapRenderer from "./WorldMapRenderer"
+import {WorldSceneTraffic} from "./world_scene_traffic"
 import {decodeWorldTile} from "./world_tile_decode"
 import {worldTileIpc, worldTileKey} from "./fixtures/world_tile_ipc"
 import {telemetryFrame} from "./fixtures/world_overlay_frame"
@@ -24,12 +26,117 @@ function overlay(geometry, {health = [[70000, 0, 0, 70000, 70000]], flows = [{fo
   return decodeWorldOverlay(telemetryFrame(geometry, {complete: true, health, flows}), geometry)
 }
 
-function layers(geometry, telemetry) {
-  const layer = new WorldTileLayer({id: "synthetic-world", overlays: new Map([["1/1/0", telemetry]])})
+function layers(geometry, telemetry, controls = {}) {
+  const layer = new WorldTileLayer({id: "synthetic-world", ...controls, overlays: new Map([["1/1/0", telemetry]])})
   return layer.renderSubLayers({id: "synthetic-tile", data: geometry}).filter(Boolean)
 }
 
+function groveTraffic() {
+  const servedAt = Date.UTC(2001, 3, 5, 6, 7, 8)
+  const revision = "d".repeat(64)
+  const fetcher = vi.fn().mockImplementation(async () => new globalThis.Response(JSON.stringify({
+    layout_version: "synthetic-layout", generation: 2, level_id: "grove", revision,
+    rates: [[null, null, 9, null]], fresh_until: [[null, null, servedAt + 30_000, null]],
+  }), {headers: {"x-sr-topology-server-time": String(servedAt)}}))
+  vi.stubGlobal("fetch", fetcher)
+  const page = {setSceneTraffic: vi.fn()}
+  const traffic = new WorldSceneTraffic({layout_version: "synthetic-layout", generation: 2},
+    new globalThis.Headers({"x-sr-topology-traffic-revision": revision, "x-sr-topology-level-id": "grove"}), page, "")
+  return {page, traffic, fetcher}
+}
+
 describe("world tile rendering contract", () => {
+  it("keeps the overview current behind a detail page and clears detail rates if the manifest fails", async () => {
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    renderer.channel = {}
+    const refresh = vi.spyOn(renderer, "refreshManifest").mockResolvedValue()
+    const poll = vi.spyOn(renderer.overlays, "poll").mockResolvedValue()
+    const page = {poll: vi.fn().mockResolvedValue()}
+    renderer.sceneTraffic = page
+    await renderer.poll()
+    expect(page.poll).toHaveBeenLastCalledWith(true)
+    expect(poll).toHaveBeenCalledTimes(1)
+    refresh.mockRejectedValueOnce(new Error("unavailable"))
+    await renderer.poll()
+    expect(page.poll).toHaveBeenLastCalledWith(false)
+    expect(poll).toHaveBeenCalledTimes(2)
+    renderer.sceneTraffic = null
+    await renderer.poll()
+    expect(page.poll).toHaveBeenCalledTimes(2)
+    expect(poll).toHaveBeenCalledTimes(3)
+  })
+
+  it("expires detail rates while an overview refresh is stalled", async () => {
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout", "performance"]})
+    const {page, traffic} = groveTraffic()
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    try {
+      renderer.channel = {}
+      vi.spyOn(renderer, "refreshManifest").mockResolvedValue()
+      let finish
+      const stalled = vi.spyOn(renderer.overlays, "poll").mockReturnValue(new Promise(resolve => {finish = resolve}))
+      renderer.sceneTraffic = traffic
+      const polling = renderer.poll()
+      await vi.waitFor(() => expect(stalled).toHaveBeenCalledTimes(1))
+      expect(page.setSceneTraffic).toHaveBeenLastCalledWith([[null, null, 9, null]])
+      vi.advanceTimersByTime(30_000)
+      expect(page.setSceneTraffic).toHaveBeenLastCalledWith([[null, null, null, null]])
+      finish()
+      await polling
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("keeps the detail sample when only other layers change and reads again when Traffic is enabled", async () => {
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"]})
+    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, remove() {}})
+    vi.stubGlobal("document", {createElement: domNode, addEventListener() {}})
+    vi.stubGlobal("window", {location: {pathname: "/topology"}, addEventListener() {}, removeEventListener() {}})
+    vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
+    vi.spyOn(luma, "createDevice").mockReturnValue(new Promise(() => {}))
+    vi.spyOn(Deck.prototype, "_createAnimationLoop").mockReturnValue({start() {}, stop() {}, destroy() {}, setProps() {}})
+    const {page, traffic, fetcher} = groveTraffic()
+    const handlers = new Map()
+    const renderer = new WorldMapRenderer({...domNode(), clientWidth: 800, clientHeight: 600}, vi.fn(),
+      (name, handler) => handlers.set(name, handler))
+    vi.spyOn(renderer, "poll").mockResolvedValue()
+    try {
+      await renderer.mount()
+      const redraw = vi.spyOn(renderer, "render").mockImplementation(() => {})
+      const forwarded = vi.fn()
+      renderer.detailHandlers = new Map([["god_view:set_layers", forwarded]])
+      renderer.sceneTraffic = traffic
+      const setLayers = layers => handlers.get("god_view:set_layers")({layers})
+      await traffic.poll(true)
+      expect(page.setSceneTraffic.mock.calls).toEqual([[[[null, null, 9, null]]]])
+
+      setLayers({mantle: false, atmosphere: true})
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      expect(page.setSceneTraffic).toHaveBeenCalledTimes(1)
+      expect(forwarded).toHaveBeenLastCalledWith({layers: {mantle: false, atmosphere: true}})
+      expect(renderer.links).toBe(false)
+      expect(redraw).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(page.setSceneTraffic).toHaveBeenLastCalledWith([[null, null, null, null]])
+
+      setLayers({mantle: false, atmosphere: false})
+      expect(page.setSceneTraffic).toHaveBeenLastCalledWith(null)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      setLayers({mantle: false, atmosphere: true})
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.waitFor(() => expect(page.setSceneTraffic).toHaveBeenLastCalledWith([[null, null, 9, null]]))
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    } finally {
+      renderer.destroy()
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it("keeps renderer failure visible after later topology status updates", () => {
     const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
     renderer.summary = {textContent: ""}
@@ -482,7 +589,7 @@ describe("world tile rendering contract", () => {
     }
   })
 
-  it("toggles both inferred edge passes through the map topology control", () => {
+  it("shows current inferred connections on first paint and lets the operator hide both strokes", () => {
     const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
     renderer.cache.manifest = {layout_version: worldTileKey.layout_version, zmax: 16}
     renderer.deck = {setProps: vi.fn()}
@@ -490,8 +597,10 @@ describe("world tile rendering contract", () => {
     renderer.detailHandlers = new Map([["god_view:set_topology_layers", detailControl]])
     const geometry = tile()
     geometry.edges[0].topologyClass = "inferred"
+    const measured = overlay(geometry)
+    expect(layers(geometry, measured, {inferred: true}).some(item => item.id.endsWith("-packets"))).toBe(false)
     renderer.render()
-    for (const enabled of [null, true, false]) {
+    for (const enabled of [null, false, true]) {
       if (enabled !== null) {
         renderer.setSceneControl("god_view:set_topology_layers", {layers: {inferred: enabled}})
         expect(detailControl).toHaveBeenLastCalledWith({layers: {inferred: enabled}})
@@ -501,8 +610,8 @@ describe("world tile rendering contract", () => {
       const edges = passes.filter(item => /-edges$|-edge-mantle$/.test(item.id))
       expect(edges).toHaveLength(2)
       for (const edge of edges) {
-        expect(edge.props.getWidth(null, {index: 0}) > 0).toBe(enabled === true)
-        expect(edge.props.getColor(null, {index: 0})[3] > 0).toBe(enabled === true)
+        expect(edge.props.getWidth(null, {index: 0}) > 0).toBe(enabled !== false)
+        expect(edge.props.getColor(null, {index: 0})[3] > 0).toBe(enabled !== false)
       }
       expect(passes.some(item => item.id.endsWith("-packets"))).toBe(false)
     }
@@ -547,35 +656,59 @@ describe("world tile rendering contract", () => {
     expect(layers(geometry, {...firstOverlay, generation: 2}).some(layer => layer.id.endsWith("-packets"))).toBe(false)
   })
 
-  it("draws a last-known link without packet flow", () => {
+  it("requires Last known for retained links and never animates them", () => {
     const geometry = tile()
     geometry.edges[0].stale = true
-    const drawn = layers(geometry, overlay(geometry))
-    expect(drawn.some(layer => layer.id.endsWith("-packets"))).toBe(false)
-    const color = drawn.find(layer => layer.id.endsWith("-edges")).props.getColor(null, {index: 0})
-    expect(color.slice(0, 3)).toEqual([148, 163, 184])
-    expect(color[3]).toBeGreaterThan(0)
+    const telemetry = overlay(geometry)
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    renderer.cache.manifest = {layout_version: worldTileKey.layout_version, zmax: 16}
+    renderer.deck = {setProps: vi.fn()}
+    renderer.render()
+    const check = (visible) => {
+      const layer = renderer.deck.setProps.mock.lastCall[0].layers[0]
+      const drawn = layers(geometry, telemetry, {inferred: layer.props.inferred, lastKnown: layer.props.lastKnown})
+      expect(drawn.some(item => item.id.endsWith("-packets"))).toBe(false)
+      const strokes = drawn.filter(item => /-edges$|-edge-mantle$/.test(item.id))
+      expect(strokes).toHaveLength(2)
+      for (const stroke of strokes) {
+        const color = stroke.props.getColor(null, {index: 0})
+        expect(color[3] > 0).toBe(visible)
+        expect(stroke.props.getWidth(null, {index: 0}) > 0).toBe(visible)
+        if (visible) expect(color.slice(0, 3)).toEqual([148, 163, 184])
+      }
+    }
+    check(false)
+    renderer.setSceneControl("god_view:set_topology_layers", {layers: {horizon_egress: true}})
+    renderer.setSceneControl("god_view:set_topology_layers", {layers: {last_known: true, inferred: false}})
+    expect(renderer.horizonEgressEnabled).toBe(true)
+    expect(renderer.sceneControls.get("god_view:set_topology_layers").layers).toEqual({
+      horizon_egress: true, last_known: true, inferred: false,
+    })
+    check(true)
     geometry.edges[0].topologyClass = "inferred"
-    const hidden = layers(geometry, overlay(geometry)).filter(item => /-edges$|-edge-mantle$/.test(item.id))
-    for (const layer of hidden) expect(layer.props.getColor(null, {index: 0})[3]).toBe(0)
+    check(false)
+    renderer.setSceneControl("god_view:set_topology_layers", {layers: {inferred: true}})
+    check(true)
+    renderer.setSceneControl("god_view:set_topology_layers", {layers: {last_known: false}})
+    check(false)
   })
 
   it("forwards publication time, camera tier, and source counts", async () => {
     vi.useFakeTimers()
-    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, remove() {}})
-    vi.stubGlobal("document", {createElement: domNode, addEventListener() {}})
+    const browser = new Window({url: "https://example.org/topology"})
+    vi.stubGlobal("document", browser.document)
+    const domNode = () => document.createElement("div")
     vi.stubGlobal("window", {location: {pathname: "/topology"}, addEventListener() {}, removeEventListener() {}})
     vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
     vi.spyOn(luma, "createDevice").mockReturnValue(new Promise(() => {}))
     vi.spyOn(Deck.prototype, "_createAnimationLoop").mockReturnValue({start() {}, stop() {}, destroy() {}, setProps() {}})
     const handlers = new Map()
     const pushEvent = vi.fn()
-    const renderer = new WorldMapRenderer({...domNode(), clientWidth: 800, clientHeight: 600}, pushEvent, (name, callback) => handlers.set(name, callback))
+    const renderer = new WorldMapRenderer(domNode(), pushEvent, (name, callback) => handlers.set(name, callback))
     vi.spyOn(renderer, "poll").mockResolvedValue()
     const visible = [{index: {z: 1, x: 0, y: 0}, content: {nodes: [{}, {}], edges: [{}], byteLength: 32}}]
-    const titles = []
-    const titleNodes = []
-    const notes = []
+    const title = () => renderer.panel.querySelector("h3").textContent
+    const notes = () => [...renderer.panel.querySelectorAll("p, button:not([aria-label])")].map(node => node.textContent)
     let responseBody = null
     vi.stubGlobal("fetch", () => responseBody
       ? Promise.resolve({ok: true, headers: {get() { return null }}, arrayBuffer: async () => responseBody, body: null})
@@ -621,14 +754,22 @@ describe("world tile rendering contract", () => {
       renderer.viewState.zoom = 8
       renderer.viewportLoaded(visible)
       expect(pushEvent.mock.calls.at(-1)[1]).toMatchObject({zoom_mode: "local", zoom_tier: "local"})
-      renderer.openPanel = node => {
-        titleNodes.push(node)
-        titles.push(node.textContent)
-        notes.length = 0
-        renderer.panel = {append(child) { notes.push(child.textContent) }}
-      }
-      await renderer.showSelection({kind: "device", label: "access", id: "sr:access"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:access"})
-      expect(titles.at(-1)).toBe("access")
+      renderer.showHorizonEgressSelection({kind: "asn", asn: 64512, label: "Example Transit"})
+      const {panel} = renderer
+      let offset = 0
+      Object.defineProperty(panel, "scrollTop", {
+        get() { return offset },
+        set(value) { if (!panel.hidden) offset = value },
+      })
+      panel.scrollTop = 120
+      expect(panel.scrollTop).toBe(120)
+      panel.querySelector('[aria-label="Close map popup"]').click()
+      expect(panel.hidden).toBe(true)
+      const pendingSelection = renderer.showSelection({kind: "device", label: "access", id: "sr:access"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:access"})
+      expect(panel.hidden).toBe(false)
+      expect(panel.scrollTop).toBe(0)
+      expect(title()).toBe("access")
+      await pendingSelection
       const json = value => {
         const bytes = new TextEncoder().encode(JSON.stringify(value))
         return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
@@ -636,27 +777,39 @@ describe("world tile rendering contract", () => {
       const bundle = (id, extra) => json({details: {bundle: {id, relation_count: 2, ...extra}, scene: {kind: "bundle_members", id}}})
       responseBody = bundle("bundle:shared", {last_seen: "2020-01-01T00:00:00Z"})
       await renderer.showSelection({kind: "bundle", count: 2, stale: true, id: "bundle:shared"}, {layout_version: "layout", generation: "1", kind: "bundle", id: "bundle:shared"})
-      expect(titleNodes.at(-1).textContent).toBe("2 relations · last known · 2020-01-01T00:00:00Z")
-      expect(notes).toEqual(["Selected topology connection", "last known · 2020-01-01T00:00:00Z", "Show members"])
+      expect(title()).toBe("2 relations · last known · 2020-01-01T00:00:00Z")
+      expect(notes()).toEqual(["Selected topology connection", "last known · 2020-01-01T00:00:00Z", "Show members"])
       responseBody = bundle("bundle:mixed", {last_seen: null})
       await renderer.showSelection({kind: "bundle", count: 2, stale: true, id: "bundle:mixed"}, {layout_version: "layout", generation: "1", kind: "bundle", id: "bundle:mixed"})
-      expect(titleNodes.at(-1).textContent).toBe("2 relations · last known")
-      expect(notes).toEqual(["Selected topology connection", "last known", "Show members"])
+      expect(title()).toBe("2 relations · last known")
+      expect(notes()).toEqual(["Selected topology connection", "last known", "Show members"])
       responseBody = bundle("bundle:one", {relation_count: 1, last_seen: "2024-06-01T00:00:00Z"})
-      await renderer.showSelection({kind: "bundle", count: 1, id: "bundle:one"}, {layout_version: "layout", generation: "1", kind: "bundle", id: "bundle:one"})
-      expect(titleNodes.at(-1).textContent).toBe("1 relations · 2024-06-01T00:00:00Z")
-      expect(notes).toEqual(["Selected topology connection", "2024-06-01T00:00:00Z", "Show members"])
+      await renderer.showSelection({kind: "bundle", count: 1, topologyClass: "inferred", id: "bundle:one"}, {layout_version: "layout", generation: "1", kind: "bundle", id: "bundle:one"})
+      expect(title()).toBe("1 relation · inferred · 2024-06-01T00:00:00Z")
+      expect(notes()).toEqual(["Selected topology connection", "2024-06-01T00:00:00Z", "Show members"])
       responseBody = json({details: {relation: {stale: true, last_seen: "2020-01-01T00:00:00Z"}, device: {label: "access"}}})
       await renderer.showSelection({kind: "device", label: "access", id: "sr:access"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:access"})
-      expect(notes).toEqual(["access", "last known · 2020-01-01T00:00:00Z", "Open neighborhood", "Share device"])
+      expect(notes()).toEqual(["last known · 2020-01-01T00:00:00Z", "Open neighborhood", "Share device"])
       responseBody = json({details: {relation: {last_seen: "2024-02-01T00:00:00Z"}, device: {label: "fresh"}}})
       await renderer.showSelection({kind: "device", label: "fresh", id: "sr:fresh"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:fresh"})
-      expect(notes).toEqual(["fresh", "2024-02-01T00:00:00Z", "Open neighborhood", "Share device"])
-      responseBody = json({details: {relation: {}, device: {label: "current"}}})
+      expect(notes()).toEqual(["2024-02-01T00:00:00Z", "Open neighborhood", "Share device"])
+      responseBody = json({details: {relation: {}, device: {label: "current"}, scene: {kind: "device", id: "sr:neighborhood"}}})
       await renderer.showSelection({kind: "device", label: "current", id: "sr:current"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:current"})
-      expect(notes).toEqual(["current", "Open neighborhood", "Share device"])
+      expect(notes()).toEqual(["Open neighborhood", "Share device"])
+      const [open, share] = panel.querySelectorAll('[role="group"] button')
+      expect(open.type).toBe("button")
+      expect(share.type).toBe("button")
+      const openScene = vi.spyOn(renderer, "openScene").mockResolvedValue()
+      const shareDevice = vi.spyOn(renderer, "shareDevice").mockImplementation(() => {})
+      open.click()
+      expect(openScene).toHaveBeenCalledWith(expect.objectContaining({kind: "device", id: "sr:neighborhood"}))
+      expect(shareDevice).not.toHaveBeenCalled()
+      share.click()
+      expect(shareDevice).toHaveBeenCalledWith("sr:current")
+      expect(openScene).toHaveBeenCalledTimes(1)
     } finally {
       clearInterval(renderer.timer)
+      await browser.happyDOM.close()
       vi.useRealTimers()
       vi.unstubAllGlobals()
       vi.restoreAllMocks()
@@ -666,19 +819,37 @@ describe("world tile rendering contract", () => {
   it("keeps graph classification stable when telemetry pages change or disappear", () => {
     const geometry = tile()
     let telemetry = overlay(geometry)
-    const edgeLayer = () => layers(geometry, telemetry).find(layer => layer.id.endsWith("-edges"))
+    const edgeLayer = () => layers(geometry, telemetry, {inferred: false}).find(layer => layer.id.endsWith("-edges"))
     expect(edgeLayer().props.getWidth(null, {index: 0})).toBe(1.5)
     geometry.edges[0].topologyClass = "endpoints"
     expect(edgeLayer().props.getWidth(null, {index: 0})).toBe(1.5 * 0.74)
     geometry.edges[0].topologyClass = "inferred"
     expect(edgeLayer().props.getWidth(null, {index: 0})).toBe(0)
-    for (const layer of layers(geometry, telemetry).filter(item => /-edges$|-edge-mantle$/.test(item.id))) {
+    for (const layer of layers(geometry, telemetry, {inferred: false}).filter(item => /-edges$|-edge-mantle$/.test(item.id))) {
       expect(layer.props.getColor(null, {index: 0})[3]).toBe(0)
     }
     telemetry = overlay(geometry, {flows: [{selected: 1, forward: measuredForward}]})
     expect(edgeLayer().props.getWidth(null, {index: 0})).toBe(0)
-    const unavailable = layers(geometry, null).find(layer => layer.id.endsWith("-edges"))
+    const unavailable = layers(geometry, null, {inferred: false}).find(layer => layer.id.endsWith("-edges"))
     expect(unavailable.props.getWidth(null, {index: 0})).toBe(0)
+  })
+
+  it.each(["forward", "reverse"])("keeps the %s packet lane when its peer only reports octets", side => {
+    const geometry = tile()
+    const packets = {status: "partial", animate: true, observed_packets_per_second: 7}
+    const octets = {status: "unknown", animate: true, observed_octets_per_second: 160}
+    const weights = (packetSide, byteSide) => {
+      const flow = side === "forward" ? {forward: packetSide, reverse: byteSide} : {forward: byteSide, reverse: packetSide}
+      const telemetry = overlay(geometry, {flows: [flow]})
+      const layer = layers(geometry, telemetry).find(item => item.id.endsWith("-packets"))
+      return Array.from(layer.props.data.attributes.instanceFlow).slice(1, 3)
+    }
+
+    // Different units cannot establish a rate ratio. Both directions still have traffic.
+    expect(weights(packets, octets)).toEqual([0.5, 0.5])
+    expect(weights({...packets, observed_octets_per_second: 480}, octets))
+      .toEqual(side === "forward" ? [0.75, 0.25] : [0.25, 0.75])
+    expect(weights(packets, {...octets, animate: false})).toEqual(side === "forward" ? [1, 0] : [0, 1])
   })
 
   it("keeps canonical packet seeds across tile segments despite local row reordering", () => {

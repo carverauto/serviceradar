@@ -103,6 +103,7 @@ RELEASE_IDENTIFIER_CARDINALITY = (
 )
 FIXED_EXTERNAL_RESOURCE_PATHS = (
     "test/serviceradar/network_discovery/contained_dgraph_projection_test.exs",
+    "test/serviceradar/network_discovery/horizon_egress_prune_dgraph_test.exs",
     "test/serviceradar/network_discovery/mapper_dgraph_projection_test.exs",
     "test/serviceradar/observability/mtr_graph_integration_test.exs",
     "test/serviceradar/scans/adhoc_scan_nats_e2e_test.exs",
@@ -212,6 +213,7 @@ def ordinary_core_test_sources() -> tuple[str, ...]:
         "test/serviceradar/event_writer/shared_durable_nats_test.exs",
         "test/serviceradar/event_writer/flow_startup_warnings_nats_test.exs",
         "test/serviceradar/flow_attribution/observations_nats_test.exs",
+        "test/serviceradar/edge/addon_returns_nats_test.exs",
         "test/serviceradar/event_writer/processors/normalized_log_parity_test.exs",
     }
     sources = []

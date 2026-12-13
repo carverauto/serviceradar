@@ -17,7 +17,7 @@
 //! Typed external Horizon topology entities, collapsed edges, and bounded
 //! multi-hop query results.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -178,6 +178,8 @@ pub struct ExternalEdgeWrite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_primary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingestor: Option<String>,
     pub last_seen: String,
     pub ttl_secs: Option<i64>,
@@ -185,10 +187,17 @@ pub struct ExternalEdgeWrite {
 }
 
 impl ExternalEdgeWrite {
-    /// Deterministic collapsed key `{KIND}|{src_id}|{dst_id}||` (never per-round).
+    /// Deterministic collapsed key `{KIND}|{src_id}|{dst_id}|{if_a}|` (never per-round).
+    /// `EGRESSES_TO` edges include `if_name` so one router with multiple egress
+    /// interfaces to the same upstream ASN retains one edge per `(interface, ASN)`.
     #[must_use]
     pub fn link_key(&self) -> String {
-        link_key(self.kind.as_str(), &self.src_id, &self.dst_id, "", "")
+        let if_a = if self.kind == ExternalEdgeKind::EgressesTo {
+            self.if_name.as_deref().map_or("", str::trim)
+        } else {
+            ""
+        };
+        link_key(self.kind.as_str(), &self.src_id, &self.dst_id, if_a, "")
     }
 }
 
@@ -347,6 +356,8 @@ pub struct ExternalEdgeRef {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub egress_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub egress_primary: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<String>,
 }
 
@@ -358,39 +369,6 @@ pub struct BlastRadiusResult {
     pub internal_devices: Vec<ExternalNodeRef>,
     pub prefixes: Vec<ExternalNodeRef>,
     pub external_nodes: Vec<ExternalNodeRef>,
-    pub edges: Vec<ExternalEdgeRef>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharedFateSpof {
-    pub id: String,
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub asn: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub region: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub outage_state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub port_speed_mbps: Option<i64>,
-    pub target_count: usize,
-    pub device_count: usize,
-    pub targets: Vec<String>,
-    pub devices: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CustomerConeResult {
-    pub asn_id: String,
-    pub max_hops: usize,
-    pub truncated: bool,
-    pub customer_asns: Vec<ExternalNodeRef>,
-    pub peer_asns: Vec<ExternalNodeRef>,
-    pub prefixes: Vec<ExternalNodeRef>,
-    pub impacted_devices: Vec<ExternalNodeRef>,
-    pub saas_targets: Vec<ExternalNodeRef>,
     pub edges: Vec<ExternalEdgeRef>,
 }
 
@@ -423,10 +401,24 @@ pub struct EgressDeviceRef {
     pub port_speed_mbps: Option<i64>,
 }
 
+/// One current `EGRESSES_TO` edge's hold on a device interface, whether or not
+/// its target is returned as a node.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EgressClaim {
+    pub src_id: String,
+    pub dst_id: String,
+    pub if_name: Option<String>,
+    pub if_index: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EgressTopologyResult {
     pub max_hops: usize,
     pub truncated: bool,
+    /// Complete unless `truncated`; [`super::TopologyView`] always has the
+    /// complete set. Read in process; not part of the JSON shape.
+    #[serde(skip)]
+    pub claims: BTreeSet<EgressClaim>,
     pub egress_devices: Vec<EgressDeviceRef>,
     pub external_nodes: Vec<ExternalNodeRef>,
     pub edges: Vec<ExternalEdgeRef>,
@@ -437,4 +429,72 @@ pub struct ExternalEgressTargetsResult {
     pub prefixes: Vec<ExternalNodeRef>,
     pub asns: Vec<ExternalNodeRef>,
     pub vantages: Vec<ExternalNodeRef>,
+}
+
+/// Phase of the online out-of-set external topology prune sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalPrunePhase {
+    ExternalEdges,
+    Prefixes,
+    ExternalNodes,
+}
+
+impl ExternalPrunePhase {
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "external_edges" => Some(Self::ExternalEdges),
+            "prefixes" => Some(Self::Prefixes),
+            "external_nodes" => Some(Self::ExternalNodes),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ExternalEdges => "external_edges",
+            Self::Prefixes => "prefixes",
+            Self::ExternalNodes => "external_nodes",
+        }
+    }
+}
+
+/// One scanned external entity candidate returned to Elixir for delete-time
+/// egress-set membership verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalPruneItem {
+    pub uid: String,
+    pub uid_num: u64,
+    pub phase: ExternalPrunePhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asn: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ingestor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub src_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub src_is_internal: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dst_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dst_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dst_asn: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_iface_uids: Vec<String>,
+}
+
+/// Bounded UID-paginated scan page for the online out-of-set external prune sweep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalPrunePage {
+    pub phase: ExternalPrunePhase,
+    pub items: Vec<ExternalPruneItem>,
+    pub next_after_uid: u64,
+    pub has_more: bool,
 }

@@ -4,6 +4,28 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
+  alias ServiceRadar.Repo
+
+  test "guest ports keep the SNMP media type without claiming a physical link" do
+    for {name, kind} <- [
+          {"tap831i2", "virtual"},
+          {"veth832i13", "virtual"},
+          {"taproom", "physical"},
+          {"port-r", "physical"}
+        ] do
+      row =
+        MapperResultsIngestor.normalize_interface(%{
+          device_id: "synthetic-host",
+          if_index: 15,
+          if_type: 6,
+          if_name: name
+        })
+
+      assert row.if_type == 6
+      assert row.if_type_name == "ethernetCsmacd"
+      assert row.interface_kind == kind
+    end
+  end
 
   describe "normalize_interface/1 with available_metrics" do
     test "normalizes available_metrics from string-keyed map" do
@@ -1118,6 +1140,258 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
     end
   end
 
+  describe "controller attachments with a shared, unregistered MAC" do
+    setup do
+      older = %{
+        uid: "sr:archived-address",
+        ip: "fdab:1234::14",
+        mac: "02:ab:cf:15:21:11",
+        partition: "example",
+        hostname: nil,
+        name: "sensor.example.test"
+      }
+
+      current = %{older | uid: "sr:preferred-address", ip: "192.0.2.71"}
+
+      observation = %{
+        local_device_id: "sr:access-point",
+        local_device_ip: "192.0.2.70",
+        neighbor_device_id: nil,
+        neighbor_mgmt_addr: current.ip,
+        neighbor_chassis_id: "02ab.cf15.2111",
+        neighbor_system_name: older.name,
+        partition: "example",
+        protocol: "UniFi-API",
+        metadata: %{"source" => "unifi-api-wireless-client"}
+      }
+
+      %{older: older, current: current, observation: observation}
+    end
+
+    test "matches both observed values on the same row across both resolution passes", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+      other = %{current | uid: "sr:another-scope", partition: "different"}
+
+      for rows <- [[older, current, other], [other, current, older, current]],
+          source <- ["unifi-api-wireless-client", "unifi-api-wired-client"] do
+        index = claimed_index(rows)
+        record = %{observation | metadata: %{"source" => source}}
+        [first] = MapperResultsIngestor.resolve_topology_records([record], index)
+        [second] = MapperResultsIngestor.resolve_topology_records([first], index)
+        assert first.neighbor_device_id == current.uid
+        assert second.neighbor_device_id == current.uid
+
+        [ipv6] =
+          MapperResultsIngestor.resolve_topology_records(
+            [%{record | neighbor_mgmt_addr: older.ip}],
+            index
+          )
+
+        assert ipv6.neighbor_device_id == older.uid
+      end
+    end
+
+    test "the ownership lookup decides the client whichever rows the general lookup saw", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+
+      for general <- [[older], [current], [older, current], []] do
+        index = MapperResultsIngestor.build_topology_device_index_maps(general)
+        index = MapperResultsIngestor.index_client_owners([older, current], index)
+        unknown = %{observation | neighbor_mgmt_addr: "192.0.2.99"}
+
+        assert [current.uid, nil] ==
+                 [observation, unknown]
+                 |> MapperResultsIngestor.resolve_topology_records(index)
+                 |> Enum.map(& &1.neighbor_device_id)
+      end
+    end
+
+    test "does not promote an ambiguous client or fall through to its name or IP", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+      duplicate = %{current | uid: "sr:second-claim"}
+      stranger = %{current | uid: "sr:different-mac", mac: "02:ab:cf:15:21:12", ip: "192.0.2.81"}
+
+      for {rows, record} <- [
+            {[older, current, duplicate], observation},
+            {[older, current, stranger], %{observation | neighbor_mgmt_addr: stranger.ip}},
+            {[older, current], %{observation | neighbor_mgmt_addr: nil}},
+            {[older, current], %{observation | partition: "elsewhere"}},
+            {[older, current],
+             put_in(observation, [:metadata, "confidence_reason"], "cross_device_arp_fdb_join")}
+          ] do
+        index = claimed_index(rows)
+        [resolved] = MapperResultsIngestor.resolve_topology_records([record], index)
+        assert is_nil(resolved.neighbor_device_id)
+        assert resolved.local_device_id == observation.local_device_id
+
+        for enabled <- [true, false] do
+          assert %{endpoint: [], ip: []} =
+                   MapperResultsIngestor.partition_topology_sighting_candidates(
+                     [resolved],
+                     enabled
+                   )
+        end
+      end
+    end
+
+    test "equivalent spellings of one address identify or contest the same pair", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+
+      resolve = fn rows, address ->
+        record = %{observation | neighbor_mgmt_addr: address}
+        [resolved] = MapperResultsIngestor.resolve_topology_records([record], claimed_index(rows))
+        resolved.neighbor_device_id
+      end
+
+      spellings = ["fdab:1234::14", "fdab:1234:0:0:0:0:0:14", "FDAB:1234:0::0014"]
+
+      for stored <- spellings, reported <- spellings do
+        owner = %{older | ip: stored}
+        assert resolve.([owner, current], reported) == older.uid
+        assert resolve.([current, owner], reported) == older.uid
+
+        for {twin, expected} <- [
+              {%{current | uid: "sr:twin", ip: reported}, nil},
+              {%{current | uid: "sr:twin", ip: reported, partition: "elsewhere"}, older.uid},
+              {%{current | uid: "sr:twin", ip: "fdab:1234::15"}, older.uid}
+            ] do
+          assert resolve.([owner, current, twin], reported) == expected
+          assert resolve.([twin, current, owner], reported) == expected
+        end
+      end
+
+      assert resolve.([older, current], "::ffff:192.0.2.71") == current.uid
+      assert resolve.([%{older | ip: "fe80::14"}, current], "fe80:0::14") == nil
+      assert resolve.([%{older | ip: "unknown"}, current], "unknown") == nil
+    end
+
+    test "every MAC a device column lists competes for the client", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+      other_mac = "02:ab:cf:15:21:99"
+
+      for separator <- [",", "; ", " "],
+          macs <- [[other_mac, current.mac], [current.mac, other_mac]] do
+        listed = %{current | mac: Enum.join(macs, separator)}
+
+        for rows <- [[older, listed], [listed, older]],
+            {address, owner} <- [
+              {current.ip, current.uid},
+              {older.ip, older.uid},
+              {"192.0.2.99", nil}
+            ] do
+          index = claimed_index(rows)
+          record = %{observation | neighbor_mgmt_addr: address}
+          [resolved] = MapperResultsIngestor.resolve_topology_records([record], index)
+          assert resolved.neighbor_device_id == owner
+        end
+      end
+    end
+
+    test "an unavailable lookup leaves the client unresolved until ownership is known", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+      explicit = %{observation | neighbor_device_id: "sr:explicit"}
+
+      switch = %{
+        observation
+        | protocol: "SNMP-L2",
+          metadata: %{"source" => "snmp-arp-fdb"}
+      }
+
+      records = [observation, explicit, switch]
+
+      unregistered =
+        without_database(fn -> MapperResultsIngestor.build_topology_device_index(records) end)
+
+      unclaimed =
+        without_database(fn ->
+          [current]
+          |> MapperResultsIngestor.build_topology_device_index_maps()
+          |> MapperResultsIngestor.merge_client_owner_index(records)
+        end)
+
+      known = claimed_index([older, current])
+
+      for index <- [
+            MapperResultsIngestor.build_topology_device_index_maps([current], unregistered),
+            unclaimed
+          ] do
+        [client, supplied, learned] =
+          MapperResultsIngestor.resolve_topology_records(records, index)
+
+        assert is_nil(client.neighbor_device_id)
+        assert supplied.neighbor_device_id == "sr:explicit"
+        assert learned.neighbor_device_id == current.uid
+
+        for enabled <- [true, false] do
+          assert %{endpoint: [], ip: []} =
+                   MapperResultsIngestor.partition_topology_sighting_candidates([client], enabled)
+        end
+
+        [still_unknown] = MapperResultsIngestor.resolve_topology_records([client], index)
+        assert is_nil(still_unknown.neighbor_device_id)
+        assert still_unknown.metadata["ambiguous_client_mac"]
+        [resolved] = MapperResultsIngestor.resolve_topology_records([client], known)
+        assert resolved.neighbor_device_id == current.uid
+        refute Map.has_key?(resolved.metadata, "ambiguous_client_mac")
+      end
+
+      [client, supplied, _learned] =
+        MapperResultsIngestor.resolve_topology_records(records, unregistered)
+
+      assert is_nil(client.neighbor_device_id)
+      assert supplied.neighbor_device_id == "sr:explicit"
+    end
+
+    test "a loaded registration still names its client when column claims are unavailable", ctx do
+      %{current: current, observation: observation} = ctx
+
+      registered = %{
+        uid_to_uid: %{},
+        name_to_uid: %{},
+        ip_to_uid: %{},
+        mac_to_uid: %{"02ABCF152111" => "sr:registered"},
+        client_owners: %{"02ABCF152111" => %{{:registered, "example"} => "sr:registered"}}
+      }
+
+      index =
+        without_database(fn ->
+          [current]
+          |> MapperResultsIngestor.build_topology_device_index_maps(registered)
+          |> MapperResultsIngestor.merge_client_owner_index([observation])
+        end)
+
+      [local, foreign] =
+        MapperResultsIngestor.resolve_topology_records(
+          [observation, %{observation | partition: "elsewhere"}],
+          index
+        )
+
+      assert local.neighbor_device_id == "sr:registered"
+      assert is_nil(foreign.neighbor_device_id)
+    end
+
+    test "preserves explicit UIDs and identifier graph ownership", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+
+      base = %{
+        uid_to_uid: %{},
+        name_to_uid: %{},
+        ip_to_uid: %{},
+        mac_to_uid: %{"02ABCF152111" => "sr:registered"},
+        client_owners: %{"02ABCF152111" => %{{:registered, "example"} => "sr:registered"}}
+      }
+
+      index = claimed_index([older, current], base)
+      explicit = %{observation | neighbor_device_id: "sr:explicit"}
+
+      [registered, supplied] =
+        MapperResultsIngestor.resolve_topology_records([observation, explicit], index)
+
+      assert registered.neighbor_device_id == "sr:registered"
+      assert supplied.neighbor_device_id == "sr:explicit"
+    end
+  end
+
   describe "build_topology_device_index_maps/2 (identifier precedence)" do
     test "identifier-derived base entries win over ocsf direct-column rows" do
       base = %{
@@ -1654,6 +1928,26 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
       assert {:ok, nil} =
                MapperResultsIngestor.find_device_uid_by_alias("192.0.2.255/24", "default", nil)
+    end
+  end
+
+  defp claimed_index(rows, base \\ nil) do
+    index =
+      if base,
+        do: MapperResultsIngestor.build_topology_device_index_maps(rows, base),
+        else: MapperResultsIngestor.build_topology_device_index_maps(rows)
+
+    MapperResultsIngestor.index_client_owners(rows, index)
+  end
+
+  defp without_database(fun) do
+    previous =
+      Repo.put_dynamic_repo(:"mapper_ingestor_unavailable_#{System.unique_integer([:positive])}")
+
+    try do
+      fun.()
+    after
+      Repo.put_dynamic_repo(previous)
     end
   end
 end

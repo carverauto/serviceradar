@@ -110,6 +110,36 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"PATCH", ~r{^/api/admin/ansible-controllers/[^/]+$}},
       {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/enable$}},
       {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/disable$}}
+    ],
+    # Short-lived bearer tokens minted over the private control-plane runtime
+    # listener for declarative Terraform settings restore after cluster rebuild.
+    # Strictly confined to the four terraform-provider-serviceradar resource
+    # families (never secret rotation, playbook execution, plugins, or users).
+    "settings.restore" => [
+      {"GET", ~r{^/api/admin/network-credential-secrets$}},
+      {"POST", ~r{^/api/admin/network-credential-secrets$}},
+      {"GET", ~r{^/api/admin/network-credential-secrets/[^/]+$}},
+      {"PATCH", ~r{^/api/admin/network-credential-secrets/[^/]+$}},
+      {"DELETE", ~r{^/api/admin/network-credential-secrets/[^/]+$}},
+      {"GET", ~r{^/api/admin/network-credential-rules$}},
+      {"POST", ~r{^/api/admin/network-credential-rules$}},
+      {"GET", ~r{^/api/admin/network-credential-rules/[^/]+$}},
+      {"PATCH", ~r{^/api/admin/network-credential-rules/[^/]+$}},
+      {"DELETE", ~r{^/api/admin/network-credential-rules/[^/]+$}},
+      {"POST", ~r{^/api/admin/network-credential-rules/[^/]+/enable$}},
+      {"POST", ~r{^/api/admin/network-credential-rules/[^/]+/disable$}},
+      {"GET", ~r{^/api/admin/ansible-controllers$}},
+      {"POST", ~r{^/api/admin/ansible-controllers$}},
+      {"GET", ~r{^/api/admin/ansible-controllers/[^/]+$}},
+      {"PATCH", ~r{^/api/admin/ansible-controllers/[^/]+$}},
+      {"DELETE", ~r{^/api/admin/ansible-controllers/[^/]+$}},
+      {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/enable$}},
+      {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/disable$}},
+      {"GET", ~r{^/api/admin/ansible-repositories$}},
+      {"POST", ~r{^/api/admin/ansible-repositories$}},
+      {"GET", ~r{^/api/admin/ansible-repositories/[^/]+$}},
+      {"PATCH", ~r{^/api/admin/ansible-repositories/[^/]+$}},
+      {"DELETE", ~r{^/api/admin/ansible-repositories/[^/]+$}}
     ]
   }
 

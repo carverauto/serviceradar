@@ -228,6 +228,123 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
     end)
   end
 
+  test "manifest-declared devices reach the agent's assignment" do
+    declared =
+      assignment_with_package(
+        source: :manual,
+        addon_id: "ref-device",
+        version: "1.0.0",
+        supervision: :systemd_service,
+        devices: ["/dev/tpmrm0", " ", "/run/pcscd/pcscd.comm"],
+        updated_at: ~U[2026-07-10 00:00:00.000000Z]
+      )
+
+    without_devices = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: []}
+
+    capture_log(fn ->
+      assert [] =
+               AgentConfigGenerator.compile_deliverable_addon_assignments(
+                 [declared],
+                 without_devices
+               )
+    end)
+
+    profile = %{without_devices | capabilities: ["addon_devices"]}
+
+    assert [%{addon_id: "ref-device"} = compiled] =
+             AgentConfigGenerator.compile_deliverable_addon_assignments([declared], profile)
+
+    response =
+      AgentConfigGenerator.to_proto_response(%{
+        config_version: "v-test",
+        config_timestamp: 1_700_000_000,
+        heartbeat_interval_sec: 30,
+        config_poll_interval_sec: 300,
+        checks: [],
+        plugins: [],
+        plugin_engine_limits: %{},
+        config_json: <<>>,
+        sysmon_config: nil,
+        snmp_config: nil,
+        visibility_config: nil,
+        addons: [compiled]
+      })
+
+    assert [%Monitoring.AddonAssignmentConfig{devices: ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"]}] =
+             response.addons
+  end
+
+  test "a malformed stored host requirement withholds only its own assignment" do
+    profile = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: ["addon_devices"]}
+
+    healthy =
+      assignment_with_package(
+        source: :manual,
+        addon_id: "ref-plain",
+        version: "1.0.0",
+        supervision: :systemd_service,
+        updated_at: ~U[2026-07-10 00:00:00.000000Z]
+      )
+
+    malformed_requirements =
+      Enum.map(
+        ["/dev/tpmrm0", nil, ["dev/tpmrm0"], [%{"path" => "/dev/tpmrm0"}]],
+        &[devices: &1]
+      ) ++ [[agent_capabilities: "addon_devices"], [agent_capabilities: nil]]
+
+    for requirement <- malformed_requirements do
+      malformed =
+        assignment_with_package(
+          [
+            source: :manual,
+            addon_id: "ref-device",
+            version: "1.0.0",
+            supervision: :agent_sidecar,
+            updated_at: ~U[2026-07-10 00:00:00.000000Z]
+          ] ++ requirement
+        )
+
+      capture_log(fn ->
+        assert [%{addon_id: "ref-plain"}] =
+                 AgentConfigGenerator.compile_deliverable_addon_assignments(
+                   [malformed, healthy],
+                   profile
+                 )
+      end)
+    end
+  end
+
+  test "a package's manifest stands in for an empty approval, except for record relay and returns" do
+    profile = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: []}
+
+    unapproved =
+      assignment_with_package(
+        source: :manual,
+        addon_id: "ref-addon",
+        version: "1.4.0",
+        supervision: :agent_sidecar,
+        capabilities: ["record-relay:v1", "otlp-relay:v1", "record-return:v1"]
+      )
+
+    approved =
+      assignment_with_package(
+        source: :manual,
+        addon_id: "ref-addon",
+        version: "1.4.0",
+        supervision: :agent_sidecar,
+        capabilities: ["record-relay:v1", "otlp-relay:v1"],
+        approved_capabilities: ["record-relay:v1"]
+      )
+
+    capture_log(fn ->
+      assert [%{capabilities: ["otlp-relay:v1"]}] =
+               AgentConfigGenerator.compile_deliverable_addon_assignments([unapproved], profile)
+
+      assert [%{capabilities: ["record-relay:v1"]}] =
+               AgentConfigGenerator.compile_deliverable_addon_assignments([approved], profile)
+    end)
+  end
+
   defp assignment_with_package(opts) do
     addon_id = Keyword.fetch!(opts, :addon_id)
     version = Keyword.fetch!(opts, :version)
@@ -237,6 +354,18 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
       case Keyword.get(opts, :base_agent) do
         nil -> %{"platforms" => ["linux"]}
         base_agent -> %{"platforms" => ["linux"], "base_agent" => base_agent}
+      end
+
+    requires =
+      case Keyword.fetch(opts, :devices) do
+        :error -> requires
+        {:ok, devices} -> Map.put(requires, "devices", devices)
+      end
+
+    requires =
+      case Keyword.fetch(opts, :agent_capabilities) do
+        :error -> requires
+        {:ok, capabilities} -> Map.put(requires, "agent_capabilities", capabilities)
       end
 
     pkg = %AddonPackage{
@@ -256,7 +385,9 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
         }
       },
       config_schema: %{},
-      resources: %{}
+      resources: %{},
+      capabilities: Keyword.get(opts, :capabilities, []),
+      approved_capabilities: Keyword.get(opts, :approved_capabilities, [])
     }
 
     base = assignment(opts)

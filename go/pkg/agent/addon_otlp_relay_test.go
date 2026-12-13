@@ -65,12 +65,12 @@ func (f *refusingRelayAppender) attemptCount() int {
 
 // newTestOtlpRelayPump is a relay pump whose edge target is app under a current
 // OTLP relay grant.
-func newTestOtlpRelayPump(t *testing.T, app edgeMetricsAppender) *otlpRelayPump {
+func newTestOtlpRelayPump(t *testing.T, app edgeMetricsAppender) *edgeRelayPump {
 	t.Helper()
 	now := time.Now()
 	capability := otlpRelayCapability(t, now.Add(-time.Hour), now.Add(8*24*time.Hour), 1024)
 	installTestCapability(t, app, capability)
-	return &otlpRelayPump{
+	return &edgeRelayPump{
 		addonID: "otel-collector",
 		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
 			return app, capability
@@ -104,7 +104,7 @@ func testRelayFrame(id uint64, payloadSize int) *addonpb.OtlpRelayFrame {
 
 func startRelayPump(
 	t *testing.T,
-	pump *otlpRelayPump,
+	pump *edgeRelayPump,
 	frames <-chan *addonpb.OtlpRelayFrame,
 	acks chan<- uint64,
 ) (cancel context.CancelFunc, done chan struct{}) {
@@ -114,7 +114,7 @@ func startRelayPump(
 	doneCh := make(chan struct{})
 	go func() {
 		defer close(doneCh)
-		pump.run(ctx, frames, acks)
+		runEdgeRelay(ctx, pump, frames, acks, otlpRelayStream("", nil))
 	}()
 
 	t.Cleanup(func() {
@@ -149,7 +149,7 @@ func waitForWatermark(t *testing.T, acks <-chan uint64, expected uint64) []uint6
 	}
 }
 
-func requireAckedFramesEventually(t *testing.T, pump *otlpRelayPump, expected uint64) {
+func requireAckedFramesEventually(t *testing.T, pump *edgeRelayPump, expected uint64) {
 	t.Helper()
 
 	require.Eventually(t, func() bool {

@@ -86,10 +86,14 @@ credential, subject to its guarded deletion.
 
 The provider is implemented in `go/pkg/terraformprovider`, with its protocol
 server in `go/cmd/terraform-provider-serviceradar`. It is not yet published to
-the Terraform Registry. Build and test it through the corresponding Bazel
-targets. The example under `terraform/examples/configuration` is synthetic and
-assumes this development provider is installed using Terraform's normal local
-provider installation mechanism.
+the Terraform Registry; signed Linux `amd64` and `arm64` release archives
+(`terraform-provider-serviceradar_<version>_linux_<arch>.tar.gz` with
+`.sha256` sidecars and `SHA256SUMS.sigstore.json`) are published on GitHub
+Releases for local filesystem mirror installation. Build and test it through
+the corresponding Bazel targets. The example under
+`terraform/examples/configuration` is synthetic and assumes this development
+provider is installed using Terraform's normal local provider installation
+mechanism.
 
 The Go tests drive the actual Plugin Framework protocol against an invented
 HTTPS API: create, idempotent replay, refresh, import, a no-op second plan,

@@ -200,7 +200,7 @@ Recommended operator workflow:
 3. Use `batch_size: 1` or another small batch for the first rollout.
 4. Leave a non-zero `batch_delay_seconds` when validating a new train in production.
 5. Use the rollout compatibility preview on `/settings/agents/releases` to confirm the selected cohort resolves to known agents and matches the published platform set before starting the rollout. The page disables rollout submission for unresolved agent IDs, empty cohorts, or unsupported platforms, and the control plane also rejects those invalid cohorts at submit time.
-6. Watch `/agents` for version distribution, rollout-state counts, and per-agent target version drift.
+6. Monitor fleet and per-agent progress using the [diagnostics](#diagnostics) below.
 7. Pause the rollout immediately if agents begin failing verification, restart, or health checks.
 8. Resume only after the failure mode is understood.
 
@@ -210,6 +210,23 @@ Operational guidance:
 - Do not mix unrelated platform variants in the same canary unless you have validated artifact coverage for each one.
 - Treat digest mismatch or signature verification failures as release-pipeline problems, not agent-host problems, until proven otherwise.
 - Use cancel only to stop undispatched targets; already running targets will continue until they reach a terminal state.
+
+### One-time systemd add-on reinstall after v1.9.1
+
+The first upgrade from v1.9.1 or earlier to a later agent reinstalls and restarts
+every assigned systemd add-on on the host once, including netprobe and workload
+identity. Earlier agents could leave files from a previous bundle in an add-on's
+version directory, so the new agent replaces each one with a verified copy before
+it trusts the directory's units. Add-ons that declare no devices are included.
+
+- Expect a short gap in each add-on's data while its service restarts.
+- A failed download leaves the running add-on untouched, and the agent retries it.
+- A host where installs were already failing can report an add-on error that the
+  older agent did not retry.
+
+Upgrade one or two hosts that run systemd add-ons first and confirm their add-ons
+are healthy. Then roll out the rest in small batches with a non-zero
+`batch_delay_seconds`, which also spreads the artifact downloads.
 
 ## Rollback Behavior
 
@@ -238,9 +255,19 @@ The control plane records terminal per-agent states such as:
 Use these surfaces first during rollout triage:
 
 - `/settings/agents/releases`: published releases, supported platform badges, rollout compatibility preview, disabled invalid rollout submission, rollout-creation validation, recent rollouts, pause/resume/cancel actions, and per-target diagnostics.
-- `/agents`: version distribution, rollout-state counts, target-version filtering, per-agent last update error.
-- `/agents/:uid`: current version, desired version, rollout state, last update error, and recent rollout targets.
+- `/agents`: reported version distribution, rollout-state counts, target-version filtering, per-agent last update error.
+- `/agents/:uid`: reported version, desired version, rollout state, last update error, and recent rollout targets.
 - `/settings/agents/edge-pipeline` (also `GET /api/admin/agents/edge-pipeline-readiness`): read-only list of agents that would be off the durable edge-record pipeline, with the reason. Rollout-related reasons are `agent_upgrade_blocked` (`rollout_paused`, `no_published_release`, or `no_release_artifact` for the agent's platform) and `agent_upgrade_pending` (the agent runs a build from before the default-on edge-record sender). Agents running from a container image are upgraded with the image and are never reported as upgrade-blocked. Every condition, including the spool conditions, is described in [Durable Edge Records](./durable-edge-records.md#readiness-report). The same conditions appear on `/agents/:uid` and in `GET /api/admin/agents`.
+
+**Reported version** comes from the agent's latest report. If the report has no
+version, the fleet list shows a dash and the agent details show **Unknown**.
+Rollout status tracks download and staging progress separately.
+
+The agent details show **OS package** separately when authorized host inventory
+contains a single current `serviceradar-agent` DEB or RPM record with a version.
+The updater can replace the running binary independently, so the package
+version can differ. In endpoint inventory, details for a `serviceradar-agent`
+DEB or RPM link to the reporting agent when the record identifies one.
 
 Common failure patterns:
 

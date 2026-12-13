@@ -52,6 +52,16 @@ rust_test(
 )
 
 rust_test(
+    name = "dgraph_migrate_bin_test",
+    crate = ":dgraph-migrate",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
     name = "lib_tests",
     srcs = glob(
         ["tests/**/*.rs"],

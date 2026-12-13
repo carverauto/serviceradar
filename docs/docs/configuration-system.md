@@ -103,17 +103,34 @@ without editing the unit file itself.
 The configuration layers are applied in order, from lowest to highest priority:
 
 1. **On-disk config file** — the base configuration.
-2. **KV overlay** — values pulled from the service's KV key are deep-merged on
+2. **Service environment overrides** — datasvc and log-collector apply their
+   supported environment settings in memory before the pinned overlay.
+3. **KV overlay** — values pulled from the service's KV key are deep-merged on
    top of the file config. The merge is recursive: keys present in the overlay
    replace the corresponding file values, while keys absent from the overlay are
    left untouched.
-3. **Pinned overlay** — Rust services support an optional pinned file
+4. **Pinned overlay** — services with pinned config support use an optional file
    (`PINNED_CONFIG_PATH`) that is overlaid **last**, so sensitive local values
    always win over both the file and KV.
 
 The deep-merge behavior means a KV overlay can be a small JSON document that
 changes only the fields you care about; it does not need to be a full copy of
 the config.
+
+For datasvc, log-collector, and trapd, the explicit config flag takes precedence
+over `CONFIG_PATH`. Set `WAIT_FOR_NATS` to a non-empty value to enable a TCP
+startup wait. Set `NATS_HOST` and `NATS_PORT` to override the wait endpoint.
+
+The datasvc image sets `DATASVC_DOMAIN` to an empty string to select the default
+JetStream domain. On a standalone host, leaving it unset preserves the file's
+domain. `DATASVC_DISABLE_NATS_SECURITY` matches `true` case-insensitively
+without trimming whitespace. The native `-healthcheck` dials the effective
+listener after config overrides.
+
+Log-collector applies pipeline environment overrides in memory, so its Flowgger
+and OTEL files can remain read-only. `FLOWGGER_LISTEN_ADDR` moves the primary
+UDP listener and additional TCP listeners sharing its effective address.
+`OTEL_PORT` must fit an unsigned 16-bit port when the OTEL pipeline is active.
 
 ## Seeding and syncing config
 
@@ -143,7 +160,8 @@ ServiceRadar's Rust services use the `config-bootstrap` library to load
 configuration. Its lifecycle is:
 
 1. Read the config file from disk (JSON or TOML).
-2. Overlay the pinned file (if `PINNED_CONFIG_PATH` is set) so sensitive values
+2. Apply service environment overrides when the caller supplies them.
+3. Overlay the pinned file (if `PINNED_CONFIG_PATH` is set) so sensitive values
    win over defaults.
 
 This gives Rust and Go services a consistent, file-first loading path. The KV

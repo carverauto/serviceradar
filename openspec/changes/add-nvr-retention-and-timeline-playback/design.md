@@ -513,8 +513,8 @@ written, including the quarantine variants their cells name. Indexes over
 | `pending` | owed a copy, and the owed copy's binding recorded or a binding active | the recorded binding, or the active binding assigned on entry when none is recorded; changed only by transition 3's quarantine re-target | one `ArchiveBlockJob`, held while archiving is paused (below) | oldest unarchived over 1 h | kind (c) | open | upload backlog |
 | `failed_retryable` | job hit a provider error or unknown outcome | recorded | retried with backoff, held while archiving is paused (below) | oldest unarchived over 1 h | kind (c) | open | upload backlog |
 | `failed_terminal` | job hit 409 `archive_receipt_conflict` or 422 (archive object limit) | recorded | none; an operator resolves | `failed_terminal` entry | kind (c) | open | upload backlog |
-| `verified` | archive receipt recorded, or for a quarantined entry its quarantine-destination receipt; also a retention or reaper DELETE refused by a provider object lock or legal hold (`blocked_by_provider`, transition 7) | recorded | none; a `blocked_by_provider` delete is retried daily | "archive delete blocked by provider" when `blocked_by_provider` for over 24 h | kind (a) | terminal | none |
-| `deleting` | object retention or the reaper deleting (C3, C3a) | recorded | `ArchiveRetentionJob` | none | kind (c) | already terminal | archive deleting |
+| `verified` | archive receipt recorded, or for a quarantined entry its quarantine-destination receipt; also a retention or reaper DELETE refused by a provider object lock or legal hold (`blocked_by_provider`, transition 7) while every object of the copy is still present | recorded | none; a `blocked_by_provider` delete is retried daily | "archive delete blocked by provider" when `blocked_by_provider` for over 24 h | kind (a) | terminal | none |
+| `deleting` | object retention or the reaper deleting (C3, C3a); also a DELETE refused (`blocked_by_provider`, transition 7) after an object of the copy was already deleted; never playable | recorded | `ArchiveRetentionJob`; a `blocked_by_provider` delete is retried daily | "archive delete blocked by provider" when `blocked_by_provider` for over 24 h | kind (c) | already terminal | archive deleting |
 | `deleted` | absence confirmed | recorded | none | none | kind (a) | already terminal | none |
 | `missing` | archive copy found changed or absent | recorded | none until an operator resolves the entry by transition 8 or 9 | `archive_missing` until transition 8 or 9, plus `held_archive_missing` when held | kind (c) | already terminal | archive missing |
 
@@ -574,12 +574,15 @@ Transitions:
 6. **Each reconciler pass** re-enqueues any `pending` or `failed_retryable`
    entry that has no job (R5).
 7. **Retention**: `verified` to `deleting` to `deleted` (C3, C3a; a crash in
-   `deleting` resumes, C1); a HEAD mismatch makes the copy `missing`. A DELETE
-   refused by a provider object lock or legal hold returns the entry to
-   `verified`, never leaves it in `deleting`, and records
-   `archive_last_error_class = blocked_by_provider`; until a daily retry
-   succeeds its bytes are non-reapable (C3a), the reaper skips it and its
-   local copy stays kind (a).
+   `deleting` resumes, C1); a HEAD mismatch, or an object already absent
+   before the deletion began, makes the copy `missing`. A DELETE refused by a
+   provider object lock or legal hold records
+   `archive_last_error_class = blocked_by_provider`. If every object of the
+   copy is still present, the entry returns to `verified` and its local copy
+   stays kind (a). If an object was already deleted, the copy is no longer
+   playable: the entry stays `deleting` and its local copy stays kind (c).
+   Either way its bytes are non-reapable (C3a) and the reaper skips it until a
+   daily retry succeeds.
 8. **Operator re-archives a `missing` entry** (health tab, E2): offered only
    when `local_state` is `present` or `quarantined`. "Recorded binding" here
    is the owed copy's binding: `archive_binding_id` for an ordinary entry,
@@ -1022,7 +1025,7 @@ claim is still live", with "the writer is retired", and keeps every other check:
 | The block is on the reserved storage lifetime | NVR member's storage UUID equals the row's `storage_id` |
 | Same identity | Block directory equals the row's `block_key`, and the verified journal identity, including the clock, equals `RecordingBlock.identity/1` of the row |
 | Fence history | The row is `open_local` (or already frozen with the identical descriptor, an exact retry); no disposition tombstone exists for the key |
-| Writer retired | The block is sealed (a sealed journal is immutable), or, for an incomplete journal, the row's claim is no longer live by database time, the Core worker for it has exited, and the NVR reports no active session for that source and profile |
+| Writer retired | The row's claim is no longer live by database time, or has since reserved a later block: a recorder finishes one block before it reserves the next. For an incomplete journal the NVR also refuses to recover a block that an admitted writer holds. It checks this in the process that admits writers, and a block directory is never reopened for writing, so no writer can start on the block during or after recovery. The reconciler waits for the [reservation grace period](../../../docs/nvr-ingest.md#interrupted-block-recovery), which exceeds the lifetime of a block and its request |
 | Recovery state | The deployment recovery gate is ready for the current generation, and the storage lifetime is not awaiting current-history reconciliation after a restore |
 
 Live and historical freeze both take the same row lock (`recording_blocks.ex:226`
@@ -1081,10 +1084,12 @@ descriptor SHA-256. For each block:
    it as a sealed block. The tail after the last committed fragment is a gap
    with reason `incomplete_tail` and its exact media duration when known.
 4. **Rotated block**: apply the derived authority in R3, then as 2 or 3.
-5. **Unrecoverable**: if recovery fails (`empty_block`, identity mismatch,
-   corrupt or missing committed data), quarantine the block or journal (R2)
+5. **Unrecoverable**: if recovery fails (identity mismatch, corrupt or missing
+   committed data), quarantine the block or journal (R2)
    with its quarantined catalog entry and receipt; apply the quarantined-gap
-   rule (R2). Nothing is removed automatically.
+   rule (R2). Nothing is removed automatically. A block whose verified journal
+   commits no fragment is not such a block: it holds no media, so the NVR
+   removes it and Core marks its reservation `block_absent`.
 6. **Unattributable**: no Core authority. Quarantine it (R2) with reason class
    `unattributable`, raise an alarm and list it with the evidence on the
    health tab; never adopt it. Apply the quarantined-gap rule (R2).
@@ -1095,14 +1100,10 @@ Core reservations with no block on the volume (a reserved row whose key is
 absent and whose writer is retired) become gaps with reason `block_absent`, and
 the row is marked resolved so it is not re-examined.
 
-The NVR changes this needs:
-
-- `recover_block/2` refuses only when an active session or publication touches
-  that block or its source and profile, instead of whenever any recording is
-  active on the member (`capacity.ex:133-136`).
-- The inventory page reports block state and the descriptor digest.
-- Recovery and the reconciler's reads use the existing read pool, bounded per
-  page.
+The NVR's [per-block recovery guard](../../../elixir/serviceradar_nvr/README.md#explicit-interrupted-block-recovery)
+lets a continuous recording keep writing its current block while the NVR
+recovers an earlier one. Recovery uses a supervised task. Inventory and lookup
+reads use the existing read pool, bounded per page.
 
 Bounds: at most 100 blocks per page, at most one recovery at a time per member,
 and per-pass time and count limits; a pass resumes from its cursor.
@@ -1296,11 +1297,12 @@ policy may be `local_only` while archiving is enabled for others (E1).
 
 A kind (a) block whose archive copy was deleted is not unarchived and is never
 re-archived (C6). A kind (c) block in `deleting` resumes after a crash: each
-retention pass re-enqueues `ArchiveRetentionJob` for every entry in `deleting`
-without a job, which repeats the idempotent versioned DELETE and the HEAD 404
-check (C3) and then moves the entry to `deleted`. A `missing` entry's local
-copy stays kind (c), and a `blocked_by_provider` entry stays `verified` and
-kind (a), per the A6 table. Evicting kind (a) whose archive copy was deleted,
+`ArchiveRetentionJob` pass first resumes entries in `deleting`, which repeats
+the idempotent versioned DELETE and the HEAD 404 check (C3) and then moves the
+entry to `deleted`. A `missing` entry's local
+copy stays kind (c), and a `blocked_by_provider` entry is `verified` and
+kind (a) while its archive copy is whole, or `deleting` and kind (c) once an
+object of it was deleted, per the A6 table. Evicting kind (a) whose archive copy was deleted,
 or evicting kind (b), removes the last copy; the
 recorded object retention or `reap_oldest` selection (C3, C3a), or the recorded
 full policy and local-only maximum age (C2), is the authority. This is
@@ -1609,10 +1611,15 @@ That stays true: deletion uses a third credential role.
   view says "Object retention not enforced: no delete credential" and shows the
   growing archive size. Nothing is deleted.
 
-Deletion executor: a core-elx Oban job (`ArchiveRetentionJob`) per due entry,
-issuing signed DELETE then HEAD for each of the three objects through
-`ServiceRadar.HTTP.EgressClient` with the existing SigV4 signer
-(`ArchiveStorageHTTP.sign/6`). It runs in core-elx, not the NVR, because archive
+The `ArchiveRetentionJob` cron schedules a pass every five minutes. Oban
+allows only one incomplete pass at a time. Each pass has a 240-second deadline
+and selects at most 500 entries, reserving at most half for eligible interrupted
+deletions, which it processes first. It works in batches of 20 with up to four
+entries processed concurrently. If a batch records a failure or refusal and
+completes no deletions, the job stops and reports a failure. For each entry it
+issues signed HEAD, DELETE and HEAD requests with the existing SigV4 signer
+and bounded transport (`ArchiveStorageHTTP`) through the egress proxy. It runs
+in core-elx because archive
 copies must expire even when their NVR member or volume is gone. This needs a
 provider egress rule for core-elx: a chart NetworkPolicy value, which is install
 topology (settings change open question 11).
@@ -1622,27 +1629,28 @@ Versioned and locked buckets:
 - The v1 receipt records ETag but not version (`archive.ex:428-447`). Receipt
   version 2 records each object's version ID (nullable). For v1 receipts the
   job HEADs the object; if it reports a version ID with the receipt's ETag and
-  length, it deletes that version. A DELETE without a version on a versioned
-  bucket only adds a delete marker, which is not deletion
-  (VMS design section 6), so it is never used there.
+  length, it deletes that version. Without a version ID the request targets
+  the key. A HEAD response identifying a delete marker cannot confirm absence
+  (VMS design section 6).
 - If HEAD shows a different ETag or length than the receipt, the job does not
-  delete and marks `archive_state = missing` with class `object_changed`.
+  delete and marks `archive_state = missing` with class `object_changed`. An
+  object already absent before the deletion began is handled the same way with
+  class `object_absent`; absence is accepted only when a committed deletion
+  resumes.
 - A provider refusal from object lock or a legal hold is reported as
-  `blocked_by_provider` and retried daily, not hot; the entry stays `verified`
-  (A6 transition 7).
+  `blocked_by_provider` and retried daily, not hot. The entry returns to
+  `verified` while the copy is whole. If an earlier object of the same entry
+  was already deleted, it stays `deleting` and is not playable (A6 transition
+  7).
 
 Verified absence: after DELETE, HEAD must answer 404 for the deleted key (or
 for the deleted version on versioned buckets). Only then does the entry move to
-`deleted`. An entry left in `deleting` by a crash is picked up by the next
-retention pass and finished the same way (C1).
+`deleted`. An entry left in `deleting` by an interruption is eligible for
+resumption under the pass limit above (C1). Provider refusals become eligible
+again 24 hours after the refusal was recorded.
 
-Archive retention is also an explicit mode: `limited` (default 30 days, bounds 1
-to 3,650 days) or `unlimited` (never delete archive copies). Any limited value
-in bounds is valid. When both the archive retention and the maximum local age
-are limited and the retention is shorter than the maximum local age rounded up
-to whole days, the settings UI shows a warning, not a refusal: archive copies
-will then expire while their local copies remain, so that footage keeps a
-single local copy for the rest of its local life.
+See the [operator guide](../../../docs/docs/camera-recording.md#application-managed-object-retention-and-object-tier-byte-budget)
+for retention modes, effective limits, and the single-copy local tail warning.
 
 Expiry deletes only the archive copy. When the archive copy of a block whose
 local copy is still present expires, the job deletes the archive objects as
@@ -1680,17 +1688,9 @@ object tier gets a byte budget symmetric with the local tier.
   terms. The operator fields are then read-only and show the entitlement's
   values. Water marks stay operator settings.
 
-**Usage** is what ServiceRadar wrote: the sum of object lengths in the receipts
-of archive copies that are `verified` or `deleting`, plus the bytes of uploads
-in flight, plus the bytes of quarantine objects (R2), over every retained binding whose
-destination is the same bucket as the active binding (same endpoint and
-bucket; the prefix may differ), whatever that binding's active flag,
-maintained in the catalog. Each object is counted once: a quarantine object
-counts only in the quarantine term, whether it already has a receipt or is
-still in flight, and the verified, deleting and in-flight terms count the
-other copies. A retained binding in a different bucket is
-reported separately and is not part of this budget. This is the one
-definition; the reaper, the alerts and the F5 usage report use it. It does not
+**Usage** follows the [object-tier capacity budget](specs/camera-recording/spec.md#requirement-object-tier-capacity-budget).
+Core reads receipts and catalog entries across binding generations so that a
+prefix change cannot reset usage. It does not
 list the bucket (costly, and providers report usage differently); in SaaS the
 control plane compares it with the provider's own bucket size (stage F). A
 self-hosted bucket shared with other data needs a budget that leaves room for
@@ -1703,7 +1703,9 @@ counted in usage (above), not `blocked_by_provider` (A6 transition 7), cataloged
 quarantined (R2). The reaper deletes only the archive copy: each deletion
 uses the retention credential (C3: versioned delete, HEAD 404 re-check) and is
 an audited disposition of the archive copy with reason `object_capacity`. Each
-pass is bounded (500 blocks) and re-reads usage. Time-based archive retention
+pass is bounded (500 blocks) and re-reads usage. Even if the previous pass stopped
+short of low water, the next pass selects new candidates only at or above
+high water. Time-based archive retention
 still applies (reason `object_retention`); whichever bound an archive copy
 reaches first deletes it, and the two reasons stay distinct so the audit and
 the display can say which bound binds.
@@ -1739,8 +1741,7 @@ Decision: delete the archive copy alone and keep the local copy, local only
 after archive reaping (kind (a) of the C1 table).
 Nothing is stranded, because the local copy stays evictable under the local
 rules; nothing is lost silently, because every deletion is an audited
-disposition under a recorded policy; and archiving never stops while reapable
-archive copies exist. An operator with a lot of local disk keeps local history
+disposition under a recorded policy. An operator with a lot of local disk keeps local history
 for as long as the volume holds it, whatever the bucket's size. Archive copies
 whose local copy still exists are reapable and do not count as non-reapable
 bytes.
@@ -1756,16 +1757,24 @@ limit, archive jobs are held as A6 "Held jobs" states, and run when space
 appears (time retention deletes, the budget is raised, holds are released).
 Recording continues locally
 until the local budget fills, then stops with a gap with reason
-`archive_capacity_exhausted` (C5). Alerts precede both.
+`archive_capacity_exhausted` (C5, task C.20a).
+
+The check compares the bytes already stored in the bucket plus the one block with
+the hard limit. Other queued uploads are reported beside usage but do not count
+here, because a backlog larger than the free space would otherwise hold itself and
+never drain. Uploads run concurrently, so the limit can be passed by the few
+blocks in flight. A usage figure up to 60 seconds old may hold an upload; admitting
+one always reads usage again. The same check applies under `reap_oldest`, which frees space
+from high water and so normally never reaches it. A limit of zero (a disabled
+consumer) and a hosted install without an applied entitlement are no budget:
+nothing is overwritten because of them, and uploads wait.
 
 **Held and non-reapable bytes reach high water.** Holds pin verified archive
-copies (PD5) and the reaper never deletes them. Non-reapable bytes are held archive
-bytes plus uploads in flight plus quarantine objects (R2) plus archive copies
-whose delete is `blocked_by_provider` (A6 transition 7), each object counted
-once as in usage (a quarantine object only in the quarantine term); this is
-the one definition. When they alone reach object high water, nothing
-can be reaped: new archive uploads pause (as in `stop_archiving`), recording
-continues locally, and a critical alert names the held bytes and holds. Between
+copies (PD5) and the reaper never deletes them. A receipt without a catalog entry
+also reserves space because the reaper has no entry to check or delete.
+When non-reapable bytes alone reach object high water, uploads pause and
+recording continues locally. See the [held archive scenario](specs/camera-recording/spec.md#scenario-held-archive-bytes-alone-exceed-the-budget)
+for the critical alert and Retention tab details. Between
 object low water and high water the calculated T is already 0 (no reapable
 history fits under low water), but uploads continue; they pause only at high
 water. The
@@ -1776,7 +1785,8 @@ enabling overage resumes archiving, and the backlog uploads oldest first.
 Inputs per enabled archive policy c:
 
 - `rate_c`: archived bytes per day from the catalog, the larger of the trailing
-  24 h and the trailing 7-day daily mean. With under 24 h of history,
+  24 h and the trailing 7-day daily mean. Copies deleted since still count, so
+  overwriting does not erase the measurement. With under 24 h of history,
   `nominal_bitrate_c * 86,400 / 8 * 1.02` (CMAF and descriptor overhead),
   labelled "estimated"; a profile never streamed is "unknown until recorded".
 - `ret_c`: configured archive retention in days (policy override, else the
@@ -1804,11 +1814,12 @@ maximum (stage F).
 
 **Alerts and events.** Checks through `TripwireHealth.record/4`, named
 `storage.recordings.<check>`, with the figures in metadata and a link to the
-retention tab. They fire before reaping starts:
+retention tab. The alerts job runs independently of the retention job so that
+a closed recovery gate or missing delete credential cannot silence warnings.
 
 | Check | Unhealthy when | Severity |
 | --- | --- | --- |
-| `object_capacity_binds` | effective retention below configured retention for any policy | warning (before the first capacity deletion) |
+| `object_capacity_binds` | effective retention below the chosen number of days for any policy | warning (a forecast, see above) |
 | `object_days_to_capacity` | `days_to_capacity` (below) under 7 | warning; critical below 2 |
 | `object_used_percent` | usage at or above 75% of the hard limit | warning; critical at 90% |
 | `object_overage_active` | usage above `allocation_bytes` with metered overage (stage F) | warning (billing applies) |
@@ -1830,6 +1841,11 @@ recorded policy stop_archiving, or no policy recorded (behaves as stop_archiving
 The branch depends only on the budget mode and the recorded policy, never on
 current usage.
 
+`object_used_percent` is raised only when nothing will free the space
+(`stop_archiving`, no policy, or no delete credential): with `reap_oldest`, usage
+between the water marks is normal. `object_capacity_binds` compares only a chosen
+number of days; "unlimited" retention means as long as it fits.
+
 `non_reapable_bytes` are as defined above;
 `non_reapable_growth` is their growth per day over the trailing 7 days, and
 the figure is "not filling" when that growth is at or below zero. Under
@@ -1846,11 +1862,10 @@ also apply.
 Each reaper pass that deletes anything also publishes one OCSF event through
 `ServiceRadar.Events.OcsfEventPublisher.publish/2`
 (`elixir/serviceradar_core/lib/serviceradar/events/ocsf_event_publisher.ex:105`,
-family `:camera`) with the bytes and blocks deleted, the oldest remaining
-archived footage time, the time of the oldest footage that exists only on local
-storage after archive expiry or reaping, the resulting effective retention and
-the binding bound. The
-disposition records remain the audit.
+family `:camera`) with the copies and bytes deleted, and the limit, policy and
+settings revision recorded when each deletion was authorized. The effective
+retention and the oldest footage are on the retention page, and the disposition
+records remain the audit.
 
 ### C4. Holds and exports
 
@@ -2627,9 +2642,9 @@ is compared with a relative tolerance of 1e-6):
 The product exposes, under the `entitlements` purpose:
 
 - `GET /v1/storage/usage?from=<YYYY-MM-DD>`: per consumer, per closed UTC day:
-  `retained_bytes_end`, `retained_bytes_max` (both the C3a usage), `added_bytes`, `deleted_bytes`
+  `retained_bytes_end`, `retained_bytes_max` (see C3a for day-end accounting), `added_bytes`, `deleted_bytes`
   by reason (`object_retention`, `object_capacity`, `operator`), `held_bytes`,
-  `non_reapable_bytes` (C3a), `object_count`
+  `non_reapable_bytes` (same day-end accounting), `object_count`
   (three objects per block, from receipts), `requests` (PUT, GET, HEAD, DELETE
   issued by NVR members and core-elx), `archive_read_bytes`, `rates` (a list of
   `{policy_ref, bytes_per_day, basis}` with opaque policy references and no
@@ -2644,7 +2659,7 @@ The calculated figures and the usage report need nothing from control: on a
 self-hosted install with an operator budget they are computed the same way and
 shown, and the report route simply has no caller.
 
-### F6. Alerts before reaping, and the reaper event
+### F6. Capacity alerts and the reaper event
 
 The C3a checks (`object_capacity_binds`, `object_days_to_capacity`,
 `object_used_percent`, `object_overage_active`, `object_held_exceeds`,
@@ -2727,8 +2742,8 @@ Ordered as in the findings, calculated figures first:
 
 | Phase | Product work here | Depends on control |
 | --- | --- | --- |
-| P1 | Calculated retention (F5 formula and vectors), usage figures on the retention tab, self-hosted operator object budget with alerts only (reaper behind a disabled flag) | no |
-| P3 | Entitlement routes and `StorageEntitlement` (F1, F2), settings bounds (F3), pending display (F4), usage report and gauges (F5), alerts (F6); advisory: nothing deleted for capacity | yes: entitlement purpose token, push, version gate |
+| P1 | Calculated retention (F5 formula and vectors), usage figures on the retention tab, self-hosted operator object budget | no |
+| P3 | Entitlement routes and `StorageEntitlement` (F1, F2), settings bounds (F3), pending display (F4), usage report and gauges (F5), alerts (F6) | yes: entitlement purpose token, push, version gate |
 | P4 | Object reaper (C3a) enabled for `reap_oldest`, self-hosted and hosted | yes for hosted: plan terms set `reap_oldest` |
 | Parallel | Credential delivery route and read-only Cloud-managed rows (F7) | yes: #182 bucket and keys |
 | Later | Suspension and termination behaviour (F8) | yes: control lifecycle workflow |

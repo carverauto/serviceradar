@@ -51,12 +51,12 @@ defmodule ServiceRadar.Edge.Projectors.NetprobeDiscovery do
   standing grant is still current.
   """
   @impl true
-  def publish(%EdgeRecordV1{} = record, %NetprobeDiscoveryBatchV1{} = batch, _opts) do
+  def publish(%EdgeRecordV1{} = record, %NetprobeDiscoveryBatchV1{} = batch, opts) do
     DiscoveryCommon.with_current_grant(record, fn _agent_id ->
       batch.records
       |> Enum.map(&record_update/1)
       |> DiscoveryCommon.encode_updates()
-      |> DiscoveryCommon.schedule_sync_ingestion()
+      |> DiscoveryCommon.schedule_sync_ingestion(opts)
     end)
   end
 

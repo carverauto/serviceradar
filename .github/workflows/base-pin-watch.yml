@@ -1,0 +1,44 @@
+name: Base Pin Watch
+
+# Base images (mirrored from Docker Hub, pulled by digest), Dockerfile bases and the Debian
+# OpenSSL the BEAM loads never move on their own, so rebuilding an image picks up no security
+# fix. This reports to Discord, once a day until they move, each one upstream has replaced,
+# every Dockerfile whose final stage is not pinned by digest, and any end-of-life base.
+# See build/ci/base_pin_watch.py.
+on:
+  schedule:
+    - cron: '30 12 * * *'
+  workflow_dispatch:
+    inputs:
+      self_test:
+        description: "Post a test message instead of reading upstream, to prove the webhook."
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: arc-runner-set
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Report pins upstream has replaced
+        env:
+          CI_FAILURE_DISCORD_WEBHOOK_URL: ${{ secrets.CI_FAILURE_DISCORD_WEBHOOK_URL }}
+          SELF_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.self_test || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(--module MODULE.bazel --all-dockerfiles)
+          if [ "$SELF_TEST" = "true" ]; then
+            args+=(--self-test)
+          fi
+          python3 build/ci/base_pin_watch.py "${args[@]}"

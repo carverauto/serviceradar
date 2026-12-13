@@ -72,7 +72,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageHTTP do
          {:ok, region} <- require_non_empty_string(fetch_field(destination, :region)),
          {:ok, bucket} <- require_clean_bucket(fetch_field(destination, :bucket)),
          {:ok, object_uri} <-
-           build_presign_object_uri(fetch_field(destination, :endpoint), bucket, key),
+           object_uri(fetch_field(destination, :endpoint), bucket, key),
          :ok <- validate_presign_expires(expires),
          %DateTime{} <- datetime do
       session_token = normalize_optional_string(fetch_field(credential, :session_token))
@@ -106,7 +106,11 @@ defmodule ServiceRadar.Camera.ArchiveStorageHTTP do
 
   def presign_get_url(_, _, _), do: {:error, :invalid_presign_parameters}
 
-  defp build_presign_object_uri(endpoint, bucket, key) when is_binary(endpoint) do
+  @doc "Builds the path-style URI of one object, percent-encoding each key segment."
+  @spec object_uri(term(), String.t(), String.t()) :: {:ok, URI.t()} | {:error, atom()}
+  def object_uri(endpoint, bucket, key)
+
+  def object_uri(endpoint, bucket, key) when is_binary(endpoint) do
     uri = endpoint |> String.trim() |> URI.parse()
 
     key_segments =
@@ -140,7 +144,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageHTTP do
     end
   end
 
-  defp build_presign_object_uri(_, _, _), do: {:error, :invalid_archive_endpoint}
+  def object_uri(_, _, _), do: {:error, :invalid_archive_endpoint}
 
   defp validate_presign_expires(expires)
        when is_integer(expires) and expires in 1..@max_presign_expires_seconds, do: :ok

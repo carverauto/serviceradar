@@ -100,6 +100,7 @@ func callManagedCertificateUpdater(ctx context.Context, action string, request, 
 		return err
 	}
 	cmd := exec.CommandContext(ctx, path, "--"+updaterflags.ManagedCertificates, action)
+	configureManagedCertificateUpdaterCancel(cmd)
 	cmd.Stdin = bytes.NewReader(input)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

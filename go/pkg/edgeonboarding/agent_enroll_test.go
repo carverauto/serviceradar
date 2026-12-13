@@ -577,3 +577,52 @@ func TestAgentOverridesPathStaysBesideTheWindowsConfig(t *testing.T) {
 		t.Fatalf("explicit overrides path ignored: %q", got)
 	}
 }
+
+func TestBackupPrunesOldBackupsKeepingLatestN(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "agent.json")
+	certDir := filepath.Join(dir, "certs")
+
+	// Pre-seed 6 older timestamped backups for both file and directory, plus an unrelated file.
+	timestamps := []string{
+		"20260101-000001",
+		"20260101-000002",
+		"20260101-000003",
+		"20260101-000004",
+		"20260101-000005",
+		"20260101-000006",
+	}
+	for _, ts := range timestamps {
+		require.NoError(t, os.WriteFile(configPath+".bak."+ts, []byte(ts), 0o644))
+		bdir := certDir + ".bak." + ts
+		require.NoError(t, os.MkdirAll(bdir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(bdir, "component.pem"), []byte(ts), 0o600))
+	}
+	unrelated := configPath + ".bak.manual"
+	require.NoError(t, os.WriteFile(unrelated, []byte("keep"), 0o644))
+
+	require.NoError(t, os.WriteFile(configPath, []byte("current"), 0o644))
+	backupPath, err := backupFile(configPath)
+	require.NoError(t, err)
+	assert.FileExists(t, backupPath)
+
+	require.NoError(t, os.MkdirAll(certDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(certDir, "component.pem"), []byte("current"), 0o600))
+	backupDir, err := backupDirectory(certDir)
+	require.NoError(t, err)
+	assert.DirExists(t, backupDir)
+
+	// Unrelated manual backup must remain untouched.
+	assert.FileExists(t, unrelated)
+
+	// Oldest two timestamped backups must be pruned, keeping exactly maxAgentAssetBackups total.
+	assert.NoFileExists(t, configPath+".bak.20260101-000001")
+	assert.NoFileExists(t, configPath+".bak.20260101-000002")
+	assert.FileExists(t, configPath+".bak.20260101-000003")
+
+	assert.NoDirExists(t, certDir+".bak.20260101-000001")
+	assert.NoDirExists(t, certDir+".bak.20260101-000002")
+	assert.DirExists(t, certDir+".bak.20260101-000003")
+}

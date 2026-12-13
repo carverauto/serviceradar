@@ -77,7 +77,7 @@ ignores_for() {
       #   by 2027-02-17.
       echo RUSTSEC-2026-0555
       # humantime 2.4.0 (unmaintained; no vulnerability reported): only zen-expression
-      #   requires it, through zen-engine's latest release (2.1.7).
+      #   requires it, through zen-engine's latest release (2.1.8).
       #   https://rustsec.org/advisories/RUSTSEC-2026-0542 . Accepted 2026-11-17; review
       #   by 2027-02-17, and remove once a zen-engine release drops it.
       echo RUSTSEC-2026-0542
@@ -88,9 +88,10 @@ ignores_for() {
       #   For 4.0.0..4.1.3 the advisory applies only when the crate is compiled with a
       #   nightly rustc (its build.rs then enables runtime AVX-512 selection). Every build
       #   of the crates that link it uses stable 1.98.0: Bazel's rules_rust toolchain
-      #   (MODULE.bazel RUST_DEFAULT_VERSION), rust-toolchain.toml for cargo, and the
-      #   flow-collector, bmp-collector and trapd Dockerfiles. A new Dockerfile or CI job
-      #   that builds a workspace crate on nightly invalidates this entry.
+      #   (MODULE.bazel RUST_DEFAULT_VERSION), rust-toolchain.toml for cargo, and every
+      #   Dockerfile that builds a workspace crate (rust:1.98.0 images, or rustup 1.98.0 in
+      #   the Elixir and RPM builders). A new Dockerfile or CI job that builds a workspace
+      #   crate on nightly invalidates this entry.
       #   The 5.x copy in this lock (via edge-onboarding) is already on 5.1.0.
       #   https://rustsec.org/advisories/RUSTSEC-2026-0620 . Accepted 2026-11-29; review
       #   by 2027-02-28, and remove when nkeys moves to ed25519-dalek 3.
@@ -102,6 +103,21 @@ ignores_for() {
       #   fix means re-vendoring third_party/netprobe_ebpf_vendor, which is tied to the
       #   pinned nightly (see that directory's README).
       echo RUSTSEC-2026-0190
+      # serde_json 1.0.150 (RawValue validation skip / untrusted Value stack overflow,
+      #   patched in >= 1.0.157; bool map-key non-UTF-8 error message, patched in
+      #   >= 1.0.156): reached solely via aya-build -> cargo_metadata, the host build
+      #   script of aya-ebpf-bindings/aya-ebpf-cty; it is not compiled into the shipped
+      #   no_std eBPF object and only parses local cargo metadata at build time.
+      #   Upgrading requires re-vendoring third_party/netprobe_ebpf_vendor against the
+      #   pinned nightly (see that directory's README).
+      #   https://rustsec.org/advisories/RUSTSEC-2026-0649
+      #   https://rustsec.org/advisories/RUSTSEC-2026-0650
+      #   https://rustsec.org/advisories/RUSTSEC-2026-0659
+      #   Accepted 2026-12-07 (0649/0650) and 2026-12-08 (0659); review by 2027-03-07,
+      #   and remove on the next third_party/netprobe_ebpf_vendor refresh.
+      echo RUSTSEC-2026-0649
+      echo RUSTSEC-2026-0650
+      echo RUSTSEC-2026-0659
       ;;
     rust/rdp-connector-probe/Cargo.lock)
       # Reviewed IronRDP family: blocking/connector 0.10.0, core 0.2.1, graphics/pdu

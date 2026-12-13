@@ -5,7 +5,7 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
   agent and partition, and a device carrying the `integration_id` the plugin
   names -- through the metrics processor, the events processor and alert device
   resolution. Also the metrics processor's other attribution rules: an agent's
-  host reading goes to the agent's device, anything else falls back to target IP.
+  host counters require the agent's device, other readings can fall back to IP.
   """
 
   use ServiceRadar.DataCase, async: false
@@ -20,11 +20,13 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
+  alias ServiceRadar.Inventory.Interface
   alias Serviceradar.Metric.V1.IngestIdentity
   alias Serviceradar.Metric.V1.Metric
   alias Serviceradar.Metric.V1.MetricBatch
   alias Serviceradar.Metric.V1.MetricPoint
   alias Serviceradar.Metric.V1.MetricResource
+  alias Serviceradar.Metric.V1.StringMapEntry
   alias ServiceRadar.Observability.PluginResultRepairAssignmentSupport
   alias ServiceRadar.Observability.StatefulAlertEngine.AlertLifecycle
   alias ServiceRadar.Plugins.Plugin
@@ -262,6 +264,326 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
 
     assert row.device_id == ctx.agent_device.uid
     refute Map.has_key?(row, :agent_host_metric)
+  end
+
+  test "older host counters bind only a current unique interface on the linked device", ctx do
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+
+    for {id, name, index, age} <- [
+          {ctx.agent_device.uid, "port-a", 44, 30},
+          {ctx.terminal.uid, "port-a", 49, 30},
+          {ctx.agent_device.uid, "duplicate", 45, 10},
+          {ctx.agent_device.uid, "duplicate", 46, 10},
+          {ctx.agent_device.uid, "old", 47, 90_000},
+          {ctx.agent_device.uid, "future", 48, -3600}
+        ] do
+      Interface
+      |> Ash.Changeset.for_create(:create, %{
+        timestamp: DateTime.shift(now, second: -age),
+        device_id: id,
+        interface_uid: "ifindex:#{index}",
+        if_index: index,
+        if_name: name
+      })
+      |> Ash.create!(actor: ctx.actor)
+    end
+
+    observed = DateTime.to_unix(now, :nanosecond) - 60_000_000_000
+    counters = ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
+
+    for counter <- counters do
+      {[legacy, native], 0} = Metrics.decode_batch([network_message(ctx, counter, observed)])
+      refute legacy.series_key == native.series_key
+      [bound, indexed] = Metrics.attribute_device_ids([legacy, native])
+      assert bound.if_index == 44
+      assert bound.device_id == ctx.agent_device.uid
+      assert bound.series_key == native.series_key
+      assert indexed.series_key == native.series_key
+      assert bound.metadata == legacy.metadata
+      assert bound.tags == legacy.tags
+    end
+
+    {[host, _native], 0} = Metrics.decode_batch([network_message(ctx, hd(counters), observed)])
+
+    inputs = [
+      %{host | if_index: 82},
+      %{host | tags: %{"interface" => "duplicate"}},
+      %{host | tags: %{"interface" => "PORT-A"}},
+      %{host | tags: %{"interface" => "old"}},
+      %{host | tags: %{"interface" => "future"}},
+      %{host | metric_type: "sysmon.memory"},
+      %{host | agent_id: "missing-#{ctx.unique}"},
+      Map.delete(%{host | device_id: ctx.agent_device.uid}, :agent_host_metric)
+    ]
+
+    rows = Metrics.attribute_device_ids(inputs)
+    assert Enum.map(rows, & &1.if_index) == [82, nil, nil, nil, nil, nil, nil, nil]
+    assert Enum.all?(rows, &(&1.series_key == host.series_key))
+    refute Enum.any?(rows, &Map.has_key?(&1, :agent_host_metric))
+  end
+
+  test "a host index cannot be attributed to another device by target IP", ctx do
+    ip = unique_ip()
+    holder = create_device!(ctx.actor, "default", ip: ip)
+
+    host = %{
+      agent_host_metric: true,
+      agent_id: "missing-#{ctx.unique}",
+      target_device_ip: ip,
+      device_id: nil,
+      if_index: 9,
+      metric_type: "sysmon.network",
+      metric_name: "network.bytes_sent",
+      tags: %{"interface" => "port-b"}
+    }
+
+    [unbound, poll] =
+      Metrics.attribute_device_ids([
+        host,
+        %{Map.delete(host, :agent_host_metric) | metric_type: "snmp"}
+      ])
+
+    assert poll.device_id == holder.uid
+    assert is_nil(unbound.device_id)
+    assert unbound.if_index == 9
+    refute Map.has_key?(unbound, :agent_host_metric)
+  end
+
+  test "a current Sysmon observation populates the linked host and refreshes only operational data",
+       ctx do
+    now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.shift(second: -20)
+    host = ctx.agent_device.uid
+    msg = inventory_message(ctx, now, 101, "port-q", "physical", "up")
+    assert {:ok, 1} = Metrics.process_batch([msg])
+    port = host_port!(ctx, 101)
+    assert port.device_id == host
+    assert port.interface_uid == "ifindex:101"
+    assert port.if_name == "port-q"
+    assert port.if_oper_status == 1
+    assert port.if_phys_address == "02:00:00:00:00:75"
+    assert port.interface_kind == "physical"
+    assert port.timestamp == now
+    assert port.agent_id == ctx.agent_id
+    assert port.metadata["source"] == "sysmon"
+
+    newer = DateTime.shift(now, second: 8)
+    down = inventory_message(ctx, newer, 101, "port-q", "physical", "down")
+    assert {:ok, _} = Metrics.process_batch([down, msg])
+    assert {:ok, _} = Metrics.process_batch([msg])
+    updated = host_port!(ctx, 101)
+    assert updated.if_oper_status == 2
+    assert updated.timestamp == newer
+    assert updated.created_at == port.created_at
+  end
+
+  test "guest inventory never acquires the host MAC or overwrites a different mapper port", ctx do
+    now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.shift(second: -20)
+    guest = inventory_message(ctx, now, 102, "tap741i0", "virtual", "up")
+    assert {:ok, _} = Metrics.process_batch([guest])
+
+    assert %{interface_kind: "virtual", if_phys_address: nil, if_oper_status: 1} =
+             host_port!(ctx, 102)
+
+    for {index, name} <- [{103, "uplink-a"}, {104, "uplink-b"}, {113, "veth863i2"}] do
+      Interface
+      |> Ash.Changeset.for_create(:create, %{
+        device_id: ctx.agent_device.uid,
+        if_index: index,
+        interface_uid: "ifindex:#{index}",
+        timestamp: DateTime.shift(now, second: -4_000),
+        if_name: name,
+        interface_kind: "physical",
+        if_phys_address: "02:00:00:00:00:75",
+        if_alias: "preserve",
+        speed_bps: 100_000_000,
+        metadata: %{"source" => "mapper"}
+      })
+      |> Ash.create!(actor: ctx.actor)
+    end
+
+    messages = [
+      inventory_message(ctx, now, 103, "uplink-a", "physical", "up"),
+      inventory_message(ctx, now, 104, "some-other", "physical", "up"),
+      inventory_message(ctx, now, 113, "veth863i2", "virtual", "up")
+    ]
+
+    assert {:ok, _} = Metrics.process_batch(messages)
+
+    assert %{
+             timestamp: ^now,
+             if_oper_status: 1,
+             if_alias: "preserve",
+             speed_bps: 100_000_000,
+             metadata: %{"source" => "mapper"}
+           } = host_port!(ctx, 103)
+
+    assert %{if_name: "uplink-b", if_oper_status: nil} = host_port!(ctx, 104)
+
+    assert %{
+             interface_kind: "virtual",
+             if_phys_address: "02:00:00:00:00:75",
+             if_oper_status: 1,
+             metadata: %{"source" => "mapper"}
+           } = host_port!(ctx, 113)
+  end
+
+  test "a reused Sysmon index drops the old physical MAC when it becomes a guest port", ctx do
+    time = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.shift(minute: -1)
+    nic = inventory_message(ctx, time, 114, "port-x", "physical", "up")
+
+    guest =
+      inventory_message(ctx, DateTime.shift(time, second: 15), 114, "tap864i1", "virtual", "up")
+
+    assert {:ok, _} = Metrics.process_batch([nic])
+    assert %{if_phys_address: "02:00:00:00:00:75"} = host_port!(ctx, 114)
+    assert {:ok, _} = Metrics.process_batch([guest])
+
+    assert %{if_name: "tap864i1", interface_kind: "virtual", if_phys_address: nil} =
+             host_port!(ctx, 114)
+  end
+
+  test "foreign, expired, unindexed and unrelated observations cannot create host ports", ctx do
+    now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.shift(second: -20)
+
+    messages = [
+      inventory_message(ctx, now, 0, "missing", "physical", "up"),
+      inventory_message(ctx, DateTime.shift(now, second: -3_800), 105, "old", "physical", "up"),
+      inventory_message(ctx, DateTime.shift(now, second: 3_800), 106, "future", "physical", "up"),
+      inventory_message(ctx, now, 107, "docker0", "virtual", "up"),
+      inventory_message(ctx, now, 108, "other", "physical", "up", "snmp-metrics"),
+      inventory_message(
+        ctx,
+        now,
+        109,
+        "local",
+        "physical",
+        "up",
+        "sysmon-metrics",
+        ctx.terminal.uid
+      ),
+      inventory_message(
+        %{ctx | agent_id: "missing-#{ctx.unique}"},
+        now,
+        110,
+        "no-link",
+        "physical",
+        "up"
+      )
+    ]
+
+    assert {:ok, _} = Metrics.process_batch(messages)
+    ids = [ctx.agent_device.uid, ctx.terminal.uid]
+    assert [] == Interface |> Ash.Query.filter(device_id in ^ids) |> Ash.read!(actor: ctx.actor)
+  end
+
+  test "a reused guest index follows the new owner immediately and rejects an ambiguous batch",
+       ctx do
+    t = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.shift(minute: -1)
+    older = inventory_message(ctx, t, 111, "tap751i0", "virtual", "up")
+
+    newer =
+      inventory_message(ctx, DateTime.shift(t, second: 10), 111, "tap752i0", "virtual", "up")
+
+    assert {:ok, _} = Metrics.process_batch([older])
+    assert {:ok, _} = Metrics.process_batch([newer])
+    assert %{if_name: "tap752i0"} = host_port!(ctx, 111)
+
+    instant = DateTime.shift(t, second: 20)
+    left = inventory_message(ctx, instant, 111, "tap753i0", "virtual", "up")
+    right = inventory_message(ctx, instant, 111, "tap754i0", "virtual", "up")
+
+    for batch <- [[left, right], [right, left]] do
+      assert {:ok, _} = Metrics.process_batch(batch)
+      assert %{if_name: "tap752i0"} = host_port!(ctx, 111)
+    end
+  end
+
+  test "an older agent cannot renew its name fallback by echoing the bound index", ctx do
+    t = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.shift(minute: -10)
+    port = inventory_message(ctx, t, 112, "port-l", "physical", "up")
+    assert {:ok, _} = Metrics.process_batch([port])
+    assert %{timestamp: ^t} = host_port!(ctx, 112)
+
+    unindexed =
+      inventory_message(ctx, DateTime.shift(t, minute: 8), 0, "port-l", "physical", "up")
+
+    assert {:ok, _} = Metrics.process_batch([unindexed])
+    assert %{timestamp: ^t} = host_port!(ctx, 112)
+
+    current =
+      inventory_message(ctx, DateTime.shift(t, second: 500), 112, "port-l", "physical", "up")
+
+    assert {:ok, _} = Metrics.process_batch([current])
+    assert host_port!(ctx, 112).timestamp == DateTime.shift(t, second: 500)
+  end
+
+  defp host_port!(ctx, index) do
+    {:ok, port} = Interface.get_by_device_and_index(ctx.agent_device.uid, index, actor: ctx.actor)
+    port
+  end
+
+  defp inventory_message(ctx, time, idx, name, kind, state, source \\ "sysmon-metrics", uid \\ "") do
+    message = network_message(ctx, "network.bytes_recv", DateTime.to_unix(time, :nanosecond))
+    batch = MetricBatch.decode(message.data)
+    [metric] = batch.metrics
+    [point | _] = metric.points
+
+    native = %{
+      point
+      | if_index: idx,
+        attributes: [%StringMapEntry{key: "interface", value: name}],
+        metadata: [
+          %StringMapEntry{key: "interface_kind", value: kind},
+          %StringMapEntry{key: "oper_state", value: state},
+          %StringMapEntry{key: "interface_mac", value: "02:00:00:00:00:75"}
+        ]
+    }
+
+    updated = %{
+      batch
+      | metrics: [%{metric | points: [native]}],
+        ingest_identity: %{batch.ingest_identity | source: source},
+        resource: %{batch.resource | device_id: uid}
+    }
+
+    %{message | data: MetricBatch.encode(updated)}
+  end
+
+  defp network_message(ctx, counter, observed) do
+    point = %MetricPoint{
+      value: 100.0,
+      observed_at_unix_nano: observed,
+      attributes: [%StringMapEntry{key: "interface", value: "port-a"}]
+    }
+
+    batch = %MetricBatch{
+      schema_version: "serviceradar.metric.v1",
+      resource: %MetricResource{
+        agent_id: ctx.agent_id,
+        gateway_id: "gateway-attr",
+        partition: ctx.partition
+      },
+      ingest_identity: %IngestIdentity{
+        source: "sysmon-metrics",
+        payload_kind: "serviceradar.metric.v1",
+        producer_id: ctx.agent_id,
+        producer_kind: "agent",
+        attested_by: "gateway-attr"
+      },
+      metrics: [
+        %Metric{
+          name: counter,
+          metric_type: "sysmon.network",
+          kind: :METRIC_KIND_SUM,
+          temporality: :METRIC_TEMPORALITY_CUMULATIVE,
+          is_monotonic: true,
+          counter_width: 64,
+          points: [point, %{point | if_index: 44}]
+        }
+      ]
+    }
+
+    %{data: MetricBatch.encode(batch), metadata: %{subject: "metrics.timeseries.sysmon"}}
   end
 
   defp metric_rows(ctx, device_id) do

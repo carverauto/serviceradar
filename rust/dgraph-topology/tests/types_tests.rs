@@ -188,3 +188,49 @@ fn a_connect_error_never_renders_the_acl_password() {
         "connect error must still name the endpoint: {rendered}"
     );
 }
+
+#[test]
+fn only_learned_reports_are_keyed_by_port_index() {
+    let key = |kind, protocol: &str, class: &str, name: &str, index| {
+        EdgeWrite::mapper_evidence("sr:a", "sr:b", kind, protocol, class)
+            .with_interfaces(name, index, "02:00:00:00:00:0b", 0)
+            .link_key()
+    };
+    for kind in [EdgeKind::AttachedTo, EdgeKind::InferredTo] {
+        let learned = |name, index| key(kind, "SNMP-L2", "inferred-segment", name, index);
+        assert_ne!(learned("", 31), learned("", 32));
+        assert_eq!(
+            learned("", 31),
+            format!("{}|sr:a|sr:b|ifindex:31|02:00:00:00:00:0b", kind.as_str())
+        );
+        assert_ne!(learned("lan1", 31), learned("lan1", 32));
+        assert_ne!(learned("lan1", 31), learned("lan2", 31));
+        assert_ne!(learned("lan1", 31), learned("", 31));
+        assert_eq!(
+            learned("lan1", 0),
+            format!("{}|sr:a|sr:b|lan1|02:00:00:00:00:0b", kind.as_str())
+        );
+        assert_eq!(
+            key(kind, "lldp", "direct-physical", "lan1", 31),
+            key(kind, "lldp", "direct-physical", "lan1", 32)
+        );
+        assert_eq!(
+            learned("", 0),
+            format!("{}|sr:a|sr:b||02:00:00:00:00:0b", kind.as_str())
+        );
+        assert_eq!(
+            key(kind, "lldp", "direct-physical", "", 31),
+            key(kind, "lldp", "direct-physical", "", 32)
+        );
+    }
+    assert_eq!(
+        key(
+            EdgeKind::CanonicalTopology,
+            "SNMP-L2",
+            "inferred-segment",
+            "",
+            31
+        ),
+        "CANONICAL_TOPOLOGY|sr:a|sr:b||02:00:00:00:00:0b"
+    );
+}

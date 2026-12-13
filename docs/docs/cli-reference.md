@@ -31,6 +31,12 @@ depends on the remote packet-capture session, RBAC, and audit support.
 Run with no subcommand and no arguments to launch an interactive TUI; run with
 `-help` for the built-in usage summary.
 
+The standalone `serviceradar-config-updater` image runs
+`srctl compose-update-config`. The command migrates legacy bootstrap secrets
+from the shared certificate directory into the auth and admin directories,
+including when the directories are on separate volumes. It validates the
+restored admin credentials before replacing `core.json` atomically.
+
 ## Default mode: bcrypt password hashing
 
 With no subcommand, the CLI generates a **bcrypt** hash, used for the admin
@@ -205,7 +211,7 @@ srctl nats-bootstrap --verify --config /etc/nats/nats.conf
 | `-output-dir` | Where to write NATS config files (default `/etc/nats`). |
 | `-operator-name` | NATS operator name (default `serviceradar`). |
 | `-import-operator-seed` | Import an existing operator seed instead of generating one. |
-| `-local` | Generate operator and accounts locally without the core API. |
+| `-local` | Generate the operator and accounts offline. The platform account uses canonical ServiceRadar subjects without namespace rewrites. |
 | `-jetstream` / `-jetstream-dir` | Enable JetStream and set its storage directory. |
 | `-tls-cert` / `-tls-key` / `-tls-ca` / `-no-tls` | TLS settings for the NATS server. |
 | `-verify` / `-config` | Verify an existing NATS bootstrap against a `nats.conf`. |

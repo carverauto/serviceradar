@@ -22,6 +22,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
   """
 
   alias ServiceRadar.Edge.MetricsBatchProjection
+  alias ServiceRadar.Edge.Projectors.AddonRecord
   alias ServiceRadar.Edge.Projectors.BumblebeeScan
   alias ServiceRadar.Edge.Projectors.EndpointInventory
   alias ServiceRadar.Edge.Projectors.FlowAttribution
@@ -149,6 +150,18 @@ defmodule ServiceRadar.Edge.ContractCatalog do
       write_bytes_per_row: 512,
       max_projected_write_bytes: 524_288,
       package_id: "serviceradar.agent.otlp_relay"
+    },
+    %{
+      # One add-on record per edge record. The write bound is the edge record ceiling
+      # (512 KiB), above the largest record: a 256 KiB payload plus the add-on's identity.
+      ref: {"serviceradar.addon.record", 1},
+      payload: Serviceradar.Edge.V1.AddonRecordV1,
+      projection_revision: 1,
+      authority: :standing_grant,
+      projector: AddonRecord,
+      max_projected_rows: 1,
+      write_bytes_per_row: 524_288,
+      package_id: "serviceradar.agent.addon_record"
     },
     %{
       ref: {"serviceradar.plugin_results.batch", 1},

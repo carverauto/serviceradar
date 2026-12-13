@@ -1,4 +1,4 @@
-//! One bounded, exact-pair read of current IF-MIB rates. This is a typed internal
+//! One bounded, exact-pair read of current interface rates. This is a typed internal
 //! compiler API, not an alternate telemetry store or a public SQL entry point.
 use std::collections::BTreeSet;
 
@@ -13,7 +13,7 @@ use crate::{
 
 pub const MAX_PAIRS: usize = 512;
 pub const MAX_REQUEST_BYTES: usize = 1_048_576;
-pub const FAMILY_COUNT: usize = 8;
+pub const FAMILY_COUNT: usize = 10;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd)]
 #[serde(deny_unknown_fields)]
@@ -68,11 +68,10 @@ impl InterfaceRateRequest {
     }
 }
 
-/// Compile at most eight rows per requested interface. `observed_at` is the
-/// actual newest sample, never a display bucket. A NULL rate is unknown or
-/// ambiguous; a measured zero remains zero. HC preference applies only to a
-/// fresh valid interval from the exact pair and family. Invalid HC can fall
-/// back to valid legacy, and the returned metric_name records that choice.
+/// Compile ten directional rows per requested interface. Packet totals and
+/// individual classes are alternatives, never additive. Rank octets only
+/// after computing a valid interval within each physical producer series.
+/// A NULL rate is unknown or ambiguous; a measured zero remains zero.
 pub fn translate_interface_rates(
     config: &AppConfig,
     request: InterfaceRateRequest,
@@ -143,49 +142,71 @@ pub fn translate_interface_rates(
             ],
         )
     };
-    let families = [
-        ("in", "octets", "ifInOctets", "ifHCInOctets"),
-        ("out", "octets", "ifOutOctets", "ifHCOutOctets"),
-        ("in", "unicast_packets", "ifInUcastPkts", "ifHCInUcastPkts"),
-        ("out", "unicast_packets", "ifOutUcastPkts", "ifHCOutUcastPkts"),
-        ("in", "multicast_packets", "ifInMulticastPkts", "ifHCInMulticastPkts"),
-        ("out", "multicast_packets", "ifOutMulticastPkts", "ifHCOutMulticastPkts"),
-        ("in", "broadcast_packets", "ifInBroadcastPkts", "ifHCInBroadcastPkts"),
-        ("out", "broadcast_packets", "ifOutBroadcastPkts", "ifHCOutBroadcastPkts"),
-    ].iter().map(|(direction, family, legacy, hc)| format!(
-        "SELECT '{direction}' AS direction, '{family}' AS family, '{legacy}' AS legacy, '{hc}' AS hc"
-    )).collect::<Vec<_>>().join(" UNION ALL ");
+    // Keep type and name together. In particular, a similarly named gauge
+    // cannot enter the set of cumulative counters. Only IF-MIB names can
+    // carry a collector suffix. Lower preference values win.
+    let counters = [
+        ("in", "octets", "snmp", "ifHCInOctets", 0),
+        ("out", "octets", "snmp", "ifHCOutOctets", 0),
+        ("in", "octets", "sysmon.network", "network.bytes_recv", 1),
+        ("out", "octets", "sysmon.network", "network.bytes_sent", 1),
+        ("in", "octets", "snmp", "ifInOctets", 2),
+        ("out", "octets", "snmp", "ifOutOctets", 2),
+        ("in", "packets", "sysmon.network", "network.packets_recv", 0),
+        ("out", "packets", "sysmon.network", "network.packets_sent", 0),
+        ("in", "unicast_packets", "snmp", "ifHCInUcastPkts", 0),
+        ("out", "unicast_packets", "snmp", "ifHCOutUcastPkts", 0),
+        ("in", "unicast_packets", "snmp", "ifInUcastPkts", 2),
+        ("out", "unicast_packets", "snmp", "ifOutUcastPkts", 2),
+        ("in", "multicast_packets", "snmp", "ifHCInMulticastPkts", 0),
+        ("out", "multicast_packets", "snmp", "ifHCOutMulticastPkts", 0),
+        ("in", "multicast_packets", "snmp", "ifInMulticastPkts", 2),
+        ("out", "multicast_packets", "snmp", "ifOutMulticastPkts", 2),
+        ("in", "broadcast_packets", "snmp", "ifHCInBroadcastPkts", 0),
+        ("out", "broadcast_packets", "snmp", "ifHCOutBroadcastPkts", 0),
+        ("in", "broadcast_packets", "snmp", "ifInBroadcastPkts", 2),
+        ("out", "broadcast_packets", "snmp", "ifOutBroadcastPkts", 2),
+    ]
+    .iter()
+    .map(|(direction, family, kind, name, priority)| format!(
+        "SELECT '{direction}' AS direction, '{family}' AS family, '{kind}' AS metric_type, '{name}' AS metric_name, {priority} AS preference"
+    ))
+    .collect::<Vec<_>>()
+    .join(" UNION ALL ");
     let physical = "t.device_id, t.if_index, t.gateway_id, COALESCE(t.agent_id, ''), t.metric_type, t.metric_name, t.series_key";
     let group = "device_id, if_index, direction, family";
     let sql = format!(
         r#"WITH requested AS ({requested}),
-families AS ({families}),
+counters AS ({counters}),
+families AS (SELECT DISTINCT direction, family FROM counters),
 samples AS (
   SELECT t.device_id, t.if_index, f.direction, f.family, t.metric_name,
     t.gateway_id, t.agent_id, t.series_key,
-    CASE WHEN split_part(t.metric_name, '::', 1) = f.hc THEN 0 ELSE 1 END AS preference,
+    f.preference,
     {ts} AS observed_at, t.value, t.counter_width, {ceiling} AS max_rate_per_second,
     LEAD(t.value) OVER (PARTITION BY {physical} ORDER BY {ts} DESC) AS previous_value,
     LEAD({ts}) OVER (PARTITION BY {physical} ORDER BY {ts} DESC) AS previous_observed_at,
     ROW_NUMBER() OVER (PARTITION BY {physical} ORDER BY {ts} DESC) AS sample_rank
   FROM {table} t
   JOIN requested p ON p.device_id = t.device_id AND p.if_index = t.if_index
-  JOIN families f ON split_part(t.metric_name, '::', 1) IN (f.legacy, f.hc)
-  WHERE t.metric_type = 'snmp' AND {ts} >= {since} AND {ts} <= {until}
+  JOIN counters f ON t.metric_type = f.metric_type
+    AND CASE WHEN t.metric_type = 'snmp' THEN split_part(t.metric_name, '::', 1) ELSE t.metric_name END = f.metric_name
+  WHERE t.metric_type IN ('snmp', 'sysmon.network') AND {ts} >= {since} AND {ts} <= {until}
+    AND (t.metric_type = 'snmp' OR (t.counter_width = 64 AND NOT COALESCE(t.is_delta, FALSE)))
 ), rated AS (
   SELECT *, CASE WHEN observed_at >= {fresh} AND observed_at > previous_observed_at
     AND value >= 0 AND previous_value >= 0
     AND value <= 18446744073709551616 AND previous_value <= 18446744073709551616 THEN {rate} ELSE NULL END AS rate_value
   FROM samples WHERE sample_rank = 1
 ), preferred AS (
-  SELECT *, MIN(CASE WHEN rate_value IS NOT NULL THEN preference ELSE 2 END)
+  SELECT *, MIN(CASE WHEN rate_value IS NOT NULL THEN preference ELSE 3 END)
     OVER (PARTITION BY {group}) AS best_preference
   FROM rated
 ), candidates AS (
   SELECT *, SUM(CASE WHEN rate_value IS NOT NULL AND preference = best_preference THEN 1 ELSE 0 END)
     OVER (PARTITION BY {group}) AS eligible_producers,
     ROW_NUMBER() OVER (PARTITION BY {group} ORDER BY
-      CASE WHEN rate_value IS NOT NULL THEN preference ELSE 2 END,
+      CASE WHEN rate_value IS NOT NULL THEN preference ELSE 3 END,
       observed_at DESC, COALESCE(gateway_id, ''), COALESCE(agent_id, ''), series_key, metric_name) AS candidate_rank
   FROM preferred
 )
@@ -279,11 +300,11 @@ mod tests {
             panic!("expected identity binds")
         };
         assert_eq!(ids, &[request.pairs[0].device_id.clone()]);
-        assert_eq!(compiled.pagination.limit, Some(8));
+        assert_eq!(compiled.pagination.limit, Some(10));
         for mode in ["starrocks", "starrocks_raw"] {
             let compiled = translate_interface_rates(&config, request.clone(), Some(mode)).unwrap();
             assert!(compiled.params.is_empty());
-            assert_eq!(compiled.pagination.limit, Some(8));
+            assert_eq!(compiled.pagination.limit, Some(10));
         }
         assert!(translate_interface_rates(&config, request, Some("unrecognized")).is_err());
     }

@@ -89,6 +89,32 @@ func TestDeclaredLinuxManagedRuntimes(t *testing.T) {
 	}
 }
 
+func TestDeclaredLinuxTerraformProviderArchives(t *testing.T) {
+	resolver, err := newRunfileResolver()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for arch, runfile := range map[string]string{
+		"amd64": terraformProviderLinuxAMD64Runfile,
+		"arm64": terraformProviderLinuxARM64Runfile,
+	} {
+		path, err := resolver.resolve(runfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validateLinuxTerraformProviderArchive(path, arch); err != nil {
+			t.Fatalf("%s terraform provider archive: %v", arch, err)
+		}
+		wrong := "amd64"
+		if arch == wrong {
+			wrong = "arm64"
+		}
+		if err := validateLinuxTerraformProviderArchive(path, wrong); err == nil {
+			t.Fatalf("%s terraform provider archive accepted as %s", arch, wrong)
+		}
+	}
+}
+
 func verifyDebianAgent(t *testing.T, file *os.File, arch string) {
 	t.Helper()
 	magic := make([]byte, 8)

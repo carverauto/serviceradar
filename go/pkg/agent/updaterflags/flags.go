@@ -39,6 +39,7 @@ const (
 	AddonID           = "addon-id"
 	AddonBinary       = "addon-binary"
 	AddonCapabilities = "addon-capabilities"
+	AddonDevices      = "addon-devices"
 
 	AddonSystemdInstall     = "addon-systemd-install"
 	AddonSystemdEnable      = "addon-systemd-enable"
@@ -78,6 +79,7 @@ type Options struct {
 	AddonID           string
 	AddonBinary       string
 	AddonCapabilities string
+	AddonDevices      string
 
 	AddonSystemdInstall     string
 	AddonSystemdEnable      string
@@ -110,13 +112,14 @@ func Register(fs *flag.FlagSet) *Options {
 	fs.StringVar(&o.AddonID, AddonID, "", "Add-on id (systemd install mode)")
 	fs.StringVar(&o.AddonBinary, AddonBinary, "", "Add-on binary filename inside the verified artifact")
 	fs.StringVar(&o.AddonCapabilities, AddonCapabilities, "", "Comma-separated Linux file capabilities to apply to the verified privileged binary (e.g. cap_net_raw,cap_bpf)")
+	fs.StringVar(&o.AddonDevices, AddonDevices, "", "Comma-separated allowlisted devices granted to the enabled unit through a drop-in (e.g. /dev/tpmrm0)")
 
 	// Add-on systemd supervision mode (delivery-models task 3.1 & harden-native-addon-privilege-boundary):
 	// install/enable or uninstall the add-on's bundled systemd units.
 	fs.StringVar(&o.AddonSystemdInstall, AddonSystemdInstall, "", "Comma-separated staged unit files to install (.service/.timer)")
 	fs.StringVar(&o.AddonSystemdEnable, AddonSystemdEnable, "", "Unit to enable --now after install (must be one of --addon-systemd-install)")
 	fs.StringVar(&o.AddonSystemdUninstall, AddonSystemdUninstall, "", "Comma-separated installed unit files to disable + remove")
-	fs.StringVar(&o.AddonSystemdResources, AddonSystemdResources, "", "JSON resource limits applied to the enabled unit via a drop-in (cpu_max_percent, memory_max_bytes, ...)")
+	fs.StringVar(&o.AddonSystemdResources, AddonSystemdResources, "", "JSON resource limits applied via a drop-in to the enabled service, or to the service an enabled timer starts (cpu_max_percent, memory_max_bytes, ...)")
 	fs.BoolVar(&o.AddonSystemdRunTimerNow, AddonSystemdRunTimerNow, false, "Reset the prior timer service failure and queue a fresh run of the staged candidate")
 	fs.StringVar(&o.AddonStateSnapshot, AddonStateSnapshot, "", "Previous add-on state snapshot restored before re-enabling the prior unit")
 

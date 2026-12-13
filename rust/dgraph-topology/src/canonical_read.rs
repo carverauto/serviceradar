@@ -31,6 +31,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::client::{CanonicalEdgeRow, dql_string};
+use crate::external_rows::RawEdge;
 use crate::{CanonicalEdge, CanonicalGraph, TopologyError, TopologyView};
 
 pub(crate) const PAGE_SIZE: usize = 256;
@@ -62,6 +63,17 @@ const VIEW_EDGES: QueryBlock<'static> = QueryBlock {
       topo.capacity_bps topo.telemetry_eligible topo.if_index_ab topo.if_index_ba
       topo.if_name_ab topo.if_name_ba topo.mutation_id topo.pair_support_rank
       topo.src { device.id } topo.dst { device.id }",
+};
+// Only what identifies each egress and its port. The drawable Horizon read is
+// separate, optional and capped, so it cannot prove a port is unclaimed.
+const EGRESS_CLAIMS: QueryBlock<'static> = QueryBlock {
+    name: "egress",
+    vars: "",
+    func: r#"eq(topo.kind, "EGRESSES_TO")"#,
+    filter: "NOT eq(topo.stale, true)",
+    fields: "topo.kind topo.if_index_ab topo.if_name_ab
+      topo.src { device.id ext.stale }
+      topo.dst { uid device.id ext.id prefix.cidr hop.ip }",
 };
 
 // The canonical rebuild's inputs: current canonical edges and current mapper
@@ -102,7 +114,8 @@ pub(crate) async fn view(
         row.into_view_edge(stale_cutoff)
     })
     .await?;
-    Ok(TopologyView::new(nodes, edges))
+    let claims = scan(&mut txn, &EGRESS_CLAIMS, |row: RawEdge| row.egress_claim()).await?;
+    Ok(TopologyView::new(nodes, edges).with_egress_claims(claims))
 }
 
 pub(crate) async fn edges(client: &DgraphClient) -> Result<Vec<CanonicalEdge>, TopologyError> {

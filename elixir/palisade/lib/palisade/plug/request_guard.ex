@@ -105,8 +105,11 @@ defmodule Palisade.Plug.RequestGuard do
   end
 
   defp body_on_bodiless?(%Plug.Conn{method: method} = conn) when method in @bodiless_methods do
+    content_lengths = get_req_header(conn, "content-length")
+
     get_req_header(conn, "transfer-encoding") != [] or
-      Enum.any?(get_req_header(conn, "content-length"), &(String.trim(&1) != "0"))
+      length(content_lengths) > 1 or
+      Enum.any?(content_lengths, &(String.trim(&1) != "0"))
   end
 
   defp body_on_bodiless?(_conn), do: false
@@ -117,7 +120,7 @@ defmodule Palisade.Plug.RequestGuard do
   defp query_params_allowed?(conn, {:all, names}), do: names_allowed?(conn.query_string, names)
 
   defp query_params_allowed?(conn, {:by_path, by_path}) do
-    case Map.fetch(by_path, conn.request_path) do
+    case Map.fetch(by_path, normalize_path(conn.request_path)) do
       {:ok, names} -> names_allowed?(conn.query_string, names)
       :error -> true
     end
@@ -160,12 +163,22 @@ defmodule Palisade.Plug.RequestGuard do
   defp allowed_query_params!(by_path) when is_map(by_path) do
     {:by_path,
      Map.new(by_path, fn
-       {path, names} when is_binary(path) and is_list(names) -> {path, names_set!(names)}
-       other -> invalid!(:allowed_query_params, other)
+       {path, names} when is_binary(path) and is_list(names) ->
+         {normalize_path(path), names_set!(names)}
+
+       other ->
+         invalid!(:allowed_query_params, other)
      end)}
   end
 
   defp allowed_query_params!(other), do: invalid!(:allowed_query_params, other)
+
+  defp normalize_path(path) when is_binary(path) do
+    segments = String.split(path, "/", trim: true)
+    "/" <> Enum.join(segments, "/")
+  end
+
+  defp normalize_path(_other), do: "/"
 
   defp names_set!(names) do
     if Enum.all?(names, &is_binary/1),

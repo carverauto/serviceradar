@@ -45,19 +45,6 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph do
     GraphStore.adapter().blast_radius(seed, opts)
   end
 
-  @doc "Finds external transit/IXP/facility/ASN bottlenecks shared across monitored targets."
-  @spec shared_fate_spofs(keyword()) :: {:ok, [map()]} | {:error, term()}
-  def shared_fate_spofs(opts \\ []) when is_list(opts) do
-    GraphStore.adapter().shared_fate_spofs(opts)
-  end
-
-  @doc "Computes bounded BGP customer-cone impact and affected internal/SaaS assets for an ASN."
-  @spec customer_cone_impact(pos_integer() | String.t(), keyword()) ::
-          {:ok, map()} | {:error, term()}
-  def customer_cone_impact(asn, opts \\ []) when is_list(opts) do
-    GraphStore.adapter().customer_cone_impact(asn, opts)
-  end
-
   @doc "Traces bounded multi-hop inside-to-outside paths through the configured `GraphStore`."
   @spec multi_hop_trace(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def multi_hop_trace(query, opts \\ []) when is_map(query) and is_list(opts) do

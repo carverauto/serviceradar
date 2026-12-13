@@ -3,10 +3,13 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
 
   alias ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu
 
+  require Logger
+
   @protocol_version 2
   @cve ~r/^CVE-\d{4}-\d{4,}$/
   @sha256 ~r/^[0-9a-f]{64}$/
   @default_helper "/usr/local/bin/serviceradar-ubuntu-feed-merge"
+  @default_credit_frames 32
   @port_timeout 600_000
   @manifest_cap 32 * 1_024 * 1_024
   # Mirrors the Go protocol's explicit per-advisory projection bound.
@@ -14,7 +17,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
   @member_cap 250_000
   @archive_cap 256 * 1_024 * 1_024
   @logical_cap 40 * 1_024 * 1_024 * 1_024
-  @work_cap 1_024 * 1_024 * 1_024
+  @work_cap 4 * 1_024 * 1_024 * 1_024
+  @max_error_output_bytes 512
 
   @manifest_required ~w(
     version projection_version osv vex input_bytes work_bytes peak_work_bytes work_limit_bytes
@@ -51,13 +55,50 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
          manifest: manifest
        }}
     else
-      {:error, _} = error -> error
-      {_output, status} -> {:error, {:ubuntu_prepare_failed, status}}
-      other -> {:error, {:ubuntu_prepare_failed, other}}
+      {:error, _} = error ->
+        error
+
+      {output, status} ->
+        detail = bounded_helper_output(output)
+
+        Logger.warning("advisory_feeds: ubuntu-feed-merge prepare failed",
+          status: status,
+          reason: detail
+        )
+
+        {:error, format_prepare_failure(status, detail)}
+
+      other ->
+        {:error, {:ubuntu_prepare_failed, other}}
     end
   rescue
     error -> {:error, {:ubuntu_prepare_failed, error}}
   end
+
+  defp format_prepare_failure(status, ""), do: {:ubuntu_prepare_failed, status}
+  defp format_prepare_failure(status, detail), do: {:ubuntu_prepare_failed, status, detail}
+
+  defp bounded_helper_output(output) when is_binary(output) do
+    trimmed = String.trim(output)
+
+    cond do
+      trimmed == "" ->
+        ""
+
+      byte_size(trimmed) <= @max_error_output_bytes ->
+        trimmed
+
+      true ->
+        trimmed
+        |> binary_part(0, @max_error_output_bytes)
+        |> String.chunk(:valid)
+        |> Enum.take_while(&String.valid?/1)
+        |> IO.iodata_to_binary()
+        |> Kernel.<>("...")
+    end
+  end
+
+  defp bounded_helper_output(_output), do: ""
 
   defp prepare_args(acquired) do
     [
@@ -225,6 +266,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
 
   defp prepared_records(acquired, helper, manifest, opts) do
     timeout = Keyword.get(opts, :port_timeout_ms, @port_timeout)
+    credit_frames = Keyword.get(opts, :credit_frames, @default_credit_frames)
 
     parser_opts =
       opts
@@ -238,14 +280,30 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
 
     Stream.resource(
       fn ->
-        initial_stream_state(acquired, helper, manifest, parser_opts, args_prefix, timeout)
+        initial_stream_state(
+          acquired,
+          helper,
+          manifest,
+          parser_opts,
+          args_prefix,
+          timeout,
+          credit_frames
+        )
       end,
       &next_port_record/1,
       &close_port/1
     )
   end
 
-  defp initial_stream_state(acquired, helper, manifest, parser_opts, args_prefix, timeout) do
+  defp initial_stream_state(
+         acquired,
+         helper,
+         manifest,
+         parser_opts,
+         args_prefix,
+         timeout,
+         credit_frames
+       ) do
     expected_cves =
       (Enum.map(manifest["osv"]["refs"], & &1["cve"]) ++
          Enum.map(manifest["vex"]["refs"], & &1["cve"]))
@@ -253,14 +311,23 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       |> Enum.sort()
       |> List.to_tuple()
 
+    validation_context = Ubuntu.new_validation_context()
+    stream_args = stream_args(acquired.prepared_dir, credit_frames)
+
     port =
-      Port.open({:spawn_executable, helper}, [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        {:packet, 4},
-        {:args, args_prefix ++ ["stream", "--prepared-dir", acquired.prepared_dir]}
-      ])
+      try do
+        Port.open({:spawn_executable, helper}, [
+          :binary,
+          :exit_status,
+          :use_stdio,
+          {:packet, 4},
+          {:args, args_prefix ++ stream_args}
+        ])
+      rescue
+        error ->
+          Ubuntu.release_validation_context(validation_context)
+          reraise error, __STACKTRACE__
+      end
 
     %{
       port: port,
@@ -270,13 +337,56 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       opts: parser_opts,
       expected_cves: expected_cves,
       record_count: 0,
-      known_products: %{},
-      known_product_sets: %{},
+      credit_frames: credit_frames,
+      credit_batch: max(div(credit_frames, 2), 1),
+      ungranted_frames: 0,
+      validation_context: validation_context,
       counters: Map.new(@counter_keys, &{&1, 0}),
       wire_bytes: 0,
       wire_frames: 0,
       max_frame_bytes: 0
     }
+  end
+
+  defp stream_args(prepared_dir, credit_frames)
+       when is_integer(credit_frames) and credit_frames > 0 do
+    [
+      "stream",
+      "--prepared-dir",
+      prepared_dir,
+      "--credit-frames",
+      Integer.to_string(credit_frames)
+    ]
+  end
+
+  defp stream_args(prepared_dir, _credit_frames) do
+    ["stream", "--prepared-dir", prepared_dir]
+  end
+
+  defp maybe_replenish_credits(%{credit_frames: credit_frames} = state)
+       when not is_integer(credit_frames) or credit_frames <= 0, do: state
+
+  defp maybe_replenish_credits(
+         %{port: port, credit_batch: batch, ungranted_frames: ungranted} = state
+       ) do
+    ungranted = ungranted + 1
+
+    if ungranted >= batch do
+      send_credit_grant(port, ungranted)
+      %{state | ungranted_frames: 0}
+    else
+      %{state | ungranted_frames: ungranted}
+    end
+  end
+
+  defp send_credit_grant(port, grant) when is_integer(grant) and grant > 0 do
+    if Port.info(port) do
+      Port.command(port, <<grant::32-big>>)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   defp next_port_record(%{port: port, timeout: timeout} = state) do
@@ -287,20 +397,16 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
 
         case decode_record_frame(
                payload,
-               state.opts ++
-                 [
-                   known_products: state.known_products,
-                   known_product_sets: state.known_product_sets
-                 ]
+               Keyword.put(state.opts, :validation_context, state.validation_context)
              ) do
           {:ok, ^expected_cve, record, context, counters} ->
             next =
               state
               |> account_wire(frame)
               |> Map.put(:record_count, state.record_count + 1)
-              |> Map.put(:known_products, context.products)
-              |> Map.put(:known_product_sets, context.product_sets)
+              |> Map.put(:validation_context, context)
               |> Map.put(:counters, add_counters(state.counters, counters))
+              |> maybe_replenish_credits()
 
             {[{:ok, record}], next}
 
@@ -334,10 +440,14 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
     end
   end
 
-  defp close_port(%{port: port}) do
-    if Port.info(port), do: Port.close(port)
-  rescue
-    ArgumentError -> :ok
+  defp close_port(%{port: port, validation_context: validation_context}) do
+    Ubuntu.release_validation_context(validation_context)
+
+    try do
+      if Port.info(port), do: Port.close(port)
+    rescue
+      ArgumentError -> :ok
+    end
   end
 
   @doc false
@@ -408,8 +518,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       "osv_affected_entry_count" => counters.osv_affected_entries,
       "vex_statement_count" => counters.vex_statements,
       "logical_product_occurrence_count" => counters.logical_product_occurrences,
-      "unique_product_count" => map_size(state.known_products),
-      "unique_product_set_count" => map_size(state.known_product_sets),
+      "unique_product_count" => Ubuntu.known_product_count(state.validation_context),
+      "unique_product_set_count" => Ubuntu.known_product_set_count(state.validation_context),
       "assertion_count" => counters.assertions,
       "unscoped_product_count" => counters.unscoped_products,
       "repaired_source_purl_count" => counters.repaired_source_purls,

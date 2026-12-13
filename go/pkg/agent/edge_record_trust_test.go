@@ -29,7 +29,7 @@ import (
 )
 
 func TestConfigTrustReplacementAndNotModified(t *testing.T) {
-	loop := NewPushLoop(&Server{config: &ServerConfig{AgentID: "synthetic-trust-agent"}}, nil, time.Second, logger.NewTestLogger())
+	loop := newTestPushLoop(t, &Server{config: &ServerConfig{AgentID: "synthetic-trust-agent"}}, nil, time.Second, logger.NewTestLogger())
 	document := func(status string) []byte {
 		raw, err := json.Marshal(map[string]any{"keys": []any{map[string]any{
 			"issuer_id": []byte("synthetic-issuer"), "issuer_key_id": []byte("synthetic-key"),

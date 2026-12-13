@@ -2395,6 +2395,47 @@ defmodule ServiceRadar.Edge.AgentConfigGeneratorTest do
       assert config.addons == []
     end
 
+    test "required add-on never uses a device package without an assignment", %{
+      actor: actor,
+      agent_uid: agent_uid,
+      unique_id: unique_id
+    } do
+      addon_id = "required-device-addon-#{unique_id}"
+      Application.put_env(:serviceradar_core, :required_agent_addons, [addon_id])
+
+      {:ok, _agent} =
+        create_connected_agent(actor, agent_uid, %{"os" => "linux", "arch" => "amd64"}, %{
+          version: "1.5.0",
+          capabilities: ["addon_devices"]
+        })
+
+      package = fn version, requires ->
+        {:ok, package} =
+          create_approved_addon_package(actor, unique_id,
+            addon_id: addon_id,
+            version: version,
+            delivery: :compiled_in,
+            supervision: :systemd_service,
+            requires: Map.put(requires, "platforms", ["linux"])
+          )
+
+        package
+      end
+
+      package.("1.0.0", %{})
+      with_devices = package.("1.1.0", %{"devices" => ["/dev/tpmrm0"]})
+
+      {:ok, config} = AgentConfigGenerator.generate_config(agent_uid, @default_partition)
+      assert [%{addon_id: ^addon_id, version: "1.0.0", devices: []}] = config.addons
+
+      {:ok, _assignment} = assign_addon(actor, agent_uid, with_devices)
+
+      {:ok, config} = AgentConfigGenerator.generate_config(agent_uid, @default_partition)
+
+      assert [%{addon_id: ^addon_id, version: "1.1.0", devices: ["/dev/tpmrm0"]}] =
+               config.addons
+    end
+
     test "explicit otel collector assignment suppresses the required default duplicate", %{
       actor: actor,
       agent_uid: agent_uid,

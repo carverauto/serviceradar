@@ -104,6 +104,45 @@ For detailed edge agent deployment, see the [Edge Agent Guide](../docs/docs/edge
 
 ## Configuration
 
+### Add-on provisioning
+
+The chart renders the `serviceradar-addon-capabilities` ConfigMap when core
+and NATS are enabled and the release configures recording events or add-on
+record consumers. It declares enabled capabilities without credentials.
+`chart-version` identifies the chart and `consumer-identities` lists the
+configured NATS consumer identities as a JSON array, including the built-in
+recording-event forwarder when recording events are enabled. Check the consumer's
+subject grants as well as its identity before provisioning.
+See [managed component certificates](../../docs/managed-component-certificates.md#infrastructure-adoption)
+for optional add-on certificate enrollment and the projection metadata.
+
+The enabled capabilities are advertised as `addon-records: "v1"`,
+`camera-recording-events: "v1"`, and `recording-evidence: "v1"`.
+
+Set `cameraRecordingEvents.enabled`, `cameraRecordingEvents.maxBytes`, and
+`cameraRecordingEvents.replicas` to configure the publisher and its JetStream
+reservation. The chart ignores these environment variables in both
+`core.extraEnv` and `core.extraEnvValueFrom`:
+
+- `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
+- `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES`
+- `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS`
+
+See the [JetStream profile runbook](../../docs/nats-jetstream-profile-runbook.md#recording-stream-reservation)
+for reservation defaults and decommissioning instructions.
+
+For enabled Web NG, `web-ng-image` contains the `sha256:...` digest when the
+image is pinned by digest. Verify the running workload against that digest before
+provisioning. When the receipt lookup is enabled, `recording-evidence-profile`
+declares the profile the provider must support. See the
+[recording runtime guide](../../docs/nvr-runtime.md#signed-receipt-status-on-the-recording-timeline)
+for receipt lookup configuration.
+
+Pods labeled `serviceradar.io/dedicated-network-policy=true` need their own
+ingress and egress policies. The chart-wide Kubernetes policy and Calico
+egress policy exclude those pods even when their configured selectors match
+all pods.
+
 ### Key Values
 
 | Parameter | Description | Default |
@@ -118,7 +157,7 @@ For detailed edge agent deployment, see the [Edge Agent Guide](../docs/docs/edge
 | `gatewayApi.agentGateway.enabled` | Render Gateway API TCPRoute resources for edge-agent gRPC and artifact traffic so the agent gateway can share the Gateway data-plane Service | `false` |
 | `gatewayApi.agentGateway.envoyGatewayNamespace` | Envoy Gateway data-plane namespace admitted by the Gateway-mode agent-gateway NetworkPolicy | `envoy-gateway-system` |
 | `networkPolicy.enabled` | Render Kubernetes/Calico network policies | `false` |
-| `networkPolicy.podSelectorMatchAll` | Apply Kubernetes NetworkPolicy to all pods in the namespace | `false` |
+| `networkPolicy.podSelectorMatchAll` | Match all pods in the namespace before applying chart policy exclusions | `false` |
 | `networkPolicy.ingress.allowSameNamespace` | Allow ingress from pods in the release namespace when NetworkPolicy is enabled | `true` |
 | `networkPolicy.ingress.allowedNamespaces` | Additional namespace names allowed to initiate ingress | `[]` |
 | `networkPolicy.ingress.allowedCIDRs` | Additional ingress CIDR allow list | `[]` |
@@ -305,7 +344,7 @@ The control-plane and ingest workers above rely on shared JetStream durable cons
 | `objectStoreRetention.nativeAddonOrphanGraceSeconds` | Grace period before deleting unreferenced native add-on objects | `604800` |
 | `webNg.nativeAddonImport.autoSyncEnabled` | Import newly published first-party add-on releases automatically (staged, not approved); required for `track_latest_approved` profiles to see newer packages | `true` |
 | `webNg.nativeAddonImport.syncIntervalSeconds` | Seconds between add-on catalog syncs | `3600` |
-| `webNg.nativeAddonImport.autoApproveAddonIds` | Add-on ids whose imports are approved automatically; approval is the security boundary, so this is empty by default | `[]` |
+| `webNg.nativeAddonImport.autoApproveAddonIds` | Add-on ids whose imports are approved automatically; approval is the security boundary, so this is empty by default. It does not cover device access: a build declaring a device the add-on's newest other approved package did not stays pending explicit approval | `[]` |
 | `webNg.firstPartyPluginImport.autoApproveWithinGrant` | Approve a verified first-party Wasm plugin package automatically (audited) when it requests nothing beyond its plugin's latest approved grant; first versions, widened grants and non-first-party packages stay staged | `true` |
 | `core.wasmPluginAutomaticRollouts` | Roll Wasm plugin owners that track the latest approved version (manual assignments and target policies) forward to a newly approved stable version through a health-gated rollout; `false` leaves them until an operator starts one | `true` |
 | `logCollector.rfc3164Timezone` | Assumed IANA time zone for RFC3164 messages without a zone, shared by UDP and TCP collectors | `UTC` |

@@ -1229,7 +1229,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     {:ok, lv, html} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
 
     assert html =~ "API key stored"
-    assert has_element?(lv, "input[name='unifi[api_key]'][placeholder='stored']")
+    refute has_element?(lv, "input[name='unifi[api_key]']")
+    assert has_element?(lv, "select[name='unifi[credential_secret_id]'] option", "Use rules, then stored key")
+    assert has_element?(lv, "a[href='/settings/networks/credentials']", "Manage UniFi Network keys and rules")
+    refute html =~ "api-secret"
   end
 
   test "shows masked placeholders for stored mikrotik credentials", %{conn: conn, scope: scope} do

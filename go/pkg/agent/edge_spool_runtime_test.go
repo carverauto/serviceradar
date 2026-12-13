@@ -36,7 +36,7 @@ var (
 // Both hellos carry the spool status, so core can show an agent whose spool did
 // not open as spool_unavailable on whichever transport it reconnects over.
 func TestHellosReportTheEdgeSpoolStatus(t *testing.T) {
-	loop := NewPushLoop(&Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
+	loop := newTestPushLoop(t, &Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
 	loop.hostInventory = func() []hostInterface { return nil }
 	loop.hostTLSFingerprints = func() []*proto.HostTlsFingerprint { return nil }
 	loop.SetEdgeSpoolStatus(errTestSpoolOpen)
@@ -66,7 +66,7 @@ func TestHellosReportTheEdgeSpoolStatus(t *testing.T) {
 
 // Heartbeats use the hello builder too: every call must sample current health.
 func TestHellosRefreshSpoolHealth(t *testing.T) {
-	loop := NewPushLoop(&Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
+	loop := newTestPushLoop(t, &Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
 	loop.hostInventory = func() []hostInterface { return nil }
 	loop.hostTLSFingerprints = func() []*proto.HostTlsFingerprint { return nil }
 	var count uint64
@@ -86,7 +86,7 @@ func TestHellosRefreshSpoolHealth(t *testing.T) {
 // the setting) preserves the setting. A refused budget must not suppress a later
 // retry of the previous valid value, which clears the admission pause.
 func TestConfigSpoolBudgetIsAppliedOnChange(t *testing.T) {
-	loop := NewPushLoop(&Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
+	loop := newTestPushLoop(t, &Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
 	var applied []uint64
 	refuse := false
 	loop.SetEdgeSpoolBudget(func(maxBytes uint64) error {

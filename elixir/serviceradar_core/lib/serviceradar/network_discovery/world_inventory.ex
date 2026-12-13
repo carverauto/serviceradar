@@ -5,6 +5,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadar.Inventory.Identity.Mac
 
   require Ash.Query
 
@@ -16,7 +17,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
     Device
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(is_nil(deleted_at))
-    |> Ash.Query.select([:uid, :type_id, :type, :name, :hostname])
+    |> Ash.Query.select([:uid, :type_id, :type, :name, :hostname, :ip, :mac])
     |> Page.stream!(actor: SystemActor.system(:topology_world), batch_size: @batch_size)
     |> Stream.map(&project/1)
     |> Stream.chunk_every(@batch_size)
@@ -58,12 +59,24 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
       cond do
         non_ip_label?(name) -> name
         non_ip_label?(hostname) -> hostname
-        name != nil -> name
-        hostname != nil -> hostname
-        true -> trim_non_empty(id) || to_string(id)
+        true -> address_label(device, name, hostname) || trim_non_empty(id) || to_string(id)
       end
 
     bounded_label(preferred)
+  end
+
+  defp address_label(device, name, hostname) do
+    # Discovery can leave the first observed IP in the name after a better
+    # primary arrives. Apply inventory's address preference and tie breaker.
+    ip = trim_non_empty(Map.get(device, :ip))
+    Address.best([ip, name, hostname], ip) || mac_label(Map.get(device, :mac))
+  end
+
+  defp mac_label(address) do
+    case Mac.normalize_mac(address) do
+      nil -> nil
+      mac -> Enum.join(for(<<octet::binary-size(2) <- mac>>, do: octet), ":")
+    end
   end
 
   defp trim_non_empty(value) when is_binary(value) do

@@ -476,11 +476,17 @@ for queries, permissions, safe fields, freshness, and drift semantics.
 ## Unified Inside-to-Outside Graph Reasoning
 
 Use the `topology_blast_radius` MCP tool (requires `observability.events.view`)
-for single-query bounded multi-hop traversal across internal devices, interfaces,
-and prefixes stitched with Horizon external Internet entities (`Vantage`,
-`TransitRouter`, `IXP`, `Facility`, `ASN`, `Prefix`, `AnycastPop`, `SaasTarget`):
+for bounded topology reasoning, split between Dgraph and Horizon:
 
-- `mode: "blast_radius"`, `seed: "asn:64512"` (or `"198.51.100.0/24"`, `"sr:edge-01"`)
-- `mode: "shared_fate_spofs"`, `min_targets: 2`, `limit: 20`
-- `mode: "customer_cone"`, `seed: "64512"`, `max_hops: 4`
-- `mode: "multi_hop_trace"`, `seed: "sr:edge-01"`, `target: "saas:api.example"`, `max_hops: 6`
+- Dgraph (`blast_radius`, `multi_hop_trace`): bounded multi-hop traversal across
+  internal devices, interfaces, and projected egress prefixes and upstream ASNs:
+  - `mode: "blast_radius"`, `seed: "asn:64512"` (or `"198.51.100.0/24"`, `"sr:edge-01"`)
+  - `mode: "multi_hop_trace"`, `seed: "sr:edge-01"`, `target: "asn:64512"`, `max_hops: 6`
+- Horizon via `HorizonProxy` (`shared_fate_spofs`, `customer_cone`): scoped to
+  the deployment's server-assembled egress scope, mapping returned ASNs back to
+  internal devices. Returns `horizon_not_configured` when Horizon is
+  unconfigured or `horizon_endpoint_unavailable` when the egress endpoints are
+  unavailable; `customer_cone` requires `seed` to belong to the deployment's
+  egress ASNs (otherwise `seed_outside_egress_scope`):
+  - `mode: "shared_fate_spofs"`, `min_targets: 2`, `limit: 20`
+  - `mode: "customer_cone"`, `seed: "64512"`, `max_hops: 4`

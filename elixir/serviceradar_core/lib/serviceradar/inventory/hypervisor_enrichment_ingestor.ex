@@ -587,9 +587,19 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
 
   # The owners' records are read once for the page. A live record is its own canonical
   # record; only one that is not (merged, deleted or absent) is resolved on its own.
+  # Valid links are projected as a single batch (unique devices + atomic HOSTED_ON/CONTAINS
+  # chunks) rather than six Dgraph round trips per guest.
   defp reconcile_saved_guests(guests, actor) do
     live = live_owner_uids(guests, actor)
-    Enum.reduce_while(guests, {:ok, 0}, &reconcile_saved_guest(&1, &2, actor, live))
+
+    with {:ok, links_rev, unresolved} <- collect_saved_guest_links(guests, actor, live),
+         :ok <- DgraphPersist.upsert_hosted_containment_links(Enum.reverse(links_rev)) do
+      {:ok, unresolved}
+    end
+  end
+
+  defp collect_saved_guest_links(guests, actor, live) do
+    Enum.reduce_while(guests, {:ok, [], 0}, &collect_saved_guest_link(&1, &2, actor, live))
   end
 
   defp live_owner_uids(guests, actor) do
@@ -635,18 +645,18 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     end
   end
 
-  defp reconcile_saved_guest(guest, {:ok, unresolved}, actor, live) do
+  defp collect_saved_guest_link(guest, {:ok, links, unresolved}, actor, live) do
     case saved_hosted_link(guest, actor, live) do
       # A valid owner without an observation can retain last-known evidence,
       # but cannot create or refresh it from a host heartbeat.
       {:ok, %{observed_at: nil}} ->
-        {:cont, {:ok, unresolved}}
+        {:cont, {:ok, links, unresolved}}
 
       {:ok, link} ->
-        reduce_hosted_result(reconcile_saved_containment(link), unresolved)
+        {:cont, {:ok, [link | links], unresolved}}
 
       {:skip, _reason} ->
-        {:cont, {:ok, unresolved}}
+        {:cont, {:ok, links, unresolved}}
 
       {:unresolved, reason} ->
         Logger.warning(
@@ -654,7 +664,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
             "owner identity unresolved: #{inspect(reason)}"
         )
 
-        {:cont, {:ok, unresolved + 1}}
+        {:cont, {:ok, links, unresolved + 1}}
 
       {:error, _reason} = error ->
         {:halt, error}
@@ -792,19 +802,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
         unsettled -> {:halt, unsettled}
       end
     end)
-  end
-
-  defp reduce_hosted_result(:ok, unresolved), do: {:cont, {:ok, unresolved}}
-  defp reduce_hosted_result({:error, _reason} = error, _unresolved), do: {:halt, error}
-
-  # The CONTAINS twin of a hosted link carries the same evidence in the
-  # opposite direction (host contains guest). It is projected with the
-  # HOSTED_ON edge so the two cannot diverge by a half-applied page: either
-  # both persist calls succeed or the page halts.
-  defp reconcile_saved_containment(link) do
-    with :ok <- DgraphPersist.upsert_hosted_link(link) do
-      DgraphPersist.upsert_contained_link(link)
-    end
   end
 
   defp enqueue_world_reconcile do

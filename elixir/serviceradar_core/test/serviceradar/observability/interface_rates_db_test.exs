@@ -44,7 +44,7 @@ defmodule ServiceRadar.Observability.InterfaceRatesDbTest do
     assert %{"status" => "measured", "rate" => 10.0, "metric_name" => "ifHCInOctets"} =
              row(rows, pair_a)
 
-    assert %{"status" => "measured", "rate" => 0.0, "metric_name" => "ifInOctets"} =
+    assert %{"status" => "measured", "rate" => +0.0, "metric_name" => "ifInOctets"} =
              row(rows, pair_b)
 
     assert %{"status" => "unknown", "rate" => nil, "observed_at" => nil} = row(rows, missing)
@@ -105,17 +105,62 @@ defmodule ServiceRadar.Observability.InterfaceRatesDbTest do
     assert DateTime.compare(row(rows, stale)["observed_at"], at(20)) == :eq
   end
 
+  test "host counters supply total packets and octets with one exact rate per direction" do
+    pair = {"sr:host-counters", 32}
+    host = [type: "sysmon.network"]
+    counter(pair, "network.bytes_received", 64, [0, 9000], host)
+    counter(pair, "network.bytes_recv", 64, [10, 110], host)
+    counter(pair, "network.bytes_sent", 64, [20, 140], host)
+    counter(pair, "network.packets_recv", 64, [5, 35], host)
+    counter(pair, "network.packets_sent", 64, [4, 4], host)
+    counter(pair, "network.packets_sent", 64, [0, 90], type: "gauge", producer: "unrelated")
+    counter(pair, "ifInOctets", 32, [0, 500])
+    counter(pair, "ifHCOutOctets::port", 64, [10, 150])
+    counter(pair, "ifHCInUcastPkts", 64, [100, 110])
+
+    rows = rates([pair])
+
+    assert %{"rate" => 10.0, "metric_name" => "network.bytes_recv"} = row(rows, pair)
+
+    assert %{"rate" => 14.0, "metric_name" => "ifHCOutOctets::port"} =
+             row(rows, pair, "out", "octets")
+
+    assert %{"rate" => 3.0, "status" => "measured"} = row(rows, pair, "in", "packets")
+    assert %{"rate" => +0.0, "status" => "measured"} = row(rows, pair, "out", "packets")
+    assert %{"rate" => 1.0} = row(rows, pair, "in", "unicast_packets")
+    assert %{"status" => "unknown"} = row(rows, pair, "out", "unicast_packets")
+  end
+
+  test "reset, stale, conflicting and unindexed counters do not produce spurious traffic" do
+    pair = {"sr:host-intervals", 37}
+    host = [type: "sysmon.network"]
+    counter(pair, "network.bytes_recv", 64, [1000, 5], host)
+    counter(pair, "ifInOctets", 32, [100, 130])
+    counter(pair, "network.bytes_sent", 64, [0, 10], host ++ [seconds: [5, 20]])
+    counter(pair, "network.packets_recv", 64, [0, 20], host)
+    counter(pair, "network.packets_recv", 64, [0, 100], host ++ [producer: "secondary"])
+    counter({elem(pair, 0), nil}, "network.packets_sent", 64, [10, 70], host)
+    sample(pair, "network.packets_sent", 64, 37, 12, host)
+    sample(pair, "network.packets_sent", 64, 47, 72, host ++ [producer: "secondary"])
+
+    rows = rates([pair])
+    assert %{"rate" => 3.0, "metric_name" => "ifInOctets"} = row(rows, pair)
+    assert %{"rate" => nil, "status" => "unknown"} = row(rows, pair, "out", "octets")
+    assert %{"rate" => nil, "status" => "ambiguous"} = row(rows, pair, "in", "packets")
+    assert %{"rate" => nil, "status" => "unknown"} = row(rows, pair, "out", "packets")
+  end
+
   defp rates(pairs) do
     assert {:ok, rows} = SRQLRunner.interface_rates(pairs, at(0), at(60), fresh_after: at(30))
-    assert length(rows) == length(pairs) * 8
+    assert length(rows) == length(pairs) * 10
     rows
   end
 
-  defp row(rows, {device_id, if_index}) do
+  defp row(rows, {device_id, if_index}, direction \\ "in", family \\ "octets") do
     Enum.find(
       rows,
       &(&1["device_id"] == device_id and &1["if_index"] == if_index and
-          &1["direction"] == "in" and &1["family"] == "octets")
+          &1["direction"] == direction and &1["family"] == family)
     )
   end
 
@@ -141,7 +186,7 @@ defmodule ServiceRadar.Observability.InterfaceRatesDbTest do
       INSERT INTO platform.timeseries_metrics
         (timestamp, gateway_id, agent_id, series_key, device_id, if_index,
          metric_type, metric_name, value, counter_width, metadata)
-      VALUES ($1, $2, 'rate-agent.example.com', $3, $4, $5, 'snmp', $6, $7, $8, $9)
+      VALUES ($1, $2, 'rate-agent.example.com', $3, $4, $5, $10, $6, $7, $8, $9)
       """,
       [
         at(second),
@@ -152,7 +197,8 @@ defmodule ServiceRadar.Observability.InterfaceRatesDbTest do
         metric,
         value * 1.0,
         width,
-        metadata
+        metadata,
+        Keyword.get(opts, :type, "snmp")
       ]
     )
   end

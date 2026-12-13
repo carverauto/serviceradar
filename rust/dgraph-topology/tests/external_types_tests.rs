@@ -39,6 +39,7 @@ fn sample_edge(src: &str, dst: &str, kind: ExternalEdgeKind, avg_rtt_us: i64) ->
         if_name: None,
         if_index: None,
         egress_source: None,
+        egress_primary: None,
         ingestor: None,
         last_seen: "2026-11-25T00:00:00Z".to_string(),
         ttl_secs: Some(900),
@@ -101,6 +102,20 @@ fn external_edge_link_key_collapses_across_rounds() {
         e1.link_key(),
         "TRACEROUTE_HOP|transit:192.0.2.1|transit:198.51.100.1||"
     );
+}
+
+#[test]
+fn egress_edge_link_key_distinguishes_interfaces_to_same_upstream_asn() {
+    let mut e1 = sample_edge("sr:rtr-01", "asn:64512", ExternalEdgeKind::EgressesTo, 0);
+    e1.if_name = Some("et-0/0/0".to_string());
+    let mut e2 = sample_edge("sr:rtr-01", "asn:64512", ExternalEdgeKind::EgressesTo, 0);
+    e2.if_name = Some("et-0/0/1".to_string());
+    let e3 = sample_edge("sr:rtr-01", "asn:64512", ExternalEdgeKind::EgressesTo, 0);
+
+    assert_eq!(e1.link_key(), "EGRESSES_TO|sr:rtr-01|asn:64512|et-0/0/0|");
+    assert_eq!(e2.link_key(), "EGRESSES_TO|sr:rtr-01|asn:64512|et-0/0/1|");
+    assert_eq!(e3.link_key(), "EGRESSES_TO|sr:rtr-01|asn:64512||");
+    assert_ne!(e1.link_key(), e2.link_key());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNG.Topology.WorldOverlay do
   @moduledoc """
-  Bounds telemetry work, coalesces tile reads and caches plain overlay payloads.
+  Bounds telemetry work, coalesces tile and detail page reads and caches plain overlay payloads.
 
   Native preparation and telemetry SQL run in separate supervised processes.
   The owner waits for the prepare process to exit before starting SQL, so a
@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNG.Topology.WorldOverlay do
   alias ServiceRadarWebNG.Topology.TileControl
   alias ServiceRadarWebNG.Topology.TileKey
   alias ServiceRadarWebNG.Topology.WorldCache
+  alias ServiceRadarWebNG.Topology.WorldDetails
   alias ServiceRadarWebNG.Topology.WorldOverlayReader
 
   @max_active 4
@@ -32,6 +33,15 @@ defmodule ServiceRadarWebNG.Topology.WorldOverlay do
   @doc "Reads telemetry for the client's encoded tile revision without changing geometry."
   def fetch(%TileKey{} = key, revision, server \\ __MODULE__) when is_binary(revision) and byte_size(revision) == 64 do
     GenServer.call(server, {:fetch, key, revision}, 30_000)
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
+
+  @doc "Checks the page selector before sharing work. The cache retains only the hashed page identity."
+  def fetch_scene(params, revision, server \\ __MODULE__) when is_binary(revision) and byte_size(revision) == 64 do
+    with {:ok, request} <- WorldDetails.traffic_request(params) do
+      GenServer.call(server, {:fetch, request, revision}, 30_000)
+    end
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -70,9 +80,10 @@ defmodule ServiceRadarWebNG.Topology.WorldOverlay do
   @impl true
   def handle_call({:fetch, key, revision}, from, state) do
     with {:ok, manifest} <- WorldCache.manifest(state.cache),
-         true <- key.layout_version == manifest.layout_version do
+         true <- key.layout_version == manifest.layout_version,
+         :ok <- check_generation(key, manifest) do
       fence = TileControl.fence(manifest)
-      address = {key, revision, fence.generation}
+      address = {Map.get(key, :level_id, key), revision, fence.generation}
       entry = Map.get(state.entries, address)
 
       cond do
@@ -176,6 +187,10 @@ defmodule ServiceRadarWebNG.Topology.WorldOverlay do
 
   defp task_exited(state, address, %{result: {:error, _} = error}), do: finish(state, address, error)
   defp task_exited(state, address, _pending), do: finish(state, address, {:error, :unavailable})
+
+  defp check_generation(%TileKey{}, _manifest), do: :ok
+  defp check_generation(%{generation: value}, %{generation: value}), do: :ok
+  defp check_generation(_key, _manifest), do: {:error, :stale_revision}
 
   defp launch(state, address, work, timeout) do
     owner = self()

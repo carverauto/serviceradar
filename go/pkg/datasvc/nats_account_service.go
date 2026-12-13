@@ -125,8 +125,9 @@ func (s *NATSAccountServer) SetResolverClient(natsURL string, security *models.S
 			defer timer.Stop()
 
 			select {
-			case <-drainErr:
+			case err := <-drainErr:
 				// drained (or errored) - close anyway
+				_ = err
 			case <-timer.C:
 				// timed out - close anyway
 			}

@@ -33,6 +33,38 @@ defmodule ServiceRadarWebNG.Topology.WorldFlowTest do
     assert reversed.reverse.packets_per_second == 0
   end
 
+  test "a directional total stands alone and never adds packet classes or the opposite endpoint" do
+    link = relation("total", "edge")
+    request = WorldFlow.request([link], @now, @settings)
+    classes = packets(link.source_id, "out", [10, 20, 30])
+    other = rate(link.target_id, "in", "packets", 500)
+    total = rate(link.source_id, "out", "packets", 72)
+    reverse = rate(link.source_id, "in", "packets", 11)
+
+    edge = fn rows ->
+      [edge] = summary([link], [%{id: "edge", count: 1}], rows, request).edges
+      edge
+    end
+
+    measured = edge.([total, other, reverse | classes])
+    assert measured.forward.packets_per_second == 72
+    assert measured.forward.observed_packets_per_second == 72
+    assert measured.forward.status == :measured
+    assert measured.reverse.packets_per_second == 11
+    assert measured.reverse.animate
+
+    zero = edge.([%{total | "rate" => 0} | classes])
+    assert zero.forward.packets_per_second == 0
+    refute zero.forward.animate
+
+    stale = edge.([%{total | "observed_at" => DateTime.shift(@now, minute: -3)} | classes])
+    assert stale.forward.packets_per_second == 60
+
+    ambiguous = edge.([%{total | "status" => "ambiguous"}, other | classes])
+    assert ambiguous.forward.status == :unknown
+    refute ambiguous.forward.animate
+  end
+
   test "bundle membership and wholly unselected edges never extrapolate sampled traffic" do
     first = relation("first", "bundle")
     second = relation("second", "bundle")
@@ -53,6 +85,31 @@ defmodule ServiceRadarWebNG.Topology.WorldFlowTest do
     [complete] = summary([first, second], [%{id: "bundle", count: 2}], rows, request).edges
     assert complete.forward.packets_per_second == 21
     assert complete.forward.packet_observed_relations == 2
+  end
+
+  test "detail rates expire with their earliest contributing observation and keep unknown apart from zero" do
+    link = relation("expiry", "edge")
+    request = WorldFlow.request([link], @now, @settings)
+    [oldest | others] = packets(link.source_id, "out", [1, 2, 3])
+
+    rows = [
+      %{oldest | "observed_at" => DateTime.shift(@now, second: -50)},
+      rate(link.target_id, "out", "octets", 0) | others
+    ]
+
+    flow = summary([link], [%{id: "edge", count: 1}], rows, request)
+
+    assert WorldFlow.scene_rates(flow) == %{
+             rates: [[6, nil, nil, 0]],
+             fresh_until: [
+               [
+                 DateTime.to_unix(~U[2001-04-05 06:08:18Z], :millisecond),
+                 nil,
+                 nil,
+                 DateTime.to_unix(~U[2001-04-05 06:08:58Z], :millisecond)
+               ]
+             ]
+           }
   end
 
   test "available packet counters drive animation without claiming a complete packet total" do
@@ -224,6 +281,68 @@ defmodule ServiceRadarWebNG.Topology.WorldFlowTest do
     assert request.pairs == []
     [edge] = summary([link], [%{id: "edge", count: 1}], packets(link.source_id, "out", [4, 5, 6]), request).edges
     refute edge.forward.animate
+  end
+
+  test "a verified endpoint supplies only its dedicated side, including reversed bundles" do
+    for {kind, evidence, side} <- [
+          {"ATTACHED_TO", "direct-physical", :target},
+          {"HOSTED_ON", "hosted-virtual", :target},
+          {"EGRESSES_TO", "external-egress", :source}
+        ] do
+      base = relation("dedicated", "edge")
+      link = Map.put(%{base | kind: kind, evidence_class: evidence}, :dedicated_endpoint, side)
+      owner = if side == :source, do: link.source_id, else: link.target_id
+      request = WorldFlow.request([link], @now, @settings)
+      assert request.pairs == [{owner, 7}]
+
+      rows =
+        packets(link.target_id, "in", [1, 2, 3]) ++
+          packets(link.target_id, "out", [4, 5, 6]) ++
+          packets(link.source_id, "out", [8, 9, 10]) ++ packets(link.source_id, "in", [11, 12, 13])
+
+      edges = [%{id: "edge", count: 1}]
+      [edge] = summary([link], edges, rows, request).edges
+      assert edge.forward.animate
+      assert edge.forward.packets_per_second == if(side == :source, do: 27, else: 6)
+      assert edge.reverse.packets_per_second == if(side == :source, do: 36, else: 15)
+      [flipped] = summary([%{link | reversed: true}], edges, rows, request).edges
+      assert flipped.forward == edge.reverse
+
+      for invalid <- [
+            %{link | telemetry_eligible: false},
+            %{link | source_interface_degree: 2, target_interface_degree: 2},
+            %{link | evidence_class: "inferred-segment"},
+            Map.delete(link, :dedicated_endpoint)
+          ] do
+        assert WorldFlow.request([invalid], @now, @settings).pairs == []
+        [excluded] = summary([invalid], edges, rows, request).edges
+        refute excluded.forward.animate
+        refute excluded.reverse.animate
+      end
+    end
+  end
+
+  test "a verified WireGuard pair uses its two tunnel counters and never a shared port" do
+    base = relation("vpn", "edge")
+    link = Map.put(%{base | evidence_class: "direct-logical", role: "wireguard"}, :dedicated_endpoint, :both)
+    request = WorldFlow.request([link], @now, @settings)
+    assert Enum.sort(request.pairs) == Enum.sort([{base.source_id, 7}, {base.target_id, 7}])
+    rows = packets(link.source_id, "out", [3, 4, 5]) ++ packets(link.target_id, "out", [8, 9, 10])
+    [edge] = summary([link], [%{id: "edge", count: 1}], rows, request).edges
+    assert edge.forward.animate and edge.reverse.animate
+    assert edge.forward.packets_per_second == 12
+    assert edge.reverse.packets_per_second == 27
+
+    for invalid <- [
+          %{link | role: "ospf"},
+          %{link | role: nil},
+          %{link | telemetry_eligible: false},
+          %{link | source_interface_degree: 2},
+          %{link | target_interface_degree: 2},
+          Map.delete(link, :dedicated_endpoint)
+        ] do
+      assert WorldFlow.request([invalid], @now, @settings).pairs == []
+    end
   end
 
   defp summary(relations, edges, rows, request) do

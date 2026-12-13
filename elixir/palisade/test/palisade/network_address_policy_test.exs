@@ -52,9 +52,20 @@ defmodule Palisade.NetworkAddressPolicyTest do
       for ip <- [
             {0, 0, 0, 0, 0, 0, 0, 1},
             {0, 0, 0, 0, 0, 0, 0, 0},
+            {0, 0, 0, 0, 0, 0, 0x7F00, 0x0001},
+            {0, 0, 0, 0, 0xFFFF, 0, 0x0A00, 0x0001},
+            {0x0064, 0xFF9B, 0, 0, 0, 0, 0xA9FE, 0xA9FE},
+            {0x0064, 0xFF9B, 0x0001, 0, 0, 0, 0, 1},
+            {0x0100, 0, 0, 0, 0, 0, 0, 1},
+            {0x2001, 0x0000, 0, 0, 0, 0, 0, 1},
+            {0x2001, 0x0002, 0, 0, 0, 0, 0, 1},
+            {0x2001, 0x0020, 0, 0, 0, 0, 0, 1},
+            {0x2001, 0x0DB8, 0, 0, 0, 0, 0, 1},
+            {0x2002, 0x7F00, 0x0001, 0, 0, 0, 0, 1},
             {0xFE80, 0, 0, 0, 0, 0, 0, 1},
             {0xFE81, 0, 0, 0, 0, 0, 0, 1},
             {0xFEBF, 0, 0, 0, 0, 0, 0, 1},
+            {0xFEC0, 0, 0, 0, 0, 0, 0, 1},
             {0xFC00, 0, 0, 0, 0, 0, 0, 1},
             {0xFD00, 0, 0, 0, 0, 0, 0, 1},
             {0xFF00, 0, 0, 0, 0, 0, 0, 1}
@@ -80,13 +91,19 @@ defmodule Palisade.NetworkAddressPolicyTest do
     end
 
     test "allows public IPv6" do
-      refute NetworkAddressPolicy.private_or_loopback_ip?(
-               {0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111}
-             )
+      for ip <- [
+            {0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111},
+            {0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888}
+          ] do
+        refute NetworkAddressPolicy.private_or_loopback_ip?(ip), "expected #{inspect(ip)} allowed"
+      end
     end
 
     test "fails closed for invalid inputs" do
       assert NetworkAddressPolicy.private_or_loopback_ip?({1, 2, 3})
+      assert NetworkAddressPolicy.private_or_loopback_ip?({256, 0, 0, 1})
+      assert NetworkAddressPolicy.private_or_loopback_ip?({-1, 0, 0, 1})
+      assert NetworkAddressPolicy.private_or_loopback_ip?({0x2606, 0x10000, 0, 0, 0, 0, 0, 1})
       assert NetworkAddressPolicy.private_or_loopback_ip?("not a tuple")
       assert NetworkAddressPolicy.private_or_loopback_ip?(nil)
     end
@@ -96,6 +113,12 @@ defmodule Palisade.NetworkAddressPolicyTest do
     test "rejects IPv4-mapped cloud metadata literal" do
       assert {:error, :disallowed_host} =
                NetworkAddressPolicy.validate_public_host("::ffff:169.254.169.254")
+    end
+
+    test "rejects trailing-dot localhost, *.localhost, and trailing-dot *.local" do
+      for host <- ["localhost.", "app.localhost", "app.localhost.", "service.local."] do
+        assert {:error, :disallowed_host} = NetworkAddressPolicy.validate_public_host(host)
+      end
     end
   end
 

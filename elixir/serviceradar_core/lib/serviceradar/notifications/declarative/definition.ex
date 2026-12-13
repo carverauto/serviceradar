@@ -265,8 +265,12 @@ defmodule ServiceRadar.Notifications.Declarative.Definition do
   # A YAML anchor bomb expands inside yamerl, so counting nodes afterwards is too
   # late. The decode runs in an unlinked, monitored process with a bounded heap:
   # an overrun kills that process and comes back as a parse error.
+  #
+  # The wall-clock timeout is a last-resort guard behind `max_heap_size` and
+  # `yaml_elixir`'s `max_nodes` limit; keep enough headroom that heavy scheduler
+  # contention does not falsely reject a small valid document.
   @yaml_heap_words 8_000_000
-  @yaml_timeout_ms 5_000
+  @yaml_timeout_ms 15_000
 
   @type error :: %{path: String.t(), message: String.t()}
 
@@ -2245,6 +2249,7 @@ defmodule ServiceRadar.Notifications.Declarative.Definition do
   end
 
   defp bounded_yaml(binary) do
+    ensure_yaml_runtime()
     parent = self()
     token = make_ref()
 
@@ -2275,6 +2280,20 @@ defmodule ServiceRadar.Notifications.Declarative.Definition do
         Process.demonitor(monitor, [:flush])
         {:error, :bounded}
     end
+  end
+
+  # `YamlElixir.read_from_string/1` calls `Application.start(:yamerl)`, which
+  # blocks on `application_controller` and preloads core schema modules through
+  # `code_server` on a cold VM. Run that one-time boot outside the per-document
+  # timeout so cold-start contention cannot fail a valid document as a YAML bomb.
+  defp ensure_yaml_runtime do
+    if is_nil(Process.whereis(:yamerl_sup)) do
+      _ = Application.ensure_all_started(:yamerl)
+    end
+
+    _ = Code.ensure_loaded?(YamlElixir)
+    _ = Code.ensure_loaded?(YamlElixir.Mapper)
+    :ok
   end
 
   defp message(%YamlElixir.ParsingError{} = exception), do: Exception.message(exception)

@@ -76,6 +76,8 @@ go_binary(
         "//:VERSION",
         "//build/packaging/agent:agent_release_runtime_archive",
         "//build/packaging/agent:agent_release_runtime_linux_arm64_archive",
+        "//build/packaging/terraform-provider:terraform_provider_linux_amd64_archive",
+        "//build/packaging/terraform-provider:terraform_provider_linux_arm64_archive",
     ],
     embed = [":publish_packages_lib"],
     visibility = ["//visibility:public"],
@@ -94,6 +96,8 @@ go_test(
         "//:VERSION",
         "//build/packaging/agent:agent_release_runtime_archive",
         "//build/packaging/agent:agent_release_runtime_linux_arm64_archive",
+        "//build/packaging/terraform-provider:terraform_provider_linux_amd64_archive",
+        "//build/packaging/terraform-provider:terraform_provider_linux_arm64_archive",
     ],
     embed = [":publish_packages_lib"],
 )
@@ -110,6 +114,8 @@ go_test(
         "//build/packaging/agent:agent_release_runtime_archive",
         "//build/packaging/agent:agent_release_runtime_linux_arm64_archive",
         "//build/packaging/agent:agent_rpm",
+        "//build/packaging/terraform-provider:terraform_provider_linux_amd64_archive",
+        "//build/packaging/terraform-provider:terraform_provider_linux_arm64_archive",
     ],
     embed = [":publish_packages_lib"],
     env = {

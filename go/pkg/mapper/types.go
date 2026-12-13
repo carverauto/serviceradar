@@ -150,9 +150,9 @@ type DiscoveryJob struct {
 	scanQueue                []string
 	mu                       sync.RWMutex
 	uniFiSiteCache           map[string][]UniFiSite         // Key: baseURL, Value: list of sites
-	uniFiTopologyPolled      bool                           // Guard UniFi topology collection to once per job
 	deviceMap                map[string]*DeviceInterfaceMap // DeviceID -> DeviceInterfaceMap
 	interfaceMap             map[string]*DiscoveredInterface
+	portNames                *portNames // Immutable snapshot of device and interface claims.
 	observedNeighborIPsByMAC map[string]map[string]observedNeighborIPState
 	observedJoinContexts     map[string]*observedJoinContext // Key: targetIP; inputs for the end-of-stage join reconcile
 	identityReconciled       bool
@@ -329,6 +329,7 @@ type InterfaceMetric struct {
 
 // DiscoveredInterface represents a discovered network interface.
 type DiscoveredInterface struct {
+	nameRank         portNameRank
 	DeviceIP         string
 	DeviceID         string
 	IfIndex          int32
@@ -352,8 +353,11 @@ type TopologyLink struct {
 	LocalDeviceID      string
 	LocalIfIndex       int32
 	LocalIfName        string
+	inferredIfName     bool
 	NeighborChassisID  string
+	literalChassisID   bool
 	NeighborPortID     string
+	literalPortID      bool
 	NeighborPortDescr  string
 	NeighborSystemName string
 	NeighborMgmtAddr   string

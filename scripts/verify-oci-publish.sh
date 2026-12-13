@@ -192,8 +192,8 @@ check_config() {
       assert_eq "$(jq -r '.config.WorkingDir' <<<"$config")" "/var/lib/serviceradar" "${subject} workdir"
       ;;
     serviceradar-log-collector)
-      assert_eq "$(jq -c '.config.Entrypoint' <<<"$config")" '["/usr/local/bin/entrypoint.sh"]' "${subject} entrypoint"
-      assert_eq "$(jq -c '.config.Cmd' <<<"$config")" '["serviceradar-log-collector"]' "${subject} cmd"
+      assert_eq "$(jq -c '.config.Entrypoint' <<<"$config")" '["/usr/local/bin/serviceradar-log-collector"]' "${subject} entrypoint"
+      assert_eq "$(jq -c '.config.Cmd // []' <<<"$config")" '[]' "${subject} cmd"
       assert_eq "$(jq -r '.config.WorkingDir' <<<"$config")" "/var/lib/serviceradar" "${subject} workdir"
       ;;
     serviceradar-flow-collector)

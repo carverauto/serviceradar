@@ -35,6 +35,44 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventoryTest do
     end
   end
 
+  test "unnamed devices show a usable address before falling back to the inventory ID" do
+    id = "sr:fixture"
+    device = %{uid: id, name: "  ", hostname: nil, ip: "192.0.2.81", mac: "021a.2b3c.4d5e"}
+
+    assert %{id: ^id, label: "192.0.2.81"} = WorldInventory.project(device)
+
+    assert %{label: "printer.example.org"} =
+             WorldInventory.project(%{device | hostname: "printer.example.org"})
+
+    assert %{label: "02:1A:2B:3C:4D:5E"} = WorldInventory.project(%{device | ip: nil})
+
+    assert %{label: ^id} =
+             WorldInventory.project(%{device | ip: "invalid", mac: "00:00:00:00:00:00"})
+  end
+
+  test "IP-shaped names cannot hide a better current address or a real host name" do
+    device = %{uid: "sr:example", name: nil, hostname: nil, ip: "192.0.2.96"}
+
+    for address <- ["fe80::d%eth1", "febf::45", "fdaf:1::3", "fc00::8", "192.0.2.50"] do
+      assert %{label: "192.0.2.96"} = WorldInventory.project(%{device | name: address})
+      assert %{label: "192.0.2.96"} = WorldInventory.project(%{device | hostname: address})
+
+      assert %{label: "sensor.example.test"} =
+               WorldInventory.project(%{device | name: address, hostname: "sensor.example.test"})
+
+      assert %{label: ^address} = WorldInventory.project(%{device | name: address, ip: nil})
+    end
+
+    assert %{label: "2001:db8::91"} =
+             WorldInventory.project(%{device | name: "fdab::9", ip: "2001:db8::91"})
+
+    assert %{label: "fdab::9"} =
+             WorldInventory.project(%{device | name: "fe80::b", ip: "fdab::9"})
+
+    assert %{label: "sr:example"} =
+             WorldInventory.project(%{device | name: "::1", hostname: "0.0.0.0", ip: nil})
+  end
+
   test "display labels stay valid bounded UTF-8 without truncating identity" do
     id = "sr:" <> String.duplicate("x", 270)
 

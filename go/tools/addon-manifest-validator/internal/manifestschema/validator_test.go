@@ -17,6 +17,7 @@
 package manifestschema_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,6 +103,47 @@ config_schema: config.schema.json
 
 	if !res.OK() {
 		t.Fatalf("expected agent_capabilities requirement to pass, got %d errors: %v", len(res.Errors), res.Errors)
+	}
+}
+
+// Devices are named by absolute path; the agent owns the allowlist itself.
+func TestDevicesRequirementTakesAbsolutePaths(t *testing.T) {
+	const manifest = `
+id: ref-device
+name: Reference device add-on
+version: 1.0.0
+kind: native
+delivery: pushed-artifact
+supervision: systemd-service
+capabilities: [record-relay:v1]
+requires:
+  base_agent: ">=1.2.0"
+  platforms: [linux]
+  devices: [%s]
+exec: {binary: serviceradar-ref-device, install_path: /opt/serviceradar}
+config_schema: config.schema.json
+`
+	cases := map[string]struct {
+		devices string
+		ok      bool
+	}{
+		"device node and PC/SC socket": {devices: "/dev/tpmrm0, /run/pcscd/pcscd.comm", ok: true},
+		"relative path":                {devices: "dev/tpmrm0", ok: false},
+		"declared twice":               {devices: "/dev/tpmrm0, /dev/tpmrm0", ok: false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			res, err := manifestschema.ValidateYAML(fmt.Appendf(nil, manifest, tc.devices))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.OK() != tc.ok {
+				t.Fatalf("valid = %v, want %v; errors: %s", res.OK(), tc.ok, joinErrors(res))
+			}
+			if !tc.ok && !strings.Contains(joinErrors(res), "devices") {
+				t.Fatalf("expected a violation naming devices; got:\n%s", joinErrors(res))
+			}
+		})
 	}
 }
 

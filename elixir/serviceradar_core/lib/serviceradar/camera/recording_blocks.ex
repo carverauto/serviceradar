@@ -147,7 +147,8 @@ defmodule ServiceRadar.Camera.RecordingBlocks do
 
   Runs every check of live `freeze_and_catalog/6` EXCEPT claim liveness, replacing
   claim liveness with **writer retirement** (the block's `RecorderClaim` / epoch is
-  released, superseded, or lease-expired by database `clock_timestamp()`). Acquires
+  released, superseded, or lease-expired by database `clock_timestamp()`, or the
+  claim has since reserved a later block). Acquires
   the same `IngestOwner -> RecorderClaim -> RecordingBlock` `FOR UPDATE` row locks
   as live `freeze_and_catalog/6`, freezes the canonical descriptor, marks the
   reservation `:adopted`, and inserts the `RecordingCatalogEntry` in one CNPG
@@ -1268,9 +1269,13 @@ defmodule ServiceRadar.Camera.RecordingBlocks do
     end
   end
 
+  # A recorder finishes one block before it reserves the next, so a claim only
+  # still writes the last block it reserved. Without this a block that failed in a
+  # long recording would wait until the whole recording ends.
   defp writer_claim_live?(%RecordingBlock{} = block, %RecorderClaim{} = claim) do
     claim.id == block.recorder_claim_id and
       claim.recorder_epoch == block.recorder_epoch and
+      claim.next_block_sequence <= block.block_sequence + 1 and
       claim.state == :active and
       match?(%DateTime{}, claim.lease_expires_at) and
       DateTime.after?(claim.lease_expires_at, claim.database_now)

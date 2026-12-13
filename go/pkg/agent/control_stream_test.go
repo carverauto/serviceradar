@@ -1168,7 +1168,7 @@ func TestCapabilityReportsAdvertiseTheServerSocketProbe(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &ServerConfig{AgentID: "agent-1", Partition: "default"}
-			pl := NewPushLoop(&Server{config: cfg, sockets: tc.sockets}, nil, 30*time.Second, logger.NewTestLogger())
+			pl := newTestPushLoop(t, &Server{config: cfg, sockets: tc.sockets}, nil, 30*time.Second, logger.NewTestLogger())
 
 			var status agentCapabilityStatusPayload
 			if err := json.Unmarshal(pl.buildAgentCapabilityGatewayStatus(cfg, nil, nil).GetMessage(), &status); err != nil {

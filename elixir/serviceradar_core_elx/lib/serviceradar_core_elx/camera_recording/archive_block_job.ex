@@ -54,6 +54,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob do
   alias Ash.Error.Changes.InvalidArgument
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
+  alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.NVRArchiveReceipt
   alias ServiceRadar.Camera.RecordingArchiveSettings
@@ -62,6 +63,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob do
   alias ServiceRadar.Repo
   alias ServiceRadar.Storage.StorageEntitlements
   alias ServiceRadar.SweepJobs.ObanSupport
+  alias ServiceRadarCoreElx.CameraRecording.ArchiveUsage
   alias ServiceRadarCoreElx.CameraRecording.NVRArchive
   alias ServiceRadarCoreElx.CameraRecording.NVRTargetConfig
   alias ServiceRadarRecordingMetadata.CanonicalJSON
@@ -216,6 +218,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob do
          :owed <- check_owed_copy(entry, settings, opts),
          :proceed <- check_archive_hold(opts),
          {:ok, binding} <- load_binding(entry, settings, opts),
+         :proceed <- check_archive_space(entry, binding, settings, opts),
          {:ok, secret_id} <- fetch_writer_secret_id(settings),
          {:ok, member} <- resolve_member(entry.storage_id, opts) do
       archive_and_commit(entry, member, binding, secret_id, opts)
@@ -253,6 +256,27 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob do
     case hold_fn.() do
       {true, reason} -> {:held, reason}
       {false, nil} -> :proceed
+    end
+  end
+
+  # A full archive holds the upload; the copy stays on the recorder meanwhile.
+  # The init segment and descriptor (about 1 MiB at most) count once they are stored.
+  defp check_archive_space(entry, binding, settings, opts) do
+    held_fn =
+      Keyword.get(opts, :archive_space_held_fn, fn settings, binding_id, bytes ->
+        ArchiveCapacity.upload_held?(
+          settings,
+          StorageEntitlements.effective_state(),
+          binding_id,
+          bytes,
+          &ArchiveUsage.read/3
+        )
+      end)
+
+    case held_fn.(settings, binding.id, entry.media_bytes || 0) do
+      {:ok, true} -> {:held, :archive_capacity}
+      {:ok, false} -> :proceed
+      {:error, _reason} -> {:error, :archive_usage_unavailable}
     end
   end
 

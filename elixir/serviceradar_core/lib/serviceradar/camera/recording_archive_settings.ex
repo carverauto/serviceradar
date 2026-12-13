@@ -21,6 +21,7 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
+  alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadar.Credentials.CredentialSecretProvider
   alias ServiceRadar.Credentials.NetworkCredentialSecret
@@ -1452,15 +1453,6 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
           effective_object_capacity_policy(settings)
         end
 
-      reaper_enabled? =
-        if entitlement.hosted? and entitlement.applied? and is_map(entitlement.recordings) do
-          entitlement.recordings.reaper_enabled?
-        else
-          Application.get_env(:serviceradar_core, :camera_object_reaper_enabled, false) == true and
-            settings.object_budget_mode == :limited and
-            settings.object_capacity_policy == :reap_oldest
-        end
-
       capacity_policy_source =
         if entitlement.hosted? and entitlement.applied? and is_map(entitlement.recordings) do
           entitlement.recordings.capacity_policy_source
@@ -1484,7 +1476,7 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
          effective_local_only_full_policy: effective_local_only_full_policy(settings),
          effective_object_capacity_policy: eff_capacity_policy,
          capacity_policy_source: capacity_policy_source,
-         reaper_enabled?: reaper_enabled?,
+         reaper_enabled?: ArchiveCapacity.reaper_enabled?(settings, entitlement),
          effective_archive_retention: eff_ret,
          entitlement: entitlement,
          waiting_for_entitlement?: entitlement.waiting_for_entitlement?,

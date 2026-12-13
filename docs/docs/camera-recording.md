@@ -338,9 +338,9 @@ local-only settings:
 
 #### Application-managed object retention and object-tier byte budget
 
-ServiceRadar enforces archive expiry and capacity reaping in the application
-using the `:retention` (`DELETE`, `HEAD`) credential role so every object
-deletion serializes with CNPG catalog locks and evidence holds. Configure bucket
+ServiceRadar enforces archive expiry in the application. It uses the
+`:retention` (`DELETE`, `HEAD`) credential role and commits each deletion
+decision under a CNPG catalog lock after checking for evidence holds. Configure bucket
 lifecycle rules on the storage provider **only** for aborting incomplete
 multipart uploads and expiring `_probe/` connectivity-test objects -- never on
 the recorded footage prefix.
@@ -351,26 +351,92 @@ the recorded footage prefix.
   retention shorter than a limited maximum local age displays a non-blocking
   **Single-copy local tail warning** (archive objects will expire before local
   copies age out).
-- **Optional object-tier byte budget (`C3a`):** Set `object_budget_mode` to
-  `unlimited` (default) or `limited` (`object_budget_bytes >= 1 GiB` /
+  - `ArchiveRetentionJob` on `core-elx` runs every 5 minutes and handles at
+    most 500 entries per pass. It resumes interrupted deletions first, then
+    selects expired copies in order of `archived_at`, oldest first. A camera's
+    retention override wins over the deployment setting, and a plan maximum
+    caps both. **With a delete credential configured, shortening retention
+    makes newly expired archive copies eligible for permanent deletion
+    starting with the next pass.** Review existing retention settings before
+    upgrading because expiry also applies to copies already in the bucket.
+  - Before starting a deletion, the job checks that every object exists and
+    matches its archive receipt (ETag and length). An absent or mismatched
+    object marks the copy `missing` without deleting the remaining objects.
+    When resuming a committed deletion, the job can accept objects that are
+    already absent. A copy is marked `deleted` only after `HEAD` confirms that
+    every object is gone. The bucket must answer
+    `404` for a missing object: AWS S3 does so only if the credential may also
+    list the bucket (`s3:ListBucket`), and answers `403` otherwise, which leaves
+    the copy in `deleting`.
+  - On a versioned bucket the credential also needs permission to delete object
+    versions (`s3:DeleteObjectVersion` on AWS S3). The job deletes and confirms
+    absence of the exact version when a version ID is available. A delete
+    marker cannot confirm deletion.
+  - A delete the provider refuses (object lock, legal hold or missing
+    permission) is shown as `Delete blocked by provider` and retried daily. The
+    copy stays `verified` if no object was deleted yet. If some were, it stays
+    `deleting` and its archive copy can no longer be played.
+  - Held recordings, quarantined recordings and local copies are never deleted
+    by this job. Nothing is deleted while the deployment recovery gate is closed,
+    and a pass that is running when it closes stops before the next delete.
+    A deployment without a recovery gate can run retention.
+- **Optional object-tier byte budget (`C3a`):** On self-hosted installs, set
+  `object_budget_mode` to `unlimited` (default) or `limited`
+  (`object_budget_bytes >= 1 GiB` /
   `1,073,741,824` bytes), with `object_high_water_percent` (default `90%`,
   `50..95%`), `object_low_water_percent` (default `80%`, `40..(high - 5)%`), and
-  `object_capacity_policy`:
+  `object_capacity_policy`. On hosted installs, the applied storage entitlement
+  sets the limit and policy. Until it applies, or if recordings are disabled,
+  uploads wait and no footage is deleted for capacity.
   - `stop_archiving` (default behavior when unset): holds archive upload jobs
-    once usage reaches capacity while local NVR recording continues.
+    when the next block would exceed the limit. Local recording continues.
   - `reap_oldest`: deletes only the **archive** copies of the oldest unheld
     blocks from high water down to low water, keeping any local copy on disk.
-    Requires explicit actor confirmation (`object_capacity_policy_confirmed_by_id`
-    and `object_capacity_policy_confirmed_at`) acknowledging that later local
-    eviction of reaped blocks removes the last copy. *(On self-hosted Phase 1
-    installs, the object budget computes effective retention and raises capacity
-    alerts while the background reaper flag remains disabled.)*
-- **Same-bucket usage accounting:** Active archive usage (`archive_used_bytes`),
-  in-flight uploads, and `non_reapable_bytes` (held archive copies, in-flight
-  uploads, `blocked_by_provider` entries, and `_quarantine/` objects) are summed
+    On self-hosted installs, this requires explicit confirmation
+    (`object_capacity_policy_confirmed_by_id` and
+    `object_capacity_policy_confirmed_at`) acknowledging that later local
+    eviction of reaped blocks removes the last copy. `ArchiveRetentionJob` does
+    this in the same 5-minute pass, after the expired copies, so it needs the
+    delete credential too. Without one, uploads pause when the archive is full.
+  - **Space is the hard limit and the retention days are a goal inside it.** When
+    the chosen days need more space than the limit, footage is overwritten early
+    (`reap_oldest`) or uploads pause (`stop_archiving`).
+  - **Before upgrading, review any existing limited budget with `reap_oldest`
+    confirmed.** With a delete credential in place, the next pass can permanently
+    delete the oldest eligible footage if usage is at or above high water.
+    There is no waiting period after a warning.
+  - Expiry and overwriting share the pass limit. Each pass starts new capacity
+    deletions only at or above high water and works toward low water.
+  - Concurrent uploads can exceed the limit by the few blocks already in flight.
+  - Held recordings, quarantined recordings and copies the provider refuses to
+    delete are never overwritten. When they alone reach high water, uploads pause.
+- **Space warnings:** `ArchiveCapacityAlertsJob` checks the archive every 5
+  minutes, even without a delete credential or while the recovery gate is closed.
+  Active warnings are shown above every tab of `/settings/recording` and
+  on the **Health** tab, and clear by themselves:
+
+  | Check (`storage.recordings.`) | Raised when |
+  | --- | --- |
+  | `object_capacity_binds` | the archive cannot hold the selected retention period (excludes `unlimited`) |
+  | `object_days_to_capacity` | under 7 days until the space is used up (critical under 2) |
+  | `object_used_percent` | 75% used (critical at 90%) when the policy is not `reap_oldest` or the delete credential is missing |
+  | `object_held_exceeds` | recordings that cannot be overwritten reach high water |
+  | `object_archive_paused_capacity` | uploads pause because a full-size recording block (16 MiB) no longer fits, or held recordings fill the space |
+  | `object_overage_active` | a metered plan is above its included space |
+  | `archive_missing`, `held_archive_missing` | archived copies are gone or were changed |
+  | `archive_delete_blocked` | the provider has refused a delete for over a day |
+
+  Each pass that overwrites footage also publishes one OCSF event
+  (`camera_archive_overwritten`) with the copies and bytes deleted, and the limit
+  and settings revision each deletion was decided under.
+- **Same-bucket usage accounting:** Active archive usage (`archive_used_bytes`)
+  and `non_reapable_bytes` (held archive copies, `blocked_by_provider` entries,
+  `_quarantine/` objects and uploads with a verified receipt but no matching
+  catalog entry) are summed
   across **all retained `ArchiveBinding` generations sharing the active
   `{endpoint, bucket}`**, regardless of key prefix. Bytes retained in other
-  buckets are displayed separately and excluded from the active budget.
+  buckets are displayed separately and excluded from the active budget. Uploads
+  still in flight are shown beside usage and do not count toward it.
 
 #### Hold pin rules (`PD5`) and `local_only_after_archive` semantics
 
@@ -665,6 +731,36 @@ camera, stream profile, `[window_start_us, window_end_us)`, `source_mode`,
 `DELETE` on audit rows. Individual fragment fetches are covered by their issued
 playlist window rather than writing per-fragment rows.
 
+### Signed recording receipts
+
+When the optional Integrity lookup is enabled, the badge beneath the camera
+name summarizes catalog blocks in the visible timeline window. In production,
+**Secured by Integrity** means every block in that nonempty window selection
+has a matching signed receipt. Partial coverage shows the number of confirmed
+blocks out of the total. Shorten the window if it contains more than 8,192
+catalog blocks.
+
+In a test installation, neutral timeline marks and per-block labels identify
+test receipts. For multi-block selections with matches, the timeline and holds
+drawer show the covered count out of the total, including for partial coverage.
+A successful lookup with zero matches for a nonempty window shows **No test receipts**.
+**Integrity unavailable** means the lookup could not be completed.
+Test receipts never earn a secured badge.
+
+For other cameras, the switcher checks only the newest eligible catalog block
+for that camera. A match shows **Latest available block secured** in production
+or **Test receipt for latest block** in a test installation. The block must
+have a recording ID, positive duration, and either a present local copy or a
+verified archive, and it must be free of quarantine. Each badge applies only
+to the block that matched.
+
+The receipt line beside the recording track marks confirmed intervals and
+excludes gaps and overlaps with unconfirmed blocks. Open **Manage Holds &
+Catalog** to see which individual blocks have matching receipts. Holds preserve
+footage independently of signing. Live video and unrecorded intervals fall
+outside receipt coverage. Playback remains available if the receipt lookup
+fails. Use the offline verifier to check exported bytes.
+
 ### Placing and releasing investigation and export holds
 
 Users with `devices.cameras.recordings.hold` (along with `devices.view` and
@@ -739,9 +835,12 @@ and background runtime workers in `core-elx` and `serviceradar-nvr`:
     the assignment in CNPG immediately; unattended continuous capture and
     background upload retries execute through `ContinuousRecorder` and
     `ArchiveBlockJob` on `core-elx`.
-  - **Volume reconciliation & live member sync:** A sealed block whose live
-    registration failed can still appear as an open reservation. Automatic
-    inventory reconciliation and desired budget pushes are pending. See the
+  - **Volume reconciliation & live member sync:** Core reconciles interrupted
+    recordings and failed live registrations. Recovered media appears on the
+    timeline after cataloging. See
+    [Interrupted block recovery](https://github.com/carverauto/serviceradar/blob/staging/docs/nvr-ingest.md#interrupted-block-recovery)
+    for eligibility and outcomes. Quarantine of damaged blocks and desired
+    budget pushes are pending. See the
     [reconciliation and storage sync tasks](https://github.com/carverauto/serviceradar/blob/staging/openspec/changes/add-nvr-retention-and-timeline-playback/tasks.md).
   - **Background eviction & byte-range media readers:** Automatic local disk
     reclamation runs every 60 seconds per configured NVR member through
@@ -749,9 +848,10 @@ and background runtime workers in `core-elx` and `serviceradar-nvr`:
     `C1` watermarks and age ceilings with `PD5` hold checks, NVR
     `POST /v1/blocks/<id>/reclaim`, and lookup verification, capped at 500
     blocks per pass while the deployment recovery gate and member inventory are
-    ready). Expired object deletion (`ArchiveRetentionJob`) and self-hosted
-    capacity reaping (gated behind the disabled Phase 1 reaper flag) remain
-    pending background jobs; when local reclamation cannot run (for example
+    ready). See [application-managed object retention](#application-managed-object-retention-and-object-tier-byte-budget).
+    `ArchiveRetentionJob` deletes expired archive objects and, with
+    `reap_oldest`, the oldest ones when the archive nears its space limit. When
+    local reclamation cannot run (for example
     while the recovery gate is closed or `local_only_full_policy` is
     `stop_when_full`), NVR spools retain sealed blocks and refuse new capture
     admission once spool budget is reached. Local timeline

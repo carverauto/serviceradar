@@ -1,3 +1,4 @@
+import {relationIsStale} from "./rendering_style_edge_topology_methods"
 import {hasManagedTopologyScene} from "./topology_layout_mode"
 
 export const godViewLayoutClusterMethods = {
@@ -173,8 +174,14 @@ export const godViewLayoutClusterMethods = {
       const a = clusterByNode[edge.source]
       const b = clusterByNode[edge.target]
       if (!a || !b || a === b) return
-      const key = a < b ? `${a}|${b}` : `${b}|${a}`
+      const topologyClass = deps.edgeTopologyClass(edge)
+      const stale = relationIsStale(edge)
+      const inferred = topologyClass === "inferred"
+      const pair = a < b ? `${a}|${b}` : `${b}|${a}`
+      const key = `${pair}|${stale}|${inferred}`
       const current = acc.get(key) || {
+        stale,
+        telemetryEligible: false,
         sourceCluster: a < b ? a : b,
         targetCluster: a < b ? b : a,
         weight: 0,
@@ -187,7 +194,6 @@ export const godViewLayoutClusterMethods = {
         capacityBps: 0,
         topologyClassCounts: {backbone: 0, logical: 0, hosted: 0, inferred: 0, observed: 0, endpoints: 0, unknown: 0},
       }
-      const topologyClass = deps.edgeTopologyClass(edge)
       const classBucket =
         topologyClass === "backbone" ||
         topologyClass === "logical" ||
@@ -197,21 +203,23 @@ export const godViewLayoutClusterMethods = {
         topologyClass === "endpoints"
           ? topologyClass
           : "unknown"
+      current.weight += 1
+      current.topologyClassCounts[classBucket] = Number(current.topologyClassCounts[classBucket] || 0) + 1
+      acc.set(key, current)
+      if (stale || inferred) return
+      current.capacityBps += Number(edge.capacityBps || 0)
+      current.telemetryEligible ||= edge.telemetryEligible !== false && edge.telemetry_eligible !== false
       const canonicalForward = a < b
       const edgePpsAb = Number(edge.flowPpsAb || 0)
       const edgePpsBa = Number(edge.flowPpsBa || 0)
       const edgeBpsAb = Number(edge.flowBpsAb || 0)
       const edgeBpsBa = Number(edge.flowBpsBa || 0)
-      current.weight += 1
       current.flowPps += Number(edge.flowPps || 0)
       current.flowPpsAb += canonicalForward ? edgePpsAb : edgePpsBa
       current.flowPpsBa += canonicalForward ? edgePpsBa : edgePpsAb
       current.flowBps += Number(edge.flowBps || 0)
       current.flowBpsAb += canonicalForward ? edgeBpsAb : edgeBpsBa
       current.flowBpsBa += canonicalForward ? edgeBpsBa : edgeBpsAb
-      current.capacityBps += Number(edge.capacityBps || 0)
-      current.topologyClassCounts[classBucket] = Number(current.topologyClassCounts[classBucket] || 0) + 1
-      acc.set(key, current)
     })
     return Array.from(acc.values())
   },

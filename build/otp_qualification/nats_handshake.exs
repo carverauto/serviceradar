@@ -13,7 +13,7 @@ defmodule NatsHandshake do
 
     {:ok, _apps} = Application.ensure_all_started(:ssl)
     {:ok, _apps} = Application.ensure_all_started(:gnat)
-    [{_, _, "OpenSSL 3.5.9 " <> _}] = :crypto.info_lib()
+    [{_, _, "OpenSSL 3.5.10 " <> _}] = :crypto.info_lib()
 
     temp = System.fetch_env!("SR_QUALIFICATION_TMP")
     broker = System.fetch_env!("SR_QUALIFICATION_BROKER")

@@ -5,6 +5,7 @@ import {bindApi, createStateBackedContext} from "./api_helpers"
 import {largeRingSnapshotIpcBytes, snapshotIpcBytes, syntheticRing} from "./fixtures/snapshot_ipc"
 import {godViewLifecycleStreamDecodeMethods} from "./lifecycle_stream_decode_methods"
 import {copyDetails, detailsHaveSparkline} from "./snapshot_columns"
+import {prepareTopologyOverviewInput} from "./topology_overview_projection"
 
 function decoder() {
   const deps = {
@@ -17,6 +18,95 @@ function decoder() {
 }
 
 describe("lifecycle_stream_decode_methods", () => {
+  it.each([true, false])("keeps hosted guests behind their host on a bounded page (published tree: %s)", (published) => {
+    const nodes = ["apricot", "birch", "cedar", "dahlia"].map(id => ({label: id, details: {id}}))
+    const edges = [
+      {source: 1, target: 0, topologyClass: "endpoints", evidenceClass: "direct-physical"},
+      {source: 0, target: 2, topologyClass: "hosted", evidenceClass: "hosted"},
+      {source: 1, target: 2, topologyClass: "endpoints", evidenceClass: "direct-physical"},
+      {source: 1, target: 3, topologyClass: "backbone", evidenceClass: "direct-physical"},
+    ]
+    const metadataEntries = [["payload_kind", "detail"], ["layout_profile", "radial-overview"]]
+    if (published) metadataEntries.push(["layout_tree_edges", "0111"])
+    const graph = decoder().decodeArrowGraph(snapshotIpcBytes({nodes, edges, metadataEntries}))
+    const page = prepareTopologyOverviewInput(graph)
+    const pair = ({sourceId, targetId}) => [sourceId, targetId].sort().join("/")
+    expect(page.treeRelations.map(pair).sort()).toEqual(["apricot/cedar", "birch/cedar", "birch/dahlia"])
+    expect(page.crossLinks.map(pair)).toEqual(["apricot/birch"])
+    expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
+  })
+
+  it.each([
+    {name: "a current directed row", rows: ["directed", "canonical"]},
+    {name: "only an expired directed row", rows: ["directed", "canonical"], staleDirected: true},
+    {name: "a directed row that contradicts the roles", rows: ["directed", "canonical"],
+      alder: {device_role: "virtual-guest"}, willow: {device_role: "hypervisor"}},
+    {name: "a hypervisor type", rows: ["canonical"], alder: {type: "Hypervisor"}},
+    {name: "a virtual type", rows: ["canonical"], willow: {type: "Virtual"}},
+    {name: "roles at both ends", rows: ["canonical"],
+      alder: {type: "Server", device_role: "hypervisor"}, willow: {type: "Server", device_role: "virtual-guest"}},
+    {name: "only the host role", rows: ["canonical"], alder: {type: "Server", device_role: "hypervisor"}},
+    {name: "only the guest role", rows: ["canonical"], willow: {type: "Server", device_role: "virtual-guest"}},
+    {name: "a guest role over a conflicting type", rows: ["canonical"],
+      willow: {type: "Hypervisor", device_role: "virtual-guest"}},
+    {name: "roles of a guest that sorts first", rows: ["canonical"], host: "willow",
+      alder: {type: "Server", device_role: "virtual-guest"}, willow: {type: "Server", device_role: "hypervisor"}},
+    {name: "no role or type", rows: ["canonical"]},
+  ])("keeps hosting and one uplink beside ID-sorted hosting evidence with $name", ({
+    rows, staleDirected, alder, willow, host = "alder",
+  }) => {
+    const nodes = [
+      {label: "alder", details: {id: "alder", ...alder}},
+      {label: "maple", details: {id: "maple", type: "Switch"}},
+      {label: "willow", details: {id: "willow", ...willow}},
+      {label: "aspen", details: {id: "aspen", type: "Switch"}},
+      {label: "fern", details: {id: "fern", type: "Server", device_role: "server"}},
+    ]
+    const hosting = {
+      directed: {source: 2, target: 0, topologyClass: "hosted", evidenceClass: "hosted-virtual",
+        details: {id: "HOSTED_ON|synthetic", stale: staleDirected === true}},
+      canonical: {source: 0, target: 2, topologyClass: "hosted", evidenceClass: "hosted-virtual",
+        details: {id: "CANONICAL_TOPOLOGY|synthetic", stale: false}},
+    }
+    const edges = [
+      ...rows.map(row => hosting[row]),
+      {source: 1, target: 0, topologyClass: "endpoints", evidenceClass: "direct-physical",
+        details: {id: "ATTACHED_TO|uplink", stale: false}},
+      {source: 1, target: 2, topologyClass: "endpoints", evidenceClass: "direct-physical",
+        details: {id: "ATTACHED_TO|learned", stale: false}},
+      {source: 3, target: 1, topologyClass: "backbone", evidenceClass: "direct-physical"},
+      {source: 3, target: 4, topologyClass: "endpoints", evidenceClass: "endpoint-attachment"},
+      {source: 1, target: 4, topologyClass: "endpoints", evidenceClass: "direct-physical"},
+    ]
+    const metadataEntries = [["payload_kind", "detail"], ["layout_profile", "radial-overview"]]
+    const graph = decoder().decodeArrowGraph(snapshotIpcBytes({nodes, edges, metadataEntries}))
+    const page = prepareTopologyOverviewInput(graph)
+    const pair = ({sourceId, targetId}) => [sourceId, targetId].sort().join("/")
+    const [uplink, secondary] = host === "alder" ? ["alder/maple", "maple/willow"] : ["maple/willow", "alder/maple"]
+    expect(page.treeRelations.map(pair).sort()).toEqual(["alder/willow", uplink, "aspen/maple", "fern/maple"].sort())
+    expect(page.crossLinks.map(pair).sort()).toEqual([secondary, "aspen/fern"].sort())
+    expect([...page.treeRelations, ...page.crossLinks].find(relation => pair(relation) === "alder/willow").evidence)
+      .toHaveLength(rows.length)
+    expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
+  })
+
+  it("respects the published pair over a local tie, but never over fresh evidence", () => {
+    const nodes = ["alpha", "bravo", "charlie"].map(id => ({label: id, details: {id}}))
+    const metadataEntries = [
+      ["payload_kind", "detail"], ["layout_profile", "radial-overview"], ["layout_tree_edges", "011"],
+    ]
+    const project = (stale) => {
+      const edges = [
+        {source: 0, target: 1}, {source: 1, target: 2, details: {stale}}, {source: 2, target: 0},
+      ]
+      const graph = decoder().decodeArrowGraph(snapshotIpcBytes({nodes, edges, metadataEntries}))
+      const page = prepareTopologyOverviewInput(graph)
+      return page.crossLinks.map(({sourceId, targetId}) => [sourceId, targetId].sort())
+    }
+    expect(project(false)).toEqual([["alpha", "bravo"]])
+    expect(project(true)).toEqual([["bravo", "charlie"]])
+  })
+
   it.each([
     {profile: undefined, semanticLevel: "detail"},
     {profile: "radial-overview", semanticLevel: "overview"},

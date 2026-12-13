@@ -91,8 +91,7 @@ does not support the spool's 64 MiB default or its 512 MiB format ceiling.
 
 One ingress-start monotonic deadline covers staging, preparation, grant, PUT,
 HEAD and readback, with a ceiling of 30 seconds and all original authority and
-lease caps. No phase renews the budget. Evidence callbacks have their own short
-transport cap and cannot grant further provider work.
+lease caps. No phase renews the budget.
 
 The PUT is streamed through the existing Mint CONNECT/proxy/TLS transport. There
 is no direct fallback when the configured egress proxy fails. The existing Req
@@ -108,13 +107,13 @@ mismatches fail. A 412 or unknown outcome never permits another PUT.
 
 Media and manifest share staging, admission and cleanup ownership. The
 [shared storage contract](archive-publication.md#installed-purposes-and-private-routes)
-owns startup refusal, ingress/socket cleanup and restart behavior.
+owns evidence callback timing, startup refusal, ingress/socket cleanup and
+restart behavior.
 
 Original spool media and durable unknown/late-response evidence are preserved.
 If cancellation prevents the outcome callback, the committed dispatch marker
 still prevents another PUT; it is not evidence that the provider accepted or
-rejected bytes. Two evidence callbacks have at most 2.1 seconds of cleanup
-grace after the original deadline, with no additional provider work.
+rejected bytes.
 The bounded success receipt reports media verification with recording and
 archive readiness unavailable.
 

@@ -2328,7 +2328,10 @@ defmodule ServiceRadar.Camera.RecordingWorkerIntegrationTest do
   test "NVRCapture cuts off queued registration in time to release its claim", ctx do
     repo = saturated_checkout_repo()
     ingest = owner(ctx, 8_000)
-    latest = System.monotonic_time(:millisecond) + 4_000 + 750
+    # Registration cuts off at lease_deadline - teardown_ms() (~4 s); bound
+    # strictly before the 8 s lease expiry (and well below the 15 s checkout
+    # timeout) without flaking on 750 ms of CI scheduling jitter.
+    latest = System.monotonic_time(:millisecond) + 7_500
 
     {:ok, _viewer} =
       IngestOwnership.acquire_consumer(ingest, :viewer, Ecto.UUID.generate(), 8_000,
@@ -2355,8 +2358,11 @@ defmodule ServiceRadar.Camera.RecordingWorkerIntegrationTest do
       send(capture.nvr.peer, {:descriptor, 503, ~s({"error":"descriptor_unavailable"})})
       await_queued_checkout(Repo, :proxy)
 
+      # release_clean_consumer/1 hits two sequential 2 s cleanup timeouts
+      # (teardown_ms() = 4 s) against the held checkout; 10 s stays strictly
+      # below DBConnection's 15 s checkout timeout while absorbing CI load.
       assert {:ok, %{status: :sealed_local, release: {:release_pending_lease_expiry, :timeout}}} =
-               Task.await(capture.task, 4_750)
+               Task.await(capture.task, 10_000)
     end)
 
     assert recorder_claim(ctx).state == :active

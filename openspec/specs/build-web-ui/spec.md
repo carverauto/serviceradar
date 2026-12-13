@@ -584,7 +584,7 @@ The device interface metrics view SHALL render SNMP interface traffic as timeser
 - **THEN** the chart SHALL display per-second rates computed from consecutive counter deltas
 
 ### Requirement: Device details interface tab uses SRQL
-The device details UI SHALL fetch interfaces via SRQL `in:interfaces`. The Interfaces tab SHALL be visible when SRQL returns interface rows OR when the device has at least one network discovery job targeting it. When SRQL returns no interface rows and the tab is visible, the UI SHALL present an empty-state that includes discovery diagnostics (last run timestamp and status) and a link to the relevant discovery job settings.
+The device details UI SHALL follow the [Interfaces inventory and SNMP fallback behavior](../../../docs/docs/device-configuration.md#interfaces). The SRQL presence fallback SHALL check retained inventory without a time filter. When a discovery job targeting the device makes the tab available and neither inventory nor inferred interfaces are available, the UI SHALL show discovery diagnostics (last run timestamp and status) and a link to the relevant discovery job settings.
 
 #### Scenario: Interfaces tab visible with data
 - **GIVEN** SRQL returns interface observations for the device
@@ -593,6 +593,7 @@ The device details UI SHALL fetch interfaces via SRQL `in:interfaces`. The Inter
 
 #### Scenario: Interfaces tab visible without data
 - **GIVEN** SRQL returns no interface observations for the device
+- **AND** no recent SNMP metrics can provide inferred interfaces
 - **AND** the device has a discovery job targeting it
 - **WHEN** the device details page loads
 - **THEN** the Interfaces tab is visible
@@ -601,6 +602,7 @@ The device details UI SHALL fetch interfaces via SRQL `in:interfaces`. The Inter
 
 #### Scenario: Interfaces tab hidden for non-discovery devices
 - **GIVEN** SRQL returns no interface observations for the device
+- **AND** no recent SNMP metrics make the tab available
 - **AND** the device has no discovery job targeting it
 - **WHEN** the device details page loads
 - **THEN** the Interfaces tab is hidden

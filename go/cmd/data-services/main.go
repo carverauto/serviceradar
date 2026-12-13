@@ -63,10 +63,26 @@ func datasvcTelemetryFilter(info *grpcstats.RPCTagInfo) bool {
 var errDatasvcDescriptorMissing = errors.New("datasvc descriptor missing")
 
 func main() {
-	configPath := flag.String("config", "/etc/serviceradar/datasvc.json", "Path to config file")
+	configPath := flag.String("config", defaultDatasvcConfigPath, "Path to config file")
+	healthcheck := flag.Bool("healthcheck", false, "Verify datasvc TCP listener is accepting connections and exit")
 	flag.Parse()
 
-	if err := run(*configPath); err != nil {
+	configExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			configExplicit = true
+		}
+	})
+	resolvedPath := resolveConfigPath(*configPath, configExplicit, os.LookupEnv)
+
+	if *healthcheck {
+		if err := runHealthcheck(context.Background(), resolvedPath); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
+	if err := run(resolvedPath); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -75,15 +91,16 @@ func main() {
 func run(configPath string) error {
 	ctx := context.Background()
 
+	if err := waitForNATSIfConfigured(ctx, os.LookupEnv); err != nil {
+		return err
+	}
+
 	var cfg datasvc.Config
 	desc, ok := config.ServiceDescriptorFor("datasvc")
 	if !ok {
 		return errDatasvcDescriptorMissing
 	}
-	bootstrapResult, err := cfgbootstrap.ServiceWithTemplateRegistration(ctx, desc, &cfg, defaultConfig, cfgbootstrap.ServiceOptions{
-		ConfigPath:   configPath,
-		DisableWatch: true,
-	})
+	bootstrapResult, err := cfgbootstrap.ServiceWithTemplateRegistration(ctx, desc, &cfg, defaultConfig, serviceOptions(configPath, os.LookupEnv))
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}

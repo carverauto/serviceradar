@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
   alias ServiceRadarWebNG.CameraRecordingSettings
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.Components
+  alias ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @path "/settings/recording"
@@ -891,6 +892,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
             entitlement={@entitlement}
             active_tab={@active_tab}
           />
+
+          <HealthComponents.storage_warnings alerts={@health_summary.alerts} />
 
           <Components.tab_bar active_tab={@active_tab} />
 

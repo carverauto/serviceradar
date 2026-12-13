@@ -70,6 +70,14 @@ defmodule Palisade.SessionCookieTest do
     end
 
     assert_raise ArgumentError, fn ->
+      SessionCookie.cookie_options("plain_session", secure: nil)
+    end
+
+    assert_raise ArgumentError, fn ->
+      SessionCookie.cookie_options("plain_session", http_only: nil)
+    end
+
+    assert_raise ArgumentError, fn ->
       SessionCookie.cookie_options("__Host-s", same_site: :bogus)
     end
 
@@ -77,12 +85,10 @@ defmodule Palisade.SessionCookieTest do
       SessionCookie.cookie_options("__Host-s", max_age: -1)
     end
 
-    assert_raise ArgumentError, fn ->
-      SessionCookie.cookie_options("bad;name")
-    end
-
-    assert_raise ArgumentError, fn ->
-      SessionCookie.cookie_options("")
+    for bad_name <- ["bad;name", "bad=name", "bad,name", "bad/name", "bad\"name", "", <<0xFF>>] do
+      assert_raise ArgumentError, fn ->
+        SessionCookie.cookie_options(bad_name)
+      end
     end
   end
 end

@@ -150,6 +150,7 @@ pub fn reconcile_layer(
     // base_positions and must not merge layer cells into internal cells.
     let mut edges = vec![Vec::new(); layer_devices.len()];
     let mut anchored = HashSet::<usize>::new();
+    let mut gateways = HashSet::new();
     for relation in layer_relations {
         match (
             index.get(relation.source.as_str()).copied(),
@@ -161,9 +162,11 @@ pub fn reconcile_layer(
             }
             (Some(layer_idx), None) if base_ids.contains(relation.target.as_str()) => {
                 anchored.insert(layer_idx);
+                gateways.insert(relation.target.as_str());
             }
             (None, Some(layer_idx)) if base_ids.contains(relation.source.as_str()) => {
                 anchored.insert(layer_idx);
+                gateways.insert(relation.source.as_str());
             }
             _ => {}
         }
@@ -224,7 +227,28 @@ pub fn reconcile_layer(
         })?;
         let finest = crate::elk_hierarchy::finest_cell(&drawing, fresh_tree.len())?;
         let seed_id = format!("layer:{}", layer_devices[fresh_tree[0].0].id);
-        let component = cells.reserve(&seed_id, component_depth, finest)?;
+        let nearby = if gateways.len() == 1
+            && let Some(gateway) = base_positions
+                .iter()
+                .find(|p| gateways.contains(p.id.as_str()))
+            && gateway.component.z + 2 <= finest
+        {
+            let z = gateway.component.z + 2;
+            let offsets =
+                crate::elk_hierarchy::project(&drawing, Cell::new(z, 0, 0)?, fresh_tree.len())?;
+            let targets: Vec<_> = fresh_tree
+                .iter()
+                .filter(|(i, _)| anchored.contains(i))
+                .map(|(i, _)| offsets[i])
+                .collect();
+            cells.egress_cell(gateway, base_positions, &targets)
+        } else {
+            None
+        };
+        let component = match nearby {
+            Some(cell) => cell,
+            None => cells.reserve(&seed_id, component_depth, finest)?,
+        };
         let geometry = crate::elk_hierarchy::project(&drawing, component, fresh_tree.len())?;
         Some((
             component,
@@ -562,6 +586,60 @@ impl ComponentCells {
                 self.prefixes.insert(cell.ancestor(z));
             }
         }
+    }
+
+    fn egress_cell(
+        &self,
+        gateway: &Position,
+        base: &[Position],
+        targets: &[(u32, u32)],
+    ) -> Option<Cell> {
+        if targets.is_empty() {
+            return None;
+        }
+        let z = gateway.component.z + 2;
+        let segments = |cell: Cell| {
+            let (left, top) = cell.origin();
+            targets.iter().map(move |&(x, y)| {
+                let dx = i64::from(left + x) - i64::from(gateway.x);
+                let dy = i64::from(top + y) - i64::from(gateway.y);
+                (dx, dy, dx * dx + dy * dy)
+            })
+        };
+        let x = gateway.component.x * 4;
+        let y = gateway.component.y * 4;
+        let mut choices = Vec::new();
+        for i in 0..4 {
+            for (cx, cy) in [
+                (x + i, y.wrapping_sub(1)),
+                (x + i, y + 4),
+                (x.wrapping_sub(1), y + i),
+                (x + 4, y + i),
+            ] {
+                let Ok(cell) = Cell::new(z, cx, cy) else {
+                    continue;
+                };
+                if self.prefixes.contains(&cell)
+                    || (0..=z).any(|d| self.leaves.contains(&cell.ancestor(d)))
+                {
+                    continue;
+                }
+                let length: f64 = segments(cell).map(|(_, _, d2)| (d2 as f64).sqrt()).sum();
+                choices.push((length, cell));
+            }
+        }
+        choices.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        choices.into_iter().map(|(_, cell)| cell).find(|&cell| {
+            segments(cell).all(|(dx, dy, length2)| {
+                let clearance = i64::from(cell.width() / 64) * length2.isqrt();
+                !base.iter().any(|p| {
+                    let x = i64::from(p.x) - i64::from(gateway.x);
+                    let y = i64::from(p.y) - i64::from(gateway.y);
+                    let along = x * dx + y * dy;
+                    along > 0 && along < length2 && (x * dy - y * dx).abs() <= clearance
+                })
+            })
+        })
     }
 
     fn reserve(&mut self, id: &str, initial_depth: u8, finest: u8) -> Result<Cell, Error> {

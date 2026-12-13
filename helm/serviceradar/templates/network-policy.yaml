@@ -246,6 +246,9 @@
 {{- $podSelector = deepCopy $podSelector -}}
 {{- $_ := set $podSelector "matchExpressions" (append (default (list) $podSelector.matchExpressions) (dict "key" "app" "operator" "NotIn" "values" (list "serviceradar-nvr"))) -}}
 {{- end -}}
+{{- /* Workloads with their own policy must not inherit the chart's additive grants. */ -}}
+{{- $podSelector = deepCopy $podSelector -}}
+{{- $_ := set $podSelector "matchExpressions" (append (default (list) $podSelector.matchExpressions) (dict "key" "serviceradar.io/dedicated-network-policy" "operator" "NotIn" "values" (list "true"))) -}}
 {{- /* The Vantage addon's media worker gets its egress only from the addon's own policy.
      This policy grants egress to whatever it selects, so the worker is left out of it
      whenever vantage is enabled, whatever base selector is configured. */ -}}

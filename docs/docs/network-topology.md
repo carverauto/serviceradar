@@ -28,9 +28,19 @@ coordinates; individual tiles never run their own layout. Additions that leave
 the trusted parent tree unchanged preserve existing positions. A change to that
 tree, including deletion of a connected endpoint, stages a fresh layout under a
 new layout version and keeps the accepted world until that replacement
-activates. Timestamp-only observation refreshes do not swap an equally trusted
-forest or move unchanged geometry. An operator relayout or a staged layout
-upgrade can also replace the coordinate space. Arrow tiles stay bounded; the
+activates. After wireless association selection, stable identifiers break ties
+between equally trusted eligible edges regardless of observation time. A refresh
+that makes a stale attachment current can still change the parent tree.
+
+A successful canonical graph rebuild requests immediate Atlas reconciliation.
+If a reconciliation is scheduled for later, Atlas advances that same job so it
+is due immediately. If no job is pending, Atlas queues one for immediate
+execution. Rebuilds during execution are coalesced into a follow-up if the
+running job has already recorded its request. Without a newer request, the next
+reconciliation is due 15 minutes after the last successful one.
+
+An operator relayout or a staged layout upgrade can also replace the coordinate
+space. Arrow tiles stay bounded; the
 [binary path audit](https://github.com/carverauto/serviceradar/blob/staging/docs/topology-binary-path-audit.md) records the remaining
 producer and browser copies and the scale evidence still missing.
 The optional [bitmap membership protocol](https://github.com/carverauto/serviceradar/blob/staging/docs/topology-bitmap-protocol.md) uses
@@ -41,21 +51,45 @@ The client fetches only the tiles in the viewport, keyed by
 tiles stay cached. Zoom reveals aggregates first, then backbone, infrastructure
 and endpoints, subject to density limits. Large populations remain navigable
 as groups rather than requiring every device or label on screen at once.
-Reset view fits the active devices. Searching for a device resolves its world
+On the map, Reset view fits the active devices when Internet Egress / Horizon
+is off. With the layer on, Reset view fits the full topology world so upstream
+peers beyond the active-device bounds are visible. Toggling the layer from
+Home refits the map to the corresponding bounds, even after a resize. Toggling
+from a manually positioned map or an open detail scene preserves that view.
+Searching for a device resolves its world
 coordinates and flies to them; opening a device or attachment group enters a bounded ELK detail scene
 and returns to the tile map on exit. These bounded map pages reuse the radial
 overview projection, including real attachment fans; older detail payloads
 without that profile retain their layered layout.
 
 The overview's "devices" total counts all active nodes in the published world,
-including external autonomous systems and SaaS destinations when present.
+including external upstream autonomous systems when present.
 
 The tiled world reads Dgraph's admitted topology view, including fresh and
 last-known stale attachment, hosted and inferred evidence alongside the canonical
-backbone. Stale links remain visible and marked stale, but never supply current
-traffic or packet animation. The separate canonical traversal API remains
-backbone-only. Overview routes follow the preferred physical-first forest;
-retained cross-links remain available in bounded details. Zoom changes grouping and label admission, not device coordinates.
+backbone. Atlas prefers a human-readable name, then a human-readable hostname.
+Otherwise, it ranks the primary IP and any IP literals in the name or hostname
+using inventory address preference. A usable IPv4 ranks first, followed by
+global IPv6, unique-local IPv6, and link-local addresses. The primary IP wins
+ties. Without a usable address, Atlas falls back to the normalized MAC and
+then the inventory ID. The separate canonical traversal API
+remains backbone-only. Overview routes follow the preferred physical-first forest.
+When a switch learns both a hypervisor and its guest through the same uplink,
+Atlas prefers the host uplink over the guest observation when freshness and
+topology rank are equal and the guest has current placement evidence.
+
+Radial detail pages prefer fresh links from the published tree when both
+devices appear on the page. Where that tree is incomplete or unavailable,
+the layout favors current hosting links over learned endpoint observations.
+When Atlas can identify the guest, it keeps a switch observation outside
+the published tree as a cross-link, even if the host's uplink is off the page.
+
+Each wireless client gets at most one wireless parent across all its radios.
+Atlas selects the most recent non-stale association. If all associations are
+stale, none qualifies. This prevents a client from joining two access points.
+Mesh and physical bridge links remain eligible. Retained cross-links, including
+guest observations and older wireless associations, remain available in bounded
+details. Zoom changes grouping and label admission without moving devices.
 
 ## Rollout Guidance
 
@@ -166,11 +200,40 @@ and retries, with `duration_ms` and `queue_wait_ms`).
 
 ### Horizon projection lag
 
+Once the cluster-wide rollout gate (`EgressRolloutGate`) confirms every serving
+`core` and `web-ng` replica serves the Horizon-backed MCP modes, Horizon
+projection narrows to the deployment's egress set: upstream ASNs (from operator
+settings and BMP sessions) and the covering egress prefixes plus their origin
+ASNs resolved via Horizon's `POST /api/v1/egress/status` lookup (chunked to 64
+entries per list and cached by input fingerprint and snapshot generation,
+preserving the last successful result on failure without widening the
+projection). Newly eligible egress entities are written directly from lookup
+results; snapshot shards refresh only in-set `ASN` and `Prefix` nodes, while
+out-of-set snapshot rows, non-egress kinds, snapshot edges, and out-of-set
+status patches are acknowledged without a graph write.
+
 Horizon acknowledges snapshot shards without writing to the graph if they
 arrive after their generation time plus TTL. If a shard expires during
-processing, completed chunks remain in the graph and expired chunks are discarded. Entity leases use the later of
-the observation and snapshot generation times, plus the TTL, so an older
-observation can remain current when a fresh snapshot still includes it.
+processing, completed chunks remain in the graph and expired chunks are discarded.
+Entity leases use the later of the observation and snapshot generation times,
+plus the TTL, so an older observation can remain current when a fresh snapshot
+still includes it. Stored expiries carry an extra TTL of slack and renew once
+the asserted expiry reaches the stored one, and stale external topology pruning
+runs every 15 minutes by default.
+
+Once every serving `core` replica also runs the egress-only projector, a
+recurring online prune sweep (`ExternalPruneSweep`) removes out-of-set external
+nodes, Horizon-written prefix records, and external edges in UID-paginated,
+delete-budgeted steps. Each delete re-checks egress-set membership at delete
+time, defers lookup-dependent deletes while lookup is stale or failing, and
+persists its watermark in CNPG (`runtime_topology_projection_meta`) so restarts
+resume without re-scanning deleted ranges.
+
+Before projection narrowing activates, small external edge telemetry changes
+between lease refreshes are suppressed (`avg_rtt_us` shifts below 1 ms or 10%,
+and `loss_pct` shifts below 0.5 percentage points, except transitions to or
+from 0). Material changes write immediately, and due lease refreshes flush the
+exact latest values.
 
 Full egress stitch reconciliation starts at least five minutes apart by
 default. Snapshot triggers received during the interval are combined into one
@@ -192,6 +255,36 @@ naming the ACL user. Leave `credentialsSecret` empty to dial an external
 cluster that has ACL disabled. A password is never a chart value, because
 `graph.env` renders into the Deployment spec.
 
+### Dgraph Alpha readiness and recovery
+
+With the in-chart Dgraph cluster (`dgraph.enabled=true`), each Alpha pod uses
+HTTPS `GET /probe/graphql` for its Kubernetes readiness probe and
+`GET /health?live=1` for liveness. An Alpha that is still bootstrapping,
+lagging Raft consensus, or unable to answer reads fails `/probe/graphql` and is
+automatically removed from the `<release>-dgraph-alpha` Service endpoints so
+queries, `serviceradar-dgraph-acl-bootstrap`, and `serviceradar-dgraph-schema`
+route only to healthy peers while liveness avoids crash-looping a catching-up
+follower.
+
+Both `post-install` and `post-upgrade` hook Jobs
+(`serviceradar-dgraph-acl-bootstrap` and `serviceradar-dgraph-schema`) enforce
+per-request timeouts and a 600-second Job deadline (`activeDeadlineSeconds`) so
+a stalled Alpha replica cannot block a Helm install/upgrade or ArgoCD sync
+indefinitely.
+
+If an Alpha pod remains `0/1 Ready` with its `max_assigned` timestamp stuck
+behind healthy peers (checked via `GET https://localhost:8080/health` on each
+Alpha) after quorum is otherwise healthy (for example, 2 of 3 Alphas `1/1 Ready`):
+
+1. Confirm the remaining replicas are healthy and hold Raft quorum.
+2. Delete the stuck Alpha pod first to check whether a clean restart triggers
+   snapshot catch-up from the leader.
+3. If the replica stays behind leader log compaction after restart, scale down
+   or remove the stuck member from Zero (`/removeNode?id=<raft-id>&group=1`),
+   delete its PersistentVolumeClaim (`datadir-<alpha-pod>`), and let the
+   StatefulSet recreate the pod with a clean volume so it rejoins from a leader
+   snapshot.
+
 ### Dgraph reset
 
 The canonical topology is derived from evidence. To rebuild it, reset mapper
@@ -209,7 +302,11 @@ Primary controls in the Network Topology view:
 
 - Zoom mode (`auto`, `world`, `region`, or `detail`)
 - Health toggles (`unavailable`, `healthy`, `unknown`)
-- Layer toggles (links, traffic, and opt-in inferred relations)
+- **Links** and **Traffic** control link geometry and the traffic overlay.
+- **Inferred** shows current inferred connections by default in overview and detail.
+- **Last known** is off by default. Turn it on to inspect retained stale links
+  in gray. Stale inferred links require both **Inferred** and **Last known**.
+- **Internet Egress / Horizon** controls the Internet egress layer.
 
 Interpretation:
 
@@ -219,6 +316,98 @@ Interpretation:
 
 Health is availability only, independent of geometry and causality; it does not
 imply a causal `root_cause`/`affected` status.
+
+### Internet egress layer
+
+When enabled, the Internet Egress / Horizon layer renders direct
+`router -> egress interface -> upstream ASN` (`EGRESSES_TO`) connections, with
+one edge per `(interface, upstream ASN)`.
+
+When Atlas places new external nodes linked to a single internal gateway, it
+prefers a nearby cell outside the LAN component where each new link from that
+gateway clears the internal device positions. Atlas uses its usual disjoint
+external placement when no nearby cell qualifies or when the layer links to
+multiple internal gateways. Existing external nodes keep their positions.
+
+Per egress interface, `EgressStitch` selects the primary upstream
+(`topo.egress_primary: true`) using the first source that applies:
+
+1. `manual`: operator-configured `egress_upstream_asn` on interface settings
+   (or device tags when `internet_egress` is enabled).
+2. `bmp`: matched eBGP peer ASNs from `platform.bmp_peer_sessions` in any
+   current state (see [BMP Ingest](./bgp-routing.md#bmp-ingest)).
+3. `prefix_origin`: origin ASN of the longest covering Horizon prefix for the
+   interface's global IP address.
+
+Each stitched edge records its source in `topo.egress_source` (`manual`, `bmp`,
+or `prefix_origin`). When `manual` wins, BMP sessions to other ASNs on the same
+interface remain as secondary `bmp` edges (`topo.egress_primary: false`). A
+`prefix_origin` edge is written only when neither `manual` nor `bmp` applies.
+BMP edges stay while their sessions are down and are removed only when the last
+session record behind them is retired. `egress_vantage_id` is deprecated in
+favor of `egress_upstream_asn` and is retained only as a non-primary legacy
+edge.
+
+Egress edge health (`healthy`, `degraded`, `down`, or `unknown`) is computed
+from live BMP sessions behind the edge and optional Horizon upstream ASN and
+egress prefix status:
+
+| Live BMP sessions | Horizon status | Edge health |
+|---|---|---|
+| `up` (all live sessions up) | No active outage and no adverse egress prefix state | `healthy` |
+| `up` (all live sessions up) | Active upstream outage, RTBH on an egress prefix, or RPKI-invalid egress prefix | `degraded` |
+| `partial` (some up, some down) | Any | `degraded` |
+| `down` (all live sessions down) | Any | `down` |
+| `none` (no sessions, or none live) | Active upstream outage | `degraded` |
+| `none` (no sessions, or none live) | No active upstream outage | `unknown` |
+
+Upstream ASN nodes aggregate their incident egress edges using
+`down > degraded > healthy > unknown`. Horizon status is optional: without
+Horizon configured, edge health comes from BMP session state alone (`healthy`,
+`degraded`, `down`, or `unknown` when no live BMP sessions exist). Without BMP,
+edge health comes from Horizon status alone (`degraded` during an active
+upstream outage, `unknown` otherwise). Tooltips and detail panels show each
+contributing health source (`bmp` session state, counts, and last transition
+timestamp; `horizon_outage`; `horizon_prefix`) and explicitly display
+`No BGP session data available` when no live BMP session data exists for the
+edge.
+
+### Horizon-dependent MCP modes
+
+The `topology_blast_radius` MCP tool splits its modes between Dgraph and
+Horizon:
+
+- `blast_radius` and `multi_hop_trace` query Dgraph directly and traverse the
+  projected graph (ending at direct upstream ASNs once egress-only projection
+  is active).
+- `shared_fate_spofs` and `customer_cone` require a configured Horizon upstream
+  and run through `HorizonProxy` (`POST /api/horizon/v1/egress/shared-fate` to
+  Horizon `POST /api/v1/egress/shared-fate`, and
+  `POST /api/horizon/v1/egress/customer-cone` to Horizon
+  `POST /api/v1/egress/customer-cone`). Both require `observability.events.view`.
+
+For these endpoints, `HorizonProxy` assembles the deployment's ASN, prefix, and
+address scope server-side from ServiceRadar egress data, rejects caller-supplied
+scope fields, customer-target fields, and non-empty URL query strings, and
+enforces parameter bounds (`max_hops` `1..8` sent as `max_depth`, `limit`
+`1..200`, `min_targets` `1..200`; `customer_cone` requires `seed` to belong to
+the deployment's egress ASN scope). ServiceRadar maps Horizon's returned ASNs
+back to internal devices using its own egress edges.
+
+Without Horizon configured, both modes return `horizon_not_configured`. If the
+configured Horizon does not serve the egress endpoints, both return
+`horizon_endpoint_unavailable` (neither returns an empty result, which would
+falsely imply zero single points of failure or an empty customer cone).
+
+**Minimum Horizon version**: egress-only projection (`POST /api/v1/egress/status`)
+and the Horizon-backed MCP modes (`POST /api/v1/egress/shared-fate`,
+`POST /api/v1/egress/customer-cone`) require a Horizon release that ships the
+egress-scoped analysis APIs (Horizon `0.1.0` with
+`add-horizon-egress-scoped-analyses` or later; confirm the `Egress` operations
+appear in `/api/v1/openapi.json` on your Horizon origin). See
+[MCP Integration](./mcp-integration.md) and
+[Horizon control-plane proxy](./api-reference.md#horizon-control-plane-proxy)
+for request and error details.
 
 ## Known Limitations
 
@@ -231,16 +420,51 @@ imply a causal `root_cause`/`affected` status.
 
 ### Link traffic
 
-World-tile traffic uses the shared telemetry reader: StarRocks while enabled,
-CNPG otherwise. It does not read the frozen CNPG history when warehouse writes
-are enabled. Only fresh, unambiguous physical interface measurements can drive
-packets. Attachment, inferred and hosted evidence does not supply traffic.
+World tiles and bounded detail pages share one interface rate reader. It
+uses StarRocks when enabled and CNPG otherwise. When warehouse writes are
+enabled, Atlas skips frozen CNPG history.
+
+Fresh interface rates can animate an existing physical uplink or
+an inventory-verified dedicated attachment, guest port, WireGuard peer, or WAN
+egress. Interfaces must be exclusive across the published world, including
+claims from links outside the current tile or page. A wired attachment uses the host
+NIC, a running single-NIC Proxmox guest uses its host-side TAP or veth, and a
+WAN egress uses the router port. Receives on the host-side guest port represent
+traffic sent by the guest. WireGuard needs matching, exclusive interfaces at
+both ends and remains a logical link.
+
+Current SNMP-L2 forwarding observations can corroborate the ports of an
+existing unindexed switch cable. Shared ports, unresolved bindings, and stale
+or inferred links contribute no measured traffic. Counter samples cannot
+create links.
+
+Eligible existing link bindings can use measured counters from
+[Sysmon network collection](./sysmon-profiles.md#network-interface-filtering),
+including host-side guest-port counters, through the same shared reader.
+
+When both directions have measured traffic and only one has a packet rate,
+Atlas animates both directions. It weights the two streams by their bit rates
+if both are available. With only a packet rate in one direction and only a bit
+rate in the other, the streams get equal visual weight. This weighting leaves
+the reported rates and totals unchanged.
 
 A fully selected bundle can animate its measured contribution even when some
 selected bindings have no telemetry. Complete totals remain unknown and observed
 coverage is reported separately. Bundles with unselected membership do not
-animate; rates are never extrapolated across telemetry pages. Bounded detail
-scenes currently have no live traffic overlay.
+animate; rates are never extrapolated across telemetry pages.
+
+With **Traffic** on, unfiltered neighborhoods and member pages refresh each
+link's directional rates separately from the layout. Atlas matches measurements
+to the links on the open page and never divides a map bundle's traffic among
+its members. Switching pages cancels the previous refresh. A failed refresh
+clears the overlay without moving the camera or changing the links. Older
+snapshots without overlay support still open.
+
+On detail pages, packet and byte rates expire independently in each direction.
+Only fresh, positive measurements animate. When only byte counters are
+available, the link can animate and its tooltip omits the packet rate.
+A measured zero appears as
+`0 pps` and a positive rate below one packet per second appears as `<1 pps`.
 
 ### Canonical graph telemetry refresh
 

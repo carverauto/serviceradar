@@ -123,7 +123,7 @@ func (i Interface) IsHostInternal() bool {
 
 // IsTrafficInternal reports whether the interface's traffic is internal to the
 // host: loopback, or a host-internal container/guest/bridge/overlay name.
-// Sysmon network metrics skip these. Routed tunnels such as WireGuard or GRE
+// Sysmon skips these except for dedicated guest ports. WireGuard and GRE
 // are not internal here: they carry site traffic that operators watch.
 func (i Interface) IsTrafficInternal() bool {
 	if i.Flags&net.FlagLoopback != 0 || i.Kind == KindLoopback {

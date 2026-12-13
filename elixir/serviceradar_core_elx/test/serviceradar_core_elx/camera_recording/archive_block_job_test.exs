@@ -369,6 +369,19 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJobTest do
                  )
                )
 
+      # A full archive: the upload waits, and what it would add is what is asked.
+      bytes = entry().media_bytes
+
+      assert {:snooze, 60} =
+               ArchiveBlockJob.run(
+                 @entry_id,
+                 base_opts(entry(),
+                   archive_space_held_fn: fn _settings, @binding_id, ^bytes -> {:ok, true} end,
+                   archive_fn: fn _m, _k, _b, _s, _o -> flunk("uploaded into a full archive") end,
+                   transition_entry_fn: transition_fn
+                 )
+               )
+
       assert {:snooze, 12} =
                ArchiveBlockJob.run(
                  @entry_id,
@@ -754,6 +767,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJobTest do
       settings_loader: fn -> {:ok, Keyword.get(overrides, :settings, settings())} end,
       policy_loader: fn _entry -> {:ok, Keyword.get(overrides, :policy, %{storage: :local_and_archive})} end,
       archive_uploads_held_fn: fn -> {false, nil} end,
+      archive_space_held_fn: fn _settings, _binding_id, _bytes -> {:ok, false} end,
       binding_loader: fn @binding_id -> {:ok, Keyword.get(overrides, :binding, archive_binding())} end,
       member_resolver: fn @storage_id -> {:ok, @member} end,
       archive_fn: fn _m, _k, _b, _s, _o -> {:ok, receipt()} end,
@@ -781,7 +795,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJobTest do
         archive_binding_id: @binding_id,
         nvr_archive_receipt_id: nil,
         archive_attempts: 0,
-        archive_last_error_class: nil
+        archive_last_error_class: nil,
+        media_bytes: 4_096
       },
       overrides
     )

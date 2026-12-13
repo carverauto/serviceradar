@@ -3,9 +3,15 @@ package k8sinventory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestController_PublishesOnChangeAndSkipsUnchanged(t *testing.T) {
@@ -311,4 +317,82 @@ func TestController_ResyncRebuildsUnderSustainedNotifies(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+}
+
+func TestStartCoreInformersUsesContextListWatchAndNotifies(t *testing.T) {
+	t.Parallel()
+
+	const synthNS = "synth-ns"
+
+	if _, err := StartCoreInformers(context.Background(), nil, nil, time.Hour, func() {}, false); !errors.Is(err, errKubeClientNil) {
+		t.Fatalf("nil client error = %v, want %v", err, errKubeClientNil)
+	}
+
+	initialSvc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: synthNS, Name: "lb-initial"},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+	}
+	initialSlice := &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: synthNS, Name: "lb-initial-abc"},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"198.51.100.10"}}},
+	}
+	initialNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "synth-node-1"},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			Addresses:  []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "192.0.2.50"}},
+		},
+	}
+
+	kube := fake.NewClientset(initialSvc, initialSlice, initialNode)
+	var notifications atomic.Int64
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wl, err := StartCoreInformers(ctx, kube, []string{synthNS}, time.Hour, func() {
+		notifications.Add(1)
+	}, true)
+	if err != nil {
+		t.Fatalf("StartCoreInformers: %v", err)
+	}
+	defer wl.Stop()
+
+	svcs, err := wl.ListServices(ctx, synthNS)
+	if err != nil || len(svcs) != 1 || svcs[0].Name != "lb-initial" {
+		t.Fatalf("ListServices = %+v, err=%v", svcs, err)
+	}
+	slices, err := wl.ListEndpointSlices(ctx, synthNS)
+	if err != nil || len(slices) != 1 || slices[0].Name != "lb-initial-abc" {
+		t.Fatalf("ListEndpointSlices = %+v, err=%v", slices, err)
+	}
+	nodes, err := wl.ListNodes(ctx)
+	if err != nil || len(nodes) != 1 || nodes[0].Name != "synth-node-1" {
+		t.Fatalf("ListNodes = %+v, err=%v", nodes, err)
+	}
+
+	beforeNotify := notifications.Load()
+	if _, err := kube.CoreV1().Services(synthNS).Create(ctx, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: synthNS, Name: "lb-added"},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create service: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got, listErr := wl.ListServices(ctx, synthNS)
+		if listErr == nil && len(got) == 2 && notifications.Load() > beforeNotify {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	svcs, err = wl.ListServices(ctx, synthNS)
+	if err != nil || len(svcs) != 2 || notifications.Load() <= beforeNotify {
+		t.Fatalf("watch update not observed: svcs=%+v err=%v notify_before=%d notify_after=%d", svcs, err, beforeNotify, notifications.Load())
+	}
+
+	// Stop must be safe to call repeatedly.
+	wl.Stop()
+	wl.Stop()
 }

@@ -21,6 +21,7 @@ defmodule Palisade.JWT.Verifier do
 
   @default_allowed_algs ["EdDSA", "ES256", "RS256"]
   @clock_skew_seconds 60
+  @default_max_token_bytes 16_384
 
   @type jwks_source ::
           [map()]
@@ -60,10 +61,12 @@ defmodule Palisade.JWT.Verifier do
   def verify(token, jwks_source, opts \\ [])
 
   def verify(token, jwks_source, opts) when is_binary(token) and is_list(opts) do
-    with {:ok, header, sig_b64} <- parse_header(token),
+    with :ok <- validate_token_size(token, opts),
+         {:ok, header, sig_b64} <- parse_header(token),
          {:ok, alg} <- validate_header_alg(header, opts),
          :ok <- require_signature_segment(sig_b64),
          :ok <- validate_header_typ(header, Keyword.get(opts, :typ)),
+         :ok <- validate_forbidden_typ(header, Keyword.get(opts, :forbid_typ)),
          {:ok, claims} <- verify_signature(token, header["kid"], alg, jwks_source, opts),
          :ok <- validate_claims(claims, opts) do
       {:ok, claims}
@@ -71,6 +74,19 @@ defmodule Palisade.JWT.Verifier do
   end
 
   def verify(_token, _jwks_source, _opts), do: {:error, :invalid_token_format}
+
+  defp validate_token_size(token, opts) do
+    case Keyword.get(opts, :max_token_bytes, @default_max_token_bytes) do
+      :infinity ->
+        :ok
+
+      limit when is_integer(limit) and limit > 0 ->
+        if byte_size(token) <= limit, do: :ok, else: {:error, :token_too_large}
+
+      _invalid ->
+        {:error, :invalid_token_format}
+    end
+  end
 
   defp parse_header(token) do
     case String.split(token, ".") do
@@ -121,6 +137,14 @@ defmodule Palisade.JWT.Verifier do
   end
 
   defp validate_header_typ(_header, _expected), do: {:error, :invalid_typ}
+
+  defp validate_forbidden_typ(_header, nil), do: :ok
+
+  defp validate_forbidden_typ(header, forbidden) when is_list(forbidden) do
+    if header["typ"] in forbidden, do: {:error, :invalid_typ}, else: :ok
+  end
+
+  defp validate_forbidden_typ(_header, _forbidden), do: :ok
 
   defp verify_signature(token, kid, alg, {:jwks_uri, jwks_uri}, opts) do
     verify_with_jwks_uri(token, kid, alg, jwks_uri, opts)
@@ -211,13 +235,16 @@ defmodule Palisade.JWT.Verifier do
 
   defp validate_claims(claims, opts) do
     now = Keyword.get(opts, :now, System.system_time(:second))
-    skew = Keyword.get(opts, :clock_skew_seconds, @clock_skew_seconds)
-    expected_issuer = Keyword.get(opts, :issuer) || Keyword.get(opts, :iss)
-    expected_audience = Keyword.get(opts, :audience) || Keyword.get(opts, :aud)
 
-    with :ok <- validate_issuer(claims, expected_issuer),
+    with {:ok, skew} <-
+           validate_clock_skew(Keyword.get(opts, :clock_skew_seconds, @clock_skew_seconds)),
+         :ok <- validate_issuer(claims, fetch_opt_pair(opts, :issuer, :iss)),
          :ok <-
-           validate_audience(claims, expected_audience, Keyword.get(opts, :allow_aud_list, true)),
+           validate_audience(
+             claims,
+             fetch_opt_pair(opts, :audience, :aud),
+             Keyword.get(opts, :allow_aud_list, true)
+           ),
          :ok <- validate_exp(claims, now, skew, Keyword.get(opts, :require_exp, true)),
          :ok <- validate_nbf(claims["nbf"], now, skew),
          :ok <- validate_iat(claims["iat"], now, skew),
@@ -226,9 +253,21 @@ defmodule Palisade.JWT.Verifier do
     end
   end
 
+  defp fetch_opt_pair(opts, primary, alias_key) do
+    cond do
+      Keyword.has_key?(opts, primary) -> Keyword.fetch!(opts, primary)
+      Keyword.has_key?(opts, alias_key) -> Keyword.fetch!(opts, alias_key)
+      true -> nil
+    end
+  end
+
+  defp validate_clock_skew(skew) when is_integer(skew) and skew >= 0, do: {:ok, skew}
+  defp validate_clock_skew(_invalid), do: {:error, :invalid_clock_skew}
+
   defp validate_issuer(_claims, nil), do: :ok
 
-  defp validate_issuer(claims, expected_issuer) when is_binary(expected_issuer) do
+  defp validate_issuer(claims, expected_issuer)
+       when is_binary(expected_issuer) and expected_issuer != "" do
     if claims["iss"] == expected_issuer, do: :ok, else: {:error, :invalid_issuer}
   end
 

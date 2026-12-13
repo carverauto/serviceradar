@@ -1210,7 +1210,8 @@ defmodule ServiceRadar.Camera.RecordingHolds do
     entry
     |> Ash.Changeset.for_update(:transition_archive_state, %{
       archive_state: :deleting,
-      archive_state_at: now
+      archive_state_at: now,
+      archive_last_error_class: nil
     })
     |> Ash.update(actor: @system_actor)
   end

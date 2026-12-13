@@ -49,6 +49,7 @@ describe("layout_cluster_methods", () => {
       edges: [
         {source: 0, target: 2, flowPps: 10, flowBps: 100, capacityBps: 1000, topologyClass: "backbone"},
         {source: 1, target: 2, flowPps: 20, flowBps: 200, capacityBps: 2000, topologyClass: "inferred"},
+        {source: 2, target: 0, flowPps: 40, flowBps: 400, details: {stale: true}, topologyClass: "backbone"},
       ],
     }
 
@@ -63,13 +64,14 @@ describe("layout_cluster_methods", () => {
     expect(state0.label).toEqual("Root Cause Cluster")
     expect(state2.clusterCount).toEqual(1)
 
-    expect(out.edges).toHaveLength(1)
-    expect(out.edges[0].weight).toEqual(2)
-    expect(out.edges[0].flowPps).toEqual(30)
-    expect(out.edges[0].flowBps).toEqual(300)
-    expect(out.edges[0].capacityBps).toEqual(3000)
-    expect(out.edges[0].topologyClassCounts.backbone).toEqual(1)
-    expect(out.edges[0].topologyClassCounts.inferred).toEqual(1)
+    expect(out.edges).toHaveLength(3)
+    expect(out.edges).toEqual(expect.arrayContaining([
+      expect.objectContaining({weight: 1, flowPps: 10, flowBps: 100, capacityBps: 1000, telemetryEligible: true,
+        topologyClassCounts: expect.objectContaining({backbone: 1})}),
+      expect.objectContaining({flowPps: 0, flowBps: 0, capacityBps: 0, telemetryEligible: false,
+        topologyClassCounts: expect.objectContaining({inferred: 1})}),
+      expect.objectContaining({flowPps: 0, flowBps: 0, stale: true, telemetryEligible: false}),
+    ]))
   })
 
   it("reclusterByGrid groups by cell and derives dominant state", () => {

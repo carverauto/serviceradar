@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Repo
+  alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsPanels
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
 
@@ -13,7 +14,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   @snmp_presence_window "last_24h"
 
   def load_interfaces(srql_module, device_uid, scope) do
-    query = default_interfaces_query(device_uid)
+    query = QueryData.default_interfaces_query(device_uid)
 
     case srql_module.query(query, %{scope: scope}) do
       {:ok, %{"results" => results}} when is_list(results) and results != [] ->
@@ -32,7 +33,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
   # Inventory list advertises SNMP metrics independently of interface snapshots.
   # A UniFi AP can keep writing ifInOctets while `in:interfaces` has nothing in
-  # the last 3 days — still treat that as "this device has interfaces."
+  # inventory — still treat that as "this device has interfaces."
   #
   # Presence must not go through `latest:true` / `stats:count()` SRQL. Those
   # compile to DISTINCT ON plus error-metric laterals and, on a busy Repo
@@ -712,11 +713,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
   defp parse_number(_value), do: nil
 
-  defp default_interfaces_query(device_uid) do
-    "in:interfaces device_id:\"#{escape_value(device_uid)}\" latest:true time:last_3d " <>
-      "sort:if_name:asc limit:#{@interfaces_limit}"
-  end
-
   defp cheap_inventory_present?(device_uid) when is_binary(device_uid) and device_uid != "" do
     interpret_exists(fn ->
       Repo.query(
@@ -778,10 +774,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   # No `latest:true` and no `stats:count()` — those force DISTINCT ON over the
-  # 3-day window plus ifIn/ifOut error laterals. A plain limit:1 is enough to
+  # inventory plus ifIn/ifOut error laterals. A plain limit:1 is enough to
   # decide whether the Interfaces tab should exist.
   defp srql_inventory_present?(srql_module, device_uid, scope) do
-    query = "in:interfaces device_id:\"#{escape_value(device_uid)}\" time:last_3d limit:1"
+    query = "in:interfaces device_id:\"#{escape_value(device_uid)}\" limit:1"
 
     case srql_module.query(query, %{scope: scope}) do
       {:ok, %{"results" => [_ | _]}} -> true

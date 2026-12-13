@@ -82,7 +82,7 @@ func TestHelloRequestsCarryAnnouncedInterfaceMAC(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			loop := NewPushLoop(&Server{config: &ServerConfig{HostIP: test.configured}}, nil, 0, logger.NewTestLogger())
+			loop := newTestPushLoop(t, &Server{config: &ServerConfig{HostIP: test.configured}}, nil, 0, logger.NewTestLogger())
 			calls := 0
 			loop.hostInventory = func() []hostInterface {
 				calls++
@@ -169,7 +169,7 @@ func TestHelloRequestsCarryClassifiedInventory(t *testing.T) {
 		},
 	}
 
-	loop := NewPushLoop(&Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
+	loop := newTestPushLoop(t, &Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
 	loop.hostInventory = func() []hostInterface { return interfaces }
 
 	stream := &fakeControlStreamClient{}

@@ -87,6 +87,11 @@ defmodule ServiceRadar.Edge.Projectors.UnleasedSweepResults do
   rolls the transaction back with its exception so the record is redelivered with backoff and
   dead-lettered at the stream threshold. Results the ingest deliberately declines (skip or
   quarantine) commit as they do today: logged, with whatever the ingest recorded kept.
+
+  Chunks of one execution are serialized by a transaction-scoped lock on the execution id, taken
+  before any write. Without it two chunks projected on different replicas each take KEY SHARE on
+  the execution row through their host result foreign keys, then each wait to lock that row FOR
+  UPDATE behind the other's KEY SHARE: a deadlock.
   """
   @impl true
   def project(
@@ -98,6 +103,8 @@ defmodule ServiceRadar.Edge.Projectors.UnleasedSweepResults do
     producer = record.producer_context
     network_scope_id = Ecto.UUID.load!(record.network_scope_id)
     agent_id = producer.origin_principal_id
+
+    lock_execution!(repo, batch.execution_id)
 
     with :ok <-
            OutputGrants.check_current(
@@ -120,6 +127,22 @@ defmodule ServiceRadar.Edge.Projectors.UnleasedSweepResults do
   end
 
   def project(_repo, _record, _batch, _context), do: :ok
+
+  @doc """
+  The transaction-scoped advisory lock key that serializes the chunks of one unleased execution.
+  """
+  @spec execution_lock_key(<<_::128>>) :: String.t()
+  def execution_lock_key(<<_::128>> = execution_id),
+    do: "unleased_sweep_execution:" <> Ecto.UUID.load!(execution_id)
+
+  # Advisory, because the first chunk runs before its execution row exists.
+  defp lock_execution!(repo, execution_id) do
+    repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      execution_lock_key(execution_id)
+    ])
+
+    :ok
+  end
 
   @doc false
   @spec classify_ingest_outcome(term()) :: :ok | {:refused, atom()} | {:error, term()}

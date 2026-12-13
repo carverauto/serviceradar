@@ -18,15 +18,18 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	agentaddon "github.com/carverauto/serviceradar/go/pkg/agent/addon"
 	"github.com/carverauto/serviceradar/go/pkg/agent/sidecar"
+	"github.com/carverauto/serviceradar/go/pkg/agent/updaterflags"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/proto"
 )
@@ -34,15 +37,15 @@ import (
 func newNetprobeStatusPushLoop(t *testing.T, installed bool) *PushLoop {
 	t.Helper()
 
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-netprobe-status"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-netprobe-status"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),
 	)
 	if installed {
-		pl.installedSystemdAddons = map[string][]string{
-			"netprobe": {"serviceradar-netprobe.service"},
+		pl.installedSystemdAddons = map[string]addonUnitInventory{
+			"netprobe": {Owned: []string{"serviceradar-netprobe.service"}},
 		}
 	}
 
@@ -59,35 +62,42 @@ func stubSystemdUnitStatus(t *testing.T, pl *PushLoop, fn func(string) systemdUn
 	})
 }
 
-// stageAddonCurrent builds <root>/<addonID>/versions/<version> with a `current`
-// symlink pointing at it, mirroring the activation runtime's staging layout.
+// stageAddonCurrent builds an add-on's versions/<version> directory, with a
+// `current` symlink pointing at it, in both the staging tree and the privileged
+// install tree of a new runtime root, as a completed install leaves them.
 func stageAddonCurrent(t *testing.T, addonID string, version string) string {
 	t.Helper()
 
-	root := t.TempDir()
-	addonDir := filepath.Join(root, addonID)
+	runtimeRoot := t.TempDir()
+	publishAddonVersion(t, filepath.Join(resolveAddonArtifactRoot(runtimeRoot), addonID), version)
+	publishAddonVersion(t, filepath.Join(resolvePrivilegedAddonRoot("", runtimeRoot), addonID), version)
+
+	return runtimeRoot
+}
+
+func publishAddonVersion(t *testing.T, addonDir, version string) {
+	t.Helper()
+
 	if err := os.MkdirAll(filepath.Join(addonDir, "versions", version), 0o755); err != nil {
 		t.Fatalf("mkdir version dir: %v", err)
 	}
 	if err := os.Symlink(filepath.Join("versions", version), filepath.Join(addonDir, "current")); err != nil {
 		t.Fatalf("symlink current: %v", err)
 	}
-
-	return root
 }
 
 func stageAddonCurrentWithFiles(t *testing.T, addonID string, version string, files map[string]string) string {
 	t.Helper()
 
-	root := stageAddonCurrent(t, addonID, version)
-	current := filepath.Join(root, addonID, "current")
+	runtimeRoot := stageAddonCurrent(t, addonID, version)
+	current := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), addonID, "current")
 	for name, contents := range files {
 		if err := os.WriteFile(filepath.Join(current, name), []byte(contents), 0o644); err != nil {
 			t.Fatalf("write staged addon file %s: %v", name, err)
 		}
 	}
 
-	return root
+	return runtimeRoot
 }
 
 func stageNetprobeCurrent(t *testing.T, version string) string {
@@ -110,7 +120,7 @@ func TestNetprobeAddonStatusNotInstalled(t *testing.T) {
 // installed version, host arch, and the sidecar's live pid/health folded in.
 func TestNetprobeAddonStatusRunning(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "1.2.3")
+	runtimeRoot := stageNetprobeCurrent(t, "1.2.3")
 	sidecars := []*proto.SidecarStatus{
 		{
 			Name:         "netprobe",
@@ -120,7 +130,7 @@ func TestNetprobeAddonStatusRunning(t *testing.T) {
 		},
 	}
 
-	got := pl.netprobeAddonStatus(root, sidecars)
+	got := pl.netprobeAddonStatus(runtimeRoot, sidecars)
 	if got == nil {
 		t.Fatal("expected addon:netprobe status")
 	}
@@ -149,7 +159,7 @@ func TestNetprobeAddonStatusRunning(t *testing.T) {
 // own the process handle, but Edge Ops still needs process-level accounting.
 func TestNetprobeAddonStatusRunningFillsMissingSidecarPIDFromSystemd(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "1.2.4")
+	runtimeRoot := stageNetprobeCurrent(t, "1.2.4")
 	sidecars := []*proto.SidecarStatus{
 		{
 			Name:         "netprobe",
@@ -165,7 +175,7 @@ func TestNetprobeAddonStatusRunningFillsMissingSidecarPIDFromSystemd(t *testing.
 		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 9876}
 	})
 
-	got := pl.netprobeAddonStatus(root, sidecars)
+	got := pl.netprobeAddonStatus(runtimeRoot, sidecars)
 	if got == nil {
 		t.Fatal("expected addon:netprobe status")
 	}
@@ -184,12 +194,12 @@ func TestNetprobeAddonStatusRunningFillsMissingSidecarPIDFromSystemd(t *testing.
 // version but a stopped state (installed, not active).
 func TestNetprobeAddonStatusInstalledNotRunning(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "0.9.0")
+	runtimeRoot := stageNetprobeCurrent(t, "0.9.0")
 	stubSystemdUnitStatus(t, pl, func(string) systemdUnitStatus {
 		return systemdUnitStatus{state: agentaddon.StateStopped}
 	})
 
-	got := pl.netprobeAddonStatus(root, nil)
+	got := pl.netprobeAddonStatus(runtimeRoot, nil)
 	if got == nil {
 		t.Fatal("expected addon:netprobe status when installed")
 	}
@@ -202,16 +212,16 @@ func TestNetprobeAddonStatusInstalledNotRunning(t *testing.T) {
 }
 
 func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-workload-identity-status"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-workload-identity-status"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),
 	)
-	pl.installedSystemdAddons = map[string][]string{
-		"workload-identity": {"serviceradar-workload-identity.service"},
+	pl.installedSystemdAddons = map[string]addonUnitInventory{
+		"workload-identity": {Owned: []string{"serviceradar-workload-identity.service"}},
 	}
-	root := stageAddonCurrent(t, "workload-identity", "0.1.0")
+	runtimeRoot := stageAddonCurrent(t, "workload-identity", "0.1.0")
 	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
 		if unit != "serviceradar-workload-identity.service" {
 			t.Fatalf("unexpected systemd unit %q", unit)
@@ -220,7 +230,7 @@ func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
 		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 2468}
 	})
 
-	statuses := pl.systemdAddonStatuses(root, nil)
+	statuses := pl.systemdAddonStatuses(runtimeRoot, nil)
 	if len(statuses) != 1 {
 		t.Fatalf("systemd addon statuses = %#v, want one workload-identity status", statuses)
 	}
@@ -243,32 +253,34 @@ func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
 	}
 }
 
-func TestSystemdAddonStatusesRehydratesWorkloadIdentityFromDisk(t *testing.T) {
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-workload-identity-rehydrate"}},
-		nil,
-		30*time.Second,
-		logger.NewTestLogger(),
-	)
-	root := stageAddonCurrentWithFiles(t, "workload-identity", "0.1.1", map[string]string{
-		"serviceradar-workload-identity.service": "[Service]\n",
-	})
-	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
-		if unit != "serviceradar-workload-identity.service" {
-			t.Fatalf("unexpected systemd unit %q", unit)
+// An add-on a completed earlier install left on the host, whose installed unit
+// matches the staged one, is reported from disk after a restart.
+func TestSystemdAddonStatusesRehydratesFromDisk(t *testing.T) {
+	const unit = "serviceradar-sample-daemon.service"
+	pl := newTestPushLoop(t, &Server{config: &ServerConfig{AgentID: "agent-rehydrate"}}, nil, 30*time.Second, logger.NewTestLogger())
+	runtimeRoot := stageAddonCurrentWithFiles(t, "sample-daemon", "0.1.1", map[string]string{unit: "[Service]\n"})
+	if err := writeAddonSystemdActivationMetadata(filepath.Join(resolveAddonArtifactRoot(runtimeRoot), "sample-daemon", "current"), addonSystemdActivationMetadata{
+		AddonID: "sample-daemon", Version: "0.1.1", Units: []string{unit},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	installHostUnit(t, pl.addonHost.unitDir, unit, "[Service]\n")
+	stubSystemdUnitStatus(t, pl, func(got string) systemdUnitStatus {
+		if got != unit {
+			t.Fatalf("unexpected systemd unit %q", got)
 		}
 
 		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 1357}
 	})
 
-	statuses := pl.systemdAddonStatuses(root, nil)
+	statuses := pl.systemdAddonStatuses(runtimeRoot, nil)
 	if len(statuses) != 1 {
-		t.Fatalf("systemd addon statuses = %#v, want rehydrated workload-identity status", statuses)
+		t.Fatalf("systemd addon statuses = %#v, want the rehydrated status", statuses)
 	}
 
 	got := statuses[0]
-	if got.GetName() != "addon:workload-identity" {
-		t.Fatalf("name = %q, want addon:workload-identity", got.GetName())
+	if got.GetName() != "addon:sample-daemon" {
+		t.Fatalf("name = %q, want addon:sample-daemon", got.GetName())
 	}
 	if got.GetState() != string(agentaddon.StateRunning) {
 		t.Fatalf("state = %q, want %q", got.GetState(), agentaddon.StateRunning)
@@ -278,6 +290,42 @@ func TestSystemdAddonStatusesRehydratesWorkloadIdentityFromDisk(t *testing.T) {
 	}
 	if got.GetPid() != 1357 {
 		t.Fatalf("pid = %d, want 1357", got.GetPid())
+	}
+}
+
+// installHostUnit writes a unit file into the test's systemd unit directory.
+func installHostUnit(t *testing.T, unitDir, unit, content string) {
+	t.Helper()
+	path := filepath.Join(unitDir, unit)
+	if err := os.MkdirAll(unitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
+}
+
+// Units staged without a record of a completed install are tracked for
+// teardown only: they are not reported as an installed add-on.
+func TestTentativeSystemdUnitsAreNotReportedInstalled(t *testing.T) {
+	pl := newTestPushLoop(t, &Server{config: &ServerConfig{AgentID: "agent-tentative"}}, nil, 30*time.Second, logger.NewTestLogger())
+	runtimeRoot := stageAddonCurrentWithFiles(t, "example", "1.0.0", map[string]string{
+		"serviceradar-example.service": "[Service]\n",
+	})
+	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
+		t.Fatalf("health read for tentative unit %q", unit)
+		return systemdUnitStatus{}
+	})
+
+	if statuses := pl.systemdAddonStatuses(runtimeRoot, nil); len(statuses) != 0 {
+		t.Fatalf("systemd addon statuses = %#v, want none", statuses)
+	}
+	if snapshot := pl.systemdAddonSnapshot(); len(snapshot) != 0 {
+		t.Fatalf("installed systemd add-ons = %v, want none", snapshot)
+	}
+	if units := pl.systemdAddonTrackedUnits("example"); !slices.Equal(units, []string{"serviceradar-example.service"}) {
+		t.Fatalf("units tracked for teardown = %v, want the staged unit", units)
 	}
 }
 
@@ -363,14 +411,14 @@ func TestCapabilityStatusBoundsAndCountsOverflowAndUnknownValues(t *testing.T) {
 }
 
 func TestSystemdAddonUpdaterCapabilityAdvertisement(t *testing.T) {
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-updater-cap"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-updater-cap"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),
 	)
-	pl.systemdUpdaterSupportedFunc = func() (bool, bool) {
-		return true, false
+	pl.systemdUpdaterSupportedFunc = func() systemdUpdaterSupport {
+		return systemdUpdaterSupport{probed: true}
 	}
 
 	caps := pl.getAgentCapabilities(pl.server.config)
@@ -382,6 +430,91 @@ func TestSystemdAddonUpdaterCapabilityAdvertisement(t *testing.T) {
 	}
 	if !foundUnavailable {
 		t.Fatalf("expected %q in capabilities %v", capabilityAddonSystemdUpdaterUnavailable, caps)
+	}
+}
+
+// addon_devices is advertised only when the installed updater accepts
+// --addon-devices; an updater that predates it still installs other add-ons.
+func TestAddonDevicesCapabilityFollowsTheUpdater(t *testing.T) {
+	for name, tc := range map[string]struct {
+		support                  systemdUpdaterSupport
+		wantUpdater, wantDevices bool
+	}{
+		"updater with device support":    {systemdUpdaterSupport{probed: true, supported: true, devices: true}, true, true},
+		"updater without device support": {systemdUpdaterSupport{probed: true, supported: true}, true, false},
+		"no systemd updater":             {systemdUpdaterSupport{probed: true, devices: true}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pl := newTestPushLoop(t, &Server{config: &ServerConfig{AgentID: "agent-devices-cap"}}, nil, 30*time.Second, logger.NewTestLogger())
+			pl.systemdUpdaterSupportedFunc = func() systemdUpdaterSupport { return tc.support }
+
+			caps := pl.getAgentCapabilities(pl.server.config)
+			if got := slices.Contains(caps, "addon.systemd.updater"); got != tc.wantUpdater {
+				t.Fatalf("systemd updater advertised = %v, want %v: %v", got, tc.wantUpdater, caps)
+			}
+			if got := slices.Contains(caps, "addon_devices"); got != tc.wantDevices {
+				t.Fatalf("addon_devices advertised = %v, want %v: %v", got, tc.wantDevices, caps)
+			}
+		})
+	}
+}
+
+// fakeUpdaterFlags answers a flag probe like an updater whose --help lists
+// flags; probeErr, when set, is what the probe of --addon-devices fails with.
+type fakeUpdaterFlags struct {
+	flags    []string
+	probeErr error
+	calls    int
+}
+
+func (f *fakeUpdaterFlags) check(flags ...string) error {
+	f.calls++
+	for _, flag := range flags {
+		if flag == updaterflags.AddonDevices && f.probeErr != nil {
+			return f.probeErr
+		}
+		if !slices.Contains(f.flags, flag) {
+			return fmt.Errorf("%w: --%s", errReleaseUpdaterFlagUnsupported, flag)
+		}
+	}
+	return nil
+}
+
+// A device probe that times out is not cached as "unsupported": the next
+// cycle probes again and advertises device support once it answers.
+func TestUpdaterDeviceProbeRetriesAfterATransientFailure(t *testing.T) {
+	updater := &fakeUpdaterFlags{
+		flags:    []string{updaterflags.AddonVersion, updaterflags.AddonBinary, updaterflags.AddonDevices},
+		probeErr: context.DeadlineExceeded,
+	}
+	var cache systemdUpdaterProbeCache
+
+	if got := cache.probe("updater-a", updater.check); !got.supported || got.devices {
+		t.Fatalf("probe during the timeout = %+v, want systemd support without devices", got)
+	}
+	updater.probeErr = nil
+	if got := cache.probe("updater-a", updater.check); !got.devices {
+		t.Fatalf("probe after the timeout = %+v, want device support", got)
+	}
+}
+
+// A conclusive answer is reused for the same updater binary and probed again
+// when the binary is replaced.
+func TestUpdaterDeviceProbeFollowsTheInstalledBinary(t *testing.T) {
+	legacy := &fakeUpdaterFlags{flags: []string{updaterflags.AddonVersion, updaterflags.AddonBinary}}
+	var cache systemdUpdaterProbeCache
+
+	if got := cache.probe("updater-a", legacy.check); !got.supported || got.devices {
+		t.Fatalf("legacy updater probe = %+v, want systemd support without devices", got)
+	}
+	calls := legacy.calls
+	if got := cache.probe("updater-a", legacy.check); got.devices || legacy.calls != calls {
+		t.Fatalf("unchanged updater was probed again or changed answer: %+v after %d calls", got, legacy.calls)
+	}
+
+	replaced := &fakeUpdaterFlags{flags: []string{updaterflags.AddonVersion, updaterflags.AddonBinary, updaterflags.AddonDevices}}
+	if got := cache.probe("updater-b", replaced.check); !got.devices {
+		t.Fatalf("replaced updater probe = %+v, want device support", got)
 	}
 }
 
@@ -431,14 +564,14 @@ func TestSystemdAddonRuntimeReadyRequiresScheduledTimer(t *testing.T) {
 		timer   = "serviceradar-scalibr-endpoint-inventory.timer"
 	)
 
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-timer-readiness"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-timer-readiness"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),
 	)
-	pl.installedSystemdAddons = map[string][]string{
-		addonID: {"serviceradar-scalibr-endpoint-inventory.service", timer},
+	pl.installedSystemdAddons = map[string]addonUnitInventory{
+		addonID: {Owned: []string{"serviceradar-scalibr-endpoint-inventory.service", timer}},
 	}
 	assignment := &proto.AddonAssignmentConfig{AddonId: addonID}
 
@@ -495,14 +628,14 @@ func TestSystemdAddonRuntimeReadyRejectsFailedOneshot(t *testing.T) {
 		service = "serviceradar-scalibr-endpoint-inventory.service"
 	)
 
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-timer-readiness"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-timer-readiness"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),
 	)
-	pl.installedSystemdAddons = map[string][]string{
-		addonID: {service, timer},
+	pl.installedSystemdAddons = map[string]addonUnitInventory{
+		addonID: {Owned: []string{service, timer}},
 	}
 	assignment := &proto.AddonAssignmentConfig{AddonId: addonID}
 
@@ -595,7 +728,7 @@ func TestParseSystemdUnitStatusOutputReportsStartLimitAsCircuitOpen(t *testing.T
 // The unit state says why, and is what the operator needs to see.
 func TestNetprobeAddonStatusReportsTheUnitWhenTheProcessIsDown(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "1.2.5")
+	runtimeRoot := stageNetprobeCurrent(t, "1.2.5")
 	sidecars := []*proto.SidecarStatus{{
 		Name:      "netprobe",
 		State:     string(sidecar.StateUnhealthy),
@@ -609,7 +742,7 @@ func TestNetprobeAddonStatusReportsTheUnitWhenTheProcessIsDown(t *testing.T) {
 		}
 	})
 
-	got := pl.netprobeAddonStatus(root, sidecars)
+	got := pl.netprobeAddonStatus(runtimeRoot, sidecars)
 	if got.GetState() != string(agentaddon.StateCircuitOpen) {
 		t.Fatalf("state = %q, want %q", got.GetState(), agentaddon.StateCircuitOpen)
 	}
@@ -622,7 +755,7 @@ func TestNetprobeAddonStatusReportsTheUnitWhenTheProcessIsDown(t *testing.T) {
 // unit that is merely active.
 func TestNetprobeAddonStatusCarriesDegradation(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "1.2.6")
+	runtimeRoot := stageNetprobeCurrent(t, "1.2.6")
 	const reason = "capture interface eth-test0 not present on this host (available: br-test0)"
 	sidecars := []*proto.SidecarStatus{{
 		Name:      "netprobe",
@@ -633,7 +766,7 @@ func TestNetprobeAddonStatusCarriesDegradation(t *testing.T) {
 		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 2468}
 	})
 
-	got := pl.netprobeAddonStatus(root, sidecars)
+	got := pl.netprobeAddonStatus(runtimeRoot, sidecars)
 	if got.GetState() != string(agentaddon.StateDegraded) || got.GetLastError() != reason {
 		t.Fatalf("status = %q / %q, want degraded with the netprobe reason", got.GetState(), got.GetLastError())
 	}

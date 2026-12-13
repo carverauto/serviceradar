@@ -25,18 +25,36 @@ def _common_tools_layers():
         [":common_tools_arm64"],
     )
 
-def declare_serviceradar_user_layer(name = "serviceradar_user_layer", visibility = None):
+def declare_serviceradar_user_layer(
+        name = "serviceradar_user_layer",
+        shell = "/bin/sh",
+        include_nobody = False,
+        visibility = None):
     """Create a rootfs layer that adds the serviceradar user and group (10001)."""
+
+    nobody_passwd = (
+        "echo 'nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin' >> $(location {name}_passwd)\n".format(name = name) if include_nobody else ""
+    )
+    nobody_group = (
+        "echo 'nogroup:x:65534:' >> $(location {name}_group)\n".format(name = name) if include_nobody else ""
+    )
 
     native.genrule(
         name = name + "_gen",
         outs = [name + "_passwd", name + "_group"],
         cmd = """
-echo 'root:x:0:0:root:/root:/bin/sh' > $(location {name}_passwd)
-echo 'serviceradar:x:{uid}:{gid}:serviceradar:/home/serviceradar:/bin/sh' >> $(location {name}_passwd)
+echo 'root:x:0:0:root:/root:{shell}' > $(location {name}_passwd)
+{nobody_passwd}echo 'serviceradar:x:{uid}:{gid}:serviceradar:/home/serviceradar:{shell}' >> $(location {name}_passwd)
 echo 'root:x:0:' > $(location {name}_group)
-echo 'serviceradar:x:{gid}:' >> $(location {name}_group)
-""".format(name = name, uid = _SERVICERADAR_UID, gid = _SERVICERADAR_GID),
+{nobody_group}echo 'serviceradar:x:{gid}:' >> $(location {name}_group)
+""".format(
+            name = name,
+            uid = _SERVICERADAR_UID,
+            gid = _SERVICERADAR_GID,
+            shell = shell,
+            nobody_passwd = nobody_passwd,
+            nobody_group = nobody_group,
+        ),
         visibility = visibility,
     )
 
@@ -77,6 +95,18 @@ def alpine_3_24_base():
     return _platform_select(
         "@alpine_3_24_linux_amd64//:alpine_3_24_linux_amd64",
         "@alpine_3_24_linux_arm64_v8//:alpine_3_24_linux_arm64_v8",
+    )
+
+def _distroless_static_debian13_base():
+    return _platform_select(
+        "@distroless_static_debian13_linux_amd64//:distroless_static_debian13_linux_amd64",
+        "@distroless_static_debian13_linux_arm64_v8//:distroless_static_debian13_linux_arm64_v8",
+    )
+
+def _distroless_cc_debian13_base():
+    return _platform_select(
+        "@distroless_cc_debian13_linux_amd64//:distroless_cc_debian13_linux_amd64",
+        "@distroless_cc_debian13_linux_arm64_v8//:distroless_cc_debian13_linux_arm64_v8",
     )
 
 def _service_env(extra_env):
@@ -210,6 +240,7 @@ def service_image_amd64(
         workdir = None,
         exposed_ports = None,
         user = "10001",
+        user_layer = ":serviceradar_user_layer",
         target_compatible_with = None,
         visibility = None):
     """Create an amd64 OCI image for a straightforward service."""
@@ -227,7 +258,7 @@ def service_image_amd64(
     if target_compatible_with == None:
         target_compatible_with = []
 
-    all_tars = [":serviceradar_user_layer"] + tars
+    all_tars = [user_layer] + tars
 
     oci_image(
         name = name,
@@ -379,7 +410,7 @@ def scratch_service_image_amd64(
         architecture = _platform_select("amd64", "arm64"),
         os = "linux",
         variant = _platform_select("", "v8"),
-        tars = [":serviceradar_user_layer"] + extra_tars + [layer],
+        tars = ["//docker/images:serviceradar_distroless_user_layer"] + extra_tars + [layer],
         entrypoint = entrypoint,
         cmd = cmd,
         env = _service_env(env),
@@ -458,6 +489,78 @@ def debian_service_image_amd64(
         workdir = workdir,
         exposed_ports = exposed_ports,
         user = user,
+        target_compatible_with = target_compatible_with,
+        visibility = visibility,
+        image_title = image_title,
+    )
+
+def distroless_static_service_image_amd64(
+        name,
+        layer,
+        image_title,
+        entrypoint = None,
+        cmd = None,
+        env = None,
+        workdir = "/var/lib/serviceradar",
+        exposed_ports = None,
+        extra_tars = None,
+        user = "10001",
+        target_compatible_with = None,
+        visibility = None):
+    """Create a shell-free distroless/static-debian13 service image for static binaries."""
+
+    if env == None:
+        env = {}
+    if extra_tars == None:
+        extra_tars = []
+
+    service_image_amd64(
+        name = name,
+        base = _distroless_static_debian13_base(),
+        tars = extra_tars + [layer],
+        entrypoint = entrypoint,
+        cmd = cmd,
+        env = _service_env(env),
+        workdir = workdir,
+        exposed_ports = exposed_ports,
+        user = user,
+        user_layer = "//docker/images:serviceradar_distroless_user_layer",
+        target_compatible_with = target_compatible_with,
+        visibility = visibility,
+        image_title = image_title,
+    )
+
+def distroless_cc_service_image_amd64(
+        name,
+        layer,
+        image_title,
+        entrypoint = None,
+        cmd = None,
+        env = None,
+        workdir = "/var/lib/serviceradar",
+        exposed_ports = None,
+        extra_tars = None,
+        user = "10001",
+        target_compatible_with = None,
+        visibility = None):
+    """Create a shell-free distroless/cc-debian13 service image for glibc/libstdc++ binaries."""
+
+    if env == None:
+        env = {}
+    if extra_tars == None:
+        extra_tars = []
+
+    service_image_amd64(
+        name = name,
+        base = _distroless_cc_debian13_base(),
+        tars = extra_tars + [layer],
+        entrypoint = entrypoint,
+        cmd = cmd,
+        env = _service_env(env),
+        workdir = workdir,
+        exposed_ports = exposed_ports,
+        user = user,
+        user_layer = "//docker/images:serviceradar_distroless_user_layer",
         target_compatible_with = target_compatible_with,
         visibility = visibility,
         image_title = image_title,
@@ -562,6 +665,34 @@ def declare_service_container_amd64(
         )
     elif runtime == "scratch":
         scratch_service_image_amd64(
+            name = name,
+            layer = layer_label,
+            image_title = image_title,
+            entrypoint = entrypoint,
+            cmd = cmd,
+            env = env,
+            workdir = workdir,
+            exposed_ports = exposed_ports,
+            extra_tars = extra_tars,
+            target_compatible_with = target_compatible_with,
+            visibility = visibility,
+        )
+    elif runtime == "distroless_static":
+        distroless_static_service_image_amd64(
+            name = name,
+            layer = layer_label,
+            image_title = image_title,
+            entrypoint = entrypoint,
+            cmd = cmd,
+            env = env,
+            workdir = workdir,
+            exposed_ports = exposed_ports,
+            extra_tars = extra_tars,
+            target_compatible_with = target_compatible_with,
+            visibility = visibility,
+        )
+    elif runtime == "distroless_cc":
+        distroless_cc_service_image_amd64(
             name = name,
             layer = layer_label,
             image_title = image_title,

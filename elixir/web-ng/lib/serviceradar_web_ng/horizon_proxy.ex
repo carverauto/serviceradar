@@ -7,9 +7,21 @@ defmodule ServiceRadarWebNG.HorizonProxy do
   and forwards requests with the upstream Bearer token injected server-side.
   """
 
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope
   alias ServiceRadarWebNG.HorizonProxy.Upstream
 
   require Logger
+
+  @egress_max_hops_min 1
+  @egress_max_hops_max 8
+  @egress_max_hops_default 4
+  @egress_limit_min 1
+  @egress_limit_max 200
+  @egress_limit_default 50
+  @egress_min_targets_min 1
+  @egress_min_targets_max 200
+  @egress_min_targets_default 2
+  @max_asn 4_294_967_295
 
   @receive_timeout_ms 15_000
   @test_connection_timeout_ms 10_000
@@ -48,10 +60,13 @@ defmodule ServiceRadarWebNG.HorizonProxy do
 
   @id_regex ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/
 
+  @type egress_endpoint :: :status | :shared_fate | :customer_cone
+
   @type route_match :: %{
           upstream_path: String.t(),
           required_permission: String.t(),
-          method: :get | :post | :patch | :delete
+          method: :get | :post | :patch | :delete,
+          egress_endpoint: egress_endpoint() | nil
         }
 
   @type upstream_config :: Upstream.config()
@@ -93,7 +108,8 @@ defmodule ServiceRadarWebNG.HorizonProxy do
        %{
          upstream_path: upstream_path,
          required_permission: permission,
-         method: method_atom
+         method: method_atom,
+         egress_endpoint: egress_endpoint_for_path(method_atom, upstream_path)
        }}
     else
       _ -> {:error, :not_found}
@@ -125,6 +141,343 @@ defmodule ServiceRadarWebNG.HorizonProxy do
   end
 
   def validate_query_string(_), do: {:error, :invalid_query}
+
+  @doc """
+  Returns true when `route` is one of the egress-scoped Horizon endpoints whose
+  ASN/prefix/address scope is constructed server-side by `HorizonProxy`.
+  """
+  @spec egress_scoped_route?(route_match()) :: boolean()
+  def egress_scoped_route?(%{egress_endpoint: endpoint}) when endpoint in [:status, :shared_fate, :customer_cone],
+    do: true
+
+  def egress_scoped_route?(_), do: false
+
+  @doc """
+  Validates caller parameters and builds the server-side scoped JSON request
+  body for `POST /api/v1/egress/{status,shared-fate,customer-cone}`.
+
+  Shared by both HTTP proxy (`HorizonProxyController`) and MCP (`Api.Access`)
+  callers:
+  - rejects any non-empty URL query string (`{:error, :invalid_query}`);
+  - rejects caller-supplied scope fields (`asns`, `prefixes`, `addresses`, etc.),
+    customer-target fields, or unknown keys (`{:error, :invalid_body}`);
+  - validates `seed` (must belong to the deployment's egress ASN scope,
+    returning `{:error, :seed_outside_egress_scope}` otherwise), `max_hops`
+    (1..8, sent as `max_depth`), `limit` (1..200), and `min_targets` (1..200)
+    against their exact bounds;
+  - populates the ASN/prefix/address scope from the deployment's egress data.
+  """
+  @spec prepare_egress_request(route_match(), map(), String.t() | nil, keyword()) ::
+          {:ok, %{body: String.t(), payload: map(), scope: EgressScope.t(), params: map()}}
+          | {:error,
+             :invalid_query
+             | :invalid_body
+             | :empty_egress_scope
+             | :seed_outside_egress_scope
+             | :egress_scope_unavailable}
+  def prepare_egress_request(route, params, query_string, opts \\ [])
+
+  def prepare_egress_request(%{egress_endpoint: endpoint}, params, query_string, opts)
+      when endpoint in [:status, :shared_fate, :customer_cone] and is_list(opts) do
+    with :ok <- require_empty_query_string(query_string),
+         {:ok, normalized_params} <- normalize_caller_params(params),
+         {:ok, validated} <- validate_egress_params(endpoint, normalized_params),
+         {:ok, scope} <- load_egress_scope(opts),
+         {:ok, payload} <- build_egress_payload(endpoint, validated, scope),
+         {:ok, body} <- encode_egress_payload(payload) do
+      {:ok, %{body: body, payload: payload, scope: scope, params: validated}}
+    end
+  end
+
+  def prepare_egress_request(_route, _params, _query_string, _opts), do: {:error, :invalid_body}
+
+  @doc """
+  Applies egress-endpoint response shaping (such as `shared-fate` `limit`
+  truncation) to a forwarded Horizon response.
+  """
+  @spec shape_egress_response(route_match(), map() | nil, %{
+          status: pos_integer(),
+          content_type: String.t(),
+          body: binary()
+        }) :: %{status: pos_integer(), content_type: String.t(), body: binary()}
+  def shape_egress_response(
+        %{egress_endpoint: :shared_fate},
+        %{limit: limit} = params,
+        %{status: status, body: resp_body} = response
+      )
+      when status >= 200 and status < 300 and is_integer(limit) and is_binary(resp_body) do
+    with {:ok, %{"nodes" => nodes} = decoded} when is_list(nodes) <- Jason.decode(resp_body),
+         true <- length(nodes) > limit,
+         shaped = apply_egress_response_limit(:shared_fate, params, decoded),
+         {:ok, encoded} <- Jason.encode(shaped) do
+      %{response | body: encoded}
+    else
+      _ -> response
+    end
+  end
+
+  def shape_egress_response(_route, _params, response), do: response
+
+  @doc """
+  Executes one of the egress-scoped Horizon endpoints (`:status`, `:shared_fate`,
+  `:customer_cone`) through the shared `HorizonProxy` boundary.
+  """
+  @spec call_egress(egress_endpoint(), map(), keyword()) ::
+          {:ok, %{data: map(), scope: EgressScope.t(), params: map()}}
+          | {:error,
+             :not_configured
+             | :invalid_upstream_url
+             | :invalid_query
+             | :invalid_body
+             | :empty_egress_scope
+             | :seed_outside_egress_scope
+             | :egress_scope_unavailable
+             | :endpoint_unavailable
+             | :upstream_timeout
+             | :upstream_unavailable
+             | {:http_error, pos_integer()}}
+  def call_egress(endpoint, params, opts \\ [])
+      when endpoint in [:status, :shared_fate, :customer_cone] and is_map(params) and is_list(opts) do
+    segments = egress_segments(endpoint)
+    raw_path = "/api/horizon/v1/" <> Enum.join(segments, "/")
+    query_string = Keyword.get(opts, :query_string, "")
+
+    with {:ok, route} <- resolve_route("POST", "v1", segments, raw_path),
+         {:ok, upstream} <- resolve_upstream(),
+         {:ok, prepared} <- prepare_egress_request(route, params, query_string, opts),
+         {:ok, %{status: status, body: resp_body}} <-
+           forward(route, upstream, query_string: "", body: prepared.body) do
+      decode_egress_response(endpoint, status, resp_body, prepared)
+    end
+  end
+
+  defp egress_segments(:status), do: ["egress", "status"]
+  defp egress_segments(:shared_fate), do: ["egress", "shared-fate"]
+  defp egress_segments(:customer_cone), do: ["egress", "customer-cone"]
+
+  defp egress_endpoint_for_path(:post, "/api/v1/egress/status"), do: :status
+  defp egress_endpoint_for_path(:post, "/api/v1/egress/shared-fate"), do: :shared_fate
+  defp egress_endpoint_for_path(:post, "/api/v1/egress/customer-cone"), do: :customer_cone
+  defp egress_endpoint_for_path(_, _), do: nil
+
+  defp require_empty_query_string(nil), do: :ok
+  defp require_empty_query_string(""), do: :ok
+  defp require_empty_query_string(_), do: {:error, :invalid_query}
+
+  defp normalize_caller_params(%Plug.Conn.Unfetched{}), do: {:ok, %{}}
+  defp normalize_caller_params(nil), do: {:ok, %{}}
+
+  defp normalize_caller_params(params) when is_map(params) do
+    Enum.reduce_while(params, {:ok, %{}}, fn
+      {key, val}, {:ok, acc} when is_binary(key) ->
+        {:cont, {:ok, Map.put(acc, String.trim(key), val)}}
+
+      {key, val}, {:ok, acc} when is_atom(key) ->
+        {:cont, {:ok, Map.put(acc, Atom.to_string(key), val)}}
+
+      _, _ ->
+        {:halt, {:error, :invalid_body}}
+    end)
+  end
+
+  defp normalize_caller_params(_), do: {:error, :invalid_body}
+
+  defp validate_egress_params(:status, params) do
+    if map_size(params) == 0, do: {:ok, %{}}, else: {:error, :invalid_body}
+  end
+
+  defp validate_egress_params(:shared_fate, params) do
+    with :ok <- ensure_only_allowed_keys(params, ["min_targets", "limit"]),
+         {:ok, min_targets} <-
+           validate_bounded_int(
+             params,
+             "min_targets",
+             @egress_min_targets_min,
+             @egress_min_targets_max,
+             @egress_min_targets_default
+           ),
+         {:ok, limit} <-
+           validate_bounded_int(
+             params,
+             "limit",
+             @egress_limit_min,
+             @egress_limit_max,
+             @egress_limit_default
+           ) do
+      {:ok, %{min_targets: min_targets, limit: limit}}
+    end
+  end
+
+  defp validate_egress_params(:customer_cone, params) do
+    with :ok <- ensure_only_allowed_keys(params, ["seed", "max_hops", "limit"]),
+         {:ok, seed_asn, seed_raw} <- validate_optional_seed_asn(params),
+         {:ok, max_hops} <-
+           validate_bounded_int(
+             params,
+             "max_hops",
+             @egress_max_hops_min,
+             @egress_max_hops_max,
+             @egress_max_hops_default
+           ),
+         {:ok, limit} <-
+           validate_bounded_int(
+             params,
+             "limit",
+             @egress_limit_min,
+             @egress_limit_max,
+             @egress_limit_default
+           ) do
+      {:ok, %{seed_asn: seed_asn, seed_raw: seed_raw, max_hops: max_hops, limit: limit}}
+    end
+  end
+
+  defp ensure_only_allowed_keys(params, allowed) do
+    if Enum.all?(Map.keys(params), &(&1 in allowed)) do
+      :ok
+    else
+      {:error, :invalid_body}
+    end
+  end
+
+  defp validate_bounded_int(params, key, min_val, max_val, default) do
+    case Map.fetch(params, key) do
+      :error ->
+        {:ok, default}
+
+      {:ok, nil} ->
+        {:ok, default}
+
+      {:ok, val} when is_integer(val) and val >= min_val and val <= max_val ->
+        {:ok, val}
+
+      _ ->
+        {:error, :invalid_body}
+    end
+  end
+
+  defp validate_optional_seed_asn(params) do
+    case Map.fetch(params, "seed") do
+      :error ->
+        {:ok, nil, nil}
+
+      {:ok, nil} ->
+        {:ok, nil, nil}
+
+      {:ok, val} ->
+        case parse_seed_asn(val) do
+          {:ok, asn, raw} -> {:ok, asn, raw}
+          :error -> {:error, :invalid_body}
+        end
+    end
+  end
+
+  defp parse_seed_asn(asn) when is_integer(asn) and asn > 0 and asn <= @max_asn do
+    {:ok, asn, Integer.to_string(asn)}
+  end
+
+  defp parse_seed_asn(raw) when is_binary(raw) do
+    trimmed = String.trim(raw)
+
+    cleaned =
+      trimmed
+      |> String.replace(~r/^(?:asn:|as)/i, "")
+      |> String.trim()
+
+    case Integer.parse(cleaned) do
+      {asn, ""} when asn > 0 and asn <= @max_asn -> {:ok, asn, trimmed}
+      _ -> :error
+    end
+  end
+
+  defp parse_seed_asn(_), do: :error
+
+  defp load_egress_scope(opts) do
+    loader =
+      Keyword.get(opts, :scope_loader) ||
+        Application.get_env(:serviceradar_web_ng, :horizon_egress_scope_loader)
+
+    if is_function(loader, 0) do
+      EgressScope.load(scope_loader: loader)
+    else
+      EgressScope.load()
+    end
+  end
+
+  defp build_egress_payload(:status, _validated, scope) do
+    if scope.asns == [] and scope.prefixes == [] and scope.addresses == [] do
+      {:error, :empty_egress_scope}
+    else
+      {:ok,
+       %{
+         "asns" => scope.asns,
+         "prefixes" => scope.prefixes,
+         "addresses" => scope.addresses
+       }}
+    end
+  end
+
+  defp build_egress_payload(:shared_fate, %{min_targets: min_targets}, scope) do
+    if scope.asns == [] do
+      {:error, :empty_egress_scope}
+    else
+      {:ok, %{"asns" => scope.asns, "min_targets" => min_targets}}
+    end
+  end
+
+  defp build_egress_payload(:customer_cone, %{seed_asn: seed_asn, max_hops: max_hops, limit: limit}, scope) do
+    cond do
+      scope.asns == [] ->
+        {:error, :empty_egress_scope}
+
+      is_integer(seed_asn) and seed_asn in scope.asns ->
+        {:ok, %{"asns" => [seed_asn], "max_depth" => max_hops, "limit" => limit}}
+
+      is_integer(seed_asn) ->
+        {:error, :seed_outside_egress_scope}
+
+      true ->
+        {:ok, %{"asns" => scope.asns, "max_depth" => max_hops, "limit" => limit}}
+    end
+  end
+
+  defp encode_egress_payload(payload) do
+    case Jason.encode(payload) do
+      {:ok, encoded} -> {:ok, encoded}
+      {:error, _} -> {:error, :invalid_body}
+    end
+  end
+
+  defp decode_egress_response(endpoint, status, body, prepared) when status >= 200 and status < 300 do
+    case Jason.decode(body) do
+      {:ok, decoded} when is_map(decoded) ->
+        shaped = apply_egress_response_limit(endpoint, prepared.params, decoded)
+        {:ok, %{data: shaped, scope: prepared.scope, params: prepared.params}}
+
+      _ ->
+        {:error, :upstream_unavailable}
+    end
+  end
+
+  defp decode_egress_response(_endpoint, status, _body, _prepared) when status in [404, 405, 501] do
+    {:error, :endpoint_unavailable}
+  end
+
+  defp decode_egress_response(_endpoint, status, _body, _prepared) when is_integer(status) do
+    {:error, {:http_error, status}}
+  end
+
+  defp apply_egress_response_limit(:shared_fate, %{limit: limit}, %{"nodes" => nodes} = report)
+       when is_integer(limit) and is_list(nodes) do
+    if length(nodes) > limit do
+      report
+      |> Map.put("nodes", Enum.take(nodes, limit))
+      |> Map.put("nodes_truncated", true)
+    else
+      report
+    end
+  end
+
+  defp apply_egress_response_limit(_endpoint, _params, report), do: report
 
   @doc """
   Forwards an allowlisted request to the resolved Horizon upstream with the
@@ -571,6 +924,14 @@ defmodule ServiceRadarWebNG.HorizonProxy do
 
   defp match_allowlisted_route(:post, "v1", ["fusion", "impact-reports"]),
     do: {:ok, "/api/v1/fusion/impact-reports", @write_permission}
+
+  defp match_allowlisted_route(:post, "v1", ["egress", "status"]), do: {:ok, "/api/v1/egress/status", @read_permission}
+
+  defp match_allowlisted_route(:post, "v1", ["egress", "shared-fate"]),
+    do: {:ok, "/api/v1/egress/shared-fate", @read_permission}
+
+  defp match_allowlisted_route(:post, "v1", ["egress", "customer-cone"]),
+    do: {:ok, "/api/v1/egress/customer-cone", @read_permission}
 
   defp match_allowlisted_route(_method, _version, _segments), do: {:error, :not_found}
 

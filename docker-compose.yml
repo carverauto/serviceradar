@@ -117,6 +117,8 @@ services:
     environment:
       - CNPG_DATA_DIR=/var/lib/postgresql/18/docker
       - CNPG_EXPECTED_PG_MAJOR=18
+      - LANG=C.UTF-8
+      - POSTGRES_INITDB_ARGS=--encoding=UTF8 --locale=C.UTF-8
       - POSTGRES_USER=${CNPG_SUPERUSER:-postgres}
       - POSTGRES_PASSWORD_FILE=/etc/serviceradar/cnpg/superuser-password
       - POSTGRES_DB=${CNPG_DATABASE:-serviceradar}
@@ -204,16 +206,11 @@ services:
   dgraph-migrate:
     image: ${DGRAPH_MIGRATE_IMAGE:-ghcr.io/carverauto/serviceradar-dgraph-migrate:${APP_TAG:-latest}}
     container_name: serviceradar-dgraph-migrate
-    # dgraph-migrate exits 10 ("schema applied") and 0 ("already current"), so a
-    # first boot would otherwise fail service_completed_successfully. Both are
-    # success here; the binary's exit codes are unchanged.
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - '/usr/local/bin/dgraph-migrate; c=$$?; [ "$$c" -eq 0 ] || [ "$$c" -eq 10 ]'
     environment:
       - DGRAPH_ENV=LOCAL
       - DGRAPH_URL=dgraph://groot:password@dgraph:9080?sslmode=disable
       - DGRAPH_MIGRATION_MODE=MIGRATE
+      - DGRAPH_MIGRATE_EXIT_ZERO_ON_APPLY=true
     depends_on:
       dgraph:
         condition: service_healthy
@@ -396,7 +393,7 @@ services:
       - CLUSTER_ENABLED=true
       - AGENT_CERT_VALIDITY_DAYS=${AGENT_CERT_VALIDITY_DAYS:-}
       - CLUSTER_STRATEGY=epmd
-      - CLUSTER_HOSTS=serviceradar_web_ng@web-ng,serviceradar_agent_gateway@agent-gateway,serviceradar_agent_gateway_t2@agent-gateway-t2
+      - CLUSTER_HOSTS=serviceradar_web_ng@web-ng,serviceradar_agent_gateway@agent-gateway
       - ENABLE_TLS_DIST=true
       - SSL_DIST_OPTFILE=/etc/serviceradar/ssl_dist.conf
       - ELIXIR_ERL_OPTIONS=${ELIXIR_ERL_OPTIONS:-+fnu}
@@ -538,6 +535,7 @@ services:
       - NATS_TLS=true
       - NATS_SERVER_NAME=nats.serviceradar
       - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
+      - EVENT_WRITER_ENABLED=${EVENT_WRITER_ENABLED:-true}
       # StarRocks warehouse. Default off so Compose without --profile starrocks
       # keeps logs on CNPG. Set STARROCKS_ENABLED=true with that profile.
       - SERVICERADAR_STARROCKS_ENABLED=${STARROCKS_ENABLED:-false}
@@ -596,8 +594,11 @@ services:
     healthcheck:
       test:
         [
-          "CMD-SHELL",
-          "test -f /var/lib/serviceradar/migrations/complete && /app/bin/serviceradar_core_elx pid"
+          "CMD",
+          "/app/bin/serviceradar_core_elx",
+          "pid",
+          "--require-file",
+          "/var/lib/serviceradar/migrations/complete"
         ]
       interval: 30s
       timeout: 15s
@@ -669,6 +670,7 @@ services:
     volumes:
       - nats-data:/data
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - nats-platform-creds:/platform-creds
     depends_on:
       nats-creds-init:
         condition: service_completed_successfully
@@ -692,6 +694,7 @@ services:
             fi
           fi
           echo 'Prepared NATS resolver directory'
+          install -m 0644 /etc/serviceradar/creds/platform.creds /platform-creds/platform.creds
     restart: "no"
     networks:
       - serviceradar-net
@@ -738,7 +741,6 @@ services:
       - "50057:50057"
     volumes:
       - ./docker/compose/datasvc.mtls.json:/etc/serviceradar/datasvc.json:ro
-      - ./docker/compose/entrypoint-datasvc.sh:/usr/local/bin/entrypoint.sh:ro
       - cert-data:/etc/serviceradar/certs:ro
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
       - datasvc-data:/var/lib/serviceradar
@@ -753,7 +755,7 @@ services:
       nats:
         condition: service_started
     healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 50057"]
+      test: ["CMD", "/usr/local/bin/serviceradar-datasvc", "-healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -790,7 +792,7 @@ services:
       agent-gateway:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f serviceradar-agent"]
+      test: ["CMD", "/usr/local/lib/serviceradar/agent/serviceradar-agent-seed", "-healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 5
@@ -849,6 +851,8 @@ services:
         condition: service_completed_successfully
       core-elx:
         condition: service_healthy
+      nats:
+        condition: service_started
       log-collector:
         condition: service_started
     healthcheck:
@@ -1139,7 +1143,12 @@ services:
       - SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED=${SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED:-true}
       - SERVICERADAR_MCP_REFRESH_TTL_SECONDS=${SERVICERADAR_MCP_REFRESH_TTL_SECONDS:-28800}
       - SERVICERADAR_GATEWAY_ADDR=${SERVICERADAR_GATEWAY_ADDR:-${SERVICERADAR_HOST:-localhost}:50052}
+      - NATS_ENABLED=true
       - NATS_URL=${NATS_URL:-nats://nats:4222}
+      - NATS_TLS=true
+      - NATS_SERVER_NAME=nats.serviceradar
+      - NATS_CERT_NAME=web
+      - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
       - CORE_ADDRESS=${CORE_ADDRESS:-core-elx:50052}
       - SERVICERADAR_STARROCKS_ENABLED=${STARROCKS_ENABLED:-false}
       - SERVICERADAR_STARROCKS_FE_HTTP=${STARROCKS_FE_HTTP:-http://starrocks:8030}
@@ -1167,7 +1176,7 @@ services:
       - SERVICERADAR_STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}
       - CLUSTER_ENABLED=true
       - CLUSTER_STRATEGY=epmd
-      - CLUSTER_HOSTS=serviceradar_agent_gateway@agent-gateway,serviceradar_core@core-elx,serviceradar_agent_gateway_t2@agent-gateway-t2
+      - CLUSTER_HOSTS=serviceradar_agent_gateway@agent-gateway,serviceradar_core@core-elx
       - CLUSTER_TLS_ENABLED=true
       - SSL_DIST_OPTFILE=/etc/serviceradar/ssl_dist.conf
       - ELIXIR_ERL_OPTIONS=${ELIXIR_ERL_OPTIONS:-+fnu}
@@ -1225,6 +1234,7 @@ services:
       - ./docker/compose/ssl_dist.web.conf:/etc/serviceradar/ssl_dist.conf:ro
       - cloak-key:/etc/serviceradar/cloak:ro
       - cnpg-credentials:/etc/serviceradar/cnpg:ro
+      - nats-platform-creds:/etc/serviceradar/creds:ro
       - migrations-data:/var/lib/serviceradar/migrations:ro
       - plugin-packages:/var/lib/serviceradar/plugin-packages
       - ${DEVICE_ENRICHMENT_RULES_DIR_HOST:-./docker/compose/rules/device-enrichment}:/var/lib/serviceradar/rules/device-enrichment
@@ -1237,13 +1247,17 @@ services:
         condition: service_healthy
       core-elx:
         condition: service_healthy
+      nats:
+        condition: service_started
       log-collector:
         condition: service_started
     healthcheck:
       test:
         [
-          "CMD-SHELL",
-          "/app/bin/serviceradar_web_ng eval 'case :gen_tcp.connect(~c\"127.0.0.1\", 4000, [:binary, active: false], 2000) do {:ok, socket} -> :gen_tcp.close(socket); System.halt(0); other -> IO.inspect(other); System.halt(1) end'"
+          "CMD",
+          "/app/bin/serviceradar_web_ng",
+          "eval",
+          "case :gen_tcp.connect(~c\"127.0.0.1\", 4000, [:binary, active: false], 2000) do {:ok, socket} -> :gen_tcp.close(socket); System.halt(0); other -> IO.inspect(other); System.halt(1) end"
         ]
       interval: 30s
       timeout: 10s
@@ -1296,6 +1310,8 @@ volumes:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-data"
   nats-creds:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-creds"
+  nats-platform-creds:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-platform-creds"
   cloak-key:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_cloak-key"
   admin-creds:

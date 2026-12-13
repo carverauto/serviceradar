@@ -68,7 +68,8 @@ defmodule Palisade.RedirectOrigin do
   def validate_redirect_uri(_uri, _registered_uris, _opts), do: {:error, :invalid_redirect_uri}
 
   defp safe_relative_path?(target) when is_binary(target) do
-    not Regex.match?(@control_chars_regex, target) and
+    String.valid?(target) and
+      not Regex.match?(@control_chars_regex, target) and
       not String.contains?(target, "\\") and
       String.starts_with?(target, "/") and
       not String.starts_with?(target, "//") and
@@ -89,26 +90,30 @@ defmodule Palisade.RedirectOrigin do
   end
 
   defp parse_origin(origin) when is_binary(origin) do
-    if Regex.match?(@control_chars_regex, origin) or String.trim(origin) != origin do
-      :error
+    with true <- safe_uri_text?(origin),
+         %URI{
+           scheme: scheme,
+           host: host,
+           port: port,
+           userinfo: nil,
+           path: path,
+           query: nil,
+           fragment: nil
+         }
+         when is_binary(scheme) and is_binary(host) and host != "" and path in [nil, ""] <-
+           URI.parse(origin) do
+      normalize_origin(scheme, host, port)
     else
-      case URI.parse(origin) do
-        %URI{
-          scheme: scheme,
-          host: host,
-          port: port,
-          userinfo: nil,
-          path: path,
-          query: nil,
-          fragment: nil
-        }
-        when is_binary(scheme) and is_binary(host) and host != "" and path in [nil, ""] ->
-          normalize_origin(scheme, host, port)
-
-        _ ->
-          :error
-      end
+      _ -> :error
     end
+  end
+
+  defp safe_uri_text?(value) do
+    value != "" and
+      String.valid?(value) and
+      not Regex.match?(@control_chars_regex, value) and
+      not String.contains?(value, "\\") and
+      String.trim(value) == value
   end
 
   defp normalize_origin(scheme, host, port) do
@@ -139,10 +144,10 @@ defmodule Palisade.RedirectOrigin do
   defp put_normalized_origin(_entry, acc), do: acc
 
   defp parse_redirect_uri(uri) do
-    if uri == "" or Regex.match?(@control_chars_regex, uri) or String.trim(uri) != uri do
-      :error
-    else
+    if safe_uri_text?(uri) do
       parse_valid_redirect_uri(uri)
+    else
+      :error
     end
   end
 

@@ -14,15 +14,19 @@ defmodule ServiceRadarNVRClient.Wire do
   @max_archive_object 16_777_216
   @archive_objects ["descriptor.json", "init.mp4", "media.m4s"]
 
-  def header(
-        %{
-          "version" => 1,
-          "storage_id" => storage,
-          "recovery_generation" => generation,
-          "identity" => identity,
-          "clock_epoch" => epoch
-        } = header
-      ) do
+  def header(header) do
+    with {:ok, json} <- header_json(header), do: {:ok, <<byte_size(json)::32, json::binary>>}
+  end
+
+  defp header_json(
+         %{
+           "version" => 1,
+           "storage_id" => storage,
+           "recovery_generation" => generation,
+           "identity" => identity,
+           "clock_epoch" => epoch
+         } = header
+       ) do
     clock = %{
       "clock_epoch" => epoch,
       "timebase" => 90_000,
@@ -35,13 +39,13 @@ defmodule ServiceRadarNVRClient.Wire do
          true <- Descriptor.valid_identity?(Map.put(identity, "clock", clock)),
          {:ok, json} <- CanonicalJSON.encode(header),
          true <- byte_size(json) in 1..1024 do
-      {:ok, <<byte_size(json)::32, json::binary>>}
+      {:ok, json}
     else
       _ -> {:error, :invalid_ingest_header}
     end
   end
 
-  def header(_), do: {:error, :invalid_ingest_header}
+  defp header_json(_), do: {:error, :invalid_ingest_header}
 
   def unit(%{payload: bytes, sequence: sequence, pts: pts, dts: dts})
       when is_binary(bytes) and byte_size(bytes) in 1..1_048_576 and sequence in 0..18_446_744_073_709_551_615 and
@@ -130,6 +134,30 @@ defmodule ServiceRadarNVRClient.Wire do
          status: :reclaimed,
          reclaimed_at_ms: reclaimed_at
        }}
+    else
+      _ -> {:error, :outcome_unknown}
+    end
+  end
+
+  def recover_request(block_id, %{"identity" => identity} = header) do
+    with {:ok, json} <- header_json(header),
+         true <- Descriptor.block_key(identity) == block_id do
+      {:ok, json}
+    else
+      _ -> {:error, :invalid_recover_request}
+    end
+  end
+
+  def recover_request(_, _), do: {:error, :invalid_recover_request}
+
+  @recover_outcomes %{"sealed" => :sealed, "discarded" => :discarded}
+
+  def recover_receipt(bytes, block_id, %{"storage_id" => storage}) do
+    with {:ok, %{"version" => 1, "status" => status, "storage_id" => ^storage, "block_id" => ^block_id} = receipt} <-
+           Jason.decode(bytes),
+         4 <- map_size(receipt),
+         {:ok, outcome} <- Map.fetch(@recover_outcomes, status) do
+      {:ok, outcome}
     else
       _ -> {:error, :outcome_unknown}
     end

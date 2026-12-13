@@ -275,6 +275,7 @@ tests:
             matchLabels: {app: example-worker, app.kubernetes.io/part-of: serviceradar}
             matchExpressions:
               - {key: app, operator: NotIn, values: [serviceradar-archive-reader]}
+              - {key: serviceradar.io/dedicated-network-policy, operator: NotIn, values: ["true"]}
 
   - it: does not newly isolate web when the enabled general policy excludes it
     template: templates/archive-reader.yaml
@@ -304,6 +305,7 @@ tests:
             matchExpressions:
               - {key: app, operator: NotIn, values: [serviceradar-media-storage]}
               - {key: app, operator: NotIn, values: [serviceradar-archive-reader]}
+              - {key: serviceradar.io/dedicated-network-policy, operator: NotIn, values: ["true"]}
 
   - it: excludes both isolated services from Calico while allowing only web to call the reader
     template: templates/calico-network-policy.yaml
@@ -315,7 +317,7 @@ tests:
     asserts:
       - equal:
           path: spec.selector
-          value: "((all()) && app != 'serviceradar-media-storage') && app != 'serviceradar-archive-reader'"
+          value: "(((all()) && app != 'serviceradar-media-storage') && app != 'serviceradar-archive-reader') && serviceradar.io/dedicated-network-policy != 'true'"
       - equal:
           path: spec.egress[0]
           value:

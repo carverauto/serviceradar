@@ -315,6 +315,7 @@ defmodule ServiceRadar.Notifications.Transports.StreamTest do
 
       assert :ok =
                Stream.default_publish("notifications:stream", %{"alert_id" => "alert-1"},
+                 reconcile_stream: false,
                  request: fn _subject, _payload -> {:ok, %{"stream" => "N", "seq" => 1}} end,
                  pubsub: pubsub
                )
@@ -330,6 +331,7 @@ defmodule ServiceRadar.Notifications.Transports.StreamTest do
 
       assert {:error, _reason} =
                Stream.default_publish("notifications:stream", %{"alert_id" => "alert-1"},
+                 reconcile_stream: false,
                  request: fn _subject, _payload -> {:error, {:nats_not_connected, :down}} end,
                  pubsub: pubsub
                )
@@ -343,6 +345,7 @@ defmodule ServiceRadar.Notifications.Transports.StreamTest do
       # subscriber that missed the broadcast replays it from its cursor anyway.
       assert :ok =
                Stream.default_publish("notifications:stream", %{"alert_id" => "alert-1"},
+                 reconcile_stream: false,
                  request: fn _subject, _payload -> {:ok, %{"stream" => "N", "seq" => 1}} end,
                  pubsub: :"pubsub_not_running_#{System.unique_integer([:positive])}"
                )

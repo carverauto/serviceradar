@@ -89,6 +89,16 @@ const TOPOLOGY_VISUAL_PROFILES = {
   },
 }
 
+export function relationIsStale(relation) {
+  if (relation?.stale === true) return true
+  if (relation?.stale === false) return false
+  return relation?.details?.stale === true
+}
+
+export function inferredOnly(counts) {
+  return counts?.inferred > 0 && !Object.keys(counts).some(key => key !== "inferred" && counts[key] > 0)
+}
+
 function normalizeTopologyClass(value) {
   const normalized = String(value || "").trim().toLowerCase()
   if (normalized === "endpoint") return "endpoints"

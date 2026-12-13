@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
   attr :secrets, :list, required: true
   attr :focused_credential_id, :any, default: nil
   attr :integration_profiles, :map, required: true
+  attr :rule_methods, :map, default: %{}
   attr :usage_by_id, :any, required: true
 
   def credential_inventory_table(assigns) do
@@ -19,34 +20,30 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
       <div>
         <h2 class="text-base font-semibold">Reusable Credentials</h2>
         <p class="mt-1 text-sm text-sr-muted">
-          Shared credential metadata and live consumer links. Secret values are never shown.
+          Expand usage to see assignments. Profiles and jobs can use credentials directly.
         </p>
       </div>
 
-      <div class="overflow-hidden rounded-lg border border-sr-line bg-sr-surface">
-        <div class="sr-ui-table-shell">
-          <table class={ui_table_class(size: "sm")}>
+      <div class="rounded-lg border border-sr-line bg-sr-surface">
+        <div class="sr-credential-list">
+          <table class={ui_table_class(size: "sm", fixed: true)}>
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Provider</th>
-                <th>Type</th>
+                <th>Credential</th>
                 <th>Authentication</th>
-                <th>Public identity</th>
-                <th>Storage</th>
-                <th>Rotation</th>
+                <th class="w-32">Rotation</th>
                 <th>Usage</th>
-                <th class="text-right">Actions</th>
+                <th class="w-28 text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
               <tr :if={@loading?}>
-                <td colspan="9" class="py-8 text-center text-sm text-sr-muted">
+                <td colspan="5" class="py-8 text-center text-sm text-sr-muted">
                   Loading reusable credentials.
                 </td>
               </tr>
               <tr :if={!@loading? and @secrets == []}>
-                <td colspan="9" class="py-8 text-center text-sm text-sr-muted">
+                <td colspan="5" class="py-8 text-center text-sm text-sr-muted">
                   No reusable credentials found.
                 </td>
               </tr>
@@ -78,27 +75,43 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
                         Managed by ServiceRadar Cloud
                       </span>
                     </div>
+                    <div class="text-xs text-sr-muted">
+                      {provider_label(secret, @integration_profiles)}
+                    </div>
                     <div
                       :if={secret.description not in [nil, ""]}
-                      class="mt-0.5 max-w-72 truncate text-xs text-sr-muted"
+                      class="mt-0.5 text-xs text-sr-muted"
                     >
                       {secret.description}
                     </div>
                   </td>
-                  <td>{provider_label(secret, @integration_profiles)}</td>
-                  <td>{kind_label(secret.credential_kind)}</td>
-                  <td>{auth_method_label(secret, @integration_profiles)}</td>
-                  <td>{public_identity(secret)}</td>
-                  <td>{source_label(secret)}</td>
-                  <td>
+                  <td data-label="Authentication">
+                    {authentication_summary(secret, @integration_profiles)}
+                    <div :if={public_identity(secret) != "—"} class="text-xs text-sr-muted">
+                      <span class="sr-only">Public identity</span>
+                      {public_identity(secret)}
+                    </div>
+                  </td>
+                  <td data-label="Rotation">
                     <span class={[
                       "badge badge-sm",
                       rotation_badge_class(secret.rotation_state)
                     ]}>
                       {humanize(secret.rotation_state)}
                     </span>
+                    <div class="mt-1 text-xs text-sr-muted">{source_label(secret)}</div>
                   </td>
-                  <td>
+                  <td data-label="Usage">
+                    <.link
+                      :if={
+                        Map.has_key?(@rule_methods, secret.id) and not control_plane_managed?(secret)
+                      }
+                      id={"new-rule-for-#{secret.id}"}
+                      class="link block mb-1 text-xs"
+                      patch={~p"/settings/networks/credentials/new?credential_id=#{secret.id}"}
+                    >
+                      Create rule
+                    </.link>
                     <.credential_usage_summary
                       id={"credential-usage-#{secret.id}"}
                       usage={usage_for(@usage_by_id, secret.id)}
@@ -176,7 +189,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
       |> assign(:cloud_managed?, cloud_managed?)
 
     ~H"""
-    <div id={@id} class="min-w-44 text-sm space-y-0.5">
+    <div id={@id} class="min-w-0 text-sm space-y-0.5">
       <div
         :if={@cloud_managed?}
         data-role="credential-usage-cloud-managed"
@@ -202,7 +215,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
             >
               {summary}
             </summary>
-            <ul class="mt-2 min-w-64 space-y-1 rounded-sr-control border border-sr-line bg-sr-raised p-2 shadow-sr-raised">
+            <ul class="mt-2 min-w-0 space-y-1 rounded-sr-control border border-sr-line bg-sr-raised p-2 shadow-sr-raised">
               <li :for={consumer <- consumers}>
                 <.consumer_entry consumer={consumer} single?={false} />
               </li>
@@ -229,7 +242,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
     <%= if @path do %>
       <.link
         navigate={@path}
-        class="inline-flex rounded-sr-control px-2 py-1 text-sr-brand hover:bg-sr-subtle hover:text-sr-brand-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sr-focus"
+        class="inline-block max-w-full rounded-sr-control px-2 py-1 text-sr-brand hover:bg-sr-subtle hover:text-sr-brand-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sr-focus"
         aria-label={consumer_accessible_label(@consumer)}
       >
         <%= if @single? do %>
@@ -239,7 +252,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
         <% end %>
       </.link>
     <% else %>
-      <span class="inline-flex px-2 py-1 text-sr-ink">
+      <span class="inline-block max-w-full px-2 py-1 text-sr-ink">
         <span class="text-sr-muted">{@kind_label} ·</span>&nbsp;{@consumer.label}
       </span>
     <% end %>
@@ -421,6 +434,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
     """
   end
 
+  def unused?(secret, usage_by_id) do
+    not control_plane_managed?(secret) and
+      match?(%Result{status: :available, consumers: [], live_grants: []}, usage_for(usage_by_id, secret.id))
+  end
+
   defp usage_for(:unavailable, _secret_id), do: :unavailable
 
   defp usage_for(usage_by_id, secret_id) when is_map(usage_by_id) do
@@ -560,6 +578,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
       %{"label" => label} when is_binary(label) and label != "" -> label
       _ -> to_string(secret.provider)
     end
+  end
+
+  defp authentication_summary(secret, profiles) do
+    [kind_label(secret.credential_kind), auth_method_label(secret, profiles)]
+    |> Enum.reject(&(&1 == "—"))
+    |> Enum.uniq()
+    |> Enum.join(" · ")
   end
 
   defp auth_method_label(secret, integration_profiles) do

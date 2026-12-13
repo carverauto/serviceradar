@@ -11,8 +11,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
 
   @normalization_version 2
   @cve ~r/^CVE-\d{4}-\d{4,}$/
-  @sha256 ~r/^[0-9a-f]{64}$/
-  @uuid_v8 ~r/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   @canonical_author "Canonical Ltd."
   @validated_projection "ubuntu-v2"
 
@@ -35,6 +33,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   @max_references 8_192
   @max_qualifiers 64
   @max_projection_map_bytes 8_192
+  @min_int64 -9_223_372_036_854_775_808
+  @max_int64 9_223_372_036_854_775_807
   @max_product_set_members 65_536
   @max_product_set_canonical_bytes 16 * 1_024 * 1_024
   @max_product_depth 64
@@ -69,6 +69,35 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     source_package package_purl introduced_version fixed_version affected_versions
     justification status_text action_text fingerprint_aliases
   )
+  @coordinate_required ~w(coordinate_type value metadata)
+  @osv_validation_required ~w(ecosystem range_type event_cycle_count)
+  @osv_provenance_required ~w(
+    archive_sha256 source_document_sha256 explicit_source_versions
+    binary_correlations source_purl_repaired
+  )
+  @osv_provenance_optional ~w(raw_source_purl)
+  @vex_validation_required ~w(fingerprint_basis)
+  @vex_provenance_required ~w(
+    archive_sha256 source_document_sha256 logical_product_count unique_product_count
+  )
+  @fingerprint_basis_required ~w(
+    normalization_version document_context document_id document_author document_version
+    document_timestamp document_last_updated vulnerability_name vulnerability_id
+    vulnerability_description statement_version statement_timestamp
+    statement_last_updated action_statement_timestamp effective_timestamp status justification
+    status_notes action_statement impact_statement
+  )
+  @fingerprint_basis_optional ~w(vulnerability_aliases)
+
+  @advisory_allowed MapSet.new(@advisory_required ++ @advisory_optional)
+  @provenance_allowed MapSet.new(@provenance_required ++ @provenance_optional)
+  @product_allowed MapSet.new(@product_required ++ @product_optional)
+  @product_metadata_allowed MapSet.new(@product_metadata_required ++ @product_metadata_optional)
+  @assertion_allowed MapSet.new(@assertion_required ++ @assertion_optional)
+  @osv_provenance_allowed MapSet.new(@osv_provenance_required ++ @osv_provenance_optional)
+  @fingerprint_basis_allowed MapSet.new(
+                               @fingerprint_basis_required ++ @fingerprint_basis_optional
+                             )
 
   @not_affected_justifications ~w(
     component_not_present
@@ -78,8 +107,47 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     inline_mitigations_already_exist
   )
 
+  defmodule ValidationContext do
+    @moduledoc false
+    @enforce_keys [:products, :product_sets]
+    defstruct [:products, :product_sets]
+
+    @type t :: %__MODULE__{
+            products: :ets.tid(),
+            product_sets: :ets.tid()
+          }
+  end
+
   @spec normalization_version() :: pos_integer()
   def normalization_version, do: @normalization_version
+
+  @doc false
+  @spec new_validation_context() :: ValidationContext.t()
+  def new_validation_context do
+    %ValidationContext{
+      products: :ets.new(:ubuntu_known_products, [:set, :private]),
+      product_sets: :ets.new(:ubuntu_known_product_sets, [:set, :private])
+    }
+  end
+
+  @doc false
+  @spec release_validation_context(ValidationContext.t()) :: :ok
+  def release_validation_context(%ValidationContext{
+        products: products,
+        product_sets: product_sets
+      }) do
+    delete_ets_table(products)
+    delete_ets_table(product_sets)
+    :ok
+  end
+
+  @doc false
+  @spec known_product_count(ValidationContext.t()) :: non_neg_integer()
+  def known_product_count(%ValidationContext{products: table}), do: ets_size(table)
+
+  @doc false
+  @spec known_product_set_count(ValidationContext.t()) :: non_neg_integer()
+  def known_product_set_count(%ValidationContext{product_sets: table}), do: ets_size(table)
 
   @doc false
   @spec product_lookup_key(String.t(), String.t(), String.t(), String.t()) :: String.t()
@@ -98,24 +166,32 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
 
   @doc false
   @spec validate_record(map(), keyword()) ::
-          {:ok, map(), %{products: map(), product_sets: map()}, map()} | {:error, term()}
+          {:ok, map(), %{products: map(), product_sets: map()} | ValidationContext.t(), map()}
+          | {:error, term()}
   def validate_record(projected, opts \\ []) do
+    {known_products, known_product_sets, ets_context?} = validation_indexes(opts)
+
     result =
-      with :ok <- exact_shape(projected, @record_required, []),
+      with :ok <- exact_shape(projected, @record_required),
            :ok <- equal(projected["protocol_version"], @normalization_version, :protocol_version),
            {:ok, cve} <- cve(projected["cve_id"]),
            {:ok, provenance} <- validate_advisory(projected["advisory"], cve, opts),
            {:ok, coordinates} <- validate_coordinates(projected["coordinates"]),
-           {:ok, products, product_index} <-
-             validate_products(projected["products"], Keyword.get(opts, :known_products, %{})),
-           {:ok, product_sets, set_index} <-
+           {:ok, products, emitted_products} <-
+             validate_products(projected["products"], known_products),
+           {:ok, product_sets, emitted_sets} <-
              validate_product_sets(
                projected["product_sets"],
-               product_index,
-               Keyword.get(opts, :known_product_sets, %{})
+               {known_products, emitted_products},
+               known_product_sets
              ),
            {:ok, assertions, counters} <-
-             validate_assertions(projected["assertions"], cve, provenance, set_index),
+             validate_assertions(
+               projected["assertions"],
+               cve,
+               provenance,
+               {known_product_sets, emitted_sets}
+             ),
            :ok <- validate_cross_record(coordinates, assertions, provenance),
            :ok <- validate_projection_digest(projected),
            {:ok, _projection_digest_bytes} <- digest(projected["projection_digest"]) do
@@ -137,7 +213,14 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
           assertions: assertions
         }
 
-        validation_context = %{products: product_index, product_sets: set_index}
+        validation_context =
+          commit_validation_context(
+            ets_context?,
+            known_products,
+            emitted_products,
+            known_product_sets,
+            emitted_sets
+          )
 
         {:ok, record, validation_context,
          Map.merge(counters, %{
@@ -164,7 +247,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   end
 
   defp validate_advisory(advisory, cve, opts) do
-    with :ok <- exact_shape(advisory, @advisory_required, @advisory_optional),
+    with :ok <- exact_shape(advisory, @advisory_required, @advisory_allowed),
          :ok <- equal(advisory["source_object_id"], "UBUNTU-#{cve}", :source_object_id),
          :ok <- equal(advisory["advisory_id"], "UBUNTU-#{cve}", :advisory_id),
          :ok <- equal(advisory["cve_id"], cve, :advisory_cve_id),
@@ -194,7 +277,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   defp validate_provenance(provenance, opts) do
     source_digests = Keyword.get(opts, :source_digests, %{})
 
-    with :ok <- exact_shape(provenance, @provenance_required, @provenance_optional),
+    with :ok <- exact_shape(provenance, @provenance_required, @provenance_allowed),
          :ok <- bounded_map(provenance, @max_projection_map_bytes, :advisory_provenance),
          :ok <-
            equal(
@@ -260,7 +343,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   defp validate_coordinates(_), do: {:error, :coordinates}
 
   defp validate_coordinate(coordinate) do
-    with :ok <- exact_shape(coordinate, ~w(coordinate_type value metadata), []),
+    with :ok <- exact_shape(coordinate, @coordinate_required),
          :ok <- equal(coordinate["coordinate_type"], "purl", :coordinate_type),
          :ok <- equal(coordinate["metadata"], %{"namespace" => "ubuntu"}, :coordinate_metadata),
          {:ok, parsed} <- canonical_ubuntu_purl(coordinate["value"], require_version?: false),
@@ -283,7 +366,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     end
   end
 
-  defp validate_products(products, known) when is_list(products) and is_map(known) do
+  defp validate_products(products, known)
+       when is_list(products) and (is_map(known) or is_reference(known)) do
     with :ok <- sorted_unique_by(products, & &1["id"], :products),
          :ok <- validate_known_index(known, :known_products),
          {:ok, prepared} <- prepare_products(products),
@@ -291,7 +375,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
       emitted_index = Map.new(resolved, &{&1.id, &1.content_sha256})
 
       with :ok <- reject_collisions(emitted_index, known, :product_collision) do
-        {:ok, resolved, Map.merge(known, emitted_index)}
+        {:ok, resolved, emitted_index}
       end
     end
   end
@@ -301,7 +385,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   defp prepare_products(products) do
     products
     |> map_ok(fn product ->
-      with :ok <- exact_shape(product, @product_required, @product_optional),
+      with :ok <- exact_shape(product, @product_required, @product_allowed),
            :ok <- bounded_map(product["qualifiers"], @max_projection_map_bytes, :qualifiers),
            :ok <- condition(map_size(product["qualifiers"]) <= @max_qualifiers, :qualifier_count),
            :ok <- string_map(product["qualifiers"], :qualifiers),
@@ -309,7 +393,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
              exact_shape(
                product["metadata"],
                @product_metadata_required,
-               @product_metadata_optional
+               @product_metadata_allowed
              ),
            :ok <- bounded_map(product["metadata"], @max_projection_map_bytes, :product_metadata),
            :ok <- boolean(product["metadata"]["missing_release"], :missing_release),
@@ -488,18 +572,19 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     do: resolve_parent(nil, prepared, known, memo, trail, depth)
 
   defp resolve_parent(parent_id, prepared, known, memo, trail, depth) do
-    cond do
-      Map.has_key?(prepared, parent_id) ->
-        with {:ok, parent, next} <-
-               resolve_product(parent_id, prepared, known, memo, trail, depth + 1) do
-          {:ok, parent.digest, next}
-        end
+    if Map.has_key?(prepared, parent_id) do
+      with {:ok, parent, next} <-
+             resolve_product(parent_id, prepared, known, memo, trail, depth + 1) do
+        {:ok, parent.digest, next}
+      end
+    else
+      case known_fetch(known, parent_id) do
+        {:ok, digest_value} ->
+          with {:ok, digest_bytes} <- digest(digest_value), do: {:ok, digest_bytes, memo}
 
-      Map.has_key?(known, parent_id) ->
-        with {:ok, digest_bytes} <- digest(known[parent_id]), do: {:ok, digest_bytes, memo}
-
-      true ->
-        {:error, :missing_parent_product}
+        :error ->
+          {:error, :missing_parent_product}
+      end
     end
   end
 
@@ -551,20 +636,20 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   end
 
   defp validate_product_sets(sets, products, known)
-       when is_list(sets) and is_map(products) and is_map(known) do
+       when is_list(sets) and (is_map(known) or is_reference(known)) do
     with :ok <- sorted_unique_by(sets, & &1["id"], :product_sets),
          :ok <- validate_known_index(known, :known_product_sets),
          {:ok, mapped} <- map_ok(sets, &validate_product_set(&1, products)),
          emitted = Map.new(mapped, &{&1.id, &1.content_sha256}),
          :ok <- reject_collisions(emitted, known, :product_set_collision) do
-      {:ok, mapped, Map.merge(known, emitted)}
+      {:ok, mapped, emitted}
     end
   end
 
   defp validate_product_sets(_, _, _), do: {:error, :product_sets}
 
   defp validate_product_set(set, products) do
-    with :ok <- exact_shape(set, @set_required, []),
+    with :ok <- exact_shape(set, @set_required),
          {:ok, claimed_digest} <- digest(set["digest"]),
          {:ok, _id_bytes} <- uuid(set["id"]),
          :ok <- equal(set["normalization_version"], @normalization_version, :set_version),
@@ -598,10 +683,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   defp validate_product_ids(ids, products) when is_list(ids) do
     with :ok <- condition(ids != [], :empty_product_set),
          {:ok, decoded} <- map_ok(ids, &uuid/1),
-         :ok <- equal(decoded, Enum.sort(decoded), :product_id_order),
-         :ok <-
-           condition(length(decoded) == MapSet.size(MapSet.new(decoded)), :duplicate_product_id),
-         :ok <- each(ids, &condition(Map.has_key?(products, &1), :unknown_product_id)) do
+         :ok <- strictly_sorted_unique(decoded, :product_id_order, :duplicate_product_id),
+         :ok <- each(ids, &condition(overlay_member?(products, &1), :unknown_product_id)) do
       {:ok, decoded}
     end
   end
@@ -626,7 +709,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   defp validate_assertions(_, _, _, _), do: {:error, :assertions}
 
   defp validate_assertion(assertion, cve, provenance, sets) do
-    with :ok <- exact_shape(assertion, @assertion_required, @assertion_optional),
+    with :ok <- exact_shape(assertion, @assertion_required, @assertion_allowed),
          {:ok, _key_bytes} <- digest(assertion["assertion_key"]),
          :ok <- equal(assertion["cve_id"], cve, :assertion_cve),
          :ok <- equal(assertion["authority"], @canonical_author, :assertion_authority),
@@ -661,7 +744,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
       {ref, digest_value} when is_binary(ref) and is_binary(digest_value) ->
         with {:ok, _} <- uuid(ref),
              {:ok, digest_bytes} <- digest(digest_value),
-             :ok <- equal(Map.get(sets, ref), digest_value, :assertion_product_set) do
+             :ok <- equal(overlay_get(sets, ref), digest_value, :assertion_product_set) do
           {:ok, digest_bytes}
         end
 
@@ -682,15 +765,12 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     channel = optional_value(assertion["release_channel"])
     package_purl = optional_value(assertion["package_purl"])
 
-    with :ok <- exact_shape(validation, ~w(ecosystem range_type event_cycle_count), []),
+    with :ok <- exact_shape(validation, @osv_validation_required),
          :ok <-
            exact_shape(
              assertion_provenance,
-             ~w(
-             archive_sha256 source_document_sha256 explicit_source_versions
-             binary_correlations source_purl_repaired
-           ),
-             ~w(raw_source_purl)
+             @osv_provenance_required,
+             @osv_provenance_allowed
            ),
          :ok <- equal(assertion["authority"], @canonical_author, :osv_authority),
          :ok <- equal(assertion["disposition"], "affected", :osv_disposition),
@@ -754,13 +834,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
        ) do
     assertion_provenance = assertion["provenance"]
 
-    with :ok <- exact_shape(assertion["validation"], ~w(fingerprint_basis), []),
-         :ok <-
-           exact_shape(
-             assertion_provenance,
-             ~w(archive_sha256 source_document_sha256 logical_product_count unique_product_count),
-             []
-           ),
+    with :ok <- exact_shape(assertion["validation"], @vex_validation_required),
+         :ok <- exact_shape(assertion_provenance, @vex_provenance_required),
          :ok <- condition(not is_nil(set_digest), :vex_product_set),
          :ok <- equal(assertion["product_scope"], "exact_product_set", :vex_scope),
          :ok <-
@@ -855,15 +930,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     basis = assertion["validation"]["fingerprint_basis"]
     aliases = assertion["fingerprint_aliases"] || basis["vulnerability_aliases"] || []
 
-    required = ~w(
-      normalization_version document_context document_id document_author document_version
-      document_timestamp document_last_updated vulnerability_name vulnerability_id
-      vulnerability_description statement_version statement_timestamp
-      statement_last_updated action_statement_timestamp effective_timestamp status justification
-      status_notes action_statement impact_statement
-    )
-
-    with :ok <- exact_shape(basis, required, ~w(vulnerability_aliases)),
+    with :ok <- exact_shape(basis, @fingerprint_basis_required, @fingerprint_basis_allowed),
          :ok <- bounded_map(basis, @max_projection_map_bytes, :fingerprint_basis),
          :ok <- validate_alias_transport(assertion, basis, aliases),
          :ok <-
@@ -1211,7 +1278,62 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
 
   defp canonical_ubuntu_purl(_, _opts), do: {:error, :invalid_purl}
 
-  defp validate_known_index(index, label) do
+  defp validation_indexes(opts) do
+    case Keyword.get(opts, :validation_context) do
+      %ValidationContext{products: products, product_sets: product_sets} ->
+        {products, product_sets, true}
+
+      nil ->
+        {Keyword.get(opts, :known_products, %{}), Keyword.get(opts, :known_product_sets, %{}),
+         false}
+
+      _ ->
+        {:invalid, :invalid, false}
+    end
+  end
+
+  defp commit_validation_context(true, products_table, emitted_products, sets_table, emitted_sets) do
+    insert_ets_entries(products_table, emitted_products)
+    insert_ets_entries(sets_table, emitted_sets)
+    %ValidationContext{products: products_table, product_sets: sets_table}
+  end
+
+  defp commit_validation_context(
+         false,
+         known_products,
+         emitted_products,
+         known_sets,
+         emitted_sets
+       ) do
+    %{
+      products: Map.merge(known_products, emitted_products),
+      product_sets: Map.merge(known_sets, emitted_sets)
+    }
+  end
+
+  defp insert_ets_entries(_table, entries) when map_size(entries) == 0, do: :ok
+  defp insert_ets_entries(table, entries), do: :ets.insert(table, Map.to_list(entries))
+
+  defp delete_ets_table(table) do
+    :ets.delete(table)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp ets_size(table) do
+    case :ets.info(table, :size) do
+      size when is_integer(size) -> size
+      _ -> 0
+    end
+  end
+
+  # Entries in a ValidationContext ETS table are inserted exclusively by
+  # `commit_validation_context/5` after full record validation, so re-scanning
+  # the entire accumulated index on every CVE would be O(N^2) over the corpus.
+  defp validate_known_index(table, _label) when is_reference(table), do: :ok
+
+  defp validate_known_index(index, label) when is_map(index) do
     each(index, fn {id, digest_value} ->
       with {:ok, _} <- uuid(id),
            {:ok, _} <- digest(digest_value) do
@@ -1222,9 +1344,38 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     end)
   end
 
+  defp known_fetch(index, key) when is_map(index), do: Map.fetch(index, key)
+
+  defp known_fetch(table, key) when is_reference(table) do
+    case :ets.lookup(table, key) do
+      [{^key, value}] -> {:ok, value}
+      [] -> :error
+    end
+  end
+
+  defp known_member?(index, key) when is_map(index), do: Map.has_key?(index, key)
+  defp known_member?(table, key) when is_reference(table), do: :ets.member(table, key)
+
+  defp overlay_member?({known, emitted}, key) do
+    Map.has_key?(emitted, key) or known_member?(known, key)
+  end
+
+  defp overlay_get({known, emitted}, key) do
+    case Map.fetch(emitted, key) do
+      {:ok, value} ->
+        value
+
+      :error ->
+        case known_fetch(known, key) do
+          {:ok, value} -> value
+          :error -> nil
+        end
+    end
+  end
+
   defp reject_collisions(left, right, label) do
     each(left, fn {id, digest_value} ->
-      case Map.fetch(right, id) do
+      case known_fetch(right, id) do
         :error -> :ok
         {:ok, ^digest_value} -> :ok
         {:ok, _} -> {:error, label}
@@ -1232,19 +1383,29 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     end)
   end
 
-  defp exact_shape(map, required, optional) when is_map(map) do
-    keys = Map.keys(map)
-    allowed = MapSet.new(required ++ optional)
+  defp exact_shape(map, required) when is_map(map) do
+    if Enum.all?(required, &Map.has_key?(map, &1)) do
+      if map_size(map) == length(required) do
+        :ok
+      else
+        {:error, {:unknown_keys, Map.keys(map) -- required}}
+      end
+    else
+      {:error, {:missing_keys, required -- Map.keys(map)}}
+    end
+  end
 
-    with :ok <-
-           condition(
-             Enum.all?(required, &Map.has_key?(map, &1)),
-             {:missing_keys, required -- keys}
-           ) do
-      condition(
-        Enum.all?(keys, &MapSet.member?(allowed, &1)),
-        {:unknown_keys, keys -- MapSet.to_list(allowed)}
-      )
+  defp exact_shape(_, _), do: {:error, :expected_object}
+
+  defp exact_shape(map, required, %MapSet{} = allowed) when is_map(map) do
+    if Enum.all?(required, &Map.has_key?(map, &1)) do
+      if Enum.all?(map, fn {key, _value} -> MapSet.member?(allowed, key) end) do
+        :ok
+      else
+        {:error, {:unknown_keys, Map.keys(map) -- MapSet.to_list(allowed)}}
+      end
+    else
+      {:error, {:missing_keys, required -- Map.keys(map)}}
     end
   end
 
@@ -1274,17 +1435,45 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   end
 
   defp sorted_unique_by(values, function, label) when is_list(values) do
-    projected = Enum.map(values, function)
+    check_sorted_unique_by(values, function, :start, label)
+  end
 
-    with :ok <- condition(Enum.all?(projected, &is_binary/1), label),
-         :ok <- equal(projected, Enum.sort(projected), label) do
-      condition(length(projected) == MapSet.size(MapSet.new(projected)), label)
+  defp check_sorted_unique_by([], _function, _prev, _label), do: :ok
+
+  defp check_sorted_unique_by([head | tail], function, prev, label) do
+    key = function.(head)
+
+    cond do
+      not is_binary(key) -> {:error, label}
+      prev == :start -> check_sorted_unique_by(tail, function, key, label)
+      prev < key -> check_sorted_unique_by(tail, function, key, label)
+      true -> {:error, label}
     end
   end
 
   defp sorted_unique(values, label) do
-    with :ok <- equal(values, Enum.sort(values), label) do
-      condition(length(values) == MapSet.size(MapSet.new(values)), label)
+    strictly_sorted_unique(values, label, label)
+  end
+
+  # Single-pass O(N) check that matches Enum.sort/1 + MapSet uniqueness with
+  # identical error precedence (out-of-order takes precedence over duplicate).
+  defp strictly_sorted_unique([], _order_label, _dup_label), do: :ok
+  defp strictly_sorted_unique([_single], _order_label, _dup_label), do: :ok
+
+  defp strictly_sorted_unique([head | tail], order_label, dup_label) do
+    do_strictly_sorted_unique(tail, head, false, order_label, dup_label)
+  end
+
+  defp do_strictly_sorted_unique([], _prev, false, _order_label, _dup_label), do: :ok
+
+  defp do_strictly_sorted_unique([], _prev, true, _order_label, dup_label),
+    do: {:error, dup_label}
+
+  defp do_strictly_sorted_unique([curr | rest], prev, dup?, order_label, dup_label) do
+    cond do
+      curr < prev -> {:error, order_label}
+      curr == prev -> do_strictly_sorted_unique(rest, curr, true, order_label, dup_label)
+      true -> do_strictly_sorted_unique(rest, curr, dup?, order_label, dup_label)
     end
   end
 
@@ -1301,12 +1490,49 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   defp string_map(_, label), do: {:error, label}
 
   defp bounded_map(value, cap, label) when is_map(value) do
-    condition(byte_size(Jason.encode!(value)) <= cap, label)
+    case fast_flat_json_upper_bound(value, cap) do
+      :ok -> :ok
+      :check -> condition(byte_size(Jason.encode!(value)) <= cap, label)
+    end
   rescue
     _ -> {:error, label}
   end
 
   defp bounded_map(_, _, label), do: {:error, label}
+
+  # Conservative worst-case UTF-8/JSON byte upper bound for flat primitive maps.
+  # Every byte in a JSON string encodes to at most 6 bytes (\u00xx), so if this
+  # upper bound fits within `cap` then Jason.encode!/1 is guaranteed to fit too.
+  defp fast_flat_json_upper_bound(map, cap) do
+    map
+    |> Enum.reduce_while(2, fn {key, item}, acc ->
+      with true <- is_binary(key) and String.valid?(key),
+           {:ok, item_bound} <- fast_scalar_json_bound(item),
+           next = acc + 6 * byte_size(key) + 4 + item_bound,
+           true <- next <= cap do
+        {:cont, next}
+      else
+        _ -> {:halt, :check}
+      end
+    end)
+    |> case do
+      bound when is_integer(bound) and bound <= cap -> :ok
+      _ -> :check
+    end
+  end
+
+  defp fast_scalar_json_bound(value) when is_binary(value) do
+    if String.valid?(value), do: {:ok, 6 * byte_size(value) + 2}, else: :check
+  end
+
+  defp fast_scalar_json_bound(value) when is_boolean(value) or is_nil(value), do: {:ok, 5}
+
+  defp fast_scalar_json_bound(value)
+       when is_integer(value) and value >= @min_int64 and value <= @max_int64, do: {:ok, 21}
+
+  defp fast_scalar_json_bound([]), do: {:ok, 2}
+  defp fast_scalar_json_bound(value) when value == %{}, do: {:ok, 2}
+  defp fast_scalar_json_bound(_), do: :check
 
   defp cve(value) when is_binary(value) do
     if Regex.match?(@cve, value), do: {:ok, value}, else: {:error, :cve_id}
@@ -1314,11 +1540,10 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
 
   defp cve(_), do: {:error, :cve_id}
 
-  defp digest(value) when is_binary(value) do
-    if Regex.match?(@sha256, value) do
-      {:ok, Base.decode16!(value, case: :lower)}
-    else
-      {:error, :sha256}
+  defp digest(value) when is_binary(value) and byte_size(value) == 64 do
+    case Base.decode16(value, case: :lower) do
+      {:ok, decoded} -> {:ok, decoded}
+      :error -> {:error, :sha256}
     end
   end
 
@@ -1328,11 +1553,16 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   defp optional_digest_bytes(""), do: {:ok, nil}
   defp optional_digest_bytes(value), do: digest(value)
 
-  defp uuid(value) when is_binary(value) do
-    if Regex.match?(@uuid_v8, value) do
-      {:ok, value |> String.replace("-", "") |> Base.decode16!(case: :lower)}
-    else
-      {:error, :uuid}
+  defp uuid(
+         <<a::binary-size(8), "-", b::binary-size(4), "-", "8", c::binary-size(3), "-", d::8,
+           e::binary-size(3), "-", f::binary-size(12)>>
+       )
+       when d in [?8, ?9, ?a, ?b] do
+    case Base.decode16(<<a::binary, b::binary, ?8, c::binary, d, e::binary, f::binary>>,
+           case: :lower
+         ) do
+      {:ok, decoded} -> {:ok, decoded}
+      :error -> {:error, :uuid}
     end
   end
 

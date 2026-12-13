@@ -25,7 +25,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperParams do
   def normalize_unifi_params(params) do
     params
     |> normalize_boolean("insecure_skip_verify")
-    |> drop_blank(~w(api_key))
+    |> Map.take(~w(name base_url insecure_skip_verify credential_secret_id))
+    |> blank_to_nil("credential_secret_id")
   end
 
   def normalize_mikrotik_params(params) do

@@ -40,7 +40,7 @@ init_compose_database() {
     chown -R postgres:postgres "$DATA_DIR"
   fi
 
-  call_as_postgres initdb -D "$DATA_DIR" --username="$postgres_user" --pwfile="$password_file"
+  call_as_postgres initdb -D "$DATA_DIR" --username="$postgres_user" --pwfile="$password_file" --encoding=UTF8 --locale=C.UTF-8
 
   call_as_postgres pg_ctl -D "$DATA_DIR" -w \
     -o "-c listen_addresses='' -c shared_preload_libraries=timescaledb,age" \

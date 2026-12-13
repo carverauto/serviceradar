@@ -92,6 +92,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
     |> assign(:show_mapper_form, nil)
     |> assign(:mapper_job, nil)
     |> assign(:mapper_form, nil)
+    |> assign(:mapper_unifi_credential_options, [])
     |> assign(:mapper_snmp_credential_options, [])
     |> assign(:mapper_seeds_text, "")
     |> assign(:mapper_unifi_form, empty_unifi_form())
@@ -127,6 +128,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
     |> assign(:show_mapper_form, :new_mapper_job)
     |> assign(:mapper_job, nil)
     |> assign(:mapper_form, to_form(defaults, as: :mapper_job))
+    |> assign(:mapper_unifi_credential_options, mapper_unifi_credential_options(scope, nil))
     |> assign(:mapper_snmp_credential_options, mapper_snmp_credential_options(scope))
     |> assign(:mapper_seeds_text, "")
     |> assign(:mapper_unifi_form, empty_unifi_form())
@@ -163,6 +165,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
           mapper_snmp_credential_options(scope, job.snmp_credential_secret_id)
         )
         |> assign(:mapper_seeds_text, seeds_to_text(job.seeds || []))
+        |> assign(
+          :mapper_unifi_credential_options,
+          mapper_unifi_credential_options(scope, unifi_form.params["credential_secret_id"])
+        )
         |> assign(:mapper_unifi_form, unifi_form)
         |> assign(:mapper_unifi_present, unifi_present)
         |> assign(:mapper_mikrotik_form, mikrotik_form)

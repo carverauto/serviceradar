@@ -70,10 +70,20 @@ defmodule Palisade.OIDC.Discovery do
   @doc false
   @spec ensure_discovery_suffix(String.t()) :: String.t()
   def ensure_discovery_suffix(url) when is_binary(url) do
-    if String.ends_with?(url, @discovery_suffix) do
-      url
-    else
-      String.trim_trailing(url, "/") <> @discovery_suffix
+    case URI.parse(url) do
+      %URI{scheme: scheme, host: host, path: path} = uri
+      when is_binary(scheme) and is_binary(host) and host != "" ->
+        current_path = path || ""
+
+        if String.ends_with?(current_path, @discovery_suffix) do
+          url
+        else
+          new_path = String.trim_trailing(current_path, "/") <> @discovery_suffix
+          URI.to_string(%{uri | path: new_path})
+        end
+
+      _ ->
+        url
     end
   end
 
@@ -141,8 +151,9 @@ defmodule Palisade.OIDC.Discovery do
   end
 
   defp do_fetch(url, fetch_opts, opts) do
-    if Keyword.get(opts, :allow_insecure_http_local, false) and loopback_http_url?(url) do
-      Req.get(url, Keyword.merge([redirect: false, retry: false], fetch_opts))
+    if Keyword.get(opts, :allow_insecure_http_local, false) and
+         match?({:ok, _}, OutboundURLPolicy.validate_loopback_http_url(url)) do
+      OutboundFetch.local_request(:get, url, fetch_opts)
     else
       OutboundFetch.get(url, fetch_opts)
     end
@@ -184,8 +195,9 @@ defmodule Palisade.OIDC.Discovery do
   end
 
   defp validate_url(url, opts) when is_binary(url) do
-    if Keyword.get(opts, :allow_insecure_http_local, false) and loopback_http_url?(url) do
-      {:ok, URI.parse(url)}
+    if Keyword.get(opts, :allow_insecure_http_local, false) and
+         match?({:ok, _}, OutboundURLPolicy.validate_loopback_http_url(url)) do
+      OutboundURLPolicy.validate_loopback_http_url(url)
     else
       policy_opts = Keyword.take(opts, [:allowed_ports])
       OutboundURLPolicy.validate_https_public_url(url, policy_opts)
@@ -193,13 +205,6 @@ defmodule Palisade.OIDC.Discovery do
   end
 
   defp validate_url(_url, _opts), do: {:error, :invalid_url}
-
-  defp loopback_http_url?(url) when is_binary(url) do
-    case URI.parse(url) do
-      %URI{scheme: "http", host: host} when host in ["127.0.0.1", "localhost", "::1"] -> true
-      _ -> false
-    end
-  end
 
   defp cache_get(table, url) do
     case :ets.lookup(table, {:oidc_discovery, url}) do

@@ -264,9 +264,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
           id="recording-local-retention-notice"
           class="rounded-lg border border-sr-line bg-sr-subtle/40 p-3 text-xs text-sr-muted"
         >
-          <strong class="text-sr-ink">Local retention and capacity eviction are not yet enforced:</strong>
-          local blocks are not reclaimed by byte budget or maximum local age, and new bounded captures
-          are refused when recorder spool capacity is exhausted.
+          <strong class="text-sr-ink">A full recorder removes the oldest recordings it may remove first.</strong>
+          This includes recordings whose archived copy was already overwritten or has expired, so the
+          recorder's copy can be the last one. Archived recordings past the maximum local age are
+          removed too. Recordings that were never meant to be archived are removed only when the
+          local-only policy is to overwrite, or when they pass the local-only maximum age. Recordings
+          on hold stay, and recording stops when nothing can be removed.
         </div>
       </section>
 
@@ -1598,11 +1601,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
           </.ui_badge>
         </div>
         <p class="text-xs text-sr-muted">
-          Retention settings saved below persist in CNPG (<code class="font-mono">platform.camera_recording_archive_settings</code>)
-          and drive live usage and window projections today. Automatic background eviction and deletion
-          jobs (<code class="font-mono">LocalRetentionJob</code>, <code class="font-mono">ArchiveRetentionJob</code>, and the self-hosted object reaper, which
-          remains behind a disabled flag with alerts only in Phase 1) activate once block cataloging
-          and reconciliation land.
+          Settings saved below take effect within minutes. Archived recordings past their retention
+          are deleted for good, and so are the oldest ones when the archive nears its limit and the
+          policy is to overwrite. Recordings on hold are kept. Deleting archived recordings needs a
+          delete credential.
         </p>
       </section>
 
@@ -1613,7 +1615,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         class="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-sr-ink space-y-1"
       >
         <p class="font-semibold">
-          Non-reapable bytes (held archive copies and uploads in flight) have reached object high water — new archive uploads pause until holds are released or the budget is raised
+          Non-reapable bytes (held archive copies and others that cannot be deleted) have reached object high water — new archive uploads pause until holds are released or the budget is raised
         </p>
         <p class="text-sr-muted">
           Non-reapable object bytes (<span class="font-mono text-sr-ink">{format_bytes(@holds_view.non_reapable_bytes)}</span>,
@@ -2614,16 +2616,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       </div>
 
       <p
-        :if={!@entitlement_applied?}
-        id="retention-reaper-flag-notice"
-        class="rounded-lg border border-sr-line bg-sr-subtle/40 p-3 text-xs text-sr-muted"
-      >
-        <strong class="text-sr-ink">Self-hosted Phase 1 reaper notice:</strong>
-        the self-hosted object budget computes effective retention and raises capacity alerts only
-        while the object reaper flag remains disabled.
-      </p>
-
-      <p
         :if={!@entitlement_applied? && @persisted_cap && @confirmed_by}
         id="retention-object-capacity-confirmed-audit"
         class="text-xs text-sr-muted"
@@ -3210,7 +3202,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       if is_integer(saved_days) and form["archive_retention_mode"] == "limited" and
            String.trim(draft_days || "") != "" and
            match?({n, ""} when n < saved_days, Integer.parse(String.trim(draft_days))) do
-        " (shortens saved #{saved_days}-day archive retention; older archive copies become eligible once ArchiveRetentionJob activates)"
+        " (shorter than the saved #{saved_days}-day archive retention: archived copies older than the new limit are permanently deleted starting with the next pass, within minutes, when a delete credential is selected; without one nothing is deleted)"
       else
         ""
       end

@@ -115,6 +115,8 @@ type PushLoop struct {
 	statusHeartbeatConfigured  bool
 	lastStatusPush             time.Time
 	lastStatusSignature        string
+	lastGatewayPush            time.Time
+	heartbeatWakeCh            chan struct{}
 	syncRuntime                *SyncRuntime
 	mtrState                   *mtrCheckerState
 	mtrOnDemandSem             chan struct{}
@@ -204,11 +206,10 @@ type PushLoop struct {
 	managedLocalNATSRunning atomic.Bool //nolint:unused,nolintlint // used on linux only
 
 	hostNetworkVisibilitySupported func() bool
-	systemdUpdaterSupportedFunc    func() (bool, bool)
+	systemdUpdaterSupportedFunc    func() systemdUpdaterSupport
 	systemdUpdaterProbeMu          sync.Mutex
-	systemdUpdaterSupported        bool
-	systemdUpdaterProbed           bool
-	uninstallSystemdAddonUnits     func(context.Context, []string) error
+	systemdUpdaterProbe            systemdUpdaterProbeCache
+	addonHost                      systemdAddonHost
 	hostInventory                  func() []hostInterface
 	hostTLSFingerprints            func() []*proto.HostTlsFingerprint
 
@@ -228,10 +229,11 @@ type PushLoop struct {
 	controlSender    *controlStreamSender
 	addonReconcileMu sync.Mutex
 
-	systemdAddonsMu        sync.Mutex
-	systemdRehydrateOnce   sync.Once
-	installedSystemdAddons map[string][]string // systemd-supervised addon id -> installed unit names
-	readSystemdUnitStatus  func(string) systemdUnitStatus
+	systemdAddonsMu         sync.Mutex
+	systemdUnitsEstablished bool
+	installedSystemdAddons  map[string]addonUnitInventory // systemd-supervised addon id -> installed unit record
+	installingSystemdAddons map[string]struct{}           // systemd-supervised addon ids with an install in progress
+	readSystemdUnitStatus   func(string) systemdUnitStatus
 
 	ephemeralHelpersMu        sync.Mutex
 	availableEphemeralHelpers map[string]string // ephemeral-helper addon id -> resolved staged binary path
@@ -249,12 +251,13 @@ type PushLoop struct {
 
 // Default intervals
 const (
-	defaultPushInterval            = 30 * time.Second
-	defaultConfigPollInterval      = 60 * time.Second
-	defaultEnrollRetryDelay        = 2 * time.Second
-	maxEnrollRetryDelay            = 30 * time.Second
-	defaultStatusHeartbeatInterval = 5 * time.Minute
-	rdpAdapterAddonID              = "rdp"
+	defaultPushInterval             = 30 * time.Second
+	defaultConfigPollInterval       = 60 * time.Second
+	defaultEnrollRetryDelay         = 2 * time.Second
+	maxEnrollRetryDelay             = 30 * time.Second
+	defaultStatusHeartbeatInterval  = 5 * time.Minute
+	defaultLivenessHeartbeatTimeout = 10 * time.Second
+	rdpAdapterAddonID               = "rdp"
 )
 
 func gatewayIDFromClient(gateway *agentgateway.GatewayClient) string {
@@ -266,6 +269,15 @@ func gatewayIDFromClient(gateway *agentgateway.GatewayClient) string {
 
 // NewPushLoop creates a new push loop.
 func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval time.Duration, log logger.Logger) *PushLoop {
+	return newPushLoop(server, gateway, interval, log, systemdAddonHost{
+		unitDir:     defaultSystemdUnitDir,
+		install:     installStagedAddonSystemdUnitsViaUpdater,
+		uninstall:   uninstallAddonSystemdUnitsViaUpdater,
+		activeState: readSystemdUnitActiveState,
+	})
+}
+
+func newPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval time.Duration, log logger.Logger, host systemdAddonHost) *PushLoop {
 	if interval <= 0 {
 		interval = defaultPushInterval
 	}
@@ -284,6 +296,9 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 		}
 
 		return pluginManager.OpenCameraRelayStream(ctx, spec.PluginAssignmentID, spec)
+	}
+	if server != nil && server.addonManager != nil {
+		cameraRelayManager.digests = server.addonManager
 	}
 	cameraRelayManager.sourceResolver = func(ctx context.Context, resolver cameraRelaySourceResolver) (string, error) {
 		server.mu.RLock()
@@ -319,6 +334,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 		logger:                         log,
 		done:                           make(chan struct{}),
 		stopCh:                         make(chan struct{}),
+		heartbeatWakeCh:                make(chan struct{}, 1),
 		configPollInterval:             defaultConfigPollInterval,
 		icmpChecks:                     make(map[string]*icmpCheckConfig),
 		icmpLastRun:                    make(map[string]time.Time),
@@ -334,7 +350,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 		remoteConsoleManager:           remoteConsoleManager,
 		readSystemdUnitStatus:          readSystemdUnitStatusDefault,
 		hostNetworkVisibilitySupported: runtimeSupportsHostNetworkVisibility,
-		uninstallSystemdAddonUnits:     uninstallAddonSystemdUnitsViaUpdater,
+		addonHost:                      host,
 		hostInventory:                  defaultHostInventory,
 		hostTLSFingerprints:            defaultHostTLSFingerprints,
 	}
@@ -344,7 +360,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 	// server construction, before the push loop exists; hand them the edge
 	// spool target now that it does.
 	if server != nil {
-		bindAddonOtlpRelayEdge(server, pushLoop)
+		bindAddonRelayEdges(server, pushLoop)
 		pushLoop.ensureNetperfService()
 	}
 
@@ -519,7 +535,14 @@ func (p *PushLoop) Start(ctx context.Context) error {
 	p.cancelMu.Lock()
 	p.cancel = cancel
 	p.cancelMu.Unlock()
-	defer cancel()
+	hbDone := make(chan struct{})
+	hbStarted := false
+	defer func() {
+		cancel()
+		if hbStarted {
+			<-hbDone
+		}
+	}()
 
 	p.stateMu.Lock()
 	p.started = true
@@ -549,7 +572,12 @@ func (p *PushLoop) Start(ctx context.Context) error {
 		}
 	}
 
-	// Start config polling in a separate goroutine
+	// Start config polling and independent liveness heartbeat in separate goroutines.
+	hbStarted = true
+	go func() {
+		defer close(hbDone)
+		p.heartbeatLoop(runCtx)
+	}()
 	go p.configPollLoop(runCtx)
 	go p.superviseControlStreamLoop(runCtx)
 	go p.monitorReleaseActivation(runCtx)
@@ -574,7 +602,15 @@ func (p *PushLoop) Start(ctx context.Context) error {
 		case <-timer.C:
 			if p.isEnrolled() {
 				// Normal operation: push status
+				pushStart := time.Now()
 				p.pushStatus(runCtx)
+				if pushElapsed, interval := time.Since(pushStart), p.getInterval(); interval > 0 && pushElapsed > interval {
+					p.logger.Warn().
+						Dur("push_duration", pushElapsed).
+						Dur("interval", interval).
+						Dur("push_lag", pushElapsed-interval).
+						Msg("Push cycle exceeded heartbeat interval; push path is lagging")
+				}
 			} else {
 				// Not enrolled: attempt to connect and enroll
 				p.attemptConnectionAndEnrollment(runCtx)

@@ -113,7 +113,7 @@ func TestSelectSourceIPSkipsDockerBridgeAndOverlayInterfacesWhenFallingBack(t *t
 		t.Fatalf("selectHostIdentity(configured) MACs = %v, want [02:42:00:00:00:02]", pinnedMACs)
 	}
 
-	loop := NewPushLoop(&Server{config: &ServerConfig{HostIP: "203.0.113.9"}}, nil, 0, logger.NewTestLogger())
+	loop := newTestPushLoop(t, &Server{config: &ServerConfig{HostIP: "203.0.113.9"}}, nil, 0, logger.NewTestLogger())
 	loop.hostInventory = func() []hostInterface { return interfaces }
 	if got := loop.getSourceIP(); got != hostNICIP {
 		t.Fatalf("getSourceIP() = %q, want 192.0.2.20 instead of container bridge", got)
@@ -175,7 +175,7 @@ func TestStampCollectorIPIgnoresAPinThatIsNotOnAnyLocalInterface(t *testing.T) {
 	// local address on the machine running this test.
 	const stalePin = "203.0.113.9"
 
-	pl := NewPushLoop(&Server{config: &ServerConfig{HostIP: stalePin}}, nil, 0, logger.NewTestLogger())
+	pl := newTestPushLoop(t, &Server{config: &ServerConfig{HostIP: stalePin}}, nil, 0, logger.NewTestLogger())
 	cfg := &netprobepb.VisibilityAgentConfig{}
 
 	pl.stampCollectorIP(cfg)
@@ -192,7 +192,7 @@ func TestStampCollectorIPIgnoresAPinThatIsNotOnAnyLocalInterface(t *testing.T) {
 // A nil config must not panic: applyVisibilityConfig reaches this with whatever
 // the gateway parse produced.
 func TestStampCollectorIPToleratesNilConfig(t *testing.T) {
-	pl := NewPushLoop(&Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
+	pl := newTestPushLoop(t, &Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
 
 	pl.stampCollectorIP(nil)
 }

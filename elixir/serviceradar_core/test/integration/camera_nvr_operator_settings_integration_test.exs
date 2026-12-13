@@ -7,8 +7,10 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
+  alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.ArchiveCredentialResolver
   alias ServiceRadar.Camera.ArchiveDestinations
+  alias ServiceRadar.Camera.ArchiveRetention
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.CloudArchiveCredentials
@@ -722,7 +724,7 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     # third binding on a DIFFERENT bucket, activate the second same-bucket binding, and verify:
     # 1. freeze_and_catalog/6 assigns archive_state = :pending with active_archive_binding_id
     #    for local_and_archive policies, and :not_required for local_only policies (PD8);
-    # 2. usage_summary/1 sums retained + in-flight bytes across BOTH same-bucket bindings and
+    # 2. usage_summary/1 sums retained bytes across BOTH same-bucket bindings, queued uploads apart, and
     #    reports the different bucket separately in other_buckets / other_buckets_used_bytes.
     {:ok, same_bucket_v2} =
       ArchiveDestinations.register_operator(
@@ -850,8 +852,8 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     assert {:ok, multi_summary} = RetentionCalculator.usage_summary(actor: recording_only)
     assert multi_summary.archive.same_bucket_binding_count == 2
     assert multi_summary.archive.uploads_in_flight_bytes == 3
-    # Old generation same-bucket receipts (7,864,320) + new generation pending upload (3)
-    assert multi_summary.archive.archive_used_bytes == 7_864_323
+    # Old generation same-bucket receipts; the new generation's pending upload is reported apart
+    assert multi_summary.archive.archive_used_bytes == 7_864_320
     assert multi_summary.archive.other_buckets_count == 1
     assert multi_summary.archive.other_buckets_used_bytes == 3_145_728
 
@@ -1514,14 +1516,25 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
              )
 
     check_name = "nvr.#{storage_id}.archive_backlog_age"
+    busy_check = "nvr.#{storage_id}.example_busy_check"
     :ok = TripwireHealth.record(check_name, false, %{"severity" => "warning"})
 
     on_exit(fn ->
       Repo.query!(
-        "DELETE FROM platform.health_events WHERE entity_type = 'core' AND entity_id = $1",
-        [check_name]
+        "DELETE FROM platform.health_events WHERE entity_type = 'core' AND entity_id = ANY($1)",
+        [[check_name, busy_check]]
       )
     end)
+
+    # An active warning stays listed however often another check changes later.
+    Repo.query!(
+      """
+      INSERT INTO platform.health_events (entity_type, entity_id, old_state, new_state, recorded_at)
+      SELECT 'core', $1, 'healthy', 'healthy', now() AT TIME ZONE 'UTC'
+      FROM generate_series(1, 600)
+      """,
+      [busy_check]
+    )
 
     assert {:ok, health} =
              RecordingHealth.summary(
@@ -2231,17 +2244,27 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
 
     assert {true, :recording_suspended} = StorageEntitlements.archive_uploads_held?()
 
-    # Under suspension, C3a reaper STILL runs, reaps e1_ver archive copy (recording entitlement:12),
-    # keeps e1_ver.local_state == :present, and preserves held e2_ver!
-    assert {:ok, reap_res} =
-             StorageEntitlements.reap_object_capacity(
-               now: now,
-               complete_deletion?: true
-             )
+    # Under suspension the space limit still applies: the oldest unheld copy goes,
+    # its local copy stays, and the held copy stays.
+    {:ok, settings} = RecordingArchiveSettings.get_settings(actor: system_actor)
+    entitlement = StorageEntitlements.effective_state(now: now)
 
-    assert reap_res.reaper_enabled? == true
-    assert reap_res.settings_revision == "entitlement:12"
-    assert reap_res.reaped_count >= 1
+    assert {:ok, [overwritable]} =
+             ArchiveCapacity.overwritable_entries(settings, entitlement, now, [], 500)
+
+    assert overwritable.id == e1_ver.id
+
+    assert %{settings_revision: "entitlement:12"} =
+             budget = ArchiveCapacity.budget(settings, entitlement)
+
+    {:ok, begun} =
+      ArchiveRetention.begin(
+        overwritable,
+        %{reason: :object_capacity, settings_revision: budget.settings_revision},
+        now
+      )
+
+    {:ok, _} = ArchiveRetention.complete(begun.entry, begun.disposition, now)
 
     reloaded_e1 = Ash.get!(RecordingCatalogEntry, e1_ver.id, actor: system_actor)
     assert reloaded_e1.archive_state == :deleted
