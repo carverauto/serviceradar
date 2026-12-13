@@ -868,12 +868,10 @@ referenced secret into a short-lived broker grant locked to `https` on port
 `443`, the active binding's host, and `/<bucket>/<prefix>/*` (`PUT`, `HEAD`, and
 `GET` for `:writer` with purpose `camera_archive_write`; `HEAD` and `GET` for
 `:reader` with purpose `camera_archive_read`; `DELETE` and `HEAD` for
-`:retention` with purpose `camera_archive_retention`). ServiceRadar enforces
-object retention and capacity reaping itself with the `:retention` role so
-deletions stay serialized with CNPG catalog state and evidence holds; provider
-bucket lifecycle rules should be limited to incomplete multipart uploads and
-`_probe/` connectivity-test residue, never the recorded footage prefix. Rotating
-a credential or switching `RecordingArchiveSettings` to another credential
+`:retention` with purpose `camera_archive_retention`). See
+[application-managed object retention](./camera-recording.md#application-managed-object-retention-and-object-tier-byte-budget)
+for deletion behavior and supported bucket lifecycle rules. Rotating a
+credential or switching `RecordingArchiveSettings` to another credential
 record does not alter the immutable `ArchiveBinding` `destination_sha256`.
 
 Three guardrails apply to bound archive credentials:

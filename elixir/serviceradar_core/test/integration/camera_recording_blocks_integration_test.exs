@@ -4,6 +4,8 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
+  alias ServiceRadar.Camera.ArchiveRetention
+  alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.LocalPublicationIntent
   alias ServiceRadar.Camera.LocalPublicationIntents
   alias ServiceRadar.Camera.LocalStorageBinding
@@ -2713,6 +2715,196 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert rearchived_q.archive_state == :pending
     assert rearch_op.kind == :missing_rearchive
     assert rearch_op.archive_binding_id == binding_quar.id
+  end
+
+  test "object retention offers only expired, unheld archive copies and records each outcome",
+       ctx do
+    now = ~U[2026-12-20 00:00:00.000000Z]
+    settings = %{archive_retention_mode: :limited, archive_retention_days: 30}
+    binding = register_binding(ctx, Fixtures.archive_destination(Ecto.UUID.generate()))
+
+    [thirty_one, twenty_nine, held, quarantined, blocked] =
+      for {days, index} <- Enum.with_index([31, 29, 31, 31, 31]),
+          do: archived_entry(ctx, binding, DateTime.shift(now, day: -days), index)
+
+    due = fn settings, entitlement ->
+      assert {:ok, rows} = ArchiveRetention.due_entries(settings, entitlement, now, 10_000)
+      own = MapSet.new([thirty_one, twenty_nine, held, quarantined, blocked], & &1.id)
+      for {entry, days} <- rows, entry.id in own, into: %{}, do: {entry.id, days}
+    end
+
+    {:ok, hold} =
+      RecordingHolds.place_hold(
+        %{
+          camera_source_id: ctx.source.id,
+          start_us: held.timeline_start_us,
+          end_us: held.timeline_end_us,
+          kind: :investigation,
+          reason: "invented incident"
+        },
+        ctx.opts
+      )
+
+    quarantined
+    |> Ash.Changeset.for_update(:quarantine_in_place, %{
+      quarantine_reason: :binding_compromised,
+      quarantine_receipt: %{"class" => "invented"},
+      quarantined_bytes: 1,
+      local_state_at: now
+    })
+    |> Ash.update!(ctx.opts)
+
+    refused_at = DateTime.shift(now, hour: -23)
+    {:ok, begun} = ArchiveRetention.begin(blocked, %{}, refused_at)
+
+    assert {:ok, %{archive_state: :verified, archive_last_error_class: "blocked_by_provider"}} =
+             ArchiveRetention.refused(begun.entry, begun.disposition,
+               intact?: true,
+               now: refused_at
+             )
+
+    # Deployment default, then a plan maximum that is shorter, then no limit.
+    assert due.(settings, nil) == %{thirty_one.id => 30}
+
+    assert due.(settings, %{retention_max_days: 7}) == %{
+             thirty_one.id => 7,
+             twenty_nine.id => 7
+           }
+
+    unlimited = %{archive_retention_mode: :unlimited, archive_retention_days: nil}
+    assert due.(unlimited, nil) == %{}
+
+    # A refused delete is offered again after a day.
+    retry_at = DateTime.shift(now, hour: 1)
+    assert {:ok, rows} = ArchiveRetention.due_entries(settings, nil, retry_at, 10_000)
+    assert blocked.id in Enum.map(rows, fn {entry, _} -> entry.id end)
+
+    # If that retry is interrupted, the next pass resumes it without another day's wait.
+    assert {:ok, _} = ArchiveRetention.begin(blocked, %{}, retry_at)
+    next_pass = DateTime.shift(retry_at, minute: 5)
+    assert {:ok, resumable} = ArchiveRetention.resumable_entries(next_pass, 10_000)
+    assert blocked.id in Enum.map(resumable, & &1.id)
+
+    # The camera's own policy wins over the deployment setting.
+    {:ok, policy} =
+      CameraRecordingPolicies.save_policy(
+        %{
+          camera_source_id: ctx.source.id,
+          stream_profile_id: ctx.profile.id,
+          mode: :off,
+          archive_retention_override_mode: :limited,
+          archive_retention_days_override: 10
+        },
+        ctx.opts
+      )
+
+    assert due.(unlimited, nil) == %{thirty_one.id => 10, twenty_nine.id => 10}
+
+    {:ok, _} =
+      CameraRecordingPolicies.save_policy(
+        %{
+          id: policy.id,
+          camera_source_id: ctx.source.id,
+          stream_profile_id: ctx.profile.id,
+          mode: :off,
+          archive_retention_override_mode: :unlimited,
+          archive_retention_days_override: nil
+        },
+        ctx.opts
+      )
+
+    assert due.(settings, nil) == %{}
+
+    # The hold is decided again under the row lock, whatever the query returned.
+    assert {:error, {:blocked_by_hold, _}} = ArchiveRetention.begin(held, %{}, now)
+    assert {:ok, _} = RecordingHolds.release_hold(hold.id, %{reason: "invented"}, ctx.opts)
+
+    # Deletion in progress can be resumed, with the decision that authorized it.
+    {:ok, %{entry: deleting, disposition: requested}} =
+      ArchiveRetention.begin(
+        thirty_one,
+        %{effective_settings: %{"archive_retention_days" => 30}},
+        now
+      )
+
+    assert deleting.archive_state == :deleting
+    assert {:ok, %{id: id}} = ArchiveRetention.requested_disposition(deleting)
+    assert id == requested.id
+
+    assert {:ok, failed} = ArchiveRetention.failed(deleting, "provider_unavailable", now)
+    assert {:ok, resumable} = ArchiveRetention.resumable_entries(now, 10_000)
+    assert thirty_one.id in Enum.map(resumable, & &1.id)
+
+    assert {:ok, deleted} = ArchiveRetention.complete(failed, requested, now)
+
+    assert %{
+             archive_state: :deleted,
+             archive_deleted_reason: :object_retention,
+             local_state: :present,
+             archive_last_error_class: nil
+           } = deleted
+
+    assert ["requested", "executed", "verified_absent"] == disposition_steps(deleted)
+
+    # An outcome the catalog refuses, here for a copy that is already deleted,
+    # leaves no disposition steps behind.
+    for outcome <- [
+          fn -> ArchiveRetention.complete(failed, requested, now) end,
+          fn -> ArchiveRetention.refused(failed, requested, intact?: true, now: now) end,
+          fn -> ArchiveRetention.missing(failed, requested, "object_changed", now) end
+        ] do
+      assert {:error, _} = outcome.()
+      assert ["requested", "executed", "verified_absent"] == disposition_steps(deleted)
+    end
+
+    # Once an object is gone the copy cannot go back to verified.
+    {:ok, partial} = ArchiveRetention.begin(twenty_nine, %{}, now)
+
+    assert {:ok, %{archive_state: :deleting} = refused} =
+             ArchiveRetention.refused(partial.entry, partial.disposition,
+               intact?: false,
+               now: now
+             )
+
+    assert {:ok, %{entry: %{archive_state: :missing, archive_last_error_class: "object_changed"}}} =
+             ArchiveRetention.missing(refused, partial.disposition, "object_changed", now)
+  end
+
+  defp archived_entry(ctx, binding, archived_at, index) do
+    {:ok, block} = RecorderOwnership.reserve_block(ctx.owner, ctx.claim, @clock, ctx.opts)
+
+    {:ok, entry} =
+      RecordingBlocks.freeze_and_catalog(
+        ctx.owner,
+        ctx.claim,
+        block,
+        Fixtures.recording_descriptor(block),
+        %{
+          first_unit_pts: index * 900_000,
+          first_unit_received_at: DateTime.shift(~U[2026-11-18 03:00:00.000000Z], minute: index),
+          policy_storage: :local_and_archive,
+          archive_binding_id: binding.id
+        },
+        ctx.opts
+      )
+
+    entry
+    |> Ash.Changeset.for_update(:transition_archive_state, %{
+      archive_state: :verified,
+      archive_state_at: archived_at,
+      archived_at: archived_at,
+      archive_binding_id: binding.id
+    })
+    |> Ash.update!(ctx.opts)
+  end
+
+  defp disposition_steps(entry) do
+    List.flatten(
+      Repo.query!(
+        "SELECT step FROM platform.camera_recording_dispositions WHERE catalog_entry_id = $1 ORDER BY inserted_at",
+        [Ecto.UUID.dump!(entry.id)]
+      ).rows
+    )
   end
 
   defp close_recovery_during_query(ctx, query?, work) do

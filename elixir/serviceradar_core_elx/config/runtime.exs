@@ -1497,7 +1497,8 @@ if config_env() == :prod do
     ServiceRadar.Jobs.CoreCrontab.cron_entries() ++
       [
         {"* * * * *", ServiceRadarCoreElx.CameraRecording.LocalRetentionJob, queue: :maintenance},
-        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.NVRReconcileJob, queue: :maintenance}
+        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.NVRReconcileJob, queue: :maintenance},
+        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, queue: :nvr_archive}
       ]
 
   add_cron_entries = fn config, entries ->
