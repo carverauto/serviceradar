@@ -28,15 +28,20 @@ package agent
 // not here.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,16 +69,24 @@ type systemHost struct {
 	chconPath     string
 	setcapPath    string
 	unitDir       string
+	// groupExists reports whether a group exists on the host; device grants
+	// name supplementary groups that systemd refuses to start without.
+	groupExists func(name string) (bool, error)
+	// serviceIdentity resolves a service's non-empty User= and its Group= to
+	// the group it runs under, or reports that the user is root.
+	serviceIdentity func(userName, groupName string) (gid int, asRoot bool, err error)
 }
 
 // trustedSystemHost is the production host: the fixed system tool paths and
 // the system unit directory.
 func trustedSystemHost() systemHost {
 	return systemHost{
-		systemctlPath: trustedSystemctlPath,
-		chconPath:     trustedChconPath,
-		setcapPath:    trustedSetcapPath,
-		unitDir:       defaultSystemdUnitDir,
+		systemctlPath:   trustedSystemctlPath,
+		chconPath:       trustedChconPath,
+		setcapPath:      trustedSetcapPath,
+		unitDir:         defaultSystemdUnitDir,
+		groupExists:     hostGroupExists,
+		serviceIdentity: hostServiceIdentity,
 	}
 }
 
@@ -81,15 +94,26 @@ func trustedSystemHost() systemHost {
 const systemdUnitFileMode = 0o644
 
 var (
+	errDecodeAddonActivationRecord = errors.New("decode activation record")
 	// ErrSystemctlUnavailable is returned when systemctl is not available at its
 	// trusted absolute path (no systemd).
 	ErrSystemctlUnavailable = errors.New("systemctl not available")
 	// ErrAddonSystemdNoUnits is returned when an install/uninstall is requested with no
 	// unit names.
 	ErrAddonSystemdNoUnits = errors.New("no systemd units specified")
+	// ErrAddonSystemdUnitStillActive reports a unit teardown that systemd or the
+	// unit directory does not confirm.
+	ErrAddonSystemdUnitStillActive = errors.New("systemd unit not removed")
+	// ErrAddonSystemdUnitOwnedElsewhere is returned for a candidate unit another
+	// add-on owns, so no updater overwrites it. It is retried: the install
+	// proceeds once that add-on releases the unit.
+	ErrAddonSystemdUnitOwnedElsewhere = errors.New("systemd unit belongs to another add-on")
 	// ErrAddonSystemdEnableNotListed is returned when the unit to enable is not part of
 	// the installed unit set.
 	ErrAddonSystemdEnableNotListed = errors.New("systemd enable unit is not in the installed unit set")
+	// ErrAddonSystemdTimerTargetMismatch is returned when systemd would start a
+	// different unit from a timer than the bundled service it is granted for.
+	ErrAddonSystemdTimerTargetMismatch = errors.New("systemd timer starts a different unit than its bundled service")
 	// ErrAddonUnitNameUnsafe is returned when a unit file name is not a safe single path
 	// segment ending in .service or .timer.
 	ErrAddonUnitNameUnsafe = errors.New("addon systemd unit name is invalid")
@@ -109,6 +133,10 @@ var (
 	// ErrAddonSystemdTimerRequiresTimer is returned when timer activation is
 	// requested without a timer primary unit.
 	ErrAddonSystemdTimerRequiresTimer = errors.New("timer activation requires a timer primary unit")
+	// ErrAddonSystemdServiceIdentitiesMixed is returned when a bundle's services
+	// need incompatible access to the installed bundle: non-root services in
+	// different groups, or a root-launched service beside a non-root one.
+	ErrAddonSystemdServiceIdentitiesMixed = errors.New("addon services run under incompatible identities")
 	// ErrAddonSignatureRequired is returned when an unsigned artifact is requested
 	// for privileged systemd supervision.
 	ErrAddonSignatureRequired = errors.New("artifact signature is required for privileged systemd add-ons")
@@ -159,12 +187,17 @@ func IsPermanentAddonInstallError(err error) bool {
 		errors.Is(err, ErrAddonSystemdNoUnits),
 		errors.Is(err, ErrAddonSystemdNoUnitsDiscovered),
 		errors.Is(err, ErrAddonSystemdEnableNotListed),
+		errors.Is(err, ErrAddonSystemdTimerTargetMismatch),
+		errors.Is(err, ErrAddonSystemdServiceIdentitiesMixed),
 		errors.Is(err, ErrAddonSystemdPrimaryAmbiguous),
 		errors.Is(err, ErrAddonSystemdSupervisionUnknown),
 		errors.Is(err, ErrAddonSystemdTimerRequiresTimer),
 		errors.Is(err, ErrAddonSystemdSliceUnsafe),
 		errors.Is(err, ErrAddonPrivilegedRootUnsafe),
 		errors.Is(err, ErrAddonCapabilityUnsafe),
+		errors.Is(err, ErrAddonDeviceNotAllowed),
+		errors.Is(err, ErrAddonDeviceGroupMissing),
+		errors.Is(err, ErrAddonDevicesNeedSystemd),
 		errors.Is(err, ErrAddonCapabilityBinaryEscape),
 		errors.Is(err, ErrAddonBinaryNotRegular),
 		errors.Is(err, ErrAddonRuntimeConfigAmbiguous):
@@ -190,8 +223,11 @@ type AddonSystemdInstallRequest struct {
 	Enable            string               // the unit to `enable --now` (must be one of Units)
 	Resources         agentaddon.Resources // manifest CPU/memory/task limits applied to Enable via a drop-in
 	Capabilities      []string             // file capabilities applied to the verified privileged binary
+	Devices           []string             // allowlisted devices granted to Enable via a drop-in
 	RunTimerNow       bool                 // clear prior scan failure and queue the newly installed timer service
 	StateSnapshotPath string               // previous state config restored before re-enabling the prior unit
+
+	beforeInvoke func() error // runs after preflight, immediately before the updater is invoked
 }
 
 // validateAddonUnitName reports whether name is a safe single path segment naming a
@@ -272,30 +308,22 @@ func resolvePrivilegedAddonRoot(privilegedRoot, runtimeRoot string) string {
 	return defaultPrivilegedAddonRoot
 }
 
-// resolvePrivilegedAddonUnit resolves a unit file under the add-on's privileged
-// current/ dir, validating the name and confirming the resolved real path stays inside
-// the add-on's own directory before the updater copies it into the system unit dir.
-func resolvePrivilegedAddonUnit(privRoot, addonID, unitName string) (string, error) {
-	if !safeAddonSegment(addonID) {
-		return "", fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, addonID)
-	}
+// resolveCandidateAddonUnit resolves a unit file in the verified candidate
+// directory, refusing a symlink that escapes it or anything but a regular file.
+func resolveCandidateAddonUnit(candidateDir, unitName string) (string, error) {
 	if err := validateAddonUnitName(unitName); err != nil {
 		return "", err
 	}
 
-	addonDir := filepath.Join(privRoot, addonID)
-	staged := filepath.Join(addonDir, addonCurrentLink, unitName)
-
-	real, err := filepath.EvalSymlinks(staged)
+	real, err := filepath.EvalSymlinks(filepath.Join(candidateDir, unitName))
 	if err != nil {
 		return "", fmt.Errorf("resolve privileged addon unit: %w", err)
 	}
-
-	addonDirReal, err := filepath.EvalSymlinks(addonDir)
+	dirReal, err := filepath.EvalSymlinks(candidateDir)
 	if err != nil {
 		return "", fmt.Errorf("resolve privileged addon dir: %w", err)
 	}
-	if real != addonDirReal && !strings.HasPrefix(real, addonDirReal+string(os.PathSeparator)) {
+	if !strings.HasPrefix(real, dirReal+string(os.PathSeparator)) {
 		return "", fmt.Errorf("%w: %s", ErrAddonUnitEscape, real)
 	}
 
@@ -348,46 +376,86 @@ func InstallAddonSystemdUnits(ctx context.Context, req AddonSystemdInstallReques
 }
 
 func (h systemHost) installUnits(ctx context.Context, req AddonSystemdInstallRequest) error {
-	if err := validateAddonSystemdInstallRequest(req); err != nil {
+	devices, err := validateAddonSystemdInstallRequest(req)
+	if err != nil {
+		return err
+	}
+	deviceDropIn, err := renderSystemdDeviceDropIn(devices, h.groupExists)
+	if err != nil {
 		return err
 	}
 	data, wantSHA, err := readVerifiedAddonArtifact(req)
 	if err != nil {
 		return err
 	}
-	privRoot, rollbackPrivCurrent, err := h.materializePrivilegedAddon(req, data, wantSHA)
+	privRoot, candidateDir, err := extractPrivilegedCandidate(req, data, wantSHA)
 	if err != nil {
 		return err
 	}
-	return h.installMaterializedAddonUnits(ctx, req, privRoot, rollbackPrivCurrent)
+	defer func() { _ = os.RemoveAll(candidateDir) }()
+
+	enable := strings.TrimSpace(req.Enable)
+	staged, timerService, err := h.prepareCandidateUnits(ctx, req, privRoot, candidateDir, enable, len(devices) > 0)
+	if err != nil {
+		return err
+	}
+	if err := h.restrictCandidateToServiceGroup(candidateDir); err != nil {
+		return err
+	}
+	rollbackPrivCurrent, commitPrivVersion, err := h.publishPrivilegedCandidate(req, privRoot, candidateDir)
+	if err != nil {
+		return err
+	}
+	if err := h.commitPrivilegedUnitInstall(ctx, req, enable, staged, timerService, deviceDropIn, rollbackPrivCurrent); err != nil {
+		return err
+	}
+	commitPrivVersion()
+	return nil
 }
 
-func validateAddonSystemdInstallRequest(req AddonSystemdInstallRequest) error {
+// validateAddonSystemdInstallRequest validates the request and returns its
+// declared devices, sorted, de-duplicated and checked against the allowlist.
+func validateAddonSystemdInstallRequest(req AddonSystemdInstallRequest) ([]string, error) {
 	if len(req.Units) == 0 {
-		return ErrAddonSystemdNoUnits
+		return nil, ErrAddonSystemdNoUnits
 	}
 	if !safeAddonSegment(req.AddonID) {
-		return fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, req.AddonID)
+		return nil, fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, req.AddonID)
 	}
 	enable := strings.TrimSpace(req.Enable)
 	if enable != "" && !containsString(req.Units, enable) {
-		return fmt.Errorf("%w: %q", ErrAddonSystemdEnableNotListed, enable)
+		return nil, fmt.Errorf("%w: %q", ErrAddonSystemdEnableNotListed, enable)
 	}
 	for _, name := range req.Units {
 		if err := validateAddonUnitName(name); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if !safeAddonSegment(req.Version) {
-		return fmt.Errorf("%w: version %q", ErrAddonUnsafePath, req.Version)
+		return nil, fmt.Errorf("%w: version %q", ErrAddonUnsafePath, req.Version)
 	}
 	if !safeAddonSegment(req.BinaryName) {
-		return fmt.Errorf("%w: binary %q", ErrAddonUnsafePath, req.BinaryName)
+		return nil, fmt.Errorf("%w: binary %q", ErrAddonUnsafePath, req.BinaryName)
 	}
 	if strings.TrimSpace(req.Signature) == "" {
-		return ErrAddonSignatureRequired
+		return nil, ErrAddonSignatureRequired
 	}
-	return nil
+	devices, err := normalizeAddonDevices(req.Devices)
+	if err != nil {
+		return nil, err
+	}
+	if len(devices) > 0 && enable == "" {
+		return nil, fmt.Errorf("%w: no unit is enabled to receive them", ErrAddonDevicesNeedSystemd)
+	}
+	if enable != "" && !req.Resources.IsZero() {
+		if err := validateAddonResourceSlice(req.Resources.Slice); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkAddonStateRollbackPath(req.RuntimeRoot, req.AddonID, req.StateSnapshotPath); err != nil {
+		return nil, err
+	}
+	return devices, nil
 }
 
 func readVerifiedAddonArtifact(req AddonSystemdInstallRequest) ([]byte, string, error) {
@@ -418,30 +486,34 @@ func readVerifiedAddonArtifact(req AddonSystemdInstallRequest) ([]byte, string, 
 	return data, wantSHA, nil
 }
 
-func (h systemHost) materializePrivilegedAddon(req AddonSystemdInstallRequest, data []byte, wantSHA string) (string, func(), error) {
+// extractPrivilegedCandidate extracts the verified artifact into a temporary
+// directory beside the privileged version directories. Nothing under the
+// add-on's versions or current link refers to it until it is published.
+func extractPrivilegedCandidate(req AddonSystemdInstallRequest, data []byte, wantSHA string) (string, string, error) {
 	privRoot, err := effectivePrivilegedAddonRoot(req.PrivilegedRoot, req.RuntimeRoot)
 	if err != nil {
-		return "", nil, err
+		return "", "", err
 	}
-	privAddonDir := filepath.Join(privRoot, req.AddonID)
-	privVersionsDir := filepath.Join(privAddonDir, addonVersionsDir)
+	privVersionsDir := filepath.Join(privRoot, req.AddonID, addonVersionsDir)
 	if err := os.MkdirAll(privVersionsDir, 0o755); err != nil {
-		return "", nil, fmt.Errorf("create privileged addon versions dir: %w", err)
+		return "", "", fmt.Errorf("create privileged addon versions dir: %w", err)
 	}
 
-	privVersionDir := filepath.Join(privVersionsDir, req.Version)
 	tmpDir, err := os.MkdirTemp(privVersionsDir, ".tmp-extract-*")
 	if err != nil {
-		return "", nil, fmt.Errorf("create temporary extract dir: %w", err)
+		return "", "", fmt.Errorf("create temporary extract dir: %w", err)
 	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
+	fail := func(err error) (string, string, error) {
+		_ = os.RemoveAll(tmpDir)
+		return "", "", err
+	}
 
 	if isGzipArtifact(data) {
 		if err := extractAddonTarball(tmpDir, data, req.BinaryName); err != nil {
-			return "", nil, err
+			return fail(err)
 		}
 	} else if err := writeAddonBinaryAtomic(filepath.Join(tmpDir, req.BinaryName), data); err != nil {
-		return "", nil, err
+		return fail(err)
 	}
 
 	if err := writeAddonStageMetadata(tmpDir, addonStageMetadata{
@@ -451,28 +523,237 @@ func (h systemHost) materializePrivilegedAddon(req AddonSystemdInstallRequest, d
 		ArtifactSHA256: wantSHA,
 		Signature:      strings.TrimSpace(req.Signature),
 	}); err != nil {
-		return "", nil, err
+		return fail(err)
 	}
+	return privRoot, tmpDir, nil
+}
 
-	_ = os.RemoveAll(privVersionDir)
-	if err := os.Rename(tmpDir, privVersionDir); err != nil {
-		return "", nil, fmt.Errorf("publish privileged version dir: %w", err)
+// restrictCandidateToServiceGroup leaves the candidate root-owned and lets
+// only the bundle's service identity traverse it. When the services run as a
+// non-root User=, its group becomes the group they run under (Group=, else the
+// primary group of User=) with mode 0750. A service launched as root grants
+// no group access, whatever its Group=, so a root-launched binary is never
+// executable by group members outside the unit; such a bundle stays 0700, and
+// a bundle pairing one with a non-root service is refused. Every service in
+// the verified archive counts, requested or not, because the group reaches
+// all of its binaries.
+func (h systemHost) restrictCandidateToServiceGroup(candidateDir string) error {
+	units, err := readStagedSystemdUnits(candidateDir)
+	if err != nil {
+		return err
+	}
+	gid := -1
+	rootService := ""
+	for _, unit := range units {
+		if !strings.HasSuffix(unit, ".service") {
+			continue
+		}
+		serviceGID, asRoot, err := h.candidateServiceIdentity(candidateDir, unit)
+		if err != nil {
+			return err
+		}
+		switch {
+		case asRoot:
+			rootService = unit
+		case serviceGID == gid:
+		case gid == -1:
+			gid = serviceGID
+		default:
+			return fmt.Errorf("%w: %s", ErrAddonSystemdServiceIdentitiesMixed, unit)
+		}
+	}
+	if rootService != "" && gid >= 0 {
+		return fmt.Errorf("%w: root service %s beside a non-root service", ErrAddonSystemdServiceIdentitiesMixed, rootService)
+	}
+	mode := os.FileMode(0o700)
+	if gid >= 0 {
+		if err := os.Chown(candidateDir, -1, gid); err != nil {
+			return fmt.Errorf("set privileged version dir group: %w", err)
+		}
+		mode = 0o750
+	}
+	if err := os.Chmod(candidateDir, mode); err != nil {
+		return fmt.Errorf("set privileged version dir mode: %w", err)
+	}
+	return nil
+}
+
+// candidateServiceIdentity resolves the identity a bundled service will run
+// under: the one its unit file names, as overridden by the drop-ins the host
+// keeps for that unit, which an install preserves.
+func (h systemHost) candidateServiceIdentity(candidateDir, unit string) (gid int, asRoot bool, err error) {
+	src, err := resolveCandidateAddonUnit(candidateDir, unit)
+	if err != nil {
+		return 0, false, err
+	}
+	dir := filepath.Join(h.unitDir, unit+".d")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, false, fmt.Errorf("list drop-ins of %s: %w", unit, err)
+	}
+	paths := []string{src}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".conf") {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+	}
+	files := make([][]byte, 0, len(paths))
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return 0, false, fmt.Errorf("read identity of %s: %w", unit, err)
+		}
+		files = append(files, data)
+	}
+	userName, groupName := systemdServiceIdentity(files...)
+	if userName == "" {
+		return 0, true, nil
+	}
+	if gid, asRoot, err = h.serviceIdentity(userName, groupName); err != nil {
+		return 0, false, fmt.Errorf("resolve service group for %s: %w", unit, err)
+	}
+	return gid, asRoot, nil
+}
+
+// systemdServiceIdentity returns the User= and Group= of a service from its
+// unit file and drop-ins in load order: the last assignment wins.
+func systemdServiceIdentity(files ...[]byte) (userName, groupName string) {
+	for _, file := range files {
+		section := ""
+		for _, raw := range strings.Split(joinSystemdContinuations(string(file)), "\n") {
+			line := strings.TrimSpace(raw)
+			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+				section = line
+				continue
+			}
+			if section != "[Service]" {
+				continue
+			}
+			key, value, ok := strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+			switch strings.TrimSpace(key) {
+			case "User":
+				userName = strings.TrimSpace(value)
+			case "Group":
+				groupName = strings.TrimSpace(value)
+			}
+		}
+	}
+	return userName, groupName
+}
+
+// hostServiceIdentity resolves a service's User= and reports asRoot when it
+// is root. Otherwise it returns the group the service runs under: its Group=,
+// else the primary group of its User=.
+func hostServiceIdentity(userName, groupName string) (gid int, asRoot bool, err error) {
+	lookupUser := user.Lookup
+	if isDecimalID(userName) {
+		lookupUser = user.LookupId
+	}
+	u, err := lookupUser(userName)
+	if err != nil {
+		return 0, false, err
+	}
+	if u.Uid == "0" {
+		return 0, true, nil
+	}
+	if groupName == "" {
+		gid, err = strconv.Atoi(u.Gid)
+		return gid, false, err
+	}
+	lookupGroup := user.LookupGroup
+	if isDecimalID(groupName) {
+		lookupGroup = user.LookupGroupId
+	}
+	g, err := lookupGroup(groupName)
+	if err != nil {
+		return 0, false, err
+	}
+	gid, err = strconv.Atoi(g.Gid)
+	return gid, false, err
+}
+
+func isDecimalID(s string) bool {
+	_, err := strconv.ParseUint(s, 10, 32)
+	return err == nil
+}
+
+// publishPrivilegedCandidate moves the prepared candidate into place as the
+// privileged version directory and points current at it. A directory already
+// installed under the same version is kept aside: the returned rollback
+// restores it and the previous current target, and commit discards it once
+// the install holds.
+func (h systemHost) publishPrivilegedCandidate(req AddonSystemdInstallRequest, privRoot, candidateDir string) (func(), func(), error) {
+	privAddonDir := filepath.Join(privRoot, req.AddonID)
+	privVersionsDir := filepath.Join(privAddonDir, addonVersionsDir)
+	privVersionDir := filepath.Join(privVersionsDir, req.Version)
+
+	setAside, restoreVersionDir, err := setAsideInstalledVersionDir(privVersionsDir, privVersionDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := os.Rename(candidateDir, privVersionDir); err != nil {
+		restoreVersionDir()
+		return nil, nil, fmt.Errorf("publish privileged version dir: %w", err)
 	}
 
 	prevPrivTarget, hasPrevPriv := readAddonCurrentTarget(privAddonDir)
 	targetRel := filepath.Join(addonVersionsDir, req.Version)
 	if err := switchAddonCurrentSymlink(privAddonDir, targetRel); err != nil {
-		return "", nil, err
+		restoreVersionDir()
+		return nil, nil, err
 	}
 	rollbackPrivCurrent := func() {
+		restoreVersionDir()
 		if hasPrevPriv {
 			_ = switchAddonCurrentSymlink(privAddonDir, prevPrivTarget)
 		} else {
 			_ = os.Remove(filepath.Join(privAddonDir, addonCurrentLink))
 		}
 	}
+	commitPrivVersion := func() {
+		if setAside != "" {
+			_ = os.RemoveAll(setAside)
+		}
+	}
 	h.relabelPrivilegedAddonExecutables(privRoot, req.AddonID)
-	return privRoot, rollbackPrivCurrent, nil
+	return rollbackPrivCurrent, commitPrivVersion, nil
+}
+
+// setAsideInstalledVersionDir moves an installed version directory into a
+// temporary directory beside it, so a same-version replacement can be undone.
+// It returns that directory ("" when nothing was installed) and a restore
+// function that puts the installed directory back in place of the new one, or
+// removes the new one when nothing was installed.
+func setAsideInstalledVersionDir(versionsDir, versionDir string) (string, func(), error) {
+	if _, err := os.Lstat(versionDir); errors.Is(err, os.ErrNotExist) {
+		return "", func() { _ = os.RemoveAll(versionDir) }, nil
+	} else if err != nil {
+		return "", nil, fmt.Errorf("inspect privileged version dir: %w", err)
+	}
+	aside, err := os.MkdirTemp(versionsDir, ".prev-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create privileged version backup dir: %w", err)
+	}
+	kept := filepath.Join(aside, filepath.Base(versionDir))
+	if err := os.Rename(versionDir, kept); err != nil {
+		_ = os.RemoveAll(aside)
+		return "", nil, fmt.Errorf("set aside privileged version dir: %w", err)
+	}
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
+		_ = os.RemoveAll(versionDir)
+		if err := os.Rename(kept, versionDir); err == nil {
+			_ = os.RemoveAll(aside)
+		}
+	}
+	return aside, restore, nil
 }
 
 type privilegedUnitPayload struct {
@@ -480,75 +761,55 @@ type privilegedUnitPayload struct {
 	data []byte
 }
 
-func (h systemHost) installMaterializedAddonUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot string, rollbackPrivCurrent func()) error {
-	enable := strings.TrimSpace(req.Enable)
-	staged, timerService, err := h.loadPrivilegedUnitPayloads(ctx, req, privRoot, enable, rollbackPrivCurrent)
-	if err != nil {
-		return err
-	}
-	return h.commitPrivilegedUnitInstall(ctx, req, enable, staged, timerService, rollbackPrivCurrent)
-}
-
-func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSystemdInstallRequest, privRoot, enable string, rollbackPrivCurrent func()) ([]privilegedUnitPayload, string, error) {
-	type privUnit struct{ name, src string }
-	resolved := make([]privUnit, 0, len(req.Units))
-	for _, name := range req.Units {
-		src, err := resolvePrivilegedAddonUnit(privRoot, req.AddonID, name)
-		if err != nil {
-			rollbackPrivCurrent()
-			return nil, "", err
-		}
-		resolved = append(resolved, privUnit{name: name, src: src})
+// prepareCandidateUnits runs every check that can refuse the candidate while it
+// is still unpublished: it reads the bundle's verified unit files, rejects exec
+// paths in agent-writable trees, applies file capabilities to the candidate's
+// binary, and, for an enabled timer that is started now or granted devices,
+// resolves the bundled service it starts. That one service is both the timer's
+// activation target and the unit granted the declared devices.
+func (h systemHost) prepareCandidateUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot, candidateDir, enable string, grantsDevices bool) ([]privilegedUnitPayload, string, error) {
+	if req.RunTimerNow && !strings.HasSuffix(enable, ".timer") {
+		return nil, "", ErrAddonSystemdTimerRequiresTimer
 	}
 
+	resolveTimer := strings.HasSuffix(enable, ".timer") && (req.RunTimerNow || grantsDevices)
 	timerService := ""
-	if req.RunTimerNow {
-		if !strings.HasSuffix(enable, ".timer") {
-			rollbackPrivCurrent()
-			return nil, "", ErrAddonSystemdTimerRequiresTimer
-		}
-		src, err := resolvePrivilegedAddonUnit(privRoot, req.AddonID, enable)
+	staged := make([]privilegedUnitPayload, 0, len(req.Units))
+	for _, name := range req.Units {
+		src, err := resolveCandidateAddonUnit(candidateDir, name)
 		if err != nil {
-			rollbackPrivCurrent()
 			return nil, "", err
 		}
-		timerService, err = stagedTimerService(src, enable, req.Units)
+		data, err := os.ReadFile(src)
 		if err != nil {
-			rollbackPrivCurrent()
-			return nil, "", err
-		}
-	}
-
-	staged := make([]privilegedUnitPayload, 0, len(resolved))
-	for _, u := range resolved {
-		data, err := os.ReadFile(u.src)
-		if err != nil {
-			rollbackPrivCurrent()
-			return nil, "", fmt.Errorf("read privileged unit %s: %w", u.name, err)
+			return nil, "", fmt.Errorf("read privileged unit %s: %w", name, err)
 		}
 		if err := rejectAgentWritableUnitExecPaths(data, req.RuntimeRoot); err != nil {
-			rollbackPrivCurrent()
 			return nil, "", err
 		}
-		staged = append(staged, privilegedUnitPayload{name: u.name, data: data})
+		if resolveTimer && name == enable {
+			if timerService, err = timerUnitService(data, enable, req.Units); err != nil {
+				return nil, "", err
+			}
+		}
+		staged = append(staged, privilegedUnitPayload{name: name, data: data})
 	}
 
 	if len(req.Capabilities) > 0 {
-		if err := h.applyAddonCapabilities(ctx, AddonCapabilityRequest{
+		if err := h.applyAddonCapabilitiesIn(ctx, AddonCapabilityRequest{
 			RuntimeRoot:    req.RuntimeRoot,
 			PrivilegedRoot: privRoot,
 			AddonID:        req.AddonID,
 			BinaryName:     req.BinaryName,
 			Capabilities:   req.Capabilities,
-		}); err != nil {
-			rollbackPrivCurrent()
+		}, filepath.Join(addonVersionsDir, filepath.Base(candidateDir))); err != nil {
 			return nil, "", err
 		}
 	}
 	return staged, timerService, nil
 }
 
-func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSystemdInstallRequest, enable string, staged []privilegedUnitPayload, timerService string, rollbackPrivCurrent func()) error {
+func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSystemdInstallRequest, enable string, staged []privilegedUnitPayload, timerService, deviceDropIn string, rollbackPrivCurrent func()) error {
 	type unitSnapshot struct {
 		name    string
 		existed bool
@@ -581,10 +842,10 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		}
 	}
 
-	var dropIn *dropInSnapshot
+	var dropIns []dropInSnapshot
 	cleanup := func() {
-		if dropIn != nil {
-			dropIn.restore()
+		for _, snap := range dropIns {
+			snap.restore()
 		}
 		for _, snap := range snapshots {
 			dest := filepath.Join(h.unitDir, snap.name)
@@ -606,17 +867,35 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		}
 	}
 
-	if enable != "" && !req.Resources.IsZero() {
-		snap, err := snapshotDropIn(filepath.Join(h.unitDir, enable+".d"))
+	if timerService != "" && deviceDropIn != "" {
+		if err := h.confirmTimerTarget(ctx, enable, timerService); err != nil {
+			cleanup()
+			return err
+		}
+	}
+
+	for _, u := range staged {
+		snap, err := snapshotDropIn(filepath.Join(h.unitDir, u.name+".d"))
 		if err != nil {
 			cleanup()
 			return err
 		}
-		dropIn = &snap
+		dropIns = append(dropIns, snap)
+		if err := h.writeSystemdOwnerMarker(u.name, req.AddonID); err != nil {
+			cleanup()
+			return err
+		}
+	}
+
+	if enable != "" && !req.Resources.IsZero() {
 		if err := h.writeSystemdResourceDropIn(enable, req.Resources); err != nil {
 			cleanup()
 			return err
 		}
+	}
+	if err := h.syncSystemdDeviceDropIns(deviceGrantUnit(enable, timerService), staged, deviceDropIn); err != nil {
+		cleanup()
+		return err
 	}
 
 	if err := h.runSystemctl(ctx, "daemon-reload"); err != nil {
@@ -624,16 +903,15 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		return err
 	}
 
-	restoreState, err := loadAddonStateRestore(req.RuntimeRoot, req.AddonID, req.StateSnapshotPath)
-	if err != nil {
-		cleanup()
-		return err
-	}
 	if enable != "" {
-		if err := h.activateAddonSystemdUnits(ctx, enable, timerService); err != nil {
+		runService := ""
+		if req.RunTimerNow {
+			runService = timerService
+		}
+		if err := h.activateAddonSystemdUnits(ctx, enable, runService); err != nil {
 			_ = h.runSystemctl(ctx, "disable", "--now", enable)
 			cleanup()
-			if restoreErr := restoreState(); restoreErr != nil {
+			if restoreErr := restoreAddonStateForCaller(req.RuntimeRoot, req.AddonID, req.StateSnapshotPath); restoreErr != nil {
 				return restoreErr
 			}
 			if priorEnabled {
@@ -645,16 +923,33 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 	return nil
 }
 
-// stagedTimerService respects Timer.Unit while restricting activation to the
-// validated service files in this signed bundle. Unrelated host units cannot be
-// reset or restarted through an add-on timer reference.
-func stagedTimerService(path, timer string, units []string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("read staged timer: %w", err)
+// confirmTimerTarget asks systemd, after loading the installed timer with every
+// drop-in, which unit it starts, and refuses anything but the bundled service
+// that receives the timer's device grant.
+func (h systemHost) confirmTimerTarget(ctx context.Context, timer, service string) error {
+	if err := h.runSystemctl(ctx, "daemon-reload"); err != nil {
+		return err
 	}
+	out, err := exec.CommandContext(ctx, h.systemctlPath, "show", "--property=Unit", "--value", timer).Output()
+	if err != nil {
+		return fmt.Errorf("query timer %s target: %w", timer, err)
+	}
+	if got := strings.TrimSpace(string(out)); got != service {
+		return fmt.Errorf("%w: %s starts %q, not %q", ErrAddonSystemdTimerTargetMismatch, timer, got, service)
+	}
+	return nil
+}
+
+// timerUnitService resolves the bundled service a timer unit starts: its
+// Timer.Unit, or the service named after the timer. It respects Timer.Unit while
+// restricting the target to the validated service files in this signed bundle,
+// so unrelated host units cannot be reset or restarted through a timer reference.
+// A timer naming more than one Unit= is refused: systemd triggers only the
+// first, so a later one must not receive the add-on's grants.
+func timerUnitService(data []byte, timer string, units []string) (string, error) {
 	service := strings.TrimSuffix(timer, ".timer") + ".service"
 	section := ""
+	targets := 0
 	for _, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
@@ -666,6 +961,9 @@ func stagedTimerService(path, timer string, units []string) (string, error) {
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if ok && strings.TrimSpace(key) == "Unit" {
+			if targets++; targets > 1 {
+				return "", fmt.Errorf("%w: timer %q names more than one Unit=", ErrAddonSystemdEnableNotListed, timer)
+			}
 			value = strings.TrimSpace(value)
 			if value == "" {
 				service = strings.TrimSuffix(timer, ".timer") + ".service"
@@ -746,18 +1044,172 @@ func (h systemHost) uninstallUnits(ctx context.Context, units []string) error {
 	}
 
 	for _, name := range units {
-		// Disable is best-effort: a unit that was never enabled (or already removed)
-		// must not fail teardown.
-		_ = h.runSystemctl(ctx, "disable", "--now", name)
-		if err := os.Remove(filepath.Join(h.unitDir, name)); err != nil && !os.IsNotExist(err) {
+		// An installed unit must stop and disable before its file and drop-ins
+		// are removed, so a failed teardown is reported and retried. A unit
+		// whose file is gone may still be running, so it is stopped too.
+		unitPath := filepath.Join(h.unitDir, name)
+		if _, err := os.Lstat(unitPath); err == nil {
+			if err := h.runSystemctl(ctx, "disable", "--now", name); err != nil {
+				return fmt.Errorf("stop unit %s: %w", name, err)
+			}
+		} else if errors.Is(err, os.ErrNotExist) {
+			_ = h.runSystemctl(ctx, "stop", name)
+		} else {
+			return fmt.Errorf("inspect unit %s: %w", name, err)
+		}
+		if err := os.Remove(unitPath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove unit %s: %w", name, err)
 		}
-		// Remove the agent-owned resource drop-in dir alongside the unit it modifies
-		// (best-effort; the unit is going away, so its drop-in must not linger).
-		_ = os.RemoveAll(filepath.Join(h.unitDir, name+".d"))
+		if err := os.RemoveAll(filepath.Join(h.unitDir, name+".d")); err != nil {
+			return fmt.Errorf("remove drop-ins of unit %s: %w", name, err)
+		}
 	}
 
-	return h.runSystemctl(ctx, "daemon-reload")
+	if err := h.runSystemctl(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+
+	return h.confirmUnitsRemoved(ctx, units)
+}
+
+// confirmUnitsRemoved asks systemd whether each unit is stopped and checks that
+// its unit file and drop-ins are gone. Teardown is only confirmed when every
+// unit passes; anything else, including an unanswered query, is an error.
+func (h systemHost) confirmUnitsRemoved(ctx context.Context, units []string) error {
+	activeState := func(unit string) (string, error) { return querySystemdUnitActiveState(ctx, h.systemctlPath, unit) }
+	for _, name := range units {
+		if err := confirmSystemdUnitRemoved(h.unitDir, name, activeState); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// confirmSystemdUnitRemoved checks that systemd reports a unit stopped and that
+// neither its unit file nor its drop-in directory remains.
+func confirmSystemdUnitRemoved(unitDir, unit string, activeState func(unit string) (string, error)) error {
+	state, err := activeState(unit)
+	if err != nil {
+		return err
+	}
+	if state != "inactive" && state != "failed" {
+		return fmt.Errorf("%w: %s is %q", ErrAddonSystemdUnitStillActive, unit, state)
+	}
+	for _, path := range []string{filepath.Join(unitDir, unit), filepath.Join(unitDir, unit+".d")} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("%w: %s remains", ErrAddonSystemdUnitStillActive, path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// querySystemdUnitActiveState asks systemd for a unit's ActiveState.
+func querySystemdUnitActiveState(ctx context.Context, systemctlPath, unit string) (string, error) {
+	out, err := exec.CommandContext(ctx, systemctlPath, "show", "--property=ActiveState", unit).Output()
+	if err != nil {
+		return "", fmt.Errorf("query unit %s: %w", unit, err)
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "ActiveState=")), nil
+}
+
+// systemdOwnerMarkerFileName is the file the updater writes in the drop-in
+// directory of every unit it installs, holding the add-on ID that installed it.
+// Without a .conf suffix systemd never reads it, and teardown removes it with
+// the directory. Teardown of a unit the agent has not confirmed as installed
+// requires it.
+const systemdOwnerMarkerFileName = "serviceradar-addon-owner"
+
+func (h systemHost) writeSystemdOwnerMarker(unit, addonID string) error {
+	dir := filepath.Join(h.unitDir, unit+".d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create systemd drop-in dir for %s: %w", unit, err)
+	}
+	tmp := filepath.Join(dir, "."+systemdOwnerMarkerFileName+".tmp")
+	if err := os.WriteFile(tmp, []byte(addonID+"\n"), systemdUnitFileMode); err != nil {
+		return fmt.Errorf("write ownership marker for %s: %w", unit, err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, systemdOwnerMarkerFileName)); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("publish ownership marker for %s: %w", unit, err)
+	}
+	return nil
+}
+
+// errSystemdOwnerMarkerIncomplete reports an ownership marker that does not
+// name exactly one valid add-on ID, such as one an interrupted write left.
+var errSystemdOwnerMarkerIncomplete = errors.New("incomplete ownership marker")
+
+// readSystemdUnitOwner returns the add-on a unit's ownership marker names, or
+// "" when the unit has no marker.
+func readSystemdUnitOwner(unitDir, unit string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(unitDir, unit+".d", systemdOwnerMarkerFileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read ownership marker of %s: %w", unit, err)
+	}
+	owner, complete := strings.CutSuffix(string(data), "\n")
+	if !complete || !safeAddonSegment(owner) {
+		return "", fmt.Errorf("%w: %s", errSystemdOwnerMarkerIncomplete, unit)
+	}
+	return owner, nil
+}
+
+// systemdUnitOwnedElsewhere reports whether a complete ownership marker names
+// an add-on other than id.
+func systemdUnitOwnedElsewhere(unitDir, id, unit string) bool {
+	owner, err := readSystemdUnitOwner(unitDir, unit)
+	return err == nil && owner != "" && owner != id
+}
+
+// resolveSystemdUnitTeardown splits units into those teardown may remove and
+// those it cannot resolve. A unit whose ownership marker on the host names
+// another add-on is left in place and dropped from this add-on's record, and
+// one whose marker is incomplete is unresolved. One whose marker names id, or
+// that the inventory owns, is removable. Any other
+// unit is unresolved until systemd confirms it removed: the add-on may have
+// installed it before its outcome was recorded, or it may belong to someone
+// else, so it is neither removed nor forgotten.
+func resolveSystemdUnitTeardown(unitDir, id string, owned, units []string, activeState func(unit string) (string, error)) (remove, unresolved []string, err error) {
+	for _, unit := range units {
+		owner, markerErr := readSystemdUnitOwner(unitDir, unit)
+		switch {
+		case errors.Is(markerErr, errSystemdOwnerMarkerIncomplete):
+			unresolved = append(unresolved, unit)
+		case markerErr != nil:
+			return nil, nil, markerErr
+		case owner == id:
+			remove = append(remove, unit)
+		case owner != "":
+		case slices.Contains(owned, unit):
+			remove = append(remove, unit)
+		case confirmSystemdUnitRemoved(unitDir, unit, activeState) != nil:
+			unresolved = append(unresolved, unit)
+		}
+	}
+	return remove, unresolved, nil
+}
+
+// readSystemdUnitActiveState asks the trusted systemctl for a unit's ActiveState.
+func readSystemdUnitActiveState(unit string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	return querySystemdUnitActiveState(ctx, trustedSystemctlPath, unit)
+}
+
+// unresolvedSystemdUnitsReason is the status an add-on reports for units its
+// teardown could not resolve.
+func unresolvedSystemdUnitsReason(units []string) string {
+	reasons := make([]string, 0, len(units))
+	for _, unit := range units {
+		reasons = append(reasons, "unresolved unit "+unit+": remove it on the host or reinstall")
+	}
+	return strings.Join(reasons, "; ")
 }
 
 // systemdDropInFileName is the drop-in the agent owns for an add-on's resource
@@ -769,9 +1221,6 @@ const systemdDropInFileName = "50-serviceradar-resources.conf"
 // <unit>.d applying the manifest resource limits to the enabled unit, creating
 // the drop-in dir as needed. The unit name is already validated by the caller.
 func (h systemHost) writeSystemdResourceDropIn(unit string, res agentaddon.Resources) error {
-	if err := validateAddonResourceSlice(res.Slice); err != nil {
-		return err
-	}
 	dir := filepath.Join(h.unitDir, unit+".d")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create systemd drop-in dir for %s: %w", unit, err)
@@ -1096,42 +1545,139 @@ func filterSystemdUnitEntries(entries []os.DirEntry) []string {
 	return units
 }
 
-// listStagedSystemdUnits is the best-effort variant of discoverStagedAddonUnits for a
-// resolved directory (a missing/unreadable dir yields no units), used by rehydration.
-func listStagedSystemdUnits(dir string) []string {
+// readStagedSystemdUnits lists the unit files in a resolved directory; a missing
+// directory has none, an unreadable one is an error.
+func readStagedSystemdUnits(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read staged systemd units: %w", err)
 	}
 
-	return filterSystemdUnitEntries(entries)
+	return filterSystemdUnitEntries(entries), nil
 }
 
-// discoverInstalledSystemdAddons scans the add-on staging root and returns, for each
-// add-on whose current/ dir ships systemd units, its id -> unit names. Used to rehydrate
-// the agent's installed-unit tracking after a restart so a later disable/unassign can
-// still uninstall the units. agent-sidecar add-ons ship no units and are skipped.
-func discoverInstalledSystemdAddons(addonsRoot string) map[string][]string {
+// establishInstalledSystemdUnits scans the add-on staging root and returns, for
+// each add-on, every systemd unit that may be installed. A present record, even
+// an empty one, is authoritative. An add-on installed before the record existed
+// gets one from its current bundle, whatever it is supervised as now, before any
+// delivery can replace that bundle. An add-on whose units cannot be established
+// is reported in failures rather than treated as having none.
+func establishInstalledSystemdUnits(unitDir, addonsRoot string) (map[string]addonUnitInventory, map[string]string, error) {
 	entries, err := os.ReadDir(addonsRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, nil, fmt.Errorf("read add-on staging root: %w", err)
 	}
 
-	var out map[string][]string
+	var out map[string]addonUnitInventory
+	var failures map[string]string
 	for _, e := range entries {
 		if !e.IsDir() || !safeAddonSegment(e.Name()) {
 			continue
 		}
-		units := listStagedSystemdUnits(filepath.Join(addonsRoot, e.Name(), addonCurrentLink))
-		if len(units) > 0 {
-			if out == nil {
-				out = make(map[string][]string)
+		inv, err := establishAddonSystemdUnits(unitDir, addonsRoot, e.Name())
+		if err != nil {
+			if failures == nil {
+				failures = make(map[string]string)
 			}
-			out[e.Name()] = units
+			failures[e.Name()] = err.Error()
+			continue
+		}
+		if len(inv.all()) > 0 {
+			if out == nil {
+				out = make(map[string]addonUnitInventory)
+			}
+			out[e.Name()] = inv
 		}
 	}
 
-	return out
+	return out, failures, nil
+}
+
+func establishAddonSystemdUnits(unitDir, addonsRoot, id string) (addonUnitInventory, error) {
+	if _, err := os.Lstat(addonInstalledUnitsPath(addonsRoot, id)); err == nil {
+		return readAddonUnitInventory(addonsRoot, id)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return addonUnitInventory{}, fmt.Errorf("inspect installed systemd units: %w", err)
+	}
+	current := filepath.Join(addonsRoot, id, addonCurrentLink)
+	staged, err := readStagedSystemdUnits(current)
+	if err != nil || len(staged) == 0 {
+		return addonUnitInventory{}, err
+	}
+	inv, err := legacySystemdUnitInventory(unitDir, current, staged)
+	if err != nil {
+		return addonUnitInventory{}, err
+	}
+	if err := writeAddonUnitInventory(addonsRoot, id, inv); err != nil {
+		return addonUnitInventory{}, err
+	}
+	return inv, nil
+}
+
+// legacySystemdUnitInventory derives the record for an add-on staged before the
+// record existed. A unit is owned only when the activation record an earlier
+// agent wrote after a successful install names it and the unit file installed
+// on the host is byte-identical to the staged one. Every other unit may be the
+// remnant of an interrupted delivery, or another add-on's later install, so it
+// is tentative. An activation record that cannot be read is an error, so the
+// derivation is retried rather than recorded.
+func legacySystemdUnitInventory(unitDir, currentDir string, staged []string) (addonUnitInventory, error) {
+	data, err := os.ReadFile(filepath.Join(currentDir, addonSystemdActivationMetaFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return addonUnitInventory{Tentative: staged}, nil
+	}
+	if err != nil {
+		return addonUnitInventory{}, fmt.Errorf("read activation record: %w", err)
+	}
+	var meta addonSystemdActivationMetadata
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return addonUnitInventory{}, fmt.Errorf("%w: %s", errDecodeAddonActivationRecord, err.Error())
+	}
+	var owned []string
+	for _, unit := range meta.Units {
+		if validateAddonUnitName(unit) != nil || !slices.Contains(staged, unit) || slices.Contains(owned, unit) {
+			continue
+		}
+		installed, err := os.ReadFile(filepath.Join(unitDir, unit))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return addonUnitInventory{}, fmt.Errorf("read installed unit %s: %w", unit, err)
+		}
+		bundled, err := os.ReadFile(filepath.Join(currentDir, unit))
+		if err != nil {
+			return addonUnitInventory{}, fmt.Errorf("read staged unit %s: %w", unit, err)
+		}
+		if bytes.Equal(installed, bundled) {
+			owned = append(owned, unit)
+		}
+	}
+	sort.Strings(owned)
+	return addonUnitInventory{Owned: owned, Tentative: stringsNotIn(staged, owned)}, nil
+}
+
+// ensureAddonUnitInventory gives an add-on an installed-unit record before a
+// systemd delivery stages anything, so a bundle staged afterwards is never
+// taken for an install that predates the record.
+func ensureAddonUnitInventory(unitDir, addonsRoot, id string) error {
+	inv, err := establishAddonSystemdUnits(unitDir, addonsRoot, id)
+	if err != nil || len(inv.all()) > 0 {
+		return err
+	}
+	if _, err := os.Lstat(addonInstalledUnitsPath(addonsRoot, id)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(addonsRoot, id), 0o755); err != nil {
+		return fmt.Errorf("create add-on staging directory: %w", err)
+	}
+	return writeAddonUnitInventory(addonsRoot, id, addonUnitInventory{})
 }
 
 // pickPrimarySystemdUnit selects the unit to `enable --now` for a supervision model: the
@@ -1174,14 +1720,31 @@ func installStagedAddonSystemdUnitsViaUpdater(ctx context.Context, req AddonSyst
 		return err
 	}
 
+	updaterPath, err := ValidatedPrivilegedAgentUpdaterPath()
+	if err != nil {
+		return fmt.Errorf("locate agent updater for systemd install: %w", err)
+	}
+	return runSystemdInstallViaUpdater(ctx, req, defaultSystemdUnitDir, updaterPath)
+}
+
+// runSystemdInstallViaUpdater checks for a pending device withdrawal before
+// the updater's general flag support, so a withdrawal an older updater cannot
+// perform is retried rather than refused permanently for another flag.
+func runSystemdInstallViaUpdater(ctx context.Context, req AddonSystemdInstallRequest, unitDir, updaterPath string) error {
 	cmd, err := systemdInstallUpdaterArgs(req)
 	if err != nil {
 		return err
 	}
-
-	updaterPath, err := ValidatedPrivilegedAgentUpdaterPath(cmd.flags...)
-	if err != nil {
+	if err := requireDeviceWithdrawal(&cmd, req, unitDir, updaterPath); err != nil {
+		return err
+	}
+	if err := validateAgentUpdaterSupportsFlags(updaterPath, cmd.flags...); err != nil {
 		return fmt.Errorf("locate agent updater for systemd install: %w", err)
+	}
+	if req.beforeInvoke != nil {
+		if err := req.beforeInvoke(); err != nil {
+			return err
+		}
 	}
 
 	if err := runAgentUpdaterCommand(ctx, updaterPath, cmd.args...); err != nil {
@@ -1238,6 +1801,13 @@ func systemdInstallUpdaterArgs(req AddonSystemdInstallRequest) (agentUpdaterArgs
 		}
 		cmd.set(updaterflags.AddonCapabilities, strings.Join(normalized, ","))
 	}
+	devices, err := normalizeAddonDevices(req.Devices)
+	if err != nil {
+		return agentUpdaterArgs{}, err
+	}
+	if len(devices) > 0 {
+		cmd.set(updaterflags.AddonDevices, strings.Join(devices, ","))
+	}
 	if req.PrivilegedRoot != "" {
 		cmd.set(updaterflags.PrivilegedRoot, req.PrivilegedRoot)
 	}
@@ -1276,7 +1846,7 @@ func uninstallAddonSystemdUnitsViaUpdater(ctx context.Context, units []string) e
 		return fmt.Errorf("agent-updater systemd uninstall failed: %w", err)
 	}
 
-	return nil
+	return trustedSystemHost().confirmUnitsRemoved(ctx, units)
 }
 
 // systemdUninstallUpdaterArgs builds the agent-updater command line that disables
@@ -1309,16 +1879,16 @@ func stringsNotIn(a, b []string) []string {
 
 // systemdAddonsToRemove returns the installed systemd add-ons (id -> unit names) that are
 // no longer desired (disabled or unassigned), so the caller can uninstall their units.
-func systemdAddonsToRemove(installed map[string][]string, desired map[string]bool) map[string][]string {
+func systemdAddonsToRemove(installed map[string]addonUnitInventory, desired map[string]bool) map[string][]string {
 	var toRemove map[string][]string
-	for id, units := range installed {
+	for id, inv := range installed {
 		if desired[id] {
 			continue
 		}
 		if toRemove == nil {
 			toRemove = make(map[string][]string)
 		}
-		toRemove[id] = units
+		toRemove[id] = inv.all()
 	}
 
 	return toRemove

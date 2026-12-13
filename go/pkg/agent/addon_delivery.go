@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -182,9 +183,9 @@ func gatewayArtifactStatusCode(err error) (int, bool) {
 
 // addonDeliveryAttemptKey identifies a single (addon, artifact, config) delivery target
 // so the backoff only suppresses re-attempts of the SAME broken artifact. Any change to
-// the assigned version, artifact sha256, object key, or config resets the key and the
-// next reconcile retries immediately — the operator re-pushing or re-building the add-on
-// must not be throttled.
+// the assigned version, artifact sha256, object key, config, supervision, or declared
+// devices resets the key and the next reconcile retries immediately — the operator
+// re-pushing, re-building, or correcting the add-on must not be throttled.
 func addonDeliveryAttemptKey(a *proto.AddonAssignmentConfig) string {
 	return strings.Join([]string{
 		strings.TrimSpace(a.GetAddonId()),
@@ -192,7 +193,17 @@ func addonDeliveryAttemptKey(a *proto.AddonAssignmentConfig) string {
 		strings.ToLower(strings.TrimSpace(a.GetArtifactSha256())),
 		strings.TrimSpace(a.GetArtifactObjectKey()),
 		addonAssignmentConfigSHA256(a.GetConfigJson()),
+		strings.TrimSpace(a.GetSupervision()),
+		addonDevicesKey(a.GetDevices()),
 	}, "|")
+}
+
+// addonDevicesKey encodes the declared devices with unambiguous element
+// boundaries, so a single path containing a separator never collides with the
+// list of paths it resembles.
+func addonDevicesKey(devices []string) string {
+	encoded, _ := json.Marshal(declaredAddonDevices(devices))
+	return string(encoded)
 }
 
 // addonDeliveryFailure records the last permanent delivery failure for an add-on so it
@@ -361,6 +372,7 @@ func (p *PushLoop) systemdInstallAttemptKey(a *proto.AddonAssignmentConfig, supe
 		strings.TrimSpace(supervision),
 		addonAssignmentConfigSHA256(a.GetConfigJson()),
 		strings.Join(caps, ","),
+		addonDevicesKey(a.GetDevices()),
 		hex.EncodeToString(resSum[:]),
 		statFileIdentity(p.systemdUpdaterPath()),
 	}, "|")
@@ -506,7 +518,7 @@ func (p *PushLoop) addonApplyFailureSnapshot() map[string]addonApplyFailure {
 // addonDeliveryFailureStatuses synthesizes `addon:<id>` status entries (state=unhealthy,
 // last_error=<reason>) for add-ons whose apply/delivery failed when no status entry is
 // present in `existing`, and annotates any existing status entry (such as a still-running
-// previous version) with the failed candidate's desired_version, apply_error,
+// previous version, or the same version whose reinstall was refused) with the failed candidate's desired_version, apply_error,
 // apply_disposition, and apply_observed_at so rollout health gates see candidate install
 // failures without losing the running version's state.
 func (p *PushLoop) addonDeliveryFailureStatuses(existing []*proto.SidecarStatus) []*proto.SidecarStatus {
@@ -532,13 +544,11 @@ func (p *PushLoop) addonDeliveryFailureStatuses(existing []*proto.SidecarStatus)
 	for _, id := range ids {
 		failure := failures[id]
 		if current, ok := existingByName[strings.ToLower("addon:"+id)]; ok {
-			if current.GetVersion() != failure.version || !strings.EqualFold(current.GetState(), string(agentaddon.StateRunning)) {
-				current.DesiredVersion = failure.version
-				current.ApplyError = failure.reason
-				current.ApplyDisposition = failure.disposition
-				if !failure.at.IsZero() {
-					current.ApplyObservedAt = failure.at.UTC().UnixNano()
-				}
+			current.DesiredVersion = failure.version
+			current.ApplyError = failure.reason
+			current.ApplyDisposition = failure.disposition
+			if !failure.at.IsZero() {
+				current.ApplyObservedAt = failure.at.UTC().UnixNano()
 			}
 			continue
 		}

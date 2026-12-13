@@ -206,11 +206,10 @@ type PushLoop struct {
 	managedLocalNATSRunning atomic.Bool //nolint:unused,nolintlint // used on linux only
 
 	hostNetworkVisibilitySupported func() bool
-	systemdUpdaterSupportedFunc    func() (bool, bool)
+	systemdUpdaterSupportedFunc    func() systemdUpdaterSupport
 	systemdUpdaterProbeMu          sync.Mutex
-	systemdUpdaterSupported        bool
-	systemdUpdaterProbed           bool
-	uninstallSystemdAddonUnits     func(context.Context, []string) error
+	systemdUpdaterProbe            systemdUpdaterProbeCache
+	addonHost                      systemdAddonHost
 	hostInventory                  func() []hostInterface
 	hostTLSFingerprints            func() []*proto.HostTlsFingerprint
 
@@ -230,10 +229,11 @@ type PushLoop struct {
 	controlSender    *controlStreamSender
 	addonReconcileMu sync.Mutex
 
-	systemdAddonsMu        sync.Mutex
-	systemdRehydrateOnce   sync.Once
-	installedSystemdAddons map[string][]string // systemd-supervised addon id -> installed unit names
-	readSystemdUnitStatus  func(string) systemdUnitStatus
+	systemdAddonsMu         sync.Mutex
+	systemdUnitsEstablished bool
+	installedSystemdAddons  map[string]addonUnitInventory // systemd-supervised addon id -> installed unit record
+	installingSystemdAddons map[string]struct{}           // systemd-supervised addon ids with an install in progress
+	readSystemdUnitStatus   func(string) systemdUnitStatus
 
 	ephemeralHelpersMu        sync.Mutex
 	availableEphemeralHelpers map[string]string // ephemeral-helper addon id -> resolved staged binary path
@@ -269,6 +269,15 @@ func gatewayIDFromClient(gateway *agentgateway.GatewayClient) string {
 
 // NewPushLoop creates a new push loop.
 func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval time.Duration, log logger.Logger) *PushLoop {
+	return newPushLoop(server, gateway, interval, log, systemdAddonHost{
+		unitDir:     defaultSystemdUnitDir,
+		install:     installStagedAddonSystemdUnitsViaUpdater,
+		uninstall:   uninstallAddonSystemdUnitsViaUpdater,
+		activeState: readSystemdUnitActiveState,
+	})
+}
+
+func newPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval time.Duration, log logger.Logger, host systemdAddonHost) *PushLoop {
 	if interval <= 0 {
 		interval = defaultPushInterval
 	}
@@ -341,7 +350,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 		remoteConsoleManager:           remoteConsoleManager,
 		readSystemdUnitStatus:          readSystemdUnitStatusDefault,
 		hostNetworkVisibilitySupported: runtimeSupportsHostNetworkVisibility,
-		uninstallSystemdAddonUnits:     uninstallAddonSystemdUnitsViaUpdater,
+		addonHost:                      host,
 		hostInventory:                  defaultHostInventory,
 		hostTLSFingerprints:            defaultHostTLSFingerprints,
 	}

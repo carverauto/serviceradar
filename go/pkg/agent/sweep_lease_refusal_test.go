@@ -278,7 +278,7 @@ func TestSweepLeaseSlotRefusalReportedAfterItsMarkerAndResentOnConnect(t *testin
 	runtimeRoot := t.TempDir()
 	t.Setenv("SERVICERADAR_AGENT_RUNTIME_ROOT", runtimeRoot)
 	cfg := &ServerConfig{AgentID: "agent-1", Partition: "default"}
-	loop := NewPushLoop(&Server{config: cfg, sockets: socketProbe{icmp: scan.ICMPSocketProbe{IPv4: true}, mtr: true}}, nil, 30*time.Second, logger.NewTestLogger())
+	loop := newTestPushLoop(t, &Server{config: cfg, sockets: socketProbe{icmp: scan.ICMPSocketProbe{IPv4: true}, mtr: true}}, nil, 30*time.Second, logger.NewTestLogger())
 
 	require.NotContains(t, loop.getAgentCapabilities(cfg), capabilityTCPSynIPv6Unavailable)
 	require.Contains(t, loop.getAgentCapabilities(cfg), capabilitySweepLeasePlanChecksV1)

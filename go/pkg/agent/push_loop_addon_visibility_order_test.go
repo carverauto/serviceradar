@@ -141,7 +141,7 @@ func setHostNetworkVisibilitySupportForTest(p *PushLoop, supported bool) {
 
 func TestApplyAddonAssignmentsSkipsAllNativeAddonsForKubernetesAgent(t *testing.T) {
 	addons := &recordingAddonManager{}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		config:       &ServerConfig{AgentID: kubernetesAgentID},
 		addonManager: addons,
 	}, nil, 30*time.Second, logger.NewTestLogger())
@@ -181,17 +181,20 @@ func TestApplyAddonAssignmentsUnsupportedHostRemovesNetprobeAndReconcilesOtherAd
 	}
 
 	addons := &recordingAddonManager{}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		configDir:    dir,
 		addonManager: addons,
 	}, nil, 30*time.Second, logger.NewTestLogger())
 	setHostNetworkVisibilitySupportForTest(pl, false)
-	pl.systemdRehydrateOnce.Do(func() {})
-	pl.installedSystemdAddons = map[string][]string{
-		agentnetprobe.DefaultSidecarName: {"serviceradar-netprobe.service"},
+	pl.systemdUnitsEstablished = true
+	pl.installedSystemdAddons = map[string]addonUnitInventory{
+		agentnetprobe.DefaultSidecarName: {Owned: []string{"serviceradar-netprobe.service"}},
+	}
+	for id, inv := range pl.installedSystemdAddons {
+		recordOwnedUnitsInRuntime(t, pl.addonHost.runtimeRoot, id, inv.Owned...)
 	}
 	var uninstalled []string
-	pl.uninstallSystemdAddonUnits = func(_ context.Context, units []string) error {
+	pl.addonHost.uninstall = func(_ context.Context, units []string) error {
 		uninstalled = append([]string(nil), units...)
 		return nil
 	}
@@ -248,7 +251,7 @@ func TestApplyConfigResponseAppliesLocalAddonsWithVisibilityConfig(t *testing.T)
 			visibilityAppliedBeforeAddons = sidecarManager.stopped
 		},
 	}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		configDir:       dir,
 		addonManager:    addons,
 		netprobeSidecar: netprobeSidecar,
@@ -316,7 +319,7 @@ func TestApplyConfigResponseLocalOnlyNetprobeParticipatesInVisibilityGating(t *t
 		}},
 		startAttachErr: errStartAttachTest,
 	}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		configDir:       dir,
 		addonManager:    &recordingAddonManager{},
 		objectStore:     store,
@@ -348,7 +351,7 @@ func TestApplyConfigResponseLocalOnlyNetprobeParticipatesInVisibilityGating(t *t
 
 func TestApplyAddonAssignmentsBlocksSystemdActivationAndAppliesSidecars(t *testing.T) {
 	addOns := &recordingAddonManager{}
-	pl := NewPushLoop(&Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, &Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
 	setHostNetworkVisibilitySupportForTest(pl, true)
 
 	disposition, err := pl.applyAddonAssignmentsWithActivationBlocks(
@@ -381,7 +384,7 @@ func TestApplyAddonAssignmentsBlocksSystemdActivationAndAppliesSidecars(t *testi
 
 func TestApplyConfigResponseBlocksNetprobeWhenVisibilityConfigIsMissing(t *testing.T) {
 	addOns := &recordingAddonManager{}
-	pl := NewPushLoop(&Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, &Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
 	setHostNetworkVisibilitySupportForTest(pl, true)
 	pl.setConfigVersion(testOldConfigVersion)
 
@@ -426,7 +429,7 @@ func TestApplyConfigResponseSerializesVisibilityAndAddonActivation(t *testing.T)
 		releaseFirstApply: make(chan struct{}),
 	}
 	visibility := &barrierVisibilityManager{secondStopEntered: make(chan struct{})}
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		addonManager:    addOns,
 		netprobeSidecar: agentnetprobe.NewSidecar(agentnetprobe.SidecarConfig{Logger: zerolog.Nop()}),
 		sidecarManager:  visibility,
@@ -503,7 +506,7 @@ func TestApplyConfigResponseRejectsDelayedOlderRequestSequence(t *testing.T) {
 			<-releaseNewerApply
 		}
 	}}
-	pl := NewPushLoop(&Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, &Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
 
 	makeResponse := func(version string, timestamp int64, addonID string) *proto.AgentConfigResponse {
 		return &proto.AgentConfigResponse{
@@ -568,7 +571,7 @@ func TestApplyConfigResponseRejectsDelayedOlderRequestSequence(t *testing.T) {
 
 func TestApplyConfigResponseAcceptsLaterSequenceDespiteOlderTimestamp(t *testing.T) {
 	addOns := &recordingAddonManager{}
-	pl := NewPushLoop(&Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, &Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
 
 	makeResponse := func(version string, timestamp int64, addonID string) *proto.AgentConfigResponse {
 		return &proto.AgentConfigResponse{
@@ -610,7 +613,7 @@ func TestApplyConfigResponseAcceptsLaterSequenceDespiteOlderTimestamp(t *testing
 
 func TestApplyConfigResponseRetriesFromLaterRequestAfterTransientFailure(t *testing.T) {
 	addOns := &failOnceAddonManager{}
-	pl := NewPushLoop(&Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, &Server{addonManager: addOns}, nil, 30*time.Second, logger.NewTestLogger())
 	pl.setConfigVersion(testOldConfigVersion)
 	response := &proto.AgentConfigResponse{
 		ConfigVersion:   testNewConfigVersion,

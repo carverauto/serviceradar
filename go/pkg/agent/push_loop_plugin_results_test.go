@@ -323,7 +323,7 @@ func TestHeartbeatContinuesWhilePushPathBlocked(t *testing.T) {
 	}
 
 	const heartbeatInterval = 40 * time.Millisecond
-	loop := NewPushLoop(server, client, heartbeatInterval, logCapture)
+	loop := newTestPushLoop(t, server, client, heartbeatInterval, logCapture)
 
 	runCtx, cancel := context.WithCancel(t.Context())
 	startDone := make(chan error, 1)

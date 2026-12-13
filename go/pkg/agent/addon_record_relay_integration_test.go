@@ -40,12 +40,15 @@ import (
 
 const relayReferenceDirEnv = "SERVICERADAR_TEST_RELAY_REFERENCE_DIR"
 
-func TestMain(m *testing.M) {
-	if dir := os.Getenv(relayReferenceDirEnv); dir != "" {
-		sdk.Serve(relayReferenceAddon{dir: dir})
-		return
+// serveRelayReferenceAddon serves the reference add-on when the test binary was
+// started as one, and reports whether it did.
+func serveRelayReferenceAddon() bool {
+	dir := os.Getenv(relayReferenceDirEnv)
+	if dir == "" {
+		return false
 	}
-	os.Exit(m.Run())
+	sdk.Serve(relayReferenceAddon{dir: dir})
+	return true
 }
 
 type relayReferenceAddon struct {

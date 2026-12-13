@@ -74,6 +74,8 @@ type testProxmoxHostAuthorityOptions struct {
 	serverCertFingerprint string
 }
 
+const testHostSSHUser = "root"
+
 func TestProxmoxAssignmentPolicyFingerprintGoldenVector(t *testing.T) {
 	t.Parallel()
 
@@ -1186,7 +1188,7 @@ func TestProxmoxSSHRevocationBarrierStopsDialAfterCredentialResolution(t *testin
 	options.ports = []int{22}
 	assignment := newTestProxmoxHostAuthorityAssignment(t, options)
 	resolver := newBlockingProxmoxCredentialResolver(CredentialBrokerMaterial{Fields: map[string]string{
-		"username": "root",
+		"username": testHostSSHUser,
 		"password": "host-resolved-password",
 	}})
 	manager := NewPluginManager(t.Context(), PluginManagerConfig{CredentialBroker: resolver})
@@ -1256,7 +1258,7 @@ func TestProxmoxSSHConfigUsesOnlyImmutableSessionAndBrokerMaterial(t *testing.T)
 	options.ports = []int{22}
 	assignment := newTestProxmoxHostAuthorityAssignment(t, options)
 	resolver := &fakeCredentialBrokerResolver{material: CredentialBrokerMaterial{Fields: map[string]string{
-		"username": "root",
+		"username": testHostSSHUser,
 		"password": "host-resolved-password",
 	}}}
 	knownHosts := new(remoteaccess.KnownHostsStore)
@@ -1273,7 +1275,7 @@ func TestProxmoxSSHConfigUsesOnlyImmutableSessionAndBrokerMaterial(t *testing.T)
 	if cfg.Target.Hostname != "192.0.2.10" || cfg.Target.SSHPort != 22 {
 		t.Fatalf("SSH destination = %s:%d, want immutable controller origin on port 22", cfg.Target.Hostname, cfg.Target.SSHPort)
 	}
-	if cfg.SSH.Username != "root" || cfg.SSH.Password != "host-resolved-password" {
+	if cfg.SSH.Username != testHostSSHUser || cfg.SSH.Password != "host-resolved-password" {
 		t.Fatalf("SSH material was not rebuilt from broker: %#v", cfg.SSH)
 	}
 	if cfg.SSHHostKeyPolicy != proxmoxSSHHostKeyPolicyTrustFirstUse || cfg.TimeoutMS != 15000 {

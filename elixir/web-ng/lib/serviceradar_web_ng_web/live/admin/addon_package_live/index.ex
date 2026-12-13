@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
   alias ServiceRadar.AgentRuntimeMetadata
   alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadar.Plugins.RetiredNativeAddons
   alias ServiceRadarWebNG.Plugins.AddonAssignments
@@ -346,6 +347,9 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
       {:error, :empty_cohort} ->
         {:noreply, put_flash(socket, :error, "The selected cohort has no compatible agents.")}
 
+      {:error, :incompatible_agent} ->
+        {:noreply, put_flash(socket, :error, "The selected agent cannot run this add-on.")}
+
       {:error, {:invalid_params, message}} ->
         {:noreply, put_flash(socket, :error, "Invalid configuration: #{message}")}
     end
@@ -490,7 +494,8 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
 
         case AddonPackages.approve(id, attrs,
                scope: scope,
-               approved_by: approved_by(socket.assigns.current_scope)
+               approved_by: approved_by(socket.assigns.current_scope),
+               reviewed_updated_at: reviewed_revision(package, id)
              ) do
           {:ok, updated} ->
             {:noreply,
@@ -934,6 +939,20 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
                     class="text-xs text-sr-muted"
                   >
                     This package declares no capabilities.
+                  </span>
+                </div>
+                <div class="space-y-1 text-xs">
+                  <div class="font-semibold">Host device access</div>
+                  <div :if={package_devices(@selected_package) != []} class="flex flex-wrap gap-2">
+                    <span
+                      :for={device <- package_devices(@selected_package)}
+                      class="rounded-lg border border-warning/40 px-3 py-2 font-mono"
+                    >
+                      {device}
+                    </span>
+                  </div>
+                  <span :if={package_devices(@selected_package) == []} class="text-sr-muted">
+                    This package requests no host devices.
                   </span>
                 </div>
                 <div class="flex flex-wrap justify-end gap-2">
@@ -2362,8 +2381,14 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
     end
   end
 
-  defp fetch_assignment_agent_uids(form, _package, _scope) do
-    with {:ok, agent_uid} <- fetch_agent_uid(form), do: {:ok, [agent_uid]}
+  defp fetch_assignment_agent_uids(form, package, scope) do
+    with {:ok, agent_uid} <- fetch_agent_uid(form) do
+      case build_assignment_preview(form, package, scope) do
+        %{compatible_agent_ids: [^agent_uid]} -> {:ok, [agent_uid]}
+        %{unknown_count: unknown} when unknown > 0 -> {:error, :missing_agent}
+        _preview -> {:error, :incompatible_agent}
+      end
+    end
   end
 
   defp create_assignments(agent_uids, package, params, args, edge_site_id, policy_attrs, scope) do
@@ -2921,15 +2946,35 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
 
   defp parse_agent_ids(_value), do: []
 
-  defp addon_supports_agent?(package, %Agent{metadata: metadata}) when is_map(metadata) do
+  defp addon_supports_agent?(package, %Agent{metadata: metadata} = agent) when is_map(metadata) do
     agent_os = metadata_field(metadata, [:os, "os"])
     agent_arch = metadata_field(metadata, [:arch, "arch"])
 
     platform_allowed_by_requires?(package.requires, agent_os) and
-      platform_allowed_by_artifacts?(package.artifacts, agent_os, agent_arch)
+      platform_allowed_by_artifacts?(package.artifacts, agent_os, agent_arch) and
+      match?(
+        {:ok, []},
+        AddonRequirements.missing_agent_capabilities(
+          package.requires,
+          Enum.map(List.wrap(Map.get(agent, :capabilities)), &to_string/1)
+        )
+      )
   end
 
   defp addon_supports_agent?(_package, _agent), do: false
+
+  defp reviewed_revision(%{id: package_id, updated_at: updated_at}, id) do
+    if to_string(package_id) == id, do: updated_at, else: :unreviewed
+  end
+
+  defp reviewed_revision(_package, _id), do: :unreviewed
+
+  defp package_devices(package) do
+    case AddonRequirements.devices(Map.get(package, :requires)) do
+      {:ok, devices} -> devices
+      :error -> ["invalid device declaration"]
+    end
+  end
 
   defp platform_allowed_by_requires?(requires, agent_os) when is_map(requires) do
     platforms = Map.get(requires, "platforms") || Map.get(requires, :platforms) || []
@@ -2962,11 +3007,9 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
     preview.selected_count > 0 or preview.supported_platforms != [] or preview.unknown_agent_ids != []
   end
 
-  defp assignment_submit_disabled?(%{"target_mode" => "cohort"}, preview) do
+  defp assignment_submit_disabled?(_form, preview) do
     preview.compatible_count == 0 or preview.unknown_count > 0
   end
-
-  defp assignment_submit_disabled?(_form, _preview), do: false
 
   defp assignment_preview_scope_text(%{cohort: "custom"}), do: "Current custom cohort"
   defp assignment_preview_scope_text(%{cohort: "connected"}), do: "Current connected cohort"

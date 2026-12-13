@@ -59,7 +59,7 @@ func TestResolveStagedAddonBinaryForCapabilities(t *testing.T) {
 	stageTestAddon(t, priv, "1.0.0", []byte("np-binary"))
 
 	req := AddonCapabilityRequest{PrivilegedRoot: priv, AddonID: "np", BinaryName: "serviceradar-np-addon"}
-	got, err := resolveStagedAddonBinaryForCapabilities(req)
+	got, err := resolveAddonBinaryForCapabilities(req, addonCurrentLink)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestResolveStagedAddonBinaryForCapabilities(t *testing.T) {
 	writable := t.TempDir()
 	stageTestAddon(t, filepath.Join(writable, addonsDirName), "1.0.0", []byte("replaced"))
 	writableReq := AddonCapabilityRequest{RuntimeRoot: writable, AddonID: "np", BinaryName: "serviceradar-np-addon"}
-	if _, err := resolveStagedAddonBinaryForCapabilities(writableReq); err == nil {
+	if _, err := resolveAddonBinaryForCapabilities(writableReq, addonCurrentLink); err == nil {
 		t.Fatal("agent-writable binary was accepted for setcap")
 	}
 }
@@ -85,7 +85,7 @@ func TestResolveStagedAddonBinaryRejectsUnsafeSegments(t *testing.T) {
 		{RuntimeRoot: t.TempDir(), AddonID: "", BinaryName: "bin"},
 	}
 	for _, req := range cases {
-		if _, err := resolveStagedAddonBinaryForCapabilities(req); !errors.Is(err, ErrAddonUnsafePath) {
+		if _, err := resolveAddonBinaryForCapabilities(req, addonCurrentLink); !errors.Is(err, ErrAddonUnsafePath) {
 			t.Fatalf("want ErrAddonUnsafePath for %+v, got %v", req, err)
 		}
 	}
@@ -113,7 +113,7 @@ func TestResolveStagedAddonBinaryEscapeGuard(t *testing.T) {
 	}
 
 	req := AddonCapabilityRequest{PrivilegedRoot: priv, AddonID: "np", BinaryName: "serviceradar-np-addon"}
-	if _, err := resolveStagedAddonBinaryForCapabilities(req); !errors.Is(err, ErrAddonCapabilityBinaryEscape) {
+	if _, err := resolveAddonBinaryForCapabilities(req, addonCurrentLink); !errors.Is(err, ErrAddonCapabilityBinaryEscape) {
 		t.Fatalf("want ErrAddonCapabilityBinaryEscape, got %v", err)
 	}
 
@@ -126,7 +126,7 @@ func TestResolveStagedAddonBinaryEscapeGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	overlap := AddonCapabilityRequest{RuntimeRoot: runtime, PrivilegedRoot: writable, AddonID: "np", BinaryName: "serviceradar-np-addon"}
-	if _, err := resolveStagedAddonBinaryForCapabilities(overlap); !errors.Is(err, ErrAddonCapabilityBinaryEscape) {
+	if _, err := resolveAddonBinaryForCapabilities(overlap, addonCurrentLink); !errors.Is(err, ErrAddonCapabilityBinaryEscape) {
 		t.Fatalf("writable privileged root: want ErrAddonCapabilityBinaryEscape, got %v", err)
 	}
 }

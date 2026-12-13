@@ -72,6 +72,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   alias ServiceRadar.Monitoring.ServiceCheck
   alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.Plugins.AddonPackage
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.AddonRolloutArtifact
   alias ServiceRadar.Plugins.AssignmentOwner
   alias ServiceRadar.Plugins.ConfigSchema
@@ -1072,6 +1073,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       assignment_id: Keyword.get(opts, :assignment_id),
       capabilities: effective_addon_capabilities(package),
       os_capabilities: addon_os_capabilities(package),
+      devices: package.requires |> AddonRequirements.devices() |> elem(1),
       resources: normalize_map(package.resources),
       delivery: package.delivery,
       supervision: package.supervision,
@@ -1091,9 +1093,19 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
          artifact
        ) do
     missing_agent_capabilities =
-      missing_required_agent_capabilities(package, profile.capabilities)
+      AddonRequirements.missing_agent_capabilities(
+        package.requires,
+        normalize_string_list(profile.capabilities)
+      )
 
     cond do
+      missing_agent_capabilities == {:error, :invalid_requirements} ->
+        Logger.warning(
+          "Skipping addon assignment #{assignment.id}: package #{package.id} declares malformed host requirements"
+        )
+
+        false
+
       not agent_platform_allowed?(package, profile.os) ->
         Logger.warning(
           "Skipping addon assignment #{assignment.id}: package #{package.id} does not support agent platform #{inspect(profile.os)}"
@@ -1108,9 +1120,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
         false
 
-      missing_agent_capabilities != [] ->
+      missing_agent_capabilities != {:ok, []} ->
         Logger.warning(
-          "Skipping addon assignment #{assignment.id}: package #{package.id} requires agent capabilities #{inspect(missing_agent_capabilities)}"
+          "Skipping addon assignment #{assignment.id}: package #{package.id} requires agent capabilities #{inspect(elem(missing_agent_capabilities, 1))}"
         )
 
         false
@@ -1141,9 +1153,26 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   defp deliverable_required_addon_package?(%AddonPackage{} = package, profile, artifact) do
     missing_agent_capabilities =
-      missing_required_agent_capabilities(package, profile.capabilities)
+      AddonRequirements.missing_agent_capabilities(
+        package.requires,
+        normalize_string_list(profile.capabilities)
+      )
 
     cond do
+      missing_agent_capabilities == {:error, :invalid_requirements} ->
+        Logger.warning(
+          "Skipping required add-on #{package.addon_id}: package #{package.id} declares malformed host requirements"
+        )
+
+        false
+
+      AddonRequirements.devices(package.requires) != {:ok, []} ->
+        Logger.warning(
+          "Skipping required add-on #{package.addon_id}: package #{package.id} declares host devices and needs an explicit assignment"
+        )
+
+        false
+
       not agent_platform_allowed?(package, profile.os) ->
         Logger.warning(
           "Skipping required add-on #{package.addon_id}: package #{package.id} does not support agent platform #{inspect(profile.os)}"
@@ -1158,9 +1187,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
         false
 
-      missing_agent_capabilities != [] ->
+      missing_agent_capabilities != {:ok, []} ->
         Logger.warning(
-          "Skipping required add-on #{package.addon_id}: package #{package.id} requires agent capabilities #{inspect(missing_agent_capabilities)}"
+          "Skipping required add-on #{package.addon_id}: package #{package.id} requires agent capabilities #{inspect(elem(missing_agent_capabilities, 1))}"
         )
 
         false
@@ -1269,22 +1298,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   end
 
   defp addon_base_agent_requirement(_package), do: nil
-
-  defp missing_required_agent_capabilities(%AddonPackage{} = package, agent_capabilities) do
-    actual = agent_capabilities |> normalize_string_list() |> MapSet.new()
-
-    package
-    |> required_agent_capabilities()
-    |> Enum.reject(&MapSet.member?(actual, &1))
-  end
-
-  defp required_agent_capabilities(%AddonPackage{requires: requires}) when is_map(requires) do
-    requires
-    |> fetch_map_value(:agent_capabilities, [])
-    |> normalize_string_list()
-  end
-
-  defp required_agent_capabilities(_package), do: []
 
   defp version_requirement_satisfied?(agent_version, requirement)
        when is_binary(agent_version) and is_binary(requirement) do
@@ -3555,6 +3568,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
           config_json: encode_json(params),
           capabilities: addon[:capabilities] || [],
           os_capabilities: addon[:os_capabilities] || [],
+          devices: addon[:devices] || [],
           delivery: assignment_enum_string(addon[:delivery]),
           supervision: assignment_enum_string(addon[:supervision]),
           artifact_object_key: assignment_string(addon[:artifact_object_key]),

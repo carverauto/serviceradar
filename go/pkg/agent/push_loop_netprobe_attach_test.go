@@ -121,7 +121,7 @@ func TestApplyVisibilityConfigClearsNetprobeOnUnsupportedHost(t *testing.T) {
 		}},
 	}
 	netprobeSidecar := agentnetprobe.NewSidecar(agentnetprobe.SidecarConfig{Logger: zerolog.Nop()})
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		netprobeSidecar: netprobeSidecar,
 		sidecarManager:  manager,
 		sidecarStatus:   manager,
@@ -151,7 +151,7 @@ func TestApplyVisibilityConfigStartAttachFailureIsTransient(t *testing.T) {
 		startAttachErr: errStartAttachTest,
 	}
 	netprobeSidecar := agentnetprobe.NewSidecar(agentnetprobe.SidecarConfig{Logger: zerolog.Nop()})
-	pl := NewPushLoop(&Server{
+	pl := newTestPushLoop(t, &Server{
 		netprobeSidecar: netprobeSidecar,
 		sidecarManager:  manager,
 		sidecarStatus:   manager,
@@ -227,7 +227,7 @@ func TestApplyVisibilityConfigRoutesNetprobeBySupervision(t *testing.T) {
 		sidecarManager:  manager,
 		sidecarStatus:   manager,
 	}
-	pl := NewPushLoop(srv, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, srv, nil, 30*time.Second, logger.NewTestLogger())
 	setHostNetworkVisibilitySupportForTest(pl, true)
 
 	// A cancellable context bounds the sidecar's async apply-on-connect push; cancelling it
