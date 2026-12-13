@@ -27,18 +27,33 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
       case get(:begin) do
         :ok ->
           log({:begin, entry.id, attrs}, now)
-          {:ok, %{entry: %{entry | archive_state: :deleting}, disposition: %{entry_id: entry.id}}}
+          {:ok, %{entry: %{entry | archive_state: :deleting}, disposition: Map.put(attrs, :entry_id, entry.id)}}
 
         {:error, _} = error ->
           error
       end
     end
 
-    def requested_disposition(entry), do: {:ok, %{entry_id: entry.id}}
+    def requested_disposition(entry), do: {:ok, Map.put(get(:requested), :entry_id, entry.id)}
     def complete(entry, _disposition, now), do: record({:complete, entry.id}, now)
     def refused(entry, _disposition, opts), do: record({:refused, entry.id, opts[:intact?]}, opts[:now])
     def missing(entry, disposition, class, now), do: record({:missing, entry.id, disposition, class}, now)
     def failed(entry, class, now), do: record({:failed, entry.id, class}, now)
+
+    def budget(_settings, _entitlement) do
+      %{
+        limit_bytes: 1_000,
+        high_water_percent: 90,
+        low_water_percent: 80,
+        policy: :reap_oldest,
+        settings_revision: "example-revision"
+      }
+    end
+
+    def overwritable_entries(_settings, _entitlement, _now, selected, limit) do
+      send(self(), {:selected_before_overwrite, Enum.map(selected, & &1.id), limit})
+      {:ok, Enum.take(get(:overwritable), limit)}
+    end
 
     defp record(event, now) do
       log(event, now)
@@ -71,7 +86,9 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
            fn ->
              %{
                due: [],
+               overwritable: [],
                resumable: [],
+               requested: %{reason: :object_retention},
                begin: :ok,
                events: [],
                times: [],
@@ -99,6 +116,11 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
 
     opts = [
       catalog: Catalog,
+      capacity: Catalog,
+      publish_event: fn event ->
+        send(parent, {:published, event})
+        {:ok, event}
+      end,
       now: @now,
       entitlement: nil,
       recovery_gate: nil,
@@ -131,6 +153,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
              hd(for {:begin, id, attrs} <- events, do: {:begin, id, attrs.effective_settings})
 
     assert List.last(events) == {:complete, expired.id}
+    refute_received {:published, _}
 
     # The decision is committed before the first DELETE, and every object is
     # looked up again after its own DELETE.
@@ -140,6 +163,78 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
     for path <- paths(expired) do
       assert [{"HEAD", _}, {"DELETE", _}, {"HEAD", _}] = for({:http, m, ^path, s} <- events, do: {m, s})
     end
+  end
+
+  test "overwrites the oldest footage for space after the expired copies, and says so", ctx do
+    [expired, oldest, kept] = [seed(1), seed(2), seed(3)]
+    put(due: [{expired, 30}], overwritable: [oldest])
+
+    assert {:ok, %{status: :ok, deleted: 2, overwritten: 1, overwritten_bytes: 192}} =
+             ArchiveRetentionJob.run_pass(ctx.opts)
+
+    assert Enum.sort(Map.keys(objects())) == Enum.sort(paths(kept))
+    expired_id = expired.id
+    assert_received {:selected_before_overwrite, [^expired_id], 499}
+
+    assert %{reason: :object_retention} = begun(expired)
+    assert %{reason: :object_capacity, settings_revision: "example-revision"} = begun(oldest)
+
+    assert_received {:published, %{status_code: "camera_archive_overwritten", metadata: metadata}}
+    assert %{"deleted_copies" => 1, "deleted_bytes" => 192} = metadata
+  end
+
+  test "reports each overwritten copy under the limit that authorized it", ctx do
+    [resumed, oldest] = [%{seed(1) | archive_state: :deleting}, seed(2)]
+
+    requested = %{
+      reason: :object_capacity,
+      settings_revision: "earlier-revision",
+      effective_settings: %{"limit_bytes" => 500, "capacity_policy" => "reap_oldest"}
+    }
+
+    put(resumable: [resumed], requested: requested, overwritable: [oldest])
+
+    assert {:ok, %{status: :ok, overwritten: 2}} = ArchiveRetentionJob.run_pass(ctx.opts)
+    assert_received {:published, %{metadata: %{"deleted_copies" => 2, "decisions" => decisions}}}
+
+    assert [{"earlier-revision", 500, 1, 192}, {"example-revision", 1_000, 1, 192}] ==
+             decisions
+             |> Enum.map(&{&1["settings_revision"], &1["limit_bytes"], &1["deleted_copies"], &1["deleted_bytes"]})
+             |> Enum.sort()
+  end
+
+  test "finishes and reports an interrupted overwrite after the limit was removed", ctx do
+    defmodule NoLimit do
+      @moduledoc false
+      def budget(_settings, _entitlement), do: nil
+      def overwritable_entries(_settings, _entitlement, _now, _selected, _limit), do: {:ok, []}
+    end
+
+    requested = %{
+      reason: :object_capacity,
+      settings_revision: "earlier-revision",
+      effective_settings: %{"limit_bytes" => 500, "capacity_policy" => "reap_oldest"}
+    }
+
+    put(resumable: [%{seed(1) | archive_state: :deleting}], requested: requested)
+
+    assert {:ok, %{status: :ok, overwritten: 1}} =
+             ArchiveRetentionJob.run_pass(Keyword.put(ctx.opts, :capacity, NoLimit))
+
+    assert objects() == %{}
+
+    assert_received {:published, %{metadata: %{"decisions" => [decision]}}}
+    assert %{"settings_revision" => "earlier-revision", "limit_bytes" => 500} = decision
+    assert decision["capacity_policy"] == "reap_oldest"
+  end
+
+  test "logs an overwrite event that could not be published and keeps the pass", ctx do
+    put(overwritable: [seed(1)])
+    opts = Keyword.put(ctx.opts, :publish_event, fn _event -> {:error, :example_outage} end)
+
+    assert capture_log([level: :error], fn ->
+             assert {:ok, %{status: :ok, overwritten: 1}} = ArchiveRetentionJob.run_pass(opts)
+           end) =~ "example_outage"
   end
 
   test "deletes nothing without a delete credential", ctx do
@@ -443,7 +538,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
       id: id,
       archive_state: :verified,
       archive_binding_id: @binding_id,
-      nvr_archive_receipt_id: id
+      nvr_archive_receipt_id: id,
+      media_bytes: 64
     }
 
     objects = Map.new(@names, &{path(entry, &1), %{etag: "\"etag-#{&1}\"", length: 64, version: opts[:version]}})
@@ -457,6 +553,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
 
     %{id: id, archive_binding_id: @binding_id, objects: objects}
   end
+
+  defp begun(%{id: id}), do: hd(for {:begin, ^id, attrs} <- events(), do: attrs)
 
   defp effective(days), do: %{"archive_retention_days" => days}
   defp path(entry, name), do: "/#{@bucket}/recordings/v1/#{entry.id}/#{name}"

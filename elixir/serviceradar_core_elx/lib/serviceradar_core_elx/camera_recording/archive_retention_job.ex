@@ -1,12 +1,15 @@
 defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   @moduledoc """
   Deletes archive copies of recordings once they are older than the configured
-  object retention (design `C3`, `C6`, `C7`).
+  object retention, or the oldest ones when the archive reaches its space limit
+  (design `C3`, `C3a`, `C6`, `C7`).
 
   One pass runs every five minutes on the `nvr_archive` queue. It first finishes
   entries an earlier pass left in `:deleting`, then takes due entries oldest
-  first. `ServiceRadar.Camera.ArchiveRetention` decides what is due and commits
-  each state change; `ArchiveObjects` talks to the provider.
+  first, then the oldest footage that has to go to bring usage back under the
+  space limit. `ServiceRadar.Camera.ArchiveRetention` decides what is due and
+  commits each state change, `ServiceRadar.Camera.ArchiveCapacity` decides what
+  the space limit requires, and `ArchiveObjects` talks to the provider.
 
   For each entry the pass compares all objects with the receipt, commits the
   decision to delete after the hold check, deletes each object, and marks the
@@ -33,10 +36,12 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
+  alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.ArchiveCredentialResolver
   alias ServiceRadar.Camera.ArchiveRetention
   alias ServiceRadar.Camera.NVRArchiveReceipt
   alias ServiceRadar.Camera.RecordingArchiveSettings
+  alias ServiceRadar.Events.OcsfEventPublisher
   alias ServiceRadar.HTTP.EgressProxy
   alias ServiceRadar.Storage.StorageEntitlements
   alias ServiceRadarCoreElx.CameraRecording.ArchiveObjects
@@ -52,6 +57,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   @pass_budget_ms 240_000
   @telemetry_event [:serviceradar, :camera_recording, :archive_retention, :pass]
   @counters %{deleted: 0, skipped: 0, missing: 0, refused: 0, failed: 0}
+  @overwritten %{overwritten: 0, overwritten_bytes: 0, overwrite_decisions: %{}}
 
   @type summary :: %{
           status: :ok | :skipped | :stalled,
@@ -60,7 +66,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
           skipped: non_neg_integer(),
           missing: non_neg_integer(),
           refused: non_neg_integer(),
-          failed: non_neg_integer()
+          failed: non_neg_integer(),
+          overwritten: non_neg_integer(),
+          overwritten_bytes: non_neg_integer(),
+          overwrite_decisions: %{map() => {pos_integer(), non_neg_integer()}}
         }
 
   @impl Oban.Worker
@@ -82,9 +91,11 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
          {:ok, secret_id} <- delete_credential(settings),
          ctx = context(settings, secret_id, opts),
          {:ok, entries} <- select_entries(ctx) do
-      entries |> run_batches(ctx) |> finish()
+      summary = run_batches(entries, ctx)
+      publish_overwritten(summary, ctx)
+      finish(summary)
     else
-      {:skip, reason} -> finish(Map.merge(@counters, %{status: :skipped, reason: reason}))
+      {:skip, reason} -> finish(empty_summary(:skipped, reason))
       {:error, _reason} = error -> error
     end
   end
@@ -94,6 +105,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
 
     %{
       catalog: Keyword.get(opts, :catalog, ArchiveRetention),
+      capacity: Keyword.get(opts, :capacity, ArchiveCapacity),
       settings: settings,
       secret_id: secret_id,
       entitlement: Keyword.get_lazy(opts, :entitlement, &StorageEntitlements.effective_state/0),
@@ -109,13 +121,54 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   defp select_entries(%{catalog: catalog, now: now} = ctx) do
     with {:ok, resumable} <- catalog.resumable_entries(now, div(@max_entries_per_pass, 2)),
          remaining = @max_entries_per_pass - length(resumable),
-         {:ok, due} <- catalog.due_entries(ctx.settings, ctx.entitlement, now, remaining) do
-      {:ok, Enum.map(resumable, &{:resume, &1}) ++ Enum.map(due, &{:expire, &1})}
+         {:ok, due} <- catalog.due_entries(ctx.settings, ctx.entitlement, now, remaining),
+         selected = resumable ++ Enum.map(due, &elem(&1, 0)),
+         {:ok, overwritten} <- select_overwritten(selected, ctx) do
+      {:ok,
+       Enum.map(resumable, &{:resume, &1}) ++
+         Enum.map(due, fn {entry, days} -> {:start, {entry, expiry_attrs(days, ctx)}} end) ++
+         Enum.map(overwritten, &{:start, {&1, overwrite_attrs(ctx)}})}
     end
   end
 
+  # Expired copies go first. They are due anyway and free space too.
+  defp select_overwritten(selected, _ctx) when length(selected) >= @max_entries_per_pass, do: {:ok, []}
+
+  defp select_overwritten(selected, ctx) do
+    ctx.capacity.overwritable_entries(
+      ctx.settings,
+      ctx.entitlement,
+      ctx.now,
+      selected,
+      @max_entries_per_pass - length(selected)
+    )
+  end
+
+  defp expiry_attrs(days, ctx) do
+    %{
+      reason: :object_retention,
+      settings_revision: settings_revision(ctx.settings),
+      effective_settings: %{"archive_retention_days" => days}
+    }
+  end
+
+  defp overwrite_attrs(ctx) do
+    budget = ctx.capacity.budget(ctx.settings, ctx.entitlement)
+
+    %{
+      reason: :object_capacity,
+      settings_revision: budget.settings_revision,
+      effective_settings: %{
+        "capacity_policy" => Atom.to_string(budget.policy),
+        "limit_bytes" => budget.limit_bytes,
+        "high_water_percent" => budget.high_water_percent,
+        "low_water_percent" => budget.low_water_percent
+      }
+    }
+  end
+
   defp run_batches(entries, ctx) do
-    start = {Map.merge(@counters, %{status: :ok, reason: nil}), %{}}
+    start = {empty_summary(:ok, nil), %{}}
 
     entries
     |> Enum.chunk_every(@batch_size)
@@ -128,7 +181,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
       :ok ->
         providers = load_providers(batch, providers, ctx)
         outcomes = run_batch(batch, providers, ctx)
-        summary = Enum.reduce(outcomes, summary, fn {kind, _}, acc -> Map.update!(acc, kind, &(&1 + 1)) end)
+        summary = Enum.reduce(outcomes, summary, &count/2)
         continue_unless_stalled(stall_reason(outcomes), summary, providers)
 
       {:skip, reason} ->
@@ -141,6 +194,30 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
       do: {:skip, :pass_deadline},
       else: check_recovery_gate(ctx.opts)
   end
+
+  defp empty_summary(status, reason) do
+    @counters |> Map.merge(@overwritten) |> Map.merge(%{status: status, reason: reason})
+  end
+
+  defp count({:deleted, {%{reason: :object_capacity} = disposition, bytes}}, summary) do
+    decision =
+      disposition.effective_settings
+      |> Map.take(["limit_bytes", "capacity_policy"])
+      |> Map.put("settings_revision", disposition.settings_revision)
+
+    %{
+      summary
+      | deleted: summary.deleted + 1,
+        overwritten: summary.overwritten + 1,
+        overwritten_bytes: summary.overwritten_bytes + bytes,
+        overwrite_decisions:
+          Map.update(summary.overwrite_decisions, decision, {1, bytes}, fn {copies, total} ->
+            {copies + 1, total + bytes}
+          end)
+    }
+  end
+
+  defp count({kind, _detail}, summary), do: Map.update!(summary, kind, &(&1 + 1))
 
   defp continue_unless_stalled(nil, summary, providers), do: {:cont, {summary, providers}}
 
@@ -182,21 +259,16 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     end
   end
 
-  defp entry({entry, _days}), do: entry
+  defp entry({entry, _attrs}), do: entry
   defp entry(entry), do: entry
 
-  defp process_inspected(:expire, {entry, _}, _objects, {:error, :object_changed}, _provider, ctx),
+  defp process_inspected(:start, {entry, _}, _objects, {:error, :object_changed}, _provider, ctx),
     do: missing(entry, nil, :object_changed, ctx)
 
-  defp process_inspected(:expire, {entry, _}, objects, {:ok, present}, _provider, ctx)
+  defp process_inspected(:start, {entry, _}, objects, {:ok, present}, _provider, ctx)
        when length(present) < length(objects), do: missing(entry, nil, :object_absent, ctx)
 
-  defp process_inspected(:expire, {entry, days}, objects, {:ok, present}, provider, ctx) do
-    attrs = %{
-      settings_revision: settings_revision(ctx.settings),
-      effective_settings: %{"archive_retention_days" => days}
-    }
-
+  defp process_inspected(:start, {entry, attrs}, objects, {:ok, present}, provider, ctx) do
     with :ok <- check_pass_open(ctx),
          {:ok, %{entry: entry, disposition: disposition}} <- ctx.catalog.begin(entry, attrs, DateTime.utc_now()) do
       remove(entry, disposition, objects, present, provider, ctx)
@@ -215,8 +287,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     end
   end
 
-  defp process_inspected(:expire, {entry, _}, _objects, {:error, reason}, _provider, ctx),
-    do: unknown(:expire, entry, reason, ctx)
+  defp process_inspected(:start, {entry, _}, _objects, {:error, reason}, _provider, ctx),
+    do: unknown(:start, entry, reason, ctx)
 
   # A hold was accepted, or the entry changed state, since it was selected.
   defp not_begun({:blocked_by_hold, _}), do: {:skipped, :no_longer_due}
@@ -238,7 +310,11 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     end)
     |> case do
       :ok ->
-        entry |> ctx.catalog.complete(disposition, DateTime.utc_now()) |> outcome(:deleted)
+        bytes = objects |> Enum.map(& &1.length) |> Enum.sum()
+
+        entry
+        |> ctx.catalog.complete(disposition, DateTime.utc_now())
+        |> outcome(:deleted, {disposition, bytes})
 
       {:skip, reason} ->
         {:skipped, reason}
@@ -262,7 +338,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   defp unknown(_mode, _entry, :pass_deadline, _ctx), do: {:skipped, :pass_deadline}
 
   # Nothing was deleted from an entry that is still `:verified`, so its state stands.
-  defp unknown(:expire, _entry, reason, _ctx), do: {:failed, error_atom(reason)}
+  defp unknown(:start, _entry, reason, _ctx), do: {:failed, error_atom(reason)}
 
   defp unknown(:resume, entry, reason, ctx) do
     class = error_atom(reason)
@@ -364,6 +440,47 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   defp settings_revision(%{updated_at: %DateTime{} = updated_at}), do: DateTime.to_iso8601(updated_at)
   defp settings_revision(_settings), do: "default"
 
+  defp publish_overwritten(%{overwritten: 0}, _ctx), do: :ok
+
+  defp publish_overwritten(summary, ctx) do
+    publish = Keyword.get(ctx.opts, :publish_event, &OcsfEventPublisher.publish(&1, family: :camera))
+
+    decisions =
+      for {decision, {copies, bytes}} <- summary.overwrite_decisions,
+          do: Map.merge(decision, %{"deleted_copies" => copies, "deleted_bytes" => bytes})
+
+    event = %{
+      time: ctx.now,
+      class_uid: 1008,
+      category_uid: 1,
+      type_uid: 100_801,
+      activity_id: 1,
+      activity_name: "Create",
+      severity_id: 1,
+      severity: "Informational",
+      message:
+        "Overwrote #{summary.overwritten} of the oldest archived recordings to stay within the archive space limit",
+      status_id: 1,
+      status: "Success",
+      status_code: "camera_archive_overwritten",
+      metadata: %{
+        "deleted_copies" => summary.overwritten,
+        "deleted_bytes" => summary.overwritten_bytes,
+        "decisions" => decisions
+      },
+      log_name: "camera.recording.archive",
+      log_provider: "serviceradar.core",
+      log_level: "info"
+    }
+
+    with {:error, reason} <- publish.(event) do
+      Logger.error(
+        "Archive retention overwrote #{summary.overwritten} archive copies but could not publish the event: " <>
+          inspect(reason, limit: 8)
+      )
+    end
+  end
+
   defp finish(summary) do
     :telemetry.execute(@telemetry_event, Map.take(summary, Map.keys(@counters)), %{
       status: summary.status,
@@ -376,7 +493,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
 
       summary.deleted + summary.missing + summary.refused + summary.failed > 0 ->
         Logger.info(
-          "Archive retention deleted #{summary.deleted} archive copies " <>
+          "Archive retention deleted #{summary.deleted} archive copies, #{summary.overwritten} of them for space " <>
             "(missing #{summary.missing}, refused #{summary.refused}, failed #{summary.failed})"
         )
 

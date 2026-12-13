@@ -983,7 +983,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents do
   end
 
   defp format_what_if_warning(:object_archiving_paused, _what_if) do
-    "Object-tier non-reapable bytes have reached object high water — new archive uploads are currently paused."
+    "The archive space is full, or non-reapable bytes have reached object high water — new archive uploads are currently paused."
   end
 
   defp format_what_if_warning(other, _what_if), do: to_string(other)

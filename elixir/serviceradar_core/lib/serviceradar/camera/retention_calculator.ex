@@ -20,6 +20,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
+  alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.NVRArchiveReceipt
@@ -239,7 +240,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
   or budget settings (`:object_budget_mode`, `:object_budget_bytes` /
   `:hard_limit_bytes`, `:object_high_water_percent`, `:object_low_water_percent`,
   `:object_capacity_policy`, `:non_reapable_bytes`, `:used_bytes` /
-  `:usage_bytes`, `:non_reapable_growth_bytes_per_day`, `:next_block_bytes`).
+  `:usage_bytes`, `:non_reapable_growth_bytes_per_day`).
   """
   @spec calculate_object_retention([map()], map() | keyword()) :: map()
   def calculate_object_retention(policies, budget_or_opts \\ %{})
@@ -254,9 +255,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     usage_bytes =
       max(0, trunc_or_float(fetch_val(opts, :usage_bytes) || fetch_val(opts, :used_bytes) || 0))
 
-    next_block_bytes = max(0, trunc_or_float(fetch_val(opts, :next_block_bytes) || 0))
     recorded_policy = fetch_val(opts, :object_capacity_policy)
-    effective_policy = normalize_capacity_policy(recorded_policy)
 
     if budget_mode == :unlimited do
       policy_results =
@@ -302,14 +301,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
       policy_results = Enum.map(normalized_policies, &project_object_policy(&1, cutoff_t))
 
       archiving_paused? =
-        compute_object_archiving_paused?(
-          effective_policy,
-          hard_limit,
-          high_water,
-          non_reapable,
-          usage_bytes,
-          next_block_bytes
-        )
+        object_archiving_paused?(hard_limit, high_water, usage_bytes, non_reapable)
 
       days_to_cap =
         if is_nil(hard_limit) do
@@ -389,24 +381,15 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     end
   end
 
-  defp compute_object_archiving_paused?(
-         effective_policy,
-         hard_limit,
-         high_water,
-         non_reapable,
-         usage_bytes,
-         next_block_bytes
-       ) do
-    held_at_high_water? =
-      not is_nil(high_water) and high_water > 0 and non_reapable >= high_water
-
-    stop_limit_reached? =
-      effective_policy == :stop_archiving and not is_nil(hard_limit) and hard_limit > 0 and
-        ((next_block_bytes > 0 and usage_bytes + next_block_bytes > hard_limit) or
-           (next_block_bytes == 0 and usage_bytes >= hard_limit))
-
-    held_at_high_water? or stop_limit_reached?
+  defp object_archiving_paused?(hard_limit, high_water, usage_bytes, non_reapable)
+       when is_number(hard_limit) and hard_limit > 0 do
+    ArchiveCapacity.paused?(
+      %{limit_bytes: hard_limit, high_water_bytes: high_water},
+      %{stored_bytes: usage_bytes, pinned_bytes: non_reapable}
+    )
   end
+
+  defp object_archiving_paused?(_hard_limit, _high_water, _usage_bytes, _non_reapable), do: false
 
   defp resolve_object_watermarks(opts, non_reapable) do
     hard_limit =
@@ -1214,22 +1197,13 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           non_reapable
         )
 
-      reaper_enabled? =
-        if entitlement.hosted? and entitlement.applied? and is_map(entitlement.recordings) do
-          entitlement.recordings.reaper_enabled?
-        else
-          Application.get_env(:serviceradar_core, :camera_object_reaper_enabled, false) == true and
-            settings.object_budget_mode == :limited and
-            settings.object_capacity_policy == :reap_oldest
-        end
-
       {:ok,
        %{
          settings: base_settings,
          effective_settings: settings,
          effective_archive_retention: eff_archive_ret,
          entitlement: entitlement,
-         reaper_enabled?: reaper_enabled?,
+         reaper_enabled?: ArchiveCapacity.reaper_enabled?(base_settings, entitlement),
          archive:
            Map.merge(archive_stats, %{
              measured_rate_bytes_per_day: measured_rate_bpd,
@@ -1582,7 +1556,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     matching =
       Enum.filter(catalog_entries, fn entry ->
         normalize_atom_state(fetch_val(entry, :local_state)) != :quarantined and
-          normalize_atom_state(fetch_val(entry, :archive_state)) in [:verified, :deleting] and
+          counts_in_archive_rate?(entry, cutoff_7d) and
           to_string(fetch_val(entry, :camera_source_id) || "") == cam_id and
           to_string(fetch_val(entry, :stream_profile_id) || "") == prof_id
       end)
@@ -1613,6 +1587,19 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
       nominal_bitrate_bps: nominal_bps
     })
   end
+
+  @doc false
+  @spec counts_in_archive_rate?(map(), DateTime.t()) :: boolean()
+  def counts_in_archive_rate?(entry, cutoff_7d) do
+    case normalize_atom_state(fetch_val(entry, :archive_state)) do
+      state when state in [:verified, :deleting] -> true
+      :deleted -> on_or_after?(fetch_val(entry, :archived_at), cutoff_7d)
+      _ -> false
+    end
+  end
+
+  defp on_or_after?(%DateTime{} = at, cutoff), do: DateTime.compare(at, cutoff) != :lt
+  defp on_or_after?(_at, _cutoff), do: false
 
   defp maybe_apply_policy_object_projection(
          %{archiving_specs: specs},
@@ -1792,7 +1779,8 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           object_count: length(objects),
           timestamp: fetch_val(r, :verified_at),
           blocked_by_provider?: false,
-          held_archive?: false
+          held_archive?: false,
+          uncataloged?: true
         }
       end
 
@@ -1860,6 +1848,19 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
             blocked_by_provider?:
               fetch_val(entry, :archive_last_error_class) == "blocked_by_provider",
             held_archive?: held_archive?
+          }
+        ]
+
+      archive_state == :deleted ->
+        receipt = lookup_entry_receipt(entry, binding_id, receipts_by_id, receipts_by_copy)
+        {bytes, _} = receipt_or_media_bytes(receipt, fetch_val(entry, :media_bytes), 3)
+
+        [
+          %{
+            kind: :deleted,
+            binding_id: to_string(binding_id),
+            bytes: bytes,
+            timestamp: fetch_val(entry, :archived_at)
           }
         ]
 
@@ -1973,6 +1974,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           object_count: 0,
           oldest: nil,
           newest: nil,
+          measured_since: nil,
           b24: 0,
           b7: 0
         },
@@ -1982,13 +1984,13 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
       )
 
     history_seconds =
-      case acc.oldest do
-        %DateTime{} = oldest -> max(0, DateTime.diff(now, oldest, :second))
+      case acc.measured_since do
+        %DateTime{} = since -> max(0, DateTime.diff(now, since, :second))
         _ -> 0
       end
 
-    total_used = acc.verified_bytes + acc.in_flight_bytes + acc.quarantine_bytes
-    non_reapable = acc.non_reapable_verified_bytes + acc.in_flight_bytes + acc.quarantine_bytes
+    total_used = acc.verified_bytes + acc.quarantine_bytes
+    non_reapable = acc.non_reapable_verified_bytes + acc.quarantine_bytes
 
     %{
       archive_used_bytes: total_used,
@@ -2020,7 +2022,9 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     ts = item.timestamp
     in_24h? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_24h) != :lt
     in_7d? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_7d) != :lt
-    non_reapable_item? = item.blocked_by_provider? or item.held_archive?
+
+    non_reapable_item? =
+      item.blocked_by_provider? or item.held_archive? or Map.get(item, :uncataloged?, false)
 
     %{
       st
@@ -2035,9 +2039,25 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
         object_count: st.object_count + item.object_count,
         oldest: min_datetime(st.oldest, ts),
         newest: max_datetime(st.newest, ts),
+        measured_since: min_datetime(st.measured_since, ts),
         b24: st.b24 + if(in_24h?, do: item.bytes, else: 0),
         b7: st.b7 + if(in_7d?, do: item.bytes, else: 0)
     }
+  end
+
+  defp accumulate_same_bucket_item(%{kind: :deleted} = item, st, cutoff_24h, cutoff_7d) do
+    if on_or_after?(item.timestamp, cutoff_7d) do
+      in_24h? = on_or_after?(item.timestamp, cutoff_24h)
+
+      %{
+        st
+        | measured_since: min_datetime(st.measured_since, item.timestamp),
+          b24: st.b24 + if(in_24h?, do: item.bytes, else: 0),
+          b7: st.b7 + item.bytes
+      }
+    else
+      st
+    end
   end
 
   defp accumulate_same_bucket_item(%{kind: :in_flight} = item, st, _cutoff_24h, _cutoff_7d) do
@@ -2060,6 +2080,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
 
   defp summarize_other_bucket_items(other_items, bindings_by_id) do
     other_items
+    |> Enum.reject(&(&1.kind == :deleted))
     |> Enum.group_by(fn item ->
       case Map.get(bindings_by_id, item.binding_id) do
         nil ->
@@ -2086,7 +2107,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           end
         )
 
-      used = acc.verified_bytes + acc.in_flight_bytes + acc.quarantine_bytes
+      used = acc.verified_bytes + acc.quarantine_bytes
 
       %{
         endpoint: endpoint,

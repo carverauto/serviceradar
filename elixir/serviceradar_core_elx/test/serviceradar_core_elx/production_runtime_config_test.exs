@@ -1208,10 +1208,15 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     assert {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.NVRReconcileJob, [queue: :maintenance]} in crontab
   end
 
-  test "prod Oban crontab schedules object retention" do
+  test "prod Oban crontab schedules object retention and the archive space warnings" do
     crontab = oban_crontab(read_prod_config())
-    entry = {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, [queue: :nvr_archive]}
-    assert entry in crontab
+
+    for {worker, queue} <- [
+          {ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, :nvr_archive},
+          {ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, :maintenance}
+        ] do
+      assert {"*/5 * * * *", worker, [queue: queue]} in crontab
+    end
   end
 
   test "prod Oban crontab deduplicates SettingsBackupDestination.ExportScheduler when AshOban is enabled" do

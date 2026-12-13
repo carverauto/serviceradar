@@ -1445,6 +1445,8 @@ defmodule ServiceRadar.Camera.RecordingHealth do
         (fragment("? LIKE 'storage.recordings.%'", entity_id) or
            fragment("? LIKE 'nvr.%'", entity_id))
     )
+    |> Ash.Query.distinct(:entity_id)
+    |> Ash.Query.distinct_sort(event_sequence: :desc)
     |> Ash.Query.sort(event_sequence: :desc)
     |> Ash.Query.limit(@health_events_limit)
     |> Ash.read(actor: @system_actor)
