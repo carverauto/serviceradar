@@ -554,7 +554,7 @@ With `reap_oldest`, the system SHALL delete only archive copies, oldest first, e
 
 #### Scenario: Held archive bytes alone exceed the budget
 - **WHEN** held archive bytes alone reach the object high-water mark
-- **THEN** archiving SHALL stop, recording SHALL continue locally, and a critical alert SHALL name the held bytes and the holds
+- **THEN** archiving SHALL stop, recording SHALL continue locally, a critical alert SHALL report what percentage of the archive limit is used by recordings that cannot be overwritten, and the Retention tab SHALL show the held archive bytes
 - **AND** no held archive copy SHALL be deleted
 
 #### Scenario: Effective object retention shown before saving
