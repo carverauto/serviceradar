@@ -129,12 +129,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   defp snapshot(job) do
     job
     |> Map.take(@run_fields)
-    |> Map.merge(%{
-      query: query(job),
-      manual: manual_seeds(job),
+    |> Map.merge(controllers(job))
+    |> Map.merge(%{query: query(job), manual: manual_seeds(job)})
+  end
+
+  @doc "The non-secret revisions of both controller types from a job that has them loaded."
+  def controllers(job) do
+    %{
       unifi: controller_revisions(job.unifi_controllers),
       mikrotik: controller_revisions(job.mikrotik_controllers)
-    })
+    }
   end
 
   defp controller_revisions(controllers) do

@@ -7,7 +7,8 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
   query is read once with the list that will be saved.
 
   These checks compare an update with the record it was built from. An update is
-  refused when the stored settings or manual seeds have changed since then.
+  refused when the stored settings, or the manual seeds it was checked with, have
+  changed since then. An editor save also covers the controllers that it loaded.
   """
   use Ash.Resource.Change
 
@@ -64,7 +65,7 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
 
       with {:ok, seeds} <- manual_seeds(changeset),
            {:ok, _} <- MapperTargets.resolve_run(job, seeds, partition, actor: actor) do
-        changeset
+        Ash.Changeset.put_context(changeset, :checked_seeds, seeds)
       else
         {:error, message} -> reject(changeset, :options, message)
       end
@@ -125,6 +126,7 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
   defp check_stored_job(%{data: job} = changeset) do
     MapperJob
     |> Ash.Query.filter(id == ^job.id)
+    |> Ash.Query.load([:seeds, :unifi_controllers, :mikrotik_controllers])
     |> Ash.Query.lock(:for_update)
     |> Ash.read_one(actor: SystemActor.system(:mapper_seed_validation))
     |> case do
@@ -132,11 +134,10 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
         changeset
 
       {:ok, stored} ->
-        with :ok <- check_unchanged(changeset, stored),
-             :ok <- check_manual_seed(changeset) do
-          changeset
-        else
-          {:error, message} -> reject(changeset, :options, message)
+        cond do
+          changed?(changeset, stored) -> reject(changeset, :options, @changed)
+          missing_seed?(changeset, stored) -> reject(changeset, :options, @missing_seeds)
+          true -> changeset
         end
 
       {:error, _} ->
@@ -144,34 +145,42 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
     end
   end
 
-  defp check_unchanged(%{data: job} = changeset, stored) do
-    if MapperTargets.settings(stored) == MapperTargets.settings(job),
-      do: check_seeds_unchanged(changeset),
-      else: {:error, @changed}
+  defp changed?(%{data: job} = changeset, stored) do
+    MapperTargets.settings(stored) != MapperTargets.settings(job) or
+      seeds_changed?(changeset, stored) or
+      controllers_changed?(changeset, stored)
   end
 
-  # Only the editor replaces the whole list, so only it can undo another edit.
-  defp check_seeds_unchanged(%{context: %{mapper_seeds: _}, data: %{seeds: seeds} = job})
-       when is_list(seeds) do
-    with {:ok, stored} <- stored_seeds(job) do
-      if Enum.sort(stored) == Enum.sort(MapperTargets.manual_seeds(job)),
-        do: :ok,
-        else: {:error, @changed}
-    end
+  # The editor submits its own list, so the one it replaces is the one it loaded.
+  defp seeds_changed?(%{context: %{mapper_seeds: _}, data: %{seeds: seeds} = job}, stored) do
+    is_list(seeds) and
+      different?(MapperTargets.manual_seeds(job), MapperTargets.manual_seeds(stored))
   end
 
-  defp check_seeds_unchanged(_changeset), do: :ok
+  defp seeds_changed?(%{context: %{checked_seeds: seeds}}, stored),
+    do: different?(seeds, MapperTargets.manual_seeds(stored))
 
-  defp check_manual_seed(changeset) do
-    if starts_local_schedule?(changeset) do
-      with {:ok, seeds} <- manual_seeds(changeset) do
-        if Enum.any?(seeds, &MapperTargets.collector_seed?/1),
-          do: :ok,
-          else: {:error, @missing_seeds}
-      end
-    else
-      :ok
-    end
+  defp seeds_changed?(_changeset, _stored), do: false
+
+  defp different?(seeds, stored), do: Enum.sort(seeds) != Enum.sort(stored)
+
+  defp controllers_changed?(
+         %{
+           context: %{mapper_seeds: _},
+           data: %{unifi_controllers: unifi, mikrotik_controllers: mikrotik} = job
+         },
+         stored
+       )
+       when is_list(unifi) and is_list(mikrotik),
+       do: MapperTargets.controllers(job) != MapperTargets.controllers(stored)
+
+  defp controllers_changed?(_changeset, _stored), do: false
+
+  defp missing_seed?(changeset, stored) do
+    seeds = changeset.context[:mapper_seeds] || MapperTargets.manual_seeds(stored)
+
+    starts_local_schedule?(changeset) and
+      not Enum.any?(seeds, &MapperTargets.collector_seed?/1)
   end
 
   defp check_core_interval(changeset, interval) do

@@ -2461,13 +2461,19 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
   } do
     now = DateTime.truncate(DateTime.utc_now(), :second)
 
-    for {options, elapsed, expected} <- [
-          {%{"seed_query" => "in:devices"}, 91, :dispatched},
-          {%{"seed_query" => "in:devices"}, 89, :suppressed},
-          {%{}, 91, :suppressed}
+    for {source, elapsed, expected} <- [
+          {:query, 91, :dispatched},
+          {:query, 89, :suppressed},
+          {:manual, 91, :suppressed}
         ] do
       suffix = Ash.UUID.generate()
       partition = "example-#{suffix}"
+
+      options =
+        if source == :query,
+          do: %{"seed_query" => ~s(in:devices partition:"#{partition}")},
+          else: %{}
+
       ip = unique_ip("cooldown-#{suffix}")
 
       device =

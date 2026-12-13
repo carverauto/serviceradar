@@ -1363,6 +1363,52 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   end
 
   @tag :mapper_seeds
+  test "an editor opened before a controller change cannot restore the old controller", %{conn: conn, scope: scope} do
+    suffix = Ash.UUID.generate()
+    query = ~s(in:devices hostname:"unused-#{suffix}.example.org")
+    attrs = %{name: "Example controllers #{suffix}", discovery_mode: :api}
+    {:ok, job} = Ash.create(MapperJob, attrs, action: :create, scope: scope)
+
+    for {resource, login} <- [
+          {MapperUnifiController, %{api_key: "example-key"}},
+          {MapperMikrotikController, %{username: "example-reader", password: "example-password"}}
+        ] do
+      attrs = Map.merge(login, %{mapper_job_id: job.id, name: "Example", base_url: "https://old.example.com"})
+      Ash.create!(resource, attrs, action: :create, scope: scope)
+    end
+
+    open = fn ->
+      {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+      edit
+    end
+
+    stored = fn ->
+      job = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds, :unifi_controllers, :mikrotik_controllers])
+      [unifi] = job.unifi_controllers
+      [mikrotik] = job.mikrotik_controllers
+      {job.options["seed_query"], Enum.map(job.seeds, & &1.seed), unifi.name, mikrotik.name}
+    end
+
+    submit = fn edit, input -> edit |> form("#mapper-job-form", input) |> render_submit() end
+    selector = %{"mapper_job" => %{"seed_query" => query}, "seeds" => "192.0.2.58"}
+
+    for {changed, expected} <- [
+          {"unifi", {nil, [], "New unifi", "Example"}},
+          {"mikrotik", {nil, [], "New unifi", "New mikrotik"}}
+        ] do
+      stale = open.()
+      submit.(open.(), %{changed => %{"name" => "New #{changed}"}})
+      assert stored.() == expected
+      submit.(stale, selector)
+      assert has_element?(stale, "#flash-error", "Reload it")
+      assert stored.() == expected
+    end
+
+    submit.(open.(), selector)
+    assert stored.() == {query, ["192.0.2.58"], "New unifi", "New mikrotik"}
+  end
+
+  @tag :mapper_seeds
   test "preview and save accept 64 KiB of encoded seeds and refuse one more byte", %{conn: conn, scope: scope} do
     {:ok, job} = Ash.create(MapperJob, %{name: "Example size #{Ash.UUID.generate()}"}, action: :create, scope: scope)
     {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")

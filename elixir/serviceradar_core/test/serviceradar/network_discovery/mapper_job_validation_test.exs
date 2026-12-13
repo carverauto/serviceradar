@@ -360,6 +360,48 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
 
   @tag :integration
   @tag :mapper_seeds
+  test "a direct update is refused when the manual list changed after its selection was checked" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    attrs = %{name: "Checked #{suffix}", enabled: false, options: unmatched_query()}
+    id = Ash.create!(MapperJob, attrs, action: :create, actor: actor).id
+    stored = fn -> Ash.get!(MapperJob, id, actor: actor, load: [:seeds]) end
+    prepare = &Ash.Changeset.for_update(stored.(), :update, &1, actor: actor)
+
+    replace = fn seed ->
+      for old <- stored.().seeds, do: Ash.destroy!(old, actor: actor)
+      Ash.create!(MapperSeed, %{mapper_job_id: id, seed: seed}, action: :create, actor: actor)
+    end
+
+    replace.("192.0.2.71")
+
+    for {changes, n} <-
+          Enum.with_index([
+            %{name: "Renamed #{suffix}"},
+            %{partition: "example-#{suffix}"},
+            %{enabled: true},
+            %{options: unmatched_query()}
+          ]) do
+      changeset = prepare.(changes)
+      assert changeset.valid?
+      replace.("host#{n}.example.com")
+      before = stored.()
+
+      assert {:error, %Invalid{errors: [%{field: :options, message: message}]}} =
+               Ash.update(changeset, actor: actor)
+
+      assert message =~ "Reload it"
+      assert MapperTargets.settings(stored.()) == MapperTargets.settings(before)
+      assert {:ok, _} = Ash.update(prepare.(changes), actor: actor)
+    end
+
+    described = prepare.(%{description: "Example"})
+    replace.("192.0.2.72")
+    assert {:ok, %{description: "Example"}} = Ash.update(described, actor: actor)
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
   test "query jobs and restored local jobs reject settings the collector refuses" do
     actor = SystemActor.system(:test)
 

@@ -50,8 +50,10 @@ The job resource applies this check when a query or its partition is saved and
 when a query job is enabled, so a direct write and the list toggle cannot skip
 it. The editor passes its submitted list, and the query is read once. An update
 locks the stored job and is refused when an execution setting differs from the
-record it was built from. The editor's manual list is compared as well. Run
-status is not compared, so a background run does not block a save.
+record it was built from. An update that checked a selection is also refused
+when the manual list it read has changed. An editor save compares the manual
+list and the controller revisions that it loaded. Run status is not compared, so
+a background run does not block a save.
 
 ### Give each job one scheduler
 
