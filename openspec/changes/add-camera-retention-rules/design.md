@@ -49,12 +49,11 @@ shorter period.
 
 When a person shortens a period, they have seen what will be deleted (D6). A
 period can also get shorter without anyone looking: a tag is removed, a camera's
-availability status changes or its device is deleted. Whenever the shorter period
-does not come from a person's change on the settings page, whatever the cause,
-the new period starts after 24 hours, and an event names the camera, the old and
-new period and the time it starts. A period that gets longer applies at once.
-The wait applies to the period the rules give a stream; a plan maximum is applied
-on top and keeps its own effective time, with no extra wait.
+availability status changes or its device is deleted. When a rule yields a
+shorter period without a settings edit, the product publishes an event naming
+the camera, both periods and the effective time 24 hours later. A longer period
+applies immediately. The plan maximum caps either result at its own effective
+time.
 
 ## D5. SRQL
 
@@ -80,15 +79,15 @@ or moved in the order, the page shows:
 
 - how many cameras it picks, and their names
 - the cameras it no longer picks
-- how many of them have an own override, which still wins
+- how many cameras have streams that keep their own overrides
 - the old and new period of every stream whose period changes
 - how much video is older than its new period and will be deleted for good
 - the archive space needed before and after
 
-When any of these changes deletes video, it needs the same confirmation as
-shortening the default period. That includes a stream that falls back to another
-rule or to the default. The recording policy of a camera shows the period and its
-source.
+If any stream gets a shorter period, the operator must confirm the change even
+when no video is old enough to delete yet. That includes a stream that falls
+back to another rule or to the default. The recording policy of a camera shows
+the period and its source.
 
 ## D7. Storage needed
 
@@ -96,18 +95,19 @@ source.
               + locked bytes)
              / overwrite threshold
 
-Locked bytes are stored video that cannot be deleted: video on hold, in
-quarantine or refused by the provider that is older than its stream's retention
-period, so nothing is counted twice, and all stored video without a catalog
-entry, which belongs to no stream; they are also reported as a separate figure.
+Use the [object-tier capacity budget](../add-nvr-retention-and-timeline-playback/specs/camera-recording/spec.md#requirement-object-tier-capacity-budget)
+to identify non-reapable bytes in each bucket. Exclude copies already covered
+by the stream estimate. Report the remaining locked bytes separately as well
+as including them in the calculation.
 
-Bytes per day are measured where there is enough history. For a new camera they
-come from its stream's bitrate, so the figure rises when the camera is set to
-record, not weeks later. The overwrite threshold is the installation's setting
-for how full the archive gets before the oldest video is overwritten
-(`object_high_water_percent`). Without a space limit, 90% is used. Streams
-without a known bitrate are counted and named, not guessed. Streams kept without
-limit have no total; they are reported as bytes per day.
+Bytes per day are measured where there is enough history. For a new camera
+they come from its stream's bitrate, so the figure rises when the camera is
+set to record, not weeks later. The overwrite threshold is the installation's
+setting for how full the archive gets before the oldest video is overwritten
+(`object_high_water_percent`). Without a space limit or an active overwrite
+policy, use 90% for planning. Streams without a known bitrate are counted and
+named, not guessed. Streams kept without limit have no total; they are
+reported as bytes per day.
 
 For each recorder disk the product reports its size, the bytes written per day
 and the hours of video that fit.

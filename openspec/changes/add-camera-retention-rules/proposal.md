@@ -19,11 +19,12 @@ or a control plane can read before space runs out.
 - Rules are edited in the recording settings. Before a rule is saved,
   deleted, disabled or reordered, the page shows the cameras it picks, the
   cameras whose period changes and how much video would be deleted, and asks for
-  confirmation if there is any. A rule's query cannot use time filters.
-- A period that gets shorter without a change on the settings page, for example
-  because a tag is removed, starts after 24 hours and publishes an event.
+  confirmation if any stream gets a shorter period. A rule's query cannot use time filters.
+- If a rule yields a shorter period without a settings edit, for example after
+  a tag is removed, the product publishes an event and waits 24 hours before
+  applying it. Plan limits keep their own effective time.
 - `in:cameras` in SRQL shows the retention period of each recorded stream and
-  where it comes from. It can also be filtered by the camera's model and tags.
+  where it comes from. Filters can match the model and tags of its device.
 - **Storage needed.** The product reports how much archive space the recorded
   cameras need for their retention periods, and how many hours of video each
   recorder's disk holds. Both are in the settings, the metrics and the storage
@@ -35,7 +36,7 @@ or a control plane can read before space runs out.
 - Affected code: a new rule resource, `CameraRecordingPolicies`,
   `ArchiveRetention`, `ArchiveRates`, the recording settings page, the
   `in:cameras` query, storage gauges and the control-plane storage status.
-- Depends on `add-multi-bucket-recording-storage`, which makes the storage
-  figures cheap to read.
+- The storage estimates depend on planned work in
+  `add-multi-bucket-recording-storage` to make storage figures cheap to read.
 - Without rules, retention behaves as it does today.
 - Retention on the recorders' own disks is not changed.

@@ -30,7 +30,7 @@ An operator SHALL be able to give the cameras picked by an SRQL query their own 
 
 ### Requirement: A Rule Never Deletes Video By Accident
 
-Before a rule is saved, deleted, disabled or reordered, the product SHALL show how much video the change will delete and SHALL require confirmation when that is more than none. This SHALL cover every stream whose period gets shorter by the change, including streams of cameras that an edited query no longer picks. A failed query SHALL NOT change any retention period. A rule whose query has a time filter SHALL be refused. When the period the rules give a stream gets shorter for any reason other than a person's change on the settings page, the shorter period SHALL start 24 hours later and SHALL publish an event. A plan maximum SHALL be applied on top at its own effective time, with no extra wait.
+Before a rule is saved, deleted, disabled or reordered, the product SHALL show how much video the change will delete and SHALL require confirmation whenever the change shortens any stream's period, even if no footage expires immediately. The preview and confirmation SHALL include cameras that an edited query no longer matches. A failed query SHALL NOT change any retention period. A rule whose query has a time filter SHALL be refused. When the period the rules give a stream gets shorter for any reason other than a person's change on the settings page, the shorter period SHALL start 24 hours later and SHALL publish an event. A plan maximum SHALL be applied on top at its own effective time, with no extra wait.
 
 #### Scenario: Shorter period
 - **GIVEN** cameras with 30 days of video
@@ -71,7 +71,7 @@ Before a rule is saved, deleted, disabled or reordered, the product SHALL show h
 
 ### Requirement: Storage Needed By Recorded Cameras
 
-The product SHALL report how much archive space the recorded cameras need for their retention periods, including the space kept free above the overwrite threshold, and how many hours of video each recorder disk holds. It SHALL use measured rates where there is enough history and the stream's bitrate otherwise. It SHALL use a threshold of 90% when no space limit is set. It SHALL include stored video that cannot be deleted: video on hold, in quarantine or refused by the provider that is older than its stream's retention period, and all stored video without a catalog entry. The figures SHALL be available in the settings, as metrics and to a control plane.
+The product SHALL report how much archive space the recorded cameras need for their retention periods, including the space kept free above the overwrite threshold, and how many hours of video each recorder disk holds. It SHALL use measured rates where there is enough history and the stream's bitrate otherwise. It SHALL use the configured overwrite threshold when a space limit and an overwrite policy apply and assume 90% otherwise. For each bucket it SHALL add and separately report locked bytes once per object. These include held, quarantined or provider-blocked copies outside their streams' retention windows and verified archive receipts without a matching catalog entry, regardless of age. The figures SHALL be available in the settings, as metrics and to a control plane.
 
 #### Scenario: Camera added
 - **GIVEN** cameras that need 900 GB and an overwrite threshold of 90%
@@ -83,6 +83,11 @@ The product SHALL report how much archive space the recorded cameras need for th
 - **WHEN** another 180 GB on hold is older than the retention periods
 - **THEN** the space needed SHALL be 1,200 GB
 - **AND** the 180 GB SHALL also be reported as a separate figure
+
+#### Scenario: Verified receipt without a catalog entry
+- **GIVEN** a bucket with 900 GB of video within retention and a 90% overwrite threshold
+- **WHEN** verified receipts for another 180 GB in that bucket have no matching catalog entries
+- **THEN** the bucket SHALL report 180 GB locked and 1,200 GB needed
 
 #### Scenario: Unknown bitrate
 - **WHEN** a recorded stream has neither history nor a known bitrate
