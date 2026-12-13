@@ -7,6 +7,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.ArchiveCapacityAlerts
   alias ServiceRadar.Camera.ArchiveRetention
+  alias ServiceRadar.Camera.ArchiveStorageReport
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.LocalPublicationIntent
   alias ServiceRadar.Camera.LocalPublicationIntents
@@ -3118,6 +3119,73 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       """,
       [Ecto.UUID.dump!(binding.id), limit_bytes]
     )
+  end
+
+  test "storage history keeps a day's uploads after the footage is deleted", ctx do
+    now = ~U[2026-12-20 12:00:00.000000Z]
+    uploaded_at = ~U[2026-12-17 23:59:59.000000Z]
+
+    [binding, elsewhere] =
+      for _ <- 1..2 do
+        reference = Ecto.UUID.generate()
+
+        register_binding(ctx, %{
+          Fixtures.archive_destination(reference)
+          | "bucket" => "example-#{reference}"
+        })
+      end
+
+    entry = archived_entry(ctx, binding, uploaded_at, 0)
+    receipt(ctx, binding, entry, uploaded_at, 700)
+    receipt(ctx, elsewhere, archived_entry(ctx, elsewhere, now, 1), now, 5_000)
+
+    {:ok, begun} = ArchiveRetention.begin(entry, %{reason: :object_retention}, now)
+    {:ok, _deleted} = ArchiveRetention.complete(begun.entry, begun.disposition, now)
+
+    assert {:ok, days} = ArchiveStorageReport.history(binding.id, ~D[2026-12-20])
+    assert hd(days).date == ~D[2026-11-21]
+    assert List.last(days).date == ~D[2026-12-20]
+
+    moved = for day <- days, day.added_bytes + day.removed_bytes > 0, do: day
+
+    assert moved == [
+             %{date: ~D[2026-12-17], added_bytes: 700, removed_bytes: 0},
+             %{date: ~D[2026-12-20], added_bytes: 0, removed_bytes: entry.media_bytes}
+           ]
+  end
+
+  defp receipt(ctx, binding, entry, verified_at, length) do
+    key = "recordings/v1/#{entry.storage_id}/#{entry.block_key}/media.m4s"
+
+    {:ok, receipt} =
+      NVRArchiveReceipt.record(
+        binding.id,
+        Jason.encode!(%{
+          "version" => 2,
+          "storage_id" => entry.storage_id,
+          "block_key" => entry.block_key,
+          "destination_sha256" => binding.destination_sha256,
+          "verified_at_ms" => DateTime.to_unix(verified_at, :millisecond),
+          "objects" => [
+            %{
+              "name" => "media.m4s",
+              "key" => key,
+              "length" => length,
+              "sha256" => String.duplicate("a", 64),
+              "etag" => "\"example-etag\"",
+              "version_id" => nil
+            }
+          ]
+        }),
+        %{recording_block_id: entry.recording_block_id},
+        ctx.opts
+      )
+
+    on_exit(fn ->
+      Repo.query!("DELETE FROM platform.camera_nvr_archive_receipts WHERE id = $1", [
+        Ecto.UUID.dump!(receipt.id)
+      ])
+    end)
   end
 
   defp archived_entry(ctx, binding, archived_at, index) do

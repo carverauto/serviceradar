@@ -3,12 +3,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadar.Camera.RetentionCalculator
+  alias ServiceRadarWebNG.CameraRecordingSettings
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents
 
   @tabs [
     %{id: "recorders", label: "Recorders", stage_b?: false},
     %{id: "archive", label: "Archive", stage_b?: false},
+    %{id: "storage", label: "Storage", stage_b?: false},
     %{id: "cameras", label: "Cameras", stage_b?: false},
     %{id: "policy", label: "Policy", stage_b?: false},
     %{id: "retention", label: "Retention", stage_b?: false},
@@ -2495,10 +2497,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         do: "limited",
         else: assigns.retention_form["object_budget_mode"]
 
-    effective_budget_bytes =
+    effective_budget_gib =
       if entitlement_applied?,
-        do: to_string(Map.get(assigns.entitlement, :hard_limit_bytes) || ""),
-        else: assigns.retention_form["object_budget_bytes"]
+        do: CameraRecordingSettings.gib_text(Map.get(assigns.entitlement, :hard_limit_bytes)),
+        else: assigns.retention_form["object_budget_gib"]
 
     effective_cap_policy =
       if entitlement_applied?,
@@ -2515,7 +2517,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       |> assign(:confirmed_by, confirmed_by)
       |> assign(:confirmed_at, confirmed_at)
       |> assign(:effective_budget_mode, effective_budget_mode)
-      |> assign(:effective_budget_bytes, effective_budget_bytes)
+      |> assign(:effective_budget_gib, effective_budget_gib)
       |> assign(:effective_cap_policy, effective_cap_policy)
 
     ~H"""
@@ -2527,8 +2529,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         <div>
           <h2 class="text-base font-semibold text-sr-ink">
             {if @entitlement_applied?,
-              do: "Object Archive Retention & Plan Object Budget",
-              else: "Object Archive Retention & Self-Hosted Object Budget"}
+              do: "Object storage: retention and plan space",
+              else: "Object storage: retention and space limit"}
           </h2>
           <p class="mt-1 text-xs text-sr-muted">
             Application-managed archive expiry (<code class="font-mono">1..{@plan_max_days || "3,650"}</code>
@@ -2539,8 +2541,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
                                                                                          ", or unlimited",
                                                                                        else:
                                                                                          " — limited by your plan"}) and {if @entitlement_applied?,
-              do: "plan-managed byte budget",
-              else: "optional byte budget"} using the <code class="font-mono">:retention</code>
+              do: "the space in your plan",
+              else: "an optional space limit"} using the <code class="font-mono">:retention</code>
             delete credential (<code class="font-mono">{@selected_retention_label}</code>).
           </p>
         </div>
@@ -2567,9 +2569,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             variant={if(@persisted_cap, do: "success", else: "ghost")}
           >
             {cond do
-              @entitlement_applied? and @persisted_cap != nil -> "Set by plan: #{@persisted_cap}"
-              @persisted_cap != nil -> "Confirmed: #{@persisted_cap}"
-              true -> "Unset (behaves as stop_archiving)"
+              @entitlement_applied? and @persisted_cap != nil ->
+                "In effect when full: #{when_full(@persisted_cap)} (set by plan)"
+
+              @persisted_cap != nil ->
+                "In effect when full: #{when_full(@persisted_cap)}"
+
+              true ->
+                "In effect when full: uploads pause"
             end}
           </.ui_badge>
         </div>
@@ -2604,14 +2611,13 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             </span>
           </span>
           <span>
-            · Capacity policy
-            <code class="font-mono">{Map.get(@entitlement, :capacity_policy) || :stop_archiving}</code>
+            · When full: {when_full(Map.get(@entitlement, :capacity_policy))}
           </span>
           <.ui_badge size="xs" variant="info">Set by plan</.ui_badge>
         </div>
         <p class="text-sr-muted">
-          Object budget and capacity policy are set by your storage entitlement; high-water and
-          low-water percentages remain configurable below.
+          Your plan sets the space and what happens when it is full. The high-water and low-water
+          marks can still be changed below.
         </p>
       </div>
 
@@ -2709,7 +2715,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               for="retention-object-budget-mode-select"
               class="block text-xs font-medium text-sr-ink"
             >
-              Object byte budget mode
+              Space limit
             </label>
             <.ui_badge :if={@entitlement_applied?} size="xs" variant="info">
               Set by plan
@@ -2731,7 +2737,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             <option value="limited" selected={@effective_budget_mode == "limited"}>
               {if @entitlement_applied?,
                 do: "Set by plan (#{format_bytes(Map.get(@entitlement, :hard_limit_bytes))})",
-                else: "Limited byte budget (>= 1 GiB)"}
+                else: "Limited"}
             </option>
           </select>
         </div>
@@ -2739,26 +2745,27 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         <div>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <label
-              for="retention-object-budget-bytes-input"
+              for="retention-object-budget-gib-input"
               class="block text-xs font-medium text-sr-ink"
             >
-              Object budget bytes (&gt;= <code class="font-mono">1,073,741,824</code>)
+              Space to use, in GiB
             </label>
             <.ui_badge :if={@entitlement_applied?} size="xs" variant="info">
               Set by plan
             </.ui_badge>
           </div>
           <input
-            id="retention-object-budget-bytes-input"
+            id="retention-object-budget-gib-input"
             type="number"
-            min="1073741824"
-            name="retention[object_budget_bytes]"
-            value={@effective_budget_bytes}
+            min="1"
+            step="0.01"
+            name="retention[object_budget_gib]"
+            value={@effective_budget_gib}
             disabled={
               !@can_manage? or @entitlement_applied? or
                 @effective_budget_mode != "limited"
             }
-            placeholder="10737418240"
+            placeholder="30"
             class="mt-1 w-full rounded-lg border border-sr-line bg-sr-canvas px-3 py-2 text-sm text-sr-ink disabled:opacity-60"
           />
           <p
@@ -2828,7 +2835,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               for="retention-object-capacity-policy-select"
               class="block text-xs font-medium text-sr-ink"
             >
-              Object capacity policy (required when object budget is limited)
+              When the space is full
             </label>
             <.ui_badge :if={@entitlement_applied?} size="xs" variant="info">
               Set by plan
@@ -2845,26 +2852,26 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               value=""
               selected={@effective_cap_policy in [nil, ""]}
             >
-              Leave unset (behaves as stop_archiving)
+              Not chosen (uploads pause)
             </option>
             <option
               value="reap_oldest"
               selected={@effective_cap_policy == "reap_oldest"}
             >
-              reap_oldest — delete oldest unheld archive copies from high water down to low water
+              Overwrite the oldest footage
             </option>
             <option
               value="stop_archiving"
               selected={@effective_cap_policy == "stop_archiving"}
             >
-              stop_archiving — pause archive uploads at hard limit and keep footage pending locally
+              Pause uploads and keep new footage on the recorders
             </option>
           </select>
 
           <p id="retention-reap-oldest-statement" class="text-xs text-sr-muted">
-            Note: <code class="font-mono">reap_oldest</code> can delete the last copy of footage
-            once the local copy has been evicted, and can delete the last copy, including by later
-            local eviction of blocks whose archive copy was reaped.
+            Overwriting permanently deletes the oldest footage in object storage. That can be the last
+            copy, because recorders remove their own copies to make room. Recordings on hold are
+            never overwritten.
           </p>
 
           <div
@@ -2885,8 +2892,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
                 class="rounded border-sr-line"
               />
               <span>
-                I confirm <code class="font-mono">reap_oldest</code> can delete the last copy,
-                including by later local eviction of blocks whose archive copy was reaped.
+                I understand that overwriting can delete the last copy, including when a recorder
+                removes its own copy later.
               </span>
             </label>
           </div>
@@ -3029,6 +3036,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       non_reapable_at_high_water?: non_reapable_at_high_water?
     }
   end
+
+  defp when_full(policy) when policy in [:reap_oldest, "reap_oldest"], do: "oldest footage is overwritten"
+  defp when_full(_policy), do: "uploads pause"
 
   defp resolve_object_high_water_bytes(proj_obj, summary_obj_proj, retention_form, settings_struct) do
     proj_high = Map.get(proj_obj, :high_water_bytes)

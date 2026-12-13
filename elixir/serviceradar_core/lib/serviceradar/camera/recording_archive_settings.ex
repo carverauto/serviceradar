@@ -60,7 +60,8 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
     :object_budget_bytes,
     :object_high_water_percent,
     :object_low_water_percent,
-    :object_capacity_policy
+    :object_capacity_policy,
+    :object_price_per_gib_month
   ]
 
   defmodule ValidateArchiveSettings do
@@ -867,6 +868,10 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
         object_low_water_percent <= object_high_water_percent - 5
         """
 
+      check_constraint :object_price_per_gib_month,
+                       "camera_archive_settings_object_price",
+                       check: "object_price_per_gib_month BETWEEN 0 AND 1000"
+
       check_constraint :object_capacity_policy,
                        "camera_archive_settings_object_capacity_policy",
                        check: """
@@ -1118,6 +1123,14 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
       public? true
     end
 
+    # What the storage provider charges, in US dollars. Used only to estimate cost.
+    attribute :object_price_per_gib_month, :decimal do
+      allow_nil? true
+      default nil
+      public? true
+      constraints min: 0, max: 1000
+    end
+
     create_timestamp :inserted_at
     update_timestamp :updated_at
   end
@@ -1185,7 +1198,8 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
       object_low_water_percent: 80,
       object_capacity_policy: nil,
       object_capacity_policy_confirmed_by_id: nil,
-      object_capacity_policy_confirmed_at: nil
+      object_capacity_policy_confirmed_at: nil,
+      object_price_per_gib_month: nil
     )
   end
 

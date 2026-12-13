@@ -331,7 +331,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
                "awaiting_binding"
     end
 
-    test "all six recording tabs render without Blocked badges and open live policy and health panels" do
+    test "recording tabs render without Blocked badges and open live policy and health panels" do
       socket =
         mounted_with_runtime(
           scope_with_permissions(["settings.recording.view"]),
@@ -340,7 +340,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       tabs_doc = socket |> render_mounted() |> LazyHTML.from_fragment()
 
-      for tab_id <- ~w(recorders archive cameras policy retention health) do
+      for tab_id <- RecordingLive.supported_tabs() do
         refute tabs_doc |> LazyHTML.query("#recording-tab-#{tab_id}") |> LazyHTML.text() =~
                  "Blocked"
       end
@@ -405,6 +405,135 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       assert [] |> warnings.("retention") |> Enum.count() == 0
     end
+  end
+
+  describe "Storage tab" do
+    @gib 1_073_741_824
+
+    test "shows used and free space, daily uploads, cost and recorder disks" do
+      member = fn id, live -> %{storage_id: id, member_name: "recorder-#{id}", live_status: live} end
+
+      members = [
+        member.("a", %{used_bytes: 3 * @gib, max_spool_bytes: 12 * @gib, available_bytes: 20 * @gib}),
+        member.("b", nil)
+      ]
+
+      doc =
+        %{load_storage_report: fn _ -> {:ok, storage_report()} end}
+        |> storage_socket(["settings.recording.view"])
+        |> assign(:health_summary, %{CameraRecordingSettings.default_health_summary() | storage_members: members})
+        |> render_mounted()
+        |> LazyHTML.from_fragment()
+
+      assert text(doc, "#storage-stored") =~ "150 GiB"
+      assert text(doc, "#storage-free") =~ "50 GiB"
+      assert text(doc, "#storage-added") =~ "8 GiB a day"
+      assert text(doc, "#storage-expected") =~ "oldest footage is overwritten"
+      assert LazyHTML.attribute(LazyHTML.query(doc, "#storage-object-meter"), "aria-valuenow") == ["75"]
+      assert text(doc, "#storage-daily-table") =~ "2026-12-12"
+      assert text(doc, "#storage-cost-now") =~ "$3.00 a month"
+      assert text(doc, "#storage-cost-expected") =~ "$4.00 a month"
+      assert text(doc, "#storage-recorder-a") =~ "3 GiB used of 12 GiB for recordings, 20 GiB free on disk"
+      assert text(doc, "#storage-recorder-b") =~ "Not reporting"
+    end
+
+    test "leaves out figures that do not apply" do
+      unlimited = %{storage_report() | limit_bytes: nil, free_bytes: nil, expected_bytes: :growing, cost: nil}
+      doc = open_storage_tab(%{load_storage_report: fn _ -> {:ok, unlimited} end})
+      assert text(doc, "#storage-free") =~ "No limit set"
+      assert text(doc, "#storage-expected") =~ "Keeps growing"
+      assert count(doc, "#storage-object-meter") == 0
+      assert count(doc, "#storage-cost-now") == 0
+      assert count(doc, "#storage-price-form") == 1
+
+      # A plan's storage has no provider bill, and neither has no storage at all.
+      for field <- [%{hosted?: true}, %{configured?: false}] do
+        report = Map.merge(storage_report(), field)
+        doc = open_storage_tab(%{load_storage_report: fn _ -> {:ok, report} end})
+        assert count(doc, "#storage-cost") == 0
+      end
+
+      failed = open_storage_tab(%{load_storage_report: fn _ -> {:error, :timeout} end})
+      assert count(failed, "#storage-unavailable") == 1
+      assert count(failed, "#storage-object") == 0
+    end
+
+    test "a price is checked before it is saved and needs the manage permission" do
+      test_pid = self()
+      save_fn = fn attrs -> send(test_pid, {:saved, attrs}) && {:ok, attrs} end
+      save = &CameraRecordingSettings.save_storage_price(%{}, &1, save_fn: save_fn)
+
+      assert {:ok, _} = save.(" 0.023 ")
+      assert_received {:saved, %{object_price_per_gib_month: price}}
+      assert Decimal.equal?(price, "0.023")
+
+      assert {:ok, _} = save.("")
+      assert_received {:saved, %{object_price_per_gib_month: nil}}
+
+      for text <- ["$0.023", "-1", "1001", "NaN", "cheap"] do
+        assert {:error, "Enter a price" <> _} = save.(text)
+      end
+
+      deps = %{
+        load_storage_report: fn _ -> {:ok, storage_report()} end,
+        save_storage_price: fn _, text -> save.(text) end
+      }
+
+      submit = fn socket ->
+        {:noreply, socket} =
+          RecordingLive.handle_event("save_storage_price", %{"storage_price" => %{"price" => "cheap"}}, socket)
+
+        socket |> render_mounted() |> LazyHTML.from_fragment()
+      end
+
+      manager = submit.(storage_socket(deps, ["settings.recording.manage"]))
+      assert text(manager, "#storage-price-form") =~ "Enter a price"
+      assert LazyHTML.attribute(LazyHTML.query(manager, "#storage-price-input"), "value") == ["cheap"]
+
+      viewer = submit.(storage_socket(deps, ["settings.recording.view"]))
+      assert count(viewer, "#storage-price-save") == 0
+      refute text(viewer, "#storage-price-form") =~ "Enter a price"
+      refute_received {:saved, _}
+    end
+
+    defp open_storage_tab(deps),
+      do: deps |> storage_socket(["settings.recording.view"]) |> render_mounted() |> LazyHTML.from_fragment()
+
+    defp storage_socket(deps, permissions) do
+      socket = mounted_with_runtime(scope_with_permissions(permissions), installed_open_runtime(), deps)
+
+      {:noreply, socket} =
+        RecordingLive.handle_params(%{"tab" => "storage"}, "/settings/recording?tab=storage", socket)
+
+      socket
+    end
+
+    defp storage_report do
+      %{
+        configured?: true,
+        hosted?: false,
+        stored_bytes: 150 * @gib,
+        pinned_bytes: 0,
+        queued_bytes: 0,
+        oldest_archived_at: ~U[2026-11-20 00:00:00Z],
+        limit_bytes: 200 * @gib,
+        free_bytes: 50 * @gib,
+        policy: :reap_oldest,
+        added_per_day: 8 * @gib,
+        removed_per_day: 0,
+        expected_bytes: 200 * @gib,
+        days: [
+          %{date: ~D[2026-12-12], added_bytes: 8 * @gib, removed_bytes: 0},
+          %{date: ~D[2026-12-13], added_bytes: 2 * @gib, removed_bytes: 0}
+        ],
+        price_per_gib_month: Decimal.new("0.02"),
+        cost: %{now: Decimal.new("3.00"), expected: Decimal.new("4.00"), growth: nil}
+      }
+    end
+
+    defp text(doc, selector), do: doc |> LazyHTML.query(selector) |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
+
+    defp count(doc, selector), do: doc |> LazyHTML.query(selector) |> Enum.count()
   end
 
   describe "live Retention tab (?tab=retention): local-only usability, what-if simulator, validation, and confirmation gates" do
@@ -486,7 +615,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
               "archive_retention_mode" => "limited",
               "archive_retention_days" => "30",
               "object_budget_mode" => "limited",
-              "object_budget_bytes" => "500000000000",
+              "object_budget_gib" => "465.66",
               "object_high_water_percent" => "90",
               "object_low_water_percent" => "80",
               "object_capacity_policy" => "reap_oldest"
@@ -637,9 +766,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
               "max_local_age_seconds" => "120",
               "local_only_max_age_mode" => "unlimited",
               "local_only_max_age_seconds" => "7200",
-              "object_budget_mode" => "limited",
-              "object_budget_bytes" => "1024",
-              "object_capacity_policy" => "stop_archiving",
               "local_only_full_policy" => "stop_when_full"
             }
           },
@@ -650,7 +776,20 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert Map.has_key?(errs, :local_low_water_percent)
       assert Map.has_key?(errs, :max_local_age_seconds)
       assert Map.has_key?(errs, :local_only_max_age_seconds)
-      assert Map.has_key?(errs, :object_budget_bytes)
+
+      for limit <- ["0.5", "", "lots", "-30", "1e999999999"] do
+        {:noreply, bad_limit_socket} =
+          RecordingLive.handle_event(
+            "save_retention_settings",
+            %{"retention" => %{"object_budget_mode" => "limited", "object_budget_gib" => limit}},
+            stop_socket
+          )
+
+        assert bad_limit_socket.assigns.retention_errors[:object_budget_bytes] ==
+                 "must be a number of GiB, at least 1"
+      end
+
+      assert Agent.get(persisted_agent, & &1.object_budget_bytes) == nil
 
       # reap_oldest statement is rendered and requires explicit confirm_reap_oldest before saving
       reap_doc = stop_socket |> render_mounted() |> LazyHTML.from_fragment()
@@ -658,10 +797,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       reap_statement =
         reap_doc |> LazyHTML.query("#retention-reap-oldest-statement") |> LazyHTML.text() |> normalize_ws()
 
-      assert reap_statement =~ "can delete the last copy of footage once the local copy has been evicted"
-
-      assert reap_statement =~
-               "can delete the last copy, including by later local eviction of blocks whose archive copy was reaped"
+      assert reap_statement =~ "permanently deletes the oldest footage in object storage"
+      assert reap_statement =~ "can be the last copy"
 
       {:noreply, unconfirmed_reap_socket} =
         RecordingLive.handle_event(
@@ -671,7 +808,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
               "local_only_full_policy" => "overwrite_oldest",
               "confirm_local_only_overwrite" => "true",
               "object_budget_mode" => "limited",
-              "object_budget_bytes" => "10737418240",
+              "object_budget_gib" => "10",
               "object_capacity_policy" => "reap_oldest",
               "confirm_reap_oldest" => "false"
             }
@@ -691,7 +828,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
               "local_only_full_policy" => "overwrite_oldest",
               "confirm_local_only_overwrite" => "true",
               "object_budget_mode" => "limited",
-              "object_budget_bytes" => "10737418240",
+              "object_budget_gib" => "10",
               "object_capacity_policy" => "reap_oldest",
               "confirm_reap_oldest" => "true",
               "archive_retention_mode" => "limited",
@@ -711,6 +848,21 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert %DateTime{} = saved.object_capacity_policy_confirmed_at
       assert saved.archive_retention_days == 1
       assert saved.max_local_age_seconds == 172_800
+      assert saved.object_budget_bytes == 10 * 1_073_741_824
+
+      # A limit that is no whole number of GiB is shown rounded. Saving the form
+      # without touching it must not move the limit to the rounded figure.
+      Agent.update(persisted_agent, &%{&1 | object_budget_bytes: 500_000_000_000})
+
+      for {typed, bytes} <- [{"465.66", 500_000_000_000}, {"30.5", 32_749_125_632}] do
+        RecordingLive.handle_event(
+          "save_retention_settings",
+          %{"retention" => %{"object_budget_mode" => "limited", "object_budget_gib" => typed}},
+          confirmed_both_socket
+        )
+
+        assert Agent.get(persisted_agent, & &1.object_budget_bytes) == bytes
+      end
     end
 
     test "renders C3a same-bucket multi-binding usage scope and separate non-blocking other-bucket info line" do
@@ -1064,7 +1216,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           %{
             "retention" => %{
               "object_budget_mode" => "limited",
-              "object_budget_bytes" => "10737418240"
+              "object_budget_gib" => "10"
             }
           },
           socket
@@ -3565,7 +3717,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       assert budget_summary =~ "100 GiB"
       assert budget_summary =~ "150 GiB"
-      assert budget_summary =~ "reap_oldest"
+      assert budget_summary =~ "oldest footage is overwritten"
       assert budget_summary =~ "Set by plan"
 
       assert LazyHTML.attribute(
@@ -3574,7 +3726,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
              ) == [""]
 
       assert LazyHTML.attribute(
-               LazyHTML.query(doc, "#retention-object-budget-bytes-input"),
+               LazyHTML.query(doc, "#retention-object-budget-gib-input"),
                "disabled"
              ) == [""]
 

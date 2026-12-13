@@ -10,10 +10,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.Components
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents
+  alias ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @path "/settings/recording"
-  @supported_tabs ~w(recorders archive cameras policy retention health)
+  @supported_tabs ~w(recorders archive storage cameras policy retention health)
   @recording_permissions [
     "settings.recording.view",
     "settings.recording.manage",
@@ -89,6 +90,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
         |> assign(:storage_settings_form, CameraRecordingSettings.default_storage_settings_form())
         |> assign(:storage_settings_errors, %{})
         |> assign(:health_summary, CameraRecordingSettings.default_health_summary(default_settings))
+        |> assign(:storage_report, nil)
+        |> assign(:storage_price_form, price_form(nil))
         |> stream(:recording_blocks, [], reset: true)
 
       if connected?(socket) do
@@ -112,6 +115,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
       socket
       |> assign(:active_tab, tab)
       |> maybe_apply_camera_param(Map.get(params, "camera_source_id"))
+      |> load_storage_report()
 
     {:noreply, socket}
   end
@@ -124,6 +128,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
           socket
           |> refresh_scope_flags(scope)
           |> load_connected_data()
+          |> load_storage_report()
 
         {:noreply, socket}
 
@@ -403,6 +408,29 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Not authorized to manage retention settings")}
+    end
+  end
+
+  def handle_event("save_storage_price", %{"storage_price" => %{"price" => text}}, socket) do
+    dependencies = deps(socket)
+
+    case dependencies.authorize_current.(
+           socket.assigns.current_scope,
+           "settings.recording.manage"
+         ) do
+      {:ok, scope} ->
+        socket = refresh_scope_flags(socket, scope)
+
+        case dependencies.save_storage_price.(scope, text) do
+          {:ok, _updated} ->
+            {:noreply, socket |> load_storage_report() |> put_flash(:info, "Storage price saved")}
+
+          {:error, message} ->
+            {:noreply, assign(socket, :storage_price_form, price_form(text, price: {message, []}))}
+        end
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Not authorized to manage the storage price")}
     end
   end
 
@@ -932,6 +960,15 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
             retention_managed_by_cloud?={@retention_managed_by_cloud?}
           />
 
+          <StorageComponents.storage_panel
+            :if={@active_tab == "storage"}
+            report={@storage_report}
+            members={@health_summary.storage_members}
+            price_form={@storage_price_form}
+            can_manage?={@can_manage?}
+            timezone={user_timezone(@current_scope)}
+          />
+
           <Components.cameras_panel
             :if={@active_tab == "cameras"}
             runtime={@runtime}
@@ -1012,6 +1049,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
       list_enabled_s3_credentials: &CameraRecordingSettings.list_enabled_s3_credentials/1,
       load_archive_settings_view: &CameraRecordingSettings.load_archive_settings_view/1,
       load_retention_usage_summary: &CameraRecordingSettings.load_retention_usage_summary/1,
+      load_storage_report: &CameraRecordingSettings.load_storage_report/1,
+      save_storage_price: &CameraRecordingSettings.save_storage_price/2,
       register_operator_destination: &CameraRecordingSettings.register_operator_destination/2,
       save_archive_settings: &CameraRecordingSettings.save_archive_settings/3,
       save_retention_settings: &CameraRecordingSettings.save_retention_settings/2,
@@ -1142,6 +1181,31 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
     |> assign(:object_retention_enforced?, object_retention_enforced?)
     |> assign(:credential_issue, settings_view.credential_issue)
   end
+
+  # Only the Storage tab shows this report, and it reads a month of receipts.
+  defp load_storage_report(%{assigns: %{active_tab: "storage"}} = socket) do
+    if connected?(socket) do
+      case deps(socket).load_storage_report.(socket.assigns.current_scope) do
+        {:ok, report} ->
+          socket
+          |> assign(:storage_report, report)
+          |> assign(:storage_price_form, price_form(report.price_per_gib_month))
+
+        {:error, _reason} ->
+          assign(socket, :storage_report, :unavailable)
+      end
+    else
+      socket
+    end
+  end
+
+  defp load_storage_report(socket), do: socket
+
+  defp price_form(price, errors \\ [])
+  defp price_form(nil, errors), do: price_form("", errors)
+  defp price_form(%Decimal{} = price, errors), do: price_form(Decimal.to_string(price, :normal), errors)
+
+  defp price_form(text, errors) when is_binary(text), do: to_form(%{"price" => text}, as: :storage_price, errors: errors)
 
   defp load_cameras_data(socket) do
     scope = socket.assigns.current_scope

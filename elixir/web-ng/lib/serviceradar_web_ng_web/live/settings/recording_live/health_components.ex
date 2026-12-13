@@ -1516,20 +1516,21 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
   defp format_time_to_full(sec) when is_number(sec), do: "about #{format_span(sec)}"
   defp format_time_to_full(_), do: "not filling"
 
-  defp format_bytes(bytes) when is_number(bytes) and bytes >= 1_073_741_824 do
+  @doc false
+  def format_bytes(bytes) when is_number(bytes) and bytes >= 1_073_741_824 do
     "#{format_num(bytes / 1_073_741_824)} GiB"
   end
 
-  defp format_bytes(bytes) when is_number(bytes) and bytes >= 1_048_576 do
+  def format_bytes(bytes) when is_number(bytes) and bytes >= 1_048_576 do
     "#{format_num(bytes / 1_048_576)} MiB"
   end
 
-  defp format_bytes(bytes) when is_number(bytes) and bytes >= 1_024 do
+  def format_bytes(bytes) when is_number(bytes) and bytes >= 1_024 do
     "#{format_num(bytes / 1_024)} KiB"
   end
 
-  defp format_bytes(bytes) when is_number(bytes), do: "#{trunc(bytes)} B"
-  defp format_bytes(_), do: "0 B"
+  def format_bytes(bytes) when is_number(bytes), do: "#{trunc(bytes)} B"
+  def format_bytes(_), do: "0 B"
 
   defp format_num(val) when is_number(val) do
     rounded = Float.round(val * 1.0, 1)

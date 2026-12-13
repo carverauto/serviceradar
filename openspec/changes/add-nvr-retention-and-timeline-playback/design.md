@@ -2451,6 +2451,12 @@ On `/settings/recording`:
   capacity, and "local storage holds about N hours (or minutes) at the current
   rate". Before C9 lands the budget and reserve are shown read-only as install
   values.
+- `storage` tab (new): `ArchiveStorageReport` reads usage from
+  `ArchiveCapacity`, per-camera rates from `ArchiveRates` (shared with the
+  capacity alerts, so the two agree) and the 30-day history from receipts and
+  deleted catalog entries. The report loads only while this tab is open. Cost is
+  `price * bytes`, with the price entered by the operator: provider price lists
+  differ and change, so none is built in.
 - `retention` tab (new, added to that view's `supported_tabs/0`): watermarks,
   maximum local age (with "no limit"), alert threshold, local-only full policy
   with its confirmation, local-only target and maximum age (with "keep until

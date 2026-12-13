@@ -78,7 +78,7 @@ Open **Settings -> System -> Camera Recording -> Recording & Storage**
 
 The top banner displays four live status indicators: **NVR client installation**,
 **Core recovery gate**, **`core-elx` reachability**, and **Capture supervisor**,
-along with a **Refresh status** action. Below the banner, six tabs organize
+along with a **Refresh status** action. Below the banner, tabs organize
 day-to-day operations.
 
 ### 1. Recorders (`?tab=recorders`)
@@ -184,7 +184,29 @@ with `settings.recording.manage` alone see the bound credential's redacted name
 and a disabled selector explaining the missing permission. Bound credentials are
 protected against deletion by `GuardCredentialDestroy` while referenced.
 
-### 3. Cameras (`?tab=cameras`)
+### 3. Storage (`?tab=storage`)
+
+The **Storage** tab answers how much space recordings use, how fast that grows,
+and what it costs.
+
+- **Object storage (S3):** bytes used, free space inside the space limit, the
+  average uploaded and removed per day over the last seven complete UTC days, and
+  the size the archive is heading for once every camera reaches its retention. A
+  chart and table show each of the last 30 days. Figures cover what ServiceRadar
+  stored in the active destination's bucket, under any prefix.
+- **Estimated cost:** enter your provider's price per GB per month in US dollars
+  (`settings.recording.manage`). The tab then shows the monthly storage cost at
+  today's size and at the size the archive is heading for. When recordings are
+  kept without a time or space limit, it shows what each month adds instead. The
+  estimate leaves out requests, downloads and minimum-duration charges. It is not
+  shown when the storage comes with a hosted plan.
+- **Recorders:** used and free disk space per recorder, as reported by the
+  recorder.
+
+To bound the cost, set a space limit or a shorter retention on the **Retention**
+tab.
+
+### 4. Cameras (`?tab=cameras`)
 
 The **Cameras** tab inspects per-camera NVR block reservations and cataloged
 copy locations in keyset-paginated pages of 25 rows rendered via LiveView
@@ -218,7 +240,7 @@ requires `devices.view`):
   `time re-anchored` badge when receipt clock drift caused a re-anchor without a
   media gap. Quarantined entries display `Not playable (quarantined)`.
 
-### 4. Policy (`?tab=policy`)
+### 5. Policy (`?tab=policy`)
 
 The **Policy** tab configures per-camera, per-profile continuous recording
 intent (`CameraRecordingPolicy`, `platform.camera_recording_policies`,
@@ -278,7 +300,7 @@ provider throughput exceeds measured throughput, the volume block cap binds
 before bytes, or `local_only` is chosen without a confirmed
 `local_only_full_policy`.
 
-### 5. Retention (`?tab=retention`)
+### 6. Retention (`?tab=retention`)
 
 The **Retention** tab manages deployment-wide local and object-tier retention on
 `RecordingArchiveSettings`, displays live CNPG usage and `RetentionCalculator`
@@ -380,10 +402,13 @@ the recorded footage prefix.
     by this job. Nothing is deleted while the deployment recovery gate is closed,
     and a pass that is running when it closes stops before the next delete.
     A deployment without a recovery gate can run retention.
-- **Optional object-tier byte budget (`C3a`):** On self-hosted installs, set
-  `object_budget_mode` to `unlimited` (default) or `limited`
-  (`object_budget_bytes >= 1 GiB` /
-  `1,073,741,824` bytes), with `object_high_water_percent` (default `90%`,
+- **Optional space limit (`C3a`):** There is no limit until you set one. On
+  self-hosted installs, set **Space limit** to **Limited**, enter the space in
+  GiB (1 or more), choose what happens **When the space is full**, and save.
+  **Overwrite the oldest footage** is `reap_oldest` below, and **Pause uploads**
+  is `stop_archiving`. These are stored as
+  `object_budget_mode` (`unlimited` by default, or `limited`) and
+  `object_budget_bytes`, with `object_high_water_percent` (default `90%`,
   `50..95%`), `object_low_water_percent` (default `80%`, `40..(high - 5)%`), and
   `object_capacity_policy`. On hosted installs, the applied storage entitlement
   sets the limit and policy. Until it applies, or if recordings are disabled,
@@ -462,7 +487,7 @@ the recorded footage prefix.
   reports total `Local only after archive` bytes and the timestamp of the oldest
   such block.
 
-### 6. Health (`?tab=health`)
+### 7. Health (`?tab=health`)
 
 The **Health** tab aggregates live CNPG backlog, capacity, reconciliation,
 disposition, gap, and alert state across NVR storage members:

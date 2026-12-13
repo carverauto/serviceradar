@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.ArchiveDestinations
+  alias ServiceRadar.Camera.ArchiveStorageReport
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.NVRArchiveReceipt
@@ -33,6 +34,8 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   @archive_provider "s3_compatible"
   @block_page_size 25
   @bytes_per_gib 1_073_741_824
+  # Keeps the limit inside the bigint column.
+  @max_limit_gib 1_000_000_000
   @operator_name_pattern ~r/\A[a-z0-9][a-z0-9-]{0,62}\z/
   @min_reserve_bytes 67_108_864
   @two_block_reservations_bytes 33_554_432
@@ -76,7 +79,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     "archive_retention_mode",
     "archive_retention_days",
     "object_budget_mode",
-    "object_budget_bytes",
+    "object_budget_gib",
     "object_high_water_percent",
     "object_low_water_percent",
     "object_capacity_policy",
@@ -89,7 +92,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     {"local_only_target_mode", "local_only_retention_target_seconds", "target", "604800"},
     {"local_only_max_age_mode", "local_only_max_age_seconds", "limited", "86400"},
     {"archive_retention_mode", "archive_retention_days", "limited", "30"},
-    {"object_budget_mode", "object_budget_bytes", "limited", "10737418240"}
+    {"object_budget_mode", "object_budget_gib", "limited", "10"}
   ]
 
   @doc """
@@ -372,7 +375,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
       "archive_retention_mode" => "limited",
       "archive_retention_days" => "30",
       "object_budget_mode" => "unlimited",
-      "object_budget_bytes" => "",
+      "object_budget_gib" => "",
       "object_high_water_percent" => "90",
       "object_low_water_percent" => "80",
       "object_capacity_policy" => "",
@@ -460,7 +463,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
       "archive_retention_mode" => draft_arch_mode,
       "archive_retention_days" => draft_arch_days,
       "object_budget_mode" => to_string(object_mode),
-      "object_budget_bytes" => to_string_or_empty(object_bytes),
+      "object_budget_gib" => gib_text(object_bytes),
       "object_high_water_percent" => to_string(Map.get(settings, :object_high_water_percent, 90)),
       "object_low_water_percent" => to_string(Map.get(settings, :object_low_water_percent, 80)),
       "object_capacity_policy" => draft_object_policy,
@@ -555,6 +558,39 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     case RecordingArchiveSettings.usage_summary(actor_opts(scope) ++ opts) do
       {:ok, summary} -> summary
       {:error, _reason} -> default_usage_summary()
+    end
+  end
+
+  @doc "What the archive uses and costs, for the Storage tab."
+  @spec load_storage_report(map()) :: {:ok, map()} | {:error, term()}
+  def load_storage_report(scope), do: ArchiveStorageReport.load(actor_opts(scope))
+
+  @doc "Saves what object storage costs per GB per month. A blank price removes it."
+  @spec save_storage_price(map(), String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
+  def save_storage_price(scope, text, opts \\ []) when is_binary(text) do
+    save_fn =
+      Keyword.get(opts, :save_fn, &RecordingArchiveSettings.save_settings(&1, actor_opts(scope)))
+
+    with {:ok, price} <- parse_price(String.trim(text)),
+         {:ok, updated} <- save_fn.(%{object_price_per_gib_month: price}) do
+      {:ok, updated}
+    else
+      :error -> {:error, "Enter a price between 0 and 1000, such as 0.023"}
+      {:error, _reason} -> {:error, "The price could not be saved. Try again."}
+    end
+  end
+
+  defp parse_price(""), do: {:ok, nil}
+
+  defp parse_price(text) do
+    case Decimal.parse(text) do
+      {%Decimal{coef: coef} = price, ""} when is_integer(coef) ->
+        if Decimal.compare(price, 0) != :lt and Decimal.compare(price, 1000) != :gt,
+          do: {:ok, price},
+          else: :error
+
+      _not_a_number ->
+        :error
     end
   end
 
@@ -2079,16 +2115,11 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         errors
       )
 
+    # A plan sets its own limit, which is never saved with these settings.
     {obj_bytes, errors} =
-      parse_paired_int(
-        form,
-        raw_map,
-        "object_budget_bytes",
-        :object_budget_bytes,
-        obj_budget_mode == :limited,
-        phase,
-        errors
-      )
+      if entitlement.applied?,
+        do: {nil, errors},
+        else: parse_space_limit(form, obj_budget_mode, existing, errors)
 
     {local_policy, errors} =
       parse_optional_policy(
@@ -2141,9 +2172,51 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
 
   defp explicit_plan_budget_param?(raw_params, _existing) when is_map(raw_params) do
     Map.has_key?(raw_params, "object_budget_mode") or
-      Map.has_key?(raw_params, "object_budget_bytes") or
+      Map.has_key?(raw_params, "object_budget_gib") or
       Map.has_key?(raw_params, "object_capacity_policy")
   end
+
+  defp parse_space_limit(form, :limited, existing, errors) do
+    case limit_bytes(form["object_budget_gib"], existing) do
+      nil -> {nil, Map.put(errors, :object_budget_bytes, "must be a number of GiB, at least 1")}
+      bytes -> {bytes, errors}
+    end
+  end
+
+  defp parse_space_limit(_form, :unlimited, _existing, errors), do: {nil, errors}
+
+  # The form shows two decimals. A limit the operator did not touch keeps its
+  # exact bytes instead of being saved as the rounded figure.
+  defp limit_bytes(text, existing) do
+    saved = existing && Map.get(existing, :object_budget_bytes)
+
+    if is_integer(saved) and text == gib_text(saved),
+      do: saved,
+      else: gib_to_bytes(text)
+  end
+
+  defp gib_to_bytes(text) do
+    case Decimal.parse(text || "") do
+      {%Decimal{coef: coef} = gib, ""} when is_integer(coef) ->
+        if Decimal.compare(gib, 1) != :lt and Decimal.compare(gib, @max_limit_gib) != :gt,
+          do: gib |> Decimal.mult(@bytes_per_gib) |> Decimal.round() |> Decimal.to_integer()
+
+      _not_a_number ->
+        nil
+    end
+  end
+
+  @doc "Bytes as the GiB figure the space limit field shows, such as `30` or `465.66`."
+  @spec gib_text(non_neg_integer() | nil) :: String.t()
+  def gib_text(bytes) when is_integer(bytes) do
+    bytes
+    |> Decimal.div(@bytes_per_gib)
+    |> Decimal.round(2)
+    |> Decimal.normalize()
+    |> Decimal.to_string(:normal)
+  end
+
+  def gib_text(nil), do: ""
 
   defp parse_required_int(form, key, field, errors) do
     case Integer.parse(form[key] || "") do
@@ -2257,7 +2330,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         end
 
       errors =
-        if Map.has_key?(raw_map, "object_budget_mode") or Map.has_key?(raw_map, "object_budget_bytes") do
+        if Map.has_key?(raw_map, "object_budget_mode") or Map.has_key?(raw_map, "object_budget_gib") do
           Map.put(errors, :object_budget_bytes, "Object budget is limited by your plan.")
         else
           errors
@@ -2493,7 +2566,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
       else
         {
           safe_mode(form["object_budget_mode"], [:limited, :unlimited], :unlimited),
-          safe_optional_int(form["object_budget_bytes"]),
+          limit_bytes(form["object_budget_gib"], existing),
           safe_mode(form["object_capacity_policy"], [:reap_oldest, :stop_archiving], nil)
         }
       end
