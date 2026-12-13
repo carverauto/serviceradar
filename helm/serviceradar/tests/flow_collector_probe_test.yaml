@@ -25,9 +25,13 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].readinessProbe.exec.command
           value:
-            - test
-            - -f
-            - /var/lib/serviceradar/flow-collector.ready
+            - /usr/local/bin/serviceradar-flow-collector
+            - --check-ready
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.exec.command
+          value:
+            - /usr/local/bin/serviceradar-flow-collector
+            - --check-live
       - isNull:
           path: spec.template.spec.containers[0].readinessProbe.httpGet
 

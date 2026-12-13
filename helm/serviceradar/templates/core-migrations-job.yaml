@@ -143,7 +143,7 @@ spec:
         image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-core-elx" "service" "core") }}
         imagePullPolicy: {{ default (include "serviceradar.imagePullPolicy" .) $migrationVals.imagePullPolicy }}
         {{- include "serviceradar.containerSecurityContext" . | nindent 8 }}
-        command: ["/bin/sh", "-c"]
+        command: ["/app/bin/serviceradar_core_elx", "start"]
         env:
         - name: LANG
           value: "C.UTF-8"
@@ -269,10 +269,6 @@ spec:
         - name: SPIFFE_CERT_DIR
           value: "/etc/serviceradar/certs"
         {{- include "serviceradar.runtimeCertRotationEnv" . | nindent 8 }}
-        args:
-        - |
-          set -eu
-          exec /app/bin/serviceradar_core_elx start
         volumeMounts:
         - name: tmp
           mountPath: /tmp

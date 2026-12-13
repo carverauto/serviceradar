@@ -7,22 +7,40 @@ helm:
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
     forcestring: true
   - name: image.digests.core
-    value: sha256:fb8443d79bca79f06cb2f2d08bd44475be1b839bbbd4169de7152187866659c9
+    value: sha256:517c1df434dc98181719c3885d00715047454fdf005b15c393a8fafe7b2c356a
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:f0cb98d9638d855bab9a725056ccfc2e161674ebb6d23c6583f834555d4fab50
-    forcestring: true
-  - name: image.digests.dgraphMigrate
-    value: sha256:b3ffd46cd17eb220131d7a38dfebce906a6c122cbf417069f1e2ce04fba346f4
-    forcestring: true
-  - name: image.digests.bmpCollector
-    value: sha256:5feb85b6cc3e6a77bcc66766c0ed476f6f5c9c00d562eb41ec34f61c1473ff6f
+    value: sha256:c38849ea8b6e695a250947c75ab1ed9ad77077f35406af9af700a158d5c36330
     forcestring: true
   - name: image.digests.agentGateway
-    value: sha256:1e17e811db29c5d1f972c2182f29d1ebfe72e62a808ab22611fcd70577d61638
+    value: sha256:9df5287e9cfcd9c18816cf4cdf8e4ca8af84bcaf805968b8de3e6b182da624a2
     forcestring: true
   - name: image.digests.agent
-    value: sha256:0d35a6fa56fb53c23580d953c8df7962e75b9afc98233290152d0cc2994b18de
+    value: sha256:106f1cfeb0d47b7cce1c94132b96b7bdd64528214eaded28c766c46452a6e04f
+    forcestring: true
+  - name: image.digests.nvr
+    value: sha256:995ce8831e9880def08f063d2398025dbbebc5e7bdab01dfe7e6e4bcade89b6b
+    forcestring: true
+  - name: image.digests.bmpCollector
+    value: sha256:777f83266f0d8d6facd645b3a2fb3d8f60190ea9ae453a22e0f5843eaed7a494
+    forcestring: true
+  - name: image.digests.dgraphMigrate
+    value: sha256:3bcac9fcbf16ea8012dd8face2340bd21728e8a34d4caaefdaeaa7494f3cb6ce
+    forcestring: true
+  - name: image.digests.flowCollector
+    value: sha256:ee4e1bdb3a43262107a76f1d08976175f947426123219657532112356512216f
+    forcestring: true
+  - name: image.digests.datasvc
+    value: sha256:ad5cf5cf846bd68663affb2ac7905cda4c64b2b403ba674979c0c2245c93e4dd
+    forcestring: true
+  - name: image.digests.logCollector
+    value: sha256:4b79558235b5a52b5f5f65f27967be7f608a19adfba3e4f1d90de99b9baa7d41
+    forcestring: true
+  - name: image.digests.trapd
+    value: sha256:a68e46dba9fd7154a62b08c9790c3884eea78530baba5e28317f2192e813a75c
+    forcestring: true
+  - name: image.digests.faker
+    value: sha256:985984d190c1dc5bf71e4f47980a4b150cd16a550fe7345101f5d28aedd3ccf3
     forcestring: true
   - name: core.migrations.expectedVersion
     value: "20261211160000"
