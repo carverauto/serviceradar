@@ -67,16 +67,26 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     assert event_count(both) == 0
   end
 
-  test "a rate never spans two producers or another metric type", %{device_id: device_id} do
-    insert_setting!(device_id, %{"comparison" => "gt", "value" => 500})
-    insert_sample!(device_id, 1_000.0, -4)
-    insert_sample!(device_id, 900_000.0, -3, producer: "second")
-    insert_sample!(device_id, 1_100.0, -2)
-    insert_sample!(device_id, 900_100.0, -1, producer: "second")
-    insert_rate!(device_id, 900.0, metric: "ifHCInOctets", type: "gauge")
+  test "a rate never spans two producers or another metric type in either store", %{
+    device_id: device_id
+  } do
+    for store <- [:cnpg, :warehouse] do
+      if store == :warehouse, do: enable_metrics_warehouse!()
 
-    assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
-    assert event_count(device_id) == 0
+      for {value, events} <- [{500, 0}, {40, 1}] do
+        id = "#{device_id}-#{store}-#{value}"
+        insert_setting!(id, %{"comparison" => "gt", "value" => value})
+        insert_sample!(id, 1_000.0, -4)
+        insert_sample!(id, 900_000.0, -3, producer: "second")
+        insert_sample!(id, 1_100.0, -2)
+        insert_sample!(id, 900_100.0, -1, producer: "second")
+        insert_rate!(id, 900.0, metric: "ifHCInOctets", type: "gauge")
+
+        opts = [now: DateTime.utc_now(), metric_query: &warehouse_query/1]
+        assert :ok = InterfaceThresholdWorker.run(opts)
+        assert {store, value, event_count(id)} == {store, value, events}
+      end
+    end
   end
 
   test "a repeat inside the cooldown is suppressed and fires again once it elapses", %{
@@ -271,22 +281,40 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     assert event_count(device_id) == 0
   end
 
+  test "a percentage on a counter that is not octets is skipped and kept until made absolute", %{
+    device_id: device_id
+  } do
+    for {metric, stored} <- [{"ifInErrors", "ifInErrors"}, {"ifOutUcastPkts", "ifHCOutUcastPkts"}] do
+      threshold = %{"comparison" => "gt", "value" => 50, "threshold_type" => "percentage"}
+
+      for {type, events} <- [{"percentage", 0}, {"absolute", 1}] do
+        id = "#{device_id}-#{metric}-#{type}"
+        insert_speed!(id, 8_000)
+        setting_id = insert_setting!(id, %{threshold | "threshold_type" => type}, metric)
+        insert_rate!(id, 900.0, metric: stored)
+
+        assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
+        assert {metric, type, event_count(id)} == {metric, type, events}
+        assert %{^metric => %{"threshold_type" => ^type}} = stored_thresholds(setting_id)
+      end
+    end
+  end
+
   test "a warehouse rate stored under the 64-bit name fires a 32-bit threshold", %{
     device_id: device_id
   } do
     setting_id = insert_setting!(device_id, %{"comparison" => "gt", "value" => 500})
     enable_metrics_warehouse!()
 
-    query = fn sql ->
-      rows =
-        for {name, rate} <- [{"ifHCInOctets", 900.0}, {"ifHCOutOctets", 900.0}],
-            String.contains?(sql, "'#{name}'"),
-            do: [device_id, @if_index, name, rate]
+    insert_rate!(device_id, 900.0, metric: "ifHCInOctets")
+    insert_rate!(device_id, 100.0, metric: "ifHCOutOctets")
 
-      {:ok, %{rows: rows}}
-    end
+    assert :ok =
+             InterfaceThresholdWorker.run(
+               now: DateTime.utc_now(),
+               metric_query: &warehouse_query/1
+             )
 
-    assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now(), metric_query: query)
     assert event_count(device_id) == 1
     assert state_metrics(setting_id) == [@metric]
   end
@@ -362,6 +390,29 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     on_exit(fn ->
       Application.put_env(:serviceradar_core, StarRocks, prev)
     end)
+  end
+
+  # Runs the warehouse SQL on the fixture's samples in the PostgreSQL dialect.
+  defp warehouse_query(sql) do
+    sql
+    |> String.replace("serviceradar.timeseries_metrics", "platform.timeseries_metrics")
+    |> String.replace("`", "\"")
+    |> String.replace("AS DOUBLE)", "AS double precision)")
+    |> String.replace("DATE_ADD(NOW(), INTERVAL -5 MINUTE)", "now() - interval '5 minutes'")
+    |> String.replace(
+      ~r/TIMESTAMPDIFF\(MILLISECOND, ([^,()]+), ([^,()]+)\)/,
+      "(extract(epoch FROM \\2 - \\1) * 1000)"
+    )
+    |> Repo.query()
+  end
+
+  defp stored_thresholds(setting_id) do
+    %{rows: [[thresholds]]} =
+      Repo.query!("SELECT metric_thresholds FROM platform.interface_settings WHERE id = $1", [
+        Ecto.UUID.dump!(setting_id)
+      ])
+
+    thresholds
   end
 
   defp insert_setting!(device_id, threshold, metric \\ @metric) do

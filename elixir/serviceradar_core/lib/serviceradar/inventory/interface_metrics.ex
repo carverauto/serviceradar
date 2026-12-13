@@ -4,6 +4,7 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   """
 
   @default_selected ["ifInOctets", "ifOutOctets"]
+  @octet_counters ~w(ifInOctets ifOutOctets ifHCInOctets ifHCOutOctets)
   @agent_counters ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
 
   @counter_names for {legacy, high_capacity} <- [
@@ -51,6 +52,23 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   @doc "The IF-MIB names one SNMP interface counter is stored under, the 64-bit name first."
   @spec counter_names(String.t()) :: [String.t()]
   def counter_names(name), do: Map.get(@counter_names, name, [name])
+
+  @doc "Whether a counter measures octets, the only SNMP rate a link speed percentage applies to."
+  @spec octet_counter?(String.t()) :: boolean()
+  def octet_counter?(name) do
+    [base | _] = String.split(name, "::", parts: 2)
+    String.trim(base) in @octet_counters
+  end
+
+  @doc "The counters that hold a percentage threshold although they do not measure octets."
+  @spec invalid_percentages(map() | nil) :: [String.t()]
+  def invalid_percentages(nil), do: []
+
+  def invalid_percentages(settings) do
+    for {name, %{"threshold_type" => "percentage"}} <- stored_thresholds(settings),
+        not octet_counter?(name),
+        do: name
+  end
 
   @doc "The metric source that owns a chart group, by its stored counter names."
   @spec group_source(map()) :: :sysmon | :snmp

@@ -91,6 +91,7 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
 
     update :update do
       accept @interface_settings_fields
+      require_atomic? false
 
       change NormalizeInterfaceMetricsConfig
       change NormalizeInterfaceEgressConfig

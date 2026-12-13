@@ -76,9 +76,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     end
   end
 
-  test "a percentage threshold draws no line until the link speed is known" do
+  test "a percentage threshold draws a line only on octets with a known link speed" do
     threshold = %{"enabled" => true, "threshold_type" => "percentage", "comparison" => "gt", "value" => 80}
-    thresholds = Map.new(["ifInOctets", "ifHCOutOctets"], &{&1, threshold})
+    thresholds = Map.new(["ifInOctets", "ifHCOutOctets", "ifInErrors"], &{&1, threshold})
     favorites = MapSet.new(["ifindex:83"])
 
     lines = fn speed ->

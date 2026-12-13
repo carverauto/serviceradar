@@ -15,7 +15,8 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   wrap counts, and a reset is skipped. A counter stored under its 32-bit and
   64-bit IF-MIB names is read from the 64-bit one when both have a rate, and
   the event and state keep the configured name. Percentage thresholds compare that
-  rate with link speed (`rate * 8 / ifSpeed`).
+  rate with link speed (`rate * 8 / ifSpeed`), so they apply to octet counters
+  only and are skipped on any other counter.
 
   ## Threshold Configuration
 
@@ -311,7 +312,12 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   end
 
   defp resolve_threshold(setting, metric_name, "percentage", threshold_pct, metric_value) do
-    case get_interface_speed(setting) do
+    speed =
+      if InterfaceMetrics.octet_counter?(metric_name),
+        do: get_interface_speed(setting),
+        else: {:error, :not_an_octet_counter}
+
+    case speed do
       {:ok, if_speed_bps} when is_number(if_speed_bps) and if_speed_bps > 0 ->
         # Convert interface speed from bps to bytes/sec
         max_bytes_per_sec = if_speed_bps / 8
@@ -336,7 +342,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
         {nil, nil, nil}
 
       {:error, reason} ->
-        Logger.warning("Failed to get interface speed for percentage threshold",
+        Logger.warning("Skipping percentage threshold",
           device_id: setting.device_id,
           interface_uid: setting.interface_uid,
           metric: metric_name,

@@ -1959,13 +1959,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       line = "[data-testid=timeseries-reference-line][data-reference-series=ifHCInOctets]"
       checked = "input[type=checkbox][name='metric[enabled]'][checked]"
-      card = "div[phx-click=open_metric_modal][phx-value-metric='ifInOctets']"
 
       {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
       assert has_element?(view, line)
       assert rules_enabled.() == [true, true]
 
-      view |> element(card) |> render_click()
+      render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
       assert has_element?(view, checked)
       unchecked = [metric: %{enabled: "false"}]
       view |> form("#metric-settings-form", unchecked) |> render_change()
@@ -1977,7 +1976,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       refute has_element?(view, line)
       assert rules_enabled.() == [false, false]
 
-      view |> element(card) |> render_click()
+      render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
       refute has_element?(view, checked)
       view |> form("#metric-settings-form", metric: %{enabled: "true"}) |> render_submit()
       assert has_element?(view, line)
@@ -2005,7 +2004,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       save = fn metric, params ->
         {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
-        view |> element("div[phx-click=open_metric_modal][phx-value-metric='#{metric}']") |> render_click()
+        render_click(view, "open_metric_modal", %{"metric" => metric})
         view |> form("#metric-settings-form") |> render_change(%{"metric" => params})
         view |> form("#metric-settings-form") |> render_submit(%{"metric" => params})
         {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
@@ -2025,6 +2024,64 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         assert {true, "absolute", 80.0} == save.(metric, %{"threshold_type" => "absolute"})
         assert {true, "absolute", 80.0} == save.(metric, %{"threshold_type" => "percentage"})
       end
+    end
+
+    test "only octet counters accept a percentage, and a stored one elsewhere is flagged and kept", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      names = ~w(ifHCInOctets ifInErrors ifOutDiscards ifHCOutUcastPkts)
+      put_catalog(id, uid, Enum.map(names, &%{"name" => &1, "category" => "traffic"}))
+      limit = %{"comparison" => "gt", "value" => "80"}
+      percentage = Map.put(limit, "threshold_type", "percentage")
+      radio = "#metric-settings-form input[type=radio][value=percentage]"
+
+      open = fn metric ->
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+        {view, render_click(view, "open_metric_modal", %{"metric" => metric})}
+      end
+
+      save = fn view, metric, params ->
+        view |> form("#metric-settings-form") |> render_change(%{"metric" => params})
+        view |> form("#metric-settings-form") |> render_submit(%{"metric" => params})
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings.metric_thresholds[metric]["threshold_type"]
+      end
+
+      units = %{"ifInErrors" => "errors/s", "ifOutDiscards" => "packets/s", "ifHCOutUcastPkts" => "packets/s"}
+
+      for {metric, unit} <- units do
+        {view, html} = open.(metric)
+        assert html =~ "Absolute (#{unit})"
+        assert has_element?(view, radio <> "[disabled]")
+        assert save.(view, metric, percentage) == "absolute"
+      end
+
+      {view, html} = open.("ifHCInOctets")
+      assert html =~ "Absolute (B/s)"
+      refute has_element?(view, radio <> "[disabled]")
+      assert save.(view, "ifHCInOctets", percentage) == "percentage"
+      refute render(view) =~ "Threshold skipped"
+
+      stored = %{"ifInErrors" => %{percentage | "value" => 80}}
+      assert {:error, _} = InterfaceSettings.upsert(id, uid, %{metric_thresholds: stored}, scope: scope)
+
+      Repo.query!(
+        "UPDATE platform.interface_settings SET metric_thresholds = $3 WHERE device_id = $1 AND interface_uid = $2",
+        [id, uid, stored]
+      )
+
+      {view, html} = open.("ifInErrors")
+      assert html =~ "Threshold skipped"
+      assert html =~ "Select Absolute to use the threshold."
+      assert save.(view, "ifInErrors", %{"enabled" => "false"}) == "percentage"
+      assert render(view) =~ "Threshold skipped"
+
+      {view, _html} = open.("ifInErrors")
+      assert save.(view, "ifInErrors", %{"threshold_type" => "absolute"}) == "absolute"
+      refute render(view) =~ "Threshold skipped"
     end
   end
 

@@ -57,6 +57,12 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **WHEN** an operator changes its other settings and saves
 - **THEN** it stays a percentage unless the operator selects the absolute type
 
+#### Scenario: Percentage threshold on a counter that is not octets
+- **GIVEN** a packet, discard or error counter
+- **WHEN** an operator configures its threshold
+- **THEN** only an absolute value in the counter's own unit can be selected or saved
+- **AND** a percentage stored earlier is kept, flagged and not evaluated until the operator selects the absolute type
+
 ### Requirement: Chart Groups Belong To One Metric Source
 The web UI SHALL assign a chart group to Sysmon only when every member is an exact Sysmon interface counter, and to SNMP otherwise. It SHALL show, query, edit and delete a group only on the page of its own source.
 

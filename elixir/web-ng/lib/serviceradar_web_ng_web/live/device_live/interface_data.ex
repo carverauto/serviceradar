@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.AgentConfig.DependencyResolvers
   alias ServiceRadar.Analytics.StarRocks.MetricConsumers
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Repo
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
@@ -687,8 +688,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
   defp threshold_effective_value(metric, config, max_speed_bytes_per_sec) do
     value = parse_number(config_value(config, :value))
+    octets? = InterfaceMetrics.octet_counter?(metric)
 
-    case {config_value(config, :threshold_type, "absolute"), traffic_metric?(metric), max_speed_bytes_per_sec} do
+    case {config_value(config, :threshold_type, "absolute"), octets?, max_speed_bytes_per_sec} do
       {type, true, speed}
       when type in ["percentage", :percentage] and is_number(speed) and is_number(value) and speed > 0 ->
         speed * value / 100.0
@@ -756,9 +758,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp legacy_metric_name_for("utilization"), do: "ifInOctets"
   defp legacy_metric_name_for(nil), do: "ifInOctets"
   defp legacy_metric_name_for(other), do: to_string(other)
-
-  defp traffic_metric?(metric) when metric in ["ifInOctets", "ifOutOctets", "ifHCInOctets", "ifHCOutOctets"], do: true
-  defp traffic_metric?(_metric), do: false
 
   defp comparison_symbol(:gt), do: ">"
   defp comparison_symbol("gt"), do: ">"

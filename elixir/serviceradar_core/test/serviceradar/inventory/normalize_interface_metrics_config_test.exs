@@ -156,6 +156,45 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
            )
   end
 
+  test "an update cannot add a percentage to a counter that is not octets, and keeps a stored one" do
+    percentage = &%{"threshold_type" => "percentage", "comparison" => "gt", "value" => &1}
+    absolute = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 5}
+    stored = %{"ifInErrors" => percentage.(80), "ifOutDiscards" => absolute}
+
+    update = fn thresholds ->
+      %InterfaceSettings{device_id: "node-a", interface_uid: "ifindex:38"}
+      |> Map.put(:metric_thresholds, stored)
+      |> Ash.Changeset.for_update(:update, %{metric_thresholds: thresholds},
+        actor: SystemActor.system(:interface_settings_test)
+      )
+    end
+
+    for {name, config} <- [
+          {"ifHCInOctets", percentage.(80)},
+          {"ifInErrors", percentage.(70)},
+          {"ifInErrors", absolute}
+        ] do
+      changeset = update.(Map.put(stored, name, config))
+      assert changeset.valid?
+      assert changeset.attributes.metric_thresholds[name] == config
+    end
+
+    for name <- ~w(ifOutDiscards ifHCInUcastPkts ifOutErrors) do
+      changeset = update.(Map.put(stored, name, percentage.(80)))
+      assert [%{field: :metric_thresholds, message: message}] = changeset.errors
+      assert message =~ name
+      refute message =~ "ifInErrors"
+    end
+  end
+
+  test "thresholds are never written by an update that cannot see the stored ones" do
+    build = &Ash.Changeset.fully_atomic_changeset(InterfaceSettings, :update, &1, [])
+    threshold = %{"threshold_type" => "percentage", "comparison" => "gt", "value" => 80}
+
+    assert {:not_atomic, _} = build.(%{metric_thresholds: %{"ifInErrors" => threshold}})
+    assert %Ash.Changeset{valid?: true} = build.(%{tags: ["edge"]})
+  end
+
   test "enabling with no selected metrics applies the default counters" do
     assert NormalizeInterfaceMetricsConfig.normalize([], true) ==
              {InterfaceMetrics.default_selected(), true}

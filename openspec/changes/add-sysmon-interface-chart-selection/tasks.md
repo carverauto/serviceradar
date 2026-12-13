@@ -26,6 +26,7 @@
 - [x] 2.6 Keep hidden counters hidden on group edits, and honor disabled thresholds everywhere.
 - [x] 2.7 Keep undiscovered group members on edit, and draw no percentage line without a speed.
 - [x] 2.8 Keep the threshold type while the speed is unknown, and chart errors apart from packets.
+- [x] 2.9 Limit percentage thresholds to octet counters and label absolute values with their unit.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

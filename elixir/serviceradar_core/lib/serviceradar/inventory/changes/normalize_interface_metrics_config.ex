@@ -9,6 +9,9 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
 
   An upsert records `snmp_selection_changed?` and `metric_thresholds_changed?` in the
   context, so later changes act only when the stored SNMP settings really differ.
+
+  A percentage threshold is accepted on octet counters only. One already stored on
+  another counter is kept until the operator changes it.
   """
 
   use Ash.Resource.Change
@@ -23,7 +26,42 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
     |> keep_other_source_groups()
     |> normalize_snmp_selection()
     |> clear_hidden_sysmon_groups()
+    |> reject_new_percentages()
     |> record_snmp_changes()
+  end
+
+  defp reject_new_percentages(changeset) do
+    cond do
+      not InterfaceMetrics.supplied?(changeset, :metric_thresholds) ->
+        changeset
+
+      changeset.action_type == :update ->
+        reject_new_percentages(changeset, changeset.data)
+
+      true ->
+        Ash.Changeset.before_action(changeset, fn changeset ->
+          case stored_settings(changeset) do
+            {:ok, stored} -> reject_new_percentages(changeset, stored)
+            {:error, error} -> Ash.Changeset.add_error(changeset, error)
+          end
+        end)
+    end
+  end
+
+  defp reject_new_percentages(changeset, stored) do
+    proposed = %{metric_thresholds: Ash.Changeset.get_attribute(changeset, :metric_thresholds)}
+
+    case InterfaceMetrics.invalid_percentages(proposed) --
+           InterfaceMetrics.invalid_percentages(stored) do
+      [] ->
+        changeset
+
+      names ->
+        Ash.Changeset.add_error(changeset,
+          field: :metric_thresholds,
+          message: "percentage applies to octet counters only: #{Enum.join(names, ", ")}"
+        )
+    end
   end
 
   defp keep_other_source_groups(
@@ -111,7 +149,11 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   defp record_snmp_changes(changeset), do: changeset
 
   @impl true
-  def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}
+  def atomic(changeset, opts, context) do
+    if InterfaceMetrics.supplied?(changeset, :metric_thresholds),
+      do: {:not_atomic, "thresholds are checked against the stored settings"},
+      else: {:ok, change(changeset, opts, context)}
+  end
 
   @doc false
   def normalize(metrics_selected, metrics_enabled) do

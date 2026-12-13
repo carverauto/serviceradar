@@ -837,6 +837,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                         alert_enabled={
                           metric_alert_enabled?(metric_threshold_config(@settings, metric))
                         }
+                        threshold_skipped={
+                          invalid_percentage?(
+                            metric_raw_name(metric),
+                            config_value(metric_threshold_config(@settings, metric), :threshold_type)
+                          )
+                        }
                       />
                     </div>
                   </div>
@@ -1002,6 +1008,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   attr :enabled, :boolean, default: false
   attr :event_enabled, :boolean, default: false
   attr :alert_enabled, :boolean, default: false
+  attr :threshold_skipped, :boolean, default: false
 
   defp available_metric_card(assigns) do
     ~H"""
@@ -1055,6 +1062,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           </.ui_badge>
           <.ui_badge size="xs" variant={if(@alert_enabled, do: "success", else: "ghost")}>
             <.icon name="hero-bell-alert" class="size-3" /> Alert
+          </.ui_badge>
+          <.ui_badge
+            :if={@threshold_skipped}
+            size="xs"
+            variant="warning"
+            title="A percentage threshold applies to octet counters only"
+          >
+            Threshold skipped
           </.ui_badge>
         </div>
         <span class="text-xs text-sr-muted">
@@ -1304,7 +1319,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     assigns =
       assigns
       |> assign(:interface_speed_bps, interface_speed_bps)
-      |> assign(:has_speed_data, is_number(interface_speed_bps) and interface_speed_bps > 0)
+      |> assign(:has_speed_data, has_interface_speed?(assigns.interface))
+      |> assign(:octets, InterfaceMetrics.octet_counter?(assigns.metric_name))
+      |> assign(:percentage_available, percentage_available?(assigns.metric_name, assigns.interface))
+      |> assign(:unit, threshold_unit(assigns.form[:threshold_type].value, assigns.metric_name))
 
     ~H"""
     <dialog
@@ -1361,7 +1379,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
             <div class="flex flex-col gap-1.5">
               <label class="flex items-center justify-between gap-2">
                 <span class="text-xs font-medium text-sr-ink font-medium">Threshold Type</span>
-                <span :if={!@has_speed_data} class="text-xs text-sr-muted text-warning text-xs">
+                <span :if={@octets and !@has_speed_data} class="text-xs text-sr-muted text-warning text-xs">
                   <.icon name="hero-exclamation-triangle-mini" class="size-3" />
                   Interface speed unknown
                 </span>
@@ -1381,7 +1399,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     class="hidden"
                     checked={@form[:threshold_type].value != "percentage"}
                   />
-                  <.icon name="hero-cube" class="size-4" /> Absolute (bytes/sec)
+                  <.icon name="hero-cube" class="size-4" /> Absolute ({threshold_unit("absolute", @metric_name)})
                 </label>
                 <label class={[
                   "flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-sr-control border px-3 py-2 text-sm font-semibold transition-colors",
@@ -1389,7 +1407,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     "border-transparent bg-sr-brand text-sr-on-brand shadow-sr-button",
                   @form[:threshold_type].value != "percentage" &&
                     "border-sr-line bg-transparent text-sr-muted hover:bg-sr-subtle hover:text-sr-ink",
-                  !@has_speed_data && "pointer-events-none opacity-50"
+                  !@percentage_available && "pointer-events-none opacity-50"
                 ]}>
                   <input
                     type="radio"
@@ -1397,12 +1415,22 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     value="percentage"
                     class="hidden"
                     checked={@form[:threshold_type].value == "percentage"}
-                    disabled={!@has_speed_data}
+                    disabled={!@percentage_available}
                   />
                   <.icon name="hero-chart-pie" class="size-4" /> Percentage (% of speed)
                 </label>
               </div>
-              <div :if={@has_speed_data} class="flex items-center justify-between gap-2">
+              <p
+                :if={invalid_percentage?(@metric_name, @form[:threshold_type].value)}
+                class="text-xs text-warning"
+              >
+                This percentage is not evaluated because this counter does not measure octets.
+                Select Absolute to use the threshold.
+              </p>
+              <div
+                :if={@octets and @has_speed_data}
+                class="flex items-center justify-between gap-2"
+              >
                 <span class="text-xs text-sr-muted">
                   Interface speed: {format_bps(@interface_speed_bps) || "Unknown"}
                 </span>
@@ -1444,14 +1472,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     type="number"
                     name="metric[value]"
                     value={@form[:value].value}
-                    placeholder={threshold_placeholder(@form[:threshold_type].value)}
+                    placeholder={threshold_placeholder(@unit)}
                     min={if @form[:threshold_type].value == "percentage", do: "0", else: nil}
                     max={if @form[:threshold_type].value == "percentage", do: "100", else: nil}
                     step={if @form[:threshold_type].value == "percentage", do: "1", else: "any"}
                     class={ui_field_class(size: "sm", class: "w-full sr-ui-join-item")}
                   />
                   <span class="inline-flex min-h-9 items-center rounded-r-sr-control border border-l-0 border-sr-line bg-sr-subtle px-3 text-sm text-sr-muted">
-                    {threshold_unit(@form[:threshold_type].value)}
+                    {@unit}
                   </span>
                 </div>
               </div>
@@ -1900,8 +1928,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp threshold_chart_value(metric_name, config, max_speed_bytes_per_sec) do
     value = parse_number(config_value(config, :value))
+    octets? = InterfaceMetrics.octet_counter?(metric_name)
 
-    case {config_value(config, :threshold_type), traffic_metric?(metric_name), max_speed_bytes_per_sec, value} do
+    case {config_value(config, :threshold_type), octets?, max_speed_bytes_per_sec, value} do
       {"percentage", true, speed, percent} when is_number(speed) and speed > 0 and is_number(percent) ->
         speed * percent / 100.0
 
@@ -2259,7 +2288,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   # Default to percentage for new traffic thresholds when interface has speed data
   defp current_threshold_type(metric_name, config, interface) do
     default =
-      if config == %{} and traffic_metric?(metric_name) and has_interface_speed?(interface),
+      if config == %{} and percentage_available?(metric_name, interface),
         do: "percentage",
         else: "absolute"
 
@@ -2275,7 +2304,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           "absolute"
 
         submitted ->
-          if submitted == "percentage" and has_interface_speed?(interface),
+          if submitted == "percentage" and percentage_available?(metric_name, interface),
             do: submitted,
             else: current_threshold_type(metric_name, metric_threshold_config(settings, metric_name), interface)
       end
@@ -2283,12 +2312,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     Map.put(params, "threshold_type", type)
   end
 
-  # Check if metric is a traffic/bytes metric that makes sense for percentage thresholds
-  defp traffic_metric?(name) when is_binary(name) do
-    SnmpMetricNames.base_name(name) in ["ifInOctets", "ifOutOctets", "ifHCInOctets", "ifHCOutOctets"]
-  end
+  defp percentage_available?(metric_name, interface),
+    do: InterfaceMetrics.octet_counter?(metric_name) and has_interface_speed?(interface)
 
-  defp traffic_metric?(_), do: false
+  defp invalid_percentage?(metric_name, threshold_type),
+    do: threshold_type == "percentage" and not InterfaceMetrics.octet_counter?(metric_name)
 
   defp has_interface_speed?(nil), do: false
 
@@ -2422,11 +2450,20 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp threshold_value_label("percentage"), do: "Threshold (%)"
   defp threshold_value_label(_), do: "Threshold Value"
 
-  defp threshold_placeholder("percentage"), do: "e.g., 80"
-  defp threshold_placeholder(_), do: "e.g., 10000000"
+  defp threshold_placeholder("%"), do: "e.g., 80"
+  defp threshold_placeholder("B/s"), do: "e.g., 10000000"
+  defp threshold_placeholder(_), do: "e.g., 100"
 
-  defp threshold_unit("percentage"), do: "%"
-  defp threshold_unit(_), do: "B/s"
+  defp threshold_unit("percentage", _metric_name), do: "%"
+
+  defp threshold_unit(_threshold_type, metric_name) do
+    case Metrics.unit_for_series(metric_name, %{}, :rate) do
+      :bytes_per_sec -> "B/s"
+      :count_per_sec -> "packets/s"
+      :errors_per_sec -> "errors/s"
+      _ -> "/s"
+    end
+  end
 
   # Available metrics helpers
   defp metric_display_name(metric) when is_map(metric) do
