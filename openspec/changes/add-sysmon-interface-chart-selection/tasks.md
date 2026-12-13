@@ -9,6 +9,7 @@
 - [x] 1.8 Reject saves whose polling or rule writes fail, and edits made before settings load.
 - [x] 1.9 Reject ambiguous targets and lost catalogs, and keep tuned OIDs.
 - [x] 1.10 Move upgraded counters to their new OID, and sync from the checked interface.
+- [x] 1.11 Reject OIDs owned by custom counters, and keep existing target names.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.

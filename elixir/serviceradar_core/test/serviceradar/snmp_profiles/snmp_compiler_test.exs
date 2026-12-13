@@ -2577,7 +2577,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
-    test "interface selections change a target's OIDs and never its credential",
+    test "interface selections change a target's OIDs and never its name or credential",
          %{actor: actor, agent_id: agent_id, unique: unique} do
       profile_secret = create_snmp_secret("Profile #{unique}", "profile-community", actor)
 
@@ -2647,8 +2647,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
               {legacy_host, legacy},
               {reusable_host, %{credential_secret_id: own.id}}
             ] do
-          name = "snmp_" <> String.replace(host, ".", "_")
-          explicit_target(profile, name, host, attrs, actor)
+          explicit_target(profile, "Core Router #{host}", host, attrs, actor)
         end
 
       select = fn metrics ->
@@ -2707,6 +2706,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       assert %SNMPTarget{} = created = stored.()[new_host]
       refute CredentialResolver.record_has_credential?(created)
+      assert created.name == "snmp_" <> String.replace(new_host, ".", "_")
 
       assert {:ok, %{"targets" => targets}} =
                SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)

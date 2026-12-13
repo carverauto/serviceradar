@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   import ServiceRadarWebNGWeb.NorthboundActionComponents, only: [northbound_action_history: 1]
 
+  alias Ash.Error.Changes.InvalidAttribute
   alias ServiceRadar.Automation.Northbound.History, as: NorthboundHistory
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
@@ -217,8 +218,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         {:ok, updated_settings} ->
           {:noreply, refresh_interface_metrics(socket, updated_settings)}
 
-        {:error, _reason} ->
-          {:noreply, put_flash(socket, :error, "Failed to update metric selection. Reload the page and try again.")}
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, metrics_save_error(reason, "Failed to update metric selection."))}
       end
     end
   end
@@ -318,8 +319,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
            |> assign(:metric_modal_metric, nil)
            |> put_flash(:info, "Metric settings saved")}
 
-        {:error, _reason} ->
-          {:noreply, put_flash(socket, :error, "Failed to save metric settings. Reload the page and try again.")}
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, metrics_save_error(reason, "Failed to save metric settings."))}
       end
     end
   end
@@ -2093,6 +2094,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     %{current_scope: scope, device_uid: device_uid, interface_uid: interface_uid, metric_source: source} = socket.assigns
 
     upsert_interface_setting(scope, device_uid, interface_uid, attrs, metric_source: source)
+  end
+
+  defp metrics_save_error(reason, summary) do
+    errors = if is_struct(reason, Ash.Error.Invalid), do: reason.errors, else: []
+
+    Enum.find_value(errors, "#{summary} Reload the page and try again.", fn
+      %InvalidAttribute{field: :metrics_selected, message: message} -> "#{summary} #{message}"
+      _error -> nil
+    end)
   end
 
   defp save_egress_settings(socket, scope, params) do

@@ -246,7 +246,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
         count == 0 ->
           socket
           |> reload_settings_and_metrics(srql_module)
-          |> put_flash(:error, "Failed to update metrics collection. Reload the page and try again.")
+          |> put_flash(
+            :error,
+            "Failed to update metrics collection. Reload the page, or open the interface to change its metrics."
+          )
 
         true ->
           socket

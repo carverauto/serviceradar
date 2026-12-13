@@ -53,6 +53,18 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **THEN** the interface polls only the 64-bit OID for that counter
 - **AND** the counter keeps its tuning and its alert
 
+#### Scenario: OID already polled by a custom counter
+- **GIVEN** an SNMP target with a custom counter on an OID that a selected metric resolves to
+- **WHEN** the same or a changed selection that includes the metric is saved
+- **THEN** the save is rejected with the OID, the counter and the target named
+- **AND** the counters, tuning, alerts and target name are unchanged
+- **AND** turning collection off succeeds and keeps the custom counter
+
+#### Scenario: Existing target with a custom name
+- **GIVEN** an SNMP target whose name contains spaces
+- **WHEN** an interface selection polled through it changes
+- **THEN** the target keeps its name
+
 #### Scenario: Catalog lost while collection is turned off
 - **GIVEN** a save that turns SNMP collection off and has passed its source check
 - **WHEN** discovery removes the port or its catalog before the save finishes

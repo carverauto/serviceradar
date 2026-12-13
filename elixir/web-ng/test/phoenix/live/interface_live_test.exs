@@ -1153,6 +1153,84 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       end
     end
 
+    test "a custom counter on the same OID rejects the save and keeps everything as it was", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      host = "#{id}.example.test"
+      high = "1.3.6.1.2.1.31.1.1.1.6"
+
+      octets = fn wide? ->
+        %{
+          "name" => "ifInOctets",
+          "oid" => "1.3.6.1.2.1.2.2.1.10",
+          "data_type" => "counter",
+          "supports_64bit" => wide?,
+          "oid_64bit" => high
+        }
+      end
+
+      for {index, metric, earlier, later, taken} <- [
+            {78, "ifOutErrors", [], [@out_errors], @out_errors["oid"]},
+            {79, "ifInOctets", [octets.(false)], [octets.(true)], high}
+          ] do
+        uid = "ifindex:#{index}"
+        _polled? = polled_host_port(id, uid, index)
+        both = %{metrics_enabled: true, metrics_selected: ["ifInErrors", metric]}
+        threshold = %{"comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}
+        put_catalog(id, uid, earlier ++ @error_catalog)
+
+        attrs = Map.put(both, :metric_thresholds, %{"ifInErrors" => threshold})
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+
+        target = "(SELECT id FROM platform.snmp_targets WHERE host = $1)"
+        alert = "metric:alert:#{id}:#{uid}:ifInErrors"
+        Repo.query!("UPDATE platform.snmp_oid_configs SET scale = 8 WHERE snmp_target_id = #{target}", [host])
+        Repo.query!("UPDATE platform.snmp_targets SET name = 'Core Router 1' WHERE host = $1", [host])
+        Repo.query!("UPDATE platform.stateful_alert_rules SET enabled = false WHERE name = $1", [alert])
+
+        Repo.query!(
+          "INSERT INTO platform.snmp_oid_configs (oid, name, scale, snmp_target_id) VALUES ($2, 'Uplink counter', 3, #{target})",
+          [host, "#{taken}.#{index}"]
+        )
+
+        state = fn ->
+          %{rows: oids} =
+            Repo.query!(
+              """
+              SELECT t.name, o.id, o.oid, o.name, o.scale FROM platform.snmp_oid_configs o
+              JOIN platform.snmp_targets t ON t.id = o.snmp_target_id WHERE t.host = $1 ORDER BY o.id
+              """,
+              [host]
+            )
+
+          %{rows: rules} = Repo.query!("SELECT enabled FROM platform.stateful_alert_rules WHERE name = $1", [alert])
+          {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+          {oids, rules, settings.metrics_selected}
+        end
+
+        put_catalog(id, uid, later ++ @error_catalog)
+        before = state.()
+        assert {_oids, [[false]], ["ifInErrors", ^metric]} = before
+
+        assert {:error, error} = InterfaceSettings.upsert(id, uid, both, scope: scope)
+        assert Exception.message(error) =~ "Uplink counter"
+        assert state.() == before
+
+        {:ok, page, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+        html = page |> element("button[phx-click=toggle_metric][phx-value-metric=ifInErrors]") |> render_click()
+        assert html =~ "Uplink counter"
+        assert html =~ "Core Router 1"
+        assert state.() == before
+
+        off = %{metrics_enabled: false, metrics_selected: []}
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
+        assert {[["Core Router 1", _id, _oid, "Uplink counter", 3.0]], [[false]], []} = state.()
+        Repo.query!("DELETE FROM platform.snmp_targets WHERE host = $1", [host])
+      end
+    end
+
     test "discovery that drops the catalog or port during a disable does not leave it polled", %{
       scope: scope,
       device_uid: id
