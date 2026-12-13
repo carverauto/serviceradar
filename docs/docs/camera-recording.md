@@ -193,8 +193,8 @@ and what it costs.
   average uploaded and removed per day over the last seven complete UTC days, and
   the size the archive is heading for once every camera reaches its retention. A
   chart and table show each of the last 30 days. Figures cover what ServiceRadar
-  stored in the active destination's bucket, under any prefix. Without a delete
-  credential nothing is deleted, so the archive grows until the space limit and
+  stored in the active destination's bucket, under any prefix. Without a
+  working delete credential nothing is deleted, so the archive grows until the space limit and
   uploads then pause.
 - **Estimated cost:** enter your provider's price per GB per month in US dollars
   (`settings.recording.manage`). The tab then shows the monthly storage cost at
@@ -406,7 +406,7 @@ the recorded footage prefix.
     A deployment without a recovery gate can run retention.
 - **Optional space limit (`C3a`):** There is no limit until you set one. On
   self-hosted installs, set **Space limit** to **Limited**, enter the space in
-  GiB (1 or more), choose what happens **When the space is full**, and save.
+  GiB (1 or more), choose what happens **When space runs out**, and save.
   **Overwrite the oldest footage** is `reap_oldest` below, and **Pause uploads**
   is `stop_archiving`. These are stored as
   `object_budget_mode` (`unlimited` by default, or `limited`) and

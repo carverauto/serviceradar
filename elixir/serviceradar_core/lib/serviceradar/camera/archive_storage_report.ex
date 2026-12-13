@@ -13,7 +13,6 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Repo
-  alias ServiceRadar.Storage.StorageEntitlements
 
   @history_days 30
   @average_days 7
@@ -73,9 +72,8 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
   def load(opts) when is_list(opts) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
-    with :ok <- RecordingArchiveSettings.authorize_recording_read(opts),
-         {:ok, settings} <- RecordingArchiveSettings.get_settings(opts),
-         entitlement = StorageEntitlements.effective_state(),
+    with {:ok, overview} <- RecordingArchiveSettings.get_overview(opts),
+         %{settings: settings, entitlement: entitlement} = overview,
          {:ok, usage} <- ArchiveCapacity.usage(settings.active_archive_binding_id, now),
          {:ok, rates} <- ArchiveRates.load(settings, entitlement, usage, now),
          {:ok, policies} <- CameraRecordingPolicies.list_policies(opts),
@@ -92,7 +90,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
          oldest_archived_at: oldest(usage.cameras),
          limit_bytes: budget[:limit_bytes],
          policy: budget[:policy],
-         object_retention_enforced?: is_binary(settings.retention_credential_secret_id),
+         object_retention_enforced?: overview.object_retention_enforced?,
          price_per_gib_month: settings.object_price_per_gib_month
        }
        |> Map.merge(history)
@@ -126,13 +124,16 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
   `:expected_bytes` is what the archive holds once every camera has reached its
   retention, capped by the space limit. It is `:growing` when recordings are kept
   without a time or space limit. While `:object_retention_enforced?` is false
-  nothing is deleted, so no retention applies.
+  nothing is deleted, so no retention applies. A hosted install without a space
+  limit has no applied plan for recordings, so its uploads are held.
 
   `:streams` holds what each camera stream has stored. Footage without a time
   limit stays in the expected size after its camera stops uploading.
   """
   @spec project(map()) :: map()
-  def project(%{rates: rates, object_retention_enforced?: enforced?} = figures) do
+  def project(%{object_retention_enforced?: enforced?} = figures) do
+    rates = if figures.hosted? and is_nil(figures.limit_bytes), do: [], else: figures.rates
+
     {endless, expiring} =
       rates
       |> Enum.filter(&(&1.rate_bytes_per_day > 0))

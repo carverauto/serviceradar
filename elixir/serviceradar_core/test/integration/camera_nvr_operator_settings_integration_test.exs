@@ -1079,7 +1079,15 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
       assert {:ok, report} = ArchiveStorageReport.load(actor: admin, now: now)
       assert report.pinned_bytes == 0
       assert report.expected_bytes == expected
+      assert report.object_retention_enforced?
     end
+
+    delete_credential
+    |> Ash.Changeset.for_update(:disable_rotation, %{}, system_opts)
+    |> Ash.update!(system_opts)
+
+    assert {:ok, report} = ArchiveStorageReport.load(actor: admin, now: now)
+    refute report.object_retention_enforced?
 
     audit_entries =
       AuditHistory.list_recent(

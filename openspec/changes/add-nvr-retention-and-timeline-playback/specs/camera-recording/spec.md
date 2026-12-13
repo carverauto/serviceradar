@@ -800,11 +800,16 @@ An operator MAY record the storage provider's price per GiB per month in US doll
 - **WHEN** an operator opens the storage view
 - **THEN** that footage SHALL stay in the expected size and cost
 
-#### Scenario: No delete credential
-- **GIVEN** no delete credential is set, so expired footage is not deleted
+#### Scenario: Hosted plan not applied to recordings
+- **GIVEN** a hosted install whose storage entitlement is not applied or has recordings disabled
+- **WHEN** an operator opens the storage view
+- **THEN** the view SHALL say that the plan sets the space, and SHALL NOT project further uploads
+
+#### Scenario: No working delete credential
+- **GIVEN** the delete credential is unset or unavailable, so expired footage is not deleted
 - **WHEN** an operator opens the storage view
 - **THEN** the expected size SHALL be the space limit, or growing without end when there is none
-- **AND** the view SHALL say that no delete credential is set and that uploads pause when the space is full
+- **AND** the view SHALL say that there is no working delete credential and that uploads pause when the space is full
 
 ### Requirement: Cloud-delivered archive credentials in the credential inventory
 The system SHALL accept Cloud-delivered writer, reader and retention credentials for the recordings bucket over a media-purpose route and SHALL store them only in the unified CNPG credential inventory, marked as managed by the control plane, with a credential generation; tenant operators SHALL see them read-only. No NVR-path component SHALL read bucket credentials from a Kubernetes Secret.

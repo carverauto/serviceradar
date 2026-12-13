@@ -262,7 +262,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
       })
 
     assert saved_html =~ "Confirmed: overwrite_oldest"
-    assert saved_html =~ "In effect when full: oldest footage is overwritten"
+    assert saved_html =~ "In effect near the limit: oldest footage is overwritten"
     assert saved_html =~ "configured 30 days, effective about 6.2 days (capacity binds)"
 
     {:ok, persisted} = RecordingArchiveSettings.get_settings(actor: actor)

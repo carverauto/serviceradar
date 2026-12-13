@@ -2570,10 +2570,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
           >
             {cond do
               @entitlement_applied? and @persisted_cap != nil ->
-                "In effect when full: #{when_full(@persisted_cap, @object_retention_enforced?)} (set by plan)"
+                "In effect #{when_full(@persisted_cap, @object_retention_enforced?)} (set by plan)"
 
               @persisted_cap != nil ->
-                "In effect when full: #{when_full(@persisted_cap, @object_retention_enforced?)}"
+                "In effect #{when_full(@persisted_cap, @object_retention_enforced?)}"
 
               true ->
                 "In effect when full: uploads pause"
@@ -2611,7 +2611,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             </span>
           </span>
           <span>
-            · When full: {when_full(@persisted_cap, @object_retention_enforced?)}
+            · {String.capitalize(when_full(@persisted_cap, @object_retention_enforced?))}
           </span>
           <.ui_badge size="xs" variant="info">Set by plan</.ui_badge>
         </div>
@@ -2835,7 +2835,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               for="retention-object-capacity-policy-select"
               class="block text-xs font-medium text-sr-ink"
             >
-              When the space is full
+              When space runs out
             </label>
             <.ui_badge :if={@entitlement_applied?} size="xs" variant="info">
               Set by plan
@@ -3037,9 +3037,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
     }
   end
 
-  defp when_full(_policy, false), do: "uploads pause (no delete credential is set)"
-  defp when_full(policy, true) when policy in [:reap_oldest, "reap_oldest"], do: "oldest footage is overwritten"
-  defp when_full(_policy, true), do: "uploads pause"
+  defp when_full(_policy, false), do: "when full: uploads pause (no working delete credential)"
+
+  defp when_full(policy, true) when policy in [:reap_oldest, "reap_oldest"],
+    do: "near the limit: oldest footage is overwritten"
+
+  defp when_full(_policy, true), do: "when full: uploads pause"
 
   defp resolve_object_high_water_bytes(proj_obj, summary_obj_proj, retention_form, settings_struct) do
     proj_high = Map.get(proj_obj, :high_water_bytes)

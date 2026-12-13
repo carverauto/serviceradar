@@ -70,6 +70,15 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
     assert project([limit: 90] ++ fields).expected_bytes == 90 * @gib
   end
 
+  test "a hosted install without an applied plan holds uploads, so nothing grows" do
+    fields = [stored: 100, pinned: 40, rates: [rate(10, 30), rate(5, :unlimited)]]
+
+    assert project([hosted?: true] ++ fields).expected_bytes == 40 * @gib
+    assert project([hosted?: true, enforced?: false] ++ fields).expected_bytes == 100 * @gib
+    assert project([hosted?: true, limit: 200] ++ fields).expected_bytes == 200 * @gib
+    assert project(fields).expected_bytes == :growing
+  end
+
   test "daily averages use the last seven complete days and skip the days before the first upload" do
     # Today, the last figure, is still filling up.
     assert project(added: [0, 0, 4, 6, 1], first: ~D[2026-12-03]).added_per_day == 5 * @gib
@@ -91,6 +100,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
 
   defp project(fields) do
     ArchiveStorageReport.project(%{
+      hosted?: Keyword.get(fields, :hosted?, false),
       stored_bytes: Keyword.get(fields, :stored, 0) * @gib,
       pinned_bytes: Keyword.get(fields, :pinned, 0) * @gib,
       limit_bytes: fields[:limit] && fields[:limit] * @gib,

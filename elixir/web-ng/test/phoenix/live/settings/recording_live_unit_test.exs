@@ -433,7 +433,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert text(doc, "#storage-stored") =~ "150 GiB"
       assert text(doc, "#storage-free") =~ "50 GiB"
       assert text(doc, "#storage-added") =~ "8 GiB a day"
-      assert text(doc, "#storage-expected") =~ "oldest footage is overwritten"
+
+      assert text(doc, "#storage-expected") =~
+               "close to the space limit; the oldest footage is then overwritten"
+
       assert LazyHTML.attribute(LazyHTML.query(doc, "#storage-object-meter"), "aria-valuenow") == ["75"]
       assert text(doc, "#storage-daily-table") =~ "2026-12-12"
       assert text(doc, "#storage-cost-now") =~ "$3.00 a month"
@@ -451,6 +454,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert count(doc, "#storage-cost-now") == 0
       assert count(doc, "#storage-price-form") == 1
 
+      held = %{unlimited | hosted?: true, expected_bytes: 150 * @gib}
+      doc = open_storage_tab(%{load_storage_report: fn _ -> {:ok, held} end})
+      assert text(doc, "#storage-free") =~ "Set by your plan"
+      refute text(doc, "#storage-free") =~ "Set a space limit"
+
       # A plan's storage has no provider bill, and neither has no storage at all.
       for field <- [%{hosted?: true}, %{configured?: false}] do
         report = Map.merge(storage_report(), field)
@@ -463,25 +471,28 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert count(failed, "#storage-object") == 0
     end
 
-    test "without a delete credential it says nothing is deleted and a full archive pauses uploads" do
+    test "without a working delete credential it says nothing is deleted and a full archive pauses uploads" do
       open = fn fields ->
         report = Map.merge(storage_report(), Map.put(fields, :object_retention_enforced?, false))
         open_storage_tab(%{load_storage_report: fn _ -> {:ok, report} end})
       end
 
       for policy <- [:reap_oldest, :stop_archiving] do
-        assert text(open.(%{policy: policy}), "#storage-expected") =~ "uploads pause (no delete credential is set)"
+        assert text(open.(%{policy: policy}), "#storage-expected") =~ "uploads pause (no working delete credential)"
       end
 
       cost = %{now: Decimal.new("3.00"), expected: nil, growth: Decimal.new("4.80")}
       doc = open.(%{limit_bytes: nil, free_bytes: nil, expected_bytes: :growing, cost: cost})
 
       for selector <- ["#storage-expected", "#storage-cost-growth"] do
-        assert text(doc, selector) =~ "no delete credential is set"
+        assert text(doc, selector) =~ "no working delete credential"
         refute text(doc, selector) =~ "kept forever"
       end
 
-      for {enforced?, full} <- [{true, "oldest footage is overwritten"}, {false, "uploads pause (no delete credential"}] do
+      for {enforced?, effect} <- [
+            {true, "near the limit: oldest footage is overwritten"},
+            {false, "when full: uploads pause (no working delete credential)"}
+          ] do
         record = %RecordingArchiveSettings{
           id: "deployment",
           object_budget_mode: :limited,
@@ -499,7 +510,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           |> LazyHTML.from_fragment()
           |> text("#retention-object-capacity-effective-state")
 
-        assert badge =~ "In effect when full: " <> full
+        assert badge =~ "In effect " <> effect
       end
     end
 
@@ -3779,7 +3790,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       assert budget_summary =~ "100 GiB"
       assert budget_summary =~ "150 GiB"
-      assert budget_summary =~ "oldest footage is overwritten"
+      assert budget_summary =~ "Near the limit: oldest footage is overwritten"
       assert budget_summary =~ "Set by plan"
 
       # The plan can apply before its delete credential arrives.
@@ -3791,7 +3802,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       for selector <- ["#retention-plan-budget-summary", "#retention-object-capacity-effective-state"] do
         full = undeletable_doc |> LazyHTML.query(selector) |> LazyHTML.text() |> normalize_ws()
-        assert full =~ "uploads pause (no delete credential is set)"
+        assert full =~ ~r/when full: uploads pause \(no working delete credential\)/i
         refute full =~ "overwritten"
       end
 

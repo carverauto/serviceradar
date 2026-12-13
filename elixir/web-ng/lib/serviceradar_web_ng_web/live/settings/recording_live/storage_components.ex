@@ -67,11 +67,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
             />
           </span>
         </.stat>
-        <.stat
-          id="storage-free"
-          label="Free"
-          value={if @report.limit_bytes, do: format_bytes(@report.free_bytes), else: "No limit set"}
-        >
+        <.stat id="storage-free" label="Free" value={free(@report)}>
           <span :if={@report.limit_bytes}>of {format_bytes(@report.limit_bytes)}</span>
           <.link
             :if={!@report.limit_bytes and !@report.hosted?}
@@ -368,20 +364,24 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
   defp removed(0), do: "nothing removed lately"
   defp removed(bytes), do: format_bytes(bytes) <> " a day removed"
 
+  defp free(%{limit_bytes: nil, hosted?: true}), do: "Set by your plan"
+  defp free(%{limit_bytes: nil}), do: "No limit set"
+  defp free(report), do: format_bytes(report.free_bytes)
+
   defp expected(:growing), do: "Keeps growing"
   defp expected(bytes), do: format_bytes(bytes)
 
-  defp expected_note(%{expected_bytes: limit, limit_bytes: limit} = report),
-    do: "the space limit; then " <> when_full(report)
-
-  defp expected_note(%{object_retention_enforced?: false}), do: "no delete credential is set, so nothing is deleted"
+  defp expected_note(%{expected_bytes: limit, limit_bytes: limit} = report), do: limit_note(report)
+  defp expected_note(%{object_retention_enforced?: false}), do: "no working delete credential, so nothing is deleted"
 
   defp expected_note(%{expected_bytes: :growing}), do: "recordings are kept forever"
   defp expected_note(_report), do: "once every camera reaches its retention"
 
-  defp when_full(%{object_retention_enforced?: false}), do: "uploads pause (no delete credential is set)"
-  defp when_full(%{policy: :reap_oldest}), do: "the oldest footage is overwritten"
-  defp when_full(_report), do: "uploads pause"
+  defp limit_note(%{object_retention_enforced?: false}),
+    do: "the space limit; then uploads pause (no working delete credential)"
+
+  defp limit_note(%{policy: :reap_oldest}), do: "close to the space limit; the oldest footage is then overwritten"
+  defp limit_note(_report), do: "the space limit; then uploads pause"
 
   defp per_month(amount), do: "$#{Decimal.to_string(amount, :normal)} a month"
 end
