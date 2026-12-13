@@ -3,11 +3,14 @@
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
 load("@rules_pkg//pkg:pkg.bzl", "pkg_tar")
 
+_RELEASE_OWNER = "10001.10001"
+
 def file_layer_amd64(
         name,
         src,
         target_path,
         mode = "0755",
+        owner = "0.0",
         visibility = None,
         target_compatible_with = None):
     """Package a single file into a rootfs layer tar."""
@@ -23,6 +26,7 @@ def file_layer_amd64(
         modes = {
             target_path: mode,
         },
+        owner = owner,
         package_dir = "/",
         visibility = visibility,
         target_compatible_with = target_compatible_with,
@@ -112,6 +116,7 @@ EOF
         modes = {
             target_path: "0644",
         },
+        owner = _RELEASE_OWNER,
         package_dir = "/",
         visibility = visibility,
         target_compatible_with = target_compatible_with,
@@ -189,6 +194,7 @@ def elixir_release_image_amd64(
         name,
         base,
         rootfs_tar,
+        launcher_layer,
         entrypoint,
         image_title,
         cmd = None,
@@ -217,9 +223,11 @@ def elixir_release_image_amd64(
     }
 
     release_layers = [
-        "//docker/images:serviceradar_user_layer",
+        "//docker/images:serviceradar_distroless_user_layer",
         rootfs_tar,
         "//third_party/openssl:elixir_runtime_layer",
+        "//third_party/debian_elixir_runtime:elixir_runtime_layer",
+        launcher_layer,
     ]
 
     if base_image_name:
@@ -307,6 +315,19 @@ def declare_elixir_release_container_amd64(
     else:
         image_rootfs_tar = rootfs_tar
 
+    launcher_layer_name = (
+        name[:-len("_image_amd64")] + "_launcher_layer_amd64" if name.endswith("_image_amd64") else name + "_launcher_layer_amd64"
+    )
+    file_layer_amd64(
+        name = launcher_layer_name,
+        src = "//go/cmd/tools/elixir-release-launcher:elixir-release-launcher",
+        target_path = entrypoint[0].lstrip("/"),
+        mode = "0755",
+        owner = _RELEASE_OWNER,
+        visibility = visibility,
+        target_compatible_with = target_compatible_with,
+    )
+
     elixir_release_image_amd64(
         name = name,
         base = base,
@@ -318,6 +339,7 @@ def declare_elixir_release_container_amd64(
         workdir = workdir,
         exposed_ports = exposed_ports,
         extra_tars = extra_tars,
+        launcher_layer = ":{}".format(launcher_layer_name),
         base_image_name = base_image_name,
         visibility = visibility,
         target_compatible_with = target_compatible_with,

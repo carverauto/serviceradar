@@ -261,12 +261,11 @@ make -f Makefile.docker dev
 
 ### Debugging
 
-```bash
-# Shell into containers
-make -f Makefile.docker shell      # Core container
+See the [Compose setup guide](../docs/docs/docker-setup.md#common-commands) for
+diagnostics in the official service images.
 
-# View specific service logs
-docker-compose logs -f core
+```bash
+docker compose logs -f core-elx
 ```
 
 ## Production Considerations
@@ -313,10 +312,9 @@ psql "postgres://serviceradar:${APP_PASSWORD}@cnpg-rw:5432/serviceradar?sslmode=
 
 ### Configuration not loading
 
-Verify the config file is mounted and CONFIG_SOURCE is set to `file` or `env`:
+Inspect the Core container's environment and mount configuration from the host:
 ```bash
-docker-compose exec core env | grep CONFIG
-docker-compose exec core ls -la /etc/serviceradar
+docker compose config core-elx
 ```
 
 ### Clean restart

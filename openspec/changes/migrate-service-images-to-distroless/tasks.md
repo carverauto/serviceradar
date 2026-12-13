@@ -20,7 +20,7 @@
 - [x] 3.6 Move the five Phase 2 indexes into `distroless_contract_test` coverage, bringing the total to 12 indexes across `linux/amd64` and `linux/arm64/v8`.
 
 ## 4. Phase 3 Image Migrations (4 Elixir Images)
-- [ ] 4.1 Implement a compiled static Elixir release launcher supporting `start`, `eval`, `rpc`, and `pid` without `/bin/sh`.
-- [ ] 4.2 Replace Helm/Compose `/bin/sh` commands on `web-ng`, `core-elx`, `agent-gateway`, and `nvr` with direct binary invocations and non-shell probes.
-- [ ] 4.3 Migrate `serviceradar-web-ng`, `serviceradar-core-elx`, `serviceradar-agent-gateway`, and `serviceradar-nvr` to `distroless_cc` + minimal pinned runtime library layers.
-- [ ] 4.4 Empty the pending-migration allowlist in `distroless_contract_test` leaving only permanent exception `serviceradar-tools`.
+- [x] 4.1 Implement a compiled static Elixir release launcher supporting `start`, `eval`, `rpc`, and `pid` without `/bin/sh`.
+- [x] 4.2 Replace Helm/Compose `/bin/sh` commands on `web-ng`, `core-elx`, `agent-gateway`, and `nvr` with direct binary invocations and non-shell probes.
+- [x] 4.3 Migrate `serviceradar-web-ng`, `serviceradar-core-elx`, `serviceradar-agent-gateway`, and `serviceradar-nvr` to `distroless_cc` + minimal pinned runtime library layers.
+- [x] 4.4 Empty the pending-migration allowlist in `distroless_contract_test` leaving only permanent exception `serviceradar-tools`.

@@ -1,0 +1,29 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "statfs_lib",
+    srcs = [
+        "main.go",
+        "statfs_linux.go",
+        "statfs_other.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/cmd/tools/statfs",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_binary(
+    name = "statfs",
+    embed = [":statfs_lib"],
+    pure = "on",
+    static = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "statfs_test",
+    srcs = ["main_test.go"],
+    embed = [":statfs_lib"],
+)

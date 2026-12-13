@@ -1,0 +1,25 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "elixir_release_launcher_lib",
+    srcs = [
+        "env.go",
+        "main.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/cmd/tools/elixir-release-launcher",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "elixir-release-launcher",
+    embed = [":elixir_release_launcher_lib"],
+    pure = "on",
+    static = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "elixir_release_launcher_test",
+    srcs = ["main_test.go"],
+    embed = [":elixir_release_launcher_lib"],
+)

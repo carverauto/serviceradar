@@ -591,8 +591,11 @@ services:
     healthcheck:
       test:
         [
-          "CMD-SHELL",
-          "test -f /var/lib/serviceradar/migrations/complete && /app/bin/serviceradar_core_elx pid"
+          "CMD",
+          "/app/bin/serviceradar_core_elx",
+          "pid",
+          "--require-file",
+          "/var/lib/serviceradar/migrations/complete"
         ]
       interval: 30s
       timeout: 15s
@@ -1236,8 +1239,10 @@ services:
     healthcheck:
       test:
         [
-          "CMD-SHELL",
-          "/app/bin/serviceradar_web_ng eval 'case :gen_tcp.connect(~c\"127.0.0.1\", 4000, [:binary, active: false], 2000) do {:ok, socket} -> :gen_tcp.close(socket); System.halt(0); other -> IO.inspect(other); System.halt(1) end'"
+          "CMD",
+          "/app/bin/serviceradar_web_ng",
+          "eval",
+          "case :gen_tcp.connect(~c\"127.0.0.1\", 4000, [:binary, active: false], 2000) do {:ok, socket} -> :gen_tcp.close(socket); System.halt(0); other -> IO.inspect(other); System.halt(1) end"
         ]
       interval: 30s
       timeout: 10s
