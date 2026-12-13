@@ -2677,7 +2677,12 @@ class NVRReleaseTest(unittest.TestCase):
         media[0] ^= 0xff
         (self.spool / corrupt / "media.m4s").write_bytes(media)
 
+        # Storage that was never reachable answers a retryable error, and recovery works once it returns.
+        detached = self.root / "detached"
+        self.spool.rename(detached)
         self.start_ingest_release()
+        self.assertEqual(self.recover_request(partial, partial_body)[:2], (503, b'{"error":"recover_unavailable"}'))
+        detached.rename(self.spool)
         # Refusals change nothing.
         self.assertEqual(self.recover_request(partial, partial_body, token="incorrect-token")[0], 401)
         other_generation = json.loads(partial_body) | {"recovery_generation": "00000000-0000-4000-8000-000000000098"}

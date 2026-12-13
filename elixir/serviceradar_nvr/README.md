@@ -191,7 +191,7 @@ the task exits, even when inventory already sees the file. Write guards keep bot
 that allowance and the pending bytes until fresh inventory after task exit; a
 failed inventory keeps the previous floor. This conservative
 accounting may refuse admission early. Exact retries need no additional bytes.
-Recovery remains exclusive with both recording and publication.
+Recovery excludes only a recording or publication of the same block.
 
 Broader control reserves for holds/disposition, authenticated authority delivery,
 qualified local-copy catalog registration and preservation/disposition state
@@ -374,8 +374,10 @@ same recovery over
 [`POST /v1/blocks/<block_id>/recover`](../../docs/nvr-ingest.md#interrupted-block-recovery).
 
 Recovery refuses while a local writer or a publication task holds that block;
-recordings into other blocks continue. The capacity owner
-serializes the entire bounded repair against new admission, checks the retained
+recordings into other blocks continue. One recovery runs at a time, in a
+supervised task; another block's recovery gets the retryable
+`:nvr_recovery_capacity`. Until the task ends, the capacity owner refuses to
+admit a writer, publish or reclaim that block. It first checks the retained
 inventory and physical free-space floor, and verifies the configured storage
 identity. It does not need capacity for a new media block. This local exclusion
 does not fence another process, replica or node; qualified attachment fencing and

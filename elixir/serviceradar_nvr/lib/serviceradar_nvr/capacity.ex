@@ -19,6 +19,10 @@ defmodule ServiceRadarNVR.Capacity do
   difference closes admission with `:nvr_inventory_mismatch` until the service
   restarts. The audit never repairs or deletes.
 
+  One recovery runs at a time, in a supervised task, so admitted writers keep being
+  served while it verifies and seals its block. This process holds the block until
+  the task ends and then re-measures it.
+
   The block cap is the install bound `SERVICERADAR_NVR_MAX_BLOCKS`. At the cap
   admission refuses with `:nvr_inventory_limit`; reads, archive, reclaim and
   receipts keep working, and admission never deletes blocks to make room.
@@ -114,6 +118,7 @@ defmodule ServiceRadarNVR.Capacity do
        block_bytes: bytes,
        publication_floor: 0,
        publication: nil,
+       recovery: nil,
        probe: nil
      }}
   end
@@ -123,6 +128,7 @@ defmodule ServiceRadarNVR.Capacity do
     with :ok <- valid_block_id(block_id),
          {:ok, storage, state} <- storage_state(state),
          :ok <- not_tombstoned(state, block_id),
+         :ok <- not_recovering(state, block_id),
          {:ok, usage, state} <- measure(storage, state),
          :ok <- consistent(state),
          :ok <- admission(usage) do
@@ -158,6 +164,7 @@ defmodule ServiceRadarNVR.Capacity do
          :ok <- valid_block_id(next_block_id),
          {:ok, storage, state} <- storage_state(state),
          :ok <- not_tombstoned(state, next_block_id),
+         :ok <- not_recovering(state, next_block_id),
          {:ok, usage, state} <- measure(storage, state),
          :ok <- consistent(state),
          :ok <-
@@ -242,21 +249,8 @@ defmodule ServiceRadarNVR.Capacity do
     end
   end
 
-  def handle_call({:recover_block, block_id, identity}, _from, state) do
-    case recover(block_id, identity, state) do
-      {{:error, :enoent}, state} -> {:reply, {:error, missing(state.storage, block_id)}, state}
-      {result, state} -> {:reply, result, state}
-    end
-  end
-
-  def handle_call({:finish_block, block_id, identity}, _from, state) do
-    case recover(block_id, identity, state) do
-      {{:ok, _snapshot}, state} -> {:reply, {:ok, :sealed}, state}
-      {{:error, :empty_block}, state} -> discard_empty(block_id, state)
-      {{:error, :enoent}, state} -> {:reply, {:error, missing(state.storage, block_id)}, state}
-      {{:error, _} = error, state} -> {:reply, error, state}
-    end
-  end
+  def handle_call({kind, block_id, identity}, from, state) when kind in [:recover_block, :finish_block],
+    do: start_recovery(kind, block_id, identity, from, state)
 
   def handle_call({:publication, _block_id, _kind, _payload}, _from, %{publication: publication} = state)
       when not is_nil(publication) do
@@ -266,6 +260,7 @@ defmodule ServiceRadarNVR.Capacity do
   def handle_call({:publication, block_id, kind, payload}, from, state) do
     with {:ok, storage, state} <- storage_state(state),
          :ok <- valid_block_id(block_id),
+         :ok <- not_recovering(state, block_id),
          {:ok, publication} <- start_publication(storage, block_id, kind, payload, state.read_limits, from) do
       {:noreply, %{state | publication: publication}}
     else
@@ -321,6 +316,14 @@ defmodule ServiceRadarNVR.Capacity do
     GenServer.reply(publication.from, result)
     {:noreply, state}
   end
+
+  def handle_info({ref, result}, %{recovery: %{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    finish_recovery(state, result)
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{recovery: %{ref: ref}} = state),
+    do: finish_recovery(state, {:error, :nvr_recovery_unavailable})
 
   def handle_info({:DOWN, token, :process, owner, _}, state) do
     if Map.get(state.reservations, token) == owner do
@@ -416,38 +419,58 @@ defmodule ServiceRadarNVR.Capacity do
 
   defp not_tombstoned(_state, _block_id), do: :ok
 
-  # Runs in this process, so no writer can be admitted for the block meanwhile.
-  # Other recordings continue: the work is bounded by one block, like reclaim.
-  defp recover(block_id, identity, state) do
+  defp start_recovery(kind, block_id, identity, from, state) do
     with {:ok, storage, state} <- storage_state(state),
          :ok <- valid_block_id(block_id),
          true <- not MapSet.member?(busy_blocks(state), block_id) || {:error, :block_active},
+         true <- is_nil(state.recovery) || {:error, :nvr_recovery_capacity},
          :ok <- not_tombstoned(state, block_id),
          {:ok, state} <- ensure_ledger(state),
          {:ok, free} <- Disk.available_bytes(storage.root),
-         :ok <- writable(free, state.config.reserve_bytes) do
-      result = Spool.recover_sealed(storage, block_id, identity, state.read_limits)
-      {result, settle(%{state | probe: nil}, block_id)}
+         :ok <- writable(free, state.config.reserve_bytes),
+         {:ok, ref} <- recovery_task(storage, block_id, identity, state.read_limits) do
+      {:noreply, %{state | recovery: %{ref: ref, kind: kind, block_id: block_id, from: from}}}
     else
-      {:error, _} = error -> {error, state}
-      {:error, reason, state} -> {{:error, reason}, state}
+      {:error, _} = error -> {:reply, error, state}
+      {:error, reason, state} -> {:reply, {:error, reason}, state}
     end
   end
 
-  defp missing(storage, block_id) do
-    if File.exists?(Path.join(storage.root, block_id)), do: :invalid_block_directory, else: :block_not_found
+  defp recovery_task(storage, block_id, identity, limits) do
+    task =
+      Task.Supervisor.async_nolink(ServiceRadarNVR.RecoveryTasks, fn ->
+        case Spool.recover_sealed(storage, block_id, identity, limits) do
+          {:error, :enoent} -> Blocks.missing(storage, block_id)
+          result -> result
+        end
+      end)
+
+    {:ok, task.ref}
+  catch
+    :exit, _ -> {:error, :nvr_recovery_unavailable}
   end
+
+  defp finish_recovery(%{recovery: recovery} = state, result) do
+    result = recovery_result(recovery, result, state)
+    state = settle(%{state | recovery: nil, probe: nil}, recovery.block_id)
+    GenServer.reply(recovery.from, result)
+    {:noreply, state}
+  end
+
+  defp recovery_result(%{kind: :finish_block}, {:ok, _snapshot}, _state), do: {:ok, :sealed}
 
   # The journal verified and commits no fragment, so any bytes left are a write
   # that never completed.
-  defp discard_empty(block_id, state) do
-    result =
-      with :ok <- RecoveryGate.check(state.config.recovery_gate),
-           :ok <- DispositionJournal.unlink_block(state.storage, block_id),
-           do: {:ok, :discarded}
-
-    {:reply, result, settle(%{state | probe: nil}, block_id)}
+  defp recovery_result(%{kind: :finish_block, block_id: block_id}, {:error, :empty_block}, state) do
+    with :ok <- RecoveryGate.check(state.config.recovery_gate),
+         :ok <- DispositionJournal.unlink_block(state.storage, block_id),
+         do: {:ok, :discarded}
   end
+
+  defp recovery_result(_recovery, result, _state), do: result
+
+  defp not_recovering(%{recovery: %{block_id: block_id}}, block_id), do: {:error, :block_active}
+  defp not_recovering(_state, _block_id), do: :ok
 
   defp do_reclaim(storage, block_id, request, state) do
     case Map.fetch(state.tombstones, block_id) do
@@ -695,8 +718,8 @@ defmodule ServiceRadarNVR.Capacity do
   end
 
   # Re-measure a fixed number of settled blocks per tick, rotating, and on each
-  # full rotation compare the volume root with the ledger. Blocks that a writer
-  # or a publication holds change legitimately and are skipped.
+  # full rotation compare the volume root with the ledger. Blocks that a writer,
+  # a publication or a recovery holds change legitimately and are skipped.
   defp audit(%{ledger: %{}, inventory: :ok, storage: %Storage{}} = state) do
     with :ok <- RecoveryGate.check(state.config.recovery_gate),
          :ok <- Storage.verify(state.storage) do
@@ -737,8 +760,8 @@ defmodule ServiceRadarNVR.Capacity do
   end
 
   defp busy_blocks(state) do
-    active = MapSet.new(Map.values(state.active))
-    if state.publication, do: MapSet.put(active, state.publication.block_id), else: active
+    held = for %{block_id: block_id} <- [state.publication, state.recovery], do: block_id
+    MapSet.new(Map.values(state.active) ++ held)
   end
 
   defp valid_block_id(block_id) do

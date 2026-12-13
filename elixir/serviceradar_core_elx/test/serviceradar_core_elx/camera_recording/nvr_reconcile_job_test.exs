@@ -74,8 +74,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJobTest do
   end
 
   test "a reservation young enough to still be recording is not looked up" do
-    young = block(0, DateTime.shift(@now, second: 1 - NVRReconcileJob.min_age_seconds()))
-    settled = block(1, DateTime.shift(@now, second: -1 - NVRReconcileJob.min_age_seconds()))
+    young = block(0, DateTime.shift(@now, second: -599))
+    settled = block(1, DateTime.shift(@now, second: -601))
     states = Map.new([young, settled], &{&1.block_key, %{state: :absent}})
 
     assert {:ok, %{absent: 1}} = NVRReconcileJob.run_target(@target, hooks([young, settled], states: states))
@@ -108,6 +108,35 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJobTest do
     assert log =~ failing.block_key
     refute log =~ held.block_key
     refute log =~ active.block_key
+  end
+
+  test "a sealed block whose media fails verification is unrecoverable, unlike a failed read" do
+    [damaged, damaged_after_recovery, busy, lost] = blocks = Enum.map(0..3, &block/1)
+    not_sealed = {:error, {:descriptor_status, 409, %{"error" => "block_not_sealed"}}}
+
+    opts =
+      hooks(blocks,
+        states: %{
+          damaged.block_key => %{state: :sealed},
+          damaged_after_recovery.block_key => %{state: :incomplete},
+          busy.block_key => %{state: :sealed},
+          lost.block_key => %{state: :sealed}
+        },
+        recover: %{damaged_after_recovery.block_key => {:ok, :sealed}},
+        descriptor: %{
+          damaged.block_key => not_sealed,
+          damaged_after_recovery.block_key => not_sealed,
+          busy.block_key => {:error, {:descriptor_status, 503, %{"error" => "descriptor_unavailable"}}},
+          lost.block_key => {:error, :descriptor_unavailable}
+        }
+      )
+
+    {result, _log} = with_log(fn -> NVRReconcileJob.run_target(@target, opts) end)
+    assert {:ok, %{adopted: 0, absent: 0, unrecoverable: 2, deferred: 2}} = result
+
+    for %{id: id} <- [damaged, damaged_after_recovery], do: assert_received({:unrecoverable, ^id})
+    refute_received {:unrecoverable, _id}
+    refute_received {:frozen, _, _, _}
   end
 
   test "a member that is closed, restored or still measuring its volume is left alone" do
@@ -150,6 +179,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJobTest do
     states = Keyword.fetch!(opts, :states)
     recover = Keyword.get(opts, :recover, %{})
     freeze = Keyword.get(opts, :freeze, %{})
+    descriptor = Keyword.get(opts, :descriptor, %{})
 
     status =
       Map.merge(
@@ -176,7 +206,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJobTest do
         send(test, {:recover, key, header})
         Map.fetch!(recover, key)
       end,
-      descriptor_fn: fn :synthetic_client, key -> {:ok, %{"block" => key}} end,
+      descriptor_fn: fn :synthetic_client, key -> Map.get(descriptor, key, {:ok, %{"block" => key}}) end,
       policy_fn: fn _block -> {:ok, %{id: @policy_id, storage: :local_and_archive}} end,
       freeze_fn: fn block, descriptor, attrs, _opts ->
         send(test, {:frozen, block.id, descriptor, attrs})

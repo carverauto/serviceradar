@@ -15,12 +15,13 @@ defmodule ServiceRadarNVR.Blocks do
   def descriptor(storage, block_id, limits) do
     case inspect(storage, block_id, limits) do
       {:ok, snapshot} -> descriptor(snapshot)
-      {:error, :enoent} -> missing_descriptor_input(storage, block_id)
+      {:error, :enoent} -> missing(storage, block_id)
       {:error, _} = error -> error
     end
   end
 
-  defp missing_descriptor_input(storage, block_id) do
+  # What a missing file means for one block, once the storage itself verifies.
+  def missing(storage, block_id) do
     with :ok <- Storage.verify(storage) do
       case File.lstat(Path.join(storage.root, block_id)) do
         {:error, :enoent} -> {:error, :block_not_found}

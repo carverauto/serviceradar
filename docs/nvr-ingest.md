@@ -415,11 +415,12 @@ A 200 answer is canonical JSON with `version: 1`, `storage_id`, `block_id` and
 | `discarded` | The verified journal committed no fragment, so the block held no media and its directory was removed |
 
 Other blocks keep recording meanwhile. Refusals change nothing: 409
-`block_active` while a writer or a publication holds the block, 409
+`block_active` while a writer, a publication or another recovery holds the block, 409
 `block_unrecoverable` when its journal or committed media fails verification, 409
 `block_reclaimed` for a tombstoned block, 404 `block_not_found`, 400
 `invalid_recover_request`, 401, and 503 `recover_unavailable` (with
-`retry-after: 1`) for a closed recovery gate or unavailable storage. Repeating a
+`retry-after: 1`) for a closed recovery gate, unavailable storage or a recovery of
+another block in progress. Repeating a
 request is safe.
 
 Core's `NVRReconcileJob` runs every 5 minutes for each configured member. It takes
@@ -427,8 +428,8 @@ up to 100 of the oldest reservations that were never cataloged and are at least
 10 minutes old, looks them up, recovers the incomplete ones, catalogs the sealed
 ones under the camera's recording policy and enqueues their archive uploads. A
 reservation whose block is absent or was discarded is marked `block_absent`. An
-unrecoverable journal is marked `unrecoverable_journal`; its files stay on the
-volume. Blocks with no Core reservation are not touched.
+unrecoverable journal, or a sealed block whose media fails verification, is marked
+`unrecoverable_journal`; its files stay on the volume. Blocks with no Core reservation are not touched.
 
 ## Playback read listener
 

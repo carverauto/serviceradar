@@ -14,7 +14,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
 
   - `sealed`: reads the descriptor, registers the block with
     `ServiceRadar.Camera.RecordingBlocks.freeze_historical/3` under the camera's
-    recording policy and enqueues its archive job;
+    recording policy and enqueues its archive job. A block whose seal does not
+    verify is recorded as unrecoverable and stays on the volume;
   - `incomplete` or `unresolved`: asks the NVR to finish the block, which seals it
     at its last committed fragment or removes it when it committed none, then
     continues as `sealed` or `absent`. A journal that cannot be verified is
@@ -22,7 +23,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
   - `absent` or `reclaimed`: marks the reservation absent. It records no gap: the
     recorder recorded the interval it lost, and this job cannot know it.
 
-  Reservations younger than `min_age_seconds/0` are left alone, because a block and
+  Reservations younger than 10 minutes are left alone, because a block and
   its live registration can take that long. Core also refuses a block whose writer
   has not retired, and the NVR refuses one it is still writing.
   """
@@ -65,9 +66,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
           unrecoverable: non_neg_integer(),
           deferred: non_neg_integer()
         }
-
-  @spec min_age_seconds() :: pos_integer()
-  def min_age_seconds, do: @min_age_seconds
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"member" => member}}) when is_binary(member) do
@@ -197,6 +195,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
       _ = archive_fn.(entry)
       :adopted
     else
+      {:error, {:descriptor_status, 409, %{"error" => "block_not_sealed"}}} -> mark_unrecoverable(block, pass)
       error -> writer_retirement(error)
     end
   end
