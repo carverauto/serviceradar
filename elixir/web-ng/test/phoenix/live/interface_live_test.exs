@@ -1143,7 +1143,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       tune.()
       save.(on.(["ifInErrors"]))
-      assert state.() == {true, 8.0}
+      assert state.() == {false, 8.0}
     end
 
     test "a host with two targets rejects SNMP saves until the target is unambiguous", %{scope: scope, device_uid: id} do
@@ -1988,8 +1988,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       for save <- [patch, upsert],
           {thresholds, inbound, outbound} <- [
-            {%{"ifInErrors" => limit, "ifOutErrors" => percentage}, [true, false], [true, true]},
-            {%{"ifOutErrors" => percentage}, [false, false], [true, true]},
+            {%{"ifInErrors" => limit, "ifOutErrors" => percentage}, [true, false], [true, false]},
+            {%{"ifOutErrors" => percentage}, [false, false], [true, false]},
             {%{}, [false, false], [false, false]}
           ] do
         initial = %{"ifInErrors" => alerting, "ifOutErrors" => alerting}
@@ -2002,10 +2002,84 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
           set: [metric_thresholds: %{initial | "ifOutErrors" => percentage}]
         )
 
+        Repo.query!("UPDATE platform.stateful_alert_rules SET enabled = false WHERE name = $1", [
+          "metric:alert:#{id}:#{uid}:ifOutErrors"
+        ])
+
         save.(thresholds)
         {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
         assert saved.metric_thresholds == thresholds
         assert {rules.("ifInErrors"), rules.("ifOutErrors")} == {inbound, outbound}
+      end
+    end
+
+    test "saving the same selection through any action polls what discovery added since, unlike a chart edit", %{
+      scope: scope,
+      user: user,
+      device_uid: id
+    } do
+      uid = "ifindex:102"
+      _polled? = polled_host_port(id, uid, 102)
+      selection = ["ifInOctets", "ifOutErrors"]
+      on = %{metrics_enabled: true, metrics_selected: selection}
+      out_errors = ["ifOutErrors::#{uid}", ".1.3.6.1.2.1.2.2.1.20.102"]
+
+      wide = [
+        @out_errors
+        | Enum.map(@octet_catalog, &Map.merge(&1, %{"supports_64bit" => true, "oid_64bit" => "1.3.6.1.2.1.31.1.1.1.6"}))
+      ]
+
+      polled = fn ->
+        Repo.query!(
+          """
+          SELECT o.name, o.oid FROM platform.snmp_oid_configs o
+          JOIN platform.snmp_targets t ON t.id = o.snmp_target_id WHERE t.host = $1 ORDER BY o.name
+          """,
+          ["#{id}.example.test"]
+        ).rows
+      end
+
+      patch = fn attrs ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        user |> patch_settings(settings, attrs) |> json_response(200)
+      end
+
+      enable = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+
+        assert {:ok, _} =
+                 settings
+                 |> Ash.Changeset.for_update(:set_metrics_enabled, %{enabled: true}, scope: scope)
+                 |> Ash.update()
+      end
+
+      for save <- [
+            fn -> patch.(%{"metrics_selected" => selection}) end,
+            fn -> patch.(%{"metrics_enabled" => true}) end,
+            fn -> assert {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope) end,
+            enable
+          ] do
+        put_catalog(id, uid, [@out_errors])
+        {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope)
+        assert polled.() == [out_errors]
+
+        put_catalog(id, uid, [@out_errors | @octet_catalog])
+
+        for charts <- [["network.packets_recv"], []] do
+          patch.(%{"sysmon_metrics_selected" => charts})
+          assert polled.() == [out_errors]
+        end
+
+        save.()
+        assert polled.() == [["ifInOctets::#{uid}", ".1.3.6.1.2.1.2.2.1.10.102"], out_errors]
+
+        put_catalog(id, uid, wide)
+        save.()
+        assert polled.() == [["ifInOctets::#{uid}", ".1.3.6.1.2.1.31.1.1.1.6.102"], out_errors]
+
+        off = %{metrics_enabled: false, metrics_selected: []}
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
+        assert polled.() == []
       end
     end
 

@@ -9,6 +9,7 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Observability.EventRule
   alias ServiceRadar.Observability.StatefulAlertRule
@@ -16,20 +17,19 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   require Ash.Query
   require Logger
 
-  @doc "Syncs the rules of every stored threshold and of the previously stored names."
-  @spec sync(InterfaceSettings.t(), [String.t()]) :: :ok | {:error, term()}
-  def sync(%InterfaceSettings{} = settings, previous_names) do
+  @doc "Syncs the rules of each metric whose threshold or collection differs from before."
+  @spec sync(InterfaceSettings.t(), map()) :: :ok | {:error, term()}
+  def sync(%InterfaceSettings{} = settings, previous) do
     actor = SystemActor.system(:metric_rule_sync)
+    old = thresholds(previous)
+    new = thresholds(settings)
 
-    current =
-      Map.new(normalize_thresholds(settings.metric_thresholds), fn {metric, config} ->
-        {normalize_metric_name(metric), config}
-      end)
-
-    thresholds = Map.merge(Map.new(previous_names, &{&1, nil}), current)
-
-    Enum.reduce_while(thresholds, :ok, fn {metric, config}, :ok ->
-      case sync_metric(settings, metric, config, actor) do
+    old
+    |> Map.merge(new)
+    |> Map.keys()
+    |> Enum.reject(&(old[&1] == new[&1] and collected?(previous, &1) == collected?(settings, &1)))
+    |> Enum.reduce_while(:ok, fn metric, :ok ->
+      case sync_metric(settings, metric, new[metric], actor) do
         :ok -> {:cont, :ok}
         error -> {:halt, error}
       end
@@ -232,10 +232,11 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   defp normalize_metric_name(metric) when is_binary(metric), do: metric
   defp normalize_metric_name(metric), do: to_string(metric)
 
-  defp normalize_thresholds(metrics) when is_map(metrics),
-    do: Map.filter(metrics, fn {_metric, config} -> is_map(config) end)
-
-  defp normalize_thresholds(_), do: %{}
+  defp thresholds(settings) do
+    settings
+    |> InterfaceMetrics.stored_thresholds()
+    |> Map.filter(fn {_metric, config} -> is_map(config) end)
+  end
 
   defp config_value(config, key, default \\ nil) when is_map(config) do
     Enum.find(

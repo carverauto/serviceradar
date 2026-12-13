@@ -99,6 +99,36 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
+  test "an update that submits the stored SNMP selection again still counts as submitting it" do
+    stored = %InterfaceSettings{
+      device_id: "node-a",
+      interface_uid: "ifindex:38",
+      metrics_enabled: true,
+      metrics_selected: ["ifInErrors"],
+      sysmon_metrics_selected: ["network.packets_recv"],
+      metric_thresholds: %{},
+      tags: ["edge"]
+    }
+
+    for {action, attrs, submitted?} <- [
+          {:update, %{metrics_selected: ["ifInErrors"]}, true},
+          {:update, %{metrics_enabled: true}, true},
+          {:set_metrics_enabled, %{enabled: true}, true},
+          {:update, %{sysmon_metrics_selected: ["network.packets_recv"]}, false},
+          {:update, %{sysmon_metrics_selected: []}, false},
+          {:update, %{metric_thresholds: %{}}, false},
+          {:update, %{tags: ["edge"]}, false}
+        ] do
+      changeset =
+        Ash.Changeset.for_update(stored, action, attrs,
+          actor: SystemActor.system(:interface_settings_test)
+        )
+
+      assert changeset.valid?
+      assert InterfaceMetrics.selection_supplied?(changeset) == submitted?
+    end
+  end
+
   test "a save without SNMP settings passes the rule and polling syncs untouched" do
     group = %{"id" => "host", "name" => "Packets", "metrics" => ["network.packets_recv"]}
 

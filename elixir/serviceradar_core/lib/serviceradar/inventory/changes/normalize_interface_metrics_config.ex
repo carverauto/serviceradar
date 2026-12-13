@@ -7,10 +7,9 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   A chart group save that names its `metric_source` in the context replaces only the
   groups of that source. The stored groups of the other source are kept.
 
-  A save records `snmp_selection_changed?` and `metric_thresholds_changed?` in the
-  context, so later changes act only when the stored SNMP settings really differ, with
-  the stored threshold names so the rules of removed ones can be disabled. An interface
-  without stored settings counts as off.
+  A save of the SNMP selection or thresholds records `snmp_selection_changed?` and the
+  settings it replaces, `stored_snmp_settings`, in the context, so later changes act
+  only on what really differs. An interface without stored settings counts as off.
 
   Enabling SNMP collection without naming counters selects the discovered ones. A save
   that adds counters is rejected when none of its counters can be polled. Agent
@@ -147,9 +146,7 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
           Ash.Changeset.set_context(changeset, %{
             snmp_selection_changed?:
               selection? and not InterfaceMetrics.same_selection?(stored, proposed),
-            metric_thresholds_changed?:
-              thresholds? and not InterfaceMetrics.same_thresholds?(stored, proposed),
-            stored_threshold_names: Map.keys(stored.metric_thresholds || %{})
+            stored_snmp_settings: Map.take(stored, Map.keys(@snmp_off))
           })
         else
           {:error, error} -> Ash.Changeset.add_error(changeset, error)

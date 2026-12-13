@@ -19,6 +19,7 @@
 - [x] 1.18 Enable the counters discovery offers, reject new selections that cannot be polled, and treat an interface without settings as off.
 - [x] 1.19 Sync polling and rules for every settings action, from the interface the selection was checked against.
 - [x] 1.20 Disable the rules of removed thresholds and alerts, and reject a changed selection that would leave nothing polled.
+- [x] 1.21 Sync only the rules of metrics a save changes, and reconcile polling whenever any action submits the selection again.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.

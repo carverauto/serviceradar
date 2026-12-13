@@ -128,7 +128,7 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **GIVEN** a threshold with generated event and alert rules
 - **WHEN** a caller removes the threshold, or only its alert
 - **THEN** the rules generated for what was removed are disabled
-- **AND** the rules of other counters and interfaces are unchanged
+- **AND** the rules of other counters and interfaces are unchanged, including ones an operator disabled
 
 #### Scenario: Catalog replaced while a selection is saved
 - **GIVEN** a new selection that the discovered catalog offers
@@ -139,6 +139,7 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **GIVEN** a port with a polled counter and generated threshold rules
 - **WHEN** a caller turns its collection off or on, or changes its thresholds, through any settings action
 - **THEN** its polling OIDs and rules follow the change as they do for a page save
+- **AND** submitting the stored selection again adds or upgrades the OIDs discovery offers since
 
 #### Scenario: Turning off collection that was never on
 - **GIVEN** a port without stored settings and an independently configured counter named for it

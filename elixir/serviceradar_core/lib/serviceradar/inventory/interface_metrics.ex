@@ -115,8 +115,10 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
 
   @doc "Whether the caller set the SNMP selection, as opposed to inheriting create defaults."
   @spec selection_supplied?(Ash.Changeset.t()) :: boolean()
-  def selection_supplied?(changeset),
-    do: Enum.any?([:metrics_enabled, :metrics_selected], &supplied?(changeset, &1))
+  def selection_supplied?(changeset) do
+    Enum.any?([:metrics_enabled, :metrics_selected], &supplied?(changeset, &1)) or
+      is_map_key(changeset.arguments, :enabled)
+  end
 
   @doc "Whether two settings collect the same SNMP metrics, in any order."
   @spec same_selection?(map(), map()) :: boolean()
@@ -126,17 +128,25 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   @spec same_thresholds?(map(), map()) :: boolean()
   def same_thresholds?(left, right), do: stored_thresholds(left) == stored_thresholds(right)
 
-  @doc "Whether the caller set the attribute, as opposed to inheriting its create default."
+  @doc """
+  Whether the caller set the attribute, as opposed to inheriting its create default.
+  An update drops a value equal to the stored one from its changes, so the submitted
+  input counts as well.
+  """
   @spec supplied?(Ash.Changeset.t(), atom()) :: boolean()
-  def supplied?(changeset, key),
-    do: Ash.Changeset.changing_attribute?(changeset, key) and key not in changeset.defaults
+  def supplied?(changeset, key) do
+    is_map_key(changeset.casted_attributes, key) or
+      (Ash.Changeset.changing_attribute?(changeset, key) and key not in changeset.defaults)
+  end
 
   defp collected(%{metrics_enabled: true, metrics_selected: names}),
     do: {true, (names || []) |> Enum.uniq() |> Enum.sort()}
 
   defp collected(_settings), do: {false, []}
 
-  defp stored_thresholds(%{metric_thresholds: thresholds}),
+  @doc "The thresholds of the settings by metric name, with the key types they are stored with."
+  @spec stored_thresholds(map()) :: map()
+  def stored_thresholds(%{metric_thresholds: thresholds}),
     do: (thresholds || %{}) |> Jason.encode!() |> Jason.decode!()
 
   defp agent_port?(index, %{"source" => source}, metrics),
