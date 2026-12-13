@@ -102,7 +102,8 @@ up an assigned collector by its partition and ID.
 Read the fleet only for an unassigned job, and stop at the first live match.
 Name a missing mapper capability or an unavailable registry instead of calling
 the collector offline. A registry that answers with no session is available. No
-answer from any registry host is not.
+answer from any registry host is not, including when it stops answering just
+before the command is sent.
 
 Pair the two messages with the mapper section's `config_hash`, which the
 collector already tracks. The command names the hash of the configuration its

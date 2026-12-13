@@ -309,6 +309,37 @@ defmodule ServiceRadar.Edge.AgentReleaseManagerTest do
     assert rollout.status == :active
   end
 
+  test "a rollout waits when the agent registry does not answer", %{
+    actor: actor,
+    agent_id: agent_id,
+    release: release
+  } do
+    {_pid, _metadata} = start_control_session(agent_id, self())
+
+    assert {:ok, rollout} =
+             TestSupport.without_process_registry(fn ->
+               AgentReleaseManager.create_rollout(%{
+                 release_id: release.id,
+                 agent_ids: [agent_id],
+                 batch_size: 1
+               })
+             end)
+
+    target =
+      AgentReleaseTarget
+      |> Ash.Query.for_read(:read, %{}, actor: actor)
+      |> Ash.Query.filter(expr(agent_id == ^agent_id and rollout_id == ^rollout.id))
+      |> Ash.read_one!(actor: actor)
+
+    assert target.status == :pending
+    assert target.command_id == nil
+    assert target.last_error == "agent registry is unavailable"
+    refute_received {:send_command, _, _}
+
+    assert :ok = AgentReleaseManager.reconcile_agent(agent_id)
+    assert_receive {:send_command, %{command_type: "agent.update_release"}, _context}, 1_000
+  end
+
   test "reconcile_agent dispatches a pending rollout after a session registers", %{
     actor: actor,
     agent_id: agent_id,

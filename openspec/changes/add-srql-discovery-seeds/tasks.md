@@ -17,6 +17,7 @@
 - [x] 2.11 Send a replaced configuration again, look up assigned collectors directly and use the scheduled interval for sweep cooldowns.
 - [x] 2.12 Resend a configuration superseded before its acknowledgement, count only reported deliveries and name capability and registry errors.
 - [x] 2.13 Restore the committed mapper section after a deferred apply, keep scheduled slots fixed and report an unanswered registry.
+- [x] 2.14 Report a registry that stops answering before the command is sent, without a second collector lookup.
 
 ## 3. Settings
 - [x] 3.1 Add the query field beside manual targets, a bounded non-mutating preview, actionable errors and a seed source summary.

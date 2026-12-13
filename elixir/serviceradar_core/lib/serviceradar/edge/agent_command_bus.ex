@@ -338,13 +338,14 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   end
 
   defp lookup_dispatch_session(%{agent_id: agent_id} = ctx, partition_id) do
-    partition_id
-    |> lookup_control_session_entries(agent_id)
-    |> Enum.filter(fn {pid, _metadata} -> pid == ctx.required_control_session_pid end)
-    |> pick_control_session(partition_id, agent_id, ctx.required_gateway_node)
-    |> case do
-      {:ok, _pid, _metadata} = found -> found
-      {:error, _} -> {:error, :control_session_changed}
+    with {:ok, entries} <- read_agent_control(partition_id, agent_id, []) do
+      entries
+      |> Enum.filter(fn {pid, _metadata} -> pid == ctx.required_control_session_pid end)
+      |> pick_control_session(partition_id, agent_id, ctx.required_gateway_node)
+      |> case do
+        {:ok, _pid, _metadata} = found -> found
+        {:error, _} -> {:error, :control_session_changed}
+      end
     end
   end
 
@@ -484,10 +485,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         end
 
       agent_id ->
-        case lookup_online_agent(partition, agent_id, nil) do
-          {:error, :registry_unavailable} = error -> error
-          _ -> dispatch(agent_id, command_type, payload, opts)
-        end
+        dispatch(agent_id, command_type, payload, opts)
     end
   end
 
@@ -2284,46 +2282,35 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     )
   end
 
-  defp lookup_control_session(agent_id, required_gateway_node, required_partition) do
-    if registry_available?() do
-      lookup_registered_session(agent_id, required_gateway_node, required_partition)
-    else
-      {:error, :registry_unavailable}
-    end
-  end
-
   # An agent id is not an authority boundary. Legacy callers may use it only to
   # enumerate the live partitions; selection is then repeated through the exact
   # partition-scoped registry lookup. Multiple partitions fail closed.
-  defp lookup_registered_session(agent_id, required_gateway_node, nil) do
+  defp lookup_control_session(agent_id, required_gateway_node, nil) do
     with {:ok, partition_id} <- unique_control_partition(agent_id) do
-      lookup_registered_session(agent_id, required_gateway_node, partition_id)
+      lookup_control_session(agent_id, required_gateway_node, partition_id)
     end
   end
 
-  defp lookup_registered_session(agent_id, required_gateway_node, partition_id)
+  defp lookup_control_session(agent_id, required_gateway_node, partition_id)
        when is_binary(partition_id) do
     case normalize_optional_string(partition_id) do
       nil ->
         {:error, :authenticated_partition_required}
 
       partition_id ->
-        partition_id
-        |> lookup_control_session_entries(agent_id)
-        |> pick_control_session(partition_id, agent_id, required_gateway_node)
+        with {:ok, entries} <- read_agent_control(partition_id, agent_id, []) do
+          pick_control_session(entries, partition_id, agent_id, required_gateway_node)
+        end
     end
   end
 
-  defp lookup_registered_session(_agent_id, _required_gateway_node, _partition_id),
+  defp lookup_control_session(_agent_id, _required_gateway_node, _partition_id),
     do: {:error, :authenticated_partition_required}
 
   @doc false
-  def lookup_control_session_entries(partition_id, agent_id)
-      when is_binary(partition_id) and is_binary(agent_id) do
+  def lookup_control_session_entries(partition_id, agent_id) do
     partition_id |> read_agent_control(agent_id, []) |> entries_or_empty()
   end
-
-  def lookup_control_session_entries(_partition_id, _agent_id), do: []
 
   @doc false
   # Fleet enumeration only. Never select a command/evidence authority directly
@@ -2337,16 +2324,23 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   @doc false
   def list_control_session_entries(agent_id) when is_binary(agent_id) do
-    local = fn -> ProcessRegistry.list_agent_controls(agent_id) end
-    :list_agent_controls |> read_registry([agent_id], local, []) |> entries_or_empty()
+    agent_id |> read_agent_controls() |> entries_or_empty()
   end
 
   def list_control_session_entries(_agent_id), do: []
 
-  defp read_agent_control(partition_id, agent_id, opts) do
+  defp read_agent_controls(agent_id) do
+    local = fn -> ProcessRegistry.list_agent_controls(agent_id) end
+    read_registry(:list_agent_controls, [agent_id], local, [])
+  end
+
+  defp read_agent_control(partition_id, agent_id, opts)
+       when is_binary(partition_id) and is_binary(agent_id) do
     local = fn -> ProcessRegistry.lookup_agent_control(partition_id, agent_id) end
     read_registry(:lookup_agent_control, [partition_id, agent_id], local, opts)
   end
+
+  defp read_agent_control(_partition_id, _agent_id, _opts), do: {:ok, []}
 
   # web-ng deliberately does not join the Horde registry, so it reads over RPC.
   # An empty answer from a registry host is not the same as no answer.
@@ -2395,9 +2389,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   end
 
   defp unique_control_partition(agent_id) when is_binary(agent_id) do
-    partitions =
-      agent_id
-      |> list_control_session_entries()
+    with {:ok, entries} <- read_agent_controls(agent_id) do
+      entries
       |> Enum.reduce(MapSet.new(), fn entry, partitions ->
         case control_entry_partition(entry, agent_id) do
           {:ok, partition_id} -> MapSet.put(partitions, partition_id)
@@ -2405,11 +2398,11 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         end
       end)
       |> MapSet.to_list()
-
-    case partitions do
-      [partition_id] -> {:ok, partition_id}
-      [] -> {:error, {:agent_offline, agent_id}}
-      _multiple -> {:error, {:agent_partition_ambiguous, agent_id}}
+      |> case do
+        [partition_id] -> {:ok, partition_id}
+        [] -> {:error, {:agent_offline, agent_id}}
+        _multiple -> {:error, {:agent_partition_ambiguous, agent_id}}
+      end
     end
   end
 
@@ -2955,10 +2948,6 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   defp present_blob_value?([]), do: false
   defp present_blob_value?(%{} = value), do: map_size(value) > 0
   defp present_blob_value?(_value), do: true
-
-  defp registry_available? do
-    ProcessRegistry.registry_present?() or ProcessRegistry.registry_nodes() != []
-  end
 
   # web-ng left the Horde mesh (`join_process_registry: false`), so it must only
   # prune registry entries when it actually holds the local CRDT. A core node owns

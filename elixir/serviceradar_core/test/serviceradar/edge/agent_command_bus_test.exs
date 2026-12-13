@@ -687,6 +687,50 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     assert_received {:send_command, %{command_type: "mapper.run_job"}, _}
   end
 
+  @tag :mapper_seeds
+  test "a mapper command names a registry lost after its collector was selected", %{
+    agent_id: collector,
+    actor: actor
+  } do
+    partition = "example-#{Ash.UUID.generate()}"
+
+    job = %{
+      id: Ash.UUID.generate(),
+      name: "Example discovery",
+      partition: partition,
+      agent_id: collector
+    }
+
+    assert {:error, {:agent_offline, ^collector}} =
+             AgentCommandBus.run_mapper_job(job, seeds: ["192.0.2.46"])
+
+    start_control_session(collector, self(), %{
+      partition_id: partition,
+      capabilities: ["mapper"]
+    })
+
+    assert {:ok, ^collector, selected, _metadata} =
+             AgentCommandBus.lookup_online_agent(partition, collector, "mapper")
+
+    TestSupport.without_process_registry(fn ->
+      for opts <- [[], [required_control_session_pid: selected]] do
+        assert {:error, :registry_unavailable} =
+                 AgentCommandBus.run_mapper_job(job, [seeds: ["192.0.2.46"]] ++ opts)
+      end
+    end)
+
+    refute_received {:send_command, _, _}
+
+    commands =
+      AgentCommand |> Ash.Query.filter(agent_id == ^collector) |> Ash.read!(actor: actor)
+
+    assert commands |> Enum.map(&{&1.status, &1.failure_reason}) |> Enum.sort() == [
+             {:failed, "registry_unavailable"},
+             {:failed, "registry_unavailable"},
+             {:offline, "agent_offline"}
+           ]
+  end
+
   describe "online command agents" do
     test "lists only active control-stream sessions", %{agent_id: agent_id} do
       {_pid, _metadata} =

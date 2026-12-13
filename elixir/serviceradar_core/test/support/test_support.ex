@@ -665,6 +665,19 @@ defmodule ServiceRadar.TestSupport do
     end
   end
 
+  @doc "Runs `fun` while no process registry answers on this node."
+  def without_process_registry(fun) when is_function(fun, 0) do
+    name = ProcessRegistry.registry_name()
+    registry = Process.whereis(name)
+    Process.unregister(name)
+
+    try do
+      fun.()
+    after
+      Process.register(registry, name)
+    end
+  end
+
   defp await_agent_control_session!(_agent_uid, _partition_id, 0) do
     raise "test control-session partition did not converge"
   end

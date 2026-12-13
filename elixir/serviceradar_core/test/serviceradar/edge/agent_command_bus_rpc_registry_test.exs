@@ -64,6 +64,30 @@ defmodule ServiceRadar.Edge.AgentCommandBusRPCRegistryTest do
                  session.canonical_principal?
              end)
            end)
+
+    missing = "rpc-mapper-missing-#{suffix}"
+
+    evidence = fn args ->
+      :erpc.call(web_node, AgentCommandBus, :resolve_control_session_evidence, args)
+    end
+
+    assert {:ok, %{control_session_pid: ^session_pid}} = evidence.(["default", agent_id, nil])
+    assert {:ok, %{control_session_pid: ^session_pid}} = evidence.([agent_id, nil])
+    assert {:error, {:agent_offline, ^missing}} = evidence.(["default", missing, nil])
+    assert {:error, {:agent_offline, ^missing}} = evidence.([missing, nil])
+
+    registry_supervisor = :"#{ProcessRegistry.registry_name()}.Supervisor"
+    assert :ok = :erpc.call(core_node, Supervisor, :stop, [registry_supervisor])
+    assert core_node in :erpc.call(web_node, ProcessRegistry, :registry_nodes, [])
+
+    assert {:error, :registry_unavailable} = evidence.(["default", agent_id, nil])
+    assert {:error, :registry_unavailable} = evidence.([agent_id, nil])
+
+    assert [] ==
+             :erpc.call(web_node, AgentCommandBus, :lookup_control_session_entries, [
+               "default",
+               agent_id
+             ])
   end
 
   test "managed leaf issuance reaches the authenticated session when gateway metadata is text" do

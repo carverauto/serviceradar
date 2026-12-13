@@ -45,7 +45,7 @@ Core SHALL schedule query-driven mapper jobs once per interval and deliver the r
 - **AND** slots that passed are skipped without extra runs
 
 #### Scenario: Agent registry does not answer
-- **WHEN** no agent registry host answers for an assigned or unassigned job
+- **WHEN** no agent registry host answers for an assigned or unassigned job, either when its collector is selected or when its command is sent
 - **THEN** Run now and the scheduled run report the registry as unavailable instead of an offline collector
 
 #### Scenario: Gateway does not report deliveries
