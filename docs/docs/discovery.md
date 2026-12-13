@@ -58,8 +58,11 @@ SNMP, LLDP, and CDP remain the universal baseline and are authoritative wherever
 they provide stronger interface attribution than vendor-API data.
 
 Mapper interprets each LLDP chassis and port identifier using its own subtype.
-It preserves identifiers with an explicit non-MAC subtype, even when they are
-six bytes long. When a subtype is missing, it still treats a six-byte identifier
+It preserves identifiers with an explicit non-MAC subtype, including whitespace,
+even when they are six bytes long or look like a MAC address. An identifier that
+is not valid text (invalid UTF-8 or containing a NUL byte) is published as
+`base64:` followed by its standard Base64 encoding. Text that already starts
+with `base64:` is encoded the same way, so the two cannot be confused. When a subtype is missing, it still treats a six-byte identifier
 as a MAC address. Mapper keeps the first usable management IPv4 address for
 each exact LLDP neighbor row and ignores addresses with no matching row.
 

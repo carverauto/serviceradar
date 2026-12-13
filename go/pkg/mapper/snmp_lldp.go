@@ -76,19 +76,27 @@ func (e *DiscoveryEngine) processLLDPRemoteTableEntry(
 }
 
 func (e *DiscoveryEngine) processLLDPOIDSuffix(column string, pdu gosnmp.SnmpPDU, row *lldpRemoteRow) {
-	switch column {
-	case "4":
-		row.chassisSubtype, _ = e.getInt32FromPDU(pdu, "lldpRemChassisIdSubtype")
-	case "5":
-		row.NeighborChassisID, _ = snmpStringValue(pdu)
-	case "6":
-		row.portSubtype, _ = e.getInt32FromPDU(pdu, "lldpRemPortIdSubtype")
-	case "7":
-		row.NeighborPortID, _ = snmpStringValue(pdu)
-	case "8":
-		row.NeighborPortDescr, _ = snmpStringValue(pdu)
-	case "9":
-		row.NeighborSystemName, _ = snmpStringValue(pdu)
+	switch pdu.Type {
+	case gosnmp.Integer:
+		switch column {
+		case "4":
+			row.chassisSubtype, _ = e.getInt32FromPDU(pdu, "lldpRemChassisIdSubtype")
+		case "6":
+			row.portSubtype, _ = e.getInt32FromPDU(pdu, "lldpRemPortIdSubtype")
+		}
+	case gosnmp.OctetString:
+		value, _ := snmpStringValue(pdu)
+		switch column {
+		case "5":
+			row.NeighborChassisID = value
+		case "7":
+			row.NeighborPortID = value
+		case "8":
+			row.NeighborPortDescr = value
+		case "9":
+			row.NeighborSystemName = value
+		}
+	default:
 	}
 }
 
@@ -237,8 +245,10 @@ func (e *DiscoveryEngine) finalizeLLDPLinks(
 
 	for _, row := range linkMap {
 		link := &row.TopologyLink
-		link.NeighborChassisID = formatLLDPID(link.NeighborChassisID, row.chassisSubtype, lldpChassisMAC)
-		link.NeighborPortID = formatLLDPID(link.NeighborPortID, row.portSubtype, lldpPortMAC)
+		link.NeighborChassisID, link.literalChassisID = formatLLDPID(
+			link.NeighborChassisID, row.chassisSubtype, lldpChassisMAC)
+		link.NeighborPortID, link.literalPortID = formatLLDPID(
+			link.NeighborPortID, row.portSubtype, lldpPortMAC)
 
 		if !e.isValidLLDPLink(link) {
 			continue

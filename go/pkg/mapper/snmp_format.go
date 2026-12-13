@@ -17,7 +17,10 @@
 package mapper
 
 import (
+	"encoding/base64"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 )
 
 func formatMACAddress(mac []byte) string {
@@ -45,13 +48,18 @@ func usableMACFromPDUValue(value interface{}) string {
 
 const (
 	defaultByteLength = 6
+	lldpBinaryIDTag   = "base64:"
 )
 
 // Preserve the legacy six-byte MAC fallback for agents omitting subtypes.
 // An explicit interface name or locally assigned ID always stays literal.
-func formatLLDPID(raw string, subtype, macSubtype int32) string {
-	if len(raw) == defaultByteLength && (subtype == macSubtype || subtype == 0) {
-		return formatMACAddress([]byte(raw))
+func formatLLDPID(raw string, subtype, macSubtype int32) (id string, literal bool) {
+	mayBeMAC := subtype == macSubtype || subtype == 0
+	if len(raw) == defaultByteLength && mayBeMAC {
+		return formatMACAddress([]byte(raw)), false
 	}
-	return raw
+	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) || strings.HasPrefix(raw, lldpBinaryIDTag) {
+		return lldpBinaryIDTag + base64.StdEncoding.EncodeToString([]byte(raw)), true
+	}
+	return raw, !mayBeMAC
 }
