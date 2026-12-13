@@ -61,8 +61,8 @@ collector or an eligible collector in the partition.
 
 Choose **Preview targets** to check the combined count, a sample of seeds,
 duplicates and skipped matches before saving. Preview reads inventory without
-starting a scan. A missing host link, a superseded agent, a device in another
-partition or an unusable or ambiguous IP can exclude a match.
+starting a scan. A missing host link, a superseded agent, an inactive device, a
+device in another partition or an unusable or ambiguous IP can exclude a match.
 
 Core evaluates the query again at each scheduled run and when you choose
 **Run now**. A successful query with no eligible matches runs only the

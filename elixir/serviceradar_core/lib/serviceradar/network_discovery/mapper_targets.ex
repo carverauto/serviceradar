@@ -390,7 +390,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     Device
     |> Ash.Query.for_read(:read, %{}, actor: actor)
     |> Ash.Query.filter(uid in ^ids)
-    |> Ash.Query.select([:uid, :partition, :ip])
+    |> Ash.Query.select([:uid, :partition, :ip, :is_active])
     |> Page.stream!(actor: actor)
     |> Map.new(&{&1.uid, &1})
   end
@@ -402,6 +402,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     case page.devices[uid] do
       nil -> skip(acc, :missing_device)
       %{partition: partition} when partition != page.partition -> skip(acc, :other_partition)
+      %{is_active: false} -> skip(acc, :inactive_device)
       %{ip: ip} -> if usable?(ip), do: remember(acc, ip, uid), else: skip(acc, :unusable_ip)
     end
   end

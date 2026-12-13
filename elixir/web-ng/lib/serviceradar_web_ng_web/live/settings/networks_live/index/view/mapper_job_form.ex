@@ -330,6 +330,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm do
   defp skip_reason(:missing_agent), do: "Agent no longer in inventory"
   defp skip_reason(:missing_device), do: "Device no longer in inventory"
   defp skip_reason(:other_partition), do: "Device belongs to another partition"
+  defp skip_reason(:inactive_device), do: "Device is marked inactive"
   defp skip_reason(:unusable_ip), do: "No usable primary IP"
   defp skip_reason(:ambiguous_ip), do: "Conflicting address ownership"
 end

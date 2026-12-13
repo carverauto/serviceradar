@@ -54,13 +54,13 @@ The system SHALL use the same scoped resolver for preview, scheduled runs and Ru
 - **WHEN** an operator previews the unsaved inputs
 - **THEN** the preview reports the distinct seed count, a bounded sample, duplicate counts and exclusion reasons without writing configuration or starting discovery
 - **AND** equivalent IP literals contribute one seed
-- **AND** the query adds only usable, unambiguous primary addresses of current inventory devices in the job partition
+- **AND** the query adds only usable, unambiguous primary addresses of active inventory devices in the job partition
 
 #### Scenario: Select agent hosts
 - **GIVEN** a query such as `in:agents status:connected`
 - **WHEN** a matched agent reports a different address from its linked device
 - **THEN** the resolver uses the device's eligible inventory address
-- **AND** skips superseded agents and missing, deleted or out-of-partition devices
+- **AND** skips superseded agents and missing, deleted, inactive or out-of-partition devices
 - **AND** leaves the collector assignment independent of the query
 
 #### Scenario: Membership changes

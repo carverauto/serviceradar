@@ -1252,6 +1252,39 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   end
 
   @tag :mapper_seeds
+  test "preview explains why an inactive device is excluded", %{conn: conn, scope: scope} do
+    {:ok, job} =
+      Ash.create(MapperJob, %{name: "Example inactive #{Ash.UUID.generate()}"}, action: :create, scope: scope)
+
+    hostname = "target-#{job.id}.example.org"
+    now = DateTime.utc_now()
+
+    Ash.create!(
+      Device,
+      %{
+        uid: "sr:" <> Ash.UUID.generate(),
+        partition: "default",
+        ip: "198.18.0.2",
+        hostname: hostname,
+        type_id: 10,
+        is_active: false,
+        created_time: now,
+        modified_time: now
+      },
+      action: :create,
+      actor: SystemActor.system(:test)
+    )
+
+    query = ~s(in:devices hostname:"#{hostname}" include_inactive:true)
+    {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+    edit |> form("#mapper-job-form", %{"mapper_job" => %{"seed_query" => query}}) |> render_change()
+    edit |> element("#preview-mapper-seeds") |> render_click()
+    render_async(edit, 15_000)
+    assert has_element?(edit, "#mapper-seed-preview", "0 seeds")
+    assert has_element?(edit, "#mapper-seed-preview li", "Device is marked inactive")
+  end
+
+  @tag :mapper_seeds
   test "an operator edits the query without losing the manual list or an enabled job's targets", %{scope: scope} do
     operator = Scope.for_user(AccountsFixtures.user_fixture(%{role: :operator}))
     {:ok, job} = Ash.create(MapperJob, %{name: "Example edit #{Ash.UUID.generate()}"}, action: :create, scope: scope)

@@ -20,6 +20,7 @@
 - [x] 2.14 Report a registry that stops answering before the command is sent, without a second collector lookup.
 - [x] 2.15 Record mapper credential use only for a sent configuration, limit only the final seed list and name a job that changed during compilation.
 - [x] 2.16 Keep Run now receipts when the command fails, and bound each job's own seed union when credentials are compiled.
+- [x] 2.17 Exclude inactive devices from device and agent selections, with a reason in preview.
 
 ## 3. Settings
 - [x] 3.1 Add the query field beside manual targets, a bounded non-mutating preview, actionable errors and a seed source summary.

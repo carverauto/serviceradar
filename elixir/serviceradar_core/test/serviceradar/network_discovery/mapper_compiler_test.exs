@@ -2399,6 +2399,90 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert result.skipped == %{superseded: 1, unlinked: 1, missing_agent: 1}
   end
 
+  @tag :integration
+  @tag :mapper_seeds
+  test "an inactive device is never selected, by its own query or through a connected agent" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    active = seed_device(partition, "192.0.2.43", actor)
+    inactive = seed_device(partition, "192.0.2.44", actor)
+
+    {:ok, secret} =
+      create_mapper_secret("snmp", "Example override #{suffix}", "example-selected", actor)
+
+    for device <- [active, inactive] do
+      Ash.create!(
+        DeviceSNMPCredential,
+        %{device_id: device.uid, version: :v2c, credential_secret_id: secret.id},
+        action: :create,
+        actor: actor
+      )
+
+      Ash.create!(
+        Agent,
+        %{
+          uid: "reporter-#{device.ip}-#{suffix}",
+          host: partition,
+          device_uid: device.uid,
+          metadata: %{"partition_id" => partition}
+        },
+        action: :register_connected,
+        actor: actor
+      )
+    end
+
+    queries = [
+      partition_query(partition) <> " include_inactive:true",
+      ~s(in:agents host:"#{partition}" status:connected)
+    ]
+
+    both = Enum.sort([active.ip, inactive.ip])
+
+    for query <- queries do
+      assert {:ok, result} = MapperTargets.resolve(query, [], partition, actor: actor)
+      assert Enum.sort(result.seeds) == both
+      assert result.skipped == %{}
+    end
+
+    Device.mark_inactive!(inactive, actor: actor)
+
+    for query <- queries do
+      assert {:ok, result} = MapperTargets.resolve(query, [], partition, actor: actor)
+      assert %{seeds: [seed], matched: 2, skipped: %{inactive_device: 1}} = result
+      assert seed == active.ip
+
+      assert {:ok, %{seeds: seeds}} =
+               MapperTargets.resolve(query, [inactive.ip], partition, actor: actor)
+
+      assert seeds == [inactive.ip, active.ip]
+
+      job =
+        Ash.create!(
+          MapperJob,
+          %{
+            name: "Example #{Ash.UUID.generate()}",
+            partition: partition,
+            discovery_mode: :snmp,
+            options: %{"seed_query" => query}
+          },
+          action: :create,
+          actor: actor
+        )
+
+      assert {:ok, config} =
+               MapperCompiler.compile(partition, "collector-#{suffix}", actor: actor)
+
+      targets = compiled_job(config, job.name)["credentials"]["target_specific"]
+      assert Map.keys(targets) == [active.ip]
+
+      retired = Device.mark_inactive!(active, actor: actor)
+      assert {:error, {:seed_selection, message}} = MapperRun.dispatch(job, actor: actor)
+      assert message =~ "No eligible seed targets"
+      Device.mark_active!(retired, actor: actor)
+    end
+  end
+
   defp seed_device(partition, ip, actor) do
     now = DateTime.utc_now()
 
