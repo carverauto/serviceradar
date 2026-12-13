@@ -102,9 +102,16 @@ Inspect `helm/serviceradar/.argocd-source-serviceradar-demo-prod.yaml` on
 `origin/demo/prod-release` and the currently rendered images. Create a feature
 branch from that deployment branch. Set `image.digests.<service>` to each changed
 service's verified protected digest (`webNg` and `core` for the web stack).
+If the exact signed receipt commit's newest Ecto migration (and matching chart
+default) is newer than `origin/demo/prod-release`'s effective
+`core.migrations.expectedVersion` (existing pin if present, otherwise the
+deployment branch's chart default), add or update
+`core.migrations.expectedVersion` (with `forcestring: true`) in the same PR;
+never lower it or edit `values.yaml` on the deployment branch.
 Preserve every unchanged service's digest and existing chart version. If an
 unchanged service still uses a tag, resolve its current protected digest before
-making the deployment bundle explicit.
+making the deployment bundle explicit. Run `scripts/preflight-demo-pin.py`
+against the promotion receipt before opening the PR.
 
 Push only the feature branch with an explicit refspec and open a GitHub PR into
 `demo/prod-release`. Include the publish run, reviewed commit, and protected

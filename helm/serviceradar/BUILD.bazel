@@ -65,6 +65,21 @@ py_test(
 )
 
 py_test(
+    name = "demo_pin_preflight_test",
+    srcs = ["demo_pin_preflight_test.py"],
+    data = [
+        ":chart_files",
+        ":helm_unittest_binary",
+        "//docker/images:image_inventory.bzl",
+        "//scripts:preflight-demo-pin.py",
+    ],
+    env = {
+        "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rootpath :helm_unittest_binary)",
+    },
+    deps = ["@pyyaml//:yaml"],
+)
+
+py_test(
     name = "edge_record_agent_config_test",
     srcs = ["edge_record_agent_config_test.py"],
     data = [
