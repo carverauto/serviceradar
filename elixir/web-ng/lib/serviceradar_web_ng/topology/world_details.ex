@@ -331,14 +331,7 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
 
   defp level(page, request) do
     nodes = Enum.map(page.nodes, &%{id: &1.device_id, label: &1.label, aggregate: false})
-    identities = nodes |> Enum.map(& &1.id) |> List.to_tuple()
-
-    edges =
-      Enum.map(page.relations, fn edge ->
-        edge
-        |> Map.take([:id, :topology_class, :evidence_class, :role, :stale, :last_seen])
-        |> Map.merge(%{source: elem(identities, edge.source), target: elem(identities, edge.target)})
-      end)
+    edges = AtlasLevel.page_edges(page)
 
     %{
       level_id: scene_id(request),
