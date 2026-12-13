@@ -3807,6 +3807,25 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         refute full =~ "overwritten"
       end
 
+      # A plan can keep its allocation while recordings are off, and then holds uploads.
+      recordings_off =
+        CameraRecordingSettings.normalize_entitlement_view(%{
+          hosted?: true,
+          applied?: true,
+          recordings: %{
+            enabled: false,
+            allocation_bytes: alloc_bytes,
+            hard_limit_bytes: 0,
+            capacity_policy: :reap_oldest
+          }
+        })
+
+      off_doc =
+        ret_socket |> assign(:entitlement, recordings_off) |> render_mounted() |> LazyHTML.from_fragment()
+
+      assert text(off_doc, "#retention-object-capacity-effective-state") =~ "Set by your plan"
+      refute text(off_doc, "#retention-plan-budget-summary") =~ "overwritten"
+
       assert LazyHTML.attribute(
                LazyHTML.query(doc, "#retention-object-budget-mode-select"),
                "disabled"

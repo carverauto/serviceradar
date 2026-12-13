@@ -2578,6 +2578,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             variant={if(@space_limited? && @persisted_cap, do: "success", else: "ghost")}
           >
             {cond do
+              not @space_limited? and Map.get(@entitlement, :hosted?) == true ->
+                "Set by your plan"
+
               not @space_limited? ->
                 "No space limit"
 

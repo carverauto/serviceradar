@@ -199,8 +199,8 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
       )
 
     rec_enabled? =
-      case fetch_first(rec, [:enabled, :recordings_enabled]) do
-        nil -> truthy_bool(fetch_first(raw, [:recordings_enabled, :recordings_enabled?]), not waiting?)
+      case fetch_first_non_nil(rec, [:enabled, :recordings_enabled]) do
+        nil -> truthy_bool(fetch_first_non_nil(raw, [:recordings_enabled, :recordings_enabled?]), not waiting?)
         val -> truthy_bool(val, false)
       end
 
@@ -228,7 +228,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
       first_pos_int([
         fetch_first(rec, [:hard_limit_bytes, :effective_object_budget_bytes]),
         fetch_first(raw, [:hard_limit_bytes, :effective_object_budget_bytes]),
-        if(overage_mode == :metered, do: overage_cap_bytes, else: allocation_bytes)
+        rec_enabled? && if(overage_mode == :metered, do: overage_cap_bytes, else: allocation_bytes)
       ])
 
     capacity_policy =
