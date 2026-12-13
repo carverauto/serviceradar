@@ -261,6 +261,11 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
     assert {:ok, %{deleted: 1}} = ArchiveRetentionJob.run_pass(ctx.opts)
     assert objects() == %{}
     assert MapSet.size(Agent.get(Catalog, & &1.markers)) == 0
+
+    for path <- paths(entry) do
+      assert [{"HEAD", nil}, {"DELETE", "example-version-7"}, {"HEAD", "example-version-7"}] ==
+               for({:http, method, ^path, version} <- events(), do: {method, version})
+    end
   end
 
   test "a delete marker is not deletion", ctx do
@@ -418,7 +423,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
     cond do
       object[:locked] -> {{403, %{}, "<Error><Code>AccessDenied</Code></Error>"}, state}
       object[:version] && is_nil(version) -> {{204, %{}, ""}, update_in(state.markers, &MapSet.put(&1, path))}
-      true -> {{204, %{}, ""}, update_in(state.objects, &Map.delete(&1, path))}
+      version == object[:version] -> {{204, %{}, ""}, update_in(state.objects, &Map.delete(&1, path))}
+      true -> {{204, %{}, ""}, state}
     end
   end
 

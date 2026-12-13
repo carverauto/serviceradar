@@ -28,7 +28,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   use Oban.Worker,
     queue: :nvr_archive,
     max_attempts: 1,
-    unique: [period: 290, states: [:available, :scheduled, :retryable, :executing]]
+    unique: [period: :infinity, states: :incomplete]
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
