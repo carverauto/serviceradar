@@ -53,6 +53,8 @@ availability status changes or its device is deleted. Whenever the shorter perio
 does not come from a person's change on the settings page, whatever the cause,
 the new period starts after 24 hours, and an event names the camera, the old and
 new period and the time it starts. A period that gets longer applies at once.
+The wait applies to the period the rules give a stream; a plan maximum is applied
+on top and keeps its own effective time, with no extra wait.
 
 ## D5. SRQL
 
