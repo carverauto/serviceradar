@@ -63,13 +63,13 @@ var componentSpecs = []certSpec{
 	{
 		Component: "log-collector",
 		CN:        "log-collector.serviceradar",
-		DNSNames:  []string{"log-collector", "log-collector.serviceradar", "serviceradar-log-collector", "localhost"},
+		DNSNames:  []string{"log-collector", "serviceradar-log-collector", "localhost"},
 		IPAddrs:   []string{"127.0.0.1", "172.28.0.7"},
 	},
 	{
 		Component: "trapd",
 		CN:        "trapd.serviceradar",
-		DNSNames:  []string{"trapd", "trapd.serviceradar", "serviceradar-trapd", "localhost"},
+		DNSNames:  []string{"trapd", "serviceradar-trapd", "localhost"},
 		IPAddrs:   []string{"127.0.0.1", "172.28.0.9"},
 	},
 	{
@@ -87,7 +87,7 @@ var componentSpecs = []certSpec{
 	{
 		Component: "web",
 		CN:        "web.serviceradar",
-		DNSNames:  []string{"web", "web.serviceradar", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"},
+		DNSNames:  []string{"web", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"},
 		IPAddrs:   []string{"127.0.0.1"},
 	},
 }

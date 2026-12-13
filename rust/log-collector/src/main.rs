@@ -516,6 +516,15 @@ impl OtelEnvOverrides {
     fn apply(&self, cfg: &mut otel::config::Config) {
         if let Some(v) = &self.bind_address {
             cfg.server.bind_address = v.clone();
+            let additional = [
+                Some(&mut cfg.server.http.bind_address),
+                cfg.server.metrics.as_mut().map(|m| &mut m.bind_address),
+            ];
+            for address in additional.into_iter().flatten() {
+                if address == "0.0.0.0" {
+                    *address = v.clone();
+                }
+            }
         }
         if let Some(v) = self.port {
             cfg.server.port = v;
@@ -834,6 +843,23 @@ nats_stream = "custom-events"
         assert_eq!(nats.subject, "otel.custom");
         assert_eq!(nats.logs_subject.as_deref(), Some("logs.otel.custom"));
         assert_eq!(nats.stream, "otel-events");
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn otel_bind_address_moves_wildcard_http_and_metrics_listeners() {
+        let overrides = otel_env(&[("OTEL_BIND_ADDRESS", "127.0.0.1")]).unwrap();
+        for (configured, expected) in [("0.0.0.0", "127.0.0.1"), ("192.0.2.10", "192.0.2.10")] {
+            let mut cfg: otel::config::Config = toml::from_str(&format!(
+                "[server]\nbind_address = \"0.0.0.0\"\nport = 4317\n[server.http]\nbind_address = \"{configured}\"\nport = 4318\n[server.metrics]\nbind_address = \"{configured}\"\nport = 9090\n"
+            ))
+            .unwrap();
+            overrides.apply(&mut cfg);
+
+            assert_eq!(cfg.bind_address(), "127.0.0.1:4317");
+            assert_eq!(cfg.http_address(), format!("{expected}:4318"));
+            assert_eq!(cfg.metrics_address(), Some(format!("{expected}:9090")));
+        }
     }
 
     #[cfg(feature = "otel")]
