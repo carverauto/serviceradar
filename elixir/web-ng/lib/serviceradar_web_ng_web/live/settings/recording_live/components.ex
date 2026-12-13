@@ -1599,10 +1599,13 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         </div>
         <p class="text-xs text-sr-muted">
           Retention settings saved below persist in CNPG (<code class="font-mono">platform.camera_recording_archive_settings</code>)
-          and drive live usage and window projections today. Automatic background eviction and deletion
-          jobs (<code class="font-mono">LocalRetentionJob</code>, <code class="font-mono">ArchiveRetentionJob</code>, and the self-hosted object reaper, which
-          remains behind a disabled flag with alerts only in Phase 1) activate once block cataloging
-          and reconciliation land.
+          and drive live usage and window projections.
+          <code class="font-mono">LocalRetentionJob</code>
+          evicts local copies. When a delete credential is selected,
+          <code class="font-mono">ArchiveRetentionJob</code>
+          permanently deletes archived copies older than the limit, starting with the next pass, within
+          minutes. Without one, no archived copy is deleted. The self-hosted object reaper remains behind
+          a disabled flag with alerts only in Phase 1.
         </p>
       </section>
 
@@ -3210,7 +3213,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       if is_integer(saved_days) and form["archive_retention_mode"] == "limited" and
            String.trim(draft_days || "") != "" and
            match?({n, ""} when n < saved_days, Integer.parse(String.trim(draft_days))) do
-        " (shorter than the saved #{saved_days}-day archive retention: archived copies older than the new limit are permanently deleted within minutes of saving)"
+        " (shorter than the saved #{saved_days}-day archive retention: archived copies older than the new limit are permanently deleted starting with the next pass, within minutes, when a delete credential is selected; without one nothing is deleted)"
       else
         ""
       end
