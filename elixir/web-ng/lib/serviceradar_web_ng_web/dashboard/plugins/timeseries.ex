@@ -557,6 +557,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
     |> String.trim()
     |> String.downcase()
     |> case do
+      "emergency" -> :critical
       "critical" -> :critical
       "error" -> :critical
       "high" -> :high

@@ -701,7 +701,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
             %{
               value: value,
               label: threshold_label(metric, config),
-              severity: threshold_severity(config),
+              severity: InterfaceMetrics.event_severity(config),
               series: metric
             }
           ]
@@ -745,25 +745,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     [metric, comparison_symbol(comparison), value]
     |> Enum.reject(&is_nil/1)
     |> Enum.map_join(" ", &to_string/1)
-  end
-
-  defp threshold_severity(config) do
-    severity = config_value(config, :severity) || config_value(config_value(config, :event, %{}), :severity)
-
-    severity
-    |> to_string()
-    |> String.downcase()
-    |> case do
-      "critical" -> :critical
-      "error" -> :critical
-      "high" -> :high
-      "warning" -> :warning
-      "warn" -> :warning
-      "medium" -> :warning
-      "low" -> :info
-      "info" -> :info
-      _ -> :warning
-    end
   end
 
   defp legacy_reference_lines(interface, max_speed_bytes_per_sec) do

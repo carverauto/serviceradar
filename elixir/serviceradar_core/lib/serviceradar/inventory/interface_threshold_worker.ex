@@ -76,17 +76,6 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   @state_write_batch 1_000
   @idle_state %{violation_started_at: nil, last_alert_at: nil}
 
-  @severity_map %{
-    "emergency" => OCSF.severity_fatal(),
-    "critical" => OCSF.severity_critical(),
-    "high" => OCSF.severity_high(),
-    "warning" => OCSF.severity_medium(),
-    "warn" => OCSF.severity_medium(),
-    "info" => OCSF.severity_informational(),
-    "informational" => OCSF.severity_informational(),
-    "low" => OCSF.severity_low()
-  }
-
   @doc """
   Schedules threshold evaluation if not already scheduled.
 
@@ -716,7 +705,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp build_metric_event(setting, metric_name, config, metric_value, duration_seconds) do
     event_config = config_value(config, :event, %{})
-    severity_id = event_severity_id(event_config, config)
+    severity_id = InterfaceMetrics.event_severity_id(config)
     severity = OCSF.severity_name(severity_id)
     {activity_id, class_uid, category_uid, type_uid} = event_uids(event_config)
     status_id = override_int(config_value(event_config, :status_id)) || OCSF.status_success()
@@ -820,29 +809,6 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
     else
       base
     end
-  end
-
-  defp event_severity_id(event_config, config) do
-    cond do
-      is_number(event_config["severity_id"]) ->
-        event_config["severity_id"]
-
-      is_number(event_config[:severity_id]) ->
-        event_config[:severity_id]
-
-      is_binary(event_config["severity"]) ->
-        severity_from_text(event_config["severity"])
-
-      is_atom(event_config[:severity]) ->
-        severity_from_text(to_string(event_config[:severity]))
-
-      true ->
-        severity_from_text(to_string(config_value(config, :severity, "warning")))
-    end
-  end
-
-  defp severity_from_text(text) when is_binary(text) do
-    Map.get(@severity_map, String.downcase(text), OCSF.severity_unknown())
   end
 
   defp event_uids(event_config) do

@@ -3,6 +3,8 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   Shared defaults and collection source for per-interface settings.
   """
 
+  alias ServiceRadar.EventWriter.OCSF
+
   @default_selected ["ifInOctets", "ifOutOctets"]
   @octet_counters ~w(ifInOctets ifOutOctets ifHCInOctets ifHCOutOctets)
   @agent_counters ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
@@ -20,6 +22,19 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
                      name <- [legacy, high_capacity],
                      into: %{},
                      do: {name, [high_capacity, legacy]}
+
+  @severity_ids %{
+    "emergency" => OCSF.severity_fatal(),
+    "critical" => OCSF.severity_critical(),
+    "high" => OCSF.severity_high(),
+    "warning" => OCSF.severity_medium(),
+    "warn" => OCSF.severity_medium(),
+    "info" => OCSF.severity_informational(),
+    "informational" => OCSF.severity_informational(),
+    "low" => OCSF.severity_low()
+  }
+
+  @severity_names Map.new(~w(emergency critical high warning info low), &{@severity_ids[&1], &1})
 
   @spec default_selected() :: [String.t()]
   def default_selected, do: @default_selected
@@ -105,6 +120,28 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
         not octet_counter?(name),
         do: name
   end
+
+  @doc """
+  The OCSF severity a threshold raises its events with: the numeric override of its
+  event settings, else their severity name, else the name on the threshold itself.
+  """
+  @spec event_severity_id(map()) :: number()
+  def event_severity_id(config) do
+    config = config |> Jason.encode!() |> Jason.decode!()
+    event = if is_map(config["event"]), do: config["event"], else: %{}
+
+    if is_number(event["severity_id"]) do
+      event["severity_id"]
+    else
+      name = Enum.find([event["severity"], config["severity"]], "warning", &is_binary/1)
+      Map.get(@severity_ids, String.downcase(name), OCSF.severity_unknown())
+    end
+  end
+
+  @doc "The name of the severity a threshold raises its events with, as settings spell it."
+  @spec event_severity(map()) :: String.t()
+  def event_severity(config),
+    do: Map.get(@severity_names, event_severity_id(config), "unknown")
 
   @doc "The metric source that owns a chart group, by its stored counter names."
   @spec group_source(map()) :: :sysmon | :snmp

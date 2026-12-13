@@ -68,6 +68,13 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **WHEN** an operator saves its form
 - **THEN** only the fields the operator changed are written
 - **AND** saving an unchanged form leaves the threshold and its rules as they were, including an alert disabled separately
+- **AND** a counter that was deselected stays off until the threshold itself is edited
+
+#### Scenario: Threshold with a numeric event severity
+- **GIVEN** a stored threshold whose event settings hold a numeric severity override
+- **WHEN** it is shown in the form, drawn on a chart or raises an event
+- **THEN** all of them use the overriding severity
+- **AND** only choosing another event severity in the form removes the override
 
 #### Scenario: Percentage threshold without a link speed
 - **GIVEN** a percentage threshold on an interface that reports no speed

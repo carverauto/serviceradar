@@ -30,6 +30,28 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     assert event_count(device_id) == 1
   end
 
+  test "an event takes the numeric severity override, then its name, then a warning", %{
+    device_id: device_id
+  } do
+    for {event, severity} <- [
+          {%{"severity" => "info", "severity_id" => 5}, 5},
+          {%{"severity" => "info"}, 1},
+          {%{}, 3}
+        ] do
+      id = "#{device_id}-#{severity}"
+      insert_setting!(id, %{"comparison" => "gt", "value" => 500, "event" => event})
+      insert_rate!(id, 900.0)
+
+      assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
+
+      assert %{rows: [[^severity]]} =
+               Repo.query!(
+                 "SELECT severity_id FROM platform.ocsf_events WHERE device->>'uid' = $1",
+                 [id]
+               )
+    end
+  end
+
   test "a disabled threshold emits nothing", %{device_id: device_id} do
     insert_setting!(device_id, %{"enabled" => false, "comparison" => "gt", "value" => 500})
     insert_rate!(device_id, 900.0)

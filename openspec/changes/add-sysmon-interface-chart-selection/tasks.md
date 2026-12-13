@@ -40,6 +40,7 @@
 - [x] 2.12 Reject stale threshold saves for a deselected counter and groups without members.
 - [x] 2.13 Reject a threshold form whose stored threshold changed, and show the current values.
 - [x] 2.14 Write only the changed fields of a threshold form, and describe what enabling favorites collects.
+- [x] 2.15 Save nothing for an unchanged threshold form, and use one event severity in the form, charts and events.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

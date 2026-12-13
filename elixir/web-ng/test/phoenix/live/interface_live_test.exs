@@ -3046,6 +3046,45 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert stored.() == %{threshold | "value" => 9.0, "alert" => Map.delete(alert, "description")}
     end
 
+    test "an explicit severity edit replaces a numeric override that other edits keep", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+      event = %{"severity" => "info", "severity_id" => 5, "log_name" => "test"}
+      threshold = %{"comparison" => "gt", "value" => 24, "event" => event}
+      settings = %{metrics_enabled: true, metric_thresholds: %{"ifInOctets" => threshold}}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
+      line = &"[data-testid=timeseries-reference-line][data-reference-severity=#{&1}]"
+      option = &"select[name='metric[event_severity]'] option[selected][value=#{&1}]"
+
+      {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+
+      submit = fn params ->
+        view |> form("#metric-settings-form", metric: params) |> render_submit()
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
+        settings.metric_thresholds["ifInOctets"]
+      end
+
+      render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
+      assert has_element?(view, option.("critical"))
+      assert has_element?(view, line.("critical"))
+
+      assert submit.(%{}) == threshold
+      assert submit.(%{value: "25"}) == %{threshold | "value" => 25}
+      assert has_element?(view, option.("critical"))
+
+      warning = %{"severity" => "warning", "log_name" => "test"}
+      edited = Map.merge(threshold, %{"value" => 25, "severity" => "warning", "event" => warning})
+      assert submit.(%{event_severity: "warning"}) == edited
+      assert has_element?(view, option.("warning"))
+      assert has_element?(view, line.("warning"))
+      refute has_element?(view, line.("critical"))
+    end
+
     test "a threshold form opened before its counter was deselected does not turn it back on", %{
       conn: conn,
       scope: scope,
@@ -3063,16 +3102,25 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         {settings.metrics_selected, settings.metric_thresholds, polled_names(id)}
       end
 
+      rules = fn name ->
+        for {table, kind} <- [{"event_rules", "event"}, {"stateful_alert_rules", "alert"}] do
+          rule = "metric:#{kind}:#{id}:#{uid}:#{name}"
+          %{rows: [[enabled]]} = Repo.query!("SELECT enabled FROM platform.#{table} WHERE name = $1", [rule])
+          enabled
+        end
+      end
+
       for {name, _index} <- counters do
         name = "#{name}"
         limit = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => "5"}
-        params = Map.merge(limit, %{"name" => name, "enabled" => "true"})
+        params = Map.merge(limit, %{"name" => name, "enabled" => "true", "alert_enabled" => "true"})
         save = &render_submit(&1, "save_metric_settings", %{"metric" => params})
         toggle = "button[phx-click=toggle_metric][phx-value-metric='#{name}']"
 
         {:ok, first, _html} = live(conn, path)
         assert save.(first) =~ "Metric settings saved"
         assert {[^name], %{^name => %{"enabled" => true}}, [_ | _]} = stored.()
+        assert rules.(name) == [true, true]
 
         {:ok, stale, _html} = live(conn, path)
         {:ok, newer, _html} = live(conn, path)
@@ -3083,8 +3131,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         assert stored.() == deselected
 
         {:ok, reloaded, _html} = live(conn, path)
-        assert save.(reloaded) =~ "Metric settings saved"
-        assert {[^name], _thresholds, [_ | _]} = stored.()
+        render_click(reloaded, "open_metric_modal", %{"metric" => name})
+        assert reloaded |> form("#metric-settings-form") |> render_submit() =~ "Metric settings saved"
+        assert stored.() == deselected
+        assert rules.(name) == [false, false]
+
+        render_click(reloaded, "open_metric_modal", %{"metric" => name})
+        reloaded |> form("#metric-settings-form", metric: %{value: "6"}) |> render_submit()
+        assert {[^name], %{^name => %{"value" => 6.0}}, [_ | _]} = stored.()
+        assert rules.(name) == [true, true]
         reloaded |> element(toggle) |> render_click()
       end
     end

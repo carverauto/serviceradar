@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
   use ExUnit.Case, async: true
 
+  import Phoenix.LiveViewTest, only: [render_component: 2]
+
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
 
   @moduletag :unit
@@ -188,17 +190,41 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     assert %{
              value: 100_000_000.0,
              label: "ifInOctets >= 80",
-             severity: :critical,
+             severity: "critical",
              series: "ifInOctets"
            } in lines
 
-    assert %{value: 10.0, label: "ifInErrors > 10", severity: :warning, series: "ifInErrors"} in lines
+    assert %{value: 10.0, label: "ifInErrors > 10", severity: "warning", series: "ifInErrors"} in lines
     refute Enum.any?(lines, &(&1.series == "ifOutErrors"))
 
     # The synthetic "Interface rate" capacity reference line is no longer
     # emitted: folding link capacity into the y-domain squashed real traffic to
     # ~0. Only user-defined thresholds render so the chart auto-scales to data.
     refute Enum.any?(lines, &(&1.label == "Interface rate"))
+  end
+
+  test "a threshold line has the severity its events are raised with" do
+    for {severity, drawn} <- [
+          {%{}, "warning"},
+          {%{"severity" => "info", "event" => %{"severity" => "critical"}}, "critical"},
+          {%{"severity" => "critical", "event" => %{"severity" => "critical", "severity_id" => 1}}, "info"},
+          {%{"event" => %{"severity" => "info", "severity_id" => 6}}, "critical"}
+        ] do
+      iface = %{
+        "interface_uid" => "ifindex:84",
+        "if_index" => 84,
+        "metric_thresholds" => %{"ifInErrors" => Map.merge(%{"comparison" => "gt", "value" => 2}, severity)}
+      }
+
+      {:ok, [panel]} = InterfaceData.load_interface_metric_section(HighCapacitySRQL, "node-h", iface, [iface], :scope)
+      html = render_component(panel.plugin, %{id: "synthetic-panel", title: panel.title, panel_assigns: panel.assigns})
+
+      assert html
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("[data-testid=timeseries-reference-line]")
+             |> LazyHTML.attribute("data-reference-severity")
+             |> Enum.uniq() == [drawn]
+    end
   end
 
   test "interface metric section treats SRQL rate output as precomputed rates" do

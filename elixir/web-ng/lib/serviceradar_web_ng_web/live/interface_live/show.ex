@@ -285,8 +285,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     else
       with {:ok, current} <- reload_settings(socket),
            {:shown, true, _current} <- {:shown, same_metric?(socket, current, metric_name), current},
-           attrs = metric_settings_attrs(current, params, metric_name),
-           {:ok, updated_settings} <- upsert_chart_settings(current, attrs) do
+           {:ok, updated_settings} <- save_metric_settings(current, params, metric_name) do
         {:noreply,
          current
          |> refresh_interface_metrics(updated_settings)
@@ -393,13 +392,19 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     elem(shown, 0) == elem(current, 0) and InterfaceMetrics.same_thresholds?(elem(shown, 1), elem(current, 1))
   end
 
-  defp metric_settings_attrs(socket, params, metric_name) do
+  defp save_metric_settings(socket, params, metric_name) do
     %{settings: settings, interface: interface} = socket.assigns
-    selected = MetricsQuery.selection(settings, :snmp)
-    thresholds = settings_map_value(settings, :metric_thresholds)
     stored = metric_threshold_config(settings, metric_name)
     config = params |> keep_threshold_type(metric_name, socket) |> edited_metric_config(metric_name, stored, interface)
-    attrs = %{metric_thresholds: if(config == stored, do: thresholds, else: Map.put(thresholds, metric_name, config))}
+
+    if config == stored,
+      do: {:ok, settings},
+      else: upsert_chart_settings(socket, metric_settings_attrs(settings, metric_name, config))
+  end
+
+  defp metric_settings_attrs(settings, metric_name, config) do
+    selected = MetricsQuery.selection(settings, :snmp)
+    attrs = %{metric_thresholds: settings |> settings_map_value(:metric_thresholds) |> Map.put(metric_name, config)}
 
     if config_enabled?(config) and metric_name not in selected do
       [metric_name | selected] |> Enum.sort() |> MetricsQuery.selection_attrs(:snmp, settings) |> Map.merge(attrs)
@@ -1960,7 +1965,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       %{
         value: threshold_value,
         label: threshold_reference_label(metric_name, config),
-        severity: threshold_reference_severity(config),
+        severity: InterfaceMetrics.event_severity(config),
         series: metric_name
       }
     else
@@ -1999,11 +2004,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       "percentage" -> "#{format_metric_series_name(metric_name)} #{comparison} #{value}%"
       _ -> "#{format_metric_series_name(metric_name)} #{comparison} #{value}"
     end
-  end
-
-  defp threshold_reference_severity(config) do
-    event = config_value(config, :event, %{})
-    config_value(event, :severity) || config_value(config, :severity) || "warning"
   end
 
   defp comparison_symbol("gt"), do: ">"
@@ -2322,7 +2322,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       "comparison" => config_value(config, :comparison, ""),
       "value" => config_value(config, :value, ""),
       "duration_seconds" => config_value(config, :duration_seconds, 0),
-      "event_severity" => config_value(event, :severity, "warning"),
+      "event_severity" => InterfaceMetrics.event_severity(config),
       "event_message" => config_value(event, :message, ""),
       "alert_enabled" => config_bool(alert, :enabled, false),
       "alert_threshold" => config_value(alert, :threshold, 1),
@@ -2388,7 +2388,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     cond do
       edited == shown -> stored
       stored == %{} -> edited
-      true -> apply_edits(stored, shown, edited)
+      edited["severity"] == shown["severity"] -> apply_edits(stored, shown, edited)
+      true -> stored |> apply_edits(shown, edited) |> Map.update!("event", &Map.delete(&1, "severity_id"))
     end
   end
 

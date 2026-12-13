@@ -58,6 +58,26 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     refute InterfaceMetrics.agent_counter?("ifInOctets")
   end
 
+  test "a threshold's event severity is its numeric override, then its names, then a warning" do
+    for {config, id, name} <- [
+          {%{}, 3, "warning"},
+          {%{"event" => %{"message" => "Synthetic"}}, 3, "warning"},
+          {%{"severity" => "critical"}, 5, "critical"},
+          {%{severity: :emergency}, 6, "emergency"},
+          {%{"severity" => "critical", "event" => %{"severity" => "INFO"}}, 1, "info"},
+          {%{"event" => %{"severity" => "high"}}, 4, "high"},
+          {%{event: %{severity: :low}}, 2, "low"},
+          {%{"severity" => "info", "event" => %{"severity" => "info", "severity_id" => 5}}, 5,
+           "critical"},
+          {%{"event" => %{"severity" => "info", "severity_id" => "5"}}, 1, "info"},
+          {%{"event" => %{"severity" => "synthetic"}}, 0, "unknown"},
+          {%{"event" => %{"severity_id" => 99}}, 99, "unknown"}
+        ] do
+      assert {config, InterfaceMetrics.event_severity_id(config)} == {config, id}
+      assert {config, InterfaceMetrics.event_severity(config)} == {config, name}
+    end
+  end
+
   test "disabling one source keeps only the chart groups of the other" do
     host = %{"id" => "host", "metrics" => ["network.packets_recv"]}
     snmp = %{"id" => "snmp", "metrics" => ["ifInErrors"]}
