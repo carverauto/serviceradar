@@ -48,13 +48,23 @@ defmodule ServiceRadarNVR.Disk do
     end
   end
 
-  # GNU coreutils ships in the Linux runtime image. Use available (non-root)
-  # blocks and the fundamental block size, never rounded df percentages.
+  # Prefer the static serviceradar-statfs helper shipped in distroless runtime images,
+  # falling back to GNU coreutils timeout+stat in local development environments.
+  # Uses available (non-root) blocks and the fundamental block size, never rounded df percentages.
   def available_bytes(root) do
-    case System.cmd("/usr/bin/timeout", ["-k", "1s", "2s", "/usr/bin/stat", "-f", "--format=%a %S", "--", root],
-           env: [{"LC_ALL", "C"}],
-           stderr_to_stdout: true
-         ) do
+    result =
+      case System.find_executable("serviceradar-statfs") do
+        nil ->
+          System.cmd("/usr/bin/timeout", ["-k", "1s", "2s", "/usr/bin/stat", "-f", "--format=%a %S", "--", root],
+            env: [{"LC_ALL", "C"}],
+            stderr_to_stdout: true
+          )
+
+        statfs_bin ->
+          System.cmd(statfs_bin, ["-timeout", "2s", "--", root], stderr_to_stdout: true)
+      end
+
+    case result do
       {output, 0} -> parse_available(output)
       _ -> {:error, :nvr_disk_probe_failed}
     end

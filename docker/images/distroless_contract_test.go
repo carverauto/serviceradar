@@ -2,6 +2,9 @@ package multiarch
 
 import (
 	"archive/tar"
+	"bytes"
+	"debug/elf"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,17 +15,19 @@ import (
 
 // forbiddenShellPaths lists shell and busybox executables that must not exist in
 // distroless or scratch service images (normalized without a leading slash).
-var forbiddenShellPaths = map[string]struct{}{
-	"bin/sh":          {},
-	"bin/bash":        {},
-	"bin/ash":         {},
-	"bin/dash":        {},
-	"bin/busybox":     {},
-	"usr/bin/sh":      {},
-	"usr/bin/bash":    {},
-	"usr/bin/ash":     {},
-	"usr/bin/dash":    {},
-	"usr/bin/busybox": {},
+func forbiddenShellPaths() []string {
+	return []string{
+		"bin/sh",
+		"bin/bash",
+		"bin/ash",
+		"bin/dash",
+		"bin/busybox",
+		"usr/bin/sh",
+		"usr/bin/bash",
+		"usr/bin/ash",
+		"usr/bin/dash",
+		"usr/bin/busybox",
+	}
 }
 
 func normalizeTarPath(name string) string {
@@ -30,12 +35,76 @@ func normalizeTarPath(name string) string {
 	return strings.TrimPrefix(cleaned, "/")
 }
 
+type rootfsSnapshot struct {
+	files     map[string]tar.Header
+	isELF     map[string]bool
+	elfNeeded map[string][]string
+}
+
+func configuredExecBin(cfg configDoc) string {
+	if len(cfg.Config.Entrypoint) > 0 {
+		return cfg.Config.Entrypoint[0]
+	}
+	if len(cfg.Config.Cmd) > 0 {
+		return cfg.Config.Cmd[0]
+	}
+	return ""
+}
+
+func shouldInspectELF(norm, execNorm string) bool {
+	if (execNorm != "" && norm == execNorm) ||
+		strings.HasPrefix(norm, "app/bin/") ||
+		strings.HasPrefix(norm, "app/erts-") ||
+		strings.HasPrefix(norm, "usr/local/bin/") ||
+		strings.HasPrefix(norm, "usr/local/lib/serviceradar/") ||
+		norm == "usr/bin/git" ||
+		strings.HasPrefix(norm, "usr/lib/git-core/") {
+		return true
+	}
+	return strings.HasPrefix(norm, "app/lib/") && strings.Contains(path.Base(norm), ".so")
+}
+
+func inspectTarELF(t *testing.T, r io.Reader, norm string) (bool, []string) {
+	t.Helper()
+	var magic [4]byte
+	n, err := io.ReadFull(r, magic[:])
+	if err != nil && n < 4 {
+		return false, nil
+	}
+	if magic != [4]byte{0x7f, 'E', 'L', 'F'} {
+		return false, nil
+	}
+	rest, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read ELF member %s: %v", norm, err)
+	}
+	raw := make([]byte, 0, 4+len(rest))
+	raw = append(raw, magic[:]...)
+	raw = append(raw, rest...)
+
+	ef, err := elf.NewFile(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("parse ELF member %s: %v", norm, err)
+	}
+	defer func() { _ = ef.Close() }()
+
+	libs, err := ef.ImportedLibraries()
+	if err != nil {
+		t.Fatalf("read DT_NEEDED for %s: %v", norm, err)
+	}
+	return true, libs
+}
+
 // rootfsFilesAfterLayers replays OCI layer additions and whiteouts to build the set of
-// non-directory file/link paths present in the final image rootfs.
-func rootfsFilesAfterLayers(t *testing.T, root string, man manifestDoc) map[string]tar.Header {
+// non-directory file/link paths present in the final image rootfs, plus ELF linkage info.
+func rootfsFilesAfterLayers(t *testing.T, root string, man manifestDoc, execNorm string) rootfsSnapshot {
 	t.Helper()
 
-	present := map[string]tar.Header{}
+	snap := rootfsSnapshot{
+		files:     map[string]tar.Header{},
+		isELF:     map[string]bool{},
+		elfNeeded: map[string][]string{},
+	}
 	for _, layer := range man.Layers {
 		if strings.HasSuffix(layer.MediaType, "+zstd") {
 			t.Fatalf("layer %s uses unsupported zstd mediaType %q; add zstd decoding so shell checks cannot be bypassed", layer.Digest, layer.MediaType)
@@ -67,9 +136,11 @@ func rootfsFilesAfterLayers(t *testing.T, root string, man manifestDoc) map[stri
 				if prefix != "" {
 					prefix += "/"
 				}
-				for existing := range present {
+				for existing := range snap.files {
 					if strings.HasPrefix(existing, prefix) {
-						delete(present, existing)
+						delete(snap.files, existing)
+						delete(snap.isELF, existing)
+						delete(snap.elfNeeded, existing)
 					}
 				}
 				continue
@@ -80,25 +151,42 @@ func rootfsFilesAfterLayers(t *testing.T, root string, man manifestDoc) map[stri
 				if dir != "" {
 					target = dir + "/" + target
 				}
-				delete(present, target)
+				delete(snap.files, target)
+				delete(snap.isELF, target)
+				delete(snap.elfNeeded, target)
 				prefix := target + "/"
-				for existing := range present {
+				for existing := range snap.files {
 					if strings.HasPrefix(existing, prefix) {
-						delete(present, existing)
+						delete(snap.files, existing)
+						delete(snap.isELF, existing)
+						delete(snap.elfNeeded, existing)
 					}
 				}
 				continue
 			}
 
 			switch hdr.Typeflag {
-			case tar.TypeReg, tar.TypeSymlink, tar.TypeLink:
-				present[norm] = *hdr
+			case tar.TypeReg:
+				snap.files[norm] = *hdr
+				delete(snap.isELF, norm)
+				delete(snap.elfNeeded, norm)
+				if shouldInspectELF(norm, execNorm) {
+					ok, libs := inspectTarELF(t, tr, norm)
+					snap.isELF[norm] = ok
+					if ok && len(libs) > 0 {
+						snap.elfNeeded[norm] = libs
+					}
+				}
+			case tar.TypeSymlink, tar.TypeLink:
+				snap.files[norm] = *hdr
+				delete(snap.isELF, norm)
+				delete(snap.elfNeeded, norm)
 			}
 		}
 		closeFn()
 	}
 
-	return present
+	return snap
 }
 
 func validateNonRootUser(user string) string {
@@ -150,16 +238,57 @@ func verifyDistrolessIndex(t *testing.T, name, root string) {
 			t.Errorf("%s [%s]: %s", name, plat, msg)
 		}
 
-		files := rootfsFilesAfterLayers(t, root, man)
-		if len(files) == 0 {
+		execBin := configuredExecBin(cfg)
+		execNorm := ""
+		if execBin != "" {
+			execNorm = normalizeTarPath(execBin)
+		}
+
+		snap := rootfsFilesAfterLayers(t, root, man, execNorm)
+		if len(snap.files) == 0 {
 			t.Errorf("%s [%s]: no files found in image layers, check cannot prove shell absence", name, plat)
 			continue
 		}
 
-		for shellPath := range forbiddenShellPaths {
-			if hdr, exists := files[shellPath]; exists {
+		for _, shellPath := range forbiddenShellPaths() {
+			if hdr, exists := snap.files[shellPath]; exists {
 				t.Errorf("%s [%s]: forbidden shell binary /%s found in distroless image (type=%q link=%q)",
 					name, plat, shellPath, string(hdr.Typeflag), hdr.Linkname)
+			}
+		}
+
+		verifyEntrypointAndSharedLibs(t, name, plat, execBin, snap)
+	}
+}
+
+func verifyEntrypointAndSharedLibs(t *testing.T, name, plat, execBin string, snap rootfsSnapshot) {
+	t.Helper()
+
+	if execBin != "" {
+		norm := normalizeTarPath(execBin)
+		hdr, exists := snap.files[norm]
+		if !exists {
+			t.Errorf("%s [%s]: entrypoint %q does not exist in image rootfs", name, plat, execBin)
+		} else if hdr.Typeflag == tar.TypeReg && !snap.isELF[norm] {
+			t.Errorf("%s [%s]: entrypoint %q is not an ELF binary (cannot run without a shell)", name, plat, execBin)
+		}
+	}
+
+	availableLibs := map[string]struct{}{}
+	for p := range snap.files {
+		base := path.Base(p)
+		if strings.Contains(base, ".so") {
+			availableLibs[base] = struct{}{}
+		}
+	}
+
+	for binPath, libs := range snap.elfNeeded {
+		for _, lib := range libs {
+			if lib == "linux-vdso.so.1" {
+				continue
+			}
+			if _, ok := availableLibs[lib]; !ok {
+				t.Errorf("%s [%s]: ELF binary /%s requires missing shared library %q", name, plat, binPath, lib)
 			}
 		}
 	}

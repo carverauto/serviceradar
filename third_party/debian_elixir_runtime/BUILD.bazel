@@ -1,0 +1,38 @@
+"""Minimal Debian 13 runtime shared-library layer for distroless Elixir images."""
+
+package(default_visibility = ["//visibility:public"])
+
+alias(
+    name = "base_debs",
+    actual = select({
+        "//build/platforms:target_linux_arm64": "@debian_elixir_runtime_arm64//:packages",
+        "//conditions:default": "@debian_elixir_runtime_amd64//:packages",
+    }),
+)
+
+genrule(
+    name = "elixir_runtime_layer",
+    srcs = [":base_debs"],
+    outs = ["debian_elixir_runtime.tar"],
+    cmd = """
+set -euo pipefail
+work=$$(mktemp -d)
+trap 'rm -rf "$$work"' EXIT
+for deb in $(locations :base_debs); do
+  dpkg-deb -x "$$deb" "$$work/debs"
+done
+layer="$$work/layer"
+mkdir -p "$$layer/usr/lib"
+cp -a "$$work/debs/usr/lib/"*-linux-gnu "$$layer/usr/lib/"
+if [ -d "$$work/debs/usr/share/doc" ]; then
+  for copyright in "$$work/debs/usr/share/doc"/*/copyright; do
+    if [ -f "$$copyright" ]; then
+      pkg=$$(basename "$$(dirname "$$copyright")")
+      install -D -m 0644 "$$copyright" "$$layer/usr/share/doc/$$pkg/copyright"
+    fi
+  done
+fi
+tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$@" -C "$$layer" usr
+""",
+    target_compatible_with = ["@platforms//os:linux"],
+)

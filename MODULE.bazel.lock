@@ -373,6 +373,43 @@
         }
       }
     },
+    "//third_party/debian_elixir_runtime:repositories.bzl%debian_elixir_runtime": {
+      "general": {
+        "bzlTransitiveDigest": "KaLmIMx2ywY3YDezK5+ouQnpy7O+AadFdwx+T3aVtxE=",
+        "usagesDigest": "V7tB32/DKF2idY6KOO5QMw3iK34i0wD7oZaGQpiYYpw=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "debian_elixir_runtime_amd64": {
+            "repoRuleId": "@@//third_party/debian_elixir_runtime:repositories.bzl%_debian_runtime_repository",
+            "attributes": {
+              "arch": "amd64",
+              "package_set": "elixir_base"
+            }
+          },
+          "debian_git_runtime_amd64": {
+            "repoRuleId": "@@//third_party/debian_elixir_runtime:repositories.bzl%_debian_runtime_repository",
+            "attributes": {
+              "arch": "amd64",
+              "package_set": "git_runtime"
+            }
+          },
+          "debian_elixir_runtime_arm64": {
+            "repoRuleId": "@@//third_party/debian_elixir_runtime:repositories.bzl%_debian_runtime_repository",
+            "attributes": {
+              "arch": "arm64",
+              "package_set": "elixir_base"
+            }
+          },
+          "debian_git_runtime_arm64": {
+            "repoRuleId": "@@//third_party/debian_elixir_runtime:repositories.bzl%_debian_runtime_repository",
+            "attributes": {
+              "arch": "arm64",
+              "package_set": "git_runtime"
+            }
+          }
+        }
+      }
+    },
     "//third_party/ubuntu_git:repositories.bzl%ubuntu_git": {
       "general": {
         "bzlTransitiveDigest": "0oaDtCV8zAJAzVm3fGvUr+CPDqkgI4D9AWrjBX0eL0Y=",
