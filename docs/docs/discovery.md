@@ -93,6 +93,12 @@ When the same controller reports a gateway more than once with the same MAC and
 device ID, the mapper can promote a reported public IPv4 address over a private
 primary. The published gateway retains the private address as an alias.
 
+For controller client attachments, Mapper preserves explicit device IDs and
+registered MAC ownership. If several devices in the observation partition claim
+the same unregistered MAC, Mapper attaches the client only when exactly one
+claimant also has the reported address as its primary IP. This selection
+leaves the device records intact.
+
 ## MikroTik RouterOS API Discovery
 
 ServiceRadar can query MikroTik RouterOS directly from the edge agent by using the RouterOS REST API over HTTP(S). The current implementation is read-only and is intended to improve device identity, interface coverage, and topology evidence without replacing SNMP where SNMP remains stronger.

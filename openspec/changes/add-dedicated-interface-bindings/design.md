@@ -8,7 +8,8 @@ address. Resolve a running Proxmox guest by its scoped guest and host IDs
 and its sole configured NIC slot. Require a fresh, active kernel interface
 on that host. A host-side TAP or veth receives traffic sent by the guest.
 An external edge uses only the router's matching WAN interface. Verify both
-the configured name and interface index when both are present.
+the configured name and interface index when both are present. A supplied
+invalid index prevents attribution while the name remains a claim.
 
 A forwarding entry can fill missing indices on one existing direct cable.
 A single report requires an exclusive learned peer on the reporting port,
@@ -73,7 +74,9 @@ devices and links. It reads only endpoint identities and the port, and a failed
 page fails the whole view. The drawable external read is separate and capped.
 When it is slow, missing or truncated, internal links are still judged against
 the complete claims. The same claim from both reads counts once. Any second
-claim on a port by index or name withholds its measurement before publication.
+claim on the same port withholds its measurement before publication. An
+unresolved name can claim several indices, while an inventory-confirmed index
+keeps the claim on that interface even when another port has the same name.
 An undrawn claim also withholds an internal link on the same port, because the
 published degree cannot show it. The same applies to a drawn WAN link whose name and index
 point at different ports, and to a WAN link on a port that an internal link
@@ -97,8 +100,9 @@ not. A link that identifies its port only by name has no index to count, so
 any other link measured on that port is withheld instead. A report whose
 label and index point at different ports claims both, and keeps the labelled
 port claimed after it coalesces with an agreeing report. Tunnel names resolve
-against tunnel interfaces at either end. A second report of the same link
-between the same ports is one claim. A name never grants a
+against tunnel interfaces at either end. An incomplete tunnel that names a
+port can still claim its resolved index against a physical link. A second
+report of the same link between the same ports is one claim. A name never grants a
 measurement, and the unverified switch side of an attachment claims nothing.
 
 Select human-readable names before addresses. When a discovery source

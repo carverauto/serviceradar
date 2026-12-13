@@ -193,7 +193,9 @@ The following fields appear in this order:
 Each flow record starts with uint32 total and selected relation counts, then
 seven uint32 eligibility counts in this order: physical, ineligible,
 not_physical_evidence, excluded_role, missing_interface_binding,
-shared_interface, unselected. Forward and reverse each contain 92 bytes:
+shared_interface, unselected. The legacy `physical` count includes relations
+admitted for measurement through verified dedicated bindings. Forward and
+reverse each contain 92 bytes:
 
 | Direction fields | Encoding |
 | --- | --- |

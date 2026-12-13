@@ -38,13 +38,14 @@ changes SHALL NOT require a new layout.
 
 #### Scenario: Learned evidence corroborates a physical uplink
 - **GIVEN** exactly one current direct cable lacks interface indices but identifies the switch chassis
+- **AND** the learned evidence is a current inferred-segment SNMP-L2 report represented as ATTACHED_TO or INFERRED_TO
 - **WHEN** one learned switch port has a unique peer with a verified active NIC on that device
 - **THEN** the publisher SHALL bind the existing cable in its original direction
 - **AND** a conflicting peer, label, competing port or missing cable SHALL NOT grant a measurement
 
 #### Scenario: Switches reuse a chassis address across ports
 - **GIVEN** one current direct cable identifies one switch by chassis address and lacks both port indices
-- **WHEN** each switch learns the other address on one local index and both active physical ports match their own device inventory
+- **WHEN** each switch reports the other address in current inferred-segment SNMP-L2 evidence on one local index and both active physical ports match their own device inventory
 - **THEN** the publisher SHALL bind both ports to the existing cable in its original direction even with other stations learned through the trunk
 - **AND** the publisher SHALL leave the learned relations unmeasured
 - **AND** conflicting reports, a competing physical neighbor, a second candidate cable or missing port inventory SHALL prevent this match
