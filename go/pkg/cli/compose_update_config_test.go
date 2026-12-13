@@ -3,8 +3,10 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -337,5 +339,58 @@ func TestComposeUpdateConfigMigratesLegacySecretOverEmptyDestination(t *testing.
 	}
 	if got := f.readCore(t)["edge_onboarding"].(map[string]any)["encryption_key"]; got != "synthetic-edge-key" {
 		t.Fatalf("edge_onboarding.encryption_key = %q, want the legacy key", got)
+	}
+}
+
+func TestComposeUpdateConfigRejectsBlankRestoredCredentials(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		path, legacyName, content string
+	}{
+		{"auth/jwt-secret", "jwt-secret", ""},
+		{"auth/jwt-secret", "jwt-secret", "\n"},
+		{"auth/api-key", "api-key", ""},
+		{"auth/api-key", "api-key", "\n"},
+		{"admin/admin-password", "admin-password", ""},
+		{"admin/admin-password", "admin-password", "\n"},
+		{"auth/admin-password-hash", "admin-password-hash", ""},
+		{"auth/admin-password-hash", "admin-password-hash", "\n"},
+		{"auth/edge-onboarding.key", "edge-onboarding.key", "\n"},
+	} {
+		t.Run(fmt.Sprintf("%s %q", tc.path, tc.content), func(t *testing.T) {
+			t.Parallel()
+
+			f := newComposeFixture(t, `{}`)
+			if err := runComposeUpdateConfig(f.opts); err != nil {
+				t.Fatal(err)
+			}
+			coreBefore := f.readCore(t)
+			root := filepath.Dir(f.opts.CertDir)
+			if err := os.WriteFile(filepath.Join(root, tc.path), []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			legacy := filepath.Join(f.opts.CertDir, tc.legacyName)
+			if tc.content != "" {
+				if err := os.MkdirAll(f.opts.CertDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(legacy, []byte("synthetic-legacy-value"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := runComposeUpdateConfig(f.opts); !errors.Is(err, errEmptyCredential) {
+				t.Fatalf("error = %v, want %v", err, errEmptyCredential)
+			}
+			if coreAfter := f.readCore(t); !reflect.DeepEqual(coreAfter, coreBefore) {
+				t.Fatalf("core.json changed after a rejected credential: %v", coreAfter)
+			}
+			if tc.content != "" {
+				if raw, err := os.ReadFile(legacy); err != nil || string(raw) != "synthetic-legacy-value" {
+					t.Fatalf("legacy secret was not preserved: %q, %v", raw, err)
+				}
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -232,7 +233,7 @@ func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, bo
 		return nil, nil, false, fmt.Errorf("parse root CA cert: %w", err)
 	}
 
-	if err := writePEMFile(keyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o644); err != nil {
+	if err := writePEMFile(keyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o600); err != nil {
 		return nil, nil, false, err
 	}
 	if err := writePEMFile(certPath, "CERTIFICATE", der, 0o644); err != nil {
@@ -286,12 +287,31 @@ func loadCertAndKey(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKe
 	return cert, rsaKey, nil
 }
 
-func leafIsValid(certPath, keyPath string, caCert *x509.Certificate) bool {
+func hasComponentIdentity(cert *x509.Certificate, spec certSpec) bool {
+	if cert.Subject.CommonName != spec.CN {
+		return false
+	}
+	for _, name := range spec.DNSNames {
+		if !slices.Contains(cert.DNSNames, name) {
+			return false
+		}
+	}
+	for _, ip := range spec.IPAddrs {
+		if !slices.ContainsFunc(cert.IPAddresses, net.ParseIP(ip).Equal) {
+			return false
+		}
+	}
+	return true
+}
+
+func leafIsValid(certPath, keyPath string, caCert *x509.Certificate, spec certSpec) bool {
 	cert, key, err := loadCertAndKey(certPath, keyPath)
 	if err != nil {
 		return false
 	}
-	return key.PublicKey.Equal(cert.PublicKey) && cert.CheckSignatureFrom(caCert) == nil
+	return key.PublicKey.Equal(cert.PublicKey) &&
+		cert.CheckSignatureFrom(caCert) == nil &&
+		hasComponentIdentity(cert, spec)
 }
 
 func ensureComponentCert(
@@ -303,7 +323,7 @@ func ensureComponentCert(
 	certPath := filepath.Join(opts.CertDir, spec.Component+".pem")
 	keyPath := filepath.Join(opts.CertDir, spec.Component+"-key.pem")
 
-	if !opts.Force && leafIsValid(certPath, keyPath, caCert) {
+	if !opts.Force && leafIsValid(certPath, keyPath, caCert, spec) {
 		fmt.Printf("Certificate for %s already exists, skipping\n", spec.Component)
 		return false, nil
 	}
@@ -344,7 +364,7 @@ func ensureComponentCert(
 		return false, fmt.Errorf("sign certificate: %w", err)
 	}
 
-	if err := writePEMFile(keyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o644); err != nil {
+	if err := writePEMFile(keyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o600); err != nil {
 		return false, err
 	}
 	return true, writePEMFile(certPath, "CERTIFICATE", der, 0o644)

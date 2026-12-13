@@ -138,6 +138,17 @@ func moveLegacySecret(src, dest string, rename func(oldPath, newPath string) err
 	return os.Remove(src)
 }
 
+func readCredential(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(string(raw)) == "" {
+		return "", fmt.Errorf("%w: %s", errEmptyCredential, path)
+	}
+	return strings.TrimRight(string(raw), "\r\n"), nil
+}
+
 func removeFileIfExists(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -277,6 +288,10 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 			return fmt.Errorf("write jwt secret: %w", err)
 		}
 	}
+	jwtSecret, err := readCredential(jwtSecretFile)
+	if err != nil {
+		return fmt.Errorf("read jwt secret: %w", err)
+	}
 
 	if missing, err := fileMissing(apiKeyFile); err != nil {
 		return fmt.Errorf("stat api key: %w", err)
@@ -288,6 +303,9 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 		if err := composeWriteFileAtomic(apiKeyFile, []byte(key), 0o600); err != nil {
 			return fmt.Errorf("write api key: %w", err)
 		}
+	}
+	if _, err := readCredential(apiKeyFile); err != nil {
+		return fmt.Errorf("read api key: %w", err)
 	}
 
 	if missing, err := fileMissing(adminPasswordFile); err != nil {
@@ -301,15 +319,15 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 			return fmt.Errorf("write admin password: %w", err)
 		}
 	}
+	adminPassword, err := readCredential(adminPasswordFile)
+	if err != nil {
+		return fmt.Errorf("read admin password: %w", err)
+	}
 
 	if missing, err := fileMissing(adminPasswordHashFile); err != nil {
 		return fmt.Errorf("stat admin password hash: %w", err)
 	} else if missing {
-		rawPwd, readErr := os.ReadFile(adminPasswordFile)
-		if readErr != nil {
-			return fmt.Errorf("read admin password: %w", readErr)
-		}
-		hash, hashErr := generateBcryptNonInteractive(strings.TrimSpace(string(rawPwd)), defaultCost)
+		hash, hashErr := generateBcryptNonInteractive(strings.TrimSpace(adminPassword), defaultCost)
 		if hashErr != nil {
 			return fmt.Errorf("hash admin password: %w", hashErr)
 		}
@@ -317,11 +335,9 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 			return fmt.Errorf("write admin password hash: %w", err)
 		}
 	}
-
-	for _, pair := range legacyPairs {
-		if err := removeFileIfExists(pair[0]); err != nil {
-			return fmt.Errorf("remove legacy secret %s: %w", pair[0], err)
-		}
+	adminPasswordHash, err := readCredential(adminPasswordHashFile)
+	if err != nil {
+		return fmt.Errorf("read admin password hash: %w", err)
 	}
 
 	edgeKeySize, _, err := regularFileSize(edgeKeyFile)
@@ -337,6 +353,16 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 			return fmt.Errorf("write edge onboarding key: %w", err)
 		}
 	}
+	edgeKey, err := readCredential(edgeKeyFile)
+	if err != nil {
+		return fmt.Errorf("read edge onboarding key: %w", err)
+	}
+
+	for _, pair := range legacyPairs {
+		if err := removeFileIfExists(pair[0]); err != nil {
+			return fmt.Errorf("remove legacy secret %s: %w", pair[0], err)
+		}
+	}
 
 	rawCore, err := os.ReadFile(coreConfigPath)
 	if err != nil {
@@ -347,18 +373,10 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 		return fmt.Errorf("parse core.json: %w", err)
 	}
 
-	rawJWT, err := os.ReadFile(jwtSecretFile)
-	if err != nil {
-		return fmt.Errorf("read jwt secret: %w", err)
-	}
-	rawHash, err := os.ReadFile(adminPasswordHashFile)
-	if err != nil {
-		return fmt.Errorf("read admin password hash: %w", err)
-	}
 	authMap := ensureMapField(doc, "auth")
-	authMap["jwt_secret"] = strings.TrimRight(string(rawJWT), "\r\n")
+	authMap["jwt_secret"] = jwtSecret
 	localUsers := ensureMapField(authMap, "local_users")
-	localUsers["admin"] = strings.TrimRight(string(rawHash), "\r\n")
+	localUsers["admin"] = adminPasswordHash
 
 	delete(doc, "srql")
 
@@ -434,13 +452,9 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 		}
 	}
 
-	rawEdgeKey, err := os.ReadFile(edgeKeyFile)
-	if err != nil {
-		return fmt.Errorf("read edge onboarding key: %w", err)
-	}
 	edgeMap := ensureMapField(doc, "edge_onboarding")
 	edgeMap["enabled"] = true
-	edgeMap["encryption_key"] = strings.TrimRight(string(rawEdgeKey), "\r\n")
+	edgeMap["encryption_key"] = edgeKey
 	if jqAbsent(edgeMap, "default_selectors") {
 		edgeMap["default_selectors"] = []string{"unix:uid:0", "unix:gid:0", "unix:user:root", "unix:group:root"}
 	}

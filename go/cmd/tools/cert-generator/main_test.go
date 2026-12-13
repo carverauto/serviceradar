@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -15,14 +16,16 @@ import (
 	"time"
 )
 
-// legacyIdentities is the leaf set emitted by docker/compose/entrypoint-certs.sh,
-// the openssl script this generator replaces; services pin these CNs and SANs.
-var legacyIdentities = []struct {
+type legacyIdentity struct {
 	component string
 	cn        string
 	dns       []string
 	ips       []string
-}{
+}
+
+// legacyIdentities is the leaf set emitted by docker/compose/entrypoint-certs.sh,
+// the openssl script this generator replaces; services pin these CNs and SANs.
+var legacyIdentities = []legacyIdentity{
 	{"core", "core.serviceradar", []string{"core", "core-elx", "serviceradar-core", "localhost"}, []string{"127.0.0.1", "172.28.0.3"}},
 	{"nats", "nats.serviceradar", []string{"nats", "serviceradar-nats", "localhost"}, []string{"127.0.0.1", "172.28.0.4"}},
 	{"datasvc", "datasvc.serviceradar", []string{"datasvc", "datasvc.serviceradar", "serviceradar-datasvc", "localhost"}, []string{"127.0.0.1", "172.28.0.5"}},
@@ -54,6 +57,42 @@ func readCert(t *testing.T, path string) *x509.Certificate {
 	return cert
 }
 
+func requireIdentity(t *testing.T, cert *x509.Certificate, want legacyIdentity) {
+	t.Helper()
+	if cert.Subject.CommonName != want.cn {
+		t.Fatalf("%s: expected CN %q, got %q", want.component, want.cn, cert.Subject.CommonName)
+	}
+	if !slices.Equal(cert.DNSNames, want.dns) {
+		t.Fatalf("%s: expected DNS SANs %v, got %v", want.component, want.dns, cert.DNSNames)
+	}
+	gotIPs := make([]string, 0, len(cert.IPAddresses))
+	for _, ip := range cert.IPAddresses {
+		gotIPs = append(gotIPs, ip.String())
+	}
+	if !slices.Equal(gotIPs, want.ips) {
+		t.Fatalf("%s: expected IP SANs %v, got %v", want.component, want.ips, gotIPs)
+	}
+}
+
+func requireFileModes(t *testing.T, dir string) {
+	t.Helper()
+	components := []string{"root"}
+	for _, identity := range legacyIdentities {
+		components = append(components, identity.component)
+	}
+	for _, component := range components {
+		for name, want := range map[string]os.FileMode{component + "-key.pem": 0o600, component + ".pem": 0o644} {
+			info, err := os.Stat(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != want {
+				t.Fatalf("%s mode = %v, want %v", name, got, want)
+			}
+		}
+	}
+}
+
 func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) {
 	t.Parallel()
 
@@ -63,6 +102,8 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 	if err := run(opts); err != nil {
 		t.Fatalf("first run failed: %v", err)
 	}
+
+	requireFileModes(t, dir)
 
 	rootCert := readCert(t, filepath.Join(dir, "root.pem"))
 	if !rootCert.IsCA {
@@ -74,19 +115,7 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 	serials := map[string]string{}
 	for _, want := range legacyIdentities {
 		cert := readCert(t, filepath.Join(dir, want.component+".pem"))
-		if cert.Subject.CommonName != want.cn {
-			t.Fatalf("%s: expected CN %q, got %q", want.component, want.cn, cert.Subject.CommonName)
-		}
-		if !slices.Equal(cert.DNSNames, want.dns) {
-			t.Fatalf("%s: expected DNS SANs %v, got %v", want.component, want.dns, cert.DNSNames)
-		}
-		gotIPs := make([]string, 0, len(cert.IPAddresses))
-		for _, ip := range cert.IPAddresses {
-			gotIPs = append(gotIPs, ip.String())
-		}
-		if !slices.Equal(gotIPs, want.ips) {
-			t.Fatalf("%s: expected IP SANs %v, got %v", want.component, want.ips, gotIPs)
-		}
+		requireIdentity(t, cert, want)
 		for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
 			if _, err := cert.Verify(x509.VerifyOptions{
 				Roots:     pool,
@@ -115,6 +144,7 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 	if err := run(opts); err != nil {
 		t.Fatalf("forced run failed: %v", err)
 	}
+	requireFileModes(t, dir)
 	rootAfter := readCert(t, filepath.Join(dir, "root.pem"))
 	if rootAfter.SerialNumber.Cmp(rootCert.SerialNumber) != 0 {
 		t.Fatal("expected Root CA to be preserved during forced leaf regeneration")
@@ -295,6 +325,59 @@ func TestCertGeneratorReplacesLeafWithMissingOrMismatchedKey(t *testing.T) {
 		if _, err := tls.LoadX509KeyPair(filepath.Join(dir, name+".pem"), filepath.Join(dir, name+"-key.pem")); err != nil {
 			t.Fatalf("%s certificate and key do not form a pair: %v", name, err)
 		}
+	}
+}
+
+func TestCertGeneratorReplacesLeafWithWrongIdentity(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := run(testOptions(dir)); err != nil {
+		t.Fatalf("first run failed: %v", err)
+	}
+
+	for suffix, mode := range map[string]os.FileMode{".pem": 0o644, "-key.pem": 0o600} {
+		raw, err := os.ReadFile(filepath.Join(dir, "trapd"+suffix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "core"+suffix), raw, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root, err := tls.LoadX509KeyPair(filepath.Join(dir, "root.pem"), filepath.Join(dir, "root-key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nats, err := tls.LoadX509KeyPair(filepath.Join(dir, "nats.pem"), filepath.Join(dir, "nats-key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutSANs := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "nats.serviceradar"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, withoutSANs, root.Leaf, nats.Leaf.PublicKey, root.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(filepath.Join(dir, "nats.pem"), encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run(testOptions(dir)); err != nil {
+		t.Fatalf("repair run failed: %v", err)
+	}
+	for _, want := range legacyIdentities {
+		pair, err := tls.LoadX509KeyPair(filepath.Join(dir, want.component+".pem"), filepath.Join(dir, want.component+"-key.pem"))
+		if err != nil {
+			t.Fatalf("%s certificate and key do not form a pair: %v", want.component, err)
+		}
+		requireIdentity(t, pair.Leaf, want)
 	}
 }
 
