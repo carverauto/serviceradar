@@ -15,8 +15,6 @@ defmodule ServiceRadar.Observability.IpEnrichmentRefreshWorker do
   use Oban.Worker,
     queue: :maintenance,
     max_attempts: 3,
-    # Exclude :executing so the self-reschedule in perform/1 isn't deduped
-    # against the still-running job (double-seed guarded by check_existing_job).
     unique: [period: :infinity, states: :incomplete]
 
   import Ecto.Query, only: [from: 2]
@@ -25,6 +23,7 @@ defmodule ServiceRadar.Observability.IpEnrichmentRefreshWorker do
   alias Oban.Job
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.FlowEndpointScan
   alias ServiceRadar.Observability.GeoIP
   alias ServiceRadar.Observability.IpGeoEnrichmentCache
@@ -184,7 +183,7 @@ defmodule ServiceRadar.Observability.IpEnrichmentRefreshWorker do
       end)
 
       record_ip_enrichment_success(settings, actor, now)
-      ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 30)))
+      SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 30))
       :ok
     rescue
       e ->

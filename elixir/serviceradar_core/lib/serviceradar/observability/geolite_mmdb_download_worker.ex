@@ -13,14 +13,13 @@ defmodule ServiceRadar.Observability.GeoLiteMmdbDownloadWorker do
     queue: :maintenance,
     max_attempts: 3,
     # Daily refresh; don't let retries/parallel instances hammer GitHub.
-    # Exclude :executing so the self-reschedule in perform/1 isn't deduped
-    # against the still-running job (double-seed guarded by check_existing_job).
     unique: [period: :infinity, states: :incomplete]
 
   import Ecto.Query, only: [from: 2]
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.HTTP.EgressClient
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.GeoIP
   alias ServiceRadar.Observability.NetflowSettings
   alias ServiceRadar.Observability.ObanFailureEventReporter
@@ -174,7 +173,7 @@ defmodule ServiceRadar.Observability.GeoLiteMmdbDownloadWorker do
     if not force? and required_files_present?(dir) and
          recently_succeeded?(settings, now, reschedule_seconds) do
       schedule_in = seconds_until_next(settings, now, reschedule_seconds)
-      ObanSupport.safe_insert(new(%{}, schedule_in: schedule_in))
+      SelfScheduling.insert_successor(__MODULE__, %{}, schedule_in)
       :ok
     else
       record_mmdb_attempt(settings, actor, now)
@@ -190,13 +189,19 @@ defmodule ServiceRadar.Observability.GeoLiteMmdbDownloadWorker do
           if Enum.any?(results, &match?({:error, _}, &1)) do
             record_mmdb_failure(settings, actor, now, "download_failed")
             record_handled_failure_event(job, "GeoLite MMDB download failed")
-            ObanSupport.safe_insert(new(%{}, schedule_in: max(failure_reschedule_seconds, 3_600)))
+
+            SelfScheduling.insert_successor(
+              __MODULE__,
+              %{},
+              max(failure_reschedule_seconds, 3_600)
+            )
+
             :ok
           else
             # Ensure Geolix sees newly downloaded databases without requiring a pod restart.
             _ = GeoIP.reload()
             record_mmdb_success(settings, actor, now)
-            ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 3_600)))
+            SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 3_600))
             :ok
           end
 
@@ -240,7 +245,7 @@ defmodule ServiceRadar.Observability.GeoLiteMmdbDownloadWorker do
           path: dir
         })
 
-        ObanSupport.safe_insert(new(%{}, schedule_in: max(failure_reschedule_seconds, 3_600)))
+        SelfScheduling.insert_successor(__MODULE__, %{}, max(failure_reschedule_seconds, 3_600))
         :skip
     end
   end

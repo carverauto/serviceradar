@@ -1581,6 +1581,9 @@ if config_env() != :test do
     repo: ServiceRadar.Repo,
     prefix: "platform",
     queues: queues,
+    # Leaves time to return the jobs still running after it to the queue within
+    # Kubernetes' default 30 s termination grace.
+    shutdown_grace_period: to_timeout(second: 10),
     notifier: oban_notifier,
     plugins: oban_plugins,
     # Avoid acquiring the Oban peer lock so core-elx remains the scheduler leader.

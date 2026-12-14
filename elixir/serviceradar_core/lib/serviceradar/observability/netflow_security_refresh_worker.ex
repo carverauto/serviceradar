@@ -9,14 +9,13 @@ defmodule ServiceRadar.Observability.NetflowSecurityRefreshWorker do
   use Oban.Worker,
     queue: :maintenance,
     max_attempts: 3,
-    # Exclude :executing so the self-reschedule in perform/1 isn't deduped
-    # against the still-running job (double-seed guarded by check_existing_job).
     unique: [period: :infinity, states: :incomplete]
 
   import Ecto.Query, only: [from: 2]
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.FlowEndpointScan
   alias ServiceRadar.Observability.IpThreatIntelCache
   alias ServiceRadar.Observability.NetflowPortAnomalyFlag
@@ -125,7 +124,7 @@ defmodule ServiceRadar.Observability.NetflowSecurityRefreshWorker do
       end
 
     if is_nil(settings) do
-      ObanSupport.safe_insert(new(%{}, schedule_in: reschedule_seconds))
+      SelfScheduling.insert_successor(__MODULE__, %{}, reschedule_seconds)
       :ok
     else
       threat_match_window_seconds =
@@ -144,7 +143,7 @@ defmodule ServiceRadar.Observability.NetflowSecurityRefreshWorker do
       maybe_refresh_port_scan(settings, actor, now, cache_expires_at, limit)
       maybe_refresh_anomalies(settings, actor, now, cache_expires_at, limit)
 
-      ObanSupport.safe_insert(new(%{}, schedule_in: reschedule_seconds))
+      SelfScheduling.insert_successor(__MODULE__, %{}, reschedule_seconds)
       :ok
     end
   end

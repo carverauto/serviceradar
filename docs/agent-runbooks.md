@@ -530,6 +530,44 @@ Restart the checker using the persisted config:
 - The Core API is on port 8090 (direct); browser access goes through the edge proxy on 80/443.
 - Edge packages expire based on `download_token_ttl_seconds` (default: 10 minutes).
 
+## Stuck or Missing Background Jobs
+
+Every server that runs Oban starts four processes, in this order
+(`ServiceRadar.Application.oban_children/1`):
+
+- `ServiceRadar.Jobs.TimeLimit` stops a job at its time limit: 15 minutes unless the
+  worker defines `timeout/1` or is listed in that module. The run counts as a failed
+  attempt. Add a worker to the list when its run can take longer in a large
+  installation. No limit can exceed `TimeLimit.longest/0`.
+- `ServiceRadar.Jobs.JobHealthMonitor` raises one alert per episode when a recurring
+  job misses three runs, or is stopped or loses its server three times in six hours.
+- `ServiceRadar.Jobs.ServerHeartbeat` writes a heartbeat every 30 seconds. It returns
+  the jobs of its own server when that stops, and rescues those of a server that was
+  not seen for two minutes or came back under the same name. Servers of versions before
+  the heartbeat have no row; their jobs count as lost after an hour (so a job taking
+  longer than an hour on an old server running alongside a new one can run twice during
+  a rolling upgrade).
+- `Oban`, configured with `Oban.Plugins.Lifeline` as the last fallback. Lifeline goes by
+  age and never acts before `TimeLimit.rescue_after/0`, whatever
+  `OBAN_LIFELINE_RESCUE_AFTER_MS` says.
+
+None of this needs a free queue slot. To see what is running, and on which server:
+
+```sql
+SELECT j.id, j.worker, j.queue, j.attempted_at, j.attempted_by[1] AS node, h.last_seen
+FROM platform.oban_jobs j
+LEFT JOIN platform.oban_server_heartbeats h ON h.node = j.attempted_by[1]
+WHERE j.state = 'executing'
+ORDER BY j.attempted_at;
+
+SELECT name, last_completed_at, overdue_at, interruptions, last_interruption
+FROM platform.background_job_health
+WHERE overdue_alert IS NOT NULL OR interrupted_alert IS NOT NULL;
+```
+
+The `errors` of a job say why a run ended. A job that is stopped at its limit on every
+attempt needs a faster query or a longer limit, not a retry.
+
 ## Release Playbook
 
 Follow [Release Publishing](RELEASE_PUBLISHING.md) for release metadata,

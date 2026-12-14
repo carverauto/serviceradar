@@ -5,11 +5,11 @@ release:
   namespace: serviceradar-test
 tests:
   # On SIGTERM Oban waits OBAN_SHUTDOWN_GRACE_PERIOD_MS for executing jobs and
-  # kills whatever is still running; a killed job is left `executing`, and a
-  # unique worker (the trace-summary refresh) is blocked until a rescuer finds
-  # it. Kubernetes kills the pod at terminationGracePeriodSeconds, so the pod
-  # has to outlive Oban's wait or the wait is cut short and a routine rollout
-  # orphans jobs again.
+  # kills whatever is still running, after which ServerHeartbeat hands unfinished
+  # jobs back to `available`. Kubernetes kills the pod at
+  # terminationGracePeriodSeconds, so the pod has to outlive Oban's wait with
+  # room for the hand-back or a routine rollout orphans jobs until another server
+  # rescues them.
   - it: renders an Oban shutdown grace the pod outlives by default
     asserts:
       - equal:
