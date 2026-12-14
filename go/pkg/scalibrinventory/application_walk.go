@@ -332,14 +332,10 @@ func packagePaths(pkg *extractor.Package, root string, userNames bool) []string 
 		return nil
 	}
 	if !userNames {
-		location = maskUserName(location)
-	}
-	location = path.Join(filepath.ToSlash(root), location)
-	if !userNames {
-		location = maskUserName(location)
+		return []string{maskedPath(root, location)}
 	}
 
-	return []string{location}
+	return []string{path.Join(filepath.ToSlash(root), location)}
 }
 
 // packageLocation returns the path of a package below the scan root. The path of
@@ -353,6 +349,12 @@ func packageLocation(pkg *extractor.Package) string {
 	}
 
 	return files[len(files)-2].File.Path
+}
+
+// maskedPath returns the path of a location below the scan root without the names
+// of users. Both the host and the system below the root can have users' folders.
+func maskedPath(root, location string) string {
+	return maskUserName(path.Join(filepath.ToSlash(root), maskUserName(location)))
 }
 
 // maskUserName replaces the name of the folder that belongs to one user.

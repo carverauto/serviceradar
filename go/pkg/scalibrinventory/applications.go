@@ -17,13 +17,16 @@
 package scalibrinventory
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"time"
 
+	scalibrfs "github.com/google/osv-scalibr/fs"
 	"github.com/google/osv-scalibr/log"
 
 	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
@@ -79,7 +82,11 @@ func scanApplications(
 		}
 	}
 	if err != nil {
-		known, reduced := fitKnownLibraries(cfg, system, applicationPackages(previous))
+		known := applicationPackages(previous)
+		if !cfg.CollectPaths {
+			maskKnownPaths(cfg, known)
+		}
+		known, reduced := fitKnownLibraries(cfg, system, known)
 		found = applicationResult{Packages: known}
 		summary.State = sourceStateError
 		summary.Reason = reasonApplicationScanIncomplete
@@ -102,6 +109,29 @@ func scanApplications(
 // applicationPackages returns the application libraries among packages.
 func applicationPackages(packages []endpointinventory.Package) []endpointinventory.Package {
 	return slices.DeleteFunc(slices.Clone(packages), isSystemPackage)
+}
+
+// maskKnownPaths gives the libraries of a scan that may have reported the names of
+// users the paths that a scan without these names reports.
+func maskKnownPaths(cfg Config, known []endpointinventory.Package) {
+	roots := hostScanRoots(cfg, nil)
+	// A root inside of another one is the longer one, and the names below it can
+	// only be found while its own path is still complete.
+	slices.SortFunc(roots, func(a, b *scalibrfs.ScanRoot) int { return cmp.Compare(len(b.Path), len(a.Path)) })
+
+	for index := range known {
+		paths := slices.Clone(known[index].Paths)
+		for position, location := range paths {
+			for _, root := range roots {
+				if relative, err := filepath.Rel(root.Path, location); err == nil && filepath.IsLocal(relative) {
+					location = maskedPath(root.Path, relative)
+				}
+			}
+			paths[position] = maskUserName(location)
+		}
+		slices.Sort(paths)
+		known[index].Paths = slices.Compact(paths)
+	}
 }
 
 // fitKnownLibraries returns what can be reported of the libraries of the

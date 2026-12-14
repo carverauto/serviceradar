@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -306,6 +307,48 @@ func TestRunKeepsKnownLibrariesWhenTheApplicationScanDoesNotFinish(t *testing.T)
 			require.NoError(t, err)
 			require.Empty(t, left)
 		})
+	}
+}
+
+// The previous scan can have been allowed to report the names of users.
+func TestKnownLibrariesLoseUserNamesWhenPathsAreNoLongerCollected(t *testing.T) {
+	const manifest = `{"name": "example-home", "version": "1.0.0"}`
+
+	root := hostTree(t, map[string]string{
+		"var/lib/dpkg/status": dpkgStatusFixture,
+		"home/casey-example/app/node_modules/example-home/package.json":                      manifest,
+		"home/robin-example/app/node_modules/example-home/package.json":                      manifest,
+		"srv/guest/home/jamie-example/app/node_modules/example-home/package.json":            manifest,
+		"home/casey-example/guest/home/jamie-example/node_modules/example-home/package.json": manifest,
+	})
+	cfg := applicationScanConfig(t, root)
+	cfg.ScanRoots = []string{root, filepath.Join(root, "srv/guest"), filepath.Join(root, "home/casey-example/guest")}
+	cfg.CollectPaths = true
+	_, found := scanHost(t, cfg)
+	require.Contains(t, found["npm example-home 1.0.0"], "home/casey-example/app/node_modules/example-home/package.json")
+
+	cfg.CollectPaths = false
+	cfg.ApplicationScanTimeout = "1ns"
+	for range 2 {
+		cfg.ForceFreshScan = true
+		payload, found := scanHost(t, cfg)
+
+		require.Equal(t, sourceStateError, diagnostic(t, payload, applicationSource).State)
+		require.Equal(t, []string{
+			"home/*/app/node_modules/example-home/package.json",
+			"home/*/guest/home/*/node_modules/example-home/package.json",
+			"srv/guest/home/*/app/node_modules/example-home/package.json",
+		}, found["npm example-home 1.0.0"])
+		cache, err := endpointinventory.ReadCacheManifest(cfg.Config)
+		require.NoError(t, err)
+		for _, report := range []any{payload.SBOM, cache} {
+			encoded, err := json.Marshal(report)
+			require.NoError(t, err)
+			require.Contains(t, string(encoded), "example-home")
+			for _, user := range []string{"casey-example", "robin-example", "jamie-example"} {
+				require.NotContains(t, string(encoded), user)
+			}
+		}
 	}
 }
 
