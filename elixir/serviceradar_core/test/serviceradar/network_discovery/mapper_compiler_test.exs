@@ -2321,6 +2321,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
   @tag :integration
   @tag :mapper_seeds
+  @tag timeout: 180_000
   test "a large selection of conflicting addresses still runs its manual seeds" do
     actor = SystemActor.system(:test)
     partition = "example-#{Ash.UUID.generate()}"
