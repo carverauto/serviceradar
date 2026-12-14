@@ -227,7 +227,8 @@ One CVE can have several fixed builds for a product:
   highest build counts;
 - a hotpatch has the same fixes as the monthly update and a lower build, and a
   host on hotpatches never reaches the monthly build, so the hotpatch build
-  counts. A host between the two builds is then seen as fixed.
+  counts. A host between the two builds is then seen as fixed. When a later
+  hotpatch fixes the CVE again, the highest hotpatch build counts.
 
 Updates without a fixed build, and products other than Windows itself, are not
 decided here; each run logs how many there were. Third-party Windows programs are

@@ -230,7 +230,11 @@ func readPropertyListFile(path string) ([]byte, error) {
 		return nil, errPropertyListInvalid
 	}
 
-	data, err := io.ReadAll(io.LimitReader(file, maxPropertyListBytes+1))
+	return readPropertyList(file)
+}
+
+func readPropertyList(reader io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, maxPropertyListBytes+1))
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +251,30 @@ func convertBinaryPropertyList(ctx context.Context, data []byte) ([]byte, error)
 	cmd := exec.CommandContext(ctx, "/usr/bin/plutil", "-convert", "xml1", "-o", "-", "-")
 	cmd.Stdin = strings.NewReader(string(data))
 
-	return cmd.Output()
+	return propertyListOutput(cmd)
+}
+
+func propertyListOutput(cmd *exec.Cmd) ([]byte, error) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	data, err := readPropertyList(stdout)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+
+		return nil, err
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, err
+	}
+
+	return data, nil
 }
 
 // parsePropertyList returns the text values of an XML property list's

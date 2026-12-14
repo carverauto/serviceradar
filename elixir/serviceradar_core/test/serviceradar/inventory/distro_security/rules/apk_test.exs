@@ -31,8 +31,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.ApkTest do
   end
 
   test "a fix in version zero means that the package never had the problem" do
-    assert :not_affected = decide([%{"fixed" => "0-r0"}], "2099.01.01-r0")
-    assert :not_affected = decide([%{"fixed" => "0"}], "2099.01.01-r0")
+    for fix <- ["0", "0-r0"], installed <- ["2099.01.01-r0", "0_alpha1-r0"] do
+      assert :not_affected = decide([%{"fixed" => fix}], installed)
+    end
   end
 
   test "text that is not a version is not decided" do

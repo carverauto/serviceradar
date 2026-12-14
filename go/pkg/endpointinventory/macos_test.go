@@ -21,13 +21,16 @@ package endpointinventory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const macTestUser = "casey-example"
@@ -180,6 +183,26 @@ func TestRunnerKeepsTheScanWhenAnApplicationCannotBeRead(t *testing.T) {
 		if diagnostic.Name == PackageSourceApplications && diagnostic.Reason != "2 applications or folders could not be read" {
 			t.Fatalf("reason = %q", diagnostic.Reason)
 		}
+	}
+}
+
+func TestPropertyListOutputStopsACommandThatPrintsTooMuch(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	data, err := propertyListOutput(exec.CommandContext(ctx, "sh", "-c", "printf list"))
+	if err != nil || string(data) != "list" {
+		t.Fatalf("small output = %q, err = %v", data, err)
+	}
+
+	_, err = propertyListOutput(exec.CommandContext(ctx, "sh", "-c", "head -c 5242880 /dev/zero; exec sleep 60"))
+	if !errors.Is(err, errPropertyListTooLarge) {
+		t.Fatalf("large output: err = %v", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the command was not stopped")
 	}
 }
 
