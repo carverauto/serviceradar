@@ -1,0 +1,421 @@
+defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias ServiceRadar.Repo
+  alias ServiceRadarWebNG.AshTestHelpers
+
+  @moduletag :web_ng_shared_fixture_db
+
+  @complete [%{"ecosystem" => "deb", "state" => "complete"}]
+
+  defmodule CommandBus do
+    @moduledoc false
+    def dispatch_endpoint_inventory_force_fresh_scan(agent_id, _payload, _opts), do: answer({:scan, agent_id})
+
+    def dispatch_endpoint_inventory_cache_query(agent_id, query, _opts), do: answer({:ask, agent_id, query.predicate})
+
+    def dispatch_endpoint_inventory_cohort_cache_query(query, opts) do
+      answer({:ask_hosts, opts[:agent_ids], query.predicate})
+
+      hosts = for number <- 1..25, do: %{"agent_id" => "agent-#{number}", "matched" => true}
+      {:ok, %{coverage: %{targeted: 30, answered: 26}, results: [%{"agent_id" => "agent-0", "matched" => false} | hosts]}}
+    end
+
+    defp answer(call) do
+      :serviceradar_web_ng |> Application.fetch_env!(:software_tab_test_pid) |> send(call)
+      {:ok, "command-1"}
+    end
+  end
+
+  setup %{conn: conn} do
+    Application.put_env(:serviceradar_web_ng, :endpoint_inventory_command_bus, CommandBus)
+    Application.put_env(:serviceradar_web_ng, :software_tab_test_pid, self())
+
+    on_exit(fn ->
+      Application.delete_env(:serviceradar_web_ng, :endpoint_inventory_command_bus)
+      Application.delete_env(:serviceradar_web_ng, :software_tab_test_pid)
+    end)
+
+    %{conn: log_in_user(conn, AshTestHelpers.admin_user_fixture()), host: insert_host!()}
+  end
+
+  test "names the packages to update, most urgent first, with their vulnerabilities", ctx do
+    scan = insert_scan!(ctx.host)
+    minor = insert_package!(scan, "meadow", "1.0-1")
+    urgent = insert_package!(scan, "quartz", "2.0-1")
+    unfixed = insert_package!(scan, "tundra", "3.0-1")
+    unsure = insert_package!(scan, "cedar", "4.0-1")
+
+    insert_finding!(minor, "CVE-2099-0001", severity: "critical", fixed_version: "1.0-2")
+    # The highest of the fixed versions fixes all of them.
+    insert_finding!(urgent, "CVE-2099-0002", severity: "low", fixed_version: "2.0-9", kev: true)
+    insert_finding!(urgent, "CVE-2099-0003", severity: "medium", fixed_version: "2.0-10")
+    insert_finding!(urgent, "CVE-2099-0004", severity: "high")
+    insert_finding!(urgent, "CVE-2099-0005", status: "resolved", severity: "critical", fixed_version: "2.0-99")
+    insert_finding!(unfixed, "CVE-2099-0006", severity: "high")
+    insert_finding!(unsure, "CVE-2099-0007", assessment: "candidate", disposition: "unknown", fixed_version: "4.0-2")
+
+    view = open_tab(ctx)
+
+    assert headline(view) == "2 packages need an update, 1 of them for actively exploited vulnerabilities"
+    assert row_names(view, "updates") == ["quartz", "meadow"]
+    assert row_names(view, "no_fix") == ["tundra"]
+    assert row_names(view, "possible") == ["cedar"]
+
+    row = view |> element(row(:updates, urgent)) |> render()
+    assert row =~ "2.0-1"
+    assert row =~ "2.0-10"
+    assert row =~ "Medium"
+    assert row =~ "2 vulnerabilities"
+    assert row =~ "Actively exploited"
+
+    details = open_row(view, :updates, urgent)
+    assert details =~ "The update fixes 2 vulnerabilities. 1 vulnerability has no fix yet."
+    assert details =~ "Title of CVE-2099-0002"
+    assert details =~ "https://advisories.example.com/CVE-2099-0002"
+    assert details =~ "CVE-2099-0004"
+    refute details =~ "CVE-2099-0005"
+
+    open_row(view, :no_fix, unfixed)
+    refute has_element?(view, "#software-updates-#{urgent.ref}-details")
+  end
+
+  test "no list renders more than 20 rows", ctx do
+    scan = insert_scan!(ctx.host)
+
+    for number <- 1..45 do
+      name = "package-#{String.pad_leading("#{number}", 2, "0")}"
+      package = insert_package!(scan, name, "1.0-1")
+      if number <= 21, do: insert_finding!(package, "CVE-2099-#{1000 + number}", fixed_version: "1.0-2")
+    end
+
+    many = insert_package!(scan, "a-package", "1.0-1")
+    for number <- 1..25, do: insert_finding!(many, "CVE-2099-#{2000 + number}", severity: "critical")
+
+    view = open_tab(ctx)
+    assert length(row_names(view, "updates")) == 20
+    assert length(row_names(view, "packages")) == 20
+
+    next_page(view, "software-updates-pager")
+    assert row_names(view, "updates") == ["package-21"]
+
+    next_page(view, "software-packages-pager")
+    next_page(view, "software-packages-pager")
+    assert length(row_names(view, "packages")) == 6
+    assert has_element?(view, "#software-packages-pager button[aria-disabled='true']", "Next")
+
+    open_row(view, :no_fix, many)
+    assert vulnerability_count(view) == 20
+    next_page(view, "software-vulnerabilities-pager")
+    assert vulnerability_count(view) == 5
+
+    # Reading the software again leaves the user where they are.
+    send(view.pid, :refresh_software)
+    assert vulnerability_count(view) == 5
+    assert length(row_names(view, "packages")) == 6
+    assert row_names(view, "updates") == ["package-21"]
+  end
+
+  test "finds packages by name, source and vulnerabilities", ctx do
+    scan = insert_scan!(ctx.host)
+    quartz = insert_package!(scan, "libQuartz", "1.0-1")
+    insert_package!(scan, "quartz-tools", "1.0", "pip")
+    insert_package!(scan, "meadow", "1.0-1")
+    insert_finding!(quartz, "CVE-2099-0001", severity: "high", fixed_version: "1.0-2")
+
+    view = open_tab(ctx)
+    assert row_names(view, "packages") == ["libQuartz", "meadow", "quartz-tools"]
+
+    filter(view, %{"name" => "QUARTZ"})
+    assert row_names(view, "packages") == ["libQuartz", "quartz-tools"]
+    assert view |> element("#software-packages-count") |> render() =~ "2 of 3"
+
+    filter(view, %{"name" => "quartz", "source" => "pip"})
+    assert row_names(view, "packages") == ["quartz-tools"]
+
+    filter(view, %{"name" => "", "source" => "", "vulnerable" => "true"})
+    assert row_names(view, "packages") == ["libQuartz"]
+
+    filter(view, %{"name" => "nothing", "source" => "", "vulnerable" => "false"})
+    assert has_element?(view, "#software-packages-empty")
+
+    filter(view, %{"name" => "", "source" => "", "vulnerable" => "false"})
+    assert open_row(view, :packages, quartz) =~ "CVE-2099-0001"
+  end
+
+  test "says that nothing is checked without a vulnerability service", ctx do
+    scan = insert_scan!(ctx.host)
+    insert_package!(scan, "quartz", "1.0-1")
+
+    view = open_tab(ctx)
+    assert headline(view) == "Not checked: no vulnerability service is configured"
+    assert has_element?(view, ~s(#software-summary a[href="/settings/security/vulnerability-service"]))
+    refute has_element?(view, "#software-updates")
+
+    configure_service!()
+    insert_check!(scan, checked_at: ago(10))
+
+    view = open_tab(ctx)
+    assert headline(view) == "No known vulnerabilities in 1 package, checked 10 minutes ago"
+    assert has_element?(view, ~s(#software-summary[data-tone="good"]))
+  end
+
+  test "starts a scan, and asks this and other hosts only through the agents that may be asked", ctx do
+    scan = insert_scan!(ctx.host)
+    insert_package!(scan, "quartz", "1.0-1")
+    agent_id = scan.agent_id
+    view = open_tab(ctx)
+
+    view |> element("#software-scan") |> render_click()
+    assert_receive {:scan, ^agent_id}
+    assert has_element?(view, "#software-scan[disabled]")
+    send(view.pid, {:command_result, result("command-1", false, "The scanner is busy")})
+    assert view |> element("#software-scan-state") |> render() =~ "The scanner is busy"
+
+    render_submit(view, "software_ask_host", %{
+      "software_ask_host" => %{"name" => "quartz", "agent_id" => "agent-other"}
+    })
+
+    assert_receive {:ask, ^agent_id, %{name: "quartz"}}
+
+    packages = for number <- 1..25, do: %{"name" => "quartz", "version" => "#{number}.0"}
+    answer = %{"matched" => true, "count" => 25, "packages" => packages, "freshness" => %{"verdict" => "stale"}}
+    send(view.pid, {:command_result, "command-1" |> result(true, nil) |> Map.put(:payload, answer)})
+
+    html = view |> element("#software-host-answer") |> render()
+    assert html =~ "25 packages match, the first 20 are shown."
+    refute html =~ "21.0"
+    assert html =~ "out of date"
+
+    view
+    |> form("#software-ask-hosts", %{
+      "software_ask_hosts" => %{"name" => "quartz", "hosts" => "selected", "agent_ids" => "agent-1, agent-2"}
+    })
+    |> render_submit()
+
+    assert_receive {:ask_hosts, ["agent-1", "agent-2"], %{name: "quartz"}}
+    render_async(view)
+
+    html = view |> element("#software-hosts-answer") |> render()
+    assert html =~ "Installed on 25 of 26 hosts that answered. 30 were asked."
+    assert html =~ "agent-20"
+    refute html =~ "agent-21"
+  end
+
+  test "a viewer reads the tab but cannot ask or scan", ctx do
+    scan = insert_scan!(ctx.host)
+    insert_package!(scan, "quartz", "1.0-1")
+    view = open_tab(%{ctx | conn: log_in_user(build_conn(), AshTestHelpers.user_fixture())})
+
+    assert row_names(view, "packages") == ["quartz"]
+    for id <- ~w(software-scan software-ask-host software-ask-hosts), do: refute(has_element?(view, "##{id}"))
+
+    render_click(view, "software_scan", %{})
+    render_submit(view, "software_ask_host", %{"software_ask_host" => %{"name" => "quartz"}})
+    render_submit(view, "software_ask_hosts", %{"software_ask_hosts" => %{"name" => "quartz"}})
+    refute_received {:scan, _agent_id}
+    refute_received {:ask, _agent_id, _predicate}
+    refute_received {:ask_hosts, _agent_ids, _predicate}
+  end
+
+  defp open_tab(%{conn: conn, host: host}) do
+    {:ok, view, _html} = live(conn, ~p"/devices/#{host}?tab=software")
+    view
+  end
+
+  defp headline(view), do: view |> text("#software-headline") |> hd()
+
+  defp row_names(view, list), do: text(view, "#software-#{list} > ul > li > button > span > span:first-child")
+
+  defp text(view, selector) do
+    view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query(selector) |> Enum.map(&String.trim(LazyHTML.text(&1)))
+  end
+
+  defp row(:packages, package), do: "#software-packages-#{package.id}"
+  defp row(list, package), do: "#software-#{list}-#{package.ref}"
+
+  defp open_row(view, list, package) do
+    view |> element(row(list, package) <> " > button") |> render_click()
+    view |> element(row(list, package) <> "-details") |> render()
+  end
+
+  defp next_page(view, pager), do: view |> element("##{pager} button", "Next") |> render_click()
+
+  defp vulnerability_count(view), do: view |> text(~s([data-testid="software-vulnerabilities"] > ul > li)) |> length()
+
+  defp filter(view, params), do: view |> form("#software-filter", %{"software_filter" => params}) |> render_change()
+
+  defp result(command_id, success, message) do
+    %{
+      command_type: "endpoint_inventory.cache_query",
+      command_id: command_id,
+      success: success,
+      message: message
+    }
+  end
+
+  defp ago(minutes), do: NaiveDateTime.add(NaiveDateTime.utc_now(), -minutes, :minute)
+
+  defp insert_host! do
+    uid = "sr:software-tab-#{System.unique_integer([:positive])}"
+    agent_id = "agent-#{uid}"
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+
+    insert!("ocsf_devices", %{
+      uid: uid,
+      type_id: 0,
+      hostname: "host01.example.com",
+      agent_id: agent_id,
+      is_available: true,
+      first_seen_time: now,
+      last_seen_time: now
+    })
+
+    insert!("ocsf_agents", %{
+      uid: agent_id,
+      name: agent_id,
+      type_id: 0,
+      device_uid: uid,
+      capabilities: ["endpoint_inventory"],
+      status: "connected",
+      is_healthy: true,
+      first_seen_time: now,
+      last_seen_time: now,
+      created_time: now,
+      modified_time: now
+    })
+
+    uid
+  end
+
+  defp insert_scan!(host) do
+    scan = %{id: Ecto.UUID.generate(), device_uid: host, agent_id: "agent-#{host}"}
+
+    insert!("endpoint_inventory_scans", %{
+      id: Ecto.UUID.dump!(scan.id),
+      device_uid: host,
+      agent_id: scan.agent_id,
+      scan_id: Ecto.UUID.generate(),
+      collector_name: "fixture-scanner",
+      state: "scanned",
+      coverage_state: "complete",
+      package_count: 0,
+      current: true,
+      last_successful_scan_at: ago(5),
+      last_scan_at: ago(5)
+    })
+
+    scan
+  end
+
+  defp insert_package!(scan, name, version, source \\ "dpkg") do
+    package = %{
+      id: Ecto.UUID.generate(),
+      ref: Ecto.UUID.generate(),
+      host: scan.device_uid,
+      name: name,
+      version: version
+    }
+
+    purl = "pkg:deb/debian/#{name}@#{version}"
+    shared = %{name: name, version: version, package_manager: source, purl_canonical: purl}
+
+    insert!(
+      "endpoint_packages",
+      Map.merge(shared, %{id: Ecto.UUID.dump!(package.ref), coordinate_key: "#{purl}:#{package.ref}"})
+    )
+
+    insert!(
+      "endpoint_inventory_packages",
+      Map.merge(shared, %{
+        id: Ecto.UUID.dump!(package.id),
+        scan_ref: Ecto.UUID.dump!(scan.id),
+        endpoint_package_ref: Ecto.UUID.dump!(package.ref),
+        device_uid: scan.device_uid,
+        agent_id: scan.agent_id,
+        current: true
+      })
+    )
+
+    package
+  end
+
+  defp insert_finding!(package, id, fields) do
+    now = NaiveDateTime.utc_now()
+
+    insert!(
+      "endpoint_vulnerability_assessments",
+      Map.merge(
+        %{
+          device_uid: package.host,
+          package_identity_key: package.ref,
+          endpoint_package_ref: Ecto.UUID.dump!(package.ref),
+          cve_id: id,
+          status: "active",
+          assessment: "confirmed",
+          disposition: "affected",
+          applicability_reason: "fixture",
+          package_name: package.name,
+          installed_version: package.version,
+          evidence: %{"title" => "Title of #{id}", "url" => "https://advisories.example.com/#{id}"},
+          first_seen_at: now,
+          last_seen_at: now
+        },
+        Map.new(fields)
+      )
+    )
+  end
+
+  defp configure_service! do
+    secret = Ecto.UUID.bingenerate()
+
+    insert!("network_credential_secrets", %{
+      id: secret,
+      name: "Fixture #{Ecto.UUID.generate()}",
+      provider: "vulnerability-service",
+      credential_kind: "api_token"
+    })
+
+    Repo.update_all(
+      "vulnerability_service_settings",
+      [
+        set: [address: "https://vulnerabilities.example.com", api_key_secret_id: secret, last_contact_at: ago(1)]
+      ],
+      prefix: "platform"
+    )
+  end
+
+  defp insert_check!(scan, fields) do
+    set =
+      "endpoint_package_sets"
+      |> Repo.insert_all([%{hash: :crypto.strong_rand_bytes(32), ordinals: [1]}], prefix: "platform", returning: [:id])
+      |> elem(1)
+      |> hd()
+
+    check = Ecto.UUID.bingenerate()
+
+    insert!(
+      "vulnerability_package_checks",
+      Map.merge(
+        %{
+          id: check,
+          package_set_ref: set.id,
+          platform_hash: :crypto.strong_rand_bytes(32),
+          platform: %{},
+          coverage: @complete
+        },
+        Map.new(fields)
+      )
+    )
+
+    insert!("vulnerability_scan_checks", %{
+      scan_ref: Ecto.UUID.dump!(scan.id),
+      device_uid: scan.device_uid,
+      check_ref: check
+    })
+  end
+
+  defp insert!(table, row), do: {1, _rows} = Repo.insert_all(table, [row], prefix: "platform")
+end

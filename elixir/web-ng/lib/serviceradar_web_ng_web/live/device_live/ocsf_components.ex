@@ -5,13 +5,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.OcsfComponents do
 
   import ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents, only: [metadata_lookup: 2]
 
-  alias ServiceRadar.Inventory.EndpointVulnerabilityAssessment
   # ---------------------------------------------------------------------------
   # OCSF Information Section (OS, Hardware, Network, Compliance)
   # ---------------------------------------------------------------------------
 
   attr(:device_row, :map, required: true)
-  attr(:vulnerability_assessments, :any, default: %{})
+  attr(:vulnerability_score, :integer, default: nil, doc: "The score of the known vulnerabilities, 0 to 100")
 
   def ocsf_info_section(assigns) do
     assigns = assign_ocsf_info(assigns)
@@ -42,7 +41,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.OcsfComponents do
           metadata_first_value(metadata, ["armis_risk_score", "risk_score"])
       )
 
-    vuln_score = vulnerability_risk_score(assigns[:vulnerability_assessments] || %{})
+    vuln_score = assigns[:vulnerability_score]
 
     risk_score =
       cond do
@@ -340,58 +339,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.OcsfComponents do
     end
   end
 
-  defp vulnerability_risk_score(assessment_pages) do
-    assessment_pages
-    |> actionable_assessments()
-    |> Enum.map(&vulnerability_finding/1)
-    |> ServiceRadar.Inventory.EndpointInventoryVulnerabilityScore.compute()
-    |> Map.get(:score)
-    |> case do
-      score when is_integer(score) and score > 0 -> score
-      _ -> nil
-    end
-  end
-
-  defp actionable_assessments(%{} = pages) do
-    pages
-    |> Map.get(:confirmed, Map.get(pages, "confirmed", %{}))
-    |> case do
-      %{rows: rows} -> rows
-      %{"rows" => rows} -> rows
-      rows when is_list(rows) -> rows
-      _ -> []
-    end
-    |> Enum.filter(&EndpointVulnerabilityAssessment.actionable?/1)
-  end
-
-  defp actionable_assessments(assessments) when is_list(assessments) do
-    Enum.filter(assessments, &EndpointVulnerabilityAssessment.actionable?/1)
-  end
-
-  defp actionable_assessments(_assessment_pages), do: []
-
   defp vulnerability_risk_level(score) do
     {_id, label} = ServiceRadar.Inventory.DeviceRiskReducer.risk_level_for_score(score)
     label
   end
-
-  defp vulnerability_finding(match) when is_map(match) do
-    metadata = Map.get(match, :metadata) || Map.get(match, "metadata") || %{}
-
-    cwes =
-      Map.get(match, :cwes) || Map.get(metadata, "cwes") || Map.get(metadata, :cwes) || []
-
-    %{
-      cve_id: Map.get(match, :cve_id) || Map.get(match, "cve_id"),
-      cvss: Map.get(match, :cvss_score) || Map.get(match, "cvss_score"),
-      kev: Map.get(match, :kev) || Map.get(match, "kev"),
-      exploit: Map.get(match, :exploit_available) || Map.get(match, "exploit_available"),
-      cwes: List.wrap(cwes),
-      package: Map.get(match, :package_name) || Map.get(match, "package_name")
-    }
-  end
-
-  defp vulnerability_finding(_match), do: %{}
 
   defp risk_level_from_score(nil), do: nil
 
