@@ -61,8 +61,7 @@ with `--set` or `-f` still wins, including an old `global.imageTag`.
 images. If the first command shows `expectedVersion` or other copied chart
 defaults, drop the reuse flag and upgrade with your site values file instead
 (`-f my-values.yaml --set webNg.mcpEnabled="true"`). Plain `--reuse-values`
-keeps the previous chart's defaults, including its
-`core.migrations.expectedVersion`, which then drifts from the images. For a
+keeps the previous chart's defaults, which then drift from the images. For a
 one- or two-service image pin, keep using `image.digests.*` (digests of the
 `v<chart-version>` images) as usual.
 

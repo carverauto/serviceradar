@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
-"""Drift guard for the `wait-migrations` init container's schema-version check.
+"""Behaviour of the `wait-migrations` init container's schema check.
 
-web-ng's init container used to accept any database that merely *had* a
-platform.schema_migrations table. That passes against a schema left behind by a
-skipped migration hook -- `helm upgrade --no-hooks` skips
-serviceradar-core-migrations, which is a pre-upgrade hook -- so web-ng would
-start, fail on tables its release expects, and the operator would see an OOM or
-a crashloop instead of "your schema is stale".
+The init container runs from the tools image, which lists every migration of
+the commit it was built from. It must hold core and web-ng back until the
+database records all of them: a schema left behind by a skipped migration hook
+(`helm upgrade --no-hooks` skips serviceradar-core-migrations, a pre-upgrade
+hook) otherwise surfaces as an OOM or a crashloop instead of "your schema is
+stale".
 
-The init container now compares the applied high-water mark against
-core.migrations.expectedVersion. That value is only meaningful while it tracks
-the migrations actually shipped, which is what this test enforces.
-
-//rust/integration-db does the same comparison for the test-database template
-(see the :migrations filegroup comment in
-elixir/serviceradar_core/BUILD.bazel); this is the chart-side counterpart.
+These tests run the rendered script against the list taken out of the image
+layer, at the path the chart names, so the chart and the image cannot drift.
 """
 
 from pathlib import Path
@@ -25,6 +20,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -48,30 +44,38 @@ def _repo_root() -> Path:
 
 REPO_ROOT = _repo_root()
 CHART_DIR = REPO_ROOT / "helm" / "serviceradar"
-VALUES = CHART_DIR / "values.yaml"
+SHIPPED_LAYER = REPO_ROOT / "docker" / "images" / "schema_migrations_layer.tar"
 MIGRATIONS_DIR = (
     REPO_ROOT / "elixir" / "serviceradar_core" / "priv" / "repo" / "migrations"
 )
 
 VERSION_RE = re.compile(r"^(\d{14})_")
+PINNED = "20200102030405"
 
 
-def newest_migration_version() -> str:
+def repository_migration_versions() -> list[int]:
     versions = sorted(
-        match.group(1)
+        int(match.group(1))
         for path in MIGRATIONS_DIR.glob("*.exs")
         if (match := VERSION_RE.match(path.name))
     )
     if not versions:
         raise AssertionError(f"no migrations found under {MIGRATIONS_DIR}")
-    return versions[-1]
+    return versions
 
 
-class MigrationsExpectedVersionTest(unittest.TestCase):
+def shipped_list(path: str) -> str:
+    """The file the tools image carries at an absolute path."""
+    with tarfile.open(SHIPPED_LAYER) as layer:
+        for member in layer.getmembers():
+            if member.isfile() and member.name.lstrip("./") == path.lstrip("/"):
+                return layer.extractfile(member).read().decode("utf-8")
+    raise AssertionError(f"the tools image layer has no {path}")
+
+
+class WaitMigrationsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with VALUES.open(encoding="utf-8") as values:
-            cls.expected = yaml.safe_load(values)["core"]["migrations"]["expectedVersion"]
         cls.rendered = cls.render_init_containers()
 
     @classmethod
@@ -112,7 +116,8 @@ class MigrationsExpectedVersionTest(unittest.TestCase):
                     }
                     for name, template, kind, overrides in (
                         ("default", "templates/web.yaml", "Deployment", {}),
-                        ("empty", "templates/web.yaml", "Deployment", {"core.migrations.expectedVersion": ""}),
+                        ("pinned", "templates/web.yaml", "Deployment", {"core.migrations.expectedVersion": PINNED}),
+                        ("any", "templates/web.yaml", "Deployment", {"core.migrations.expectedVersion": "0"}),
                         ("core_default", "templates/core.yaml", "Deployment", {}),
                         ("migrations_job", "templates/core-migrations-job.yaml", "Job", {}),
                     )
@@ -140,7 +145,8 @@ class MigrationsExpectedVersionTest(unittest.TestCase):
             containers = {}
             for name, expected_container in (
                 ("default", "wait-migrations"),
-                ("empty", "wait-migrations"),
+                ("pinned", "wait-migrations"),
+                ("any", "wait-migrations"),
                 ("core_default", "wait-migrations"),
                 ("migrations_job", "wait-for-cnpg"),
             ):
@@ -158,19 +164,6 @@ class MigrationsExpectedVersionTest(unittest.TestCase):
                     )
                 containers[name] = matching[0]
             return containers
-
-    def test_expected_version_matches_newest_shipped_migration(self):
-        self.assertEqual(
-            self.expected,
-            newest_migration_version(),
-            "core.migrations.expectedVersion must match the newest shipped migration",
-        )
-        for key in ("default", "core_default"):
-            env = {
-                entry["name"]: entry.get("value")
-                for entry in self.rendered[key]["env"]
-            }
-            self.assertEqual(env["MIGRATIONS_EXPECTED_VERSION"], self.expected)
 
     def test_wait_for_cnpg_init_container_gates_on_ca_and_postgres(self):
         container = self.rendered["migrations_job"]
@@ -233,7 +226,7 @@ class MigrationsExpectedVersionTest(unittest.TestCase):
             self.assertEqual(missing_ca.returncode, 1, missing_ca.stdout + missing_ca.stderr)
             self.assertIn("Waiting for CNPG CA certificate", missing_ca.stdout)
 
-    def run_guard(self, container, applied):
+    def run_guard(self, container, applied, shipped=None):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as tmp:
             directory = Path(tmp)
             database = directory / "schema.sqlite"
@@ -268,7 +261,11 @@ class MigrationsExpectedVersionTest(unittest.TestCase):
                     env[entry["name"]] = entry["value"]
                 else:
                     env[entry["name"]] = "synthetic-test-value"
+            shipped_file = directory / "schema-migrations"
+            if shipped is not None:
+                shipped_file.write_text(shipped, encoding="utf-8")
             env.update(
+                MIGRATIONS_SHIPPED_FILE=str(shipped_file),
                 PATH=str(directory) + os.pathsep + os.defpath,
                 PROBE_DATABASE=str(database),
                 PROBE_LOG=str(directory / "queries.jsonl"),
@@ -286,32 +283,49 @@ class MigrationsExpectedVersionTest(unittest.TestCase):
             )
             return result
 
-    def test_rendered_guard_exit_status(self):
-        newest = int(newest_migration_version())
-        cases = (
-            ("default", [newest - 1], 1, "schema is stale"),
-            ("default", [newest - 1, newest], 0, "Migrations current"),
-            ("default", [newest + 1], 0, "Migrations current"),
-            ("default", [], 1, "schema is stale"),
-            ("default", None, 1, "schema_migrations unreadable"),
-            ("empty", [1], 0, "Migrations current"),
-            ("empty", [], 0, "Migrations current"),
-            ("empty", None, 1, "schema_migrations unreadable"),
-        )
-        empty_env = {
-            entry["name"]: entry.get("value")
-            for entry in self.rendered["empty"]["env"]
-        }
-        self.assertEqual(empty_env["MIGRATIONS_EXPECTED_VERSION"], "")
-        for name, applied, status, message in cases:
-            with self.subTest(expected=name, applied=applied):
-                result = self.run_guard(self.rendered[name], applied)
-                output = result.stdout + result.stderr
-                self.assertEqual(result.returncode, status, output)
-                self.assertIn(message, output)
-                if message == "schema is stale":
+    def assert_guard(self, name, applied, shipped, status, message):
+        result = self.run_guard(self.rendered[name], applied, shipped)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, status, output)
+        self.assertIn(message, output)
+        return result
+
+    def test_default_guard_requires_every_migration_the_image_lists(self):
+        for name in ("default", "core_default"):
+            env = {entry["name"]: entry.get("value") for entry in self.rendered[name]["env"]}
+            shipped = shipped_list(env["MIGRATIONS_SHIPPED_FILE"])
+            versions = repository_migration_versions()
+            with self.subTest(name, case="complete"):
+                self.assert_guard(name, versions, shipped, 0, "Migrations current")
+            with self.subTest(name, case="database ahead of the image"):
+                self.assert_guard(name, [*versions, versions[-1] + 1], shipped, 0, "Migrations current")
+            # A release can ship a migration older than the newest one already applied.
+            for missing in (versions[-1], versions[len(versions) // 2]):
+                with self.subTest(name, missing=missing):
+                    applied = [version for version in versions if version != missing]
+                    result = self.assert_guard(name, applied, shipped, 1, "schema is stale")
+                    self.assertIn(f"first missing={missing}", result.stderr)
                     self.assertIn("--no-hooks", result.stderr)
-                    self.assertIn(f"expected={newest}", result.stderr)
+            with self.subTest(name, case="empty ledger"):
+                self.assert_guard(name, [], shipped, 1, "schema is stale")
+            with self.subTest(name, case="no ledger"):
+                self.assert_guard(name, None, shipped, 1, "schema_migrations unreadable")
+
+    def test_explicit_version_and_unlisted_image_compare_the_newest_applied(self):
+        pinned = int(PINNED)
+        shipped = f"{pinned}\n{pinned + 1}\n"
+        cases = (
+            ("pinned", [pinned - 1], shipped, 1, "schema is stale"),
+            ("pinned", [pinned], shipped, 0, "Migrations current"),
+            ("any", [1], shipped, 0, "Migrations current"),
+            ("any", None, shipped, 1, "schema_migrations unreadable"),
+            # A tools image that predates the list.
+            ("default", [1], None, 0, "this image lists no migrations"),
+            ("default", None, None, 1, "schema_migrations unreadable"),
+        )
+        for name, applied, listed, status, message in cases:
+            with self.subTest(name, applied=applied, listed=listed is not None):
+                self.assert_guard(name, applied, listed, status, message)
 
 
 if __name__ == "__main__":

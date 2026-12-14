@@ -38,8 +38,8 @@ for a signed test build. Check the cluster context, the deployed images and
 the current revision of `demo/prod-release` before starting. The
 [signed test build handoff](RELEASE_PUBLISHING.md#signed-test-builds-before-a-release)
 describes which digests to change, the sole exception for advancing an older
-effective `core.migrations.expectedVersion` guard (whether from an existing pin
-or the deployment branch's chart default), running `scripts/preflight-demo-pin.py`,
+effective `core.migrations.expectedVersion` guard (from an existing pin, the
+deployment branch's chart default, or that branch's newest migration), running `scripts/preflight-demo-pin.py`,
 and how to verify the rollout.
 
 Keep the `values-demo.yaml` overlay and the existing chart version. The overlay
@@ -942,18 +942,17 @@ a version, a `defmodule` name, or identical bytes, and the message names every
 file. A push of `staging` compares that commit with itself: a clean tree
 passes, and a duplicate that has just landed fails.
 
-Helm `core.migrations.expectedVersion` tracks the newest migration version.
-`//helm/serviceradar:migrations_expected_version_test` checks that value;
-it does not update the chart. The author must update the chart value when
-changing the newest migration version. See `protected_paths` in
-`.no-mistakes.yaml` for the automatic gate commit restrictions.
+A new migration needs no chart change. The build lists the shipped migrations
+in the tools image, and the chart's `wait-migrations` init container holds core
+and web-ng back until the database has all of them. Leave
+`core.migrations.expectedVersion` empty in `values.yaml`.
+`//helm/serviceradar:wait_migrations_test` covers the check.
 
 ### Recovery when two versions already landed
 
 Keep the file that merged first. A database may already have recorded that
 version. Rename each later file to a free UTC timestamp, preserving the order
 those later files had relative to each other. Leave the file body unchanged.
-Bump `core.migrations.expectedVersion` only when the newest version changed.
 Leave a migration that has already been applied on its recorded version.
 
 ## Why the schema baseline cannot be replayed

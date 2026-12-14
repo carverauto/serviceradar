@@ -37,8 +37,8 @@ To deliberately replace a component image, set its `image.digests.<service>` to
 the desired digest. Changing its tag alone does not override a packaged digest;
 clear that specific digest explicitly when a development tag override is intended.
 Leave `global.imageTag` unset; if you do set it, it must be `v<chart-version>`,
-or the core migrations `expectedVersion` and the templates drift from the
-images. To upgrade, rerun the same command with the new `--version`.
+or the templates drift from the images. To upgrade, rerun the same command with
+the new `--version`.
 
 ### From Repository Checkout (Development)
 
@@ -57,9 +57,8 @@ helm upgrade --install serviceradar ./helm/serviceradar \
   --set global.imagePullPolicy="Always"
 ```
 
-`latest` is not tied to the checkout's chart version, so the migrations
-`expectedVersion` and templates can drift from the images. Never use it for an
-operator install.
+`latest` is not tied to the checkout's chart version, so the templates can
+drift from the images. Never use it for an operator install.
 
 ### Hosted Tenant Runtime Baseline
 

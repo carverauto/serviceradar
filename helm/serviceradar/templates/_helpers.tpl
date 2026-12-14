@@ -958,7 +958,9 @@ true
 
 {{/*
 Init container that blocks workload startup until platform.schema_migrations
-reaches core.migrations.expectedVersion. Shared by web-ng and core so neither
+records every migration this release ships. The list of migrations is a file in
+the tools image, built from the same commit as the application images, so no
+chart value has to name the newest one. Shared by web-ng and core so neither
 starts against an unmigrated or half-migrated CNPG database during a fresh
 `helm install --wait` or an upgrade.
 */}}
@@ -975,6 +977,8 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
   env:
   - name: MIGRATIONS_EXPECTED_VERSION
     value: {{ default "" $migrationVals.expectedVersion | quote }}
+  - name: MIGRATIONS_SHIPPED_FILE
+    value: /usr/local/share/serviceradar/schema-migrations
   - name: CNPG_HOST
     value: {{ include "serviceradar.cnpgDirectHost" . | quote }}
   - name: CNPG_PORT
@@ -1017,20 +1021,35 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
     # table is there, not that it is CURRENT -- a schema left behind by a
     # skipped migration hook (helm upgrade --no-hooks) passes it happily
     # and web-ng then boots against tables its release expects but the
-    # database does not have. Compare the applied high-water mark against
-    # the newest migration this chart revision ships instead.
+    # database does not have. Require every migration listed in this image
+    # instead. An explicit core.migrations.expectedVersion replaces the list
+    # with a comparison against the applied high-water mark.
+    #
+    # Postgres does the comparing: versions are 14-digit timestamps, which is
+    # not something to hand to `test -ge` in whatever /bin/sh this image ships.
     EXPECTED="${MIGRATIONS_EXPECTED_VERSION:-}"
     if [ -n "${EXPECTED}" ]; then
-      echo "Waiting for platform schema migrations (expecting >= ${EXPECTED})..."
-      # Postgres does the comparison: version is a bigint and these are
-      # 14-digit timestamps, which is not something to hand to `test -ge`
-      # in whatever /bin/sh the tools image ships.
+      WANTED="version ${EXPECTED} or newer"
       PROBE="SELECT COALESCE(MAX(version), 0), (COALESCE(MAX(version), 0) >= ${EXPECTED}) FROM platform.schema_migrations"
+      BEHIND="newest applied"
+    elif [ -s "${MIGRATIONS_SHIPPED_FILE}" ]; then
+      SHIPPED=""
+      COUNT=0
+      while read -r VERSION; do
+        SHIPPED="${SHIPPED}${SHIPPED:+,}(${VERSION})"
+        COUNT=$((COUNT + 1))
+      done < "${MIGRATIONS_SHIPPED_FILE}"
+      WANTED="all ${COUNT} shipped migrations"
+      PROBE="WITH shipped(version) AS (VALUES ${SHIPPED}) SELECT COALESCE(MIN(version), 0), COUNT(*) = 0 FROM shipped WHERE version NOT IN (SELECT version FROM platform.schema_migrations)"
+      BEHIND="first missing"
     else
-      echo "Waiting for platform schema migrations (version check disabled)..."
+      # A tools image older than this chart has no list to compare against.
+      WANTED="any version; this image lists no migrations"
       PROBE="SELECT COALESCE(MAX(version), 0), TRUE FROM platform.schema_migrations"
+      BEHIND="newest applied"
     fi
-    APPLIED=""
+    echo "Waiting for platform schema migrations (expecting ${WANTED})..."
+    FOUND=""
     for i in $(seq 1 120); do
       # Unset on a failed probe so a mid-loop outage cannot leave a stale
       # value in the timeout message below.
@@ -1038,12 +1057,12 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
       RESULT=$(psql -h "${CNPG_HOST}" -p "${CNPG_PORT:-5432}" -U "${CNPG_USERNAME}" -d "${CNPG_DATABASE}" -tAc "${PROBE}" 2>/dev/null) || true
       case "${RESULT}" in
         *"|t")
-          echo "Migrations current (applied=${RESULT%%|*}, expected=${EXPECTED:-any})."
+          echo "Migrations current (${WANTED})."
           exit 0
           ;;
         *"|f")
-          APPLIED="${RESULT%%|*}"
-          echo "Schema is behind: applied=${APPLIED}, expected=${EXPECTED} ($i/120)"
+          FOUND="${RESULT%%|*}"
+          echo "Schema is behind: ${BEHIND}=${FOUND}, expecting ${WANTED} ($i/120)"
           ;;
         *)
           echo "Waiting for migrations... ($i/120)"
@@ -1051,8 +1070,8 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
       esac
       sleep 2
     done
-    if [ -n "${APPLIED}" ]; then
-      echo "Timed out: schema is stale (applied=${APPLIED}, expected=${EXPECTED}). The" >&2
+    if [ -n "${FOUND}" ]; then
+      echo "Timed out: schema is stale (${BEHIND}=${FOUND}, expecting ${WANTED}). The" >&2
       echo "serviceradar-core-migrations Job did not run or did not finish -- a" >&2
       echo "'helm upgrade --no-hooks' skips it, since it is a pre-upgrade hook." >&2
     else
