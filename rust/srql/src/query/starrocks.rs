@@ -1677,7 +1677,7 @@ fn group_alias(col: &str) -> String {
         "duration" => "duration_bucket".to_string(),
         // `partition` is reserved in StarRocks and cannot stand as a bare alias.
         "partition" => "flow_partition".to_string(),
-        other if other.starts_with("time:") => "bucket".to_string(),
+        other if time_group_duration(other).is_some() => "bucket".to_string(),
         other => other.to_string(),
     }
 }
@@ -6586,17 +6586,25 @@ AND milliseconds_diff({home}, start_time) > 0)"
             "{sql}"
         );
 
-        let by_group = translate(
-            &plan("in:logs time:last_1h stats:\"count(*) as total by service\" sort:service:asc"),
-            "serviceradar",
-            None,
-        )
-        .expect("sorted by the group")
-        .sql;
-        assert!(
-            by_group.contains("ORDER BY service_name ASC NULLS LAST"),
-            "{by_group}"
-        );
+        for (group, sort, expected) in [
+            (
+                "service",
+                "sort:service:asc",
+                "ORDER BY service_name ASC NULLS LAST",
+            ),
+            (
+                "TIME:1h",
+                "sort:bucket:asc",
+                "ORDER BY bucket ASC NULLS LAST",
+            ),
+        ] {
+            let query =
+                format!("in:logs time:last_1h stats:\"count(*) as total by {group}\" {sort}");
+            let sql = translate(&plan(&query), "serviceradar", None)
+                .expect(&query)
+                .sql;
+            assert!(sql.contains(expected), "{query}: {sql}");
+        }
     }
 
     #[test]
