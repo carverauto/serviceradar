@@ -1,19 +1,19 @@
 ## 1. Storage, matching and Debian
 
 - [ ] 1.1 Add `distro_security_packages` and its loader: validate first, apply in one transaction, write only changed records
-- [ ] 1.2 Add the table of sources and decide packages from records (design D3)
+- [ ] 1.2 Add the table of sources and decide packages from records; NVD never confirms a package that has its own source (design D3)
 - [ ] 1.3 Build the lookup key from the record's normalized identity for every package a source decides for, and queue the devices with changed records in the load's transaction
 - [ ] 1.4 Add the Debian feed and the rules in design D4
 - [ ] 1.5 Turn the feeds on by default without changing a row an operator edited; add their hosts to the chart's egress allowlist
 - [ ] 1.6 Test that a second run over the same export writes nothing
-- [ ] 1.7 Keep releases that are missing from an export, and reject a release that shrank too much unless the operator uses the override
+- [ ] 1.7 Keep releases that are missing from an export, and reject an empty export or a release that shrank too much unless the operator uses the override
 
 ## 2. RPM distributions
 
 - [ ] 2.1 Add rpm version ordering, tested with rpm's own published cases
-- [ ] 2.2 Derive the rpm identity: namespace, major release (CentOS Linux 6 to 8 as Red Hat), epoch and stream
+- [ ] 2.2 Derive the rpm identity: namespace, major release (CentOS Linux 6 to 8 as Red Hat), epoch, and whether it comes from a module
 - [ ] 2.3 Add the OSV archive reader and the AlmaLinux, Rocky Linux, RHEL and Azure Linux feeds
-- [ ] 2.4 Store rpm ranges and choose among them (design D5)
+- [ ] 2.4 Store rpm ranges, with and without a fix, and choose among them by module, stream and minor release (design D5)
 - [ ] 2.5 Add SUSE and openSUSE
 
 ## 3. Alpine
@@ -30,15 +30,16 @@
 
 - [ ] 5.1 Report the macOS version and build, Homebrew packages and applications from the agent
 - [ ] 5.2 Add the SOFA feed and decide the macOS version with it
-- [ ] 5.3 Match Homebrew packages and applications with NVD through the scanner's product mapping
+- [ ] 5.3 Match Homebrew packages and applications with NVD through the scanner's product mapping; a product guessed from the name gives a candidate at most
 - [ ] 5.4 Test on a real Mac that is behind on updates and on one that is current
 
 ## 6. Linux kernel
 
 - [ ] 6.1 Report the running kernel release, and the Ubuntu base version of Proxmox kernels, from the agent
-- [ ] 6.2 Report kernel findings for the running kernel only, and say when a restart is needed
-- [ ] 6.3 Decide Proxmox VE kernels with Ubuntu's data for their base version
-- [ ] 6.4 Enable `os/kernel/vmlinuz`, add the OSV `Linux` feed, and decide kernels that no installed package provides
+- [ ] 6.2 Include the version in the inventory delta key in the agent and in core, so that several versions of one package are kept
+- [ ] 6.3 Report kernel findings for the running kernel only, treat several installed versions as no conflict, and say when a restart is needed
+- [ ] 6.4 Add the table of kernel series and Ubuntu releases, and decide Proxmox VE kernels and build their lookup key with it
+- [ ] 6.5 Enable `os/kernel/vmlinuz`, add the OSV `Linux` feed, and decide kernels that no installed package provides
 
 ## 7. Software tab and feeds page
 
@@ -50,10 +51,10 @@
 
 - [ ] 8.1 Accept any scanner reader by name in `scalibr_plugins`
 - [ ] 8.2 Run the `os-duplicate` annotators and leave marked libraries out
-- [ ] 8.3 Report the paths of each library
+- [ ] 8.3 Report the paths of each library and version, store them on the device's inventory row, and replace user folder names unless `collect_paths` is on
 - [ ] 8.4 Report a scan that reaches the package limit as partial; today it is reported as failed
-- [ ] 8.5 Add the OSV feeds, version orderings and name normalization of the application ecosystems, and keep advisories without a CVE under their own id
-- [ ] 8.6 Decide libraries with several installed versions and name the vulnerable versions and paths in the finding
+- [ ] 8.5 Add the OSV feeds, version orderings and name normalization of the application ecosystems, keep advisories without a CVE under their own id, and merge advisories for the same problem
+- [ ] 8.6 Decide each installed version of a library, without a version conflict, and name the vulnerable versions and paths in the finding
 - [ ] 8.7 Measure scan time, CPU and memory on a host with many Node.js and Java files
 - [ ] 8.8 After 8.7, turn on the readers of design D12 by default
 

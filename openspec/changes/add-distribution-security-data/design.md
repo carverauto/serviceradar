@@ -67,7 +67,10 @@ A load writes only records whose content hash changed. Within a release that the
 export lists, it deletes the records that the export no longer contains. A
 release that is missing from the export keeps its last data, and that data stays
 in use while the feed completes: hosts that still run the release did not become
-safe. There is no history table: the row says what the source says now, and the
+safe. An export without any package is not a missing release: it fails the run,
+also for a source that has no releases.
+
+There is no history table: the row says what the source says now, and the
 assessment keeps its own history.
 
 A run builds and validates its records before it changes any row, and applies
@@ -91,6 +94,12 @@ binary package names. A record can only decide for a package that agrees with
 its feed's row. Two rows accept a package of another distribution: Red Hat's for
 CentOS Linux (design D5) and Ubuntu's for the Proxmox VE kernel (design D9).
 
+NVD never confirms a finding for a package that a source in this table decides
+for, also when the feed is turned off, out of date, or does not list the CVE.
+The finding then stays a candidate. Today only distribution packages have this
+protection; it now also covers Windows, macOS, kernels without a package and
+application libraries.
+
 ### D4. Debian
 
 | Export entry | Result for an installed package |
@@ -113,16 +122,28 @@ Kernel packages follow design D9.
 - The release is the major version for RHEL, AlmaLinux and Rocky Linux, and the
   full version for SUSE. RHEL repositories of one major version are merged.
 - CentOS Linux 6 to 8 uses Red Hat's data. CentOS Stream 9 and later has none.
-- **Choosing a range.** A CVE can have several ranges. They are narrowed in this
+- **Module or not.** A package from a module, which has `.module` in its release,
+  is compared only with module fixes, and any other package only with other
+  fixes. This comes before every other step.
+- **Ranges without a fix.** A range with `last_affected` affects versions up to
+  and including that version. A range with neither bound affects every version
+  from its start. One such range that covers the installed version is enough to
+  confirm it, without a fixed version.
+- **Choosing a fix.** A CVE can have several fixes. They are narrowed in this
   order:
-  1. the ranges with the highest start that is not above the installed version;
-  2. the ranges of the same module stream. The stream is read from the first two
-     parts of the version. A package from a module is compared only with module
-     fixes, and any other package only with other fixes;
-  3. the ranges of the same minor release, such as `el9_4`, if there are any.
+  1. for a module package, the fixes of its stream;
+  2. the fixes whose range has the highest start that is not above the installed
+     version;
+  3. the fixes of the same minor release, such as `el9_4`, if there are any.
 
-  The installed version must have the newest fix among the ranges that are left.
-  When no range has a matching stream, the source makes no statement.
+  The installed version must have the newest of the fixes that are left. When
+  none is left, the source makes no statement.
+- **Module streams.** No source and no scanner result names the stream, so the
+  version is the only evidence. The stream is the group of fixes whose version
+  agrees most with the installed one in its first two parts, and at least in the
+  first. For 15.4, the fix 15.6 agrees in one part and 13.9 in none, so 15.6 is
+  its stream. For PHP 8.0, a fix for 8.0 is chosen over one for 8.1. If only the
+  fix for 8.1 is listed, it decides.
 - Azure Linux uses the major version as release and source package names. Its
   fixed versions are listed without the distribution tag (such as `.azl3`), so
   the tag is left out of the comparison.
@@ -166,7 +187,9 @@ The agent reports three things:
 
 Homebrew packages and applications are decided by NVD, and only when the
 scanner's own product mapping knows their NVD product. A name alone is not
-enough evidence to confirm a finding. The NVD feed needs a credential, so they
+enough evidence to confirm a finding. Core guesses an NVD product from a few
+package names, such as `curl` and `openssl`; such a guess gives a candidate at
+most. The NVD feed needs a credential, so they
 are checked only when the operator has configured it.
 
 ### D9. Linux kernel
@@ -191,7 +214,13 @@ package provides, such as one built from kernel.org source.
 Proxmox VE is an explicit exception to the rule that one distribution's data does
 not decide for another. Proxmox publishes no security list. Its kernel is built
 from an Ubuntu kernel whose version is written in the changelog that the package
-installs. The agent reports that version. Without it, the finding stays a
+installs. The agent reports that version.
+
+The kernel is decided with Ubuntu's source package `linux` of the Ubuntu release
+that first shipped the kernel series: 5.15 is `jammy`, 6.8 is `noble`, 6.14 is
+`plucky`, and so on. This is one small table in the code. The lookup key is built
+from the same release and source package. Without the version, or when the series
+is not in the table or the release not in the data, the finding stays a
 candidate.
 
 **Which kernel counts.** The agent reports the running kernel release. A host
@@ -269,7 +298,7 @@ any scanner reader by name in the existing `scalibr_plugins` setting, which
 accepts only the three package databases today.
 
 **Data.** OSV publishes one archive for each of PyPI, npm, Maven, Go, crates.io,
-RubyGems, Packagist, NuGet, Hex, Pub, SwiftURL, Hackage, CRAN, Julia and VSCode.
+RubyGems, Packagist, NuGet, Hex, Hackage, CRAN, Julia and VSCode.
 They use the same record table. The namespace is the ecosystem and there is no
 release. Each ecosystem has its own version ordering and name normalization.
 
@@ -279,6 +308,13 @@ entry and in the finding. A MAL advisory names a malicious package: an installed
 one is confirmed with severity critical. Distribution advisories without a CVE
 are still skipped, because they are bug fix updates.
 
+**Several advisories for one problem.** An advisory is stored once for each CVE in
+its aliases, or under one id when it has none. Of advisories that name each other
+as aliases, the GHSA id is used, then the first in alphabetical order. The ranges
+and version lists of advisories with the same key are kept side by side, and a
+version is affected when one of them says so. The entry has the highest severity
+among them, so a MAL advisory always makes it critical.
+
 **Libraries from the distribution.** A library that the distribution installed,
 such as `python3-requests` on Debian, is decided only by the distribution, which
 backports fixes without changing the library's version. The scanner's
@@ -286,9 +322,26 @@ backports fixes without changing the library's version. The scanner's
 libraries out.
 
 **Several copies.** One host can have the same library several times in
-different versions. The agent reports the paths with the package. There is one
-finding per library and advisory, and it names the vulnerable versions and their
-paths. A fixed copy elsewhere does not hide a vulnerable one.
+different versions. There is one finding per library and advisory, and it names
+the vulnerable versions and their paths. A fixed copy elsewhere does not hide a
+vulnerable one.
+
+Three parts of the present pipeline assume one version per package and change:
+
+- The key that aligns packages in an inventory delta, in the agent and in core,
+  includes the version. Today the last version wins and the others are lost.
+- The agent joins the paths per package and version. Core stores them on the
+  device's inventory row, not on the shared package. The package set hash covers
+  them, so a copy that only moved is sent again.
+- Several installed versions are no conflict for rpm kernels and application
+  libraries. Today they turn every finding into a candidate. For a kernel, the
+  version of design D9 is checked; for a library, each version is.
+
+**Paths.** Paths of application libraries are always reported, because without
+them nobody can find the vulnerable copy. The user's folder name in
+`/home/<name>`, `/Users/<name>` and `C:\Users\<name>` is replaced by `*` in the
+agent unless `collect_paths` is on. The scan's redaction property says which of
+the two was done. Nothing else changes for `collect_paths`.
 
 **Limits.** The existing skip list (container storage, caches, `/proc` and so
 on), package limit, scan timeout and daily cadence apply. A scan that reaches a
@@ -308,8 +361,9 @@ limit is reported as partial, and nothing is marked resolved.
 - **Format change upstream.** A run with an unknown status or a missing required
   field is rejected, and the last complete data stays in use. So is a run in
   which a release lists more than max(100 packages, 10%) fewer packages than
-  stored. An operator who has checked the export can accept the smaller release
-  with the existing override for a contracted snapshot.
+  stored, and a run whose export has no package at all. A source without releases
+  counts as one release that is always listed. An operator who has checked the
+  export can accept it with the existing override for a contracted snapshot.
 - **Containers.** An agent in a container sees the host's running kernel but the
   container's packages. The running kernel is then decided only when its image
   package is in the scan.

@@ -38,7 +38,7 @@ affected, and 1,056 are real.
   only when the operator has configured the NVD feed.
 - Have the agent report installed application libraries (Python, Node.js, Java,
   Go, Rust, Ruby, .NET, PHP, Erlang, Elixir, Haskell, Julia and R), and load the
-  OSV data of their ecosystems.
+  OSV data of their ecosystems. Their paths are reported without user names.
 - Store one compact record per package and release that holds all its CVEs,
   instead of one row per CVE.
 - Decide each installed package with the data of its own distribution or
@@ -61,9 +61,10 @@ come last. Until then their hosts say that no security data exists.
 - Affected code: `inventory/advisory_feeds/*`,
   `inventory/endpoint_vulnerability_adjudicator.ex`,
   `inventory/endpoint_vulnerability_matcher.ex`,
-  `inventory/endpoint_package_identity.ex`, `inventory/package_versions/*`,
-  `go/pkg/scalibrinventory`, the Software tab and feeds page in web-ng, the
-  chart's default egress allowlist
+  `inventory/endpoint_package_identity.ex`,
+  `inventory/endpoint_inventory_package_set.ex`, `inventory/package_versions/*`,
+  `go/pkg/scalibrinventory`, `go/pkg/endpointinventory`, the Software tab and
+  feeds page in web-ng, the chart's default egress allowlist
 - Depends on: the dpkg source identity fix, which treats an omitted `Source`
   version as the installed version
 - Storage: under 100 MB for all Linux distribution feeds together (design D2);

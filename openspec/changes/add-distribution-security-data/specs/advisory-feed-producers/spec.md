@@ -10,13 +10,15 @@ no credential and are enabled by default:
 - the SOFA feed for macOS;
 - the OSV `Linux` ecosystem for kernels that no package provides;
 - the OSV ecosystems PyPI, npm, Maven, Go, crates.io, RubyGems, Packagist, NuGet,
-  Hex, Pub, SwiftURL, Hackage, CRAN, Julia and VSCode.
+  Hex, Hackage, CRAN, Julia and VSCode.
 
 It SHALL store one record per feed, namespace, release and package name, holding
 one entry per CVE with its status and version information. An application
 ecosystem SHALL be its own namespace without a release. A distribution advisory
 without a CVE identifier SHALL be skipped and counted. An application advisory
-without one SHALL be kept under its own identifier.
+without one SHALL be kept under its own identifier. Application advisories for
+the same CVE, or that name each other as aliases, SHALL be one entry that keeps
+the ranges and version lists of all of them.
 
 #### Scenario: Operator disabled a feed
 
@@ -48,6 +50,19 @@ without one SHALL be kept under its own identifier.
 - **GIVEN** a PyPI advisory that has a GHSA identifier and no CVE
 - **WHEN** the feed runs
 - **THEN** the package's record SHALL contain an entry with the GHSA identifier
+
+#### Scenario: Two advisories describe one problem
+
+- **GIVEN** a PYSEC and a GHSA advisory for one package that name each other as aliases, have no CVE, and list different affected ranges
+- **WHEN** the feed runs
+- **THEN** the record SHALL contain one entry with the GHSA identifier
+- **AND** a version inside either range SHALL be affected
+
+#### Scenario: One advisory names several CVEs
+
+- **GIVEN** an application advisory with two CVEs in its aliases
+- **WHEN** the feed runs
+- **THEN** the record SHALL contain one entry for each CVE
 
 #### Scenario: Two fixes for one CVE
 
@@ -81,11 +96,18 @@ without one SHALL be kept under its own identifier.
 - **THEN** the run SHALL fail, because more than the larger of 100 packages and 10% is missing
 - **AND** the last complete data SHALL stay in use
 
-#### Scenario: Operator accepts a smaller release
+#### Scenario: Export is empty
 
-- **GIVEN** a run that failed because a release shrank
+- **GIVEN** stored records of a feed, with or without releases
+- **WHEN** an export lists no package at all
+- **THEN** the run SHALL fail and SHALL NOT count as a completed run
+- **AND** the last complete data SHALL stay in use
+
+#### Scenario: Operator accepts a smaller export
+
+- **GIVEN** a run that failed because a release shrank or the export was empty
 - **WHEN** the operator runs the feed with the override for a contracted snapshot
-- **THEN** the smaller release SHALL be loaded
+- **THEN** the export SHALL be loaded
 
 ### Requirement: Overdue Advisory Feeds Are Reported
 
@@ -155,7 +177,7 @@ than one assertion per binary or affected version.
 - **WHEN** applicability is evaluated
 - **THEN** the Ubuntu assertion SHALL be out of scope
 - **AND** it SHALL neither confirm nor suppress the other distro's package
-- **AND** the only exception SHALL be a Proxmox VE kernel package whose changelog names the Ubuntu kernel version it is built from, which SHALL be evaluated as that Ubuntu kernel version
+- **AND** the only exception SHALL be a Proxmox VE kernel package whose changelog names the Ubuntu kernel version it is built from, which SHALL be evaluated as that version of source package `linux` in the Ubuntu release that first shipped the kernel series
 
 #### Scenario: Atomic Ubuntu feed runs without credentials
 

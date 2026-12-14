@@ -11,6 +11,10 @@ Proxmox VE kernel whose package changelog names the Ubuntu kernel version it is
 built from. A CVE that the source does not list for the package SHALL remain
 unknown.
 
+NVD SHALL NOT confirm a vulnerability for a package, library, kernel or operating
+system that has its own source, whatever the state of that source's feed. An NVD
+product guessed from a package name alone SHALL NOT confirm anything.
+
 #### Scenario: Installed version is below the fix
 
 - **GIVEN** a `bookworm` package built from source `example` at version `2.1-1`
@@ -65,6 +69,26 @@ unknown.
 - **WHEN** matching runs
 - **THEN** that fix SHALL neither confirm nor rule out the installed package
 
+#### Scenario: Minor update inside a module stream
+
+- **GIVEN** an installed module package at `15.4`
+- **AND** module fixes for one CVE at `13.9` with range start `13.0` and at `15.6` with range start `0`
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected` and fixed version `15.6`
+
+#### Scenario: Range has no fix
+
+- **GIVEN** an installed rpm that is covered by a range with a last affected version, or by a range with only a start
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected` and no fixed version
+
+#### Scenario: Own source is out of date
+
+- **GIVEN** an installed npm library with an applicable NVD match
+- **AND** npm data that is out of date, turned off, or does not list the CVE
+- **WHEN** matching runs
+- **THEN** the assessment SHALL remain a candidate
+
 #### Scenario: CentOS Stream has no data
 
 - **GIVEN** a CentOS Stream 9 package and Red Hat data for the same package name
@@ -116,6 +140,13 @@ version ranges only for a kernel release that no installed package provides.
 - **WHEN** matching runs
 - **THEN** only the newest installed image SHALL be checked
 
+#### Scenario: Two versions of one kernel package
+
+- **GIVEN** a host with two installed versions of the rpm `kernel-core` that runs the older, vulnerable one
+- **WHEN** inventory is updated and matching runs
+- **THEN** both versions SHALL be in the inventory
+- **AND** the assessment SHALL be confirmed for the running version
+
 #### Scenario: Kernel file belongs to a package
 
 - **GIVEN** a kernel file in `/boot` whose release an installed package provides
@@ -132,13 +163,13 @@ version ranges only for a kernel release that no installed package provides.
 #### Scenario: Proxmox VE kernel
 
 - **GIVEN** a Proxmox VE host that runs a kernel whose package changelog names its Ubuntu base version
-- **AND** fresh Ubuntu data with a fixed version above that base version
+- **AND** fresh Ubuntu data for source `linux`, in the Ubuntu release that first shipped that kernel series, with a fixed version above that base version
 - **WHEN** matching runs
 - **THEN** the assessment SHALL be confirmed with disposition `affected`
 
-#### Scenario: Proxmox VE kernel without a base version
+#### Scenario: Proxmox VE kernel cannot be mapped
 
-- **GIVEN** a Proxmox VE kernel whose Ubuntu base version is not known
+- **GIVEN** a Proxmox VE kernel whose Ubuntu base version or Ubuntu release is not known
 - **WHEN** matching runs
 - **THEN** Ubuntu data SHALL neither confirm nor rule out the kernel
 
@@ -156,6 +187,12 @@ applications. The matcher SHALL decide the macOS version with the SOFA feed, by
 comparing it with the versions that fixed a CVE in the installed major version.
 Homebrew packages and applications SHALL be decided with NVD, and only when the
 scanner's product mapping names their NVD product.
+
+#### Scenario: NVD product is guessed from the name
+
+- **GIVEN** a Homebrew package whose NVD product is known only from its name
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be a candidate at most
 
 #### Scenario: macOS is behind on updates
 
@@ -180,6 +217,10 @@ where a deployment has no other record. An operator SHALL be able to add any
 scanner reader by name. The matcher SHALL decide a library with the data of its
 ecosystem and that ecosystem's version ordering.
 
+Every installed version of a library SHALL be kept, with its own paths, in full
+and in delta updates. The agent SHALL replace the user's folder name in a path by
+`*` unless `collect_paths` is on, and the scan SHALL state which was done.
+
 #### Scenario: Vulnerable library in a nested archive
 
 - **GIVEN** a Java application archive that contains a library archive with a vulnerable version
@@ -200,6 +241,13 @@ ecosystem and that ecosystem's version ordering.
 - **THEN** there SHALL be one confirmed finding for the library and the advisory
 - **AND** it SHALL name the vulnerable version and its paths, and not the fixed copy
 
+#### Scenario: Library in a user's folder
+
+- **GIVEN** a library below `/home/user01/app` and `collect_paths` turned off
+- **WHEN** the host is scanned
+- **THEN** its path SHALL be reported below `/home/*/app`
+- **AND** the scan SHALL state that user names were replaced
+
 #### Scenario: Library installed by the distribution
 
 - **GIVEN** a Python library whose files belong to a Debian package
@@ -209,7 +257,7 @@ ecosystem and that ecosystem's version ordering.
 
 #### Scenario: Malicious package
 
-- **GIVEN** an installed npm package version that a MAL advisory names
+- **GIVEN** an installed npm package version that a MAL advisory without aliases names
 - **WHEN** matching runs
 - **THEN** the assessment SHALL be confirmed under the MAL identifier with severity critical
 
