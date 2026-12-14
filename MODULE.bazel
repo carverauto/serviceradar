@@ -824,6 +824,7 @@ use_repo(
     "com_github_charmbracelet_bubbletea",
     "com_github_charmbracelet_lipgloss",
     "com_github_cilium_ebpf",
+    "com_github_erikvarga_go_rpmdb",
     "com_github_google_osv_scalibr",
     "com_github_google_uuid",
     "com_github_gorilla_websocket",

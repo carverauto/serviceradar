@@ -49,7 +49,7 @@ const (
 	ProducerID = "serviceradar.scalibr.endpoint_inventory"
 	// ProducerVersion keys the agent's inventory cache, so bumping it discards
 	// cached hashes. Bump it whenever package_set_hash changes.
-	ProducerVersion       = "0.1.7"
+	ProducerVersion       = "0.1.8"
 	DefaultScannerID      = "osv-scalibr"
 	DefaultScannerVersion = "v0.5.2"
 	defaultCadence        = "24h"
@@ -112,10 +112,12 @@ func DefaultConfig() Config {
 
 type Runner struct {
 	cfg Config
+	// hostRoot is where the files of the running system are.
+	hostRoot string
 }
 
 func NewRunner(cfg Config) *Runner {
-	return &Runner{cfg: cfg}
+	return &Runner{cfg: cfg, hostRoot: "/"}
 }
 
 func (r *Runner) Run(ctx context.Context) (*endpointinventory.ScanPayload, error) {
@@ -153,6 +155,7 @@ func (r *Runner) Run(ctx context.Context) (*endpointinventory.ScanPayload, error
 						"scanner_producer_version": ProducerVersion,
 						"scanner_id":               firstNonEmpty(r.cfg.ScannerID, DefaultScannerID),
 						"scanner_version":          r.cfg.ScannerVersion,
+						metadataRunningKernelKey:   runningKernel(r.hostRoot),
 					},
 				},
 			)
@@ -198,7 +201,12 @@ func (r *Runner) Run(ctx context.Context) (*endpointinventory.ScanPayload, error
 
 	extractors = filterExtractorsByCapabilities(extractors, capabilities)
 	scanResult := runScaLibrFilesystemScan(ctx, started, r.cfg, scanRoots, extractors)
-	payload, packages := r.payloadAndPackagesFromResult(started, configHash, scanResult)
+	// Without its kernels the list of packages is still right, so the scan does not fail.
+	kernels, kernelErr := readHostKernels(ctx, scanRoots)
+	payload, packages := r.payloadAndPackagesFromResult(started, configHash, scanResult, kernels)
+	if kernelErr != nil {
+		payload.Metadata[metadataKernelErrorKey] = kernelErr.Error()
+	}
 	if payload.State == scanStateScanned && payload.CoverageState == coverageComplete {
 		discarded, err := r.finalizeFullScan(
 			r.cfg.Config,
@@ -239,13 +247,15 @@ func (r *Runner) payloadAndPackagesFromResult(
 	started time.Time,
 	configHash string,
 	scanResult *result.ScanResult,
+	kernels hostKernels,
 ) (*endpointinventory.ScanPayload, []endpointinventory.Package) {
 	if scanResult == nil {
 		return r.failurePayload(started, configHash, nil, errNilScaLibrScanResult), nil
 	}
 
 	endedAt := firstTime(scanResult.EndTime, time.Now().UTC())
-	packages := endpointPackages(scanResult.Inventory)
+	packages := kernels.addTo(endpointPackages(scanResult.Inventory))
+	sortPackages(packages)
 	diagnostics := sourceDiagnostics(scanResult.PluginStatus)
 	if len(diagnostics) == 0 && len(r.cfg.ScaLibrPlugins) > 0 {
 		for _, name := range r.cfg.ScaLibrPlugins {
@@ -308,6 +318,7 @@ func (r *Runner) payloadAndPackagesFromResult(
 			"scanner_producer_version":     ProducerVersion,
 			"scanner_id":                   firstNonEmpty(r.cfg.ScannerID, DefaultScannerID),
 			"scanner_version":              r.cfg.ScannerVersion,
+			metadataRunningKernelKey:       runningKernel(r.hostRoot),
 			"scanner_findings_count":       len(findings),
 			metadataScannerActivityKey:     activity,
 			metadataScannerFindingsKey:     findings,
@@ -350,6 +361,7 @@ func (r *Runner) unchangedPayload(
 			"scanner_producer_version":     ProducerVersion,
 			"scanner_id":                   firstNonEmpty(r.cfg.ScannerID, DefaultScannerID),
 			"scanner_version":              r.cfg.ScannerVersion,
+			metadataRunningKernelKey:       runningKernel(r.hostRoot),
 			"scalibr_enabled_plugin_names": append([]string(nil), r.cfg.ScaLibrPlugins...),
 		},
 	}
@@ -393,6 +405,7 @@ func (r *Runner) failurePayload(
 			"scanner_producer_version": ProducerVersion,
 			"scanner_id":               firstNonEmpty(r.cfg.ScannerID, DefaultScannerID),
 			"scanner_version":          r.cfg.ScannerVersion,
+			metadataRunningKernelKey:   runningKernel(r.hostRoot),
 			"error":                    err.Error(),
 			metadataScannerActivityKey: activity,
 		},
@@ -493,6 +506,11 @@ func endpointPackages(inv scalibrinventory.Inventory) []endpointinventory.Packag
 			PURL:      purl,
 		})
 	}
+
+	return packages
+}
+
+func sortPackages(packages []endpointinventory.Package) {
 	sort.Slice(packages, func(i, j int) bool {
 		if packages[i].Manager == packages[j].Manager {
 			if packages[i].Name == packages[j].Name {
@@ -503,8 +521,6 @@ func endpointPackages(inv scalibrinventory.Inventory) []endpointinventory.Packag
 
 		return packages[i].Manager < packages[j].Manager
 	})
-
-	return packages
 }
 
 func sourceDiagnostics(statuses []*plugin.Status) []endpointinventory.SourceSummary {

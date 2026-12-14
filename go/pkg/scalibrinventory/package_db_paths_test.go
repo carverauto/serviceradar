@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
+	scalibrfs "github.com/google/osv-scalibr/fs"
 )
 
 // A host with millions of files outside its package database must cost no more to scan
@@ -110,7 +111,16 @@ func writeTestFile(t *testing.T, path, body string) {
 	}
 }
 
-func runTestScan(t *testing.T, configure func(*Config)) *endpointinventory.ScanPayload {
+func scanRoots(paths ...string) []*scalibrfs.ScanRoot {
+	roots := make([]*scalibrfs.ScanRoot, 0, len(paths))
+	for _, path := range paths {
+		roots = append(roots, scalibrfs.RealFSScanRoots(path)...)
+	}
+
+	return roots
+}
+
+func testScanConfig(t *testing.T) Config {
 	t.Helper()
 	stateDir := t.TempDir()
 	cfg := DefaultConfig()
@@ -121,6 +131,13 @@ func runTestScan(t *testing.T, configure func(*Config)) *endpointinventory.ScanP
 	cfg.TmpDir = filepath.Join(stateDir, "tmp")
 	cfg.ProfilePath = filepath.Join(stateDir, "absent-profile.json")
 	cfg.UploadJitter = "0s"
+
+	return cfg
+}
+
+func runTestScan(t *testing.T, configure func(*Config)) *endpointinventory.ScanPayload {
+	t.Helper()
+	cfg := testScanConfig(t)
 	configure(&cfg)
 
 	payload, err := NewRunner(cfg).Run(t.Context())
