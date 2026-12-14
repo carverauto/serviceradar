@@ -111,12 +111,14 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
     end
   end
 
-  # The outer status check is evaluated again on the locked row, so a row that
-  # became active meanwhile stays.
+  # The outer conditions are evaluated again on the locked row, so a row that
+  # was changed meanwhile stays.
   defp assessments_sql do
     """
     DELETE FROM platform.endpoint_vulnerability_assessments AS a
     WHERE a.status = 'resolved'
+      AND a.resolved_at < (NOW() AT TIME ZONE 'utc') - ($1::int * INTERVAL '1 day')
+      AND NOT COALESCE(a.metadata ? 'finding_sync_pending', FALSE)
       AND a.id IN (
         SELECT old.id
         FROM platform.endpoint_vulnerability_assessments AS old
@@ -132,6 +134,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
     """
     DELETE FROM platform.endpoint_vulnerability_matches AS m
     WHERE m.status = 'resolved'
+      AND m.resolved_at < (NOW() AT TIME ZONE 'utc') - ($1::int * INTERVAL '1 day')
       AND m.id IN (
         SELECT old.id
         FROM platform.endpoint_vulnerability_matches AS old
