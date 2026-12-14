@@ -31,19 +31,25 @@
 - [ ] 5.2 Match the macOS version with the NVD ranges for `apple:macos`
 - [ ] 5.3 Test on a real Mac that is behind on updates and on one that is current
 
-## 6. Software tab and feeds page
+## 6. Linux kernel
 
-- [ ] 6.1 Replace the empty-state text when a system has no usable data (design D9)
-- [ ] 6.2 Mark overdue feeds and record the overdue and recovered events
-- [ ] 6.3 Replace reason codes such as `missing_fresh_distro_assertion` with plain sentences
-- [ ] 6.4 Report how many packages each scanner source found; the page shows 0 for all of them today
+- [ ] 6.1 Report the running kernel release, and the Ubuntu base version of Proxmox kernels, from the agent
+- [ ] 6.2 Attach kernel findings to the running kernel and report when a restart is needed
+- [ ] 6.3 Enable `os/kernel/vmlinuz` and decide kernels without a package by the OSV kernel ranges
 
-## 7. Other distributions
+## 7. Software tab and feeds page
 
-- [ ] 7.1 Add Oracle Linux, Amazon Linux and Fedora from their own formats
+- [ ] 7.1 Replace the empty-state text when a system has no usable data (design D10)
+- [ ] 7.2 Mark overdue feeds and record the overdue and recovered events
+- [ ] 7.3 Replace reason codes such as `missing_fresh_distro_assertion` with plain sentences
+- [ ] 7.4 Report how many packages each scanner source found; the page shows 0 for all of them today
 
-## 8. Validation
+## 8. Other distributions
 
-- [ ] 8.1 Load every full export into a scratch database; record duration, memory and size
-- [ ] 8.2 On demo, confirm that Debian hosts get confirmed, fixed and not-affected results, and compare a sample with the tracker's web pages
-- [ ] 8.3 Update `docs/docs/endpoint-software-security.md`, including attribution for each source
+- [ ] 8.1 Add Oracle Linux, Amazon Linux and Fedora from their own formats
+
+## 9. Validation
+
+- [ ] 9.1 Load every full export into a scratch database; record duration, memory and size
+- [ ] 9.2 On demo, confirm that Debian hosts get confirmed, fixed and not-affected results, and compare a sample with the tracker's web pages
+- [ ] 9.3 Update `docs/docs/endpoint-software-security.md`, including attribution for each source

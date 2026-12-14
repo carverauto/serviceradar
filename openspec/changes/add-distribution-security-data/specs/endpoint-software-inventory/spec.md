@@ -68,6 +68,40 @@ for the package SHALL remain unknown.
 - **WHEN** matching runs
 - **THEN** the assessment SHALL be confirmed with disposition `affected` and that fixed build
 
+### Requirement: The Running Linux Kernel Is Checked
+
+The Linux agent SHALL report the running kernel release. The matcher SHALL
+attach kernel vulnerabilities to the kernel image that is running, and SHALL
+decide a distribution kernel with the distribution's data and not with
+kernel.org version ranges.
+
+#### Scenario: Running kernel is vulnerable
+
+- **GIVEN** a host that runs a kernel image below the distribution's fixed version
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected` on that image package
+
+#### Scenario: Fixed kernel is installed but not running
+
+- **GIVEN** a host that runs a vulnerable kernel and has the fixed kernel image installed
+- **WHEN** an operator opens the finding
+- **THEN** it SHALL be confirmed
+- **AND** it SHALL say that a restart is needed
+
+#### Scenario: Old kernel is installed but not running
+
+- **GIVEN** a host that runs a fixed kernel and still has a vulnerable kernel image installed
+- **WHEN** matching runs
+- **THEN** the old image SHALL be reported as installed but not running
+- **AND** it SHALL NOT raise the host's risk
+
+#### Scenario: Upstream range covers a distribution kernel
+
+- **GIVEN** a distribution kernel whose upstream version is inside a kernel.org range
+- **AND** distribution data that says the installed version is fixed
+- **WHEN** matching runs
+- **THEN** the assessment SHALL have disposition `fixed`
+
 ### Requirement: macOS Hosts Are Checked
 
 The macOS agent SHALL report the macOS version, Homebrew packages and installed

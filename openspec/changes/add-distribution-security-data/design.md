@@ -81,11 +81,7 @@ decide for a package that agrees with its feed's row.
 Versions are source versions. Findings that Debian rates `unimportant` are
 confirmed with severity low.
 
-Kernel CVEs are listed under source `linux`. They match only `linux-image-*`
-packages: `linux-libc-dev` and `linux-headers-*` come from the same source but
-contain no kernel code. Signed images come from `linux-signed-<arch>` and are
-matched as `linux`. Proxmox kernels have their own source, which Debian does
-not track, so they stay candidates.
+Kernel packages follow design D9.
 
 ### D5. RPM distributions
 
@@ -134,7 +130,47 @@ Applications and Homebrew packages are matched only when their NVD product is
 known from the scanner's own product mapping. A name alone is not enough
 evidence to confirm a finding.
 
-### D9. Missing security data
+### D9. Linux kernel
+
+New privilege escalation problems in the kernel appear constantly, so the
+kernel gets rules of its own.
+
+**Which data decides.** A distribution kernel is decided by the distribution's
+own list, like any other package. The kernel.org ranges that OSV publishes
+under `Linux / Kernel` cannot decide it: distributions backport fixes without
+changing the upstream version. Compared with those ranges, a 6.8 kernel matches
+about 11,000 CVEs. They are used only for a kernel that has no distribution
+version, such as one built from kernel.org source.
+
+| Kernel | Decided by |
+| --- | --- |
+| Ubuntu, Debian | the distribution's data for source `linux` or `linux-<variant>` |
+| RHEL family, SUSE, Alpine, Azure Linux | the distribution's data for its kernel package |
+| Proxmox VE | Ubuntu's data for the Ubuntu kernel it is built from |
+| Built from kernel.org source | OSV `Linux / Kernel` ranges |
+
+Proxmox publishes no security list. Its kernel is built from an Ubuntu kernel
+whose version is written in the changelog that the package installs. The agent
+reports that version. Without it, the finding stays a candidate.
+
+**Which kernel counts.** The agent reports the running kernel release. A host
+that installed a fixed kernel but has not restarted is still vulnerable, so
+findings belong to the running kernel. Another installed image that is
+vulnerable is reported as installed but not running, and does not raise the
+host's risk. When the fixed kernel is already installed, the finding says that
+a restart is needed.
+
+**Packages.** Only the image package carries kernel findings. Headers, modules,
+tools and `linux-libc-dev` come from the same source and would repeat each of
+them. Signed images name a separate signing source, which is mapped to the
+kernel source.
+
+**Scanner.** `os/kernel/vmlinuz` is enabled to find kernels that no package
+manager owns. It reports name and version only; it does not look anything up.
+`os/kernel/module` is not enabled by default: a host has thousands of modules,
+and kernel CVEs are published for the kernel, not per module.
+
+### D10. Missing security data
 
 | Situation | Text in the confirmed section |
 | --- | --- |
@@ -146,7 +182,7 @@ evidence to confirm a finding.
 The text is computed from the host's packages and the feed definitions. There
 is no new status field.
 
-### D10. Overdue feeds
+### D11. Overdue feeds
 
 A feed that is on is overdue when it has not completed for three refresh
 intervals, counted from when it was turned on if it has never completed. The
@@ -167,6 +203,6 @@ overdue and one when it recovers.
 - **Format change upstream.** A run with an unknown status, a missing required
   field, or 10% fewer records than the last complete one is rejected, and the
   last complete data stays in use.
-- **Several installed kernels.** An old kernel that is installed but not
-  running is reported. The finding names the package, and removing it clears
-  the finding.
+- **Containers.** An agent in a container sees the host's running kernel but the
+  container's packages. The running kernel is then decided only when its image
+  package is in the scan.

@@ -36,6 +36,8 @@ affected, and 1,056 are real.
   ordering (dpkg, rpm, apk, Windows build).
 - Show every vulnerable package as confirmed. A distribution's low rating
   changes only the severity.
+- Check the running Linux kernel with the distribution's data, and say when a
+  fixed kernel is installed but the host has not restarted.
 - Say on the Software tab, in one sentence, when no usable security data exists
   for the host's system, instead of "No confirmed vulnerabilities."
 - Report a feed that has not completed a run in time as overdue.
