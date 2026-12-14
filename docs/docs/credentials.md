@@ -818,7 +818,8 @@ The key of the vulnerability service is credential-only: there is no rule.
 1. **Create the credential.** **New Credential** -> `Vulnerability service - API token`.
 2. **Select it.** **Settings -> Security -> Vulnerability Service**
    (`/settings/security/vulnerability-service`) -> enter the address of the
-   service and select the credential.
+   service and select the credential. This needs `settings.integrations.manage`
+   and `settings.credentials.manage`.
 
 A credential that the service uses cannot be deleted. See
 [Endpoint Software Security](./endpoint-software-security.md#vulnerability-service).

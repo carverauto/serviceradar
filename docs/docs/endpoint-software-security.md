@@ -127,6 +127,11 @@ credential; see [Credentials](./credentials.md#vulnerability-service). The addre
 must be a public `https://` address. Where outbound traffic is restricted, allow
 its host.
 
+The page needs the `settings.integrations.manage` permission. Changing the
+address or the key also needs `settings.credentials.manage`, because both decide
+where a stored key is sent. Without it the page shows the address, whether a key
+is set, and the state of the service.
+
 ### What is sent
 
 Core sends the distribution, its release and architecture, the running kernel
