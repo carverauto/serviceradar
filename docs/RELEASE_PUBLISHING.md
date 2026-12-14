@@ -406,21 +406,21 @@ full reviewed SHA and publishes core and web-ng together.
    and all other `helm.parameters`. The digest-only PR allows one exception
    for advancing the effective schema guard, as described in step 3. Include
    the workflow run, commit SHA and promotion receipt in the PR.
-3. Verify the reviewed commit's own chart default
-   (`helm/serviceradar/values.yaml` `core.migrations.expectedVersion`) matches
-   the newest [migration version](agent-runbooks.md#ecto-migration-versions) in
-   that exact signed receipt commit, then compare it with the deployment
-   branch's effective `core.migrations.expectedVersion` guard (the existing
+3. Find the newest [migration version](agent-runbooks.md#ecto-migration-versions)
+   in that exact signed receipt commit, then compare it with the deployment
+   branch's effective `core.migrations.expectedVersion` guard: the existing
    `.argocd-source-serviceradar-demo-prod.yaml` pin if present, otherwise the
-   deployment branch's chart default).
+   deployment branch's chart default, otherwise (the default is empty) the
+   newest migration on that branch. The pin is needed because the tools image,
+   which lists the migrations of the release it came from, stays on the release
+   tag while core moves ahead of it.
    - If the effective guard is older than the reviewed schema version, add or
      raise `core.migrations.expectedVersion` (with boolean `forcestring: true`)
      in `.argocd-source-serviceradar-demo-prod.yaml` to the reviewed version
      and pin `image.digests.core` to the promoted receipt digest in the same
      PR as the selected digests.
    - If the effective guard already matches, leave it unchanged (do not add a
-     redundant pin when it came from the chart default, and do not clear an
-     existing pin).
+     redundant pin when there was none, and do not clear an existing pin).
    - Never lower or clear the effective guard. If the effective guard is newer
      than the reviewed schema version, stop the rollout.
 4. Before merging, run `scripts/preflight-demo-pin.py` against the signed
@@ -445,7 +445,8 @@ full reviewed SHA and publishes core and web-ng together.
    digests or the schema guard. Confirm that:
    - the `serviceradar-core-migrations` job runs the pinned core digest
    - the `wait-migrations` init containers in both core and web-ng have
-     `MIGRATIONS_EXPECTED_VERSION` set to the reviewed schema version
+     `MIGRATIONS_EXPECTED_VERSION` set to the reviewed schema version, or empty
+     when there is no pin and the schema does not advance
    - every workload that consumes a changed image, including jobs, uses its
      protected digest, and all other images are unchanged
 5. After merge, confirm both `.status.sync.revision` and
