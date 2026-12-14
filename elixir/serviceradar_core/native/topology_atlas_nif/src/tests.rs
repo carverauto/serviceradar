@@ -4843,7 +4843,8 @@ fn physical_lldp_colon_hex_alias_coalesces_only_when_corroborated_on_same_anchor
     assert_eq!(parallel.relations.len(), 2);
     assert_eq!(parallel.interface_degrees, vec![[1, 0], [1, 0]]);
 
-    // Separate unindexed controller observation never coalesces or creates a false attachment.
+    // Separate unindexed controller observation never coalesces or creates a false attachment,
+    // even when an indexed pair between the same devices coalesces.
     let (_, unindexed) = build(
         vec![
             cable("unindexed-hex", (a, 0, ""), (b, 0, port1_hex), false),
@@ -4852,6 +4853,40 @@ fn physical_lldp_colon_hex_alias_coalesces_only_when_corroborated_on_same_anchor
         vec![],
     );
     assert_eq!(unindexed.relations.len(), 2);
+
+    let (_, mixed_unindexed) = build(
+        vec![
+            cable("controller-hex", (a, 0, ""), (b, 0, port1_hex), false),
+            cable("indexed-hex", (a, 5, "p5"), (b, 0, port1_hex), false),
+            cable("indexed-plain", (a, 5, "p5"), (b, 0, port1_plain), false),
+        ],
+        vec![],
+    );
+    assert_eq!(mixed_unindexed.relations.len(), 2);
+    assert_eq!(
+        mixed_unindexed
+            .relations
+            .iter()
+            .map(|row| (row.relation_id.as_str(), row.target_if_name.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("controller-hex", Some(port1_hex)),
+            ("indexed-plain", Some(port1_plain)),
+        ]
+    );
+    assert_eq!(mixed_unindexed.interface_degrees, vec![[0, 0], [1, 0]]);
+
+    // Hyphenated or non-printable 6-byte hex labels are not printable colon-hex aliases.
+    for non_alias in ["50-6f-72-74-20-31", "00:6f:72:74:20:31"] {
+        let (_, rejected) = build(
+            vec![
+                cable("hex-bad", (a, 5, "p5"), (b, 0, non_alias), false),
+                cable("plain", (a, 5, "p5"), (b, 0, port1_plain), false),
+            ],
+            vec![],
+        );
+        assert_eq!(rejected.relations.len(), 2, "{non_alias}");
+    }
 
     // Remote index conflict must not coalesce.
     let (_, index_conflict) = build(
@@ -5156,45 +5191,145 @@ fn corroborated_peer_nic_binds_only_peer_side_without_mapping_multi_occupant_tru
     );
     assert!(shared_mac.relations.iter().all(|r| !r.telemetry_eligible));
 
-    // Conflicting switch forwarding MAC or multiple switch ports for the peer are withheld.
-    for bad_edges in [
-        vec![
-            view_edge(
-                "CANONICAL_TOPOLOGY",
-                "ap-cable",
-                (sw, 0, ""),
-                (ap, 0, ap_mac),
-                "direct-physical",
-                false,
-            ),
-            learned_edge("ATTACHED_TO", "fdb-wrong", sw, 12, ap, wrong_mac),
-        ],
-        vec![
-            view_edge(
-                "CANONICAL_TOPOLOGY",
-                "ap-cable",
-                (sw, 0, ""),
-                (ap, 0, ap_mac),
-                "direct-physical",
-                false,
-            ),
-            learned_edge("ATTACHED_TO", "fdb-12", sw, 12, ap, ap_mac),
-            learned_edge("ATTACHED_TO", "fdb-13", sw, 13, ap, ap_mac),
-        ],
-        vec![
-            view_edge(
-                "CANONICAL_TOPOLOGY",
-                "ap-cable",
-                (sw, 0, ""),
-                (ap, 0, ap_mac),
-                "direct-physical",
-                false,
-            )
-            .with_stale(true),
-            learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
-        ],
+    // Conflicting switch forwarding MAC, multiple switch ports, stale cables,
+    // competing cables, second cabled neighbors on the switch port, or conflicting
+    // peer reciprocal reports are all withheld.
+    let mut multi_peer_inv = ap_inventory();
+    multi_peer_inv.push(Binding::Physical(
+        client_a.into(),
+        2,
+        "eth0".into(),
+        Some(client_a_mac.into()),
+    ));
+    for (bad_edges, inv) in [
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-wrong", sw, 12, ap, wrong_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-12", sw, 12, ap, ap_mac),
+                learned_edge("ATTACHED_TO", "fdb-13", sw, 13, ap, ap_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                )
+                .with_stale(true),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable-1",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable-2",
+                    (sw, 0, ""),
+                    (ap, 0, radio_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "competing-peer-cable",
+                    (client_a, 4, "p4"),
+                    (ap, 2, "eth0"),
+                    "direct-physical",
+                    true,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "c1-cable",
+                    (sw, 0, ""),
+                    (client_a, 0, client_a_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+                learned_edge("ATTACHED_TO", "fdb-c1", sw, 12, client_a, client_a_mac),
+            ],
+            multi_peer_inv,
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+                learned_edge("ATTACHED_TO", "fdb-peer-conflict", ap, 2, sw, wrong_mac),
+            ],
+            ap_inventory(),
+        ),
     ] {
-        let rejected = build(bad_edges, ap_inventory());
+        let rejected = build(bad_edges, inv);
         assert!(rejected.relations.iter().all(|r| !r.telemetry_eligible));
     }
 }

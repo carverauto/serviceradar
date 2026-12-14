@@ -56,7 +56,7 @@ pub(crate) fn decode_colon_hex_ascii(value: &str) -> Option<String> {
         return None;
     }
     let mut decoded = [0_u8; 6];
-    for i in 0..6 {
+    for (i, slot) in decoded.iter_mut().enumerate() {
         if i > 0 && bytes[i * 3 - 1] != b':' {
             return None;
         }
@@ -66,7 +66,7 @@ pub(crate) fn decode_colon_hex_ascii(value: &str) -> Option<String> {
         if !(0x20..=0x7e).contains(&byte) {
             return None;
         }
-        decoded[i] = byte;
+        *slot = byte;
     }
     String::from_utf8(decoded.to_vec()).ok()
 }

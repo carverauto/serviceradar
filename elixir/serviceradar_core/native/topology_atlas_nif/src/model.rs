@@ -1197,9 +1197,11 @@ fn normalize(
 // Legacy LLDP reports formatted 6-byte printable port IDs as colon-hex. Only
 // coalesce an exact reversible alias during inventory-backed reconciliation
 // when an active, non-stale physical cable on the same positive anchor index
-// carries that exact plain label, every index claimed for that remote port agrees,
-// and inventory has no conflicting or ambiguous MAC/name claim for either label. Cold reload (`bindings: None`) must preserve
-// the published relations exactly so inventory-rejected pairs never collapse.
+// carries that exact plain label, every remote index claimed by inventory or
+// anchor-compatible reports agrees, and inventory has no conflicting or
+// ambiguous MAC/name claim for either label. Cold reload (`bindings: None`)
+// must preserve the published relations exactly so inventory-rejected pairs
+// never collapse.
 fn canonicalize_colon_hex_aliases(
     rows: &[RelationRow],
     members: &[usize],

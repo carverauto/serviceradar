@@ -30,8 +30,9 @@ hardware address while the peer owns a unique active physical NIC for it
 so multi-occupant trunks are never attributed to one peer. Any label on the far
 end must agree with the matched port. Physical cable duplicates sharing a
 positive anchor index coalesce a legacy 6-byte colon-hex remote port label onto
-an active, non-stale plain-text six-character ASCII label when inventory has no
-conflicting or ambiguous MAC or name claim for either label.
+an active, non-stale plain-text six-character ASCII label when every claimed
+remote index agrees across inventory and anchor-compatible reports and inventory
+has no conflicting or ambiguous MAC or name claim for either label.
 Before matching, collect every port that other current cables identify by
 index, hardware address or name. A second peer on either port prevents the
 match. Every cable on that port stays unmeasured, including one that named
