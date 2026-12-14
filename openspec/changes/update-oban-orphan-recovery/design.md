@@ -14,9 +14,9 @@ The July 6, 2026 production incident exposed this through `ServiceRadar.Integrat
   - Infer per-worker liveness from Kubernetes pods in this change.
 
 ## Decisions
-- Use `Oban.Plugins.Lifeline` in `serviceradar_core` as the system-wide recovery mechanism.
+- Use `ServiceRadar.Jobs.ServerHeartbeat` and `ServiceRadar.Jobs.OrphanRescue` as the primary server-liveness recovery mechanism, and keep `Oban.Plugins.Lifeline` in `serviceradar_core` as the age-based last-resort fallback.
 - Run Lifeline only from the core Oban coordinator, alongside Cron and database peer leadership.
-- Default `rescue_after` to 240 minutes and expose `OBAN_LIFELINE_RESCUE_AFTER_MS` for production tuning.
+- Default Lifeline `rescue_after` to `ServiceRadar.Jobs.TimeLimit.rescue_after/0` (7 hours, one hour above the 6-hour maximum job time limit) and expose `OBAN_LIFELINE_RESCUE_AFTER_MS` for raising it further (clamped to that floor).
 - Handle stale `executing` uniqueness conflicts in the shared `ObanSupport.safe_insert/2` path so manual enqueue callers get one common retry/error behavior.
 - Discard the stale blocking row before the synchronous insert retry; the new insert is the replacement work item, while Lifeline remains the background path that rescues non-exhausted orphans back to `available`.
 - Let subsystem workers pass a shorter conflict threshold only when their workflow has a tighter freshness contract than the global Lifeline threshold.
@@ -35,8 +35,8 @@ The July 6, 2026 production incident exposed this through `ServiceRadar.Integrat
   - Rejected because some ServiceRadar background jobs can legitimately run longer than a few minutes; the first pass should favor avoiding duplicate execution.
 
 ## Risks / Trade-offs
-- Lifeline is time-based and can rescue a legitimately long-running job if it exceeds the threshold.
-  - Mitigation: use a conservative four-hour default, make it configurable, and rely on the ServiceRadar requirement that Oban workers are idempotent.
+- Lifeline is time-based, and a pre-heartbeat server running alongside a newer server has no heartbeat row.
+  - Mitigation: clamp Lifeline above `TimeLimit.longest/0` (7-hour floor vs 6-hour cap) so Lifeline never rescues a live job, rescue pre-heartbeat nodes after 1 hour as an accepted rolling-upgrade trade-off, and rely on the ServiceRadar requirement that Oban workers are idempotent.
 - Existing subsystem-specific cleanup may overlap with Lifeline.
   - Mitigation: treat Lifeline as the platform baseline and retire bespoke reapers in follow-up work once each subsystem's status bookkeeping is checked.
 

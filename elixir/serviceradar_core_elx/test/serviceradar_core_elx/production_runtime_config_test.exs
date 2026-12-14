@@ -15,6 +15,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
   alias ServiceRadar.Jobs.RootSpanRatioWorker
   alias ServiceRadar.Jobs.SecurityEventsRetentionWorker
   alias ServiceRadar.Jobs.SettingsBackupDestination.ExportScheduler
+  alias ServiceRadar.Jobs.TimeLimit
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.Observability.ApiEventsRetentionWorker
   alias ServiceRadar.Observability.CapacityForecasting.Worker
@@ -1210,7 +1211,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     plugins = read_prod_config()[:serviceradar_core][Oban][:plugins]
 
     assert {Lifeline, opts} = List.keyfind(plugins, Lifeline, 0)
-    assert opts[:rescue_after] > ServiceRadar.Jobs.TimeLimit.longest()
+    assert opts[:rescue_after] > TimeLimit.longest()
   end
 
   test "prod Oban crontab schedules the NVR member jobs on maintenance" do
