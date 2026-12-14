@@ -7,8 +7,8 @@ defmodule ServiceRadar.Jobs.JobHealth do
 
   Nothing has to be registered by hand:
 
-    * a job of the Oban crontab, AshOban schedulers included, is expected from its
-      cron expression;
+    * a job of the Oban crontab (AshOban schedulers included) or
+      `ServiceRadar.Jobs.CronChain` is expected from its cron expression;
     * a job that schedules its own next run is expected from that next run, which
       `ServiceRadar.Jobs.SelfScheduling` marks with the interval. When a run
       completes without a next one, the chain was ended on purpose and nothing is
@@ -252,9 +252,10 @@ defmodule ServiceRadar.Jobs.JobHealth do
   @doc """
   Reports new episodes and ends those that are over.
 
-  `cron_workers` are the workers in the crontab of this server. A cron job is
-  reported only by a server that schedules it, so a job that a release removed
-  from the crontab is not reported as missing.
+  `cron_workers` are the cron workers scheduled by this server, from Oban's
+  crontab or `ServiceRadar.Jobs.CronChain`. A cron job is reported only by a
+  server that schedules it, so a job that a release removed from its schedule
+  is not reported as missing.
   """
   @spec evaluate([String.t()], DateTime.t()) :: :ok
   def evaluate(cron_workers, now \\ DateTime.utc_now()) do
