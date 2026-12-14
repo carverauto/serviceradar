@@ -212,9 +212,8 @@ defmodule ServiceRadar.Observability.ThreatIntelWorkerIngestorDBTest do
              ).rows
   end
 
-  # Flows are warehouse-only, so candidate discovery must read StarRocks once
-  # the dataset is cut over rather than the CNPG table the deployment may no
-  # longer write. The warehouse transport is stubbed; everything downstream of
+  # Flows are warehouse-only, so candidate discovery must read StarRocks, never
+  # CNPG. The warehouse transport is stubbed; everything downstream of
   # discovery is the real worker against the real cache table.
   test "netflow security refresh caches OTX CIDR matches for flow IPs read from the warehouse" do
     now = DateTime.truncate(DateTime.utc_now(), :microsecond)
@@ -222,7 +221,7 @@ defmodule ServiceRadar.Observability.ThreatIntelWorkerIngestorDBTest do
     enable_threat_intel_settings()
     seed_indicator("alienvault_otx", "198.51.100.0/24", 5, now)
 
-    cut_flows_over(fn sql ->
+    serve_flows_from(fn sql ->
       assert sql =~ "serviceradar.ocsf_network_activity"
       refute sql =~ "platform.ocsf_network_activity"
 
@@ -257,9 +256,9 @@ defmodule ServiceRadar.Observability.ThreatIntelWorkerIngestorDBTest do
              ).rows
   end
 
-  # Without the cutover there is no flow history to retrohunt, and the routing
+  # Without the warehouse there is no flow history to retrohunt, and the routing
   # error is surfaced rather than answered from CNPG.
-  test "manual OTX retrohunt refuses to run while flows are not cut over" do
+  test "manual OTX retrohunt refuses to run without the warehouse" do
     now = DateTime.truncate(DateTime.utc_now(), :microsecond)
 
     seed_indicator("alienvault_otx", "203.0.113.0/24", 4, now)
@@ -299,7 +298,7 @@ defmodule ServiceRadar.Observability.ThreatIntelWorkerIngestorDBTest do
     _second_indicator_id = seed_indicator("alienvault_otx", "198.51.100.0/24", 3, now)
     seed_sync_status_with_unsupported_count(now, %{"domain" => 2, "url" => 1})
 
-    cut_flows_over(warehouse_aggregates(observed_at))
+    serve_flows_from(warehouse_aggregates(observed_at))
 
     assert :ok = ThreatIntelRetrohuntWorker.perform(%Oban.Job{args: retrohunt_args()})
     assert :ok = ThreatIntelRetrohuntWorker.perform(%Oban.Job{args: retrohunt_args()})
@@ -338,7 +337,7 @@ defmodule ServiceRadar.Observability.ThreatIntelWorkerIngestorDBTest do
     seed_indicator("alienvault_otx", "198.51.100.0/24", 3, now)
     seed_sync_status_with_unsupported_count(now, %{"domain" => 2, "url" => 1})
 
-    cut_flows_over(warehouse_aggregates(DateTime.shift(now, minute: -1)))
+    serve_flows_from(warehouse_aggregates(DateTime.shift(now, minute: -1)))
 
     assert :ok = ThreatIntelRetrohuntWorker.perform(%Oban.Job{args: retrohunt_args()})
 
@@ -488,13 +487,13 @@ defmodule ServiceRadar.Observability.ThreatIntelWorkerIngestorDBTest do
     end
   end
 
-  defp cut_flows_over(mysql) do
+  defp serve_flows_from(mysql) do
     previous = Application.get_env(:serviceradar_core, StarRocks, [])
 
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      previous |> Keyword.put(:cutover_datasets, [:flows]) |> Keyword.put(:mysql, mysql)
+      previous |> Keyword.put(:enabled, true) |> Keyword.put(:mysql, mysql)
     )
 
     on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, previous) end)

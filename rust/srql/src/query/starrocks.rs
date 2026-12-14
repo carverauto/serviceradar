@@ -406,8 +406,8 @@ fn dataset_sql(
             &format!("SELECT {select} FROM {from}{where_sql}{group}"),
             &order,
         )?
-    } else if plan.stats.is_none() && dataset.raw_table == "events" {
-        event_rows_sql(plan, &qualified, time_column, &where_sql, &order, window)
+    } else if plan.stats.is_none() && matches!(dataset.raw_table, "events" | "logs") {
+        document_rows_sql(plan, &qualified, time_column, &where_sql, &order, window)
     } else {
         format!(
             "SELECT {select} FROM {from}{where_sql}{group}{order} LIMIT {limit} OFFSET {offset}",
@@ -430,13 +430,14 @@ fn dataset_sql(
     })
 }
 
-/// An `events` row listing, late-materialized. The table carries JSON
-/// document columns of up to 1 MiB each (metadata, unmapped, device,
-/// observables, actor, src_endpoint, dst_endpoint) and the producer's raw
-/// payload, so a plain `SELECT * ... ORDER BY time DESC LIMIT n` makes the
+/// An `events` or `logs` row listing, late-materialized. Both tables carry JSON
+/// document columns of up to 1 MiB each (an event's metadata, unmapped, device,
+/// observables, actor, src_endpoint and dst_endpoint; a log's attributes,
+/// resource_attributes and scope_attributes) and the producer's raw payload or
+/// body, so a plain `SELECT * ... ORDER BY time DESC LIMIT n` makes the
 /// TOP-N sort carry every full-width row in the window: on a busy window that is
 /// gigabytes scanned and enough sort memory to exceed the compute node's query
-/// limit. Ranking only the primary key `(id, time)` and then joining back for the
+/// limit. Ranking only the primary key, id and time, and then joining back for the
 /// page's own rows reads the documents for `n` rows instead.
 ///
 /// The key columns are renamed inside the subquery so the outer `ORDER BY`,
@@ -444,7 +445,7 @@ fn dataset_sql(
 /// `e`, and the output is exactly `e.*` -- the same columns, in the same order,
 /// that `SELECT *` returned. The outer window predicate restates the inner one
 /// so the join's probe side is partition-pruned too.
-fn event_rows_sql(
+fn document_rows_sql(
     plan: &QueryPlan,
     table: &str,
     time_column: &str,
@@ -1287,6 +1288,38 @@ fn logs_device_identity_filter_sql(filter: &Filter) -> Result<String> {
     Ok(any_of(clauses, negate))
 }
 
+/// `source_device_uid:`, `gateway_id:` and `agent_id:` on logs name an identity
+/// the producer wrote into the record's or the resource's attributes. Both are
+/// text holding either a JSON document or `key=value` pairs, so CNPG matches
+/// the key next to the value without regard to case (query/logs/metadata.rs),
+/// and so does this. A row without attributes matches nothing, and a negation
+/// keeps it.
+fn logs_attribute_identity_filter_sql(filter: &Filter, keys: &[&str]) -> Result<String> {
+    let (values, negate) = exact_values(filter, &filter.field)?;
+    let clauses = values
+        .into_iter()
+        .map(|value| {
+            let value = super::logs::escape_like_fragment(&value.to_lowercase());
+            keys.iter()
+                .flat_map(|key| {
+                    let key = super::logs::escape_like_fragment(key);
+                    [
+                        format!("%\"{key}\"%\"{value}\"%"),
+                        format!("%{key}={value}%"),
+                    ]
+                })
+                .flat_map(|pattern| {
+                    let pattern = sql_literal(&pattern);
+                    ["resource_attributes", "attributes"]
+                        .map(|column| format!("LOWER(COALESCE({column}, '')) LIKE {pattern}"))
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        })
+        .collect();
+    Ok(any_of(clauses, negate))
+}
+
 // The columns CNPG compares with `apply_text_filter!` (query/logs/filters.rs,
 // query/events/filters.rs).
 const LOG_TEXT_FILTER_FIELDS: &[&str] = &[
@@ -1294,8 +1327,11 @@ const LOG_TEXT_FILTER_FIELDS: &[&str] = &[
     "span_id",
     "service_name",
     "service_version",
+    "service_instance",
     "source",
     "source_ip",
+    "scope_name",
+    "scope_version",
     "event_name",
     "body",
     "ingest_identity",
@@ -1320,15 +1356,23 @@ const EVENT_TEXT_FILTER_FIELDS: &[&str] = &[
 /// Filter fields whose meaning is more than one warehouse column. `None` means
 /// the field is an ordinary column and the generic comparison applies.
 fn dataset_filter_sql(dataset: Dataset, filter: &Filter) -> Result<Option<String>> {
-    let field = filter.field.as_str();
-    let field = if dataset.raw_table == "logs" && field == "message" {
-        "body"
-    } else {
-        field
+    let field = match (dataset.raw_table, filter.field.as_str()) {
+        ("logs", "message") => "body",
+        ("logs", "service") => "service_name",
+        (_, field) => field,
     };
     Ok(Some(match (dataset.raw_table, field) {
         ("logs", "severity_text" | "severity" | "level") => logs_severity_text_filter_sql(filter)?,
         ("logs", "device_id" | "uid") => logs_device_identity_filter_sql(filter)?,
+        ("logs", "source_device_uid") => {
+            logs_attribute_identity_filter_sql(filter, super::logs::LOG_DEVICE_IDENTITY_KEYS)?
+        }
+        ("logs", "gateway_id") => {
+            logs_attribute_identity_filter_sql(filter, super::logs::LOG_GATEWAY_IDENTITY_KEYS)?
+        }
+        ("logs", "agent_id") => {
+            logs_attribute_identity_filter_sql(filter, super::logs::LOG_AGENT_IDENTITY_KEYS)?
+        }
         ("events", "finding_uid") => {
             event_exact_filter_sql(filter, EVENT_FINDING_UID_PATHS, field)?
         }
@@ -1522,6 +1566,7 @@ fn stats_select(
                 rewritten.push(expr);
                 continue;
             }
+            let col = log_stats_column(plan, col);
             let expr = field_sql(plan, col)?;
             select.push(format!("{expr} AS {alias}", alias = group_alias(col)));
             rewritten.push(expr);
@@ -1605,6 +1650,17 @@ fn flow_spread(
     )))
 }
 
+/// The column a log stats group or sort names. CNPG accepts `service`,
+/// `severity`, `level` and the like, and answers under the column's own name.
+/// Any other field, and every other entity, is returned as it was written.
+fn log_stats_column<'a>(plan: &QueryPlan, field: &'a str) -> &'a str {
+    if matches!(plan.entity, Entity::Logs) {
+        super::logs::resolve_group_field(field).unwrap_or(field)
+    } else {
+        field
+    }
+}
+
 fn group_alias(col: &str) -> String {
     let trimmed = col.trim();
     if let Some(Ok((endpoint, prefix))) = flow_cidr_group(trimmed) {
@@ -1621,7 +1677,7 @@ fn group_alias(col: &str) -> String {
         "duration" => "duration_bucket".to_string(),
         // `partition` is reserved in StarRocks and cannot stand as a bare alias.
         "partition" => "flow_partition".to_string(),
-        other if other.starts_with("time:") => "bucket".to_string(),
+        other if time_group_duration(other).is_some() => "bucket".to_string(),
         other => other.to_string(),
     }
 }
@@ -2573,7 +2629,7 @@ fn field_sql(plan: &QueryPlan, field: &str) -> Result<String> {
             "timestamp gateway_id series_key agent_id metric_name metric_type device_id value unit if_index partition scale is_delta counter_width target_device_ip tags usage_percent"
         }
         "logs" => {
-            "id timestamp ingest_identity severity_text severity_number body service_name source ingest_agent_id ingest_partition trace_id span_id event_name source_ip service_version observed_timestamp"
+            "id timestamp ingest_identity severity_text severity_number body service_name source ingest_agent_id ingest_partition trace_id span_id event_name source_ip service_version observed_timestamp trace_flags service_instance scope_name scope_version created_at"
         }
         "events" => {
             "id time class_uid category_uid type_uid activity_id severity_id severity source src_endpoint_ip firewall_rule_name source_type message activity_name status status_id status_code status_detail log_name log_provider log_level trace_id span_id"
@@ -3188,12 +3244,37 @@ fn device_scope_sql(plan: &QueryPlan, filter: &Filter) -> Result<String> {
 }
 
 fn order_sql(plan: &QueryPlan, time_column: &str) -> Result<String> {
+    let groups = stats_group_by(plan.stats.as_ref()).unwrap_or_default();
+    let logs = matches!(plan.entity, Entity::Logs);
+    // CNPG ranks grouped log stats by the group keys when the query's own sort
+    // leaves a tie or there is none (query/logs/stats.rs), so a limited page
+    // holds the same groups on both stores.
+    let log_groups = groups
+        .split(',')
+        .map(str::trim)
+        .filter(|col| logs && !col.is_empty())
+        .map(|col| {
+            format!(
+                "{} {}",
+                group_alias(log_stats_column(plan, col)),
+                pg_order_sql(OrderDirection::Asc)
+            )
+        })
+        .collect::<Vec<_>>();
     if plan.order.is_empty() {
+        if !log_groups.is_empty() {
+            return Ok(format!(" ORDER BY {}", log_groups.join(", ")));
+        }
         return Ok(if plan.stats.is_none() {
             if matches!(plan.entity, Entity::Flows | Entity::AttributedFlows) {
                 format!(
                     " ORDER BY {time_column} DESC, {} DESC",
                     field_sql(plan, "id")?
+                )
+            } else if logs {
+                format!(
+                    " ORDER BY {time_column} DESC, severity_number {}",
+                    pg_order_sql(OrderDirection::Desc)
                 )
             } else {
                 format!(" ORDER BY {time_column} DESC")
@@ -3202,30 +3283,41 @@ fn order_sql(plan: &QueryPlan, time_column: &str) -> Result<String> {
             String::new()
         });
     }
-    let groups = stats_group_by(plan.stats.as_ref()).unwrap_or_default();
     let mut terms = Vec::new();
     for order in &plan.order {
         let field = if let Some(stats) = &plan.stats {
-            if !parse_aggregations(stats)?
+            let aggregate = parse_aggregations(stats)?
                 .iter()
-                .any(|agg| agg.alias == order.field)
-                && !groups.split(',').any(|col| group_alias(col) == order.field)
+                .any(|agg| agg.alias == order.field);
+            let name = if aggregate {
+                order.field.as_str()
+            } else {
+                log_stats_column(plan, &order.field)
+            };
+            if !aggregate
+                && !groups
+                    .split(',')
+                    .any(|col| group_alias(log_stats_column(plan, col.trim())) == name)
             {
                 return Err(ServiceError::InvalidRequest(
                     "stats ordering requires a selected field".into(),
                 ));
             }
-            validate_identifier(&order.field)?;
-            order.field.clone()
+            validate_identifier(name)?;
+            name.to_string()
         } else {
             field_sql(plan, &order.field)?
         };
+        // A log can lack every column but its time, and the page must place such
+        // a row where CNPG does.
         let direction = match order.direction {
-            crate::parser::OrderDirection::Asc => "ASC",
-            crate::parser::OrderDirection::Desc => "DESC",
+            direction if logs && field != time_column => pg_order_sql(direction),
+            OrderDirection::Asc => "ASC",
+            OrderDirection::Desc => "DESC",
         };
         terms.push(format!("{field} {direction}"));
     }
+    terms.extend(log_groups);
     if plan.stats.is_none()
         && matches!(plan.entity, Entity::Flows | Entity::AttributedFlows)
         && !plan.order.iter().any(|order| order.field == "id")
@@ -5014,13 +5106,13 @@ AND milliseconds_diff({home}, start_time) > 0)"
         refute_postgres(&events.sql);
     }
 
-    // The events table holds four JSON documents of up to 1 MiB each. A
+    // The events and logs tables hold JSON documents of up to 1 MiB each. A
     // `SELECT * ... ORDER BY time DESC LIMIT n` made the TOP-N carry every
     // full-width row in the window and failed with MEM_LIMIT_EXCEEDED on a busy
     // window. The page is ranked on the primary key alone, and the documents
     // are read back only for the rows on it.
     #[test]
-    fn an_event_row_listing_ranks_keys_before_reading_documents() {
+    fn event_and_log_row_listings_rank_keys_before_reading_documents() {
         let mut listing = plan(
             "in:security_findings time:[2026-09-19T10:00:00Z,2026-09-19T16:00:00Z] severity:High limit:20",
         );
@@ -5055,7 +5147,27 @@ AND milliseconds_diff({home}, start_time) > 0)"
             "{sorted}"
         );
 
-        // Aggregates and logs (no document columns) keep their direct shape.
+        // CNPG breaks a tie on the time by severity, with unclassified rows first.
+        let logs = translate(
+            &plan("in:logs time:[2026-09-19T10:00:00Z,2026-09-19T16:00:00Z] service_name:alpha limit:5"),
+            "serviceradar",
+            None,
+        )
+        .expect("logs")
+        .sql;
+        assert_eq!(
+            logs,
+            "SELECT e.* FROM serviceradar.logs AS e \
+             JOIN (SELECT id AS page_id, `timestamp` AS page_time FROM serviceradar.logs \
+             WHERE `timestamp` >= '2026-09-19T10:00:00Z' AND `timestamp` < '2026-09-19T16:00:00Z' \
+             AND service_name = 'alpha' \
+             ORDER BY timestamp DESC, severity_number DESC NULLS FIRST LIMIT 5 OFFSET 0) AS page \
+             ON e.id = page.page_id AND e.`timestamp` = page.page_time \
+             WHERE e.`timestamp` >= '2026-09-19T10:00:00Z' AND e.`timestamp` < '2026-09-19T16:00:00Z' \
+             ORDER BY timestamp DESC, severity_number DESC NULLS FIRST"
+        );
+
+        // Aggregates read no document and keep their direct shape.
         let stats = translate(
             &plan("in:events time:last_1h stats:\"count() as total\""),
             "serviceradar",
@@ -5064,13 +5176,6 @@ AND milliseconds_diff({home}, start_time) > 0)"
         .expect("stats")
         .sql;
         assert!(!stats.contains("page_id"), "{stats}");
-        let logs = translate(&plan("in:logs time:last_1h limit:5"), "serviceradar", None)
-            .expect("logs")
-            .sql;
-        assert!(
-            logs.starts_with("SELECT * FROM serviceradar.logs WHERE"),
-            "{logs}"
-        );
     }
 
     #[test]
@@ -6422,14 +6527,83 @@ AND milliseconds_diff({home}, start_time) > 0)"
         );
     }
 
+    // CNPG finds these identities in the attribute text (query/logs/metadata.rs);
+    // a camera relay or device page that links to its logs filters on them.
     #[test]
-    fn log_fields_with_no_warehouse_column_stay_refused() {
-        for field in ["gateway_id", "agent_id", "scope_name", "source_device_uid"] {
-            let message = refused(&format!("in:logs time:last_1h {field}:alpha"));
-            assert!(
-                message.contains("unsupported StarRocks field"),
-                "{field}: {message}"
-            );
+    fn log_identity_filters_search_the_attribute_text_like_cnpg() {
+        for (field, key) in [
+            ("gateway_id", r"serviceradar.gateway\\_id"),
+            ("agent_id", r"serviceradar.agent\\_id"),
+            ("source_device_uid", r"device\\_uid"),
+        ] {
+            let sql = translate(
+                &plan(&format!("in:logs time:last_1h {field}:Host_01")),
+                "serviceradar",
+                None,
+            )
+            .expect(field)
+            .sql;
+            for column in ["resource_attributes", "attributes"] {
+                for pattern in [
+                    format!(r#"%"{key}"%"host\\_01"%"#),
+                    format!(r"%{key}=host\\_01%"),
+                ] {
+                    let clause = format!("LOWER(COALESCE({column}, '')) LIKE '{pattern}'");
+                    assert!(sql.contains(&clause), "{field} {clause}: {sql}");
+                }
+            }
+        }
+
+        let negated = translate(
+            &plan("in:logs time:last_1h !gateway_id:alpha"),
+            "serviceradar",
+            None,
+        )
+        .expect("negated")
+        .sql;
+        assert!(
+            negated.contains("AND NOT ((LOWER(COALESCE(resource_attributes, '')) LIKE"),
+            "{negated}"
+        );
+    }
+
+    #[test]
+    fn log_stats_resolve_group_spellings_and_rank_groups_like_cnpg() {
+        let sql = translate(
+            &plan("in:logs time:last_1h service:alpha stats:\"count(*) as total by severity,service\" sort:total:desc limit:10"),
+            "serviceradar",
+            None,
+        )
+        .expect("grouped stats")
+        .sql;
+        assert!(sql.contains("AND service_name = 'alpha'"), "{sql}");
+        assert!(
+            sql.contains("GROUP BY severity_text, service_name"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("ORDER BY total DESC NULLS FIRST, severity_text ASC NULLS LAST, service_name ASC NULLS LAST"),
+            "{sql}"
+        );
+
+        for (group, sort, expected) in [
+            (
+                "service",
+                "sort:service:asc",
+                "ORDER BY service_name ASC NULLS LAST",
+            ),
+            (
+                "TIME:1h",
+                "sort:bucket:asc",
+                "ORDER BY bucket ASC NULLS LAST",
+            ),
+        ] {
+            let query =
+                format!("in:logs time:last_1h stats:\"count(*) as total by {group}\" {sort}");
+            let sql = translate(&plan(&query), "serviceradar", None)
+                .expect(&query)
+                .sql;
+            assert!(sql.contains(expected), "{query}: {sql}");
         }
     }
 
@@ -6698,6 +6872,18 @@ AND milliseconds_diff({home}, start_time) > 0)"
             (
                 "in:logs time:last_1h service_name:Core",
                 "AND service_name = 'Core'",
+            ),
+            (
+                "in:logs time:last_1h scope_name:alpha.http",
+                "AND scope_name = 'alpha.http'",
+            ),
+            (
+                "in:logs time:last_1h !service_instance:alpha-1",
+                "AND (service_instance IS NULL OR service_instance != 'alpha-1')",
+            ),
+            (
+                "in:logs time:last_1h scope_version:(1.0.0,1.1.0)",
+                "AND scope_version IN ('1.0.0', '1.1.0')",
             ),
             (
                 "in:events time:last_1h message:\"%Link Down%\"",

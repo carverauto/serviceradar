@@ -1,18 +1,14 @@
 defmodule ServiceRadar.Analytics.StarRocks.Readers do
   @moduledoc """
-  Dataset reader routing for StarRocks cutover.
+  Picks the store a telemetry dataset is read from.
 
-  Warehouse-owned datasets follow the enabled flag in `mode_for/1`; the
-  remaining datasets use `cutover_datasets`. NetFlow (`:flows`) and Horizon
-  telemetry (`:horizon_outages`, `:horizon_bgp_events`, `:horizon_bgp_zombies`,
-  `:horizon_path_hops`, `:horizon_isp_accountability`) are warehouse-only: they are served from the warehouse
-  or not at all, so when the warehouse is not serving them `mode_for/1` returns
-  `{:error, :starrocks_required}` rather than CNPG rows. Flows ship in the
-  default cutover set of a warehouse-enabled installation (`Env`), so their
-  refusal arm is reached only when an operator explicitly lists cutover
-  datasets without `flows` (or the warehouse is disabled, where every flows
-  reader except the hostile-IOC risk reader refuses instead of reading CNPG);
-  Horizon datasets key directly on `enabled?/0`.
+  `analytics.starrocks.enabled` is the only switch (`enabled?/0`): with the
+  warehouse enabled every telemetry dataset is served from it, and without it
+  from CNPG. NetFlow (`:flows`) and Horizon telemetry (`:horizon_outages`,
+  `:horizon_bgp_events`, `:horizon_bgp_zombies`, `:horizon_path_hops`,
+  `:horizon_isp_accountability`) are warehouse-only: they are served from the
+  warehouse or not at all, so without it `mode_for/1` returns
+  `{:error, :starrocks_required}` rather than CNPG rows.
 
   An entity only maps to a dataset when the warehouse actually holds its rows.
   Every spelling the SRQL parser accepts for such an entity must be listed:
@@ -248,13 +244,39 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
     end
   end
 
-  # NetFlow has no CNPG serving path. Every other cutover-gated dataset keeps
-  # one and stays on CNPG until it is cut over; flows instead refuse to answer,
-  # because the alternative is a second, divergent set of numbers for the same
-  # question.
-  @starrocks_only [:flows]
+  # Written to the warehouse only when it is enabled, and to CNPG only when it is
+  # not, so each store's copy ends where the other's begins and the reader must
+  # follow the writer:
+  #
+  #   * `:logs`, `:events` - `Destination.store/3`. Signal lifecycle events keep a
+  #     CNPG row too, as their transition state (`AnalyticsSignals`); their history
+  #     is read from the warehouse like any other event.
+  #   * `:metrics` - interface counters and the other sysmon series.
+  #   * `:mtr` - traces and hops.
+  #   * `:otel_metrics` - samples and points (`OtelMetrics.store/3`).
+  #   * `:otel_traces` - spans (`OtelTraces.store/2`), and the summaries derived in
+  #     the same backend (`RefreshTraceSummariesWorker`).
+  #   * `:availability_history` - `AvailabilityTransitions`.
+  #   * `:bmp` - routing events (`AnalyticsSignals.store_routing_events/1`).
+  #   * `:rum`, `:rum_beacons` - Boomerang beacons (`RumBeacons`).
+  @switched_datasets [
+    :logs,
+    :events,
+    :metrics,
+    :mtr,
+    :otel_metrics,
+    :otel_traces,
+    :availability_history,
+    :bmp,
+    :rum,
+    :rum_beacons
+  ]
 
-  @horizon_datasets [
+  # No CNPG serving path. These refuse to answer without the warehouse: for flows
+  # the alternative is a second, divergent set of numbers for the same question,
+  # and Horizon telemetry was never written to CNPG.
+  @starrocks_only [
+    :flows,
     :horizon_outages,
     :horizon_bgp_events,
     :horizon_bgp_zombies,
@@ -268,51 +290,15 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
 
   def mode_for(entity) when is_binary(entity), do: mode_for(dataset_for_entity(entity))
 
-  # With the warehouse enabled EventWriter writes MTR to StarRocks only, so the
-  # CNPG MTR tables hold history frozen at the switch. MTR SRQL therefore reads
-  # the warehouse whenever it is enabled, and CNPG only when it is not; it keys
-  # on `enabled?/0`, not on `cutover_datasets`, which has no MTR entry.
-  def mode_for(:mtr), do: if(enabled?(), do: "starrocks")
+  def mode_for(dataset) when dataset in @switched_datasets do
+    if enabled?(), do: "starrocks"
+  end
 
-  # OTel metric samples and points follow the MTR rule: EventWriter writes
-  # them to the warehouse only when it is enabled (`OtelMetrics.store/3`).
-  def mode_for(:otel_metrics), do: if(enabled?(), do: "starrocks")
-
-  # So do spans (`OtelTraces.store/2`), and their summaries are derived in the
-  # same backend (`RefreshTraceSummariesWorker`).
-  def mode_for(:otel_traces), do: if(enabled?(), do: "starrocks")
-
-  # The merged device availability history follows the same rule:
-  # `AvailabilityTransitions` writes it to the warehouse only when it is enabled.
-  def mode_for(:availability_history), do: if(enabled?(), do: "starrocks")
-
-  # BMP routing events follow the same rule: AnalyticsSignals writes them to
-  # the warehouse only when it is enabled (`store_routing_events/1`).
-  def mode_for(:bmp), do: if(enabled?(), do: "starrocks")
-
-  # Boomerang RUM beacons follow the same rule: EventWriter.Processors.RumBeacons
-  # writes them exclusively to the warehouse when StarRocks is enabled, and
-  # exclusively to CNPG otherwise.
-  def mode_for(:rum), do: if(enabled?(), do: "starrocks")
-  def mode_for(:rum_beacons), do: if(enabled?(), do: "starrocks")
-
-  # Horizon telemetry is StarRocks-only: no CNPG dual-write or fallback.
-  def mode_for(dataset) when dataset in @horizon_datasets do
+  def mode_for(dataset) when dataset in @starrocks_only do
     if enabled?(), do: "starrocks", else: {:error, :starrocks_required}
   end
 
-  # Interface counters and the other sysmon series use the same switch. A stale
-  # `cutover_datasets` entry does not select StarRocks while the warehouse is off,
-  # and an empty cutover list does not keep them on CNPG while it is on.
-  def mode_for(:metrics), do: if(enabled?(), do: "starrocks")
-
-  def mode_for(dataset) when is_atom(dataset) do
-    cond do
-      dataset in cutover_datasets() -> "starrocks"
-      dataset in @starrocks_only -> {:error, :starrocks_required}
-      true -> nil
-    end
-  end
+  def mode_for(dataset) when is_atom(dataset), do: nil
 
   @spec backend(atom() | String.t() | nil) ::
           :starrocks | :cnpg | {:error, :starrocks_required}
@@ -344,19 +330,12 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
   that keys on this flag reads the warehouse when it is true and CNPG when it
   is false, never both: with the warehouse enabled the CNPG telemetry tables
   stop receiving rows, so a CNPG read would serve history that ends at the
-  moment the warehouse was turned on. MTR readers key on this flag rather than
-  on `cutover_datasets`, which has no MTR entry.
+  moment the warehouse was turned on.
   """
   @spec enabled?() :: boolean()
   def enabled? do
     :serviceradar_core
     |> Application.get_env(StarRocks, [])
     |> Keyword.get(:enabled, false) == true
-  end
-
-  defp cutover_datasets do
-    :serviceradar_core
-    |> Application.get_env(StarRocks, [])
-    |> Keyword.get(:cutover_datasets, [])
   end
 end

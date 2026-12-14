@@ -7,8 +7,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrWarehouse do
   CNPG, so every MTR reader reads here and never the CNPG `mtr_traces` /
   `mtr_hops` hypertables, which stop receiving rows. With it off, the CNPG
   implementations in `MtrData`, the dashboard loaders and the Ash-backed pages
-  are used unchanged. `enabled?/0` is the one switch; it is the global flag,
-  not the per-dataset cutover list.
+  are used unchanged. `enabled?/0` is the one switch.
 
   Every query here mirrors its CNPG counterpart clause by clause and returns
   what `Repo.query/2` would -- `%{columns: [...], rows: [[...]]}` with values

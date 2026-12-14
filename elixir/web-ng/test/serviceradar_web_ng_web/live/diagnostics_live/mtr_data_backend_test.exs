@@ -25,12 +25,10 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrDataBackendTest do
   end
 
   defp enable_warehouse(prev, enabled?) do
-    # The per-dataset cutover list is deliberately left empty: MTR keys on the
-    # global switch alone.
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev |> Keyword.put(:enabled, enabled?) |> Keyword.put(:cutover_datasets, [])
+      Keyword.put(prev, :enabled, enabled?)
     )
   end
 

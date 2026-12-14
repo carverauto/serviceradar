@@ -436,7 +436,15 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
       "event_name" => text(:logs, :event_name, field(row, :event_name)),
       "source_ip" => identifier(:logs, :source_ip, field(row, :source_ip)),
       "service_version" => text(:logs, :service_version, field(row, :service_version)),
-      "observed_timestamp" => datetime(field(row, :observed_timestamp))
+      "observed_timestamp" => datetime(field(row, :observed_timestamp)),
+      "trace_flags" => field(row, :trace_flags),
+      "service_instance" => text(:logs, :service_instance, field(row, :service_instance)),
+      "scope_name" => text(:logs, :scope_name, field(row, :scope_name)),
+      "scope_version" => text(:logs, :scope_version, field(row, :scope_version)),
+      "scope_attributes" => attributes_text(row, :scope_attributes),
+      "attributes" => attributes_text(row, :attributes),
+      "resource_attributes" => attributes_text(row, :resource_attributes),
+      "created_at" => created_at(row)
     }
   end
 
@@ -637,6 +645,20 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
 
       nil ->
         document_dropped(:events, key, :not_a_document, document_bytes(value))
+    end
+  end
+
+  # A log's attributes are text in CNPG, so text arrives here as text: a JSON
+  # document for an OTLP record, whatever the producer wrote otherwise. Text is
+  # kept verbatim and a map is encoded, as `FieldParser.encode_json/1` does for
+  # CNPG. What cannot be stored whole is dropped from its field and reported.
+  defp attributes_text(row, key) do
+    value = field(row, key)
+
+    case json_text(value) do
+      nil when is_nil(value) -> nil
+      nil -> document_dropped(:logs, key, :not_a_document, document_bytes(value))
+      text -> text(:logs, key, text)
     end
   end
 

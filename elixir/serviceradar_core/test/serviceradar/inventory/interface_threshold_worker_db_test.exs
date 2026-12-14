@@ -10,6 +10,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
   alias ServiceRadar.Inventory.InterfaceThresholdWorker
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
+  alias ServiceRadar.TestSupport.StreamLoadFE
 
   @moduletag :integration
 
@@ -21,7 +22,18 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     :ok
   end
 
+  # The worker's events are stored in the warehouse when it is enabled, so every
+  # test has a Frontend to load them into.
   setup do
+    previous = Application.get_env(:serviceradar_core, StarRocks, [])
+    on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, previous) end)
+
+    Application.put_env(
+      :serviceradar_core,
+      StarRocks,
+      Keyword.merge(previous, enabled: false, fe_http: StreamLoadFE.start!())
+    )
+
     device_id = "test-threshold-device-#{System.unique_integer([:positive])}"
     {:ok, device_id: device_id}
   end
@@ -307,7 +319,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     device_id: device_id
   } do
     for store <- [:cnpg, :warehouse] do
-      if store == :warehouse, do: enable_metrics_warehouse!()
+      if store == :warehouse, do: enable_warehouse!()
 
       for {value, events} <- [{500, 0}, {40, 1}] do
         id = "#{device_id}-#{store}-#{value}"
@@ -392,7 +404,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
 
   test "a warehouse sample emits a threshold event when CNPG has none", %{device_id: device_id} do
     insert_setting!(device_id, %{"comparison" => "gt", "value" => 500})
-    enable_metrics_warehouse!()
+    enable_warehouse!()
 
     query = fn sql ->
       assert rate_sql?(sql)
@@ -408,7 +420,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
   } do
     insert_setting!(device_id, %{"comparison" => "gt", "value" => 500})
     insert_rate!(device_id, 900.0)
-    enable_metrics_warehouse!()
+    enable_warehouse!()
 
     query = fn _sql -> {:ok, %{rows: []}} end
 
@@ -540,7 +552,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     device_id: device_id
   } do
     setting_id = insert_setting!(device_id, %{"comparison" => "gt", "value" => 500})
-    enable_metrics_warehouse!()
+    enable_warehouse!()
 
     insert_rate!(device_id, 900.0, metric: "ifHCInOctets")
     insert_rate!(device_id, 100.0, metric: "ifHCOutOctets")
@@ -557,7 +569,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
 
   test "a warehouse wrapped rate emits a threshold event", %{device_id: device_id} do
     insert_setting!(device_id, %{"comparison" => "gt", "value" => 100})
-    enable_metrics_warehouse!()
+    enable_warehouse!()
 
     query = fn sql ->
       assert rate_sql?(sql)
@@ -576,7 +588,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
         "duration_seconds" => 120
       })
 
-    enable_metrics_warehouse!()
+    enable_warehouse!()
     query = sequenced_query(device_id, [900.0, :empty])
     t0 = DateTime.utc_now()
 
@@ -596,7 +608,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
 
   test "a warehouse rate under the threshold clears a fired alert", %{device_id: device_id} do
     setting_id = insert_setting!(device_id, %{"comparison" => "gt", "value" => 500})
-    enable_metrics_warehouse!()
+    enable_warehouse!()
     query = sequenced_query(device_id, [900.0, 100.0])
     t0 = DateTime.utc_now()
 
@@ -614,18 +626,9 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     assert state_count(setting_id) == 0
   end
 
-  defp enable_metrics_warehouse! do
-    prev = Application.get_env(:serviceradar_core, StarRocks, [])
-
-    Application.put_env(
-      :serviceradar_core,
-      StarRocks,
-      prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
-    )
-
-    on_exit(fn ->
-      Application.put_env(:serviceradar_core, StarRocks, prev)
-    end)
+  defp enable_warehouse! do
+    config = Application.get_env(:serviceradar_core, StarRocks, [])
+    Application.put_env(:serviceradar_core, StarRocks, Keyword.put(config, :enabled, true))
   end
 
   # Runs the warehouse SQL on the fixture's samples in the PostgreSQL dialect.
@@ -748,14 +751,31 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
       String.contains?(compact, "18446744073709551616")
   end
 
+  # An event is in exactly one store, so the stores are summed.
   defp event_count(device_id) do
-    %{rows: [[count]]} =
+    warehouse =
+      Enum.count(loaded_rows(), fn row ->
+        match?(%{"uid" => ^device_id}, Jason.decode!(row["device"] || "{}"))
+      end)
+
+    %{rows: [[cnpg]]} =
       Repo.query!(
         "SELECT count(*) FROM platform.ocsf_events WHERE device->>'uid' = $1",
         [device_id]
       )
 
-    count
+    cnpg + warehouse
+  end
+
+  # `StreamLoadFE` mails each load to the test; a test counts more than once.
+  defp loaded_rows do
+    receive do
+      {:wire_request, rows} ->
+        Process.put(:loaded_rows, rows ++ Process.get(:loaded_rows, []))
+        loaded_rows()
+    after
+      0 -> Process.get(:loaded_rows, [])
+    end
   end
 
   defp state_count(setting_id) do

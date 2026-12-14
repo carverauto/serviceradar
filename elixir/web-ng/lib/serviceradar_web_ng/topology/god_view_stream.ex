@@ -5353,10 +5353,10 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
     end
   end
 
-  # Events cut over to the warehouse are written only there, so the overlay
-  # reads them there. Same predicate and shape as the CNPG query. A row loaded
-  # before priv/starrocks/0036 has no `src_endpoint` document, only its IP
-  # column, which is the one key the overlay reads. A failed read yields `[]`,
+  # With StarRocks enabled events are written only to the warehouse, so the
+  # overlay reads them there. Same predicate and shape as the CNPG query. A row
+  # loaded before priv/starrocks/0036 has no `src_endpoint` document, only its
+  # IP column, which is the one key the overlay reads. A failed read yields `[]`,
   # as the CNPG rescue does.
   defp fetch_recent_ocsf_causal_events_warehouse(cutoff, limit) do
     sql = """

@@ -278,7 +278,7 @@ The Helm CNPG deployment MUST avoid exposing CNPG services outside the cluster u
 - **THEN** services are ClusterIP-only (no NodePort or LoadBalancer exposure)
 
 ### Requirement: Flow Traffic Continuous Aggregates
-The database SHALL keep the TimescaleDB continuous aggregates over `platform.ocsf_network_activity` at three resolutions: 5-minute, 1-hour, and 1-day, until a separate drop. Each CAGG SHALL pre-aggregate bytes, packets, and flow count grouped by source IP, destination IP, protocol, destination port, application label, sampler address, and direction. EventWriter SHALL NOT insert new flow rows into that hypertable. New flows are stored only in StarRocks; see [NetFlow](../../../docs/docs/netflow.md#flow-cutover-and-delivery).
+The database SHALL keep the TimescaleDB continuous aggregates over `platform.ocsf_network_activity` at three resolutions: 5-minute, 1-hour, and 1-day, until a separate drop. Each CAGG SHALL pre-aggregate bytes, packets, and flow count grouped by source IP, destination IP, protocol, destination port, application label, sampler address, and direction. EventWriter SHALL NOT insert new flow rows into that hypertable. New flows are stored only in StarRocks; see [NetFlow](../../../docs/docs/netflow.md#flow-storage-and-delivery).
 
 #### Scenario: 5-minute CAGG refreshes retained rows
 - **GIVEN** the `platform.flow_traffic_5min` continuous aggregate exists

@@ -2,10 +2,10 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
   @moduledoc """
   Logs and events are written to exactly one store: the one they are read from.
 
-  Cut over on an enabled warehouse, a batch is Stream Loaded there, carrying
-  every field CNPG would have stored, and nothing is written to CNPG. Not cut over, it is written to CNPG and nothing is loaded
-  into the warehouse, whether the warehouse is enabled or not: there is no
-  shadow copy.
+  With the warehouse enabled a batch is Stream Loaded there, carrying every field
+  CNPG would have stored, and nothing is written to CNPG. Without it the batch is
+  written to CNPG and nothing is loaded into the warehouse: there is no shadow
+  copy.
   """
   use ServiceRadar.DataCase, async: false
 
@@ -33,6 +33,19 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
     "raw_data" => "synthetic raw payload"
   }
 
+  # The CNPG logs fields the warehouse row did not carry before
+  # priv/starrocks/0048. Attributes load as the text CNPG stores.
+  @log_fields %{
+    "trace_flags" => 1,
+    "service_instance" => "synthetic-service-1",
+    "scope_name" => "synthetic.scope",
+    "scope_version" => "1.2.3"
+  }
+  @log_documents %{
+    "attributes" => %{"route" => "/items"},
+    "resource_attributes" => %{"deployment.name" => "synthetic"}
+  }
+
   setup_all do
     TestSupport.start_core!()
     :ok
@@ -54,9 +67,9 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
   for dataset <- [:logs, :events] do
     @dataset dataset
 
-    test "#{dataset} cut over on an enabled warehouse are loaded there and not written to CNPG",
+    test "#{dataset} are loaded into an enabled warehouse and not written to CNPG",
          %{fe_http: fe_http} do
-      put_starrocks(enabled: true, cutover_datasets: [@dataset], fe_http: fe_http)
+      put_starrocks(enabled: true, fe_http: fe_http)
       marker = marker()
 
       assert {:ok, 1} = process(@dataset, marker)
@@ -67,18 +80,15 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
       assert cnpg_count(@dataset, marker) == 0
     end
 
-    test "#{dataset} not cut over are written to CNPG only, with the warehouse on or off",
-         %{fe_http: fe_http} do
-      for enabled <- [true, false] do
-        put_starrocks(enabled: enabled, cutover_datasets: [], fe_http: fe_http)
-        marker = marker()
+    test "#{dataset} are written to CNPG only without the warehouse", %{fe_http: fe_http} do
+      put_starrocks(enabled: false, fe_http: fe_http)
+      marker = marker()
 
-        assert {:ok, 1} = process(@dataset, marker)
+      assert {:ok, 1} = process(@dataset, marker)
 
-        assert cnpg_count(@dataset, marker) == 1
-        # The load is synchronous, so a shadow copy would already be here.
-        refute_received {:wire_request, _rows}
-      end
+      assert cnpg_count(@dataset, marker) == 1
+      # The load is synchronous, so a shadow copy would already be here.
+      refute_received {:wire_request, _rows}
     end
   end
 
@@ -94,8 +104,11 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
       "timestamp" => DateTime.to_iso8601(DateTime.utc_now()),
       "severity_text" => "INFO",
       "service_name" => "synthetic-service",
+      "trace_id" => "4bf92f3577b34da6a3ce929d0e0e4736",
       "body" => marker
     }
+
+    payload = payload |> Map.merge(@log_fields) |> Map.merge(@log_documents)
 
     Logs.process_batch([%{data: Jason.encode!(payload), metadata: %{subject: "logs.app"}}])
   end
@@ -120,7 +133,16 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
     ])
   end
 
-  defp assert_carries_cnpg_fields(:logs, _row), do: :ok
+  defp assert_carries_cnpg_fields(:logs, row) do
+    assert Map.take(row, Map.keys(@log_fields)) == @log_fields
+
+    for {field, expected} <- @log_documents do
+      loaded = Jason.decode!(row[field] || "null")
+      assert Map.take(loaded, Map.keys(expected)) == expected, "#{field} was not carried"
+    end
+
+    assert is_binary(row["created_at"])
+  end
 
   defp assert_carries_cnpg_fields(:events, row) do
     for {field, expected} <- @event_fields do

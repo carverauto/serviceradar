@@ -1,5 +1,5 @@
 defmodule ServiceRadar.Observability.WindowPageFollowTest do
-  # Not async: the hostile-IOC page test writes the StarRocks cutover list.
+  # Not async: the hostile-IOC page test writes the StarRocks switch.
   # `DeviceRiskIocExposure.flow_history_backend/0` reads that application env,
   # which every other test in the node shares.
   use ExUnit.Case, async: false
@@ -220,7 +220,7 @@ defmodule ServiceRadar.Observability.WindowPageFollowTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     flows = [

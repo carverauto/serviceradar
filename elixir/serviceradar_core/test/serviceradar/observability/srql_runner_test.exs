@@ -1,5 +1,5 @@
 defmodule ServiceRadar.Observability.SRQLRunnerTest do
-  # Not async: the routing tests move `cutover_datasets`, which is application
+  # Not async: the routing tests move the StarRocks switch, which is application
   # environment every other reader in the node shares.
   use ExUnit.Case, async: false
 
@@ -10,7 +10,7 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
     since = ~U[2001-02-03 04:05:00Z]
     until = DateTime.shift(since, minute: 1)
     fresh_after = DateTime.shift(since, second: 30)
-    put_cutover([])
+    put_warehouse(false)
 
     assert {:error, :invalid_interface_rate_request} =
              SRQLRunner.interface_rates([{String.duplicate("x", 1_048_576), 7}], since, until,
@@ -28,7 +28,7 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
   test "typed rate reads route to warehouse and normalize actual sample times" do
     since = ~U[2001-02-03 04:05:00Z]
     until = DateTime.shift(since, minute: 1)
-    put_cutover([:metrics])
+    put_warehouse(true)
 
     put_mysql(fn _sql ->
       send(self(), :typed_warehouse_read)
@@ -60,7 +60,7 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
     # runner signs one from the last row of a full page, and SRQL reads the
     # next page strictly after that uid with no OFFSET.
     test "a full uid-ordered page continues after its last row; a short page ends the walk" do
-      put_cutover([])
+      put_warehouse(false)
       query = "in:devices sort:uid:asc"
       parent = self()
 
@@ -94,7 +94,7 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
     end
 
     test "a full page whose rows lack the key column is an error, not the end of the walk" do
-      put_cutover([])
+      put_warehouse(false)
 
       query_fn = fn _sql, _params ->
         {:ok, %Postgrex.Result{columns: ["hostname"], rows: [["host01.example.com"]]}}
@@ -105,19 +105,9 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
     end
   end
 
-  defp put_cutover(datasets) do
+  defp put_warehouse(enabled?) do
     previous = Application.get_env(:serviceradar_core, StarRocks, [])
-
-    config =
-      if :metrics in datasets do
-        previous
-        |> Keyword.put(:cutover_datasets, datasets)
-        |> Keyword.put(:enabled, true)
-      else
-        Keyword.put(previous, :cutover_datasets, datasets)
-      end
-
-    Application.put_env(:serviceradar_core, StarRocks, config)
+    Application.put_env(:serviceradar_core, StarRocks, Keyword.put(previous, :enabled, enabled?))
 
     on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, previous) end)
   end
@@ -174,8 +164,8 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
   # Background jobs must not answer from CNPG for a dataset the deployment
   # serves from the warehouse, or the same question gets two different answers
   # depending on which job asked it.
-  test "a cut-over dataset compiles for the warehouse" do
-    put_cutover([:logs])
+  test "a telemetry dataset compiles for the warehouse when it is enabled" do
+    put_warehouse(true)
 
     translate_fn = fn "in:logs limit:1", 1, nil, nil, mode ->
       assert mode == "starrocks"
@@ -198,8 +188,8 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
   # CNPG hands an event's jsonb documents back as maps. The warehouse stores
   # them as JSON text, and a job that indexes into one must not have to know
   # which backend answered.
-  test "a cut-over event row carries its documents as maps, as it does on CNPG" do
-    put_cutover([:events])
+  test "a warehouse event row carries its documents as maps, as it does on CNPG" do
+    put_warehouse(true)
 
     sql = "SELECT * FROM serviceradar.events"
 
@@ -231,7 +221,7 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
   end
 
   test "an event row read from CNPG is passed through as Postgrex returned it" do
-    put_cutover([])
+    put_warehouse(false)
 
     translate_fn = fn _query, 1, nil, nil, _mode ->
       {:ok,
@@ -253,8 +243,8 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
              )
   end
 
-  test "a dataset that is not cut over still compiles for CNPG" do
-    put_cutover([])
+  test "a telemetry dataset compiles for CNPG without the warehouse" do
+    put_warehouse(false)
 
     translate_fn = fn "in:logs limit:1", 1, nil, nil, mode ->
       assert mode == nil
@@ -276,11 +266,14 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
 
   # Flows have no CNPG serving path, so a background reader is told so rather
   # than quietly reading a table the deployment may no longer write.
-  test "flows refuse to run until the dataset is cut over" do
-    put_cutover([])
+  test "flows refuse to run without the warehouse" do
+    put_warehouse(false)
 
-    translate_fn = fn _q, _l, _c, _d, _m -> flunk("uncut-over flows must not compile") end
-    query_fn = fn _sql, _params -> flunk("uncut-over flows must not reach a backend") end
+    translate_fn = fn _q, _l, _c, _d, _m ->
+      flunk("flows without a warehouse must not compile")
+    end
+
+    query_fn = fn _sql, _params -> flunk("flows without a warehouse must not reach a backend") end
 
     assert {:error, :starrocks_required} =
              SRQLRunner.query("in:flows time:last_1h limit:1",
@@ -294,7 +287,7 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
   # read a quoted one resolves a different entity than the query that runs --
   # here, reading flows from CNPG while every other reader refuses them.
   test "a quoted entity routes exactly like an unquoted one" do
-    put_cutover([:flows])
+    put_warehouse(true)
 
     translate_fn = fn _query, 1, nil, nil, mode ->
       assert mode == "starrocks"
@@ -324,7 +317,7 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
   # against the raw table, and a catalog reference is refused when the JDBC
   # catalog is not provisioned.
   test "a stale hourly view is recompiled against the raw warehouse table" do
-    put_cutover([:flows])
+    put_warehouse(true)
 
     put_mysql(fn
       "SELECT MAX(`bucket`)" <> _ -> max_result(~N[1999-06-14 00:00:00])
@@ -354,7 +347,7 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
   end
 
   test "a catalog reference is refused while the JDBC catalog is disabled" do
-    put_cutover([:flows])
+    put_warehouse(true)
 
     translate_fn = fn _query, 1, nil, nil, "starrocks" ->
       {:ok,

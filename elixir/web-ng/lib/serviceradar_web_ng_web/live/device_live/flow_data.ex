@@ -552,8 +552,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.FlowData do
     end
   end
 
-  # Flows are warehouse-only: cut over, the probe reads the warehouse; not cut
-  # over, `Readers` refuses CNPG and the probe reports no flows, matching the
+  # Flows are warehouse-only: with StarRocks the probe reads the warehouse;
+  # without it `Readers` refuses CNPG and the probe reports no flows, matching the
   # empty Flows tab the SRQL `in:flows` fallback renders.
   defp flow_seen_for_ip?(ip) do
     case Readers.backend(:flows) do

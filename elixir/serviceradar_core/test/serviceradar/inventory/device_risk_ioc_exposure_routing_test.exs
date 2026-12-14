@@ -1,5 +1,5 @@
 defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
-  # Not async: the cutover list is global application env.
+  # Not async: the StarRocks switch is global application env.
   use ExUnit.Case, async: false
 
   alias ServiceRadar.Analytics.StarRocks
@@ -33,11 +33,11 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     ]
   end
 
-  test "flow_history_backend/0 follows the flows dataset", %{prev: prev} do
+  test "flow_history_backend/0 follows the warehouse switch", %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:metrics])
+      Keyword.put(prev, :enabled, false)
     )
 
     assert DeviceRiskIocExposure.flow_history_backend() == {:error, :starrocks_required}
@@ -45,17 +45,17 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     assert DeviceRiskIocExposure.flow_history_backend() == :starrocks
   end
 
-  test "with flows cut over the flow page reads the warehouse, never CNPG", %{prev: prev} do
+  test "with the warehouse enabled the flow page reads the warehouse, never CNPG", %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     parent = self()
@@ -86,7 +86,7 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn _sql -> flunk("no hostile IPs, so the warehouse must not be queried") end
@@ -99,7 +99,7 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     parent = self()
@@ -158,7 +158,7 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     parent = self()
@@ -231,7 +231,7 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     observed_at = ~U[2026-08-15 12:00:00Z]
@@ -337,7 +337,7 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     parent = self()
@@ -398,7 +398,7 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev |> Keyword.put(:enabled, false) |> Keyword.put(:cutover_datasets, [])
+      Keyword.put(prev, :enabled, false)
     )
 
     assert {:ok, %{devices: 0, hits: 0}} =
@@ -419,7 +419,7 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     parent = self()
@@ -463,7 +463,7 @@ defmodule ServiceRadar.Inventory.DeviceRiskIocExposureRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn _sql ->
