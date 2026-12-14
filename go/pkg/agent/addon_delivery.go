@@ -37,6 +37,10 @@ import (
 // assignment uses a supervision model this agent build does not implement.
 var errAddonSupervisionUnsupported = errors.New("addon supervision model not supported by this agent")
 
+// errAddonUnsignedRefused is recorded as a permanent delivery failure when this
+// system runs only signed add-ons and the assignment has no signed artifact.
+var errAddonUnsignedRefused = errors.New("refused: add-on artifact is not signed")
+
 // errAddonDeliveryBackoff is the sentinel returned by deliverAddonArtifact when an
 // add-on's prior PERMANENT failure is still inside the backoff window, so the caller
 // skips the (addon, version, sha, config)-identical re-download this round.
@@ -80,6 +84,7 @@ const (
 //   - ErrAddonArtifactIncomplete   — assignment is missing object key / sha256
 //   - ErrAddonArtifactHashMismatch — fetched bytes do not match the expected digest
 //   - ErrAddonSignatureInvalid     — supplied ed25519 signature failed verification
+//   - errAddonUnsignedRefused      — this system runs only signed artifacts
 //   - ErrAddonUnsafePath           — addon_id / version is not a safe path segment
 //   - ErrAddonTarballUnsafe / ErrAddonTarballTooLarge / ErrAddonTarballBinaryMissing
 //   - ErrAddonArtifactDownloadFailed with a 4xx HTTP status (e.g. 404 not-yet-uploaded)
@@ -97,6 +102,7 @@ func classifyAddonDeliveryError(err error) addonDeliveryDisposition {
 	case errors.Is(err, ErrAddonArtifactIncomplete),
 		errors.Is(err, ErrAddonArtifactHashMismatch),
 		errors.Is(err, ErrAddonSignatureInvalid),
+		errors.Is(err, errAddonUnsignedRefused),
 		errors.Is(err, ErrAddonUnsafePath),
 		errors.Is(err, ErrAddonTarballUnsafe),
 		errors.Is(err, ErrAddonTarballTooLarge),

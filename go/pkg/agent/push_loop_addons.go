@@ -43,6 +43,9 @@ type systemdAddonHost struct {
 	install     installUnitsFn
 	uninstall   func(context.Context, []string) error
 	activeState func(string) (string, error)
+	// requireSigned refuses pushed add-ons without a signed artifact, whatever
+	// their supervision model. It is set on every system other than Linux.
+	requireSigned bool
 }
 
 func (h systemdAddonHost) unitActiveState(unit string) (string, error) {
@@ -163,6 +166,11 @@ func (p *PushLoop) pruneAddonCache(keep map[string]bool) {
 // means the add-on must not be (re)activated this round; the caller decides the fallback
 // for its supervision model.
 func (p *PushLoop) stageAndCapability(ctx context.Context, a *proto.AddonAssignmentConfig, delivery string) (string, error) {
+	if p.addonHost.requireSigned && delivery == addonDeliveryPushedArtifact &&
+		(strings.TrimSpace(a.GetArtifactSignature()) == "" || a.GetArtifactObjectKey() == "") {
+		return "", errAddonUnsignedRefused
+	}
+
 	// compiled_in / os_package rely on binary_path already being present on the host.
 	if delivery != addonDeliveryPushedArtifact || a.GetArtifactObjectKey() == "" {
 		return a.GetBinaryPath(), nil

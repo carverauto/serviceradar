@@ -143,6 +143,49 @@ func TestAddonDeliveryFailureSurfacesAsStatus(t *testing.T) {
 	}
 }
 
+// On a system that runs only signed add-ons, an unsigned one is refused before
+// anything is downloaded and its status says why. Neither a path to a program
+// already on the host nor a signature without an artifact gets around that.
+func TestUnsignedAddonIsRefusedWhereSignaturesAreRequired(t *testing.T) {
+	for name, tc := range map[string]struct {
+		requireSigned bool
+		change        func(*proto.AddonAssignmentConfig)
+		refused       bool
+	}{
+		"unsigned":                   {true, func(*proto.AddonAssignmentConfig) {}, true},
+		"unsigned without artifact":  {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey = "" }, true},
+		"signature without artifact": {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey, a.ArtifactSignature = "", "c2ln" }, true},
+		"signed":                     {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactSignature = "c2ln" }, false},
+		"signature not required":     {false, func(*proto.AddonAssignmentConfig) {}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, hits := statusServer(t, http.StatusNotFound)
+			pl := newDeliveryTestPushLoop(t)
+			pl.addonHost.requireSigned = tc.requireSigned
+			assignment := sidecar404Assignment("ref", srv.URL)
+			tc.change(assignment)
+
+			disposition, _ := pl.applyAddonAssignments(context.Background(), []*proto.AddonAssignmentConfig{assignment})
+			if disposition != addonDeliveryPermanentFailure {
+				t.Fatalf("disposition = %v, want a permanent failure", disposition)
+			}
+			if downloaded := atomic.LoadInt64(hits) > 0; downloaded == tc.refused {
+				t.Fatalf("artifact requested = %v, want %v", downloaded, !tc.refused)
+			}
+			if running := pl.server.addonManager.Status(); len(running) != 0 {
+				t.Fatalf("add-on was handed to the supervisor: %+v", running)
+			}
+			statuses := pl.addonDeliveryFailureStatuses(nil)
+			if len(statuses) != 1 {
+				t.Fatalf("got %d failure statuses, want 1", len(statuses))
+			}
+			if got := strings.Contains(statuses[0].GetLastError(), errAddonUnsignedRefused.Error()); got != tc.refused {
+				t.Fatalf("last_error %q, want refusal reported = %v", statuses[0].GetLastError(), tc.refused)
+			}
+		})
+	}
+}
+
 // The status helper emits an unhealthy entry carrying the failure reason.
 func TestAddonDeliveryFailureStatusesEmitsUnhealthy(t *testing.T) {
 	srv, _ := statusServer(t, http.StatusNotFound)

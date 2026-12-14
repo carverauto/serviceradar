@@ -56,6 +56,9 @@ until an operator selects it:
   its transparency-log receipt from ServiceRadar's Rekor log, which ServiceRadar verifies offline at import
   and records on the package as `transparency_receipt` (`verified`, or
   `absent_allowlisted` for an add-on published before receipts were introduced).
+  Agents on macOS and Windows refuse a pushed add-on without a signed artifact, and
+  an `agent-sidecar` add-on that declares CPU, memory or task limits, because they
+  cannot apply those limits. The add-on status gives the reason.
 - **Out-of-process by default.** The `agent-sidecar` model runs add-ons as
   [HashiCorp `go-plugin`](https://github.com/hashicorp/go-plugin) subprocesses
   (gRPC over a Unix-domain socket with AutoMTLS). The base agent never imports an
