@@ -71,7 +71,7 @@ func TestPayloadFromResultTranslatesPackagesDiagnosticsAndScannerActivity(t *tes
 				Metadata: &dpkgmeta.Metadata{Architecture: "amd64"},
 			}},
 		},
-	})
+	}, hostKernels{}, applicationScan{})
 
 	if payload.State != scanStateScanned || payload.CoverageState != coverageComplete {
 		t.Fatalf("unexpected scan state: %s/%s", payload.State, payload.CoverageState)
@@ -129,7 +129,7 @@ func TestPayloadFromResultTranslatesGenericFindingsToScannerFindings(t *testing.
 				Plugins: []string{"test-detector"},
 			}},
 		},
-	})
+	}, hostKernels{}, applicationScan{})
 
 	findings, ok := payload.Metadata[metadataScannerFindingsKey].([]addon.ScannerFinding)
 	if !ok {
@@ -171,7 +171,7 @@ func TestPayloadFromResultKeepsFailedScanAsDiagnosticPayload(t *testing.T) {
 				FailureReason: "permission denied",
 			},
 		}},
-	})
+	}, hostKernels{}, applicationScan{})
 
 	if payload.State != scanStateFailed || payload.CoverageState != coverageFailed || payload.SBOM != nil {
 		t.Fatalf("unexpected failed payload: %#v", payload)
@@ -312,7 +312,7 @@ func TestPartialScaLibrResultHasNoAuthoritativeSBOMOrCacheCommit(t *testing.T) {
 		Inventory: scalibrinventory.Inventory{Packages: []*extractor.Package{{
 			Name: "partial-package", Version: "1.0.0", PURLType: "deb", Plugins: []string{"os/dpkg"},
 		}}},
-	})
+	}, hostKernels{}, applicationScan{})
 
 	if payload.State != scanStatePartial || payload.CoverageState != coveragePartial ||
 		payload.SBOM != nil || payload.LastSuccessfulScanAt != nil ||
@@ -364,7 +364,7 @@ func TestNilAggregateStatusRequiresAffirmativePluginSuccess(t *testing.T) {
 			payload, _ := runner.payloadAndPackagesFromResult(started, scalibrTestConfig, &result.ScanResult{
 				StartTime: started, EndTime: started.Add(time.Second), Status: nil,
 				PluginStatus: statuses, Inventory: packageInventory,
-			})
+			}, hostKernels{}, applicationScan{})
 			if payload.State != scanStatePartial || payload.CoverageState != coveragePartial ||
 				payload.SBOM != nil || payload.LastSuccessfulScanAt != nil {
 				t.Fatalf("unproven nil-status inventory became authoritative: %#v", payload)
@@ -434,7 +434,7 @@ func TestScaLibrPackageLimitFailsBeforeBuildingSBOM(t *testing.T) {
 			{Name: "one", Version: "1"},
 			{Name: "two", Version: "2"},
 		}},
-	})
+	}, hostKernels{}, applicationScan{})
 
 	if payload.State != scanStateFailed || payload.SBOM != nil || payload.LastSuccessfulScanAt != nil || len(packages) != 0 {
 		t.Fatalf("package-limit failure retained inventory authority: payload=%#v packages=%#v", payload, packages)
@@ -534,7 +534,7 @@ func TestScaLibrPayloadUsesSharedPendingAckAndReconcileLifecycle(t *testing.T) {
 		},
 	}
 
-	first, packages := runner.payloadAndPackagesFromResult(started, scalibrTestConfig, scanResult)
+	first, packages := runner.payloadAndPackagesFromResult(started, scalibrTestConfig, scanResult, hostKernels{}, applicationScan{})
 	if err := endpointinventory.FinalizeFullScan(cfg.Config, identity, first, packages, nil, started); err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +567,7 @@ func TestScaLibrPayloadUsesSharedPendingAckAndReconcileLifecycle(t *testing.T) {
 	secondResult := *scanResult
 	secondResult.StartTime = secondStarted
 	secondResult.EndTime = secondStarted.Add(time.Second)
-	second, secondPackages := runner.payloadAndPackagesFromResult(secondStarted, scalibrTestConfig, &secondResult)
+	second, secondPackages := runner.payloadAndPackagesFromResult(secondStarted, scalibrTestConfig, &secondResult, hostKernels{}, applicationScan{})
 	if err := endpointinventory.FinalizeFullScan(
 		cfg.Config,
 		identity,
@@ -600,7 +600,7 @@ func TestScaLibrPayloadUsesSharedPendingAckAndReconcileLifecycle(t *testing.T) {
 	thirdResult := *scanResult
 	thirdResult.StartTime = thirdStarted
 	thirdResult.EndTime = thirdStarted.Add(time.Second)
-	third, thirdPackages := runner.payloadAndPackagesFromResult(thirdStarted, scalibrTestConfig, &thirdResult)
+	third, thirdPackages := runner.payloadAndPackagesFromResult(thirdStarted, scalibrTestConfig, &thirdResult, hostKernels{}, applicationScan{})
 	if err := endpointinventory.FinalizeFullScan(
 		cfg.Config,
 		identity,

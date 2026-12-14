@@ -32,10 +32,31 @@
       "default": "/var/lib/serviceradar/endpoint-inventory/tmp"
     },
     "scan_timeout": { "type": "string", "default": "5m" },
+    "application_packages": {
+      "type": "boolean",
+      "default": false,
+      "title": "Application libraries",
+      "description": "Also report the libraries of installed applications: Python, Node.js, Java, Go, Ruby, PHP, .NET, Rust, Erlang, Elixir, R, Haskell, Julia and editor extensions. Libraries that belong to a package of the Linux distribution are left out, because the distribution maintains them."
+    },
+    "application_scan_timeout": {
+      "type": "string",
+      "default": "30m",
+      "title": "Application library time limit",
+      "description": "Time limit of the search for application libraries. A search that does not finish keeps the libraries that are already known, and the packages of the operating system are still updated."
+    },
+    "application_max_memory": {
+      "type": "integer",
+      "minimum": 134217728,
+      "default": 536870912,
+      "title": "Application library memory limit (bytes)",
+      "description": "The search for application libraries is a process of its own. It ends when it needs more memory than this, and the libraries that are already known are kept."
+    },
     "scalibr_plugins": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 },
-      "default": ["os/dpkg", "os/rpm", "os/apk"]
+      "default": ["os/dpkg", "os/rpm", "os/apk"],
+      "title": "Readers",
+      "description": "OSV-SCALIBR readers that always run. A reader that application libraries leave out, such as python/requirements or go/gomod for source checkouts, can be added here by name."
     },
     "scan_roots": {
       "type": "array",
@@ -74,10 +95,15 @@
     },
     "network_online": { "type": "boolean", "default": false },
     "read_symlinks": { "type": "boolean", "default": false },
-    "max_file_size": { "type": "integer", "minimum": 0, "default": 33554432, "title": "Largest file to read (bytes)", "description": "Applies to files under the paths to read. A package database is always read, whatever its size." },
-    "max_inodes": { "type": "integer", "minimum": 0, "default": 0 },
+    "max_file_size": { "type": "integer", "minimum": 0, "default": 33554432, "title": "Largest file to read (bytes)", "description": "Applies to files under the paths to read. A package database is always read, whatever its size, and the search for application libraries has its own limit of 1 GiB." },
+    "max_inodes": { "type": "integer", "minimum": 0, "default": 0, "title": "Most files to visit", "description": "A scan that comes across more files and folders fails. 0 means no limit." },
     "cadence": { "type": "string", "default": "24h" },
-    "collect_paths": { "type": "boolean", "default": false },
+    "collect_paths": {
+      "type": "boolean",
+      "default": false,
+      "title": "User names in paths",
+      "description": "Report the name of the user in the path of an application library. When off, /home/<user>/ is reported as /home/*/."
+    },
     "collect_file_hashes": { "type": "boolean", "default": false },
     "max_packages": { "type": "integer", "minimum": 1, "default": 100000 },
     "force_full_scan_interval": { "type": "integer", "minimum": 1, "default": 24 },

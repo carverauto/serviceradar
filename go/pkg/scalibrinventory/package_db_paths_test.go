@@ -18,6 +18,7 @@ package scalibrinventory
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,6 +85,25 @@ func TestScanFollowsAnAbsoluteDatabaseLinkInsideTheScanRoot(t *testing.T) {
 	payload := runTestScan(t, func(cfg *Config) { cfg.ScanRoots = []string{root} })
 
 	requireScannedPackages(t, payload, "synth-apk")
+}
+
+// apk calls the source package the origin.
+func TestScanReportsTheOriginAndReleaseOfAlpinePackages(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "etc/os-release"), "ID=alpine\nVERSION_ID=3.20.3\n")
+	writeTestFile(t, filepath.Join(root, "lib/apk/db/installed"),
+		"P:synth-apk-libs\nV:1.2.3-r0\nA:x86_64\no:synth-apk\n\n")
+
+	payload := runTestScan(t, func(cfg *Config) { cfg.ScanRoots = []string{root} })
+
+	requireScannedPackages(t, payload, "synth-apk-libs")
+	purl, err := url.Parse(payload.SBOM.Components[0].PURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := purl.Query(); got.Get("origin") != "synth-apk" || got.Get("distro") != "3.20.3" {
+		t.Fatalf("PURL = %s, want the origin synth-apk and the release 3.20.3", purl)
+	}
 }
 
 func TestScanReadsThePackageDatabaseOfEveryScanRoot(t *testing.T) {

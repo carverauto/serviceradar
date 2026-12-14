@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
 )
@@ -31,6 +32,8 @@ var (
 	errScaLibrPluginsRequired = errors.New("scalibr_plugins is required")
 	errInvalidMaxFileSize     = errors.New("invalid max_file_size")
 	errInvalidMaxInodes       = errors.New("invalid max_inodes")
+	errInvalidApplicationTime = errors.New("invalid application_scan_timeout")
+	errApplicationMemoryLow   = errors.New("application_max_memory is too low")
 )
 
 func LoadConfig(path string) (Config, error) {
@@ -73,6 +76,12 @@ func applyDefaults(cfg *Config) {
 	}
 	if len(cfg.ScanRoots) == 0 {
 		cfg.ScanRoots = []string{"/"}
+	}
+	if cfg.ApplicationScanTimeout == "" {
+		cfg.ApplicationScanTimeout = defaultApplicationScanTimeout.String()
+	}
+	if cfg.ApplicationMaxMemory == 0 {
+		cfg.ApplicationMaxMemory = defaultApplicationMaxMemory
 	}
 	base := endpointinventory.DefaultConfig()
 	if cfg.SpoolDir == "" {
@@ -134,6 +143,12 @@ func validateConfig(cfg Config) error {
 	}
 	if cfg.MaxInodes < 0 {
 		return fmt.Errorf("%w: %d", errInvalidMaxInodes, cfg.MaxInodes)
+	}
+	if timeout, err := time.ParseDuration(cfg.ApplicationScanTimeout); err != nil || timeout <= 0 {
+		return fmt.Errorf("%w: %q", errInvalidApplicationTime, cfg.ApplicationScanTimeout)
+	}
+	if cfg.ApplicationMaxMemory < minApplicationMaxMemory {
+		return fmt.Errorf("%w: %d, at least %d", errApplicationMemoryLow, cfg.ApplicationMaxMemory, minApplicationMaxMemory)
 	}
 	base := cfg.Config
 	base.Enabled = true
