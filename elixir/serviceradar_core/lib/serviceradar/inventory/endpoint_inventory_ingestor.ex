@@ -141,10 +141,33 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         end
       end
 
+    with {:ok, %{agent_id: agent_id}} <- with_result, do: store_running_kernel(payload, agent_id)
+
     normalize_short_circuit_result(with_result)
   end
 
   def ingest_report(_payload, _opts), do: {:error, :invalid_endpoint_inventory_payload}
+
+  # A restart changes the running kernel and no package. Reports without a change
+  # are not stored otherwise, so the current scan takes the kernel from them too.
+  defp store_running_kernel(payload, agent_id) do
+    case Payload.metadata(payload) do
+      %{"running_kernel" => release} when is_binary(release) ->
+        Repo.query!(
+          """
+          UPDATE platform.endpoint_inventory_scans
+          SET metadata = metadata || jsonb_build_object('running_kernel', $2::text),
+              updated_at = now() AT TIME ZONE 'utc'
+          WHERE agent_id = $1 AND current
+            AND COALESCE(metadata ->> 'running_kernel', '') <> $2
+          """,
+          [agent_id, release]
+        )
+
+      _not_reported ->
+        :ok
+    end
+  end
 
   defp maybe_short_circuit_hash_noop(context) do
     if hash_noop_candidate?(context) do

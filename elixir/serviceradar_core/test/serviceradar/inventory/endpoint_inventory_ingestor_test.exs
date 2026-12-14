@@ -923,6 +923,60 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
     refute_receive :unexpected_acknowledged_upload, 100
   end
 
+  # A restart changes no package, so the running kernel arrives with reports that
+  # are otherwise not stored.
+  test "every kind of report updates the running kernel", %{actor: actor} do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-kernel-device-#{unique}")
+    agent_id = "endpoint-inventory-kernel-agent-#{unique}"
+    create_agent!(actor, agent_id, device.uid)
+
+    kernel_after = fn payload, metadata ->
+      assert {:ok, _result} =
+               payload
+               |> Map.put("metadata", metadata)
+               |> EndpointInventoryIngestor.ingest_report(
+                 actor: actor,
+                 upload_object: successful_upload()
+               )
+
+      current_scan(agent_id).metadata["running_kernel"]
+    end
+
+    full = scan_payload(agent_id, "scan-kernel-full-#{unique}")
+    assert kernel_after.(full, %{"running_kernel" => "9.1.0-10-synth"}) == "9.1.0-10-synth"
+
+    scan = current_scan(agent_id)
+
+    unchanged =
+      agent_id
+      |> scan_payload("scan-kernel-unchanged-#{unique}", components: [])
+      |> Map.delete("sbom")
+      |> Map.merge(%{
+        "state" => "unchanged",
+        "package_count" => scan.package_count,
+        "package_set_hash" => scan.package_set_hash,
+        "artifact_hash" => scan.artifact_hash,
+        "upload_reason" => "unchanged"
+      })
+
+    for {reason, release} <- [
+          {"cadence_not_due", "9.1.0-20-synth"},
+          {"upload_already_acknowledged", "9.1.0-30-synth"}
+        ] do
+      assert kernel_after.(unchanged, %{"reason" => reason, "running_kernel" => release}) ==
+               release
+    end
+
+    # An older agent does not report it, and a container has none.
+    assert kernel_after.(unchanged, %{"reason" => "cadence_not_due"}) == "9.1.0-30-synth"
+
+    assert kernel_after.(unchanged, %{"reason" => "cadence_not_due", "running_kernel" => ""}) ==
+             ""
+
+    assert current_scan(agent_id).id == scan.id
+  end
+
   test "repeated empty not-scanned reports short-circuit after first status row", %{actor: actor} do
     unique = System.unique_integer([:positive])
     agent_id = "endpoint-inventory-not-scanned-agent-#{unique}"
