@@ -90,16 +90,24 @@ defmodule ServiceRadar.Camera.ArchiveTotals do
   #{@correct}
   """
 
+  # Compares two indexes first and opens only the receipts it finds. Opening all
+  # of them takes ten times as long.
   @recount_uncataloged_sql """
-  WITH counted AS (
-    SELECT r.archive_binding_id, sum(r.archive_bytes) AS bytes, sum(r.archive_objects) AS objects,
-           count(*) AS copies
+  WITH uncataloged AS MATERIALIZED (
+    SELECT r.storage_id, r.block_key, r.archive_binding_id
     FROM platform.camera_nvr_archive_receipts AS r
     WHERE NOT EXISTS (
       SELECT 1 FROM platform.camera_recording_catalog AS c
       WHERE c.storage_id = r.storage_id AND c.block_key = r.block_key
     )
-    GROUP BY r.archive_binding_id
+  ),
+  counted AS (
+    SELECT archive_binding_id, sum(r.archive_bytes) AS bytes, sum(r.archive_objects) AS objects,
+           count(*) AS copies
+    FROM uncataloged
+    JOIN platform.camera_nvr_archive_receipts AS r
+      USING (storage_id, block_key, archive_binding_id)
+    GROUP BY archive_binding_id
   ),
   #{@kept}
   #{@correct}

@@ -306,6 +306,15 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraArchiveTotals do
       execute("CREATE INDEX #{name} ON platform.camera_recording_catalog #{definition}")
     end
 
+    # Without it PostgreSQL expects a third of all blocks to be longer than ten
+    # minutes, and prepares every look at a hold for reading them.
+    execute("""
+    CREATE STATISTICS platform.camera_recording_catalog_block_length
+    ON (timeline_end_us - timeline_start_us) FROM platform.camera_recording_catalog
+    """)
+
+    execute("ANALYZE platform.camera_recording_catalog")
+
     # Reservations that did not become a recording.
     execute("""
     CREATE INDEX camera_recording_blocks_not_adopted_index
@@ -316,6 +325,7 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraArchiveTotals do
 
   def down do
     execute("DROP INDEX platform.camera_recording_blocks_not_adopted_index")
+    execute("DROP STATISTICS platform.camera_recording_catalog_block_length")
 
     for {name, _definition} <- @indexes, do: execute("DROP INDEX platform.#{name}")
 
