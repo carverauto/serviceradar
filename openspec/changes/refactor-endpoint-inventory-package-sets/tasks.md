@@ -2,43 +2,47 @@
 
 ## 1. Package sets
 
-- [ ] 1.1 Add the package ordinal, `endpoint_package_sets` and the reference on the scan
+- [ ] 1.1 Add the package ordinal and descriptive fields to the catalog, `endpoint_package_sets` and the reference on the scan
 - [ ] 1.2 Store full lists and change reports as sets; a known set writes no package
-- [ ] 1.3 Derive package events and counts from the added and removed ordinals
+- [ ] 1.3 Update the current package and CPE counts from the added and removed ordinals
 - [ ] 1.4 Build the sets of existing scans in a background job
 - [ ] 1.5 Move device merge, retention and the CDC table list to sets
 
 ## 2. Package verdicts
 
-- [ ] 2.1 Add `endpoint_package_verdicts` and compute it per catalog package with the present rules
+- [ ] 2.1 Add `endpoint_package_verdicts` and compute it per catalog package and CVE with the present rules; store "fixed" and "not affected" only when they override another match
 - [ ] 2.2 Recompute for new packages, changed advisory data and changed feed state
-- [ ] 2.3 Mark verdicts that depend on NVD conditions and evaluate them with the host's facts
+- [ ] 2.3 Mark verdicts that depend on NVD conditions
 - [ ] 2.4 Compare verdicts with the present assessments and report differences
 
 ## 3. Rows per host
 
 - [ ] 3.1 Create, update and resolve assessments from verdict changes and from set changes
-- [ ] 3.2 Apply the host rules: OS evidence, deciding kernel, several versions
-- [ ] 3.3 Store assessments without evidence and read it from the verdict
-- [ ] 3.4 Repair differences in a daily run
-- [ ] 3.5 Close published exposure facts of possible matches, then remove their rows
+- [ ] 3.2 Apply the host rules in core and store the host result with the current scan: NVD conditions, OS evidence, deciding kernel, several versions
+- [ ] 3.3 Evaluate a host again when its set or facts changed or a conditional verdict is newer than its result, and update its device evaluation
+- [ ] 3.4 Keep one assessment per library and CVE that names every vulnerable version with its fixed version and paths
+- [ ] 3.5 Store assessments without evidence and read it from the verdict
+- [ ] 3.6 Repair differences in a daily run
+- [ ] 3.7 Close published exposure facts of possible matches, then remove their rows
 
 ## 4. Durable path
 
-- [ ] 4.1 Write package change events through one outbox row per changed scan
+- [ ] 4.1 Write one outbox row per changed scan and no history in the ingest transaction; a job derives the scan record, package changes and new host counts and publishes them on JetStream
 - [ ] 4.2 Queue new packages and changed hosts in the ingest transaction
 - [ ] 4.3 Apply a verdict to many hosts in a resumable job
 - [ ] 4.4 Remove the in-memory ingest queue
 - [ ] 4.5 Test each step: stop after its commit and before its confirmation, run again, nothing is lost or doubled
-
-- [ ] 4.6 Store package history in StarRocks through EventWriter when it is enabled, otherwise in the hypertables
-- [ ] 4.7 Apply the retention rules of design D8 and test that every table of the capability has one
+- [ ] 4.6 Store the history records with EventWriter only: in StarRocks when it is enabled, otherwise in the hypertables
+- [ ] 4.7 Add the StarRocks history tables as retention dataset `endpoint_inventory`, default 395 days
+- [ ] 4.8 Apply the retention rules of design D8 and test that every table of the capability has one
 
 ## 5. Readers
 
-- [ ] 5.1 SRQL: `endpoint_packages`, `endpoint_vulnerability_assessments` and the CVE pivots
-- [ ] 5.2 Software tab, findings view and dashboard packages
-- [ ] 5.3 Drop `endpoint_inventory_packages` and `endpoint_vulnerability_matches` one release later
+- [ ] 5.1 Add the view that joins set, verdicts and host result; a stored assessment wins over a derived row
+- [ ] 5.2 SRQL: `endpoint_packages`, `endpoint_vulnerability_assessments` with its evidence filters, and the CVE pivots
+- [ ] 5.3 SRQL: read `package_counts_hourly` and `cpe_counts_hourly`, and move every other history reader, to the store that is written
+- [ ] 5.4 Software tab, findings view and dashboard packages
+- [ ] 5.5 Remove `inventory_package_ref` from assessments, findings and the SRQL catalog, then drop `endpoint_inventory_packages` and `endpoint_vulnerability_matches` one release later
 
 ## 6. Proof
 

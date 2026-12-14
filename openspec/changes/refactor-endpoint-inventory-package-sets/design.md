@@ -24,6 +24,12 @@ that device.
 32-bit `ordinal`, assigned once and never reused. Everything below refers to a
 package by this number.
 
+It also gets the descriptive fields that only the inventory rows have today: raw
+purl, supplier, license, source, evidence and component metadata. Where hosts
+report different values for the same package version, the last reported value is
+kept. A list whose set is already known writes no package (D3) and so changes no
+value. Library paths are not part of the catalog.
+
 ### D2. Package sets
 
 `endpoint_package_sets` has one row per distinct set: its hash and a sorted
@@ -66,8 +72,9 @@ gives the same comparison without a new dependency.
    the set is stored. A change report is applied to the previous set first. Core
    computes the hash of the result itself and compares it with the agent's.
 
-The ordinals that were added and removed drive everything that follows: package
-events, package counts and the check of the host (D5).
+The ordinals that were added and removed drive everything that follows: the
+current package and CPE counts, updated in the same transaction, the history
+records (D10) and the check of the host (D5).
 
 The paths of application libraries belong to a host and not to a package. They
 are stored once per distinct content, `{ordinal, paths}`, and the scan points to
@@ -75,11 +82,18 @@ them. They are read only to show where a library is.
 
 ### D4. Package verdicts
 
-`endpoint_package_verdicts` has one row per package and advisory that concerns
-it: outcome (affected, possible, under investigation), authority, fixed version,
-severity, source references and the evidence that `endpoint_vulnerability_matches`
-holds today. Outcomes "fixed" and "not affected" are not stored, because most
-advisories of a package are of that kind.
+`endpoint_package_verdicts` has one row per package and CVE, or per advisory id
+when the advisory names no CVE. It is the result after all sources were weighed:
+outcome, authority, fixed version, severity, source references and the evidence
+that `endpoint_vulnerability_matches` holds today, for every source that matched.
+
+Outcomes "affected", "possible" and "under investigation" are always stored.
+"Fixed" and "not affected" are stored only when they override a match of another
+source, for example a generic CPE hit, with their authority, comparison evidence,
+justification and product scope. Where no other source matched they are not
+stored, because most advisories of a package are of that kind.
+
+Computing a verdict again keeps its id and its creation time.
 
 Verdicts are computed for a package when
 
@@ -94,8 +108,8 @@ The rules that decide are those of the present adjudicator and of
 
 ### D5. What still depends on the host
 
-Four things cannot be decided from the package alone. They are applied when a set
-is joined with its verdicts, and only to the packages they concern:
+Four things cannot be decided from the package alone. Core applies them when it
+evaluates a host, and only to the packages they concern:
 
 - **NVD conditions** such as "only when running on Windows". They matter only for
   packages that no distribution, OS or library source decides. The verdict is
@@ -104,26 +118,46 @@ is joined with its verdicts, and only to the packages they concern:
   reports are possible matches and not confirmed ones.
 - **Kernels.** Only the kernel that decides for the host counts, not every
   installed one.
-- **Several installed versions.** For a library, each vulnerable version is
-  reported. For any other package, several versions are a conflict, as today.
+- **Several installed versions.** A library has one assessment per host and CVE.
+  It is affected while any installed version is affected, and it names every
+  vulnerable version with its fixed version and paths. `installed_version` and the
+  package reference are those of the lowest vulnerable version. For any other
+  package except kernels, several versions are a conflict, as today.
+
+These rules exist only in core. Core stores their outcome with the current scan as
+a small host result:
+
+- the ordinals that do not count: kernels that do not decide,
+- the ordinals whose verdicts are only possible, with the reason: contradicting OS
+  evidence or several versions,
+- the ids of the conditional verdicts that hold on this host.
+
+A host is evaluated when its set or its facts change, and when a conditional
+verdict of one of its packages is newer than its host result.
+`endpoint_vulnerability_device_evaluations` stays. It is updated when a host is
+evaluated and by the daily run.
 
 ### D6. Rows per host
 
 `endpoint_vulnerability_assessments` keeps its identity and its lifecycle: first
-seen, status, resolved, findings, exposure publication. It changes in two ways:
+seen, status, resolved, findings, exposure publication. It changes in three ways:
 
 - A row is created when the vulnerability is first confirmed on the host. Rows
   that were only ever possible matches are removed; they are the join of set and
   verdicts. On demo all 5,143 active rows are of this kind.
+- First seen is the time the vulnerability was first confirmed on the host. A
+  stored row keeps its id and first seen when it becomes possible, is resolved or
+  is confirmed again.
 - Evidence and advisory facts are read from the verdict. The row keeps what is
-  needed after the verdict is gone: package, versions, fixed version, severity and
-  the reason of the last change. The target is below 500 bytes; today it is 2.8 KB
-  without indexes.
+  needed after the verdict is gone: package, vulnerable versions with their fixed
+  versions, severity and the reason of the last change. The target is below 500
+  bytes; today it is 2.8 KB without indexes.
 
 Rows change in two cases, each with set-based statements in bounded batches:
 
 - A verdict changed: the index gives the hosts.
-- The set of a host changed: only its added and removed packages are looked at.
+- The host was evaluated (D5): after a change of its set only the added and
+  removed packages and other versions of them are looked at.
 
 A daily run compares all sets with all verdicts and repairs differences. A
 verdict that is missing because a feed run failed never resolves anything: the
@@ -133,10 +167,33 @@ failed run changes no data, so the verdict stays.
 
 `in:endpoint_packages` keeps its fields. For one host it expands one set. For the
 fleet, name, version and CVE filters are applied to the catalog first, and the
-index finds the hosts. `in:endpoint_vulnerability_assessments` reads possible
-matches from the verdicts when the query asks for them.
+index finds the hosts. The row id is derived from scan and package, and the row's
+times are those of the scan. The descriptive fields, evidence and component
+metadata come from the catalog, and library paths from the paths record of the
+scan.
 
-Package counts per fleet keep their maintained table.
+Possible matches come from one database view that joins set, verdicts and host
+result. SRQL and the UI both read it, and neither repeats a host rule:
+
+- It leaves out ordinals that do not count and conditional verdicts that are not
+  in the host result. A scan without a host result yields nothing yet; its
+  evaluation is already queued.
+- Every row it derives is a candidate. Only a stored row can be confirmed.
+  "Fixed" and "not affected" verdicts yield no row.
+- It has one row per device, package identity and CVE, with an id derived from
+  these three. Several versions of a library give one row.
+- A stored assessment with the same device, package identity and CVE wins, also a
+  resolved one. Core updates the stored row when the match becomes possible again.
+- First seen is the creation time of the verdict. Last seen is the last evaluation
+  of the host.
+
+`in:endpoint_vulnerability_assessments` returns stored and derived rows. Its
+filters `advisory_ref`, `coordinate_type`, `coordinate_value`, `cpe` and
+`confidence` read the evidence of the verdict. `inventory_package_ref` is removed
+with the table it points to; `endpoint_package_ref` stays.
+
+Current package and CPE counts per fleet keep their maintained tables in
+PostgreSQL. The hourly counts are history (D10).
 
 ### D8. Retention
 
@@ -146,15 +203,23 @@ batches. "Scan retention" is the present setting "Historical scan retention"
 
 | Data | Kept |
 | --- | --- |
-| Current scan of a host, its set and its paths | as long as the host exists |
+| Current scan of a host, its set, its paths and its host result | as long as the host exists |
 | Older scans | scan retention |
-| Sets and paths | until no scan refers to them |
-| Catalog packages | until no set refers to them, then scan retention |
+| Sets | until no scan and no unconfirmed outbox or queue row refers to them |
+| Library paths | until no scan refers to them |
+| Catalog packages | until no set, no assessment and no unconfirmed outbox or queue row refers to them, then scan retention |
+| Package lookup keys | as long as the catalog package |
 | Package verdicts | as long as the catalog package |
 | Resolved assessments | scan retention after they were resolved |
 | Assessments of a deleted host | resolved when the host is deleted, then as above |
+| Device evaluations | as long as the host exists |
+| Current package and CPE counts | scan retention after they reached zero |
+| SBOM artifacts and their contents | until the last scan that refers to them is removed, as today |
 | Queue and outbox rows | until they are confirmed |
-| History of package changes and counts | 395 days, as today |
+| History of scans, package changes and counts | 395 days by default, configurable (D10) |
+
+An unconfirmed row can be older than the scan retention. It therefore also keeps
+the scan it names, so that the history records can still be derived.
 
 The job reports the deleted rows per table. A table of this capability without a
 rule fails a test, so a new table cannot be forgotten again.
@@ -164,7 +229,8 @@ deleted, and assessments of deleted hosts stay active. A separate fix adds them 
 the present tables and does not wait for this change.
 
 The two large tables are dropped at the end, so their disk space is returned at
-once.
+once. The reference from an assessment to `endpoint_inventory_packages` is dropped
+before that table.
 
 ### D9. Durable path
 
@@ -176,7 +242,7 @@ none.
 | --- | --- | --- |
 | Scan waits on the host | the agent's edge record spool | NATS has stored the record |
 | Scan waits for core | JetStream edge record stream | the database transaction of D3 has committed |
-| Package change events | outbox row, written in that transaction | JetStream has stored the events |
+| History records (D10) | outbox row, written in that transaction | JetStream has stored the records |
 | Check of new packages and of the host | work queue row, written in that transaction | its verdicts and assessments have committed |
 | Changed advisory data | work queue row, written with the data | the affected verdicts and assessments have committed |
 | Verdict that changes many hosts | Oban job with a cursor | the last batch has committed |
@@ -186,16 +252,16 @@ Agents send inventories only as signed edge records. There is no second path, an
 core accepts no other.
 
 Each step can run twice with the same result. A scan is identified by agent and
-scan id, a set by its hash, a verdict by package and advisory, an assessment by
-its identity.
+scan id, a set by its hash, a verdict by package and CVE, an assessment by its
+identity, a history record by its scan and its package or CPE.
 
 Two things do not meet this today and change:
 
 - **Package change events** are published after the scan has committed. If core
   stops in between, the repeated record is recognized as already stored, and the
   events are lost. The transaction now writes one outbox row that names the
-  previous and the new set. A job derives the events from the two sets, so a
-  first scan of 5,000 packages needs one row and not 5,000.
+  scan, the previous and the new set. A job derives the events from the two sets,
+  so a first scan of 5,000 packages needs one row and not 5,000.
 - **`EndpointInventoryIngestorQueue`** is an in-memory queue from the time before
   edge records. Only its direct call is still used. It is removed.
 
@@ -218,10 +284,23 @@ The current sets and verdicts stay in PostgreSQL:
 - Installations without StarRocks need vulnerability results too.
 - The data is small: 120 MB for 10,000 hosts.
 
-The history of package changes and counts only grows and is read over time, so it
-fits StarRocks. When StarRocks is enabled, EventWriter stores it there from the
-package change events on JetStream; otherwise it stays in the present hypertables.
-Never both.
+The history of scans, package changes and counts only grows and is read over time,
+so it fits StarRocks. Today the ingest transaction writes it to four hypertables.
+It moves to the path of all other telemetry:
+
+1. The ingest transaction writes no history, only the outbox row of D9.
+2. A job derives the records from the two sets: the scan record, the package
+   changes, and the new fleet host count of each package and CPE whose count
+   changed. It publishes them on JetStream.
+3. EventWriter is the only writer. It stores them in StarRocks when it is enabled
+   and in the present hypertables otherwise. Never both.
+
+Every reader uses the store that is written. In SRQL these are the rollups
+`package_counts_hourly` and `cpe_counts_hourly` of `in:endpoint_packages`.
+
+The StarRocks tables are one new retention dataset, `endpoint_inventory`, with a
+default of 395 days. It is set like the other warehouse datasets. The hypertables
+keep their present setting, `endpointInventoryHistoryDays`.
 
 ## Alternatives
 
@@ -245,11 +324,13 @@ Never both.
 1. One release adds the tables and writes both, the old rows and the new sets. A
    background job builds the sets of hosts that do not report, such as offline
    ones, from their present rows.
-2. When every current scan has a set, verdicts are computed and compared with the
-   present assessments. Differences are reported before readers switch.
+2. When every current scan has a set, verdicts and host results are computed and
+   compared with the present assessments. Differences are reported before readers
+   switch.
 3. Readers switch. Possible matches that exposure intelligence has published are
    closed there before their rows are removed.
-4. The next release drops the two tables.
+4. The next release drops the assessment's reference to the inventory row, then the
+   two tables.
 
 Confirmed rows keep their id and first-seen time.
 
