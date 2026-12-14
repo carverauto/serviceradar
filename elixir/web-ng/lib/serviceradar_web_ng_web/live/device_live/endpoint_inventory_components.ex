@@ -1331,7 +1331,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
                 </div>
                 <div
                   :if={unknown_terms_label(finding)}
-                  class="mt-1 line-clamp-2 font-mono text-sr-muted"
+                  class="mt-1 line-clamp-2 font-mono wrap-anywhere text-sr-muted"
                 >
                   Unknown environment: {unknown_terms_label(finding)}
                 </div>

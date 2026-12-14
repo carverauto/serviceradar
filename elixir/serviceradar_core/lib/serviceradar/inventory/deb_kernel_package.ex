@@ -15,7 +15,11 @@ defmodule ServiceRadar.Inventory.DebKernelPackage do
 
   # Debian ends the signing source with the architecture it signs.
   @signing_architecture ~r/-(?:amd64|arm64|i386)\z/
-  @support_package ~r/\Alinux-(?:libc-dev|headers-|modules-|source-|buildinfo-|doc|tools-|cloud-tools-|kbuild-|compiler-|perf|cpupower)/
+
+  # A kernel source is `linux`, or `linux-` and a kernel version or flavour.
+  # Flavours are listed because other sources, such as `linux-firmware` and
+  # `linux-restricted-modules`, start the same way but build no kernel image.
+  @kernel_source ~r/\Alinux(?:-(?:\d+\.\d+|allwinner|aws|azure|bluefield|fips|gcp|gke|gkeop|hwe|ibm|intel|kvm|laptop|lowlatency|lts|nvidia|oem|oracle|raspi2?|realtime|riscv|starfive|xilinx)(?:-.+)?)?\z/
 
   @doc "The kernel source a signing source package was made from, or `:error` for any other source."
   @spec signed_from(String.t()) :: {:ok, String.t()} | :error
@@ -28,9 +32,10 @@ defmodule ServiceRadar.Inventory.DebKernelPackage do
 
   @doc "Whether the package is built with the kernel but is not a kernel image."
   @spec support_package?(String.t() | nil, String.t() | nil) :: boolean()
-  def support_package?(binary_package, source_package) when is_binary(binary_package) do
-    not String.starts_with?(binary_package, "linux-image-") and
-      (source_package == "linux" or Regex.match?(@support_package, binary_package))
+  def support_package?(binary_package, source_package)
+      when is_binary(binary_package) and is_binary(source_package) do
+    Regex.match?(@kernel_source, source_package) and
+      not String.starts_with?(binary_package, "linux-image-")
   end
 
   def support_package?(_binary_package, _source_package), do: false
