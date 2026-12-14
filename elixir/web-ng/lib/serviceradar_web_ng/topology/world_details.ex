@@ -8,16 +8,21 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
   how many world handles can remain alive while inventory reads are pending.
   """
 
+  alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.TopologyAtlas
   alias ServiceRadarWebNG.Topology.AtlasLevel
   alias ServiceRadarWebNG.Topology.GodViewStream
   alias ServiceRadarWebNG.Topology.TileKey
   alias ServiceRadarWebNG.Topology.WorldCache
 
+  require Ash.Query
+
   @tasks ServiceRadarWebNG.Topology.WorldDetailTasks
   @guards ServiceRadarWebNG.Topology.WorldDetailGuards
   @timeout 10_000
   @max_bytes 262_144
+  @max_bundle_metadata_relations 4
+  @max_interface_metadata_rows 32
 
   def fetch(scope, params), do: dispatch(:metadata, scope, params)
 
@@ -26,7 +31,8 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
 
   @doc "Validates the same selector and cursor as the encoded scene before overlay admission."
   def traffic_request(params) do
-    with {:ok, parsed} <- request(:scene, params), do: {:ok, Map.put(parsed, :level_id, scene_id(parsed))}
+    with {:ok, parsed} <- request(:scene, params),
+         do: {:ok, Map.put(parsed, :level_id, scene_id(parsed))}
   end
 
   @doc "Reads the immutable page in a supervised overlay task. No inventory attributes are returned."
@@ -53,7 +59,9 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
       owner = self()
       token = make_ref()
 
-      case Task.Supervisor.start_child(@guards, fn -> guard(owner, token, mode, scope, request) end) do
+      case Task.Supervisor.start_child(@guards, fn ->
+             guard(owner, token, mode, scope, request)
+           end) do
         {:ok, pid} -> await(pid, token)
         {:error, :max_children} -> {:error, :busy}
         {:error, _reason} -> {:error, :unavailable}
@@ -148,7 +156,15 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
          {:ok, generation} <- generation(generation),
          {:ok, tile} <- tile_request(kind, params),
          {:ok, cursor} <- cursor(Map.get(params, "cursor"), kind, version, generation) do
-      {:ok, %{kind: kind, id: id, layout_version: version, generation: generation, tile: tile, cursor: cursor}}
+      {:ok,
+       %{
+         kind: kind,
+         id: id,
+         layout_version: version,
+         generation: generation,
+         tile: tile,
+         cursor: cursor
+       }}
     else
       _ -> {:error, :invalid_detail}
     end
@@ -165,8 +181,13 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
 
   defp generation(value) when is_binary(value) and byte_size(value) in 1..16 do
     case Integer.parse(value) do
-      {number, ""} -> if Integer.to_string(number) == value, do: generation(number), else: {:error, :invalid_generation}
-      _ -> {:error, :invalid_generation}
+      {number, ""} ->
+        if Integer.to_string(number) == value,
+          do: generation(number),
+          else: {:error, :invalid_generation}
+
+      _ ->
+        {:error, :invalid_generation}
     end
   end
 
@@ -189,7 +210,8 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
 
   defp cursor(encoded, kind, version, generation) when is_binary(encoded) and byte_size(encoded) <= 512 do
     with {:ok, json} <- Base.url_decode64(encoded, padding: false),
-         {:ok, %{"layout_version" => ^version, "generation" => ^generation} = values} <- Jason.decode(json),
+         {:ok, %{"layout_version" => ^version, "generation" => ^generation} = values} <-
+           Jason.decode(json),
          %{"world_revision" => world, "scope_revision" => scope} <- values,
          {:ok, world} <- TileKey.content_revision(world),
          {:ok, scope} <- TileKey.content_revision(scope),
@@ -265,11 +287,19 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
   defp select(:metadata, scope, world, %{kind: "relation", id: id}) do
     with {:ok, selected} <- TopologyAtlas.relation(world, id),
          {:ok, devices} <-
-           GodViewStream.fetch_devices_for_scope(scope, Enum.uniq(Enum.map(selected.nodes, & &1.device_id))),
+           GodViewStream.fetch_devices_for_scope(
+             scope,
+             Enum.uniq(Enum.map(selected.nodes, & &1.device_id))
+           ),
          {:ok, level} <- enrich(selected.nodes, devices) do
+      relation =
+        selected.relation
+        |> Map.delete(:active)
+        |> enrich_relation_interface_metadata(scope)
+
       {:ok,
        %{
-         relation: Map.delete(selected.relation, :active),
+         relation: relation,
          endpoints: level.nodes,
          scene: %{kind: "neighborhood", id: selected.relation.source_id},
          deferred_details: level.deferred_details
@@ -296,12 +326,14 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
     end
   end
 
-  defp select(:metadata, _scope, world, %{kind: "bundle", id: id, tile: expected} = request) do
+  defp select(:metadata, scope, world, %{kind: "bundle", id: id, tile: expected} = request) do
     with {:ok, selection} <- tile_selection(request),
          {:ok, info} <- TopologyAtlas.bundle_info(world, selection, id) do
+      relations = bundle_relation_summaries(scope, world, selection, id)
+
       {:ok,
        %{
-         bundle: info,
+         bundle: Map.put(info, :relations, relations),
          tile_revision: expected.revision,
          scene: %{
            kind: "bundle_members",
@@ -317,7 +349,8 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
 
   defp select(:scene, scope, world, request) do
     with {:ok, page} <- scene_page(world, request, :foreground, WorldCache),
-         {:ok, devices} <- GodViewStream.fetch_devices_for_scope(scope, Enum.map(page.nodes, & &1.device_id)) do
+         {:ok, devices} <-
+           GodViewStream.fetch_devices_for_scope(scope, Enum.map(page.nodes, & &1.device_id)) do
       page |> level(request) |> AtlasLevel.enrich(Map.new(devices, &{&1.uid, &1}))
     end
   end
@@ -338,7 +371,8 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
   defp scene_scope(_world, %{kind: "component_members", id: id}, _priority, _cache), do: {:ok, {:component_members, id}}
 
   defp scene_scope(world, %{kind: "aggregate_members"} = request, priority, cache) do
-    with {:ok, selection} <- aggregate(world, request, priority, cache), do: {:ok, {:aggregate_members, selection}}
+    with {:ok, selection} <- aggregate(world, request, priority, cache),
+         do: {:ok, {:aggregate_members, selection}}
   end
 
   defp aggregate(world, %{id: id} = request, priority \\ :foreground, cache \\ WorldCache) do
@@ -391,6 +425,7 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
     }
 
   defp scene_budgets("bundle_members"), do: %{nodes: 128, edges: 256, candidates: 4096}
+
   defp scene_budgets(kind), do: %{nodes: 128, edges: 256, members: if(kind == "neighborhood", do: 127, else: 64)}
 
   defp scene_id(request) do
@@ -402,6 +437,236 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
 
     "world-detail:" <> digest
   end
+
+  defp bundle_relation_summaries(scope, world, selection, id) do
+    case TopologyAtlas.bundle_detail(world, selection, id, nil) do
+      {:ok, %{relations: relations}} when is_list(relations) and relations != [] ->
+        sample = Enum.take(relations, @max_bundle_metadata_relations)
+
+        metadata =
+          fetch_interface_metadata(scope, Enum.flat_map(sample, &detail_relation_endpoints/1))
+
+        Enum.map(sample, &summarize_bundle_relation(&1, metadata))
+
+      _ ->
+        []
+    end
+  end
+
+  defp enrich_relation_interface_metadata(relation, scope) when is_map(relation) do
+    metadata = fetch_interface_metadata(scope, relation_endpoints(relation))
+
+    source_meta =
+      lookup_interface_metadata(
+        metadata,
+        relation.source_id,
+        relation.source_if_index,
+        relation.source_if_name
+      )
+
+    target_meta =
+      lookup_interface_metadata(
+        metadata,
+        relation.target_id,
+        relation.target_if_index,
+        relation.target_if_name
+      )
+
+    source_speed = source_meta && source_meta.speed_bps
+    target_speed = target_meta && target_meta.speed_bps
+
+    relation
+    |> Map.put(
+      :source_if_name,
+      nonempty_string(relation.source_if_name) || (source_meta && source_meta.if_name)
+    )
+    |> Map.put(
+      :target_if_name,
+      nonempty_string(relation.target_if_name) || (target_meta && target_meta.if_name)
+    )
+    |> Map.put(:source_speed_bps, source_speed)
+    |> Map.put(:target_speed_bps, target_speed)
+    |> Map.put(:speed_bps, effective_speed(source_speed, target_speed))
+  end
+
+  defp summarize_bundle_relation(rel, metadata) do
+    traffic = Map.get(rel, :traffic) || %{}
+    source_id = Map.get(traffic, :source_id)
+    target_id = Map.get(traffic, :target_id)
+    source_if_index = Map.get(traffic, :source_if_index)
+    target_if_index = Map.get(traffic, :target_if_index)
+    source_if_name = nonempty_string(Map.get(traffic, :source_if_name))
+    target_if_name = nonempty_string(Map.get(traffic, :target_if_name))
+    source_meta = lookup_interface_metadata(metadata, source_id, source_if_index, source_if_name)
+    target_meta = lookup_interface_metadata(metadata, target_id, target_if_index, target_if_name)
+    source_speed = source_meta && source_meta.speed_bps
+    target_speed = target_meta && target_meta.speed_bps
+
+    %{
+      id: rel.id,
+      topology_class: Map.get(rel, :topology_class),
+      kind: Map.get(traffic, :kind),
+      evidence_class: Map.get(rel, :evidence_class),
+      role: Map.get(rel, :role),
+      source_id: source_id,
+      target_id: target_id,
+      source_if_name: source_if_name || (source_meta && source_meta.if_name),
+      source_if_index: source_if_index,
+      target_if_name: target_if_name || (target_meta && target_meta.if_name),
+      target_if_index: target_if_index,
+      source_speed_bps: source_speed,
+      target_speed_bps: target_speed,
+      speed_bps: effective_speed(source_speed, target_speed),
+      stale: Map.get(rel, :stale, false),
+      last_seen: Map.get(rel, :last_seen)
+    }
+  end
+
+  defp detail_relation_endpoints(%{traffic: traffic}) when is_map(traffic), do: relation_endpoints(traffic)
+
+  defp detail_relation_endpoints(_rel), do: []
+
+  defp relation_endpoints(rel) do
+    Enum.filter(
+      [
+        {Map.get(rel, :source_id), Map.get(rel, :source_if_index), nonempty_string(Map.get(rel, :source_if_name))},
+        {Map.get(rel, :target_id), Map.get(rel, :target_if_index), nonempty_string(Map.get(rel, :target_if_name))}
+      ],
+      fn {device_id, if_index, if_name} ->
+        is_binary(device_id) and device_id != "" and (positive_int?(if_index) or is_binary(if_name))
+      end
+    )
+  end
+
+  defp fetch_interface_metadata(nil, _endpoints), do: {%{}, %{}}
+  defp fetch_interface_metadata(_scope, []), do: {%{}, %{}}
+
+  defp fetch_interface_metadata(scope, endpoints) do
+    device_ids = endpoints |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+
+    if_indices =
+      endpoints |> Enum.map(&elem(&1, 1)) |> Enum.filter(&positive_int?/1) |> Enum.uniq()
+
+    if_names = endpoints |> Enum.map(&elem(&1, 2)) |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
+    if device_ids == [] or (if_indices == [] and if_names == []) do
+      {%{}, %{}}
+    else
+      query =
+        Interface
+        |> Ash.Query.for_read(:read, %{}, scope: scope)
+        |> filter_interfaces(device_ids, if_indices, if_names)
+        |> Ash.Query.sort(timestamp: :desc)
+        |> Ash.Query.select([:device_id, :if_index, :if_name, :speed_bps, :if_speed, :timestamp])
+        |> Ash.Query.limit(@max_interface_metadata_rows)
+
+      case Ash.read(query, scope: scope) do
+        {:ok, page} ->
+          rows = if is_struct(page, Ash.Page.Keyset), do: page.results, else: page
+          index_interface_metadata(rows)
+
+        _ ->
+          {%{}, %{}}
+      end
+    end
+  rescue
+    _ -> {%{}, %{}}
+  end
+
+  defp filter_interfaces(query, device_ids, if_indices, if_names) when if_indices != [] and if_names != [] do
+    Ash.Query.filter(
+      query,
+      device_id in ^device_ids and (if_index in ^if_indices or if_name in ^if_names)
+    )
+  end
+
+  defp filter_interfaces(query, device_ids, if_indices, []) do
+    Ash.Query.filter(query, device_id in ^device_ids and if_index in ^if_indices)
+  end
+
+  defp filter_interfaces(query, device_ids, [], if_names) do
+    Ash.Query.filter(query, device_id in ^device_ids and if_name in ^if_names)
+  end
+
+  defp index_interface_metadata(rows) do
+    Enum.reduce(rows, {%{}, %{}}, fn iface, {by_index, by_name} ->
+      entry = %{
+        speed_bps: positive_speed(iface.speed_bps) || positive_speed(iface.if_speed),
+        if_name: nonempty_string(iface.if_name)
+      }
+
+      by_index =
+        if positive_int?(iface.if_index) do
+          Map.update(
+            by_index,
+            {iface.device_id, iface.if_index},
+            entry,
+            &merge_interface_entry(&1, entry)
+          )
+        else
+          by_index
+        end
+
+      by_name =
+        if is_binary(entry.if_name) do
+          Map.update(
+            by_name,
+            {iface.device_id, entry.if_name},
+            entry,
+            &merge_interface_entry(&1, entry)
+          )
+        else
+          by_name
+        end
+
+      {by_index, by_name}
+    end)
+  end
+
+  defp merge_interface_entry(existing, incoming) do
+    %{
+      speed_bps: existing.speed_bps || incoming.speed_bps,
+      if_name: existing.if_name || incoming.if_name
+    }
+  end
+
+  defp lookup_interface_metadata({by_index, by_name}, device_id, if_index, if_name) when is_binary(device_id) do
+    index_hit = if positive_int?(if_index), do: Map.get(by_index, {device_id, if_index})
+
+    name_hit =
+      if is_binary(nonempty_string(if_name)),
+        do: Map.get(by_name, {device_id, String.trim(if_name)})
+
+    case {index_hit, name_hit} do
+      {nil, nil} -> nil
+      {hit, nil} -> hit
+      {nil, hit} -> hit
+      {first, second} -> merge_interface_entry(first, second)
+    end
+  end
+
+  defp lookup_interface_metadata(_metadata, _device_id, _if_index, _if_name), do: nil
+
+  defp effective_speed(a, b) when is_integer(a) and a > 0 and is_integer(b) and b > 0, do: min(a, b)
+
+  defp effective_speed(a, _b) when is_integer(a) and a > 0, do: a
+  defp effective_speed(_a, b) when is_integer(b) and b > 0, do: b
+  defp effective_speed(_a, _b), do: nil
+
+  defp positive_speed(value) when is_integer(value) and value > 0, do: value
+  defp positive_speed(_value), do: nil
+
+  defp positive_int?(value) when is_integer(value) and value > 0, do: true
+  defp positive_int?(_value), do: false
+
+  defp nonempty_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp nonempty_string(_value), do: nil
 
   defp enrich(positions, devices) do
     level = %{
@@ -419,6 +684,7 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
        }), do: :ok
 
   defp matches_publication(%{layout_version: version}, %{layout_version: version}), do: {:error, :stale_revision}
+
   defp matches_publication(_request, _manifest), do: {:error, :layout_changed}
 
   defp bounded(content) do

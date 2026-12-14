@@ -1,0 +1,261 @@
+import {Window} from "happy-dom"
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
+import WorldMapRenderer from "./WorldMapRenderer"
+import {decodeWorldTile} from "./world_tile_decode"
+import {decodeWorldOverlay} from "./world_overlay_frame"
+import {worldTileIpc, worldTileKey} from "./fixtures/world_tile_ipc"
+import {telemetryFrame} from "./fixtures/world_overlay_frame"
+import {tileId} from "./world_tile_cache"
+
+vi.mock("../GodViewRenderer", () => ({default: class {}}))
+
+function sampleTile() {
+  return {...decodeWorldTile(worldTileIpc(), worldTileKey), generation: 1}
+}
+
+function sampleOverlay(geometry, flows) {
+  return decodeWorldOverlay(
+    telemetryFrame(geometry, {
+      complete: true,
+      health: [[70000, 0, 0, 70000, 70000]],
+      flows,
+    }),
+    geometry,
+  )
+}
+
+function jsonResponse(payload) {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload))
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  return new globalThis.Response(buffer, {
+    status: 200,
+    headers: {"content-type": "application/json"},
+  })
+}
+
+beforeEach(() => {
+  vi.stubGlobal("window", {
+    location: {origin: "https://example.test", pathname: "/topology"},
+    addEventListener() {},
+    removeEventListener() {},
+  })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe("world atlas edge hover tooltip and connection panel", () => {
+  it("shows endpoints, link type, and live measured rate instead of bare relation counts", () => {
+    const geometry = sampleTile()
+    const edge = {...geometry.edges[0], kind: "bundle"}
+    const srcLabel = geometry.nodes[edge.source].label
+    const dstLabel = geometry.nodes[edge.target].label
+    const overlay = sampleOverlay(geometry, [
+      {
+        forward: {status: "measured", animate: true, packets_per_second: 400, octets_per_second: 375_000},
+        reverse: {status: "measured", animate: true, packets_per_second: 100, octets_per_second: 125_000},
+      },
+    ])
+
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    renderer.overlays.entries.set(tileId(geometry.key), overlay)
+    renderer.bitmapQuery = {kind: "filtered"}
+
+    const tip = renderer.worldTooltip({object: edge, sourceTile: {content: geometry}, x: 120, y: 80})
+    expect(tip.html).toContain(`${srcLabel} ↔ ${dstLabel}`)
+    expect(tip.html).not.toContain("1 relation")
+    expect(tip.html).toContain("Physical Link")
+    expect(tip.html).toContain("4.0 Mbps · 500 pps")
+    expect(tip.html).toContain("↑ 3.0 Mbps · ↓ 1.0 Mbps")
+    expect(tip.style.pointerEvents).toBe("none")
+
+    // Stale and inferred links suppress live rate and label themselves explicitly.
+    const staleInferred = {...edge, topologyClass: "inferred", stale: true}
+    const staleTip = renderer.worldTooltip({object: staleInferred, sourceTile: {content: geometry}, x: 120, y: 80})
+    expect(staleTip.html).toContain("Inferred L2 · Last known")
+    expect(staleTip.html).not.toContain("Mbps")
+    expect(staleTip.html).not.toContain("pps")
+
+    // Multi-link bundles include the link count alongside endpoints and escape HTML in labels.
+    geometry.nodes[edge.source].label = "edge<rtr>&1"
+    const bundleTip = renderer.worldTooltip({
+      object: {...edge, count: 3},
+      sourceTile: {content: geometry},
+      x: 120,
+      y: 80,
+    })
+    expect(bundleTip.html).toContain("edge&lt;rtr&gt;&amp;1 ↔")
+    expect(bundleTip.html).toContain("3 links")
+    renderer.destroy()
+  })
+
+  it("shows Horizon egress metadata immediately on hover for external links", () => {
+    const geometry = sampleTile()
+    const edge = {...geometry.edges[0], kind: "bundle", topologyClass: "external"}
+    const srcId = geometry.nodes[edge.source].id
+    const dstId = geometry.nodes[edge.target].id
+
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    renderer.bitmapQuery = {kind: "filtered"}
+    renderer.setSceneControl("god_view:set_topology_layers", {layers: {horizon_egress: true}})
+    renderer.setSceneControl("god_view:horizon_egress_data", {
+      egress_devices: [
+        {id: srcId, label: "edge-rtr-01", if_name: "eth9", egress_source: "manual", port_speed_mbps: 1000},
+      ],
+      external_nodes: [
+        {id: dstId, kind: "ASN", asn: 64512, label: "Example Transit", health: "healthy"},
+      ],
+      edges: [
+        {
+          src_id: srcId,
+          dst_id: dstId,
+          kind: "EGRESSES_TO",
+          if_name: "eth9",
+          egress_source: "manual",
+          egress_primary: true,
+          port_speed_mbps: 1000,
+          health: "healthy",
+          avg_rtt_us: null,
+          loss_pct: null,
+        },
+      ],
+    })
+
+    const tip = renderer.worldTooltip({object: edge, sourceTile: {content: geometry}, x: 50, y: 60})
+    expect(tip.html).toContain("Internet Egress")
+    expect(tip.html).toContain("AS64512 · Example Transit")
+    expect(tip.html).toContain("1 Gbps")
+    expect(tip.html).toContain("eth9")
+    expect(tip.html).toContain("manual (primary)")
+    expect(tip.html).toContain("healthy")
+    expect(tip.html).not.toContain("0us")
+    expect(tip.html).not.toContain("0.0%")
+    renderer.destroy()
+  })
+
+  it("debounces hover detail fetches, updates the deck tooltip in place, caches, and aborts on hover-out", async () => {
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]})
+    const geometry = sampleTile()
+    const edge = {...geometry.edges[0], kind: "bundle"}
+    const fetcher = vi.fn().mockImplementation(async () =>
+      jsonResponse({
+        details: {
+          bundle: {
+            id: edge.id,
+            relation_count: 1,
+            relations: [
+              {
+                id: "rel:uplink-1",
+                topology_class: "backbone",
+                evidence_class: "direct-physical",
+                source_if_name: "eth10",
+                source_if_index: 10,
+                target_if_name: "0/8",
+                target_if_index: 8,
+                speed_bps: 1_000_000_000,
+                stale: false,
+                last_seen: null,
+              },
+            ],
+          },
+        },
+      }),
+    )
+    vi.stubGlobal("fetch", fetcher)
+
+    const setTooltip = vi.fn()
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    renderer.deck = {tooltip: {setTooltip}, finalize() {}}
+
+    // Hovering off before debounce expires cancels the request.
+    renderer.worldTooltip({object: edge, sourceTile: {content: geometry}, x: 10, y: 20})
+    renderer.worldTooltip({object: null})
+    await vi.advanceTimersByTimeAsync(200)
+    expect(fetcher).not.toHaveBeenCalled()
+
+    // Sustained hover fetches once and updates the active tooltip in place.
+    const initial = renderer.worldTooltip({object: edge, sourceTile: {content: geometry}, x: 40, y: 55})
+    expect(initial.html).toContain("Physical Link")
+    expect(initial.html).not.toContain("eth10")
+
+    await vi.advanceTimersByTimeAsync(150)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(setTooltip).toHaveBeenCalledTimes(1)
+    const [updatedTip, tipX, tipY] = setTooltip.mock.calls[0]
+    expect(tipX).toBe(40)
+    expect(tipY).toBe(55)
+    expect(updatedTip.html).toContain("1 Gbps")
+    expect(updatedTip.html).toContain("eth10 ↔ 0/8")
+
+    // Re-hovering the same edge uses the cache without issuing another network request.
+    const cached = renderer.worldTooltip({object: edge, sourceTile: {content: geometry}, x: 42, y: 58})
+    expect(cached.html).toContain("1 Gbps")
+    expect(cached.html).toContain("eth10 ↔ 0/8")
+    await vi.advanceTimersByTimeAsync(200)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    renderer.destroy()
+  })
+
+  it("renders enriched connection metadata in the click selection panel", async () => {
+    const browser = new Window({url: "https://example.test/topology"})
+    vi.stubGlobal("window", browser.window)
+    vi.stubGlobal("document", browser.document)
+    const geometry = sampleTile()
+    const edge = {...geometry.edges[0], kind: "bundle"}
+    const srcLabel = geometry.nodes[edge.source].label
+    const dstLabel = geometry.nodes[edge.target].label
+    const fetcher = vi.fn().mockResolvedValue(
+      jsonResponse({
+        details: {
+          bundle: {
+            id: edge.id,
+            relation_count: 1,
+            source: geometry.nodes[edge.source],
+            target: geometry.nodes[edge.target],
+            relations: [
+              {
+                id: "rel:uplink-1",
+                topology_class: "logical",
+                role: "wireguard",
+                evidence_class: "direct-logical",
+                source_if_name: "wg0",
+                target_if_name: "wg0",
+                speed_bps: 2_500_000_000,
+                stale: false,
+                last_seen: null,
+              },
+            ],
+          },
+          scene: {kind: "bundle_members", id: edge.id},
+        },
+      }),
+    )
+    vi.stubGlobal("fetch", fetcher)
+
+    const root = browser.document.createElement("div")
+    const renderer = new WorldMapRenderer(root, vi.fn(), vi.fn())
+    renderer.toolbar = browser.document.createElement("div")
+    renderer.panel = browser.document.createElement("div")
+    renderer.canvas = browser.document.createElement("canvas")
+    root.append(renderer.toolbar, renderer.panel, renderer.canvas)
+
+    try {
+      await renderer.showSelection(
+        edge,
+        {...geometry.key, generation: geometry.generation, tile_revision: geometry.revision, kind: "bundle", id: edge.id},
+        {geometry},
+      )
+      expect(renderer.panel.querySelector("h3").textContent).toBe(`${srcLabel} ↔ ${dstLabel}`)
+      expect(renderer.panel.textContent).toContain("WireGuard Tunnel")
+      expect(renderer.panel.textContent).toContain("2.5 Gbps")
+      expect(renderer.panel.textContent).toContain("wg0 ↔ wg0")
+      expect(renderer.panel.textContent).not.toContain("Selected topology connection")
+    } finally {
+      renderer.destroy()
+      await browser.happyDOM.close()
+    }
+  })
+})
