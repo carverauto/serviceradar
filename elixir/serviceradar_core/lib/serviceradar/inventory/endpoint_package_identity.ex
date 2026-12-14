@@ -56,9 +56,21 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
 
     source_version =
       cond do
-        source_version_qualifier -> source_version_qualifier
-        source_qualifier && not same_token?(source_qualifier, binary_package) -> nil
-        true -> components.version
+        source_version_qualifier ->
+          source_version_qualifier
+
+        # dpkg writes "Source: name (version)" only when the source version
+        # differs from the binary version (deb-control(5)), so a deb PURL that
+        # names a source without a version has the installed version. Other
+        # package types give no such guarantee.
+        components.type == "deb" ->
+          components.version
+
+        source_qualifier && not same_token?(source_qualifier, binary_package) ->
+          nil
+
+        true ->
+          components.version
       end
 
     reconcile(
@@ -70,7 +82,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
         installed_version: components.version || value(package, :version),
         source_package: source_qualifier || binary_package,
         source_version: source_version,
-        source_package_explicit: not is_nil(source_qualifier),
+        source_package_explicit: not is_nil(source_qualifier) or dpkg_record?(package, authority),
         architecture: Map.get(components.qualifiers, "arch") || value(package, :architecture),
         version_scheme: version_scheme(components.type),
         authority: authority,
@@ -97,6 +109,16 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
       conflicts: []
     }
   end
+
+  # dpkg omits the Source field when the source and binary names are equal
+  # (deb-control(5)). In a PURL read from the dpkg database of an identified
+  # release, a missing source qualifier therefore states the source name. A
+  # PURL without that evidence may simply have lost it.
+  defp dpkg_record?(package, :qualified_purl) do
+    normalize_token(value(package, :package_manager) || value(package, :manager)) == "dpkg"
+  end
+
+  defp dpkg_record?(_package, _authority), do: false
 
   defp purl_authority(%{type: "deb", namespace: [namespace | _], qualifiers: qualifiers})
        when namespace in ["ubuntu", "debian"] do

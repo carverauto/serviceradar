@@ -75,12 +75,50 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
              EndpointPackageIdentity.from_package(package, nil)
   end
 
-  test "does not invent a source version for a distinct explicit source package" do
+  # deb-control(5), "Source": the version is given in parentheses only when it
+  # differs from the binary package's version.
+  test "a deb source package without a version has the installed version" do
     package = %{
       purl:
-        "pkg:deb/ubuntu/libexample42@#{@encoded_version}?arch=amd64&distro=noble&source=example-source",
+        "pkg:deb/debian/libexample42@#{@encoded_version}?arch=amd64&distro=bookworm&source=example-source",
       name: "libexample42",
       version: @version
+    }
+
+    assert %{
+             source_package: "example-source",
+             source_package_explicit: true,
+             source_version: @version
+           } = EndpointPackageIdentity.from_package(package, nil)
+  end
+
+  # deb-control(5), "Source": the field is omitted when the source and binary
+  # package names are the same.
+  test "a dpkg package of a known release without a source qualifier is its own source" do
+    package = %{
+      purl: "pkg:deb/debian/example-agent@#{@encoded_version}?arch=amd64&distro=bookworm",
+      package_manager: "dpkg",
+      name: "example-agent",
+      version: @version
+    }
+
+    assert %{
+             source_package: "example-agent",
+             source_package_explicit: true,
+             source_version: @version
+           } = EndpointPackageIdentity.from_package(package, nil)
+
+    unknown_release = %{package | purl: "pkg:deb/debian/example-agent@#{@encoded_version}"}
+
+    assert %{source_package_explicit: false} =
+             EndpointPackageIdentity.from_package(unknown_release, nil)
+  end
+
+  test "does not invent a source version for a distinct source package of another type" do
+    package = %{
+      purl: "pkg:rpm/fedora/libexample@42.0?arch=x86_64&distro=fedora-42&source=example-source",
+      name: "libexample",
+      version: "42.0"
     }
 
     assert %{
