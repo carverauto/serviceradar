@@ -30,7 +30,7 @@ objectStoreRetention:
 
 `agentReleaseKeepLatest` controls how many locally imported agent releases are always retained. The default is `1`, so importing an older release effectively replaces the previous unreferenced import in datasvc object storage. The retention planner also protects release artifacts referenced by active or paused rollouts and non-terminal rollout targets.
 
-`pluginOrphanGraceSeconds` controls how old inactive plugin blobs must be before they are eligible for deletion. Staged and approved packages are protected, as are packages referenced by assignments or target policies.
+`pluginOrphanGraceSeconds` controls how old inactive plugin blobs must be before they are eligible for deletion. Staged and approved packages are protected, as are packages referenced by enabled assignments or target policies, including both packages of a running plugin rollout.
 
 The release-management UI is intentionally bounded to the latest five published releases and the latest five agent releases discovered from the repository. See [Agent Release Management](./agent-release-management.md). The retention planner is the source of truth for artifact cleanup; the UI limit prevents old object-store history from looking like recommended rollout choices.
 
