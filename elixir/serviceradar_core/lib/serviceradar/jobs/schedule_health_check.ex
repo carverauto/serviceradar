@@ -10,7 +10,7 @@ defmodule ServiceRadar.Jobs.ScheduleHealthCheck do
   This is how the 5-minute `device_identity_reconciliation` cron silently
   died for four months: the AshOban scheduler kept completing while
   enqueueing nothing, and `last_enqueued_at` froze with no alert. See
-  `ServiceRadar.Jobs.ScheduleHealthWorker` for the periodic runner.
+  `ServiceRadar.Jobs.JobHealthMonitor`, which runs it and reports.
   """
 
   alias Oban.Cron.Expression

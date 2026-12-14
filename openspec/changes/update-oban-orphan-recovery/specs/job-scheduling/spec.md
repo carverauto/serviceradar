@@ -18,6 +18,52 @@ The system MUST recover Oban jobs that remain in `executing` beyond a configured
 - **GIVEN** an operator sets the stale recovery threshold in deployment configuration
 - **WHEN** the Oban coordinator starts
 - **THEN** orphan recovery SHALL use the configured threshold
+- **AND** the threshold SHALL never be shorter than the longest time limit of a job
+
+### Requirement: Jobs of a server that is gone are rescued within minutes
+The system MUST return the jobs a server was running to the queue when that server stops or disappears. It MUST decide this from the state of the server and not from the age of the job, and the rescue MUST NOT depend on a free queue slot.
+
+#### Scenario: Server stops
+- **GIVEN** a job is still running when its server has used up the shutdown grace period
+- **WHEN** the job runner of that server has stopped
+- **THEN** the job SHALL return to `available` without using up an attempt
+
+#### Scenario: Server disappears
+- **GIVEN** the heartbeat of a server is older than two minutes, or the server started again after the job was taken
+- **WHEN** another server checks for lost servers
+- **THEN** the job SHALL return to `available` with its attempt used up, or be `discarded` when that was the last one
+
+#### Scenario: Long job of a live server
+- **GIVEN** a job has been running for hours within its time limit and its server writes heartbeats
+- **WHEN** servers check for lost servers
+- **THEN** the job SHALL be left alone
+
+#### Scenario: Every queue slot is busy
+- **GIVEN** running jobs occupy every slot of a queue
+- **WHEN** a job of a lost server belongs to that queue
+- **THEN** it SHALL be rescued all the same
+
+### Requirement: Every job has a time limit
+The system MUST stop every job that exceeds its time limit, including jobs whose worker states none, and record the run as a failed attempt with that reason.
+
+#### Scenario: Job hangs
+- **GIVEN** a job does not finish within its time limit
+- **WHEN** the limit passes
+- **THEN** its process SHALL be stopped and the next job of the queue SHALL start
+
+### Requirement: Recurring jobs do not stop silently
+The system MUST schedule a self-scheduling job again when its chain of runs was broken, and MUST report recurring jobs that stop completing or keep being interrupted.
+
+#### Scenario: Chain is broken
+- **GIVEN** the last run of a self-scheduling job was discarded, cancelled or lost
+- **WHEN** the system keeps running
+- **THEN** the job SHALL be scheduled again without a restart
+
+#### Scenario: Recurring job stops completing
+- **GIVEN** a recurring job has not completed for three of its intervals
+- **WHEN** the job health is checked
+- **THEN** one event and one alert SHALL be raised for the episode
+- **AND** the alert SHALL be resolved when the job completes again
 
 ### Requirement: Manual enqueue paths do not report false success on stale conflicts
 Manual job enqueue workflows MUST NOT report that a job was queued when Oban only returned a stale `executing` uniqueness conflict that could not be cleared.

@@ -153,6 +153,10 @@ complementary). The 4-hour age sweep remains the fallback.
 
 ### 6. Orphan proof: sidecar connection holding a session advisory lock
 
+Superseded: the rescue below was replaced by the server heartbeat that covers every
+worker (`openspec/changes/update-oban-orphan-recovery`). The lock stays, because it keeps
+two passes from running at once.
+
 `LeasePassWorker` implements `OrphanRescue`. On perform start it opens a
 dedicated Postgrex connection (outside the pool, owned by the job process)
 and takes a session-level advisory lock on a stable key; it unlocks and

@@ -12,7 +12,6 @@ The July 6, 2026 production incident exposed this through `ServiceRadar.Integrat
 - Non-Goals:
   - Introduce Oban Pro-only dependencies.
   - Infer per-worker liveness from Kubernetes pods in this change.
-  - Remove existing subsystem-specific stale-run bookkeeping in the same incident fix.
 
 ## Decisions
 - Use `Oban.Plugins.Lifeline` in `serviceradar_core` as the system-wide recovery mechanism.
@@ -21,6 +20,11 @@ The July 6, 2026 production incident exposed this through `ServiceRadar.Integrat
 - Handle stale `executing` uniqueness conflicts in the shared `ObanSupport.safe_insert/2` path so manual enqueue callers get one common retry/error behavior.
 - Discard the stale blocking row before the synchronous insert retry; the new insert is the replacement work item, while Lifeline remains the background path that rescues non-exhausted orphans back to `available`.
 - Let subsystem workers pass a shorter conflict threshold only when their workflow has a tighter freshness contract than the global Lifeline threshold.
+
+- Judge a server by its own heartbeat in `platform.oban_server_heartbeats`, on the database clock. A cluster membership view would take a network split for death and run jobs twice. A server without a heartbeat row cannot be judged and stays with Lifeline.
+- Charge the attempt when a server disappears, so a job that takes its server down does not loop. Do not charge it when the server stops normally.
+- Run the rescue, the health check and the repair of pending jobs in processes, not in jobs. A rescuer in a queue waits behind the job it should rescue.
+- Enforce the time limit in one place with a default of 15 minutes, and list the workers that need longer with the reason. Lifeline goes by age only and therefore waits longer than the longest limit, whatever `OBAN_LIFELINE_RESCUE_AFTER_MS` says.
 
 ## Alternatives Considered
 - Expand `ReapStalePeriodicJobsWorker` with more worker allowlists.

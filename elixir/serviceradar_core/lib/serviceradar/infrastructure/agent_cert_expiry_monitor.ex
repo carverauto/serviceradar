@@ -22,6 +22,7 @@ defmodule ServiceRadar.Infrastructure.AgentCertExpiryMonitor do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
@@ -367,7 +368,7 @@ defmodule ServiceRadar.Infrastructure.AgentCertExpiryMonitor do
       |> Application.get_env(__MODULE__, [])
       |> Keyword.get(:reschedule_seconds, @default_reschedule_seconds)
 
-    _ = ObanSupport.safe_insert(new(%{}, schedule_in: reschedule_seconds))
+    _ = SelfScheduling.insert_successor(__MODULE__, %{}, reschedule_seconds)
 
     :ok
   end

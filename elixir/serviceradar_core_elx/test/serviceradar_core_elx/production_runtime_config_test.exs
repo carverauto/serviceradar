@@ -7,6 +7,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
   use ExUnit.Case, async: false
 
   alias Oban.Plugins.Cron
+  alias Oban.Plugins.Lifeline
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
   alias ServiceRadar.Edge.AgentCommandCleanupWorker
@@ -1200,6 +1201,16 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     with_env("OBAN_QUEUE_NVR_ARCHIVE", "4")
     queues_override = read_prod_config()[:serviceradar_core][Oban][:queues]
     assert queues_override[:nvr_archive] == 4
+  end
+
+  # It goes by age alone: below the longest time limit it would start a second run of
+  # a job that still runs.
+  test "prod Oban rescues by age only what no time limit allows, whatever is configured" do
+    with_env("OBAN_LIFELINE_RESCUE_AFTER_MS", "60000")
+    plugins = read_prod_config()[:serviceradar_core][Oban][:plugins]
+
+    assert {Lifeline, opts} = List.keyfind(plugins, Lifeline, 0)
+    assert opts[:rescue_after] > ServiceRadar.Jobs.TimeLimit.longest()
   end
 
   test "prod Oban crontab schedules the NVR member jobs on maintenance" do

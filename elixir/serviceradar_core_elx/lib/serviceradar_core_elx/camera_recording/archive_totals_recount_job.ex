@@ -17,6 +17,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveTotalsRecountJob do
 
   require Logger
 
+  # Counts every archived segment.
+  @impl Oban.Worker
+  def timeout(_job), do: to_timeout(hour: 2)
+
   @impl Oban.Worker
   def perform(%Oban.Job{}), do: run()
 

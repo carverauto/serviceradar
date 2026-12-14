@@ -10,6 +10,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyStateCleanupWorker do
 
   import Ecto.Query, only: [from: 2]
 
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.HealthConditions
@@ -61,7 +62,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyStateCleanupWorker do
 
     run_rebuild_with_recovery(min_canonical_edges)
 
-    _ = ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 60)))
+    _ = SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 60))
     :ok
   end
 

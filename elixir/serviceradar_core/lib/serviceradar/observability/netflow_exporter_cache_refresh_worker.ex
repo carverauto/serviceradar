@@ -9,8 +9,6 @@ defmodule ServiceRadar.Observability.NetflowExporterCacheRefreshWorker do
   use Oban.Worker,
     queue: :maintenance,
     max_attempts: 3,
-    # Exclude :executing so the self-reschedule in perform/1 isn't deduped
-    # against the still-running job (double-seed guarded by check_existing_job).
     unique: [period: :infinity, states: :incomplete]
 
   import Ash.Expr
@@ -21,6 +19,7 @@ defmodule ServiceRadar.Observability.NetflowExporterCacheRefreshWorker do
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability
   alias ServiceRadar.Observability.NetflowExporterCache
   alias ServiceRadar.Repo
@@ -86,7 +85,7 @@ defmodule ServiceRadar.Observability.NetflowExporterCacheRefreshWorker do
             "exporter cache left unchanged"
         )
 
-        ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 300)))
+        SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 300))
         :ok
 
       # An unreachable Frontend is not an empty warehouse. Degrading it to no
@@ -122,7 +121,7 @@ defmodule ServiceRadar.Observability.NetflowExporterCacheRefreshWorker do
            return_errors?: true
          ) do
       %Ash.BulkResult{errors: []} ->
-        ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 300)))
+        SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 300))
         :ok
 
       %Ash.BulkResult{} = result ->
@@ -130,7 +129,7 @@ defmodule ServiceRadar.Observability.NetflowExporterCacheRefreshWorker do
           error_count: length(result.errors)
         )
 
-        ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 300)))
+        SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 300))
         :ok
     end
   end

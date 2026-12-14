@@ -7,6 +7,10 @@ defmodule ServiceRadarWebNG.Jobs.RefreshTraceSummariesWorker do
 
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
 
+  # A stopped run starts over with all spans since the last one.
+  @impl Oban.Worker
+  def timeout(_job), do: to_timeout(hour: 3)
+
   @impl Oban.Worker
   def perform(job) do
     RefreshTraceSummariesWorker.perform(job)

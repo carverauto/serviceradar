@@ -65,6 +65,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
           deferred: non_neg_integer()
         }
 
+  # Checks one recording after the other on the member.
+  @impl Oban.Worker
+  def timeout(_job), do: to_timeout(hour: 1)
+
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"member" => member}}) when is_binary(member) do
     with {:ok, _summary} <- run_member(member), do: :ok

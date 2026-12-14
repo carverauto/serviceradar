@@ -107,6 +107,16 @@ defmodule ServiceRadar.NATS.Supervisor do
     end)
   end
 
+  @doc """
+  The settings of the shared connection.
+
+  With `no_responders` the broker answers a request on a subject nobody listens to at
+  once. A publish to a subject no stream captures is such a request, and would otherwise
+  wait for its whole timeout.
+  """
+  @spec shared_settings(map()) :: map()
+  def shared_settings(settings), do: Map.put(settings, :no_responders, true)
+
   @impl true
   def init(_opts) do
     # Owned here, by a process as long-lived as the connections whose denials and session
@@ -116,7 +126,7 @@ defmodule ServiceRadar.NATS.Supervisor do
 
     case connection_settings() do
       {:ok, settings, backoff_period} ->
-        children = child_specs(connection_names(), settings, backoff_period)
+        children = child_specs(connection_names(), shared_settings(settings), backoff_period)
 
         Logger.info("Starting NATS supervisor with connections: #{inspect(connection_names())}")
         Supervisor.init(children, strategy: :one_for_one)

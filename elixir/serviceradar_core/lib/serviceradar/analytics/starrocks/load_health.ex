@@ -57,11 +57,11 @@ defmodule ServiceRadar.Analytics.StarRocks.LoadHealth do
         :ok ->
           :ok
 
-        {:error, :timeout} = error ->
+        {:error, reason} = error when reason in [:timeout, :no_responders] ->
           # The load failure this sample counts is already logged as a
-          # warning; a missed PubAck during a JetStream stall only drops the
-          # sample.
-          Logger.debug("Warehouse failure metric publish timed out", dataset: dataset)
+          # warning; a missed PubAck during a JetStream stall or leader election
+          # only drops the sample.
+          Logger.debug("Warehouse failure metric was not stored", dataset: dataset)
           error
 
         {:error, reason} = error ->

@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.CredentialRedactor
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.RetiredNativeAddons
   alias ServiceRadar.Repo
@@ -29,7 +30,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   @failure_reason_limit 512
   @metadata_limit 128
   @bootstrap_unique [period: :infinity, states: :incomplete]
-  @successor_unique [period: :infinity, states: [:available, :scheduled, :retryable]]
   @bootstrap_states ["available", "scheduled", "executing", "retryable", "suspended"]
   @manual_unique [period: :infinity, states: :incomplete, keys: [:force]]
 
@@ -372,7 +372,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
 
   defp schedule_next do
     if auto_sync_enabled?() and ObanSupport.available?() do
-      case ObanSupport.safe_insert(successor_job(%{}, schedule_in: reschedule_seconds())) do
+      case SelfScheduling.insert_successor(__MODULE__, %{}, reschedule_seconds()) do
         {:ok, %Oban.Job{}} ->
           :ok
 
@@ -524,10 +524,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
 
   defp bootstrap_job(args, opts) do
     new(args, Keyword.put(opts, :unique, @bootstrap_unique))
-  end
-
-  defp successor_job(args, opts) do
-    new(args, Keyword.put(opts, :unique, @successor_unique))
   end
 
   defp manual_job(args, opts \\ []) do
