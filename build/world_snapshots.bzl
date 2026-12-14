@@ -5,6 +5,9 @@ Mix project: the app's own `.formatter.exs`, the `.formatter.exs` of every depen
 and its formatter plugins, applied by `Mix.Tasks.Format` itself until the text stops changing. A
 committed copy kept current by a `write_source_files` diff test is therefore a fixed point of the
 pre-commit `mix format` hook, so the hook has nothing to change.
+
+Generated snapshots (`.json`) get a hash of their own content. The hash that AshPostgres writes
+differs between runs over the same schema, see `stable_snapshot_hash.exs`.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -49,6 +52,18 @@ def _format_command(ctx, elixir_home, deps):
     )
     return inputs, command
 
+def _snapshot_hash_command(ctx, elixir_home):
+    snapshots = [out for out in ctx.outputs.outs if out.extension == "json"]
+    if not snapshots:
+        return [], ""
+
+    return [ctx.file._snapshot_hash], """"$PWD/{elixir}/bin/elixir" {script} {outputs}
+""".format(
+        elixir = elixir_home,
+        script = shell.quote(ctx.file._snapshot_hash.path),
+        outputs = " ".join([shell.quote(out.path) for out in snapshots]),
+    )
+
 def _impl(ctx):
     toolchain = ctx.toolchains[Label("@rules_elixir//:toolchain_type")]
     otp = toolchain.otpinfo
@@ -62,9 +77,10 @@ def _impl(ctx):
     library_path = "/".join([ctx.bin_dir.path, ctx.label.package, deps_dir])
     elixir_home = elixir.elixir_home if elixir.elixir_home != None else elixir.release_dir.path
     format_inputs, format_command = _format_command(ctx, elixir_home, deps)
+    hash_inputs, hash_command = _snapshot_hash_command(ctx, elixir_home)
 
     ctx.actions.run_shell(
-        inputs = libraries + ctx.files.srcs + format_inputs + [
+        inputs = libraries + ctx.files.srcs + format_inputs + hash_inputs + [
             ctx.file.generator,
             otp.release_dir,
             otp.version_file,
@@ -77,7 +93,7 @@ def _impl(ctx):
 export PATH="$PWD/{otp}/bin:$PWD/{elixir}/bin:$PATH"
 export ERL_LIBS="$PWD/{libraries}"
 "$PWD/{elixir}/bin/elixir" {generator} {outputs} {sources}
-{format_command}""".format(
+{hash_command}{format_command}""".format(
             otp = otp.erlang_home,
             elixir = elixir_home,
             libraries = library_path,
@@ -85,6 +101,7 @@ export ERL_LIBS="$PWD/{libraries}"
             sources = " ".join([shell.quote(source.path) for source in ctx.files.srcs]),
             outputs = " ".join([shell.quote(output.path) for output in ctx.outputs.outs]),
             format_command = format_command,
+            hash_command = hash_command,
         ),
         mnemonic = "WorldSchemaSnapshots",
         progress_message = "Generating topology world schema snapshots with pinned AshPostgres",
@@ -101,6 +118,10 @@ world_snapshots = rule(
         "srcs": attr.label_list(allow_files = True),
         "_formatter": attr.label(
             default = Label("//build:format_generated_elixir.exs"),
+            allow_single_file = [".exs"],
+        ),
+        "_snapshot_hash": attr.label(
+            default = Label("//build:stable_snapshot_hash.exs"),
             allow_single_file = [".exs"],
         ),
     },
