@@ -14,12 +14,10 @@ is the largest N, from the lower bound to the longest setting, for which this su
 is at most the target:
 
     bytes of tables that cannot be deleted for space (D2)
-    + for each dataset, its stored days among the newest N days,
-      or all its stored days when its setting is at most N
+    + for each dataset, its stored days among the newest min(N, its setting) days
 
-The lower bound is min(7, longest setting). When everything stored fits, days to
-keep is the longest setting. When not even the lower bound fits, it is the lower
-bound.
+The lower bound is min(7, longest setting). When not even the lower bound fits,
+days to keep is the lower bound.
 
 Example: the limit is 450 GB, flows, logs and metrics are set to 365 days,
 process attribution to 30. The newest 120 days fit. Flows, logs and metrics keep
@@ -67,14 +65,19 @@ it, as today, from each dataset's own setting. The only change is that it uses
 min(stored setting, `retention.max_days`) (D4), and runs when that value changes,
 also when a pending `max_days` takes effect.
 
-A job on one core node calculates days to keep every 15 minutes. When it is less
-than a dataset's setting, the job drops that dataset's daily partitions that lie
-completely before the first day to keep:
+A job on one core node calculates days to keep every 15 minutes. While all stored
+bytes together (D2) are above the target, it drops the daily partitions of each
+dataset that lie completely before the first of its newest min(days to keep, its
+setting) days:
 
 - by name, with `ALTER TABLE ... DROP PARTITION`, for each table of the dataset;
 - only after every size was read;
 - only after checking once more that the end of the partition is not after the
-  start of the first day to keep.
+  start of that first day.
+
+This includes partitions older than the setting that `partition_live_number` still
+keeps, because it counts partitions, not days. At or below the target, they are
+left to the setting.
 
 Data that arrives in between cannot cause a newer day to be deleted. A failed drop
 is tried again in the next run. Raising the limit needs no change to a table.

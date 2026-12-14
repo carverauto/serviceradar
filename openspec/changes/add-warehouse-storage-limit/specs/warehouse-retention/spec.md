@@ -3,9 +3,9 @@
 ### Requirement: Space limit for the warehouse
 The system SHALL support an optional space limit for the telemetry warehouse. Each dataset SHALL keep the smaller of its retention setting and the days to keep, which is one number for all datasets. The retention settings SHALL NOT be changed by it. Without a limit, retention SHALL work by days alone.
 
-Days SHALL be UTC calendar days, counted back from today. The lower bound is the smaller of 7 and the longest retention setting. The days to keep SHALL be the largest N, from the lower bound to the longest setting, for which the bytes of tables that cannot be deleted for space plus the stored days of each dataset are at most 90% of the limit. Of a dataset with a setting above N, only the stored days among the newest N days count. They SHALL be the longest setting when everything stored fits, and the lower bound when not even that fits. Only stored sizes SHALL be used.
+Days SHALL be UTC calendar days, counted back from today. The lower bound is the smaller of 7 and the longest retention setting. The days to keep SHALL be the largest N, from the lower bound to the longest setting, for which the bytes of tables that cannot be deleted for space plus, for each dataset, its stored days among the newest days, as many as the smaller of N and its setting, are at most 90% of the limit. They SHALL be the lower bound when not even that fits. Only stored sizes SHALL be used.
 
-When the days to keep are less than the setting of a dataset, the system SHALL drop the daily partitions of that dataset that lie completely before the first day to keep. It SHALL NOT drop any other partition for space.
+While all stored bytes together are above 90% of the limit, the system SHALL drop the daily partitions of each dataset that are older than the smaller of the days to keep and its setting. It SHALL NOT drop any other partition for space.
 
 #### Scenario: Oldest data first across datasets
 - **GIVEN** stored data of which the newest 120 days fit, flows and logs set to 365 days and process attribution set to 30 days
@@ -22,6 +22,12 @@ When the days to keep are less than the setting of a dataset, the system SHALL d
 - **WHEN** the limit is applied
 - **THEN** the data from 50 days ago SHALL be deleted and the data from 10 days ago SHALL be kept
 - **AND** data that arrives for a new day SHALL NOT cause the data from 10 days ago to be deleted
+
+#### Scenario: Data older than the setting
+- **GIVEN** one dataset with 300 days stored at 1 GB per day, no other data, a limit of 100 GB and a setting that was just lowered to 30 days
+- **WHEN** the limit is applied
+- **THEN** the days to keep SHALL be 30 and only data older than 30 days SHALL be deleted
+- **AND** no event SHALL say that fewer days fit than wanted
 
 #### Scenario: All settings shorter than 7 days
 - **GIVEN** a setting of 5 days for every dataset and stored data that fits
