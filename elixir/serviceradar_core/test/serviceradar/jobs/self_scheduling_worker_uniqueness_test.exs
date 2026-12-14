@@ -56,6 +56,7 @@ defmodule ServiceRadar.Jobs.SelfSchedulingWorkerUniquenessTest do
     ServiceRadar.SweepJobs.SweepCoverageRollupWorker,
     ServiceRadar.SweepJobs.SweepDataCleanupWorker,
     ServiceRadar.SweepJobs.SweepMonitorWorker,
+    ServiceRadar.VulnerabilityService.CheckWorker,
     # Never covered by the old source-grep test, which carried a hardcoded 23-module list.
     ServiceRadar.Integrations.ArmisNorthboundConflictAuditWorker,
     ServiceRadar.Plugins.AddonRolloutWorker,

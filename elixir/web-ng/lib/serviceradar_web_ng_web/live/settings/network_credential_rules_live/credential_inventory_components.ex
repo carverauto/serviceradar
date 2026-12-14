@@ -504,6 +504,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
 
   defp consumer_kind_label(:installed_solution_pack, count), do: count_label(count, "solution pack", "solution packs")
 
+  defp consumer_kind_label(:vulnerability_service_settings, count),
+    do: count_label(count, "vulnerability service", "vulnerability services")
+
   defp consumer_kind_label(kind, count) do
     label = kind |> humanize() |> String.downcase()
     count_label(count, label, "#{label}s")
@@ -528,6 +531,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
 
   defp consumer_path(%Consumer{kind: :installed_solution_pack, id: id}), do: ~p"/catalog?installed=#{id}"
 
+  defp consumer_path(%Consumer{kind: :vulnerability_service_settings}), do: ~p"/settings/security/vulnerability-service"
+
   defp consumer_path(_consumer), do: nil
 
   defp consumer_accessible_label(%Consumer{kind: :snmp_profile, label: label}), do: "Edit SNMP profile #{label}"
@@ -543,6 +548,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
 
   defp consumer_accessible_label(%Consumer{kind: :installed_solution_pack, label: label}),
     do: "Inspect solution pack #{label}"
+
+  defp consumer_accessible_label(%Consumer{kind: :vulnerability_service_settings}),
+    do: "Edit vulnerability service settings"
 
   defp consumer_accessible_label(%Consumer{label: label}), do: label
 

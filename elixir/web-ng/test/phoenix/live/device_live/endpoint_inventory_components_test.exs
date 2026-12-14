@@ -202,6 +202,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
     end
   end
 
+  test "a remark about complete data is shown with the results" do
+    empty = %{confirmed: page([], 0), candidates: page([], 0), history: page([], 0)}
+    reason = "the publisher lists only vulnerabilities that have a fix"
+    remarks = for release <- ["8", "9"], do: %{"ecosystem" => "rpm", "release" => release, "reason" => reason}
+    note = "For rpm packages: the publisher lists only vulnerabilities that have a fix."
+
+    for service_state <- [:available, :unreachable, :key_rejected, :subscription_ended] do
+      html = render_inventory(empty, false, check(service_state, remarks: remarks))
+      assert [_before, _after] = String.split(html, note)
+    end
+
+    html = render_inventory(empty, false, check(:available, remarks: remarks))
+    assert html =~ "No confirmed vulnerabilities."
+    refute html =~ "is incomplete"
+  end
+
   defp check(service_state, device \\ []) do
     %{
       service: %{
@@ -210,7 +226,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
         last_contact_at: ~U[2099-01-01 01:00:00Z],
         stale_sources: []
       },
-      device: Map.merge(%{state: :checked, checked_at: nil, not_judged: %{}, incomplete: []}, Map.new(device))
+      device:
+        Map.merge(%{state: :checked, checked_at: nil, not_judged: %{}, incomplete: [], remarks: []}, Map.new(device))
     }
   end
 

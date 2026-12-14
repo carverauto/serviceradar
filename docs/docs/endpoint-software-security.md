@@ -151,13 +151,19 @@ once.
 
 The **Software** tab of a device shows these states. It also says when its
 packages have not been checked yet, how many packages the service could not
-judge and why, and for which kinds of packages the data is incomplete. "No
+judge and why, for which kinds of packages the data is incomplete, and what the
+service remarks about complete data, for example that a publisher lists only
+vulnerabilities that have a fix. "No
 confirmed vulnerabilities" without such a note means that every package was
 checked against complete data.
 
 A finding is resolved when the service no longer reports it or when the package
 was removed. A finding whose package could not be judged this time is kept and
 marked as unconfirmed.
+
+While no service is configured or the subscription has ended, a finding is also
+resolved when another version of its package is installed. The new version was
+not checked, and the pages say so.
 
 ### Plugins that publish advisories
 

@@ -111,6 +111,21 @@ defmodule ServiceRadarWebNGWeb.Components.CredentialInventoryComponentsTest do
            ]
   end
 
+  test "the vulnerability service links to its settings" do
+    document =
+      render_inventory(
+        usage_by_id: %{
+          "credential-1" => usage([consumer(:vulnerability_service_settings, "settings-1", "Vulnerability service")])
+        }
+      )
+
+    link = LazyHTML.query(document, "#credential-usage-credential-1 a")
+
+    assert LazyHTML.attribute(link, "href") == ["/settings/security/vulnerability-service"]
+    assert LazyHTML.attribute(link, "aria-label") == ["Edit vulnerability service settings"]
+    refute LazyHTML.text(link) =~ "vulnerability service settings"
+  end
+
   test "zero and unavailable usage remain distinct" do
     zero_document =
       render_inventory(usage_by_id: %{"credential-1" => usage([])})
