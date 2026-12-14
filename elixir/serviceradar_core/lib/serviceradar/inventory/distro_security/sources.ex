@@ -163,7 +163,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
   @spec for_package(map()) :: {:ok, t(), scope()} | :error
   def for_package(%{authority: :qualified_purl, conflicts: []} = package) do
     with {namespace, release} <- Releases.installed(package),
-         %__MODULE__{} = source <- Enum.find(all(), &source_of?(&1, namespace, package)),
+         %__MODULE__{} = source <- find(namespace, package),
          name when is_binary(name) <- package_name(source, package) do
       {:ok, source, {namespace, release, name}}
     else
@@ -172,6 +172,22 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
   end
 
   def for_package(_package), do: :error
+
+  @doc """
+  The source for the packages of the release `package` belongs to, with the
+  namespace and release in its data, or `:error` when there is none.
+  """
+  @spec for_release(map()) :: {:ok, t(), String.t(), String.t()} | :error
+  def for_release(package) do
+    with {namespace, release} <- Releases.installed(package),
+         %__MODULE__{} = source <- find(namespace, package) do
+      {:ok, source, namespace, release}
+    else
+      _none -> :error
+    end
+  end
+
+  defp find(namespace, package), do: Enum.find(all(), &source_of?(&1, namespace, package))
 
   @doc "The version of the package that the source's versions are compared with."
   @spec installed_version(t(), map()) :: String.t() | nil

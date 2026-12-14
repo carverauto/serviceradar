@@ -212,6 +212,26 @@ Where outbound traffic is restricted, allow `security-metadata.canonical.com`
 (Windows), `sofafeed.macadmins.io` (macOS) and `storage.googleapis.com` (the
 other distributions and the Linux kernel).
 
+### Sources and licenses
+
+ServiceRadar downloads this data from its publishers and does not ship a copy of
+it. The licenses are those the publisher or osv.dev
+(<https://google.github.io/osv.dev/data/>) names.
+
+| Data | Publisher | License |
+| --- | --- | --- |
+| Ubuntu OSV and OpenVEX | Canonical | CC BY-SA 4.0 |
+| Debian Security Tracker | Debian | none stated |
+| Red Hat Enterprise Linux | Red Hat, through osv.dev | CC BY 4.0 |
+| AlmaLinux | AlmaLinux OS Foundation, through osv.dev | MIT |
+| Rocky Linux | Rocky Enterprise Software Foundation, through osv.dev | BSD |
+| SUSE Linux Enterprise and openSUSE | SUSE, through osv.dev | CC BY 4.0 |
+| Alpine Linux | Alpine Linux, converted by osv.dev | CC BY-SA 4.0 |
+| Azure Linux | Microsoft, through osv.dev | MIT |
+| Linux kernel | kernel.org, through osv.dev | none stated |
+| Windows | Microsoft Security Update Guide | none stated |
+| macOS | SOFA, Mac Admins Open Source | Apache 2.0 for the project, none stated for the feed |
+
 ### Distribution security data
 
 A vulnerable distribution package is listed as confirmed even when no other feed
@@ -235,6 +255,13 @@ exploited:
 The tab opens on the first list that has entries. The most urgent CVEs come
 first, 20 on a page, and the search box finds a CVE or a package in the list that
 is shown.
+
+A device without confirmed vulnerabilities is called clean only when there is
+complete and recent security data for what is installed on it. Otherwise the tab
+says what is missing, for example that the security data for Debian is turned off
+or has not finished loading, or that ServiceRadar has none for the distribution.
+Everyone who can see the device's software sees this; the feed's settings stay
+with the operators.
 
 The built-in alert rule for endpoint vulnerabilities covers confirmed findings
 that need action now: those known to be exploited (listed by CISA KEV or VulnCheck

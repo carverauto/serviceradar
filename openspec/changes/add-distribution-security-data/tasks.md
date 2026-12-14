@@ -37,14 +37,14 @@
 
 - [x] 6.1 Report the Ubuntu base version of Proxmox kernels from the agent, and the running kernel release with every scan report, also an unchanged one; keep it on the current scan and match the host again when it changes
 - [x] 6.2 Include the version in the inventory delta key in the agent and in core, so that several versions of one package are kept
-- [ ] 6.3 Report kernel findings for the running kernel only, treat several installed versions as no conflict, and say when a restart is needed
+- [x] 6.3 Report kernel findings for the running kernel only, treat several installed versions as no conflict, and say when a restart is needed
 - [x] 6.4 Add the table of kernel series and Ubuntu releases, and decide Proxmox VE kernels and build their lookup key with it
 - [x] 6.5 Report kernel files that no package owns, add the OSV `Linux` feed, and decide kernels that no installed package provides
 
 ## 7. Software tab and feeds page
 
-- [ ] 7.1 Add the viewer-safe function in core that returns each system's name and state (design D10)
-- [ ] 7.2 Replace the empty-state text when a system has no usable data
+- [x] 7.1 Add the viewer-safe function in core that returns each system's name and state (design D10)
+- [x] 7.2 Replace the empty-state text when a system has no usable data
 - [x] 7.3 Mark overdue feeds and record the overdue and recovered events
 - [x] 7.4 List each CVE once, in separate lists for those with a fix, without one, unverified and resolved, with paging and search
 - [x] 7.5 Alert only on confirmed findings that are exploited, or critical with a fix

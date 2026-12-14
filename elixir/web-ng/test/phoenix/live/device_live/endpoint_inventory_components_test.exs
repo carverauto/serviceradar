@@ -180,6 +180,62 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
     assert empty |> render_inventory() |> LazyHTML.text() =~ "No confirmed vulnerability that an update fixes"
   end
 
+  test "a host without findings is only called clean when there is security data for it" do
+    text = fn view, coverage, counts ->
+      view
+      |> vulnerabilities([], counts)
+      |> Map.put(:coverage, coverage)
+      |> render_inventory()
+      |> LazyHTML.text()
+    end
+
+    ready = %{system: "Debian", state: :ready}
+
+    gaps = [
+      %{system: "Fedora Linux", state: :none},
+      %{system: "Homebrew packages (NVD feed)", state: :off},
+      %{system: "macOS", state: :loading}
+    ]
+
+    assert text.(:unfixed, [ready], %{}) =~ "No confirmed vulnerabilities."
+
+    for view <- [:fixable, :candidates] do
+      shown = text.(view, [ready | gaps], %{})
+      assert shown =~ "ServiceRadar has no security data for Fedora Linux."
+      assert shown =~ "Security data for Homebrew packages (NVD feed) is turned off."
+      assert shown =~ "Security data for macOS has not finished loading."
+      refute shown =~ "Debian"
+      refute shown =~ "No confirmed vulnerabilities"
+    end
+
+    # The other list has confirmed ones.
+    refute text.(:fixable, [], %{unfixed: {3, 0}}) =~ "No confirmed vulnerabilities."
+  end
+
+  test "a finding that a restart fixes says so in the list and in its details" do
+    waiting =
+      assessment(%{installed_version: "9.1.0-5", fixed_version: "9.1.0-7", evidence: %{"restart_required" => "9.1.0-9"}})
+
+    shown = fn finding -> :fixable |> vulnerabilities([finding]) |> render_inventory() |> LazyHTML.text() end
+    assert shown.(waiting) =~ "Restart needed"
+    refute shown.(assessment()) =~ "Restart needed"
+    refute shown.(%{waiting | status: "resolved", disposition: "fixed"}) =~ "Restart needed"
+
+    details = [
+      render_component(&EndpointInventoryComponents.endpoint_inventory_match_modal/1,
+        show: true,
+        cve: hd(EndpointInventoryFindings.by_cve([waiting]))
+      ),
+      render_component(&EndpointInventoryComponents.endpoint_inventory_package_modal/1,
+        show: true,
+        package: %{id: "package-1", name: "linux-image", version: "9.1.0-5"},
+        assessment_details: %{assessments: [waiting], supporting_matches: []}
+      )
+    ]
+
+    for html <- details, do: assert(html =~ "9.1.0-9 has the fix and is installed. Restart the host")
+  end
+
   test "package modal uses assessments for decisions and raw advisories for detail enrichment" do
     assessment = assessment()
 

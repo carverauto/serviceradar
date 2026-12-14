@@ -789,7 +789,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
               <td class="font-mono wrap-anywhere">
                 {empty_dash(field(finding, :installed_version))}
               </td>
-              <td class="font-mono wrap-anywhere">{fix_label(finding)}</td>
+              <td class="wrap-anywhere">
+                <span class="font-mono">{fix_label(finding)}</span>
+                <div :if={restart_required(finding)} class="text-xs text-sr-muted">
+                  {restart_note(finding)}
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -938,6 +943,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
           <span class="text-sr-muted">Fixed version:</span>
           <span class="font-mono">{authoritative_fixed_version(@finding)}</span>
         </div>
+        <div :if={restart_required(@finding)} class="sm:col-span-2">
+          {restart_note(@finding)}
+        </div>
         <div>
           <span class="text-sr-muted">Installed:</span>
           <span class="font-mono">{empty_dash(field(@finding, :installed_version))}</span>
@@ -1020,6 +1028,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         view: view,
         views: Enum.map(@vulnerability_views, &Map.merge(&1, summary[&1.key])),
         shown: Enum.find(@vulnerability_views, &(&1.key == view)),
+        confirmed?: summary.fixable.total + summary.unfixed.total > 0,
+        gaps: Enum.reject(assigns.vulnerabilities.coverage, &(&1.state == :ready)),
         cves: EndpointInventoryFindings.by_cve(assigns.vulnerabilities.rows),
         total_pages: max(1, ceil(total / page_size)),
         search_form: to_form(%{"q" => assigns.vulnerabilities.search || ""}, as: :vulnerabilities)
@@ -1074,6 +1084,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         </button>
       </div>
 
+      <div
+        :if={@gaps != [] and not @loading}
+        id="endpoint-inventory-security-data"
+        class="flex gap-2 border-b border-sr-line px-4 py-3 text-sm text-sr-ink"
+      >
+        <.icon name="hero-information-circle" class="h-5 w-5 shrink-0 text-sr-muted" />
+        <div>
+          <p :for={gap <- @gaps}>{security_data_gap(gap)}</p>
+        </div>
+      </div>
+
       <div class="overflow-x-auto" data-view={@view}>
         <table class={ui_table_class(size: "sm")}>
           <thead>
@@ -1089,9 +1110,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
             <tr :if={@cves == []}>
               <td colspan="5" class="py-6 text-center text-sm text-sr-muted">
                 {cond do
-                  @loading -> "Loading vulnerabilities…"
-                  @vulnerabilities.search -> "No CVE or package here matches the search."
-                  true -> @shown.empty
+                  @loading ->
+                    "Loading vulnerabilities…"
+
+                  @vulnerabilities.search ->
+                    "No CVE or package here matches the search."
+
+                  @view in [:fixable, :unfixed] and not @confirmed? ->
+                    nothing_confirmed(@vulnerabilities.coverage, @gaps, @shown)
+
+                  true ->
+                    @shown.empty
                 end}
               </td>
             </tr>
@@ -1142,6 +1171,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
                 >
                   {fix_label(cve.primary)}
                 </span>
+                <div :if={restart_required?(cve.findings)} class="text-sr-muted">
+                  Restart needed
+                </div>
                 <span :if={@view == :candidates} class="line-clamp-2 text-sr-muted">
                   {assessment_explanation(cve.primary)}
                 </span>
@@ -1163,6 +1195,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
     </section>
     """
   end
+
+  defp security_data_gap(%{system: system, state: :loading}), do: "Security data for #{system} has not finished loading."
+
+  defp security_data_gap(%{system: system, state: :off}), do: "Security data for #{system} is turned off."
+
+  defp security_data_gap(%{system: system, state: :none}), do: "ServiceRadar has no security data for #{system}."
+
+  defp nothing_confirmed([], _gaps, shown), do: shown.empty
+  defp nothing_confirmed(_coverage, [], _shown), do: "No confirmed vulnerabilities."
+  defp nothing_confirmed(_coverage, _gaps, _shown), do: "None confirmed yet."
 
   attr(:page, :integer, required: true)
   attr(:total_pages, :integer, required: true)
@@ -1796,6 +1838,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
     |> to_string()
     |> String.upcase()
   end
+
+  # The installed kernel that has the fix and is not running yet.
+  defp restart_required(finding) do
+    if actionable_assessment?(finding), do: finding |> field(:evidence) |> field("restart_required")
+  end
+
+  defp restart_note(finding), do: "#{restart_required(finding)} has the fix and is installed. Restart the host to run it."
+
+  defp restart_required?(findings), do: Enum.any?(findings, &restart_required/1)
 
   defp fix_label(finding) do
     cond do

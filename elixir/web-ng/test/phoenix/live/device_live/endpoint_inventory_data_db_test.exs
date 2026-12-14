@@ -204,6 +204,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
              EndpointInventoryData.load_vulnerabilities(helpdesk, device_uid, view: :fixable, search: "CVE-2099-7001")
   end
 
+  test "a viewer learns whether there is security data for a device, and nothing else of the feed", %{scope: scope} do
+    unique = System.unique_integer([:positive])
+    device_uid = "sr:cve-coverage-#{unique}"
+    package = create_package!(scope, "starling-coverage", unique)
+    create_inventory!(device_uid, package, "pkg:deb/example/starling@3.2.1?distro=tern", "Example Linux")
+
+    coverage = fn scope -> EndpointInventoryData.load(scope, device_uid).vulnerabilities.coverage end
+    scope_of = fn role -> Scope.for_user(AccountsFixtures.user_fixture(%{role: role})) end
+
+    assert coverage.(scope) == [%{system: "Example Linux", state: :none}]
+    assert coverage.(scope_of.(:viewer)) == coverage.(scope)
+    assert coverage.(scope_of.(:helpdesk)) == []
+
+    create_assessment!(scope, package.id, device_uid, DateTime.utc_now(),
+      id_suffix: "coverage",
+      cve_id: "CVE-2099-7101",
+      assessment: "confirmed",
+      disposition: "affected",
+      freshness: "fresh",
+      applicability_reason: "exact range"
+    )
+
+    assert coverage.(scope) == []
+  end
+
   test "a page counts CVEs, so one with many packages cannot push the others off it", %{scope: scope} do
     unique = System.unique_integer([:positive])
     device_uid = "sr:cve-page-#{unique}"
@@ -379,6 +404,48 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
       metadata: %{}
     })
     |> Ash.create!(scope: scope)
+  end
+
+  defp create_inventory!(device_uid, package, purl, os_name) do
+    now = DateTime.utc_now()
+    scan_ref = Ecto.UUID.bingenerate()
+    agent_id = "agent-#{device_uid}"
+    stamps = %{inserted_at: now, updated_at: now}
+
+    scan = %{
+      id: scan_ref,
+      device_uid: device_uid,
+      agent_id: agent_id,
+      scan_id: "scan-#{device_uid}",
+      collector_name: "osv-scalibr",
+      state: "scanned",
+      coverage_state: "complete",
+      package_count: 1,
+      current: true,
+      last_scan_at: now,
+      ingested_at: now,
+      metadata: %{"os" => %{"name" => os_name}}
+    }
+
+    row = %{
+      id: Ecto.UUID.bingenerate(),
+      scan_ref: scan_ref,
+      endpoint_package_ref: Ecto.UUID.dump!(package.id),
+      device_uid: device_uid,
+      agent_id: agent_id,
+      name: "starling",
+      version: "3.2.1",
+      package_manager: "dpkg",
+      purl: purl,
+      purl_canonical: purl,
+      evidence: %{},
+      metadata: %{},
+      current: true
+    }
+
+    for {table, attrs} <- [{"endpoint_inventory_scans", scan}, {"endpoint_inventory_packages", row}] do
+      {1, _} = ServiceRadar.Repo.insert_all(table, [Map.merge(attrs, stamps)], prefix: "platform")
+    end
   end
 
   defp create_assessment!(scope, endpoint_package_ref, device_uid, now, opts) do

@@ -357,7 +357,13 @@ and kernel CVEs are published for the kernel, not per module.
 A system is anything on the host that has its own source: the distribution,
 Windows, macOS, or an application ecosystem such as PyPI. When a host without
 confirmed findings has several systems without usable data, there is one sentence
-for each, and "No confirmed vulnerabilities." is not shown.
+for each, and "No confirmed vulnerabilities." is not shown. The sentences are
+above the list, whichever list is open, because a host with only unverified
+findings opens with those.
+
+A feed can have a distribution and not the release of the host. Then the last
+sentence names the release too: "ServiceRadar has no security data for Debian
+12."
 
 Homebrew packages, Mac applications and third-party Windows programs are named
 together with the NVD feed, for example "Security data for Homebrew packages

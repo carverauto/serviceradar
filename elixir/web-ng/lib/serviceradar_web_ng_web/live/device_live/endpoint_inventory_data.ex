@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
   alias ServiceRadar.Inventory.EndpointInventoryArtifact
   alias ServiceRadar.Inventory.EndpointInventoryPackage
   alias ServiceRadar.Inventory.EndpointInventoryScan
+  alias ServiceRadar.Inventory.EndpointSecurityCoverage
   alias ServiceRadar.Inventory.EndpointVulnerabilityAssessment
   alias ServiceRadar.Inventory.EndpointVulnerabilityMatch
   alias ServiceRadar.Inventory.VulnerabilityAdvisory
@@ -78,6 +79,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
   Loads one page of the device's CVEs, with the assessment of every package each
   of them affects.
 
+  When no CVE is confirmed, `coverage` names the systems of the device and
+  whether there is security data for them.
+
   Options: `:view` (one of `:fixable`, `:unfixed`, `:candidates`, `:history`; by
   default the first that has any), `:search` and `:page`. A page after the last
   one gives the last one.
@@ -106,7 +110,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
         page: page,
         page_size: @default_page_size,
         total: total,
-        rows: read_assessments(scope, device_uid, view, cve_ids)
+        rows: read_assessments(scope, device_uid, view, cve_ids),
+        coverage: if(confirmed?(summary), do: [], else: EndpointSecurityCoverage.for_device(scope, device_uid))
       }
     end
   end
@@ -123,7 +128,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
       page: 1,
       page_size: @default_page_size,
       total: 0,
-      rows: []
+      rows: [],
+      coverage: []
     }
   end
 
@@ -432,6 +438,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
       supporting_matches_truncated?: false
     }
   end
+
+  defp confirmed?(summary), do: summary.fixable.total + summary.unfixed.total > 0
 
   defp first_view(summary) do
     Enum.find_value(@vulnerability_views, :fixable, fn {view, _action} ->

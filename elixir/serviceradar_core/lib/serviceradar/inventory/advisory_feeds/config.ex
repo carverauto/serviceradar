@@ -65,6 +65,11 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Config do
     )
   end
 
+  @doc "Whether the deployment runs the feed, whatever its definition row says."
+  @spec allowed?(String.t()) :: boolean()
+  def allowed?("nist-nvd2"), do: enabled?() and nist_nvd2_enabled?()
+  def allowed?(feed) when is_binary(feed), do: enabled?()
+
   @doc "Per-feed operator gate from the feed-definition row."
   @spec feed_enabled?(String.t()) :: boolean()
   def feed_enabled?(feed) when is_binary(feed) do

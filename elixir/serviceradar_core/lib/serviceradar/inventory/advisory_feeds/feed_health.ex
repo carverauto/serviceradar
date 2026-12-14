@@ -42,17 +42,13 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedHealth do
       # Add-ons can register feeds that core does not run.
       |> Enum.filter(&match?({:ok, _feed}, FeedRegistry.feed_for(&1.provider, &1.feed_key)))
       |> Enum.reduce(:ok, fn feed, result ->
-        case record(feed, overdue?(feed, now) and allowed?(feed.feed_key)) do
+        case record(feed, overdue?(feed, now) and Config.allowed?(feed.feed_key)) do
           {:error, _reason} = error -> error
           _recorded -> result
         end
       end)
     end
   end
-
-  # The deployment can turn feeds off, whatever their definition says.
-  defp allowed?("nist-nvd2"), do: Config.enabled?() and Config.nist_nvd2_enabled?()
-  defp allowed?(_feed_key), do: Config.enabled?()
 
   # A feed that was never overdue has no history, and none is started for it.
   defp record(feed, overdue?) do
