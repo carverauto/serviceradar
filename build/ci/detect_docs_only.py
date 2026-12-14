@@ -11,7 +11,7 @@ BUILD_INPUT_PATTERNS. Such a change runs no heavy CI:
   * GitHub Actions workflows carry a `paths:` filter derived from these patterns (print it
     with --print-github-paths). build/contracts/docs_only_ci_contract_test.py checks every
     workflow against this module, so the two cannot drift.
-  * The no-mistakes gates in .no-mistakes.yaml short-circuit through --check.
+  * The no-mistakes gates and formatter in .no-mistakes.yaml short-circuit through --check.
 
 LargeIngestionGate is deliberately not short-circuited. It runs on every staging push, on
 its own executor pool, and release qualification (build/ci/large_ingestion_gate.py) reads

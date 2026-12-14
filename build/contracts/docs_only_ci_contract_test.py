@@ -261,12 +261,16 @@ class NoMistakesGateTest(unittest.TestCase):
         (self.repo / "build/ci").mkdir(parents=True)
         shutil.copy(detect_docs_only_module.__file__, self.repo / "build/ci/detect_docs_only.py")
         (self.repo / "main.go").write_text("package main\n", encoding="utf-8")
+        self.lock = self.repo / "MODULE.bazel.lock"
+        self.lock.write_text("{}\n", encoding="utf-8")
         self.git("init", "--quiet", "--initial-branch=staging")
         self.git("add", ".")
         self.commit("base")
         self.git("checkout", "--quiet", "-b", "feature")
-        self.gates = yaml.safe_load((ROOT / ".no-mistakes.yaml").read_text(encoding="utf-8"))["gates"]
+        config = yaml.safe_load((ROOT / ".no-mistakes.yaml").read_text(encoding="utf-8"))
+        self.gates = config["gates"]
         self.assertTrue(self.gates)
+        self.formatter = {"name": "formatter", "command": config["commands"]["format"]}
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
@@ -275,10 +279,10 @@ class NoMistakesGateTest(unittest.TestCase):
         self.git("-c", "user.name=CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false",
                  "commit", "--quiet", "-m", message)
 
-    def run_gates(self):
+    def run_gates(self, gates=None):
         """Returns the names of the gates whose command reached `bazel` or `make`."""
         ran = []
-        for gate in self.gates:
+        for gate in gates or self.gates:
             self.bazel_log.unlink(missing_ok=True)
             result = subprocess.run(
                 ["sh", "-c", gate["command"]], cwd=self.repo, env=self.env, capture_output=True, text=True
@@ -308,6 +312,24 @@ class NoMistakesGateTest(unittest.TestCase):
         self.git("add", ".")
         self.commit("code")
         self.assertEqual(every_gate, self.run_gates())
+
+    def test_docs_only_push_skips_the_formatter_and_leaves_the_lock_file_alone(self):
+        """The push step commits what the formatter leaves, and Bazel refreshes the module
+        lock file. One commit of that file turns a docs-only pull request into a full CI run.
+        """
+        (self.repo / "CHANGELOG").write_text("v1\n", encoding="utf-8")
+        self.git("add", ".")
+        self.commit("docs")
+        self.lock.write_text('{"refreshed": true}\n', encoding="utf-8")
+        self.assertEqual([], self.run_gates([self.formatter]))
+        self.assertEqual("{}\n", self.lock.read_text(encoding="utf-8"))
+
+        (self.repo / "lib.ex").write_text("defmodule Lib do\nend\n", encoding="utf-8")
+        self.git("add", "lib.ex")
+        self.commit("elixir")
+        self.lock.write_text('{"refreshed": true}\n', encoding="utf-8")
+        self.assertEqual(["formatter"], self.run_gates([self.formatter]))
+        self.assertEqual('{"refreshed": true}\n', self.lock.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
