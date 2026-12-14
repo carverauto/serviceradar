@@ -273,9 +273,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
   end
 
   @doc """
-  Opens the advisory-detail modal for a Vulnerability Matches row already loaded
-  on the device Software tab. Loads the advisory relationship for description
-  and reference URLs.
+  Opens the detail modal for a vulnerability row already loaded on the device
+  Software tab.
   """
   def open_match_detail(socket, group_id) when is_binary(group_id) do
     assessments = assessment_rows(socket.assigns[:endpoint_inventory_vulnerability_assessments])
@@ -286,18 +285,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
         socket
 
       group ->
-        scope = Map.get(socket.assigns, :current_scope)
-
-        supporting_matches =
-          EndpointInventoryData.load_supporting_matches(scope, group.assessments)
-
-        selected_group =
-          group.assessments
-          |> EndpointInventoryMatchGroups.group(supporting_matches)
-          |> List.first()
-
         socket
-        |> assign(:endpoint_inventory_selected_match_group, selected_group)
+        |> assign(:endpoint_inventory_selected_match_group, group)
         |> assign(:show_endpoint_inventory_match_modal, true)
     end
   end
@@ -341,14 +330,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
   defp assessment_rows(rows) when is_list(rows), do: rows
   defp assessment_rows(_pages), do: []
 
-  defp empty_assessment_details do
-    %{
-      assessments: [],
-      supporting_matches: [],
-      supporting_matches_total: 0,
-      supporting_matches_truncated?: false
-    }
-  end
+  defp empty_assessment_details, do: %{assessments: []}
 
   defp field(row, key) when is_map(row) do
     Map.get(row, key) || Map.get(row, to_string(key))

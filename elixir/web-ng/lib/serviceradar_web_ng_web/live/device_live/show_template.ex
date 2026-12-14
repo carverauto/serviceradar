@@ -389,7 +389,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               stored_package_count={@endpoint_inventory_stored_package_count}
               artifacts={@endpoint_inventory_artifacts}
               vulnerability_assessments={@endpoint_inventory_vulnerability_assessments}
-              cpe_catalog_current={@endpoint_inventory_cpe_catalog_current}
+              vulnerability_check={@endpoint_inventory_vulnerability_check}
               error={@endpoint_inventory_error}
               loading={@endpoint_inventory_loading}
               has_inventory={@has_software_inventory}
@@ -711,7 +711,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
         show={@show_endpoint_inventory_package_modal}
         package={@endpoint_inventory_selected_package}
         assessment_details={@endpoint_inventory_selected_package_assessment_details}
-        cpe_catalog_current={@endpoint_inventory_cpe_catalog_current}
+        vulnerability_check={@endpoint_inventory_vulnerability_check}
         timezone={@current_scope.user.timezone || "Etc/UTC"}
       />
 

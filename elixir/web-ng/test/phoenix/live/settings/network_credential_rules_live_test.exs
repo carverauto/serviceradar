@@ -52,8 +52,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
     assert html =~ "Example Cameras"
     assert html =~ "New Credential"
     assert html =~ "No credential rules found"
-    assert html =~ "VulnCheck"
-    assert html =~ "VulnCheck · API token"
+    assert html =~ "Vulnerability service"
+    assert html =~ "Vulnerability service · API token"
     refute html =~ "Read the Proxmox setup guide"
     refute html =~ "Axis (VAPIX)"
   end
@@ -853,43 +853,43 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
   end
 
   @tag :web_ng_shared_fixture_db
-  test "creates a native VulnCheck API token from New Credential", %{conn: conn, scope: scope} do
+  test "creates a native vulnerability service API token from New Credential", %{conn: conn, scope: scope} do
     {:ok, lv, html} = live(conn, ~p"/settings/networks/credentials")
 
     assert html =~
              ~s(phx-click="new_descriptor_secret")
 
-    assert html =~ ~s(phx-value-provider="vulncheck")
+    assert html =~ ~s(phx-value-provider="vulnerability-service")
     assert html =~ ~s(phx-value-method="api_token")
 
     assert lv
            |> element(
-             "button[phx-click='new_descriptor_secret'][phx-value-provider='vulncheck'][phx-value-method='api_token']"
+             "button[phx-click='new_descriptor_secret'][phx-value-provider='vulnerability-service'][phx-value-method='api_token']"
            )
-           |> render_click() =~ "New VulnCheck credential"
+           |> render_click() =~ "New Vulnerability service credential"
 
     html =
       lv
       |> form("form[phx-submit='save_secret']",
         credential_secret: %{
           "kind" => "descriptor",
-          "provider" => "vulncheck",
+          "provider" => "vulnerability-service",
           "auth_method" => "api_token",
-          "name" => "VulnCheck community",
+          "name" => "Example service key",
           "description" => "",
-          "fields" => %{"api_token" => "vc-sensitive-token"}
+          "fields" => %{"api_token" => "sensitive-service-token"}
         }
       )
       |> render_submit()
 
     assert html =~ "Credential secret saved"
-    refute html =~ "vc-sensitive-token"
+    refute html =~ "sensitive-service-token"
 
-    secret = get_secret_by_name!(scope, "VulnCheck community")
-    assert secret.provider == "vulncheck"
+    secret = get_secret_by_name!(scope, "Example service key")
+    assert secret.provider == "vulnerability-service"
     assert secret.credential_kind == :api_token
     assert secret.metadata["auth_method"] == "api_token"
-    assert secret.metadata["plugin_id"] == "vulncheck"
+    assert secret.metadata["plugin_id"] == "vulnerability-service"
     assert secret.metadata["plugin_version"] == "native"
   end
 

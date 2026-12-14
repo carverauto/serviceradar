@@ -16,7 +16,8 @@ defmodule ServiceRadarWebNG.SRQL do
       ServiceRadarSRQL,
       ServiceRadarWebNG,
       ServiceRadarWebNG.Plugins,
-      ServiceRadarWebNG.SRQL.EntityAccess
+      ServiceRadarWebNG.SRQL.EntityAccess,
+      ServiceRadarWebNG.SRQL.VulnerabilityNotice
     ],
     exports: :all
 
@@ -32,6 +33,7 @@ defmodule ServiceRadarWebNG.SRQL do
   alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.GraphQuery
   alias ServiceRadarWebNG.SRQL.Native
+  alias ServiceRadarWebNG.SRQL.VulnerabilityNotice
 
   require Logger
 
@@ -135,7 +137,7 @@ defmodule ServiceRadarWebNG.SRQL do
     status = if match?({:ok, _}, result), do: :ok, else: :error
     emit_telemetry(entity, start_time, status)
 
-    result
+    with {:ok, %{} = response} <- result, do: {:ok, VulnerabilityNotice.add(response, query)}
   end
 
   defp unpaged_response(rows) do

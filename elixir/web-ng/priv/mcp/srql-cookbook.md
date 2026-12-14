@@ -430,15 +430,13 @@ in:otel_metrics is_slow:true time:last_1h sort:timestamp:desc
 in:traces status_code:2 time:last_1h sort:timestamp:desc
 ```
 
-## Advisories, CPEs, and vulnerability assessments
+## Vulnerability assessments
 
-Catalog and assessment tables, not OCSF occurrence rows.
+Assessment tables, not OCSF occurrence rows. When the answer has a `notice`,
+vulnerabilities are not checked or the rows are old: tell the user, and do not
+read missing rows as "no vulnerabilities".
 
 ```
-in:cves cve:CVE-2024-1234
-in:advisories kev:true cvss_score:>=9.0 sort:cvss_score:desc
-in:advisory_coordinates cve:CVE-2024-1234 coordinate_type:cpe
-in:advisory_cpes cpe_vendor:nginx cpe_product:nginx
 in:cve_matches status:active assessment:confirmed disposition:affected kev:true sort:cvss_score:desc
 in:cve_matches cve:CVE-2024-1234
 in:cve_matches assessment:candidate
@@ -449,7 +447,8 @@ in:devices kev:true
 in:endpoint_packages cve:CVE-2024-1234 current:true
 ```
 
-`in:cves` is the NVD/KEV catalog. `in:cve_matches` is an alias for stable
+`in:cves` and `in:advisory_cpes` are a catalog that earlier releases stored; it is
+no longer updated. `in:cve_matches` is an alias for stable
 device/package/CVE assessments. Row browsing includes confirmed, candidate, and
 resolved states unless filtered; no active-only predicate is implicit. An
 unqualified `stats:count()` counts persisted audit/state rows, not exposures.
@@ -458,7 +457,7 @@ are actionable. `in:security_findings cve:` is the OCSF event stream
 (occurrences), not the catalog. Installed software CPEs stay on
 `in:endpoint_packages cpe:` / `rollup_stats:current_cpe_counts`. Do not use
 `in:cpes`. Version-range evaluation is not done in SRQL; query matches for
-exposure, coordinates for catalog evidence.
+exposure.
 
 ## Placeholders
 

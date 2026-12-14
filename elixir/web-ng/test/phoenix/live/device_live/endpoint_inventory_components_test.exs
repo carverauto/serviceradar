@@ -119,29 +119,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
     refute html =~ "No confirmed vulnerabilities"
   end
 
-  test "package modal uses assessments for decisions and raw advisories for detail enrichment" do
-    assessment = assessment()
-
-    details = %{
-      assessments: [assessment],
-      supporting_matches: [
-        %{
-          id: "raw-1",
-          endpoint_package_ref: assessment.endpoint_package_ref,
-          cve_id: assessment.cve_id,
-          provider: "nvd",
-          feed_key: "nist-nvd2",
-          advisory: %{
-            title: "Synthetic package advisory detail",
-            description: "Synthetic supporting description",
-            references: ["https://security.example.invalid/advisories/CVE-2099-424201"]
-          },
-          metadata: %{}
+  test "the package modal shows the title and link of a vulnerability" do
+    assessment =
+      assessment(%{
+        evidence: %{
+          "title" => "Synthetic vulnerability title",
+          "url" => "https://security.example.invalid/advisories/CVE-2099-424201"
         }
-      ],
-      supporting_matches_total: 1,
-      supporting_matches_truncated?: false
-    }
+      })
 
     html =
       render_component(&EndpointInventoryComponents.endpoint_inventory_package_modal/1,
@@ -151,16 +136,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
           name: "libstarling-fetch3",
           version: "3.2.1-1ubuntu7.4"
         },
-        assessment_details: details
+        assessment_details: %{assessments: [assessment]},
+        vulnerability_check: check(:available)
       )
 
     assert html =~ "Confirmed vulnerabilities"
     assert html =~ "fixture:SYNTH-2099-1"
-    assert html =~ "Synthetic supporting description"
+    assert html =~ "Synthetic vulnerability title"
     assert html =~ "https://security.example.invalid/advisories/CVE-2099-424201"
-
-    refute html =~
-             "nvd / nist-nvd2</span>\n          </div>\n          <div>\n            <span class=\"text-sr-muted\">Authority"
   end
 
   test "the agent package points to the reporting agent for its binary version" do
@@ -174,7 +157,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
           package_manager: "dpkg",
           agent_id: "agent-blue"
         },
-        assessment_details: %{}
+        assessment_details: %{},
+        vulnerability_check: check(:available)
       )
 
     assert html =~ "0.5.6-1"
@@ -193,12 +177,50 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
     refute html =~ "endpoint-match-modal"
   end
 
-  defp render_inventory(pages, loading \\ false) do
+  test "an empty list says so only when the packages were checked" do
+    empty = %{confirmed: page([], 0), candidates: page([], 0), history: page([], 0)}
+    render = &render_inventory(empty, false, &1)
+
+    assert render.(check(:available)) =~ "No confirmed vulnerabilities."
+    refute render.(check(:available)) =~ "vulnerability-check-notice"
+
+    for {check, text} <- [
+          {check(:not_configured), "Vulnerabilities are not checked."},
+          {check(:available, state: :waiting), "The installed packages have not been checked yet."},
+          {check(:available, state: :failed), "The installed packages could not be checked."},
+          {check(:unreachable), "The vulnerability service is not reachable since"},
+          {check(:key_rejected), "does not accept the key since"},
+          {check(:subscription_ended), "The subscription of the vulnerability service ended."},
+          {check(:available, not_judged: %{"no_data" => 3}), "3 packages were not checked"},
+          {check(:available, incomplete: [%{"ecosystem" => "brew", "state" => "partial"}]),
+           "The vulnerability data for brew packages is incomplete."}
+        ] do
+      html = render.(check)
+      assert html =~ text
+      assert html =~ ~s(data-testid="vulnerability-check-notice")
+      refute html =~ "No confirmed vulnerabilities."
+    end
+  end
+
+  defp check(service_state, device \\ []) do
+    %{
+      service: %{
+        state: service_state,
+        since: ~U[2099-01-01 01:00:00Z],
+        last_contact_at: ~U[2099-01-01 01:00:00Z],
+        stale_sources: []
+      },
+      device: Map.merge(%{state: :checked, checked_at: nil, not_judged: %{}, incomplete: []}, Map.new(device))
+    }
+  end
+
+  defp render_inventory(pages, loading \\ false, check \\ check(:available)) do
     render_component(&EndpointInventoryComponents.endpoint_inventory_section/1,
       query_form: to_form(%{}, as: :endpoint_inventory_query),
       cohort_form: to_form(%{}, as: :endpoint_inventory_cohort_query),
       package_filter_form: to_form(%{}, as: :endpoint_inventory_filter),
       vulnerability_assessments: pages,
+      vulnerability_check: check,
       loading: loading,
       has_inventory: true,
       show_controls: false
@@ -235,7 +257,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
         cvss_score: 7.5,
         kev: false,
         exploit_available: false,
-        supporting_match_ids: [],
         first_seen_at: ~U[2099-01-01 01:00:00Z],
         last_seen_at: ~U[2099-01-02 01:00:00Z],
         resolved_at: nil,

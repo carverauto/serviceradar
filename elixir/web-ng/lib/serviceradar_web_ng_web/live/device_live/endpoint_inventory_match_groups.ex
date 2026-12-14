@@ -6,61 +6,51 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryMatchGroups do
   @severity_rank %{"critical" => 0, "high" => 1, "medium" => 2, "low" => 3}
 
   @doc """
-  Groups stable assessments by installed package. Supporting raw match rows
-  enrich the modal but never choose the winning applicability decision.
+  Groups stable assessments by installed package.
   """
-  def group(assessments, supporting_matches \\ [])
-
-  def group(assessments, supporting_matches) when is_list(assessments) and is_list(supporting_matches) do
+  def group(assessments) when is_list(assessments) do
     assessments
     |> Enum.group_by(&package_key/1)
-    |> Enum.map(fn {key, grouped} -> build_group(key, grouped, supporting_matches) end)
+    |> Enum.map(fn {key, grouped} -> build_group(key, grouped) end)
     |> Enum.sort_by(&sort_key/1)
   end
 
-  def group(_assessments, _supporting_matches), do: []
+  def group(_assessments), do: []
 
   def find(groups, id) when is_list(groups) and is_binary(id) do
     Enum.find(groups, &(&1.id == id)) ||
       Enum.find(groups, fn group ->
-        Enum.any?(group.assessments, &(row_id(&1) == id)) or
-          Enum.any?(group.advisories, fn advisory ->
-            Enum.any?(advisory.matches, &(row_id(&1) == id))
-          end)
+        Enum.any?(group.assessments, &(row_id(&1) == id))
       end)
   end
 
   def find(_groups, _id), do: nil
 
   @doc """
-  Converts assessments for one package into unique advisory presentations,
-  keeping supporting raw feeds only as enrichment.
+  Converts assessments for one package into unique advisory presentations.
   """
-  def collapse_advisories(assessments, supporting_matches \\ [])
-
-  def collapse_advisories(assessments, supporting_matches) when is_list(assessments) and is_list(supporting_matches) do
+  def collapse_advisories(assessments) when is_list(assessments) do
     assessments
-    |> EndpointInventoryFindings.group(supporting_matches)
+    |> EndpointInventoryFindings.group()
     |> Enum.map(fn finding ->
       %{
         id: normalize(field(finding, :cve_id) || field(finding, :advisory_id) || field(finding, :id)),
         cve_id: field(finding, :cve_id) || field(finding, :advisory_id),
         primary: finding,
-        feeds: field(finding, :sources) || [],
-        matches: field(finding, :supporting_matches) || []
+        feeds: field(finding, :sources) || []
       }
     end)
     |> Enum.sort_by(&advisory_sort/1)
   end
 
-  def collapse_advisories(_assessments, _supporting_matches), do: []
+  def collapse_advisories(_assessments), do: []
 
   def wrap_match(nil), do: nil
 
   def wrap_match(match), do: match |> List.wrap() |> group() |> List.first()
 
-  defp build_group(key, assessments, supporting_matches) do
-    advisories = collapse_advisories(assessments, supporting_matches)
+  defp build_group(key, assessments) do
+    advisories = collapse_advisories(assessments)
     findings = Enum.map(advisories, & &1.primary)
     representative = hd(findings)
 

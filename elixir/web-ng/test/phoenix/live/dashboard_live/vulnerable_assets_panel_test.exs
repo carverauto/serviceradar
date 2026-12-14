@@ -66,7 +66,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.VulnerableAssetsPanelTest do
       )
 
     assert html =~ "No scored assets yet"
-    assert html =~ "endpoint inventory matching"
+    assert html =~ "after a vulnerability check"
     assert html =~ "View All Assets"
   end
 end

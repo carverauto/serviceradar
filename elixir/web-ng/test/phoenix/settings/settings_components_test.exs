@@ -49,7 +49,7 @@ defmodule ServiceRadarWebNGWeb.SettingsComponentsTest do
       assert tab_route(tabs, "Discovery") == "/settings/networks"
       assert tab_route(tabs, "Network") == "/settings/flows"
       assert tab_route(tabs, "Mail") == "/settings/mail"
-      assert tab_route(tabs, "Security") == "/settings/security/vulnerability-feeds"
+      assert tab_route(tabs, "Security") == "/settings/security/vulnerability-service"
       assert tab_route(tabs, "Events") == "/settings/rules"
       assert tab_route(tabs, "Dashboards") == "/settings/dashboards/packages"
       assert tab_route(tabs, "Edge Ops") == "/settings/agents/releases"

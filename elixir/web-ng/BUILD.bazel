@@ -821,7 +821,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/settings/sysmon_profiles_live_test.exs",
         "test/phoenix/live/settings/telemetry_onboarding_live_test.exs",
         "test/phoenix/live/settings/visibility_profiles_live_test.exs",
-        "test/phoenix/live/settings/vulnerability_feeds_live_test.exs",
+        "test/phoenix/live/settings/vulnerability_service_live_test.exs",
         "test/phoenix/live/topology_live_test.exs",
         "test/phoenix/live/user_live/settings_test.exs",
         "test/phoenix/live/web_property_live_test.exs",
