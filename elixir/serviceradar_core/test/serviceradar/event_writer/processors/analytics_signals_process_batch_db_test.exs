@@ -275,11 +275,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
       first_seen_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
       opened = DateTime.shift(first_seen_at, second: 1)
 
-      message = fn status, version ->
-        versioned_assessment_message(event_id, status, version, first_seen_at)
+      message = fn status, version, opts ->
+        versioned_assessment_message(event_id, status, version, first_seen_at, opts)
       end
 
-      row = AnalyticsSignals.parse_message(message.("open", opened))
+      row = AnalyticsSignals.parse_message(message.("open", opened, []))
       delete_event!(row)
       on_exit(fn -> delete_event!(row) end)
 
@@ -289,10 +289,10 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
     test "a close processed before its open keeps the finding closed", ctx do
       closed = DateTime.shift(ctx.opened, second: 1)
 
-      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("resolved", closed)])
+      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("resolved", closed, [])])
       assert event_lifecycle(ctx.row) == ["resolved", 3, "Close"]
 
-      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("open", ctx.opened)])
+      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("open", ctx.opened, [])])
       assert event_count(ctx.row) == 1
       assert event_lifecycle(ctx.row) == ["resolved", 3, "Close"]
     end
@@ -300,18 +300,18 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
     test "a stale open delivered after the close cannot reopen it", ctx do
       closed = DateTime.shift(ctx.opened, second: 1)
 
-      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("open", ctx.opened)])
-      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("resolved", closed)])
+      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("open", ctx.opened, [])])
+      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("resolved", closed, [])])
       assert event_lifecycle(ctx.row) == ["resolved", 3, "Close"]
 
-      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("open", ctx.opened)])
+      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("open", ctx.opened, [])])
       assert event_lifecycle(ctx.row) == ["resolved", 3, "Close"]
 
       # Both in one batch, the open delivered last.
       assert {:ok, 2} =
                AnalyticsSignals.process_batch([
-                 ctx.message.("resolved", closed),
-                 ctx.message.("open", ctx.opened)
+                 ctx.message.("resolved", closed, []),
+                 ctx.message.("open", ctx.opened, [])
                ])
 
       assert event_lifecycle(ctx.row) == ["resolved", 3, "Close"]
@@ -321,10 +321,35 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
       closed = DateTime.shift(ctx.opened, second: 1)
       reopened = DateTime.shift(closed, second: 1)
 
-      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("resolved", closed)])
-      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("open", reopened)])
+      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("resolved", closed, [])])
+      assert {:ok, 1} = AnalyticsSignals.process_batch([ctx.message.("open", reopened, [])])
       assert event_count(ctx.row) == 1
       assert event_lifecycle(ctx.row) == ["open", 2, "Update"]
+    end
+
+    test "alert rules see an open finding again when its urgency changes, and only then", ctx do
+      [urgent, refreshed, calm] = Enum.map(1..3, &DateTime.shift(ctx.opened, second: &1))
+
+      process = fn version, urgent? ->
+        message = ctx.message.("open", version, urgent: urgent?)
+        assert {:ok, 1} = AnalyticsSignals.process_batch([message])
+      end
+
+      process.(ctx.opened, false)
+      assert_receive {:alert_evaluation_events, [%{unmapped: %{"urgent" => false}}]}
+      assert_receive {:northbound_event, _opened}
+
+      process.(urgent, true)
+      assert_receive {:alert_evaluation_events, [%{unmapped: %{"urgent" => true}}]}
+
+      process.(refreshed, true)
+      refute_receive {:alert_evaluation_events, _events}, 50
+
+      process.(calm, false)
+      assert_receive {:alert_evaluation_events, [%{unmapped: %{"urgent" => false}}]}
+
+      # The finding itself never changed state, so nobody outside is told.
+      refute_receive {:northbound_event, _event}, 50
     end
   end
 
@@ -2080,13 +2105,17 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
     }
   end
 
-  defp versioned_assessment_message(event_id, finding_status, version, first_seen_at) do
+  defp versioned_assessment_message(event_id, finding_status, version, first_seen_at, opts \\ []) do
     {assessment_status, disposition} =
       if finding_status == "open", do: {"active", "affected"}, else: {"resolved", "fixed"}
 
-    assessment_message(event_id, finding_status, assessment_status, "confirmed", disposition,
-      timestamp: first_seen_at,
-      version: version
+    assessment_message(
+      event_id,
+      finding_status,
+      assessment_status,
+      "confirmed",
+      disposition,
+      [timestamp: first_seen_at, version: version] ++ opts
     )
   end
 
@@ -2126,6 +2155,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
       "event_type" => "vulnerability_assessment",
       "finding_type" => "vulnerability",
       "finding_version" => opts |> Keyword.get(:version) |> encode_version(),
+      "urgent" => Keyword.get(opts, :urgent),
       "timestamp" => DateTime.to_iso8601(timestamp),
       "device_uid" => "sr:assessment-lifecycle-device",
       "cve_id" => "CVE-2099-9001",

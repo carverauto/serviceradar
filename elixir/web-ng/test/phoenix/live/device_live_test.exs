@@ -2553,10 +2553,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     assert html =~ "endpoint_inventory_cohort_query"
     assert html =~ "endpoint-inventory-package-filter"
     assert html =~ ~s(data-testid="vulnerability-assessment-sections")
-    assert html =~ "Confirmed vulnerabilities"
+    assert has_element?(view, ~s([role="tab"][aria-selected="true"]), "Fix available")
     assert has_element?(view, ~s([data-testid="cve-finding"][data-cve="CVE-2026-#{unique}"]), "KEV")
-    assert html =~ "fix 1.24.1-#{unique}"
-    assert html =~ "fixture:zlib-sr-#{unique}"
+    assert has_element?(view, ~s([data-testid="cve-finding"]), "1.24.1-#{unique}")
     assert html =~ "scanned"
     assert html =~ "complete"
     assert html =~ agent_id
@@ -2576,15 +2575,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     filtered_html =
       view
       |> form("#endpoint-inventory-package-filter", %{
-        "endpoint_inventory_filter" => %{"package_manager" => "rpm"}
+        "endpoint_inventory_filter" => %{"q" => "rpm"}
       })
       |> render_change()
 
-    assert filtered_html =~ "Filtered"
     assert filtered_html =~ "Showing 1-1 of 1"
     assert filtered_html =~ "(of 2 total)"
     assert filtered_html =~ "rpm-sr-#{unique}"
-    refute filtered_html =~ "zlib-sr-#{unique}</td>"
+    refute has_element?(view, "tr[phx-click=endpoint_inventory_open_package]", "zlib-sr-#{unique}")
 
     no_match_html =
       view
@@ -2593,7 +2591,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       })
       |> render_change()
 
-    assert no_match_html =~ "No package rows match the current filters."
+    assert no_match_html =~ "No packages match the search."
+
+    search = fn text ->
+      view
+      |> form("#endpoint-inventory-vulnerability-search", %{"vulnerabilities" => %{"q" => text}})
+      |> render_change()
+    end
+
+    search.("does-not-match-#{unique}")
+    refute has_element?(view, ~s([data-testid="cve-finding"]))
+    search.("ZLIB-SR-#{unique}")
+    assert has_element?(view, ~s([data-testid="cve-finding"][data-cve="CVE-2026-#{unique}"]))
+
+    view |> element("#endpoint-inventory-vulnerabilities-history") |> render_click()
+    refute has_element?(view, ~s([data-testid="cve-finding"]))
+    assert has_element?(view, ~s([role="tab"][aria-selected="true"]), "History")
   end
 
   @tag :web_ng_shared_fixture_db

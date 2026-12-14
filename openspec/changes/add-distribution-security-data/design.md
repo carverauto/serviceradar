@@ -137,8 +137,13 @@ package changes carries no system data, and core then overwrites what it had.
 | `undetermined` | candidate |
 | no entry | candidate |
 
-Versions are source versions. Findings that Debian rates `unimportant` are
-confirmed with severity low.
+Versions are source versions.
+
+An entry with urgency `unimportant` is `not affected`, whatever its status.
+Debian gives that rating to reports that are no security problem in its
+packages: the affected part is not built, the report is disputed, or it
+describes intended behavior. Listing them as vulnerabilities made up more than a
+third of the confirmed findings of an up-to-date host and hid the real ones.
 
 Kernel packages follow design D9.
 

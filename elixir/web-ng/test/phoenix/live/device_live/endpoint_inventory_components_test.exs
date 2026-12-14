@@ -5,118 +5,136 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents
+  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData
+  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings
 
   @moduletag :db_free
 
-  test "renders confirmed, candidate, and history in separate assessment sections" do
-    pages = %{
-      confirmed: page([assessment()], 1),
-      candidates:
-        page(
-          [
-            assessment(%{
-              id: "candidate-1",
-              cve_id: "CVE-2099-424202",
-              assessment: "candidate",
-              disposition: "unknown",
-              freshness: "stale",
-              authority: nil,
-              applicability_reason: "unknown NVD environment terms"
-            })
-          ],
-          1
-        ),
-      history:
-        page(
-          [
-            assessment(%{
-              id: "history-1",
-              cve_id: "CVE-2099-424203",
-              status: "resolved",
-              disposition: "fixed",
-              transition_reason: "package upgraded"
-            })
-          ],
-          1
-        )
-    }
+  test "shows one list at a time and how many CVEs the others have" do
+    document =
+      :candidates
+      |> vulnerabilities(
+        [
+          assessment(%{
+            id: "candidate-1",
+            assessment: "candidate",
+            disposition: "unknown",
+            freshness: "stale",
+            fixed_version: nil,
+            applicability_reason: "unknown NVD environment terms"
+          })
+        ],
+        %{fixable: {57, 0}, unfixed: {995, 2}, candidates: {1, 0}, history: {177, 3}}
+      )
+      |> render_inventory()
 
-    html = render_inventory(pages)
+    tabs = LazyHTML.query(document, ~s([role="tab"]))
 
-    assert html =~ "Confirmed vulnerabilities"
-    assert html =~ "Unverified candidates"
-    assert html =~ "History"
-    assert html =~ "fixture:SYNTH-2099-1"
-    assert html =~ "ubuntu / noble"
-    assert html =~ "3.2.1-1ubuntu7.4"
-    assert html =~ "3.2.1-1ubuntu7.6"
-    assert html =~ "Fresh"
-    assert html =~ "unknown NVD environment terms"
-    assert html =~ "Resolved · fixed"
-    assert html =~ "package upgraded"
-    assert html =~ ~s(data-assessment-id="assessment-1")
-    assert html =~ ~s(data-assessment-id="candidate-1")
-    assert html =~ ~s(data-assessment-id="history-1")
+    assert Enum.map(tabs, &(&1 |> LazyHTML.text() |> String.split() |> Enum.join(" "))) == [
+             "Fix available 57",
+             "No fix yet 995 2 exploited",
+             "Unverified 1",
+             "History 177"
+           ]
+
+    assert LazyHTML.attribute(tabs, "aria-selected") == ["false", "false", "true", "false"]
+    assert [row] = Enum.to_list(LazyHTML.query(document, ~s([data-testid="cve-finding"])))
+    assert LazyHTML.text(row) =~ "unknown NVD environment terms"
+
+    # Whether a candidate is vulnerable at all is not known, so neither is a fix.
+    refute LazyHTML.text(row) =~ "No fix yet"
   end
 
-  test "candidate totals remain neutral and are not included in the confirmed count" do
-    pages = %{
-      confirmed: page([], 0),
-      candidates:
-        page(
-          [
-            assessment(%{
-              id: "candidate-1",
-              assessment: "candidate",
-              disposition: "unknown",
-              freshness: "stale"
-            })
-          ],
-          73
-        ),
-      history: page([], 0)
-    }
+  test "lists a CVE once, with its packages and the version that fixes it" do
+    document =
+      :fixable
+      |> vulnerabilities([
+        assessment(%{id: "fixable-cli", fixed_version: nil, package_name: "starling-cli"}),
+        assessment(%{id: "fixable-lib"}),
+        assessment(%{id: "other", cve_id: "CVE-2099-424299", cvss_score: 5.0})
+      ])
+      |> render_inventory()
 
-    html = render_inventory(pages)
+    rows = LazyHTML.query(document, ~s([data-testid="cve-finding"]))
+    assert LazyHTML.attribute(rows, "data-cve") == ["CVE-2099-424201", "CVE-2099-424299"]
 
-    assert html =~ "0 confirmed"
-    assert html =~ "73 candidates"
-    refute html =~ "73 actionable"
-    assert html =~ ~s(data-section="candidates")
+    text = rows |> Enum.at(0) |> LazyHTML.text()
+    assert text =~ "libstarling-fetch3, starling-cli"
+    assert text =~ "3.2.1-1ubuntu7.6"
+  end
+
+  test "marks a confirmed CVE without a fixed version" do
+    document =
+      :unfixed
+      |> vulnerabilities([assessment(%{fixed_version: nil})])
+      |> render_inventory()
+
+    assert document |> LazyHTML.query(~s([data-testid="cve-finding"])) |> LazyHTML.text() =~ "No fix yet"
+  end
+
+  test "pages through the list that is shown" do
+    page = vulnerabilities(:unfixed, [assessment(%{fixed_version: nil})], %{unfixed: {41, 0}})
+    document = render_inventory(%{page | page: 3, total: 41})
+
+    assert LazyHTML.text(document) =~ "Page 3 of 3"
+
+    controls = LazyHTML.query(document, ~s(button[phx-click="endpoint_inventory_vulnerability_page"]))
+    assert LazyHTML.attribute(controls, "phx-value-page") == ["2", "4"]
+    assert controls |> Enum.at(1) |> LazyHTML.attribute("disabled") == [""]
+  end
+
+  test "the CVE detail states the fix of every affected package" do
+    [cve] =
+      EndpointInventoryFindings.by_cve([
+        assessment(),
+        assessment(%{id: "assessment-2", package_name: "starling-cli", fixed_version: nil})
+      ])
+
+    html =
+      render_component(&EndpointInventoryComponents.endpoint_inventory_match_modal/1,
+        show: true,
+        cve: cve
+      )
+
+    rows =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(~s([data-testid="cve-packages"] tbody tr))
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.split()))
+
+    assert html =~ "CVE-2099-424201"
+
+    assert rows == [
+             ["libstarling-fetch3", "3.2.1-1ubuntu7.4", "3.2.1-1ubuntu7.6"],
+             ["starling-cli", "3.2.1-1ubuntu7.4", "No", "fix", "yet"]
+           ]
   end
 
   test "a stale candidate negative is not presented as currently patched or not affected" do
-    pages = %{
-      confirmed: page([], 0),
-      candidates:
-        page(
-          [
-            assessment(%{
-              id: "candidate-negative",
-              assessment: "candidate",
-              disposition: "not_affected",
-              freshness: "stale",
-              applicability_reason: "negative assertion is stale; refresh required"
-            })
-          ],
-          1
-        ),
-      history: page([], 0)
-    }
+    text =
+      :candidates
+      |> vulnerabilities([
+        assessment(%{
+          assessment: "candidate",
+          disposition: "not_affected",
+          freshness: "stale",
+          applicability_reason: "negative assertion is stale; refresh required"
+        })
+      ])
+      |> render_inventory()
+      |> LazyHTML.text()
 
-    html = render_inventory(pages)
-
-    assert html =~ "Unverified candidate"
-    assert html =~ "negative assertion is stale; refresh required"
-    refute html =~ "Patched"
-    refute html =~ "Currently not affected"
+    assert text =~ "negative assertion is stale; refresh required"
+    refute text =~ "Patched"
+    refute text =~ "Currently not affected"
   end
 
-  test "vulnerability assessments show a loading row instead of confirmed-empty copy" do
-    html = render_inventory(%{confirmed: page([], 0), candidates: page([], 0), history: page([], 0)}, true)
+  test "an empty list says so only once it is loaded" do
+    empty = vulnerabilities(:fixable, [])
 
-    assert html =~ "Loading vulnerability assessments"
-    refute html =~ "No confirmed vulnerabilities"
+    assert empty |> render_inventory(true) |> LazyHTML.text() =~ "Loading vulnerabilities"
+    refute empty |> render_inventory(true) |> LazyHTML.text() =~ "No confirmed vulnerability"
+    assert empty |> render_inventory() |> LazyHTML.text() =~ "No confirmed vulnerability that an update fixes"
   end
 
   test "package modal uses assessments for decisions and raw advisories for detail enrichment" do
@@ -186,27 +204,33 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
     html =
       render_component(&EndpointInventoryComponents.endpoint_inventory_match_modal/1,
         show: false,
-        match: assessment()
+        cve: hd(EndpointInventoryFindings.by_cve([assessment()]))
       )
 
     refute html =~ "CVE-2099-424201"
     refute html =~ "endpoint-match-modal"
   end
 
-  defp render_inventory(pages, loading \\ false) do
-    render_component(&EndpointInventoryComponents.endpoint_inventory_section/1,
+  defp render_inventory(vulnerabilities, loading \\ false) do
+    (&EndpointInventoryComponents.endpoint_inventory_section/1)
+    |> render_component(
       query_form: to_form(%{}, as: :endpoint_inventory_query),
       cohort_form: to_form(%{}, as: :endpoint_inventory_cohort_query),
       package_filter_form: to_form(%{}, as: :endpoint_inventory_filter),
-      vulnerability_assessments: pages,
+      vulnerabilities: vulnerabilities,
       loading: loading,
       has_inventory: true,
       show_controls: false
     )
+    |> LazyHTML.from_fragment()
   end
 
-  defp page(rows, total) do
-    %{rows: rows, total: total, limit: 50, truncated?: total > length(rows)}
+  # `counts` gives the total and the exploited CVEs of a list.
+  defp vulnerabilities(view, rows, counts \\ %{}) do
+    empty = EndpointInventoryData.empty_vulnerabilities()
+    counts = Map.new(counts, fn {view, {total, exploited}} -> {view, %{total: total, exploited: exploited}} end)
+
+    %{empty | view: view, rows: rows, total: length(rows), summary: Map.merge(empty.summary, counts)}
   end
 
   defp assessment(overrides \\ %{}) do

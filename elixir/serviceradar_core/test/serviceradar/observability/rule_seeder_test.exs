@@ -55,7 +55,8 @@ defmodule ServiceRadar.Observability.RuleSeederTest do
              "assessment_status" => "active",
              "assessment" => "confirmed",
              "disposition" => "affected",
-             "finding_status" => "open"
+             "finding_status" => "open",
+             "urgent" => true
            }
 
     assert rule.match["recovery"] == %{
@@ -63,7 +64,7 @@ defmodule ServiceRadar.Observability.RuleSeederTest do
              "attribute_equals" => %{
                "signal_type" => "inventory",
                "event_type" => "vulnerability_assessment",
-               "finding_status" => "resolved"
+               "urgent" => false
              }
            }
 

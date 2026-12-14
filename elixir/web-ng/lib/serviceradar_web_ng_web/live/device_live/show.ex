@@ -264,11 +264,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
-  def handle_async({:device_endpoint_inventory, device_uid, request_ref}, {:ok, inventory}, socket) do
+  def handle_async({:device_endpoint_inventory, device_uid, request_ref}, {:ok, loaded}, socket) do
     current_ref = Map.get(socket.assigns, :endpoint_inventory_request_ref)
 
     if device_uid == socket.assigns.device_uid and request_ref == current_ref do
-      {:noreply, apply_endpoint_inventory_assigns(socket, inventory)}
+      {:noreply, apply_endpoint_inventory_assigns(socket, loaded)}
     else
       {:noreply, socket}
     end
@@ -1260,14 +1260,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> assign(:northbound_device_history, [])
     |> assign(:northbound_device_history_error, nil)
     |> assign(:endpoint_inventory_scan, nil)
-    |> assign(:endpoint_inventory_scans, [])
     |> assign(:endpoint_inventory_packages, [])
     |> assign(:endpoint_inventory_package_total, 0)
-    |> assign(:endpoint_inventory_artifacts, [])
+    |> assign(:endpoint_inventory_package_page, 1)
     |> assign(
-      :endpoint_inventory_vulnerability_assessments,
-      EndpointInventoryData.empty_assessment_pages()
+      :endpoint_inventory_package_filter_form,
+      to_form(EndpointInventoryRuntime.default_package_filter_params(), as: :endpoint_inventory_filter)
     )
+    |> assign(:endpoint_inventory_artifacts, [])
+    |> assign(:endpoint_inventory_vulnerabilities, EndpointInventoryData.empty_vulnerabilities())
+    |> assign(:endpoint_inventory_priority_assessments, [])
     |> assign(:endpoint_inventory_cpe_catalog_current, true)
     |> assign(:endpoint_inventory_error, nil)
     |> assign(:has_software_inventory, false)
@@ -1311,16 +1313,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   defp begin_endpoint_inventory_refresh(socket, uid, scope) do
     request_ref = make_ref()
     keep_existing? = software_inventory_present?(socket.assigns)
+    {package_opts, vulnerability_opts} = selected = EndpointInventoryRuntime.load_opts(socket.assigns)
+    load = fn -> {selected, EndpointInventoryData.load(scope, uid, package_opts, vulnerability_opts)} end
 
     if Application.get_env(:serviceradar_web_ng, :env) == :test do
-      apply_endpoint_inventory_assigns(socket, EndpointInventoryData.load(scope, uid))
+      apply_endpoint_inventory_assigns(socket, load.())
     else
       socket
       |> assign(:endpoint_inventory_request_ref, request_ref)
       |> assign(:endpoint_inventory_loading, not keep_existing?)
-      |> start_async({:device_endpoint_inventory, uid, request_ref}, fn ->
-        EndpointInventoryData.load(scope, uid)
-      end)
+      |> start_async({:device_endpoint_inventory, uid, request_ref}, load)
     end
   end
 
@@ -1380,30 +1382,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
-  defp apply_endpoint_inventory_assigns(socket, inventory) when is_map(inventory) do
+  defp apply_endpoint_inventory_assigns(socket, {selected, inventory}) do
     socket
+    |> EndpointInventoryRuntime.assign_loaded_lists(selected, inventory)
     |> assign(:endpoint_inventory_scan, Map.get(inventory, :scan))
-    |> assign(:endpoint_inventory_scans, Map.get(inventory, :scans, []))
-    |> assign(:endpoint_inventory_packages, Map.get(inventory, :packages, []))
-    |> assign(:endpoint_inventory_package_total, Map.get(inventory, :package_total, 0))
-    |> assign(:endpoint_inventory_package_page, Map.get(inventory, :package_page, 1))
-    |> assign(
-      :endpoint_inventory_package_page_size,
-      Map.get(inventory, :package_page_size, EndpointInventoryData.default_page_size())
-    )
-    |> assign(
-      :endpoint_inventory_stored_package_count,
-      Map.get(inventory, :stored_package_count, 0)
-    )
     |> assign(:endpoint_inventory_artifacts, Map.get(inventory, :artifacts, []))
-    |> assign(
-      :endpoint_inventory_vulnerability_assessments,
-      Map.get(
-        inventory,
-        :vulnerability_assessments,
-        EndpointInventoryData.empty_assessment_pages()
-      )
-    )
+    |> assign(:endpoint_inventory_priority_assessments, inventory.priority_assessments)
     |> assign(
       :endpoint_inventory_cpe_catalog_current,
       Map.get(inventory, :cpe_catalog_current, true)
@@ -1416,18 +1400,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   defp software_inventory_present?(assigns) do
     assigns.endpoint_inventory_packages != [] or
-      assessment_total(assigns.endpoint_inventory_vulnerability_assessments) > 0
+      EndpointInventoryData.has_vulnerabilities?(assigns.endpoint_inventory_vulnerabilities)
   end
-
-  defp assessment_total(pages) when is_map(pages) do
-    pages
-    |> Map.values()
-    |> Enum.reduce(0, fn page, total ->
-      total + if(is_map(page), do: Map.get(page, :total, Map.get(page, "total", 0)), else: 0)
-    end)
-  end
-
-  defp assessment_total(_pages), do: 0
 
   # Runs inside the async task (or synchronously in tests). Returns a plain map
   # of assigns; the follow-up tab resolution and background loads that must run
@@ -1752,6 +1726,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   def handle_event("endpoint_inventory_package_page", %{"page" => page}, socket) do
     {:noreply, EndpointInventoryRuntime.change_package_page(socket, page)}
+  end
+
+  def handle_event("endpoint_inventory_vulnerability_view", %{"view" => view}, socket) do
+    {:noreply, EndpointInventoryRuntime.change_vulnerability_view(socket, view)}
+  end
+
+  def handle_event("endpoint_inventory_vulnerability_search", %{"vulnerabilities" => %{"q" => search}}, socket) do
+    {:noreply, EndpointInventoryRuntime.search_vulnerabilities(socket, search)}
+  end
+
+  def handle_event("endpoint_inventory_vulnerability_page", %{"page" => page}, socket) do
+    {:noreply, EndpointInventoryRuntime.change_vulnerability_page(socket, page)}
   end
 
   def handle_event("process_listeners_search", %{"search" => search}, socket) do

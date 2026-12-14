@@ -67,10 +67,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackage do
     read :current_by_device_paged do
       argument :device_uid, :string, allow_nil?: false
       argument :q, :string, allow_nil?: true
-      argument :package_manager, :string, allow_nil?: true
-      argument :version, :string, allow_nil?: true
-      argument :purl, :string, allow_nil?: true
-      argument :cpe, :string, allow_nil?: true
 
       filter expr(device_uid == ^arg(:device_uid) and current == true)
 
@@ -78,23 +74,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackage do
                is_nil(^arg(:q)) or
                  contains(name, ^arg(:q)) or contains(version, ^arg(:q)) or
                  contains(package_manager, ^arg(:q)) or contains(architecture, ^arg(:q)) or
-                 contains(purl, ^arg(:q)) or contains(purl_canonical, ^arg(:q))
-             )
-
-      filter expr(
-               is_nil(^arg(:package_manager)) or contains(package_manager, ^arg(:package_manager))
-             )
-
-      filter expr(is_nil(^arg(:version)) or contains(version, ^arg(:version)))
-
-      filter expr(
-               is_nil(^arg(:purl)) or contains(purl, ^arg(:purl)) or
-                 contains(purl_canonical, ^arg(:purl))
-             )
-
-      filter expr(
-               is_nil(^arg(:cpe)) or
-                 contains(fragment("array_to_string(?, ' ')", cpes), ^arg(:cpe))
+                 contains(purl, ^arg(:q)) or contains(purl_canonical, ^arg(:q)) or
+                 contains(fragment("array_to_string(?, ' ')", cpes), ^arg(:q))
              )
 
       pagination offset?: true, default_limit: 100, max_page_size: 500, countable: true

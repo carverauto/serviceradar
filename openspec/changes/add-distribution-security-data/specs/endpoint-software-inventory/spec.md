@@ -305,15 +305,58 @@ and in delta updates. The agent SHALL replace the user's folder name in a path b
 
 The system SHALL list every installed package or library that the fresh security
 data of its distribution or ecosystem says is vulnerable as a confirmed
-vulnerability. Kernel packages SHALL follow the requirement for the running
-kernel. A source's rating SHALL change only the severity.
+vulnerability, also when no fix exists. Kernel packages SHALL follow the
+requirement for the running kernel. An entry that Debian rates `unimportant` is
+no security problem in Debian's packages and SHALL be treated as not affected.
 
 #### Scenario: Debian rates an issue unimportant
 
-- **GIVEN** an installed package that is affected according to Debian, with urgency `unimportant`
+- **GIVEN** an installed package that Debian lists as open for a CVE, with urgency `unimportant`
 - **WHEN** matching runs
-- **THEN** the assessment SHALL be confirmed with disposition `affected`
-- **AND** its severity SHALL be low
+- **THEN** the package SHALL NOT be listed as vulnerable to it
+- **AND** a finding that exists for it SHALL be resolved as not affected
+
+### Requirement: Confirmed Vulnerabilities Are Listed By CVE
+
+The Software tab SHALL list each CVE of a device once, with the packages it
+affects, and SHALL count CVEs. Confirmed vulnerabilities that an available update
+fixes, confirmed ones without a fix, unverified ones and resolved ones SHALL be
+separate lists, each with its count. The tab SHALL open on the first of them that
+has entries. A list SHALL show 20 CVEs at a time and SHALL be searchable by CVE
+and by package.
+
+#### Scenario: One CVE in several packages
+
+- **GIVEN** a host with a confirmed CVE in three packages built from one source
+- **WHEN** an operator opens the Software tab
+- **THEN** the CVE SHALL be one row that names the packages
+- **AND** its detail SHALL show the installed and fixed version of each of them
+
+#### Scenario: No fix is available
+
+- **GIVEN** a host with one confirmed CVE that an update fixes and a more severe one without a fix
+- **WHEN** an operator opens the Software tab
+- **THEN** the list of CVEs with a fix SHALL be shown
+- **AND** the other CVE SHALL be counted as having no fix yet
+
+### Requirement: Alerts Are For Vulnerabilities That Need Action Now
+
+The built-in alert rule for endpoint vulnerabilities SHALL open an alert for a
+confirmed finding that is known to be exploited, or that is critical and has a
+fix, and for no other finding. The alert SHALL open when an existing finding
+starts to meet this and SHALL clear when it no longer does.
+
+#### Scenario: Critical vulnerability without a fix
+
+- **GIVEN** a confirmed critical vulnerability that is not known to be exploited and has no fix
+- **WHEN** its finding is processed
+- **THEN** no alert SHALL open
+
+#### Scenario: Known vulnerability becomes exploited
+
+- **GIVEN** an open finding without an alert
+- **WHEN** its CVE is added to a list of known exploited vulnerabilities
+- **THEN** an alert SHALL open for the finding
 
 ### Requirement: Missing Security Data Is Not Reported As A Clean Host
 
