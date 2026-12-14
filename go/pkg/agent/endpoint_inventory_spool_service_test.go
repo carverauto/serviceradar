@@ -66,6 +66,12 @@ func TestEndpointInventorySpoolServiceDefersPendingUploadBeforeDue(t *testing.T)
 	cfg.CacheDir = cacheDir
 	cfg.TmpDir = filepath.Join(tmpDir, "tmp")
 	payload := endpointInventoryFullUploadPayload(time.Now().UTC())
+	payload.PackageDelta = &endpointinventory.PackageSetDelta{
+		Schema:               endpointinventory.PackageSetDeltaSchema,
+		BasePackageSetHash:   "prior-package-hash",
+		TargetPackageSetHash: payload.PackageSetHash,
+		Added:                []endpointinventory.Package{{Name: "nginx", Version: "1.24.0", Manager: "dpkg"}},
+	}
 
 	if err := endpointinventory.WriteSpool(cfg, payload); err != nil {
 		t.Fatal(err)
@@ -101,7 +107,7 @@ func TestEndpointInventorySpoolServiceDefersPendingUploadBeforeDue(t *testing.T)
 	if err := json.Unmarshal(status.Message, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["state"] != "upload_deferred" || got["sbom"] != nil {
+	if got["state"] != "upload_deferred" || got["sbom"] != nil || got["package_delta"] != nil {
 		t.Fatalf("expected compact deferred payload, got %#v", got)
 	}
 }
@@ -116,6 +122,12 @@ func TestEndpointInventorySpoolServiceReturnsPendingUploadWhenDue(t *testing.T) 
 	cfg.CacheDir = cacheDir
 	cfg.TmpDir = filepath.Join(tmpDir, "tmp")
 	payload := endpointInventoryFullUploadPayload(time.Now().UTC())
+	payload.PackageDelta = &endpointinventory.PackageSetDelta{
+		Schema:               endpointinventory.PackageSetDeltaSchema,
+		BasePackageSetHash:   "prior-package-hash",
+		TargetPackageSetHash: payload.PackageSetHash,
+		Added:                []endpointinventory.Package{{Name: "nginx", Version: "1.24.0", Manager: "dpkg"}},
+	}
 
 	if err := endpointinventory.WriteSpool(cfg, payload); err != nil {
 		t.Fatal(err)
@@ -496,6 +508,12 @@ func TestEndpointInventorySpoolServiceStabilizesAcknowledgedUnchangedStatus(t *t
 
 func TestSuppressEndpointInventoryUploadedSBOMRequiresHashProof(t *testing.T) {
 	payload := endpointInventoryFullUploadPayload(time.Unix(1_000, 0).UTC())
+	payload.PackageDelta = &endpointinventory.PackageSetDelta{
+		Schema:               endpointinventory.PackageSetDeltaSchema,
+		BasePackageSetHash:   "prior-package-hash",
+		TargetPackageSetHash: payload.PackageSetHash,
+		Added:                []endpointinventory.Package{{Name: "nginx", Version: "1.24.0", Manager: "dpkg"}},
+	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
@@ -526,7 +544,7 @@ func TestSuppressEndpointInventoryUploadedSBOMRequiresHashProof(t *testing.T) {
 	if err := json.Unmarshal(got, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.SBOM != nil || decoded.UploadReason != endpointinventory.UploadReasonUnchanged {
+	if decoded.SBOM != nil || decoded.PackageDelta != nil || decoded.UploadReason != endpointinventory.UploadReasonUnchanged {
 		t.Fatalf("acknowledged upload was not compacted: %#v", decoded)
 	}
 }

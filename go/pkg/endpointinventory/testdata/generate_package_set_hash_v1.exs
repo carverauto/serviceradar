@@ -145,6 +145,18 @@ cases = [
      pkg.(name: "example-widget", version: "3.1-2", architecture: "amd64", manager: "dpkg", ecosystem: "deb",
        purl: "pkg:deb/example-widget@3.1-2"),
      pkg.(name: "example-gem", version: "0.4.1", manager: "gem", ecosystem: "RubyGems")
+   ]},
+  {"library_paths",
+   "The paths of an application library are part of the identity, sorted and without duplicates or blanks. A package without paths hashes as it did before paths existed. Two installed versions of one library are two packages.",
+   [
+     pkg.(name: "example-left-pad", version: "1.0.0", manager: "npm", purl: "pkg:npm/example-left-pad@1.0.0",
+       paths: ["/srv/two/node_modules/example-left-pad/package.json",
+               " /srv/one/node_modules/example-left-pad/package.json ",
+               "/srv/two/node_modules/example-left-pad/package.json", " "]),
+     pkg.(name: "example-left-pad", version: "1.3.0", manager: "npm", purl: "pkg:npm/example-left-pad@1.3.0",
+       paths: ["/srv/caf\u00E9 & \"three\"/node_modules/example-left-pad/package.json"]),
+     pkg.(name: "example-requests", version: "2.0.0", manager: "pypi", purl: "pkg:pypi/example-requests@2.0.0",
+       paths: [" "])
    ]}
 ]
 
@@ -159,6 +171,11 @@ end
 # package, as encoding/json writes them. This is what core actually hashes on
 # ingest. The Go test checks BuildCycloneDX against these components, so this
 # mirror cannot drift from the producer unnoticed.
+evidence = fn
+  [] -> nil
+  paths -> %{"occurrences" => Enum.map(paths, &%{"location" => &1})}
+end
+
 component = fn p ->
   arch = Map.get(p, "architecture", "")
 
@@ -167,8 +184,9 @@ component = fn p ->
       if arch != "", do: [%{"name" => "serviceradar:architecture", "value" => arch}], else: []
 
   [{"type", "library"}, {"name", Map.get(p, "name", "")}, {"version", Map.get(p, "version", "")},
-   {"purl", Map.get(p, "purl", "")}, {"properties", props}]
-  |> Enum.reject(fn {k, v} -> k in ["version", "purl"] and v == "" end)
+   {"purl", Map.get(p, "purl", "")}, {"properties", props},
+   {"evidence", evidence.(Map.get(p, "paths", []))}]
+  |> Enum.reject(fn {k, v} -> (k in ["version", "purl"] and v == "") or is_nil(v) end)
   |> Map.new()
 end
 

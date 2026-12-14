@@ -97,6 +97,7 @@ defmodule Serviceradar.Edge.V1.EndpointInventoryPackageV1 do
   field :ecosystem, 5, type: :string
   field :purl, 6, type: :string
   field :cpes, 7, repeated: true, type: :string
+  field :paths, 8, repeated: true, type: :string
 end
 
 defmodule Serviceradar.Edge.V1.EndpointInventoryPackageChangeV1 do
@@ -115,6 +116,7 @@ defmodule Serviceradar.Edge.V1.EndpointInventoryPackageChangeV1 do
   field :purl, 6, type: :string
   field :cpes, 7, repeated: true, type: :string
   field :previous_version, 8, type: :string, json_name: "previousVersion"
+  field :paths, 9, repeated: true, type: :string
 end
 
 defmodule Serviceradar.Edge.V1.EndpointInventoryPackageSetDeltaV1 do
@@ -279,6 +281,8 @@ defmodule Serviceradar.Edge.V1.EndpointInventoryCycloneDXComponentV1 do
   field :properties, 7,
     repeated: true,
     type: Serviceradar.Edge.V1.EndpointInventoryCycloneDXPropertyV1
+
+  field :occurrence_locations, 8, repeated: true, type: :string, json_name: "occurrenceLocations"
 end
 
 defmodule Serviceradar.Edge.V1.EndpointInventoryCycloneDXPropertyV1 do

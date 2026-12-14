@@ -186,6 +186,7 @@ func deferEndpointInventoryUpload(
 	}
 
 	delete(payload, "sbom")
+	delete(payload, "package_delta")
 	payload["state"] = endpointInventoryUploadDeferredState
 	payload["coverage_state"] = endpointInventoryUploadDeferredState
 	payload["upload_reason"] = endpointinventory.UploadReasonChanged
@@ -220,6 +221,7 @@ func suppressEndpointInventoryUploadedSBOM(
 	}
 
 	payload.SBOM = nil
+	payload.PackageDelta = nil
 	payload.UploadReason = endpointinventory.UploadReasonUnchanged
 	if payload.Metadata == nil {
 		payload.Metadata = map[string]any{}

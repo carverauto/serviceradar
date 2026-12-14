@@ -499,6 +499,7 @@ type EndpointInventoryPackageV1 struct {
 	Ecosystem     string                 `protobuf:"bytes,5,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"`
 	Purl          string                 `protobuf:"bytes,6,opt,name=purl,proto3" json:"purl,omitempty"`
 	Cpes          []string               `protobuf:"bytes,7,rep,name=cpes,proto3" json:"cpes,omitempty"`
+	Paths         []string               `protobuf:"bytes,8,rep,name=paths,proto3" json:"paths,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -582,8 +583,16 @@ func (x *EndpointInventoryPackageV1) GetCpes() []string {
 	return nil
 }
 
-// EndpointInventoryPackageChangeV1 mirrors endpointinventory.PackageChange in
-// go/pkg/endpointinventory/delta.go.
+func (x *EndpointInventoryPackageV1) GetPaths() []string {
+	if x != nil {
+		return x.Paths
+	}
+	return nil
+}
+
+// EndpointInventoryPackageChangeV1 is a package version whose PURL or paths
+// changed. previous_version comes from agents that aligned packages without
+// their version.
 type EndpointInventoryPackageChangeV1 struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Name            string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -594,6 +603,7 @@ type EndpointInventoryPackageChangeV1 struct {
 	Purl            string                 `protobuf:"bytes,6,opt,name=purl,proto3" json:"purl,omitempty"`
 	Cpes            []string               `protobuf:"bytes,7,rep,name=cpes,proto3" json:"cpes,omitempty"`
 	PreviousVersion string                 `protobuf:"bytes,8,opt,name=previous_version,json=previousVersion,proto3" json:"previous_version,omitempty"`
+	Paths           []string               `protobuf:"bytes,9,rep,name=paths,proto3" json:"paths,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -682,6 +692,13 @@ func (x *EndpointInventoryPackageChangeV1) GetPreviousVersion() string {
 		return x.PreviousVersion
 	}
 	return ""
+}
+
+func (x *EndpointInventoryPackageChangeV1) GetPaths() []string {
+	if x != nil {
+		return x.Paths
+	}
+	return nil
 }
 
 // EndpointInventoryPackageSetDeltaV1 mirrors endpointinventory.PackageSetDelta
@@ -1222,16 +1239,18 @@ func (x *EndpointInventoryCycloneDXToolV1) GetVersion() string {
 // endpointinventory.CycloneDXComponent in go/pkg/endpointinventory/types.go
 // and EndpointInventoryPackageSet.normalize_component/1.
 type EndpointInventoryCycloneDXComponentV1 struct {
-	state         protoimpl.MessageState                  `protogen:"open.v1"`
-	Type          string                                  `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
-	Name          string                                  `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Version       string                                  `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
-	Group         string                                  `protobuf:"bytes,4,opt,name=group,proto3" json:"group,omitempty"`
-	Purl          string                                  `protobuf:"bytes,5,opt,name=purl,proto3" json:"purl,omitempty"`
-	Cpe           string                                  `protobuf:"bytes,6,opt,name=cpe,proto3" json:"cpe,omitempty"`
-	Properties    []*EndpointInventoryCycloneDXPropertyV1 `protobuf:"bytes,7,rep,name=properties,proto3" json:"properties,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState                  `protogen:"open.v1"`
+	Type       string                                  `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	Name       string                                  `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Version    string                                  `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
+	Group      string                                  `protobuf:"bytes,4,opt,name=group,proto3" json:"group,omitempty"`
+	Purl       string                                  `protobuf:"bytes,5,opt,name=purl,proto3" json:"purl,omitempty"`
+	Cpe        string                                  `protobuf:"bytes,6,opt,name=cpe,proto3" json:"cpe,omitempty"`
+	Properties []*EndpointInventoryCycloneDXPropertyV1 `protobuf:"bytes,7,rep,name=properties,proto3" json:"properties,omitempty"`
+	// Locations of the component's evidence occurrences.
+	OccurrenceLocations []string `protobuf:"bytes,8,rep,name=occurrence_locations,json=occurrenceLocations,proto3" json:"occurrence_locations,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *EndpointInventoryCycloneDXComponentV1) Reset() {
@@ -1309,6 +1328,13 @@ func (x *EndpointInventoryCycloneDXComponentV1) GetCpe() string {
 func (x *EndpointInventoryCycloneDXComponentV1) GetProperties() []*EndpointInventoryCycloneDXPropertyV1 {
 	if x != nil {
 		return x.Properties
+	}
+	return nil
+}
+
+func (x *EndpointInventoryCycloneDXComponentV1) GetOccurrenceLocations() []string {
+	if x != nil {
+		return x.OccurrenceLocations
 	}
 	return nil
 }
@@ -1423,7 +1449,7 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	" \x01(\bR\vhasDetected\x12\x1f\n" +
 	"\vduration_ms\x18\v \x01(\x03R\n" +
 	"durationMs\x12\x1c\n" +
-	"\ttruncated\x18\f \x01(\bR\ttruncated\"\xce\x01\n" +
+	"\ttruncated\x18\f \x01(\bR\ttruncated\"\xe4\x01\n" +
 	"\x1aEndpointInventoryPackageV1\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\"\n" +
@@ -1431,7 +1457,8 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	"\amanager\x18\x04 \x01(\tR\amanager\x12\x1c\n" +
 	"\tecosystem\x18\x05 \x01(\tR\tecosystem\x12\x12\n" +
 	"\x04purl\x18\x06 \x01(\tR\x04purl\x12\x12\n" +
-	"\x04cpes\x18\a \x03(\tR\x04cpes\"\xff\x01\n" +
+	"\x04cpes\x18\a \x03(\tR\x04cpes\x12\x14\n" +
+	"\x05paths\x18\b \x03(\tR\x05paths\"\x95\x02\n" +
 	" EndpointInventoryPackageChangeV1\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\"\n" +
@@ -1440,7 +1467,8 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	"\tecosystem\x18\x05 \x01(\tR\tecosystem\x12\x12\n" +
 	"\x04purl\x18\x06 \x01(\tR\x04purl\x12\x12\n" +
 	"\x04cpes\x18\a \x03(\tR\x04cpes\x12)\n" +
-	"\x10previous_version\x18\b \x01(\tR\x0fpreviousVersion\"\xb3\x03\n" +
+	"\x10previous_version\x18\b \x01(\tR\x0fpreviousVersion\x12\x14\n" +
+	"\x05paths\x18\t \x03(\tR\x05paths\"\xb3\x03\n" +
 	"\"EndpointInventoryPackageSetDeltaV1\x12\x16\n" +
 	"\x06schema\x18\x01 \x01(\tR\x06schema\x121\n" +
 	"\x15base_package_set_hash\x18\x02 \x01(\tR\x12basePackageSetHash\x125\n" +
@@ -1500,7 +1528,7 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	" EndpointInventoryCycloneDXToolV1\x12\x16\n" +
 	"\x06vendor\x18\x01 \x01(\tR\x06vendor\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\tR\aversion\"\x81\x02\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\"\xb4\x02\n" +
 	"%EndpointInventoryCycloneDXComponentV1\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
@@ -1510,7 +1538,8 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	"\x03cpe\x18\x06 \x01(\tR\x03cpe\x12Z\n" +
 	"\n" +
 	"properties\x18\a \x03(\v2:.serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1R\n" +
-	"properties\"P\n" +
+	"properties\x121\n" +
+	"\x14occurrence_locations\x18\b \x03(\tR\x13occurrenceLocations\"P\n" +
 	"$EndpointInventoryCycloneDXPropertyV1\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05valueB9Z7github.com/carverauto/serviceradar/proto/edge/v1;edgev1b\x06proto3"

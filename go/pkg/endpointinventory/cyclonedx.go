@@ -42,6 +42,13 @@ func BuildCycloneDX(cfg Config, timestamp time.Time, osInfo OSInfo, packages []P
 		if len(pkg.CPEs) > 0 {
 			component.CPE = pkg.CPEs[0]
 		}
+		if len(pkg.Paths) > 0 {
+			evidence := &CycloneDXEvidence{Occurrences: make([]CycloneDXOccurrence, 0, len(pkg.Paths))}
+			for _, path := range pkg.Paths {
+				evidence.Occurrences = append(evidence.Occurrences, CycloneDXOccurrence{Location: path})
+			}
+			component.Evidence = evidence
+		}
 		components = append(components, component)
 	}
 
@@ -81,6 +88,20 @@ func BuildCycloneDX(cfg Config, timestamp time.Time, osInfo OSInfo, packages []P
 		},
 		Components: components,
 	}
+}
+
+// Locations returns where the component was found.
+func (component CycloneDXComponent) Locations() []string {
+	if component.Evidence == nil {
+		return nil
+	}
+
+	locations := make([]string, 0, len(component.Evidence.Occurrences))
+	for _, occurrence := range component.Evidence.Occurrences {
+		locations = append(locations, occurrence.Location)
+	}
+
+	return locations
 }
 
 func firstNonEmpty(values ...string) string {
