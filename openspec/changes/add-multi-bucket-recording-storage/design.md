@@ -121,7 +121,9 @@ size, over an index on recording time.
 alone. Footage that cannot be overwritten is part of what is stored. It can only
 change the answer between high water and the limit, and only there is it looked
 up. That search reads each held recording, so it grows with the footage on hold
-and not with the footage stored.
+and not with the footage stored. Each node
+remembers it for a minute. The limit itself is always checked against the current
+total, so an older figure cannot take an upload past it.
 
 **Recount.** A daily job recounts one stream at a time. One statement reads the
 recordings and the kept total at the same moment and adds the difference to the
@@ -157,7 +159,8 @@ memory at 100,000 recordings. The others would have taken too long.
 - Between high water and the limit the upload check also looks up the footage on
   hold. That took 1.5 seconds with 10 camera-days on hold (25,000 recordings) and
   10 to 12 seconds with 100. The usage summary, the metrics and the health page
-  grow in the same way. This case does not meet the one-second goal.
+  grow in the same way. Uploads share one such search a
+  minute per node.
 - The recount took 7 seconds per stream and 75 seconds for receipts without a
   catalog entry.
 - The migration took 4 minutes at 5 million rows and blocks uploads meanwhile.

@@ -1,9 +1,10 @@
 defmodule ServiceRadarCoreElx.CameraRecording.ArchiveUsage do
   @moduledoc """
-  Lets this node's waiting upload jobs share one archive usage query.
+  Lets this node's uploads share one search for footage that cannot be overwritten.
 
-  Remembers what one bucket holds for up to 60 seconds, only to hold uploads. An
-  upload the remembered figure would not hold reads the bucket again.
+  The search reads every recording on hold, so it can take seconds. It is
+  remembered for 60 seconds. Uploads check the space limit against the current
+  total themselves, so an old figure can never take them past it.
   """
 
   use GenServer
@@ -17,36 +18,34 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveUsage do
     GenServer.start_link(__MODULE__, opts, name: name)
   end
 
-  @doc "What the binding's bucket holds, recent enough to decide on an upload of `next_bytes`."
-  @spec read(String.t(), ArchiveCapacity.budget(), non_neg_integer(), GenServer.server()) ::
-          {:ok, %{stored_bytes: non_neg_integer(), pinned_bytes: non_neg_integer()}} | {:error, term()}
-  def read(binding_id, budget, next_bytes, server \\ __MODULE__) do
-    GenServer.call(server, {:read, binding_id, budget, next_bytes}, :infinity)
+  @doc "How much of what the binding's bucket holds cannot be overwritten, at most 60 seconds old."
+  @spec pinned_bytes(String.t(), GenServer.server()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def pinned_bytes(binding_id, server \\ __MODULE__) do
+    GenServer.call(server, {:pinned_bytes, binding_id}, :infinity)
   catch
-    :exit, {:noproc, _call} -> ArchiveCapacity.usage(binding_id, DateTime.utc_now())
+    :exit, {:noproc, _call} -> ArchiveCapacity.pinned_bytes(binding_id)
   end
 
   @impl true
   def init(opts) do
     {:ok,
      %{
-       usage_fn: Keyword.get(opts, :usage_fn, &ArchiveCapacity.usage/2),
+       read_fn: Keyword.get(opts, :read_fn, &ArchiveCapacity.pinned_bytes/1),
        clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
        remembered: nil
      }}
   end
 
   @impl true
-  def handle_call({:read, binding_id, budget, next_bytes}, _from, state) do
+  def handle_call({:pinned_bytes, binding_id}, _from, state) do
     now = state.clock.()
 
-    if holds?(state.remembered, binding_id, budget, next_bytes, now) do
-      {:reply, {:ok, state.remembered.usage}, state}
+    if recent?(state.remembered, binding_id, now) do
+      {:reply, {:ok, state.remembered.bytes}, state}
     else
-      case state.usage_fn.(binding_id, now) do
-        {:ok, usage} ->
-          usage = Map.take(usage, [:stored_bytes, :pinned_bytes])
-          {:reply, {:ok, usage}, %{state | remembered: %{binding_id: binding_id, usage: usage, read_at: now}}}
+      case state.read_fn.(binding_id) do
+        {:ok, bytes} ->
+          {:reply, {:ok, bytes}, %{state | remembered: %{binding_id: binding_id, bytes: bytes, read_at: now}}}
 
         {:error, _reason} = error ->
           {:reply, error, state}
@@ -54,10 +53,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveUsage do
     end
   end
 
-  defp holds?(%{binding_id: binding_id, usage: usage, read_at: read_at}, binding_id, budget, next_bytes, now) do
-    DateTime.diff(now, read_at, :millisecond) in 0..(@remember_ms - 1) and
-      ArchiveCapacity.paused?(budget, usage, next_bytes)
-  end
+  defp recent?(%{binding_id: binding_id, read_at: read_at}, binding_id, now),
+    do: DateTime.diff(now, read_at, :millisecond) in 0..(@remember_ms - 1)
 
-  defp holds?(_remembered, _binding_id, _budget, _next_bytes, _now), do: false
+  defp recent?(_remembered, _binding_id, _now), do: false
 end

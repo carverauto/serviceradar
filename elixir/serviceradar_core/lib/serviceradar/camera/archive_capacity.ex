@@ -45,15 +45,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
           cameras: [RecordingUsage.archive_row()]
         }
 
-  @type read_usage ::
-          (String.t(), budget(), non_neg_integer() ->
-             {:ok,
-              %{
-                :stored_bytes => non_neg_integer(),
-                :pinned_bytes => non_neg_integer(),
-                optional(atom()) => term()
-              }}
-             | {:error, term()})
+  @type read_pinned_bytes :: (String.t() -> {:ok, non_neg_integer()} | {:error, term()})
 
   @same_storage RecordingUsage.same_storage_sql()
 
@@ -206,15 +198,15 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   A hosted plan always has a limit, so a hosted install without one waits.
 
   Footage that cannot be overwritten is part of what is stored, so it only
-  matters between high water and the limit. There `read_usage` gets the active
-  binding's id, the budget and `next_bytes`, and returns what the active
-  storage holds. Outside it the stored total decides, and uploads do not wait for
-  the search for that footage.
+  matters between high water and the limit. Only there is `read_pinned_bytes`
+  called, with the active binding's id. Finding that footage can take seconds, so
+  it may return a figure that is a minute old. The limit itself is always checked
+  against the current total.
   """
-  @spec upload_held?(map(), map() | nil, String.t(), non_neg_integer(), read_usage()) ::
+  @spec upload_held?(map(), map() | nil, String.t(), non_neg_integer(), read_pinned_bytes()) ::
           {:ok, boolean()} | {:error, term()}
-  def upload_held?(settings, entitlement, binding_id, next_bytes, read_usage)
-      when is_function(read_usage, 3) do
+  def upload_held?(settings, entitlement, binding_id, next_bytes, read_pinned_bytes)
+      when is_function(read_pinned_bytes, 1) do
     active_id = settings.active_archive_binding_id
 
     with %{} = budget <- budget(settings, entitlement),
@@ -229,14 +221,21 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
           {:ok, false}
 
         true ->
-          with {:ok, usage} <- read_usage.(active_id, budget, next_bytes),
-               do: {:ok, paused?(budget, usage, next_bytes)}
+          with {:ok, pinned_bytes} <- read_pinned_bytes.(active_id),
+               do: {:ok, pinned_bytes >= budget.high_water_bytes}
       end
     else
       nil -> {:ok, match?(%{hosted?: true}, entitlement)}
       {:ok, %{rows: [[false]]}} -> {:ok, false}
       {:error, _reason} = error -> error
     end
+  end
+
+  @doc "How much of what the active binding's bucket holds cannot be overwritten."
+  @spec pinned_bytes(String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def pinned_bytes(active_binding_id) do
+    with {:ok, usage} <- usage(active_binding_id, DateTime.utc_now()),
+         do: {:ok, usage.pinned_bytes}
   end
 
   @doc """

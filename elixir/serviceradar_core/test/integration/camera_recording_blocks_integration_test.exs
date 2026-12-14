@@ -2936,7 +2936,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       }
     end
 
-    read_usage = fn binding_id, _budget, _bytes -> ArchiveCapacity.usage(binding_id, now) end
+    read_pinned = &ArchiveCapacity.pinned_bytes/1
 
     overwritable = fn settings, entitlement, selected ->
       assert {:ok, entries} =
@@ -2975,10 +2975,10 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert overwritable.(roomy, put_in(plan.recordings.hard_limit_bytes, 0), []) == []
     assert overwritable.(full, %{hosted?: true, applied?: false, recordings: nil}, []) == []
 
-    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, binding.id, size, read_usage)
+    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, binding.id, size, read_pinned)
 
     # An upload still owed to another bucket does not wait for this one.
-    assert {:ok, false} = ArchiveCapacity.upload_held?(full, nil, elsewhere.id, size, read_usage)
+    assert {:ok, false} = ArchiveCapacity.upload_held?(full, nil, elsewhere.id, size, read_pinned)
 
     assert {:ok, false} =
              ArchiveCapacity.upload_held?(
@@ -2986,7 +2986,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
                nil,
                binding.id,
                size,
-               read_usage
+               read_pinned
              )
 
     # Held footage at high water holds uploads even where the next one would fit.
@@ -2996,13 +2996,13 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
                nil,
                binding.id,
                size,
-               read_usage
+               read_pinned
              )
 
     unlimited = %{full | object_budget_mode: :unlimited, object_budget_bytes: nil}
 
     assert {:ok, false} =
-             ArchiveCapacity.upload_held?(unlimited, nil, binding.id, size, read_usage)
+             ArchiveCapacity.upload_held?(unlimited, nil, binding.id, size, read_pinned)
 
     # A plan always has a limit. Without one that applies, its uploads wait.
     for {entitlement, held?} <- [
@@ -3011,7 +3011,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
           {put_in(plan.recordings.hard_limit_bytes, 0), true}
         ] do
       assert {:ok, held?} ==
-               ArchiveCapacity.upload_held?(unlimited, entitlement, binding.id, size, read_usage)
+               ArchiveCapacity.upload_held?(unlimited, entitlement, binding.id, size, read_pinned)
     end
 
     # The decision records why the copy went, and frees the space once it is gone.
@@ -3097,8 +3097,8 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert entry.id == oldest.id
 
     # An upload still owed to the earlier bucket takes space from the same limit.
-    read_usage = fn binding_id, _budget, _bytes -> ArchiveCapacity.usage(binding_id, now) end
-    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, earlier.id, size, read_usage)
+    read_pinned = &ArchiveCapacity.pinned_bytes/1
+    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, earlier.id, size, read_pinned)
 
     # An operator who moved to another bucket only counts the one in use.
     assert {:ok, %{stored_bytes: ^size}} = ArchiveCapacity.usage(moved_to.id, now)
@@ -3108,7 +3108,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert entry.archive_binding_id == moved_to.id
 
     assert {:ok, false} =
-             ArchiveCapacity.upload_held?(operator, nil, moved_from.id, size, read_usage)
+             ArchiveCapacity.upload_held?(operator, nil, moved_from.id, size, read_pinned)
   end
 
   test "warns that archived footage will not last as long as the chosen days", ctx do
