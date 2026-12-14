@@ -25,9 +25,13 @@
 {{- $controlPlaneMediaEnabled := default false $controlPlaneMedia.enabled -}}
 {{- $controlPlaneMediaWorker := default (dict) $controlPlaneRuntime.mediaWorker -}}
 {{- $controlPlaneMediaWorkerEnabled := default false $controlPlaneMediaWorker.enabled -}}
-{{- $controlPlaneListenerEnabled := or $controlPlaneRuntimeEnabled $controlPlaneMediaEnabled $controlPlaneMediaWorkerEnabled -}}
+{{- $controlPlaneEntitlements := default (dict) $controlPlaneRuntime.entitlements -}}
+{{- $controlPlaneEntitlementsEnabled := default false $controlPlaneEntitlements.enabled -}}
+{{- $controlPlaneListenerEnabled := or $controlPlaneRuntimeEnabled $controlPlaneMediaEnabled $controlPlaneEntitlementsEnabled $controlPlaneMediaWorkerEnabled -}}
 {{- $controlPlaneMediaSecretName := default "serviceradar-control-plane-media-access" $controlPlaneMedia.existingSecretName -}}
 {{- $controlPlaneMediaSecretKey := default "token" $controlPlaneMedia.tokenSecretKey -}}
+{{- $controlPlaneEntitlementsSecretName := default "serviceradar-control-plane-entitlement-access" $controlPlaneEntitlements.existingSecretName -}}
+{{- $controlPlaneEntitlementsSecretKey := default "token" $controlPlaneEntitlements.tokenSecretKey -}}
 {{- $controlPlaneMediaWorkerSecretName := coalesce $controlPlaneMediaWorker.existingSecret $controlPlaneMediaWorker.existingSecretName "" -}}
 {{- $controlPlaneMediaWorkerSecretKey := coalesce $controlPlaneMediaWorker.secretKey $controlPlaneMediaWorker.tokenSecretKey "media-worker-token" -}}
 {{- $archiveStorage := default (dict) $webNg.archiveStorage -}}
@@ -71,52 +75,56 @@
 {{- if and $controlPlaneListenerEnabled (has (int $controlPlaneRuntimePort) (list 4000 (int (default 9090 $webNg.metricsPort)) 4369 9100)) -}}
 {{- fail (printf "webNg.controlPlaneRuntime.port %d collides with another web-ng listener: the public listener (4000), the metrics port (%d), or Erlang distribution (4369, 9100)" (int $controlPlaneRuntimePort) (int (default 9090 $webNg.metricsPort))) -}}
 {{- end -}}
+{{- range $key := list "SERVICERADAR_CONTROL_PLANE_ENTITLEMENT_TOKEN" "SERVICERADAR_CONTROL_PLANE_ENTITLEMENT_GENERATION" -}}
+{{- if or (hasKey (default (dict) $webNg.extraEnv) $key) (hasKey (default (dict) $webNg.extraEnvValueFrom) $key) -}}
+{{- fail (printf "%s must be configured through webNg.controlPlaneRuntime.entitlements" $key) -}}
+{{- end -}}
+{{- end -}}
 {{- range $key := list "SERVICERADAR_CONTROL_PLANE_MEDIA_WORKER_TOKEN" "SERVICERADAR_CONTROL_PLANE_MEDIA_WORKER_GENERATION" -}}
 {{- if or (hasKey (default (dict) $webNg.extraEnv) $key) (hasKey (default (dict) $webNg.extraEnvValueFrom) $key) -}}
 {{- fail (printf "%s must be configured through webNg.controlPlaneRuntime.mediaWorker" $key) -}}
 {{- end -}}
 {{- end -}}
 {{- include "serviceradar.distributionTlsValidateOverrides" (dict "component" "webNg" "values" $webNg) -}}
-{{- if $controlPlaneMediaEnabled -}}
-{{- if not (kindIs "string" $controlPlaneMedia.deploymentRef) -}}
-{{- fail "webNg.controlPlaneRuntime.media.deploymentRef must be a canonical lowercase UUID" -}}
-{{- end -}}
-{{- if not (regexMatch `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` $controlPlaneMedia.deploymentRef) -}}
-{{- fail "webNg.controlPlaneRuntime.media.deploymentRef must be a canonical lowercase UUID" -}}
-{{- end -}}
-{{- if not (kindIs "string" $controlPlaneMedia.generation) -}}
-{{- fail "webNg.controlPlaneRuntime.media.generation must be a canonical positive bigint string" -}}
-{{- end -}}
-{{- if not (regexMatch `^[1-9][0-9]{0,18}$` $controlPlaneMedia.generation) -}}
-{{- fail "webNg.controlPlaneRuntime.media.generation must be a canonical positive bigint string" -}}
-{{- end -}}
-{{- if and (eq (len $controlPlaneMedia.generation) 19) (gt $controlPlaneMedia.generation "9223372036854775807") -}}
-{{- fail "webNg.controlPlaneRuntime.media.generation must be a canonical positive bigint string" -}}
-{{- end -}}
-{{- end -}}
-{{- if $controlPlaneMediaWorkerEnabled -}}
-{{- if not $controlPlaneMediaWorkerSecretName -}}
+{{- if and $controlPlaneMediaWorkerEnabled (not $controlPlaneMediaWorkerSecretName) -}}
 {{- fail "webNg.controlPlaneRuntime.mediaWorker.existingSecret is required" -}}
 {{- end -}}
-{{- if and $controlPlaneRuntimeEnabled (eq $controlPlaneMediaWorkerSecretName $controlPlaneRuntimeSecretName) (eq $controlPlaneMediaWorkerSecretKey $controlPlaneRuntimeSecretKey) -}}
-{{- fail "webNg.controlPlaneRuntime.mediaWorker secret reference must be distinct from webNg.controlPlaneRuntime" -}}
+{{- /* Every installed purpose names the same deployment and has its own token. */ -}}
+{{- $controlPlaneDeploymentRef := "" -}}
+{{- $controlPlaneDeploymentRefSource := "" -}}
+{{- $controlPlaneSecretRefs := dict -}}
+{{- if $controlPlaneRuntimeEnabled -}}
+{{- $_ := set $controlPlaneSecretRefs (printf "%s/%s" $controlPlaneRuntimeSecretName $controlPlaneRuntimeSecretKey) "webNg.controlPlaneRuntime" -}}
 {{- end -}}
-{{- if and $controlPlaneMediaEnabled (eq $controlPlaneMediaWorkerSecretName $controlPlaneMediaSecretName) (eq $controlPlaneMediaWorkerSecretKey $controlPlaneMediaSecretKey) -}}
-{{- fail "webNg.controlPlaneRuntime.mediaWorker secret reference must be distinct from webNg.controlPlaneRuntime.media" -}}
+{{- range $purpose := list
+      (dict "path" "webNg.controlPlaneRuntime.media" "enabled" $controlPlaneMediaEnabled "values" $controlPlaneMedia "secret" (printf "%s/%s" $controlPlaneMediaSecretName $controlPlaneMediaSecretKey))
+      (dict "path" "webNg.controlPlaneRuntime.entitlements" "enabled" $controlPlaneEntitlementsEnabled "values" $controlPlaneEntitlements "secret" (printf "%s/%s" $controlPlaneEntitlementsSecretName $controlPlaneEntitlementsSecretKey))
+      (dict "path" "webNg.controlPlaneRuntime.mediaWorker" "enabled" $controlPlaneMediaWorkerEnabled "values" $controlPlaneMediaWorker "secret" (printf "%s/%s" $controlPlaneMediaWorkerSecretName $controlPlaneMediaWorkerSecretKey)) -}}
+{{- if $purpose.enabled -}}
+{{- $ref := $purpose.values.deploymentRef -}}
+{{- $generation := $purpose.values.generation -}}
+{{- if hasKey $controlPlaneSecretRefs $purpose.secret -}}
+{{- fail (printf "%s secret reference must be distinct from %s" $purpose.path (get $controlPlaneSecretRefs $purpose.secret)) -}}
 {{- end -}}
-{{- if not (kindIs "string" $controlPlaneMediaWorker.deploymentRef) -}}
-{{- fail "webNg.controlPlaneRuntime.mediaWorker.deploymentRef must be a canonical lowercase UUID" -}}
-{{- else if not (regexMatch `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` $controlPlaneMediaWorker.deploymentRef) -}}
-{{- fail "webNg.controlPlaneRuntime.mediaWorker.deploymentRef must be a canonical lowercase UUID" -}}
-{{- else if and $controlPlaneMediaEnabled (ne $controlPlaneMedia.deploymentRef $controlPlaneMediaWorker.deploymentRef) -}}
-{{- fail "webNg.controlPlaneRuntime.mediaWorker.deploymentRef must match webNg.controlPlaneRuntime.media.deploymentRef" -}}
+{{- $_ := set $controlPlaneSecretRefs $purpose.secret $purpose.path -}}
+{{- if not (kindIs "string" $ref) -}}
+{{- fail (printf "%s.deploymentRef must be a canonical lowercase UUID" $purpose.path) -}}
+{{- else if not (regexMatch `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` $ref) -}}
+{{- fail (printf "%s.deploymentRef must be a canonical lowercase UUID" $purpose.path) -}}
+{{- else if and $controlPlaneDeploymentRef (ne $controlPlaneDeploymentRef $ref) -}}
+{{- fail (printf "%s.deploymentRef must match %s.deploymentRef" $purpose.path $controlPlaneDeploymentRefSource) -}}
 {{- end -}}
-{{- if not (kindIs "string" $controlPlaneMediaWorker.generation) -}}
-{{- fail "webNg.controlPlaneRuntime.mediaWorker.generation must be a canonical positive bigint string" -}}
-{{- else if not (regexMatch `^[1-9][0-9]{0,18}$` $controlPlaneMediaWorker.generation) -}}
-{{- fail "webNg.controlPlaneRuntime.mediaWorker.generation must be a canonical positive bigint string" -}}
-{{- else if and (eq (len $controlPlaneMediaWorker.generation) 19) (gt $controlPlaneMediaWorker.generation "9223372036854775807") -}}
-{{- fail "webNg.controlPlaneRuntime.mediaWorker.generation must be a canonical positive bigint string" -}}
+{{- if not $controlPlaneDeploymentRef -}}
+{{- $controlPlaneDeploymentRef = $ref -}}
+{{- $controlPlaneDeploymentRefSource = $purpose.path -}}
+{{- end -}}
+{{- if not (kindIs "string" $generation) -}}
+{{- fail (printf "%s.generation must be a canonical positive bigint string" $purpose.path) -}}
+{{- else if not (regexMatch `^[1-9][0-9]{0,18}$` $generation) -}}
+{{- fail (printf "%s.generation must be a canonical positive bigint string" $purpose.path) -}}
+{{- else if and (eq (len $generation) 19) (gt $generation "9223372036854775807") -}}
+{{- fail (printf "%s.generation must be a canonical positive bigint string" $purpose.path) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $runtimeGraphAutoRefresh := true -}}
@@ -295,6 +303,10 @@ spec:
         {{- if $controlPlaneMediaEnabled }}
         serviceradar.io/media-deployment-ref: {{ $controlPlaneMedia.deploymentRef | quote }}
         serviceradar.io/media-generation: {{ $controlPlaneMedia.generation | quote }}
+        {{- end }}
+        {{- if $controlPlaneEntitlementsEnabled }}
+        serviceradar.io/entitlement-deployment-ref: {{ $controlPlaneEntitlements.deploymentRef | quote }}
+        serviceradar.io/entitlement-generation: {{ $controlPlaneEntitlements.generation | quote }}
         {{- end }}
         {{- if $controlPlaneMediaWorkerEnabled }}
         serviceradar.io/media-worker-deployment-ref: {{ $controlPlaneMediaWorker.deploymentRef | quote }}
@@ -475,9 +487,9 @@ spec:
               name: {{ $controlPlaneRuntimeSecretName | quote }}
               key: {{ $controlPlaneRuntimeSecretKey | quote }}
         {{- end }}
-        {{- if or $controlPlaneMediaEnabled $controlPlaneMediaWorkerEnabled }}
+        {{- if $controlPlaneDeploymentRef }}
         - name: SERVICERADAR_CONTROL_PLANE_DEPLOYMENT_REF
-          value: {{ ternary $controlPlaneMedia.deploymentRef $controlPlaneMediaWorker.deploymentRef $controlPlaneMediaEnabled | quote }}
+          value: {{ $controlPlaneDeploymentRef | quote }}
         {{- end }}
         {{- if $controlPlaneMediaEnabled }}
         - name: SERVICERADAR_CONTROL_PLANE_MEDIA_TOKEN
@@ -487,6 +499,15 @@ spec:
               key: {{ $controlPlaneMediaSecretKey | quote }}
         - name: SERVICERADAR_CONTROL_PLANE_MEDIA_GENERATION
           value: {{ $controlPlaneMedia.generation | quote }}
+        {{- end }}
+        {{- if $controlPlaneEntitlementsEnabled }}
+        - name: SERVICERADAR_CONTROL_PLANE_ENTITLEMENT_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ $controlPlaneEntitlementsSecretName | quote }}
+              key: {{ $controlPlaneEntitlementsSecretKey | quote }}
+        - name: SERVICERADAR_CONTROL_PLANE_ENTITLEMENT_GENERATION
+          value: {{ $controlPlaneEntitlements.generation | quote }}
         {{- end }}
         {{- if $controlPlaneMediaWorkerEnabled }}
         - name: SERVICERADAR_CONTROL_PLANE_MEDIA_WORKER_TOKEN

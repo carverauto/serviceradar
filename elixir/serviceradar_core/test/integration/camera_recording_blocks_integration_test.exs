@@ -3049,6 +3049,66 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert other_bucket.archive_binding_id == elsewhere.id
   end
 
+  test "buckets a control plane adds to one storage share its limit", ctx do
+    now = ~U[2026-12-20 00:00:00.000000Z]
+
+    two_buckets = fn reference ->
+      for generation <- 1..2 do
+        destination = %{
+          Fixtures.archive_destination(reference)
+          | "generation" => generation,
+            "bucket" => "example-#{generation}-#{Ecto.UUID.generate()}"
+        }
+
+        register_binding(ctx, destination)
+      end
+    end
+
+    [earlier, active] = two_buckets.(Ecto.UUID.generate())
+    [moved_from, moved_to] = two_buckets.("operator:#{Ecto.UUID.generate()}")
+
+    oldest = archived_entry(ctx, earlier, DateTime.shift(now, hour: -4), 0)
+    archived_entry(ctx, active, DateTime.shift(now, hour: -3), 1)
+    archived_entry(ctx, active, DateTime.shift(now, hour: -2), 2)
+    size = oldest.media_bytes
+    total = 3 * size
+
+    # The operator's buckets hold older footage, which must stay out of it.
+    archived_entry(ctx, moved_from, DateTime.shift(now, hour: -6), 3)
+    archived_entry(ctx, moved_to, DateTime.shift(now, hour: -5), 4)
+
+    for binding <- [earlier, active] do
+      assert {:ok, %{stored_bytes: ^total}} = ArchiveCapacity.usage(binding.id, now)
+    end
+
+    full = %{
+      RecordingArchiveSettings.default_settings()
+      | active_archive_binding_id: active.id,
+        object_budget_mode: :limited,
+        object_budget_bytes: total,
+        object_high_water_percent: 90,
+        object_low_water_percent: 70,
+        object_capacity_policy: :reap_oldest
+    }
+
+    assert {:ok, [entry]} = ArchiveCapacity.overwritable_entries(full, nil, now, [], 10)
+    assert entry.id == oldest.id
+
+    # An upload still owed to the earlier bucket takes space from the same limit.
+    read_usage = fn binding_id, _budget, _bytes -> ArchiveCapacity.usage(binding_id, now) end
+    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, earlier.id, size, read_usage)
+
+    # An operator who moved to another bucket only counts the one in use.
+    assert {:ok, %{stored_bytes: ^size}} = ArchiveCapacity.usage(moved_to.id, now)
+
+    operator = %{full | active_archive_binding_id: moved_to.id, object_budget_bytes: size}
+    assert {:ok, [entry]} = ArchiveCapacity.overwritable_entries(operator, nil, now, [], 10)
+    assert entry.archive_binding_id == moved_to.id
+
+    assert {:ok, false} =
+             ArchiveCapacity.upload_held?(operator, nil, moved_from.id, size, read_usage)
+  end
+
   test "warns that archived footage will not last as long as the chosen days", ctx do
     now = ~U[2026-12-20 00:00:00.000000Z]
     binding = register_binding(ctx, Fixtures.archive_destination(Ecto.UUID.generate()))

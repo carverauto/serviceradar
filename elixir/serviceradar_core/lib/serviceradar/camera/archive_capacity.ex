@@ -7,10 +7,12 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   comes from the operator's object budget or, on a hosted install, from the
   applied storage entitlement.
 
-  Usage counts what ServiceRadar stored in the active binding's bucket, summed
-  over every retained binding of that bucket. Copies waiting to be uploaded are
-  reported apart as `queued_bytes`: they are not in the bucket yet, and counting
-  them would let a backlog hold itself.
+  Usage counts what ServiceRadar stored in the active storage: every retained
+  binding of the active `{endpoint, bucket}` plus, for control-plane
+  destinations, every bucket issued under the same `provisioning_ref`
+  (`ServiceRadar.Camera.ArchiveBinding.same_storage?/2`). Copies waiting to be
+  uploaded are reported apart as `queued_bytes`: they are not stored yet, and
+  counting them would let a backlog hold itself.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -69,7 +71,9 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   SELECT retained.id
   FROM platform.camera_archive_bindings AS active
   JOIN platform.camera_archive_bindings AS retained
-    ON retained.endpoint = active.endpoint AND retained.bucket = active.bucket
+    ON (retained.endpoint = active.endpoint AND retained.bucket = active.bucket)
+    OR (retained.provisioning_ref = active.provisioning_ref
+      AND active.provisioning_ref NOT LIKE 'operator:%')
   WHERE active.id = $1::text::uuid
   """
 
@@ -244,7 +248,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   def reaper_enabled?(settings, entitlement),
     do: match?(%{policy: :reap_oldest}, budget(settings, entitlement))
 
-  @doc "What the active binding's bucket holds, in total and per camera stream."
+  @doc "What the active storage holds, in total and per camera stream."
   @spec usage(String.t() | nil, DateTime.t()) :: {:ok, usage()} | {:error, term()}
   def usage(nil, %DateTime{}), do: {:ok, total([])}
 
@@ -290,7 +294,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   The oldest copies to overwrite so that usage falls back to low water.
 
   Empty unless the policy is `:reap_oldest` and usage has reached high water.
-  `selected` are entries this pass is already deleting; those in the same bucket
+  `selected` are entries this pass is already deleting; those in the same storage
   count as freed.
   """
   @spec overwritable_entries(map(), map() | nil, DateTime.t(), [map()], pos_integer()) ::
@@ -319,12 +323,14 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
 
   It waits when it would exceed the limit, or when footage that cannot be
   overwritten has reached high water. Recording continues locally. The limit
-  covers the active binding's bucket, so an upload to another one never waits.
+  covers the active storage (the active bucket and, for control-plane
+  destinations, every bucket under the same `provisioning_ref`), so an upload
+  outside it never waits.
 
   A hosted plan always has a limit, so a hosted install without one waits.
 
   `read_usage` gets the active binding's id, the budget and `next_bytes`, and
-  returns what the bucket holds.
+  returns what the active storage holds.
   """
   @spec upload_held?(map(), map() | nil, String.t(), non_neg_integer(), read_usage()) ::
           {:ok, boolean()} | {:error, term()}

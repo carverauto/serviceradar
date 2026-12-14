@@ -124,4 +124,35 @@ defmodule ServiceRadar.Camera.ArchiveBinding do
   identities do
     identity :provisioned_generation, [:provisioning_ref, :generation]
   end
+
+  @doc """
+  Whether a control plane issued this destination. Operator destinations carry an
+  `operator:` reference.
+  """
+  @spec control_plane?(map()) :: boolean()
+  def control_plane?(%{provisioning_ref: ref}) when is_binary(ref) and ref != "",
+    do: not String.starts_with?(ref, "operator:")
+
+  def control_plane?(_binding), do: false
+
+  @doc """
+  Whether two destinations are one storage, with one space limit.
+
+  They are when they share an endpoint and bucket, or when a control plane issued
+  both under one reference: it adds buckets to a storage that outgrows the first.
+  An operator who registers another bucket under the same name is moving away from
+  the old one, so that does not join them.
+
+  `ServiceRadar.Camera.ArchiveCapacity` has the same rule for its queries.
+  """
+  @spec same_storage?(map(), map()) :: boolean()
+  def same_storage?(a, b), do: same_bucket?(a, b) or same_issue?(a, b)
+
+  defp same_bucket?(%{endpoint: endpoint, bucket: bucket}, %{endpoint: endpoint, bucket: bucket}),
+    do: is_binary(endpoint) and is_binary(bucket)
+
+  defp same_bucket?(_a, _b), do: false
+
+  defp same_issue?(%{provisioning_ref: ref} = a, %{provisioning_ref: ref}), do: control_plane?(a)
+  defp same_issue?(_a, _b), do: false
 end
