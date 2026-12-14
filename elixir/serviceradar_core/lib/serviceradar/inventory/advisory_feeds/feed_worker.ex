@@ -42,6 +42,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   alias ServiceRadar.Inventory.AdvisoryFeeds.Staging
   alias ServiceRadar.Inventory.AdvisoryFeeds.StreamReader
   alias ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter
+  alias ServiceRadar.Inventory.AdvisoryFeeds.UbuntuKnownDocuments
   alias ServiceRadar.Inventory.DistroSecurity
   alias ServiceRadar.Inventory.VulnerabilityFeedDefinition
   alias ServiceRadar.Jobs.SelfScheduling
@@ -820,6 +821,10 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
         :provider,
         :feed_key
       ])
+
+    known_documents = acquired.prepared_dir <> "-known-documents.tsv"
+    :ok = UbuntuKnownDocuments.write!(known_documents, provider, feed_key)
+    adapter_opts = Keyword.put(adapter_opts, :known_documents, known_documents)
 
     prepare_started = System.monotonic_time(:millisecond)
 
