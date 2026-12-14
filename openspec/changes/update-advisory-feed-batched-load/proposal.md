@@ -24,9 +24,10 @@ produced hundreds of thousands of rows of WAL to record that nothing changed.
   (`OrdinalSet`) instead of writing presence rows. An unchanged advisory
   produces no write.
 - Finalization runs only after the run's completeness and distinct observed
-  count validate. It promotes the run's new advisories and withdraws the feed's
-  current advisories whose ordinal was not observed, each in 1,000-row batches
-  that commit separately. A failed or incomplete run withdraws nothing.
+  count validate. It promotes every observed advisory that is not current and
+  withdraws the feed's current advisories whose ordinal was not observed, each
+  in 1,000-row batches that commit separately. A failed or incomplete run
+  withdraws nothing.
 - A run compares records with every stored advisory, not only the current ones,
   and promotes each advisory it observed. An advisory that a timed-out run
   committed is therefore not written again. Before this, a feed whose first

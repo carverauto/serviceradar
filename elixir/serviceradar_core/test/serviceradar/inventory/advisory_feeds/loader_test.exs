@@ -435,6 +435,105 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderTest do
     end
   end
 
+  describe "non-current stored advisories" do
+    test "skips unchanged non-current advisories for timestamp and content-hash feeds across map and ETS state" do
+      projection_digest = String.duplicate("d", 64)
+
+      ts_record =
+        "CVE-2099-1001"
+        |> record("2099-01-15T12:34:56.123")
+        |> put_in([:advisory, :metadata], %{
+          "normalization_version" => 3,
+          "projection_digest" => projection_digest
+        })
+
+      kev = kev_record()
+
+      state = %{
+        "CVE-2099-1001" => %{
+          modified_at: ~U[2099-01-15 12:34:56.123000Z],
+          content_hash: nil,
+          normalization_version: 3,
+          projection_digest: projection_digest,
+          ordinal: 11,
+          current: false
+        },
+        "CVE-2026-0001" => %{
+          modified_at: nil,
+          content_hash: Loader.content_hash(kev),
+          normalization_version: nil,
+          projection_digest: nil,
+          ordinal: 12,
+          current: false
+        }
+      }
+
+      assert Loader.unchanged_advisory?(ts_record, state, 3)
+      assert Loader.unchanged_advisory?(kev, state, comparison: :content_hash)
+
+      table = :ets.new(:advisory_non_current_skip_test, [:set, :private])
+
+      try do
+        Enum.each(state, fn {id, entry} -> :ets.insert(table, {id, entry}) end)
+
+        assert Loader.unchanged_advisory?(ts_record, table, 3)
+        assert Loader.unchanged_advisory?(kev, table, comparison: :content_hash)
+      after
+        :ets.delete(table)
+      end
+    end
+
+    test "live_count/1 and comparable_count/3 exclude non-current leftovers across map and ETS state" do
+      state = %{
+        "live-timestamp" => %{
+          modified_at: ~U[2099-01-15 12:34:56Z],
+          content_hash: nil,
+          normalization_version: 3,
+          projection_digest: nil,
+          ordinal: 1,
+          current: true
+        },
+        "interrupted-timestamp" => %{
+          modified_at: ~U[2099-01-16 12:34:56Z],
+          content_hash: nil,
+          normalization_version: 3,
+          projection_digest: nil,
+          ordinal: 2,
+          current: false
+        },
+        "interrupted-kev" => %{
+          modified_at: nil,
+          content_hash: String.duplicate("e", 64),
+          normalization_version: nil,
+          projection_digest: nil,
+          ordinal: 3,
+          current: false
+        }
+      }
+
+      assert Loader.live_count(state) == 1
+      assert Loader.comparable_count("nist-nvd2", state, normalization_version: 3) == 1
+      assert Loader.comparable_count("cisa-kev", state) == 0
+
+      assert {:ok, normalized} = Loader.existing_state_from_options(existing_state: state)
+      assert normalized["live-timestamp"].current == true
+      assert normalized["interrupted-timestamp"].current == false
+      assert normalized["interrupted-kev"].current == false
+
+      table = :ets.new(:advisory_non_current_count_test, [:set, :private])
+
+      try do
+        Enum.each(state, fn {id, entry} -> :ets.insert(table, {id, entry}) end)
+
+        assert Loader.live_count(table) == 1
+        assert Loader.comparable_count("nist-nvd2", table, normalization_version: 3) == 1
+        assert Loader.comparable_count("cisa-kev", table) == 0
+      after
+        :ets.delete(table)
+      end
+    end
+  end
+
   describe "chunk_by_serialized_size/3" do
     test "emits a full chunk before pulling the next record" do
       records =

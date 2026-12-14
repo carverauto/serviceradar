@@ -3,8 +3,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.OrdinalSet do
   The set of advisory ordinals one feed run has observed.
 
   A complete feed run must know every advisory it saw, including the unchanged
-  ones it skips, so that finalization can withdraw exactly the current
-  advisories absent from the snapshot. That set used to be one presence row per
+  ones it skips, so that finalization can promote observed non-current
+  advisories and withdraw exactly the current advisories absent from the
+  snapshot. That set used to be one presence row per
   source object per run: ~409k rows of WAL for every nist-nvd2 run, even when
   nothing changed. It is now held in memory for the duration of the run.
 
