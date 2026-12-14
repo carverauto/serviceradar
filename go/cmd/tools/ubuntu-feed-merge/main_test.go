@@ -2690,7 +2690,7 @@ func TestStreamCreditFramesBackpressureAndEOF(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		err := streamPreparedWithCredits(prepared, outW, creditR, 1, defaultLimits())
+		err := streamPreparedWithCredits(prepared, "", outW, creditR, 1, defaultLimits())
 		_ = outW.Close()
 		errCh <- err
 	}()

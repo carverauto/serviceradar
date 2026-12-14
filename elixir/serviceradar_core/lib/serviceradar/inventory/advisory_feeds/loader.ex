@@ -4,7 +4,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   assertions.
 
   Records arrive as `%{advisory: map, coordinates: [map], assertions: [map]}`
-  with optional `products` and `product_sets` lists from a parser. This module
+  with optional `products` and `product_sets` lists from a parser. A parser that
+  already knows a record equals the stored one sends `%{unchanged: source_object_id}`
+  instead: the record is observed, so it stays current, and not written. This module
   accumulates bounded chunks (default 2,000 advisories or 16 MiB, whichever
   comes first; a single record larger than the byte cap commits alone in its own
   chunk, since splitting it would tear the advisory) and flushes them with
@@ -28,9 +30,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
 
   ## Batched commits and generation swap
 
-  Each chunk commits in its own transaction: its product definitions, changed
-  advisory rows, and their complete coordinate, configuration, and assertion
-  replacements. An advisory row and its children are always written together,
+  Each chunk commits in its own transaction: its changed advisory rows, their
+  product definitions, and their complete coordinate, configuration, and
+  assertion replacements. An advisory row and its children are always written together,
   so while a run is in progress the served corpus is a mix of old and new
   versions per advisory, never a torn advisory. A first full nist-nvd2 rewrite
   is therefore bounded by the chunk byte cap per transaction instead of being
@@ -310,10 +312,12 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   defp load_chunk(chunk, context, acc, seen) do
     Enum.each(chunk, &validate_record!/1)
 
-    {skipped, changed} = classify_chunk(chunk, context)
+    {unchanged, records} = Enum.split_with(chunk, &is_map_key(&1, :unchanged))
+    {skipped, changed} = classify_chunk(records, context)
+    skipped = Enum.map(unchanged, &{&1, stored_ordinal!(&1, context)}) ++ skipped
 
     {adv, coord, assertions, products, product_sets, written_ordinals} =
-      flush_chunk(chunk, changed, context)
+      flush_chunk(changed, context)
 
     seen =
       seen
@@ -383,6 +387,11 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
     end)
   end
 
+  defp stored_ordinal!(%{unchanged: source_object_id}, context) do
+    state_ordinal(context.existing_state, source_object_id) ||
+      raise ArgumentError, "advisory reported as unchanged is not stored: #{source_object_id}"
+  end
+
   defp state_ordinal(state, source_object_id) do
     case stored_state(state, source_object_id) do
       {:ok, %{ordinal: ordinal}} when is_integer(ordinal) -> ordinal
@@ -431,6 +440,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
 
   defp validate_required_trees(reasons, _required, _validation),
     do: [{:invalid_validation, :not_a_map} | reasons]
+
+  defp validate_record!(%{unchanged: source_object_id} = record)
+       when is_binary(source_object_id) and map_size(record) == 1, do: :ok
 
   defp validate_record!(record) do
     valid? =
@@ -974,14 +986,21 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   # One transaction per chunk, never one per run: an advisory row commits with
   # its complete coordinate, configuration, and assertion replacement, and the
   # product definitions its assertions reference.
-  defp flush_chunk(all_records, changed, context) do
+  #
+  # Only changed records store their product definitions. A definition can be
+  # emitted by an unchanged record and used by a later changed one, but then it is
+  # already stored: the projection digest covers the product sets a record's
+  # assertions reference, so a record with the stored digest has stored them.
+  defp flush_chunk([], _context), do: {0, 0, 0, 0, 0, []}
+
+  defp flush_chunk(changed, context) do
     %{provider: provider, feed_key: feed_key, generation: generation, now: now} = context
 
     {:ok, result} =
       Repo.transaction(
         fn ->
           {products_upserted, product_sets_upserted} =
-            insert_product_definitions(all_records, now)
+            insert_product_definitions(changed, now)
 
           {advisories_upserted, coordinates_upserted, assertions_upserted, ordinals} =
             flush_chunk_body(changed, provider, feed_key, generation, now)
