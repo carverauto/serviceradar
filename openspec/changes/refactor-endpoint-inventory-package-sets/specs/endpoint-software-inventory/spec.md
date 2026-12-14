@@ -37,6 +37,13 @@ the current scan which packages do not count, which verdicts are only possible a
 which conditional verdicts hold on the host. Readers SHALL use that result and
 SHALL NOT apply the rules themselves.
 
+A verdict that is only possible on a host SHALL give a candidate with the reason,
+also when its outcome is fixed or not affected.
+
+When the set or the facts of a host change, the same evaluation SHALL update the
+assessments of the added and removed packages, of other versions of them, and of
+every package or conditional verdict whose place in the stored result changed.
+
 #### Scenario: Advisory for a package on many hosts
 
 - **GIVEN** 10,000 hosts have the same package version
@@ -68,11 +75,26 @@ SHALL NOT apply the rules themselves.
 - **WHEN** a verdict exists for that kernel
 - **THEN** it SHALL neither be confirmed on the host nor be shown as a possible match
 
+#### Scenario: Kernel no longer decides
+
+- **GIVEN** a host with a confirmed assessment for its deciding kernel
+- **WHEN** another kernel package becomes the deciding one and the old kernel stays installed
+- **THEN** the evaluation of that change SHALL resolve the assessment of the old kernel
+- **AND** it SHALL NOT wait for the daily run
+
 #### Scenario: Contradicting operating system evidence
 
 - **GIVEN** a package of another distribution than the one its host reports
 - **WHEN** an affected verdict is applied to that host
 - **THEN** the result SHALL be a candidate and SHALL NOT be confirmed
+
+#### Scenario: Fixed verdict with contradicting operating system evidence
+
+- **GIVEN** a package of another distribution than the one its host reports
+- **AND** a generic CPE match that the data of the package's distribution overrides as fixed or not affected
+- **WHEN** the verdict is applied to that host
+- **THEN** the result SHALL be a candidate with the contradicting evidence as its reason
+- **AND** on a host without such a contradiction the match SHALL stay overridden
 
 #### Scenario: Failed advisory run
 
@@ -117,7 +139,8 @@ rule that a scheduled job applies in bounded batches.
 
 - **GIVEN** a current package count or CPE count of zero
 - **WHEN** it has been zero for longer than the scan retention
-- **THEN** the retention job SHALL remove the count
+- **THEN** the retention job SHALL remove the count if the zero was recorded in the history
+- **AND** it SHALL keep the count otherwise
 
 #### Scenario: Large fleet
 
@@ -158,9 +181,14 @@ creates it. Repeating a step SHALL NOT create a second result.
 ### Requirement: Inventory History Has One Writer And One Store
 
 The ingest transaction SHALL write no history, only an outbox row. A job SHALL
-derive the history records from the previous and the new set: the scan record, the
-package changes, and the new fleet host count of each package and CPE whose count
-changed. It SHALL publish them on JetStream.
+derive the scan record and the package changes from the previous and the new set
+and SHALL publish them on JetStream.
+
+Fleet host counts SHALL be recorded once per hour and not per scan. An hourly job
+SHALL publish the current count of each package and CPE whose count changed since it
+was last recorded. A record SHALL be identified by its hour and its package or CPE
+and SHALL replace an earlier one with the same identity. A count SHALL be marked as
+recorded only after JetStream has stored its record.
 
 EventWriter SHALL be the only writer of the history. It SHALL store it in
 StarRocks when StarRocks is enabled and in the CNPG hypertables otherwise, never in
@@ -170,7 +198,8 @@ both. Every reader of the history SHALL read the store that is written.
 
 - **GIVEN** StarRocks is enabled
 - **WHEN** a host reports a changed package list
-- **THEN** EventWriter SHALL store the scan record, the package changes and the new host counts in StarRocks
+- **THEN** EventWriter SHALL store the scan record and the package changes in StarRocks
+- **AND** it SHALL store the changed host counts there after the next hourly run
 - **AND** no history row SHALL be written to CNPG
 
 #### Scenario: StarRocks is not enabled
@@ -183,6 +212,19 @@ both. Every reader of the history SHALL read the store that is written.
 
 - **WHEN** JetStream delivers a history record that is already stored
 - **THEN** the history SHALL still contain it once
+
+#### Scenario: Hourly count run is repeated
+
+- **GIVEN** a count run stopped after it published some records
+- **WHEN** the run is repeated for the same hour
+- **THEN** there SHALL be one record for that hour and each changed package or CPE
+
+#### Scenario: Hourly count run is late
+
+- **GIVEN** a count changed and the run of that hour did not take place
+- **WHEN** the next run takes place
+- **THEN** it SHALL record the count of its own time
+- **AND** no changed count SHALL be left out
 
 ### Requirement: Application Library Readers Need A Passed Load Test
 

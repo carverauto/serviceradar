@@ -40,9 +40,11 @@ packages per host by up to ten.
   PostgreSQL; design D10 explains why.
 - **BREAKING** (database): `endpoint_inventory_packages` and
   `endpoint_vulnerability_matches` are removed after their readers have moved.
-  The SRQL entities, the Software tab and the findings stay, with two differences:
-  supplier, license and similar fields are kept per package version and no longer
-  per host, and assessments lose the field `inventory_package_ref`.
+  The SRQL entities, the Software tab and the findings stay, with three
+  differences: supplier, license and similar fields are kept per package version
+  and no longer per host, assessments lose the field `inventory_package_ref`, and
+  the hourly package and CPE counts hold one value per hour, so their highest and
+  lowest count are the same.
 - The application library readers are turned on by default only after a load test
   with 10,000 hosts has passed.
 

@@ -38,6 +38,9 @@ SRQL SHALL answer `rollup_stats:package_counts_hourly` and
 StarRocks when StarRocks is enabled and from CNPG otherwise. Filters and result
 fields SHALL be the same in both cases.
 
+The counts SHALL be those recorded once per hour. The highest and the lowest count
+of an hour SHALL therefore be the same value.
+
 #### Scenario: Hourly counts with StarRocks
 
 - **GIVEN** StarRocks is enabled
@@ -61,6 +64,10 @@ SHALL win over a derived row. A derived row SHALL be a candidate, its first-seen
 time SHALL be the creation time of its verdict, and its last-seen time SHALL be the
 last evaluation of the host.
 
+A fixed or not affected verdict SHALL give no row, except where the host result
+marks the package as only possible. There it SHALL give a candidate with the reason
+of the host result.
+
 The filters `advisory_ref`, `coordinate_type`, `coordinate_value`, `cpe` and
 `confidence` SHALL read the evidence of the verdict. The field and filter
 `inventory_package_ref` SHALL be removed.
@@ -76,6 +83,13 @@ The filters `advisory_ref`, `coordinate_type`, `coordinate_value`, `cpe` and
 - **GIVEN** a Linux host with a package whose NVD match applies only on Windows
 - **WHEN** an operator queries the candidates of that host
 - **THEN** SRQL SHALL NOT return that match
+
+#### Scenario: Overridden match on a host with contradicting evidence
+
+- **GIVEN** a package of another distribution than the one its host reports
+- **AND** a fixed or not affected verdict that overrides a generic CPE match of that package
+- **WHEN** an operator queries the candidates of that host
+- **THEN** SRQL SHALL return the match with the contradicting evidence as its reason
 
 #### Scenario: Stored assessment became a candidate
 

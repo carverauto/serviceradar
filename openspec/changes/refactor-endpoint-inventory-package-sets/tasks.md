@@ -17,7 +17,7 @@
 
 ## 3. Rows per host
 
-- [ ] 3.1 Create, update and resolve assessments from verdict changes and from set changes
+- [ ] 3.1 Create, update and resolve assessments from verdict changes and from host evaluations; compare set and host result with those of the last evaluation
 - [ ] 3.2 Apply the host rules in core and store the host result with the current scan: NVD conditions, OS evidence, deciding kernel, several versions
 - [ ] 3.3 Evaluate a host again when its set or facts changed or a conditional verdict is newer than its result, and update its device evaluation
 - [ ] 3.4 Keep one assessment per library and CVE that names every vulnerable version with its fixed version and paths
@@ -27,18 +27,19 @@
 
 ## 4. Durable path
 
-- [ ] 4.1 Write one outbox row per changed scan and no history in the ingest transaction; a job derives the scan record, package changes and new host counts and publishes them on JetStream
+- [ ] 4.1 Write one outbox row per changed scan and no history in the ingest transaction; a job derives the scan record and package changes and publishes them on JetStream
 - [ ] 4.2 Queue new packages and changed hosts in the ingest transaction
 - [ ] 4.3 Apply a verdict to many hosts in a resumable job
 - [ ] 4.4 Remove the in-memory ingest queue
 - [ ] 4.5 Test each step: stop after its commit and before its confirmation, run again, nothing is lost or doubled
 - [ ] 4.6 Store the history records with EventWriter only: in StarRocks when it is enabled, otherwise in the hypertables
-- [ ] 4.7 Add the StarRocks history tables as retention dataset `endpoint_inventory`, default 395 days
-- [ ] 4.8 Apply the retention rules of design D8 and test that every table of the capability has one
+- [ ] 4.7 Publish changed package and CPE counts once per hour from the count rows, which remember what was recorded last; test a late run, a repeated run and a count that reached zero
+- [ ] 4.8 Add the StarRocks history tables as retention dataset `endpoint_inventory`, default 395 days
+- [ ] 4.9 Apply the retention rules of design D8 and test that every table of the capability has one
 
 ## 5. Readers
 
-- [ ] 5.1 Add the view that joins set, verdicts and host result; a stored assessment wins over a derived row
+- [ ] 5.1 Add the view that joins set, verdicts and host result; a stored assessment wins over a derived row, and a "fixed" or "not affected" verdict that is only possible on the host gives a candidate
 - [ ] 5.2 SRQL: `endpoint_packages`, `endpoint_vulnerability_assessments` with its evidence filters, and the CVE pivots
 - [ ] 5.3 SRQL: read `package_counts_hourly` and `cpe_counts_hourly`, and move every other history reader, to the store that is written
 - [ ] 5.4 Software tab, findings view and dashboard packages
