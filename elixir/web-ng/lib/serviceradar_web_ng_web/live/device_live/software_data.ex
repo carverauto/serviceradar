@@ -49,6 +49,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
       details: nil,
       service: VulnerabilityCheckComponents.pending(),
       check: nil,
+      has_results: false,
       risk_score: nil,
       has_inventory: false,
       error: nil
@@ -60,11 +61,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
   def load(scope, device_uid, view) do
     with {:ok, scan} <- read_scan(scope, device_uid),
          {:ok, artifacts} <- read_artifacts(scope, scan),
-         {:ok, packages} <- read_packages(scope, device_uid, view) do
-      sources = DeviceSoftware.sources(device_uid)
-      counts = read_counts(scope, device_uid)
-      package_count = sources |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-
+         sources = DeviceSoftware.sources(device_uid),
+         package_count = sources |> Enum.map(&elem(&1, 1)) |> Enum.sum(),
+         counts = read_counts(scope, device_uid),
+         service = VulnerabilityService.status(),
+         check = VulnerabilityService.device_check(device_uid),
+         has_results = results?(counts, service, check, package_count),
+         {:ok, packages} <- read_packages(scope, device_uid, view, has_results) do
       software = %{
         empty()
         | scan: scan,
@@ -72,8 +75,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
           sources: sources,
           package_count: package_count,
           counts: counts,
-          service: VulnerabilityService.status(),
-          check: VulnerabilityService.device_check(device_uid),
+          service: service,
+          check: check,
+          has_results: has_results,
           risk_score: risk_score(scope, device_uid, counts),
           has_inventory:
             scan != nil or package_count > 0 or Enum.any?(counts, fn {_list, count} -> count.packages > 0 end)
@@ -90,7 +94,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
 
   @doc "Reads one list again, after its page or filter changed."
   def reload_list(software, scope, device_uid, :packages, view) do
-    case read_packages(scope, device_uid, view) do
+    case read_packages(scope, device_uid, view, software.has_results) do
       {:ok, page} -> software |> put_in([:lists, :packages], page) |> put_details(scope, device_uid, view)
       {:error, _reason} -> %{software | error: @load_error}
     end
@@ -152,12 +156,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
     |> Ash.read(scope: scope)
   end
 
-  defp read_packages(scope, device_uid, %{filter: filter} = view) do
+  # Whether anything is known about vulnerabilities of this host. Without a
+  # service, an earlier check that found nothing says nothing about today.
+  defp results?(counts, service, check, package_count) do
+    Enum.any?(counts, fn {_list, count} -> count.packages > 0 end) or
+      (service.state != :not_configured and check.checked_at != nil and
+         package_count > check.not_judged |> Map.values() |> Enum.sum())
+  end
+
+  defp read_packages(scope, device_uid, %{filter: filter} = view, has_results) do
     args = %{
       device_uid: device_uid,
       name: filter.name,
       package_manager: filter.source,
-      vulnerable: filter.vulnerable
+      vulnerable: filter.vulnerable and has_results
     }
 
     query = Ash.Query.for_read(EndpointInventoryPackage, :current_by_device_paged, args, scope: scope)
@@ -176,6 +188,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
         do: DeviceSoftware.vulnerable(device_uid, Enum.map(packages, & &1.endpoint_package_ref)),
         else: %{}
 
+    unchecked = packages |> Enum.map(& &1.id) |> DeviceSoftware.unchecked()
+
     Enum.map(packages, fn package ->
       package
       |> Map.take([
@@ -192,6 +206,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
         :inserted_at
       ])
       |> Map.put(:vulnerable, Map.get(known, package.endpoint_package_ref))
+      |> Map.put(:checked, package.id not in unchecked)
     end)
   end
 

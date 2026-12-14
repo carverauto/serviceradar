@@ -19,6 +19,20 @@ package of a recent complete scan was checked against complete data.
 - **GIVEN** no vulnerability service is configured and there are no earlier results
 - **WHEN** an operator opens the Software tab
 - **THEN** the first sentence SHALL say that the host is not checked and why
+- **AND** the package list SHALL have no column and no filter for vulnerabilities
+
+#### Scenario: One package was not checked
+
+- **GIVEN** the vulnerability service judged all packages of a host except one
+- **WHEN** an operator opens the Software tab
+- **THEN** the package list SHALL mark that package as not checked
+
+#### Scenario: Complete data with a remark
+
+- **GIVEN** the service names complete data and a reason why it says less than it seems
+- **WHEN** an operator opens the Software tab
+- **THEN** a note below the first sentence SHALL show that reason
+- **AND** the host SHALL still be presented as free of known vulnerabilities when nothing else limits the check
 
 ### Requirement: Software Tab Lists Are Paged
 

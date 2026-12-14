@@ -220,6 +220,10 @@ limits the answer follows as a short note. Below it:
 | Installed packages | All packages. Search by name, filter by source, or show only packages with known vulnerabilities. |
 | Technical details | The last scan, where the packages come from, stored files, and questions to the agents of this and other hosts. |
 
+In the package list, "Not checked" marks a package that the service could not
+judge. An empty cell means that the package was checked and nothing is known. The
+column and its filter are left out while there are no results for the host.
+
 Every package is in one of the first three sections only. Open a row to see its
 vulnerabilities. Lists show 20 rows a page.
 
@@ -287,11 +291,10 @@ once.
 
 The **Software** tab of a device shows these states. It also says when its
 packages have not been checked yet, how many packages the service could not
-judge and why, for which kinds of packages the data is incomplete, and what the
-service remarks about complete data, for example that a publisher lists only
-vulnerabilities that have a fix. A green "No known vulnerabilities" without a
-note means that every package of a recent scan was checked against complete
-data.
+judge and why, and for which kinds of packages the data is incomplete. A green
+"No known vulnerabilities" without a note means that every package of a recent
+scan was checked against complete data. If a publisher leaves something out of
+complete data, such as vulnerabilities without a fix, a note below says so.
 
 A finding is resolved when the service no longer reports it or when the package
 was removed. A finding whose package could not be judged this time is kept and

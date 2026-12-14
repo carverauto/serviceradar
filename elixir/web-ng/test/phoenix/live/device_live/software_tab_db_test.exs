@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.Repo
@@ -145,21 +146,46 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     assert open_row(view, :packages, quartz) =~ "CVE-2099-0001"
   end
 
-  test "says that nothing is checked without a vulnerability service", ctx do
+  test "never shows a package that was not checked like one without vulnerabilities", ctx do
     scan = insert_scan!(ctx.host)
-    insert_package!(scan, "quartz", "1.0-1")
+    quartz = insert_package!(scan, "quartz", "1.0-1")
+    meadow = insert_package!(scan, "meadow", "1.0-1")
+    not_checked = &has_element?(&1, row(:packages, &2), "Not checked")
 
     view = open_tab(ctx)
     assert headline(view) == "Not checked: no vulnerability service is configured"
+    refute has_element?(view, "#software-packages", "ulnerabilities")
     assert has_element?(view, ~s(#software-summary a[href="/settings/security/vulnerability-service"]))
     refute has_element?(view, "#software-updates")
 
-    configure_service!()
     insert_check!(scan, checked_at: ago(10))
 
     view = open_tab(ctx)
-    assert headline(view) == "No known vulnerabilities in 1 package, checked 10 minutes ago"
+    assert headline(view) == "Not checked any more: no vulnerability service is configured"
+    refute has_element?(view, "#software-packages", "ulnerabilities")
+
+    configure_service!()
+
+    view = open_tab(ctx)
+    assert headline(view) == "No known vulnerabilities in 2 packages, checked 10 minutes ago"
     assert has_element?(view, ~s(#software-summary[data-tone="good"]))
+    assert has_element?(view, "#software-packages", "Has vulnerabilities")
+    refute not_checked.(view, quartz) or not_checked.(view, meadow)
+
+    change_check!(scan, not_judged: %{"no_data" => [ordinal(meadow)]})
+
+    view = open_tab(ctx)
+    assert headline(view) == "No known vulnerabilities in 1 of 2 packages, checked 10 minutes ago"
+    assert not_checked.(view, meadow)
+    refute not_checked.(view, quartz)
+
+    # The packages changed, and only an earlier result is known.
+    insert_finding!(quartz, "CVE-2099-0001", severity: "high")
+    change_check!(scan, checked_at: nil, not_judged: %{})
+
+    view = open_tab(ctx)
+    assert has_element?(view, row(:packages, quartz), "No fix yet")
+    assert not_checked.(view, meadow)
   end
 
   test "starts a scan, and asks this and other hosts only through the agents that may be asked", ctx do
@@ -415,6 +441,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
       device_uid: scan.device_uid,
       check_ref: check
     })
+  end
+
+  defp change_check!(scan, changes) do
+    Repo.update_all(
+      from(check in "vulnerability_package_checks",
+        join: link in "vulnerability_scan_checks",
+        on: link.check_ref == check.id and link.scan_ref == type(^scan.id, :binary_id)
+      ),
+      [set: changes],
+      prefix: "platform"
+    )
+  end
+
+  defp ordinal(package) do
+    Repo.one!(
+      from(catalog in "endpoint_packages", where: catalog.id == type(^package.ref, :binary_id), select: catalog.ordinal),
+      prefix: "platform"
+    )
   end
 
   defp insert!(table, row), do: {1, _rows} = Repo.insert_all(table, [row], prefix: "platform")

@@ -11,6 +11,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummaryTest do
     assert %{tone: :good, text: "No known vulnerabilities in 1,500 packages, checked 10 minutes ago", notes: []} =
              summarize()
 
+    remark = %{
+      "ecosystem" => "rpm",
+      "state" => "complete",
+      "reason" => "the publisher lists only vulnerabilities that have a fix"
+    }
+
+    assert %{tone: :good, notes: ["For rpm packages: the publisher lists only vulnerabilities that have a fix."]} =
+             summarize(%{check: %{remarks: [remark]}})
+
     for {changes, note} <- [
           {%{service: %{state: :unreachable, since: ~U[2099-01-10 09:00:00Z]}}, "has not answered for 3 hours"},
           {%{service: %{state: :key_rejected}}, "does not accept the key"},
@@ -18,8 +27,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummaryTest do
           {%{check: %{not_judged: %{"no_data" => 3}}}, "3 packages could not be checked: there is no vulnerability data"},
           {%{check: %{incomplete: [%{"ecosystem" => "apk", "state" => "partial"}]}},
            "data for apk packages is incomplete"},
-          {%{check: %{remarks: [%{"ecosystem" => "rpm", "reason" => "the publisher lists only fixed vulnerabilities."}]}},
-           "For rpm packages: the publisher lists only fixed vulnerabilities."},
           {%{counts: %{possible: %{packages: 2, exploited: 0}}}, "2 packages may be vulnerable"},
           {%{scan: %{last_successful_scan_at: ~U[2099-01-07 12:00:00Z]}}, "The last scan is old"},
           {%{check: %{state: :waiting, checked_at: nil}}, "first check starts within a few minutes"},
