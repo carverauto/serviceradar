@@ -32,7 +32,7 @@ commands:
   # docs-only change is not formatted and drops a refreshed lock file.
   format: >-
     if python3 build/ci/detect_docs_only.py --check --base-branch staging;
-    then git checkout -- MODULE.bazel.lock;
+    then git checkout HEAD -- MODULE.bazel.lock;
     else bazel run --config=remote //build/elixir_quality:format;
     fi
 # The document step also runs the lint pass. Its agent once spent 35 minutes

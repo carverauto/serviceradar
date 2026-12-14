@@ -321,6 +321,7 @@ class NoMistakesGateTest(unittest.TestCase):
         self.git("add", ".")
         self.commit("docs")
         self.lock.write_text('{"refreshed": true}\n', encoding="utf-8")
+        self.git("add", "MODULE.bazel.lock")
         self.assertEqual([], self.run_gates([self.formatter]))
         self.assertEqual("{}\n", self.lock.read_text(encoding="utf-8"))
 
