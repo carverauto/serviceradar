@@ -1020,8 +1020,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
     result
   end
 
-  defp flush_chunk_body([], _provider, _feed_key, _generation, _now), do: {0, 0, 0, []}
-
   defp flush_chunk_body(chunk, provider, feed_key, generation, now) do
     hash_content? = comparison_for_feed(feed_key) == :content_hash
 
