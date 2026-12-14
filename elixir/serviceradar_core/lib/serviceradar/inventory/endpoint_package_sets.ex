@@ -145,14 +145,23 @@ defmodule ServiceRadar.Inventory.EndpointPackageSets do
   defp store_new_set(ordinals, present, known, now) do
     refresh_descriptions(present, known)
 
-    # A conflict is the same set, stored by another scan in the meantime.
-    Repo.insert_all(@sets, [%{hash: hash(ordinals), ordinals: ordinals, inserted_at: now}],
-      prefix: @prefix,
-      on_conflict: :nothing,
-      conflict_target: [:hash]
-    )
+    insert_set(ordinals, now)
+  end
 
-    find_set(ordinals)
+  # A conflict is the same set, stored by another scan in the meantime. Retention
+  # can delete that set before it is locked here, and then it is inserted again.
+  defp insert_set(ordinals, now) do
+    row = %{hash: hash(ordinals), ordinals: ordinals, inserted_at: now}
+
+    case Repo.insert_all(@sets, [row],
+           prefix: @prefix,
+           on_conflict: :nothing,
+           conflict_target: [:hash],
+           returning: [:id]
+         ) do
+      {1, [%{id: id}]} -> id
+      {0, []} -> find_set(ordinals) || insert_set(ordinals, now)
+    end
   end
 
   # The lock keeps retention from deleting the set before the scan refers to it.
@@ -195,42 +204,35 @@ defmodule ServiceRadar.Inventory.EndpointPackageSets do
     |> Map.new()
   end
 
+  # Locks packages, then the set, then the scan, in the order a report does, so
+  # the two cannot deadlock. A newer scan can have replaced this one since it was
+  # selected. Then nothing of the work is kept.
   defp build_scan_set(scan_ref, now) do
-    {:ok, built?} =
+    result =
       Repo.transaction(
         fn ->
-          if lock_scan_without_set(scan_ref) do
-            describe_reported_packages(scan_ref)
-            ordinals = reported_ordinals(scan_ref)
-            set_ref = find_set(ordinals) || store_new_set(ordinals, [], %{}, now)
+          describe_reported_packages(scan_ref)
+          ordinals = reported_ordinals(scan_ref)
+          set_ref = find_set(ordinals) || insert_set(ordinals, now)
 
+          {updated, _} =
             Repo.update_all(
-              from(s in "endpoint_inventory_scans", where: s.id == ^scan_ref),
+              from(s in "endpoint_inventory_scans",
+                where: s.id == ^scan_ref and s.current and is_nil(s.package_set_ref)
+              ),
               [set: [package_set_ref: set_ref]],
               prefix: @prefix
             )
 
-            true
-          else
-            false
-          end
+          if updated == 0, do: Repo.rollback(:scan_replaced)
         end,
         timeout: @query_timeout_ms
       )
 
-    built?
-  end
-
-  # A newer scan can have replaced this one since it was selected.
-  defp lock_scan_without_set(scan_ref) do
-    Repo.one(
-      from(s in "endpoint_inventory_scans",
-        where: s.id == ^scan_ref and s.current and is_nil(s.package_set_ref),
-        select: s.id,
-        lock: "FOR UPDATE"
-      ),
-      prefix: @prefix
-    )
+    case result do
+      {:ok, _} -> true
+      {:error, :scan_replaced} -> false
+    end
   end
 
   defp reported_ordinals(scan_ref) do
@@ -282,6 +284,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageSets do
     case Repo.transaction(fn -> prune_batch(batch_size) end, timeout: @query_timeout_ms) do
       {:ok, {selected, count}} when selected < batch_size -> {:ok, deleted + count}
       {:ok, {_selected, count}} -> prune_batches(batch_size, deleted + count)
+      {:error, %Postgrex.Error{postgres: %{code: :undefined_table}}} -> {:ok, deleted}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -289,8 +292,8 @@ defmodule ServiceRadar.Inventory.EndpointPackageSets do
   # The delete looks for references again, because a scan can have referred to the
   # set until this transaction locked it.
   defp prune_batch(batch_size) do
-    %{rows: rows} =
-      Repo.query!(
+    selected =
+      prune_query(
         """
         SELECT package_set.id
         FROM platform.endpoint_package_sets AS package_set
@@ -298,21 +301,29 @@ defmodule ServiceRadar.Inventory.EndpointPackageSets do
         LIMIT $1
         FOR UPDATE SKIP LOCKED
         """,
-        [batch_size],
-        timeout: @query_timeout_ms
+        [batch_size]
       )
 
-    %{num_rows: deleted} =
-      Repo.query!(
-        """
-        DELETE FROM platform.endpoint_package_sets AS package_set
-        WHERE package_set.id = ANY($1::uuid[]) AND #{unused("package_set")}
-        """,
-        [List.flatten(rows)],
-        timeout: @query_timeout_ms
-      )
+    {selected.num_rows, delete_unused(List.flatten(selected.rows))}
+  end
 
-    {length(rows), deleted}
+  defp delete_unused([]), do: 0
+
+  defp delete_unused(set_refs) do
+    prune_query(
+      """
+      DELETE FROM platform.endpoint_package_sets AS package_set
+      WHERE package_set.id = ANY($1::uuid[]) AND #{unused("package_set")}
+      """,
+      [set_refs]
+    ).num_rows
+  end
+
+  defp prune_query(sql, params) do
+    case Repo.query(sql, params, timeout: @query_timeout_ms) do
+      {:ok, result} -> result
+      {:error, error} -> Repo.rollback(error)
+    end
   end
 
   defp unused(set) do

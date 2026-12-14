@@ -118,6 +118,47 @@ defmodule ServiceRadar.Inventory.EndpointPackageSetsTest do
     assert {:ok, 0} = EndpointPackageSets.build_missing()
   end
 
+  test "a scan that is replaced before its set is built is skipped", context do
+    %{first: first, unique: unique} = context
+    scan!(first, "one", [component("alpha-#{unique}", "1.0")])
+    replaced = set_ref(first)
+    forget_set!(first, unique)
+
+    Repo.delete_all(from(s in "endpoint_package_sets", where: s.id == ^replaced),
+      prefix: "platform"
+    )
+
+    [alpha] = catalog(unique)
+
+    after_scans_selected(fn ->
+      scan!(first, "two", [component("beta-#{unique}", "2.0")])
+      send(self(), :replaced)
+    end)
+
+    assert {:ok, 0} = EndpointPackageSets.build_missing()
+    assert_received :replaced
+
+    assert Repo.all(
+             from(s in "endpoint_inventory_scans",
+               where: s.agent_id == ^first and not s.current,
+               select: {s.scan_id, s.package_set_ref}
+             ),
+             prefix: "platform"
+           ) == [{"one-#{first}", nil}]
+
+    refute Repo.exists?(
+             from(s in "endpoint_package_sets", where: ^alpha.ordinal in s.ordinals),
+             prefix: "platform"
+           )
+
+    assert [^alpha, _beta] = catalog(unique)
+    assert installed(first) == ["beta-#{unique}"]
+  end
+
+  test "deleting unused sets returns a database error" do
+    assert {:error, %Postgrex.Error{}} = EndpointPackageSets.prune_unused(batch_size: -1)
+  end
+
   test "retention deletes a set once no scan refers to it", context do
     %{first: first, second: second, unique: unique} = context
     scan!(first, "one", [component("alpha-#{unique}", "1.0")])
@@ -175,6 +216,26 @@ defmodule ServiceRadar.Inventory.EndpointPackageSetsTest do
                upload_object: fn _metadata, _data, _opts -> {:ok, %{ok?: true}} end,
                causal_signal_publisher: fn _subject, _payload -> :ok end
              )
+  end
+
+  # Runs `fun` once, right after this process next reads the scans.
+  defp after_scans_selected(fun) do
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      handler,
+      [:service_radar, :repo, :query],
+      fn _event, _measurements, metadata, _config ->
+        if self() == test and metadata.source == "endpoint_inventory_scans" do
+          :telemetry.detach(handler)
+          fun.()
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
   end
 
   defp component(name, version) do
