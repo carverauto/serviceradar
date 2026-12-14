@@ -15,7 +15,7 @@ defmodule ServiceRadar.Infrastructure.AgentCertExpiryMonitor do
   use Oban.Worker,
     queue: :monitoring,
     max_attempts: 3,
-    unique: [period: 300, states: [:available, :scheduled, :retryable]]
+    unique: [period: :infinity, states: :incomplete]
 
   import Ecto.Query
 
