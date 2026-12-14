@@ -43,8 +43,11 @@ affected, and 1,056 are real.
   instead of one row per CVE.
 - Decide each installed package with the data of its own distribution or
   ecosystem, and with that source's version ordering.
-- Show every vulnerable package as confirmed. A distribution's low rating
-  changes only the severity.
+- Show every vulnerable package as confirmed, except entries Debian rates
+  `unimportant`, which are treated as not affected. List each CVE once in
+  separate fix-available, no-fix-yet, unverified and history lists, and alert
+  only on confirmed findings that are known to be exploited or are critical with
+  a fix.
 - Check the running Linux kernel with the distribution's data, and say when a
   fixed kernel is installed but the host has not restarted. Load the OSV `Linux`
   ecosystem for kernels that no package provides.
