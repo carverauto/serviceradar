@@ -5,21 +5,26 @@ Validates a candidate pin PR against:
 1. The exact signed commit recorded in the Harbor promotion receipt.
 2. Agreement between the reviewed commit's chart default (`values.yaml`) and its
    newest Ecto migration (`elixir/serviceradar_core/priv/repo/migrations/`).
-3. The deployment branch's effective `core.migrations.expectedVersion` guard
+3. Unmodified `Chart.yaml`, `values.yaml`, `global.imageTag`, and unrelated
+   Argo parameters compared to the deployment branch.
+4. The deployment branch's effective `core.migrations.expectedVersion` guard
    (existing `.argocd-source-serviceradar-demo-prod.yaml` parameter if present,
    otherwise the deployment branch's chart default).
    - If the effective guard is older than the reviewed schema version, the PR
-     must add or raise the `core.migrations.expectedVersion` pin to match.
+     must add or raise `core.migrations.expectedVersion` (with
+     `forcestring: true`) to match, and pin `image.digests.core` to the
+     promoted digest.
    - If the effective guard matches, it must remain unchanged.
    - Downgrades (effective guard newer than the reviewed schema version, or
      lowering/clearing the guard) are always rejected.
-4. Protected digest parity between every changed/required `image.digests.*` pin
-   and the promotion receipt's verified `published` entries.
-5. Rendered Helm manifests (with `values-demo.yaml` and all Argo parameters):
-   both `wait-migrations` init containers (`serviceradar-core` and
+5. Protected digest parity between every changed or required `image.digests.*`
+   pin and the promotion receipt's verified `published` entries, with
+   `image.digests.core` always pinned.
+6. Rendered Helm manifests (with required `values-demo.yaml` and all Argo
+   parameters): both `wait-migrations` init containers (`serviceradar-core` and
    `serviceradar-web-ng`) must carry `MIGRATIONS_EXPECTED_VERSION` equal to the
-   reviewed schema version, and `serviceradar-core-migrations` plus pinned
-   workloads must reference the verified protected digests.
+   reviewed schema version, and `Job/serviceradar-core-migrations` must
+   reference the pinned protected `core` digest.
 """
 
 from __future__ import annotations
@@ -54,33 +59,13 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 MIGRATION_VERSION_RE = re.compile(r"^(\d{14})_.*\.exs$")
 VERSION_RE = re.compile(r"^\d{14}$")
 
-# Workload mapping used to verify rendered manifests carry the pinned digests.
-SERVICE_WORKLOADS: dict[str, tuple[tuple[str, str], ...]] = {
-    "core": (
-        ("Deployment", "serviceradar-core"),
-        ("Job", "serviceradar-core-migrations"),
-    ),
-    "webNg": (("Deployment", "serviceradar-web-ng"),),
-    "agent": (("Deployment", "serviceradar-agent"),),
-    "agentGateway": (("Deployment", "serviceradar-agent-gateway"),),
-    "datasvc": (("Deployment", "serviceradar-datasvc"),),
-    "trapd": (("Deployment", "serviceradar-trapd"),),
-    "logCollector": (("Deployment", "serviceradar-log-collector"),),
-    "flowCollector": (("Deployment", "serviceradar-flow-collector"),),
-    "bmpCollector": (("Deployment", "serviceradar-bmp-collector"),),
-    "k8sInventory": (("Deployment", "serviceradar-k8s-inventory"),),
-    "nvr": (("Deployment", "serviceradar-nvr"),),
-    "faker": (("Deployment", "serviceradar-faker"),),
-    "tools": (("Deployment", "serviceradar-tools"),),
-}
-
 
 class PreflightError(ValueError):
     """Raised when a demo pin PR violates a schema-guard or digest invariant."""
 
 
 class TreeSource:
-    """Read-only abstraction over either a filesystem directory or a git ref."""
+    """Read-only abstraction over either a filesystem worktree or a git ref."""
 
     def __init__(self, *, repo: Path | None = None, ref: str | None = None, directory: Path | None = None):
         if directory is not None:
@@ -140,45 +125,16 @@ class TreeSource:
         return sorted(names)
 
     def materialize_chart(self, dest: Path) -> Path:
+        if self.directory is None:
+            raise PreflightError("candidate pin PR chart must be materialized from a worktree directory")
+        src_chart = self.directory / CHART_REL
+        if not src_chart.is_dir():
+            raise PreflightError(f"missing chart directory: {src_chart}")
         chart_dest = dest / "chart"
-        if self.directory is not None:
-            src_chart = self.directory / CHART_REL
-            if not src_chart.is_dir():
-                raise PreflightError(f"missing chart directory: {src_chart}")
-            shutil.copytree(
-                src_chart,
-                chart_dest,
-                ignore=shutil.ignore_patterns("tests", "__snapshot__", "__pycache__"),
-            )
-            return chart_dest
-        chart_dest.mkdir(parents=True, exist_ok=True)
-        archive = subprocess.run(
-            ["git", "-C", str(self.repo), "archive", self.ref, CHART_REL.as_posix()],
-            capture_output=True,
-            check=False,
-        )
-        if archive.returncode != 0:
-            raise PreflightError(
-                f"unable to archive {CHART_REL} at {self.ref}: {archive.stderr.decode(errors='replace').strip()}"
-            )
-        extract_root = dest / "archive"
-        extract_root.mkdir(parents=True, exist_ok=True)
-        unpack = subprocess.run(
-            ["tar", "-xf", "-", "-C", str(extract_root)],
-            input=archive.stdout,
-            capture_output=True,
-            check=False,
-        )
-        if unpack.returncode != 0:
-            raise PreflightError(
-                f"unable to extract chart archive: {unpack.stderr.decode(errors='replace').strip()}"
-            )
-        extracted = extract_root / CHART_REL
         shutil.copytree(
-            extracted,
+            src_chart,
             chart_dest,
             ignore=shutil.ignore_patterns("tests", "__snapshot__", "__pycache__"),
-            dirs_exist_ok=True,
         )
         return chart_dest
 
@@ -302,14 +258,6 @@ def chart_expected_version(source: TreeSource) -> str:
     return expected
 
 
-def chart_version(source: TreeSource) -> str:
-    chart_yaml = yaml.safe_load(source.read_text(CHART_YAML_REL)) or {}
-    version = chart_yaml.get("version")
-    if not isinstance(version, str) or not version.strip():
-        raise PreflightError(f"{CHART_YAML_REL} missing chart version")
-    return version.strip()
-
-
 def parse_argocd_parameters(source: TreeSource) -> dict[str, dict[str, Any]]:
     raw = yaml.safe_load(source.read_text(ARGOCD_SOURCE_REL)) or {}
     params = (raw.get("helm") or {}).get("parameters")
@@ -322,8 +270,21 @@ def parse_argocd_parameters(source: TreeSource) -> dict[str, dict[str, Any]]:
         name = entry["name"]
         if name in parsed:
             raise PreflightError(f"duplicate Argo parameter {name!r} in {ARGOCD_SOURCE_REL}")
+        if "forcestring" in entry and not isinstance(entry["forcestring"], bool):
+            raise PreflightError(
+                f"Argo parameter {name!r} in {ARGOCD_SOURCE_REL} has non-boolean forcestring: "
+                f"{entry['forcestring']!r}"
+            )
         parsed[name] = entry
     return parsed
+
+
+def require_forcestring_true(entry: dict[str, Any], name: str) -> None:
+    if entry.get("forcestring") is not True:
+        raise PreflightError(
+            f"{name} in {ARGOCD_SOURCE_REL} must set forcestring: true (boolean), "
+            f"got {entry.get('forcestring')!r}"
+        )
 
 
 def effective_migration_guard(
@@ -345,90 +306,20 @@ def effective_migration_guard(
     return value, "pin"
 
 
-def set_nested(target: dict[str, Any], dotted_key: str, value: Any) -> None:
-    parts = dotted_key.split(".")
-    cursor = target
-    for part in parts[:-1]:
-        nxt = cursor.get(part)
-        if not isinstance(nxt, dict):
-            nxt = {}
-            cursor[part] = nxt
-        cursor = nxt
-    cursor[parts[-1]] = value
-
-
-def render_with_untt(
-    chart_dir: Path,
-    params: dict[str, dict[str, Any]],
-    untt_binary: Path,
-) -> list[dict[str, Any]]:
-    tests_dir = chart_dir / "tests"
-    tests_dir.mkdir(exist_ok=True)
-    values_refs: list[str] = []
-    demo_values = chart_dir / "values-demo.yaml"
-    if demo_values.is_file():
-        shutil.copy2(demo_values, tests_dir / "values-0-demo.yaml")
-        values_refs.append("values-0-demo.yaml")
-
-    overrides: dict[str, Any] = {}
-    for name, entry in params.items():
-        val = entry.get("value")
-        if entry.get("forcestring"):
-            val = "" if val is None else str(val)
-        set_nested(overrides, name, val)
-    (tests_dir / "values-1-argocd.yaml").write_text(
-        yaml.safe_dump(overrides, sort_keys=False), encoding="utf-8"
-    )
-    values_refs.append("values-1-argocd.yaml")
-
-    # Omit suite["templates"] so helm-unittest loads every template (including
-    # cross-included templates such as templates/serviceradar-config.yaml).
-    suite = {
-        "suite": "demo pin preflight render",
-        "release": {"name": "serviceradar", "namespace": "demo", "upgrade": True},
-        "tests": [
-            {
-                "it": "all",
-                "values": values_refs,
-                "asserts": [{"matchSnapshot": {}}],
-            }
-        ],
-    }
-    (tests_dir / "preflight_render_test.yaml").write_text(json.dumps(suite), encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HELM_")}
-    proc = subprocess.run(
-        [str(untt_binary), str(chart_dir)],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise PreflightError(
-            f"helm-unittest render failed:\n{proc.stdout}\n{proc.stderr}"
-        )
-    snap_file = tests_dir / "__snapshot__" / "preflight_render_test.yaml.snap"
-    raw_snaps = yaml.safe_load(snap_file.read_text(encoding="utf-8")) or {}
-    docs: list[dict[str, Any]] = []
-    for _, doc_yaml in sorted((raw_snaps.get("all") or {}).items()):
-        parsed = yaml.safe_load(doc_yaml)
-        if isinstance(parsed, dict) and parsed.get("kind"):
-            docs.append(parsed)
-    return docs
-
-
 def render_with_helm(
     chart_dir: Path,
     params: dict[str, dict[str, Any]],
-    helm_binary: str,
+    helm_binary: str | None = None,
 ) -> list[dict[str, Any]]:
-    cmd = [helm_binary, "template", "serviceradar", str(chart_dir), "-n", "demo"]
     demo_values = chart_dir / "values-demo.yaml"
-    if demo_values.is_file():
-        cmd.extend(["-f", str(demo_values)])
+    if not demo_values.is_file():
+        raise PreflightError(f"missing required demo values overlay: {VALUES_DEMO_REL}")
+    helm = helm_binary or shutil.which("helm")
+    if not helm:
+        raise PreflightError("no Helm renderer available: install 'helm' or pass --helm-binary")
+    cmd = [helm, "template", "serviceradar", str(chart_dir), "-n", "demo", "-f", str(demo_values)]
     for name, entry in params.items():
-        flag = "--set-string" if entry.get("forcestring") else "--set"
+        flag = "--set-string" if entry.get("forcestring") is True else "--set"
         val = "" if entry.get("value") is None else str(entry.get("value"))
         cmd.extend([flag, f"{name}={val}"])
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
@@ -445,24 +336,11 @@ def render_demo_manifests(
     pr_source: TreeSource,
     pr_params: dict[str, dict[str, Any]],
     *,
-    pinned_services: list[str],
-    untt_binary: Path | None = None,
     helm_binary: str | None = None,
 ) -> list[dict[str, Any]]:
-    _ = pinned_services
     with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as tmp:
         chart_dir = pr_source.materialize_chart(Path(tmp))
-        if untt_binary is not None:
-            return render_with_untt(chart_dir, pr_params, untt_binary)
-        helm = helm_binary or shutil.which("helm")
-        if helm:
-            return render_with_helm(chart_dir, pr_params, helm)
-        env_untt = os.environ.get("SERVICERADAR_HELM_UNITTEST_BINARY")
-        if env_untt:
-            return render_with_untt(chart_dir, pr_params, Path(env_untt).resolve())
-        raise PreflightError(
-            "no Helm renderer available: install 'helm' or set SERVICERADAR_HELM_UNITTEST_BINARY"
-        )
+        return render_with_helm(chart_dir, pr_params, helm_binary=helm_binary)
 
 
 def find_workload(docs: list[dict[str, Any]], kind: str, name: str) -> dict[str, Any]:
@@ -508,32 +386,25 @@ def verify_rendered_wait_migrations(
     return verified
 
 
-def verify_rendered_digests(
+def verify_rendered_core_migrations_job(
     docs: list[dict[str, Any]],
-    pinned_digests: dict[str, str],
+    core_digest: str,
     service_repos: dict[str, str],
-) -> dict[str, list[str]]:
-    checked: dict[str, list[str]] = {}
-    for service, digest in pinned_digests.items():
-        repo = service_repos.get(service)
-        if not repo:
-            raise PreflightError(f"unknown chart service {service!r} in image.digests.*")
-        expected_image = f"{REGISTRY}/{PROTECTED_PROJECT}/{repo}@{digest}"
-        workloads = SERVICE_WORKLOADS.get(service, ())
-        matched_workloads: list[str] = []
-        for kind, name in workloads:
-            doc = find_workload(docs, kind, name)
-            pod_spec = ((doc.get("spec") or {}).get("template") or {}).get("spec") or {}
-            containers = pod_spec.get("containers") or []
-            images = [c.get("image") for c in containers if isinstance(c, dict)]
-            if expected_image not in images:
-                raise PreflightError(
-                    f"{kind}/{name} did not render protected digest {expected_image}; "
-                    f"rendered containers: {images}"
-                )
-            matched_workloads.append(f"{kind}/{name}")
-        checked[service] = matched_workloads
-    return checked
+) -> str:
+    repo = service_repos.get("core")
+    if not repo:
+        raise PreflightError("missing 'core' service mapping in docker/images/image_inventory.bzl")
+    expected_image = f"{REGISTRY}/{PROTECTED_PROJECT}/{repo}@{core_digest}"
+    doc = find_workload(docs, "Job", "serviceradar-core-migrations")
+    pod_spec = ((doc.get("spec") or {}).get("template") or {}).get("spec") or {}
+    containers = pod_spec.get("containers") or []
+    images = [c.get("image") for c in containers if isinstance(c, dict)]
+    if expected_image not in images:
+        raise PreflightError(
+            f"Job/serviceradar-core-migrations did not render pinned core digest {expected_image}; "
+            f"rendered containers: {images}"
+        )
+    return expected_image
 
 
 def run_preflight(
@@ -544,7 +415,6 @@ def run_preflight(
     pr_source: TreeSource,
     expected_commit: str | None = None,
     require_services: list[str] = (),
-    untt_binary: Path | None = None,
     helm_binary: str | None = None,
 ) -> dict[str, Any]:
     receipt_sha, receipt_digests = parse_promotion_receipt(
@@ -564,21 +434,21 @@ def run_preflight(
 
     service_repos = parse_service_repositories(reviewed_source.read_text(IMAGE_INVENTORY_REL))
 
-    base_chart_ver = chart_version(base_source)
-    pr_chart_ver = chart_version(pr_source)
-    if pr_chart_ver != base_chart_ver:
+    if pr_source.read_text(CHART_YAML_REL) != base_source.read_text(CHART_YAML_REL):
         raise PreflightError(
-            f"digest-pin PR must preserve Chart.yaml version {base_chart_ver!r}, got {pr_chart_ver!r}"
+            f"digest-pin PR must not modify {CHART_YAML_REL}"
+        )
+
+    base_values_text = base_source.read_text(VALUES_REL)
+    pr_values_text = pr_source.read_text(VALUES_REL)
+    if pr_values_text != base_values_text:
+        raise PreflightError(
+            f"digest-pin PR must not modify {VALUES_REL}; pin core.migrations.expectedVersion "
+            f"in {ARGOCD_SOURCE_REL} instead"
         )
 
     base_chart_default = chart_expected_version(base_source)
     pr_chart_default = chart_expected_version(pr_source)
-    if pr_chart_default != base_chart_default:
-        raise PreflightError(
-            f"digest-pin PR must not modify helm/serviceradar/values.yaml expectedVersion "
-            f"({base_chart_default!r} -> {pr_chart_default!r}); pin core.migrations.expectedVersion "
-            f"in {ARGOCD_SOURCE_REL} instead"
-        )
 
     base_params = parse_argocd_parameters(base_source)
     pr_params = parse_argocd_parameters(pr_source)
@@ -619,7 +489,8 @@ def run_preflight(
             f"from {base_effective} to {pr_effective}"
         )
 
-    if int(reviewed_version) > int(base_effective):
+    advances_schema = int(reviewed_version) > int(base_effective)
+    if advances_schema:
         pin_entry = pr_params.get("core.migrations.expectedVersion")
         if pin_entry is None or pr_effective != reviewed_version:
             raise PreflightError(
@@ -628,19 +499,17 @@ def run_preflight(
                 f"set parameter core.migrations.expectedVersion={reviewed_version!r} with "
                 f"forcestring: true in {ARGOCD_SOURCE_REL}"
             )
-        if not pin_entry.get("forcestring"):
-            raise PreflightError(
-                f"core.migrations.expectedVersion pin in {ARGOCD_SOURCE_REL} must set forcestring: true"
-            )
+        require_forcestring_true(pin_entry, "core.migrations.expectedVersion")
     else:
         if pr_effective != reviewed_version:
             raise PreflightError(
                 f"pin PR effective migration guard {pr_effective} must match reviewed version "
                 f"{reviewed_version}"
             )
-        if pr_guard_source == "pin" and not pr_params["core.migrations.expectedVersion"].get("forcestring"):
-            raise PreflightError(
-                f"core.migrations.expectedVersion pin in {ARGOCD_SOURCE_REL} must set forcestring: true"
+        if pr_guard_source == "pin":
+            require_forcestring_true(
+                pr_params["core.migrations.expectedVersion"],
+                "core.migrations.expectedVersion",
             )
 
     base_digests = {
@@ -660,17 +529,23 @@ def run_preflight(
                 f"digest-pin PR dropped existing digest pin image.digests.{svc}"
             )
 
-    changed_digests: dict[str, str] = {}
+    if "core" not in pr_digests:
+        raise PreflightError(
+            f"required service pin image.digests.core missing from {ARGOCD_SOURCE_REL}"
+        )
+
+    effective_required = set(require_services)
+    if advances_schema:
+        effective_required.add("core")
+
+    verified_digests: dict[str, str] = {}
     for svc, entry in pr_digests.items():
         digest = entry.get("value")
         if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
             raise PreflightError(f"invalid digest value for image.digests.{svc}: {digest!r}")
-        if not entry.get("forcestring"):
-            raise PreflightError(
-                f"image.digests.{svc} in {ARGOCD_SOURCE_REL} must set forcestring: true"
-            )
+        require_forcestring_true(entry, f"image.digests.{svc}")
         base_val = (base_digests.get(svc) or {}).get("value")
-        if digest != base_val or svc in require_services:
+        if digest != base_val or svc in effective_required:
             repo = service_repos.get(svc)
             if not repo:
                 raise PreflightError(
@@ -686,9 +561,9 @@ def run_preflight(
                     f"image.digests.{svc} ({digest}) does not match promoted digest "
                     f"{expected_digest} for {repo}"
                 )
-            changed_digests[svc] = digest
+            verified_digests[svc] = digest
 
-    for svc in require_services:
+    for svc in sorted(effective_required):
         if svc not in pr_digests:
             raise PreflightError(
                 f"required service pin image.digests.{svc} missing from {ARGOCD_SOURCE_REL}"
@@ -697,12 +572,14 @@ def run_preflight(
     docs = render_demo_manifests(
         pr_source,
         pr_params,
-        pinned_services=sorted(changed_digests),
-        untt_binary=untt_binary,
         helm_binary=helm_binary,
     )
     rendered_waits = verify_rendered_wait_migrations(docs, reviewed_version)
-    rendered_workloads = verify_rendered_digests(docs, changed_digests, service_repos)
+    core_migrations_image = verify_rendered_core_migrations_job(
+        docs,
+        pr_digests["core"]["value"],
+        service_repos,
+    )
 
     return {
         "reviewed_commit": receipt_sha,
@@ -711,9 +588,9 @@ def run_preflight(
         "base_guard_source": base_guard_source,
         "pr_effective_guard": pr_effective,
         "pr_guard_source": pr_guard_source,
-        "verified_digests": changed_digests,
+        "verified_digests": verified_digests,
         "rendered_wait_migrations": rendered_waits,
-        "rendered_workloads": rendered_workloads,
+        "rendered_core_migrations_job": core_migrations_image,
     }
 
 
@@ -734,15 +611,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Deployment branch git ref before the pin PR (default: origin/demo/prod-release).",
     )
     parser.add_argument(
-        "--pr-ref",
-        default=None,
-        help="Optional git ref of the candidate pin PR (defaults to reading --pr-dir / --repo worktree).",
-    )
-    parser.add_argument(
         "--pr-dir",
         type=Path,
         default=None,
-        help="Working directory of the candidate pin PR (defaults to --repo when --pr-ref is omitted).",
+        help="Working directory of the candidate pin PR (defaults to --repo).",
     )
     parser.add_argument(
         "--require-service",
@@ -751,7 +623,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Chart service key (e.g. core, webNg, agent) that must be pinned to the receipt digest.",
     )
     parser.add_argument("--helm-binary", default=None, help="Explicit path to helm binary.")
-    parser.add_argument("--untt-binary", type=Path, default=None, help="Explicit path to helm-unittest untt binary.")
     args = parser.parse_args(argv)
 
     try:
@@ -763,10 +634,7 @@ def main(argv: list[str] | None = None) -> int:
         repo = args.repo.resolve()
         reviewed_source = TreeSource(repo=repo, ref=receipt_sha)
         base_source = TreeSource(repo=repo, ref=args.base_ref)
-        if args.pr_ref is not None:
-            pr_source = TreeSource(repo=repo, ref=args.pr_ref)
-        else:
-            pr_source = TreeSource(directory=(args.pr_dir or repo))
+        pr_source = TreeSource(directory=(args.pr_dir or repo))
 
         summary = run_preflight(
             receipt_data=receipt_data,
@@ -775,7 +643,6 @@ def main(argv: list[str] | None = None) -> int:
             pr_source=pr_source,
             expected_commit=args.reviewed_commit,
             require_services=args.require_service,
-            untt_binary=args.untt_binary,
             helm_binary=args.helm_binary,
         )
     except (PreflightError, OSError, json.JSONDecodeError, yaml.YAMLError) as exc:
