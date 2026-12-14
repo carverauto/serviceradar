@@ -83,12 +83,45 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
     assert controls |> Enum.at(1) |> LazyHTML.attribute("disabled") == [""]
   end
 
-  test "the CVE detail states the fix of every affected package" do
+  test "the CVE detail states the fix of every affected package and what any of them says of the CVE" do
+    cli =
+      assessment(%{
+        id: "assessment-2",
+        endpoint_package_ref: "package-2",
+        package_name: "starling-cli",
+        fixed_version: nil,
+        severity: "critical",
+        cvss_score: 9.8,
+        kev: true,
+        exploit_available: true
+      })
+
     [cve] =
-      EndpointInventoryFindings.by_cve([
-        assessment(),
-        assessment(%{id: "assessment-2", package_name: "starling-cli", fixed_version: nil})
+      EndpointInventoryFindings.by_cve([assessment(), cli], [
+        %{
+          id: "raw-nvd",
+          endpoint_package_ref: "package-1",
+          cve_id: cli.cve_id,
+          provider: "nvd",
+          advisory: %{title: cli.cve_id, references: ["https://nvd.example.com/starling"]}
+        },
+        %{
+          id: "raw-kev",
+          endpoint_package_ref: "package-2",
+          cve_id: cli.cve_id,
+          provider: "cisa",
+          advisory: %{
+            title: "Starling command injection",
+            description: "Synthetic exploited vulnerability",
+            references: ["https://kev.example.com/starling"],
+            metadata: %{"cwes" => ["CWE-78"]},
+            raw: %{"requiredAction" => "Apply the synthetic update"}
+          }
+        }
       ])
+
+    assert %{id: "assessment-1", package_name: "libstarling-fetch3", fixed_version: "3.2.1-1ubuntu7.6"} = cve.primary
+    assert %{kev: true, exploit_available: true, severity: "critical", cvss_score: 9.8} = cve.primary
 
     html =
       render_component(&EndpointInventoryComponents.endpoint_inventory_match_modal/1,
@@ -103,6 +136,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
       |> Enum.map(&(&1 |> LazyHTML.text() |> String.split()))
 
     assert html =~ "CVE-2099-424201"
+
+    for text <- [
+          "Starling command injection",
+          "Synthetic exploited vulnerability",
+          "Apply the synthetic update",
+          "CWE-78",
+          "https://nvd.example.com/starling",
+          "https://kev.example.com/starling"
+        ],
+        do: assert(html =~ text)
 
     assert rows == [
              ["libstarling-fetch3", "3.2.1-1ubuntu7.4", "3.2.1-1ubuntu7.6"],

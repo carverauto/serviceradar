@@ -83,13 +83,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
   one gives the last one.
   """
   def load_vulnerabilities(scope, device_uid, opts \\ []) do
-    summary = DeviceVulnerabilityCves.summary(device_uid)
+    summary = DeviceVulnerabilityCves.summary(scope, device_uid)
     view = Keyword.get(opts, :view) || first_view(summary)
     search = clean(Keyword.get(opts, :search))
     page = page_number(opts)
 
     %{cve_ids: cve_ids, total: total} =
-      DeviceVulnerabilityCves.page(device_uid, view,
+      DeviceVulnerabilityCves.page(scope, device_uid, view,
         limit: @default_page_size,
         offset: (page - 1) * @default_page_size,
         search: search
@@ -178,7 +178,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
 
   @doc """
   Loads the bounded raw match/advisory enrichment of one CVE, for the packages
-  of a device that `assessments` name.
+  of a device that `assessments` name. Includes resolved matches, which are the
+  ones a CVE in the history has.
   """
   def load_supporting_matches(scope, [%{} = assessment | _] = assessments) do
     device_uid = field(assessment, :device_uid)
@@ -192,8 +193,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
 
     if is_binary(device_uid) and is_binary(cve_id) and package_refs != [] do
       EndpointVulnerabilityMatch
-      |> Ash.Query.for_read(:current_by_device, %{device_uid: device_uid}, scope: scope)
-      |> Ash.Query.filter(cve_id == ^cve_id and endpoint_package_ref in ^package_refs)
+      |> Ash.Query.for_read(:read, %{}, scope: scope)
+      |> Ash.Query.filter(device_uid == ^device_uid and cve_id == ^cve_id and endpoint_package_ref in ^package_refs)
+      |> Ash.Query.sort(kev: :desc, exploit_available: :desc, cvss_score: :desc, last_seen_at: :desc)
       |> Ash.Query.load(:advisory)
       |> Ash.Query.limit(@match_limit)
       |> Ash.read(scope: scope)
