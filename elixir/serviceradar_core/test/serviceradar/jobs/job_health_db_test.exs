@@ -211,6 +211,22 @@ defmodule ServiceRadar.Jobs.JobHealthDbTest do
     assert List.last(events("job schedule #{key}")) == "background_job_overdue_end"
   end
 
+  test "a run on demand counts as completed for a job that is registered later" do
+    worker = Oban.Worker.to_string(CronWorker)
+    start_supervised!({JobHealthMonitor, oban: [repo: Repo, prefix: "platform", plugins: []]})
+    :ok = JobHealthMonitor.expect(%{worker => @every_five_minutes})
+    :sys.get_state(JobHealthMonitor, 60_000)
+    assert %JobHealth{last_completed_at: nil} = Repo.get!(JobHealth, worker)
+
+    Repo.insert!(CronWorker.new(%{}))
+    Oban.drain_queue(queue: :job_health_test)
+    send(JobHealthMonitor, :record)
+    :sys.get_state(JobHealthMonitor, 60_000)
+
+    assert %JobHealth{schedule: "cron", last_completed_at: %DateTime{}} =
+             Repo.get!(JobHealth, worker)
+  end
+
   test "interruptions that cannot be recorded are counted once, and completions are kept", %{
     name: name
   } do

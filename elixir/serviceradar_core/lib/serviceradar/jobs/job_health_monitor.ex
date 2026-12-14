@@ -59,7 +59,7 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
       @handler_id,
       [[:oban, :job, :stop], [:oban, :job, :exception]],
       &__MODULE__.handle_job/4,
-      %{completed: completed, crontab: crontab}
+      %{completed: completed}
     )
 
     Process.send_after(self(), :record, @record_interval_ms)
@@ -138,10 +138,10 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
     cron =
       case job.meta do
         %{"cron_expr" => expression, "cron_tz" => timezone} -> {expression, timezone}
-        _on_demand -> Map.get(config.crontab, job.worker)
+        _on_demand -> nil
       end
 
-    :ets.insert(config.completed, {job.worker, cron})
+    remember(config.completed, {job.worker, cron})
   end
 
   def handle_job([:oban, :job, :exception], _measurements, metadata, _config) do
@@ -181,12 +181,12 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
   defp record(state) do
     completed =
       for [worker] <- :ets.match(state.completed, {:"$1", :_}), into: %{} do
-        [entry] = :ets.take(state.completed, worker)
-        entry
+        [{worker, cron}] = :ets.take(state.completed, worker)
+        {worker, cron || state.crontab[worker]}
       end
 
     if attempt("record completed jobs", fn -> record_completed(completed) end) == :error do
-      Enum.each(completed, &:ets.insert_new(state.completed, &1))
+      Enum.each(completed, &remember(state.completed, &1))
     end
 
     case attempt("record interrupted jobs", fn -> record_interrupted(state.interrupted) end) do
@@ -194,6 +194,9 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
       :error -> state
     end
   end
+
+  defp remember(table, {_worker, nil} = entry), do: :ets.insert_new(table, entry)
+  defp remember(table, entry), do: :ets.insert(table, entry)
 
   defp record_completed(completed) when completed == %{}, do: :ok
   defp record_completed(completed), do: JobHealth.completed(completed)
