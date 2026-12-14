@@ -112,7 +112,7 @@ one package in the normal package list:
 | --- | --- | --- |
 | Package type and manager | `windows` | `macos` |
 | Namespace | `microsoft` | `apple` |
-| Release | none | major version |
+| Release | none (stored as `all`) | major version |
 | Name | the product, such as `windows-server-2022` | `macos` |
 | Version | full build | macOS version |
 | Example | `pkg:windows/microsoft/windows-server-2022@10.0.20348.5870` | `pkg:macos/apple/macos@26.4` |
@@ -203,13 +203,37 @@ decided.
 ### D7. Windows
 
 The agent reads the Windows product and full build number from the registry and
-reports them as a package (design D3). Microsoft's updates name the fixed build
-per product. A build below it is affected.
+reports them as a package (design D3). The registry calls Windows 11 "Windows 10",
+and annual server releases have the name of the last long-term one, so the
+product is derived from the build.
+
+Microsoft publishes an index of documents, one per month, and each names the
+fixed builds per product and CVE. Windows updates contain all earlier ones, so a
+host that is behind can need any of them. Each run, once a day, reads every
+document in the index, except the release notes of Azure Linux, which has its own
+source. Documents are downloaded and reduced two at a time, so neither the disk
+nor the memory holds all of them. A document on another host than the index, an
+index with further pages, or a document that cannot be read fails the run.
+
+Architectures and Server Core have the same builds and are one product. The
+records have no release; they are stored under the release `all`, because the
+lookup key needs a value.
+
+A build below the fixed one is affected. Builds are compared only when they
+belong to the same Windows release, that is when all but the last number agree.
+One CVE can have several fixed builds for a product:
+
+- the servicing stack update and the monthly update are both needed, so the
+  highest build counts;
+- a hotpatch has the same fixes as the monthly update and a lower build, and a
+  host on hotpatches never reaches the monthly build, so the hotpatch build
+  counts. A host between the two builds is then seen as fixed.
 
 Updates without a fixed build, and products other than Windows itself, are not
-decided here. Third-party Windows programs are decided by NVD, which is confirmed
-directly because no distribution changes their version. That feed needs a
-credential, so they are checked only when the operator has configured it.
+decided here; each run logs how many there were. Third-party Windows programs are
+decided by NVD, which is confirmed directly because no distribution changes their
+version. That feed needs a credential, so they are checked only when the operator
+has configured it. The agent does not report them yet.
 
 ### D8. macOS
 
@@ -219,7 +243,8 @@ macOS version the CVEs that this version fixed, from Apple's security notes. It
 needs no credential.
 
 Records have the same identity as the macOS package (design D3). A host below the
-version that fixed a CVE in its major version is affected. A major version that
+version that fixed a CVE in its major version is affected. When several versions
+of a major version list the CVE, the last one counts. A major version that
 no longer gets updates is compared with its own last releases.
 
 The agent reports three things:
@@ -228,14 +253,24 @@ The agent reports three things:
 - Homebrew packages with their upstream version, without the `_N` revision that
   Homebrew adds;
 - applications in `/Applications` and the users' application folders, with
-  bundle identifier and version.
+  bundle identifier and version. The folder is reported only when
+  `collect_paths` is on.
 
 Homebrew packages and applications are decided by NVD, and only when the
 scanner's own product mapping knows their NVD product. A name alone is not
 enough evidence to confirm a finding. Core guesses an NVD product from a few
 package names, such as `curl` and `openssl`; such a guess gives a candidate at
-most. The NVD feed needs a credential, so they
+most. The agent has no product mapping yet, so today every such finding is a
+candidate. The NVD feed needs a credential, so they
 are checked only when the operator has configured it.
+
+**The agent is the scanner on macOS and Windows.** The scanner add-on is a
+systemd service and runs on Linux only. The agent already has an inventory runner
+with a cadence and a cache, used for a scan on request. On macOS and Windows it
+now also runs on its own, once its configuration enables the inventory, which is
+the default. The result takes the same way as an add-on's: spool, signed edge
+record, core. The platform decides the sources, because the server's
+configuration lists Linux package databases for every agent.
 
 ### D9. Linux kernel
 

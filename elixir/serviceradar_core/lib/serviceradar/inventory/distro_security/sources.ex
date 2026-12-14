@@ -1,7 +1,7 @@
 defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
   @moduledoc """
-  The distribution feeds: where each one is downloaded, which module reads it,
-  and which packages it decides for.
+  The feeds of the distributions, Windows and macOS: where each one is
+  downloaded, which module reads it, and which packages it decides for.
 
   A source's data applies only to packages of its own package type and
   namespace, read from the package manager's database. This table is the only
@@ -10,9 +10,11 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
   """
 
   alias ServiceRadar.Inventory.DistroSecurity.DebianTracker
+  alias ServiceRadar.Inventory.DistroSecurity.MicrosoftUpdates
   alias ServiceRadar.Inventory.DistroSecurity.OsvArchive
   alias ServiceRadar.Inventory.DistroSecurity.Releases
   alias ServiceRadar.Inventory.DistroSecurity.Rules
+  alias ServiceRadar.Inventory.DistroSecurity.SofaFeed
 
   @enforce_keys [
     :provider,
@@ -27,12 +29,14 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
     :package_names,
     :rules
   ]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [layout: :file, refresh_interval_seconds: 21_600]
 
   @typedoc """
   `namespace` is the distribution the records are stored under.
   `package_names` tells whether the source lists the packages that are installed
   (`:binary`) or the source packages they were built from (`:source`).
+  `layout` tells whether the address has all data (`:file`) or an index of
+  documents that the reader names (`:index`).
   """
   @type t :: %__MODULE__{
           provider: String.t(),
@@ -45,7 +49,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
           namespace: String.t(),
           package_manager: String.t(),
           package_names: :binary | :source,
-          rules: module()
+          rules: module(),
+          layout: :file | :index,
+          refresh_interval_seconds: pos_integer()
         }
 
   @typedoc "The namespace, release and package name of a stored record."
@@ -79,6 +85,36 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
         | package_type: "apk",
           package_manager: "apk",
           rules: Rules.Apk
+      },
+      %__MODULE__{
+        provider: "microsoft",
+        feed_key: "microsoft-security-updates",
+        display_name: "Microsoft Security Update Guide",
+        url: "https://api.msrc.microsoft.com/cvrf/v3.0/updates",
+        reader: MicrosoftUpdates,
+        authority: "Microsoft Security Update Guide",
+        package_type: "windows",
+        namespace: "microsoft",
+        package_manager: "windows",
+        package_names: :binary,
+        rules: Rules.Windows,
+        layout: :index,
+        # Each run downloads every document since 2016. Microsoft revises about
+        # ten of them a day.
+        refresh_interval_seconds: 86_400
+      },
+      %__MODULE__{
+        provider: "sofa",
+        feed_key: "sofa-macos",
+        display_name: "SOFA macOS Security Releases",
+        url: "https://sofafeed.macadmins.io/v2/macos_data_feed.json",
+        reader: SofaFeed,
+        authority: "SOFA macOS Security Releases",
+        package_type: "macos",
+        namespace: "apple",
+        package_manager: "macos",
+        package_names: :binary,
+        rules: Rules.MacOS
       }
     ]
   end

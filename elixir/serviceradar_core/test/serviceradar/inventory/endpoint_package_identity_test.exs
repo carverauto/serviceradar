@@ -238,6 +238,20 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
     end
   end
 
+  test "Windows and macOS are named by their own PURL and agree with the system" do
+    for {purl, os} <- [
+          {"pkg:windows/microsoft/windows-11-24h2@10.0.26100.1",
+           %{"id" => "windows", "version_id" => "10.0.26100.1"}},
+          {"pkg:macos/apple/macos@98.4", %{"id" => "macos", "version_id" => "98.4"}}
+        ] do
+      assert %{authority: :qualified_purl, conflicts: []} =
+               EndpointPackageIdentity.from_package(%{purl: purl}, os)
+    end
+
+    assert %{authority: :purl} =
+             EndpointPackageIdentity.from_package(%{purl: "pkg:macos/apple/macos"}, nil)
+  end
+
   test "does not grant Ubuntu distro authority to a cross-ecosystem PURL" do
     package = %{
       purl: "pkg:rpm/ubuntu/example-agent@42.0?arch=x86_64&distro=noble",

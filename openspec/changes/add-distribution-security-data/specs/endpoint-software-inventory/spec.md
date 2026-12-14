@@ -17,7 +17,8 @@ product guessed from a package name alone SHALL NOT confirm anything.
 
 The Windows and macOS agents SHALL report the operating system as one package in
 the package list, with the product as name and the full build or macOS version as
-version. It SHALL be matched like any other package.
+version. It SHALL be matched like any other package. These agents SHALL scan on
+their own, without an add-on or a profile, when the inventory is enabled.
 
 #### Scenario: Installed version is below the fix
 
@@ -145,6 +146,13 @@ version. It SHALL be matched like any other package.
 - **WHEN** matching runs
 - **THEN** the assessment SHALL be confirmed with disposition `affected` and that fixed build
 
+#### Scenario: Windows host receives hotpatches
+
+- **GIVEN** a CVE for which Microsoft lists a monthly update and a hotpatch with a lower build
+- **AND** a host whose build is the one of the hotpatch
+- **WHEN** matching runs
+- **THEN** the host SHALL NOT be reported as affected
+
 ### Requirement: The Running Linux Kernel Is Checked
 
 The Linux agent SHALL report the running kernel release with every scan report,
@@ -240,6 +248,9 @@ applications. The matcher SHALL decide the macOS version with the SOFA feed, by
 comparing it with the versions that fixed a CVE in the installed major version.
 Homebrew packages and applications SHALL be decided with NVD, and only when the
 scanner's product mapping names their NVD product.
+
+The agent SHALL report the folder of an application only when `collect_paths` is
+on, because it can contain a user's name.
 
 #### Scenario: NVD product is guessed from the name
 
