@@ -29,8 +29,8 @@ func pkg(name, version string) Package {
 	return Package{Name: name, Version: version, Arch: "amd64", Manager: PackageSourceDpkg}
 }
 
-func library(name, version string, paths ...string) Package {
-	return Package{Name: name, Version: version, Manager: "npm", Paths: paths}
+func library(paths ...string) Package {
+	return Package{Name: "example-left-pad", Version: "1.0.0", Manager: "npm", Paths: paths}
 }
 
 func TestComputePackageSetDeltaAddRemoveChange(t *testing.T) {
@@ -39,14 +39,14 @@ func TestComputePackageSetDeltaAddRemoveChange(t *testing.T) {
 		pkg(deltaTestPkgCurl, "7.80"),
 		pkg("openssl", "3.0"),
 		pkg("linux-image", "6.1.1"),
-		library("example-left-pad", "1.0.0", "/srv/one"),
+		library("/srv/one"),
 	}
 	current := []Package{
-		pkg("bash", "5.1"),                                           // unchanged
-		pkg(deltaTestPkgCurl, "7.81"),                                // takes the place of 7.80
-		pkg("linux-image", "6.1.1"),                                  // unchanged
-		pkg("linux-image", "6.1.2"),                                  // installed next to 6.1.1
-		library("example-left-pad", "1.0.0", "/srv/one", "/srv/two"), // also found elsewhere
+		pkg("bash", "5.1"),              // unchanged
+		pkg(deltaTestPkgCurl, "7.81"),   // takes the place of 7.80
+		pkg("linux-image", "6.1.1"),     // unchanged
+		pkg("linux-image", "6.1.2"),     // installed next to 6.1.1
+		library("/srv/one", "/srv/two"), // also found elsewhere
 		// openssl removed
 	}
 
@@ -63,7 +63,7 @@ func TestComputePackageSetDeltaAddRemoveChange(t *testing.T) {
 	if !reflect.DeepEqual(delta.Removed, removed) {
 		t.Fatalf("removed = %#v, want %#v", delta.Removed, removed)
 	}
-	changed := []Package{library("example-left-pad", "1.0.0", "/srv/one", "/srv/two")}
+	changed := []Package{library("/srv/one", "/srv/two")}
 	if !reflect.DeepEqual(delta.Changed, changed) {
 		t.Fatalf("changed = %#v, want %#v", delta.Changed, changed)
 	}
