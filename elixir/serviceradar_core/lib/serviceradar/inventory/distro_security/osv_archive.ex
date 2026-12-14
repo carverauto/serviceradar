@@ -52,7 +52,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchive do
   defp read_member(name, content, result, namespace) do
     # The strings that are kept must not keep the whole advisory in memory.
     case Jason.decode(content, strings: :copy) do
-      {:ok, %{"id" => _id, "affected" => affected} = advisory} when is_list(affected) ->
+      {:ok, %{"id" => _id} = advisory} ->
         read_advisory(advisory, result, namespace)
 
       _other ->
@@ -60,17 +60,20 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchive do
     end
   end
 
-  defp read_advisory(%{"withdrawn" => _time}, result, _namespace), do: result
+  defp read_advisory(%{"withdrawn" => time}, result, _namespace)
+       when is_binary(time) and time != "", do: result
 
   defp read_advisory(advisory, result, namespace) do
+    all_affected = list(advisory, "affected")
+
     case cves(advisory) do
       [] ->
         Map.update!(result, :skipped_without_cve, &(&1 + 1))
 
       cves ->
         ranges =
-          for affected <- advisory["affected"],
-              {release, minor} <- List.wrap(listed(affected, namespace)),
+          for affected <- all_affected || throw(invalid_advisory(advisory)),
+              {release, minor} <- List.wrap(listed(affected, namespace, advisory["id"])),
               {package_name, range} <- ranges(affected, advisory["id"]),
               not Regex.match?(@debug_package, package_name),
               uniq: true,
@@ -88,13 +91,25 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchive do
 
   defp cves(advisory) do
     ["aliases", "upstream", "related"]
-    |> Enum.flat_map(&Map.get(advisory, &1, []))
-    |> Enum.filter(&Regex.match?(@cve, &1))
+    |> Enum.flat_map(&(list(advisory, &1) || []))
+    |> Enum.concat([advisory["id"]])
+    |> Enum.filter(&(is_binary(&1) and Regex.match?(@cve, &1)))
     |> Enum.uniq()
   end
 
-  defp listed(%{"package" => %{"ecosystem" => ecosystem}}, namespace),
-    do: Releases.listed(namespace, ecosystem)
+  # A list is optional in the OSV format, and null means the same as missing.
+  defp list(advisory, key) do
+    case advisory[key] do
+      list when is_list(list) or is_nil(list) -> list
+      _other -> throw(invalid_advisory(advisory))
+    end
+  end
+
+  defp listed(%{"package" => %{"ecosystem" => ecosystem}}, namespace, _id)
+       when is_binary(ecosystem), do: Releases.listed(namespace, ecosystem)
+
+  defp listed(%{}, _namespace, _id), do: nil
+  defp listed(_affected, _namespace, id), do: throw({:invalid_export, {:affected, id}})
 
   # SUSE names the source package and lists the packages built from it.
   defp ranges(%{"ecosystem_specific" => %{"binaries" => binaries}}, _id) when is_list(binaries) do
@@ -102,27 +117,39 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchive do
   end
 
   defp ranges(%{"package" => %{"name" => name}, "ranges" => [_ | _] = ranges}, id) do
-    Enum.map(ranges, fn %{"events" => events} ->
-      {name, range(Enum.flat_map(events, &Map.to_list/1)) || throw(invalid_range(id, name))}
+    Enum.flat_map(ranges, fn range ->
+      with %{"events" => [_ | _] = events} <- range,
+           true <- Enum.all?(events, &is_map/1),
+           [_ | _] = pairs <- events |> Enum.flat_map(&Map.to_list/1) |> pairs([]) do
+        Enum.map(pairs, &{name, &1})
+      else
+        _unknown -> throw({:invalid_export, {:range, id, name}})
+      end
     end)
   end
 
   defp ranges(_affected, id), do: throw({:invalid_export, {:affected, id}})
 
-  defp range([{"introduced", introduced}]), do: introduced(introduced)
+  # One range may list several vulnerable spans. Only the last one can be open.
+  defp pairs([], done), do: done
 
-  defp range([{"introduced", introduced}, {"fixed", version}]),
-    do: introduced |> introduced() |> Map.put(:fixed, version)
+  defp pairs([{"introduced", introduced}], done) when is_binary(introduced),
+    do: [introduced(introduced) | done]
 
-  defp range([{"introduced", introduced}, {"last_affected", version}]),
-    do: introduced |> introduced() |> Map.put(:last_affected, version)
+  defp pairs([{"introduced", introduced}, {"fixed", version} | rest], done)
+       when is_binary(introduced) and is_binary(version),
+       do: pairs(rest, [Map.put(introduced(introduced), :fixed, version) | done])
 
-  defp range(_events), do: nil
+  defp pairs([{"introduced", introduced}, {"last_affected", version} | rest], done)
+       when is_binary(introduced) and is_binary(version),
+       do: pairs(rest, [Map.put(introduced(introduced), :last_affected, version) | done])
+
+  defp pairs(_events, _done), do: nil
 
   defp introduced("0"), do: %{}
   defp introduced(version), do: %{introduced: version}
 
-  defp invalid_range(id, name), do: {:invalid_export, {:range, id, name}}
+  defp invalid_advisory(advisory), do: {:invalid_export, {:advisory, advisory["id"]}}
 
   defp record({{release, package_name}, ranges}, namespace) do
     entries =

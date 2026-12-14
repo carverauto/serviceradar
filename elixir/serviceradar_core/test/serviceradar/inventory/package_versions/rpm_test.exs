@@ -64,6 +64,13 @@ defmodule ServiceRadar.Inventory.PackageVersions.RpmTest do
     assert {:error, :invalid_version} = Rpm.compare(nil, "1.0")
   end
 
+  test "there is no newest version among text that is not a version" do
+    assert {:ok, "1:1.0-1"} = Rpm.newest(["2.0-1", "1:1.0-1", "1.5-1"])
+
+    for versions <- [["not a version", "1.0-1"], ["1.0-1", "not a version"], ["1.0-1", nil]],
+        do: assert({:error, :invalid_version} = Rpm.newest(versions))
+  end
+
   defp reverse(:lt), do: :gt
   defp reverse(:gt), do: :lt
   defp reverse(:eq), do: :eq

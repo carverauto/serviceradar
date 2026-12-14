@@ -140,6 +140,52 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchiveTest do
     assert range == %{}
   end
 
+  test "an advisory with several vulnerable spans has a range for each", %{tmp_dir: tmp_dir} do
+    events = [
+      %{"introduced" => "0"},
+      %{"fixed" => "1.21.5-1"},
+      %{"introduced" => "1.22.0"},
+      %{"last_affected" => "1.22.3-1"},
+      %{"introduced" => "1.23.0"}
+    ]
+
+    advisories = [
+      %{
+        "upstream" => ["CVE-2099-0001"],
+        "affected" => [affected("Azure Linux:3", "starforge", events)]
+      }
+    ]
+
+    assert {records, 0} = records!(tmp_dir, advisories, "azurelinux")
+    assert [%{"ranges" => ranges}] = records[{"3", "starforge"}]
+
+    assert Enum.sort(ranges) ==
+             Enum.sort([
+               %{"fixed" => "1.21.5-1"},
+               %{"introduced" => "1.22.0", "last_affected" => "1.22.3-1"},
+               %{"introduced" => "1.23.0"}
+             ])
+  end
+
+  # Oracle: https://ossf.github.io/osv-schema/ makes these fields optional.
+  test "fields an advisory may leave out do not stop the run", %{tmp_dir: tmp_dir} do
+    starforge = affected("AlmaLinux:9", "starforge", fixed("1.0-2.el9"))
+
+    advisories = [
+      %{"upstream" => ["CVE-2099-0002"], "withdrawn" => "2099-01-01T00:00:00Z"},
+      %{"summary" => "A bug fix without packages"},
+      %{
+        "id" => "CVE-2099-0001",
+        "aliases" => nil,
+        "withdrawn" => nil,
+        "affected" => [%{"versions" => ["1.0"]}, starforge]
+      }
+    ]
+
+    assert {records, 1} = records!(tmp_dir, advisories, "almalinux")
+    assert [%{"cve" => "CVE-2099-0001"}] = records[{"9", "starforge"}]
+  end
+
   test "withdrawn advisories and bug fixes are left out", %{tmp_dir: tmp_dir} do
     starforge = [affected("AlmaLinux:9", "starforge", fixed("1.0-2.el9"))]
 
@@ -165,7 +211,18 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchiveTest do
 
     unknown_range = put_in(valid, ["affected"], [affected("AlmaLinux:9", "starforge", [])])
 
-    for advisories <- [[valid, "{"], [valid, "[]"], [valid, unknown_range], []] do
+    no_events = update_in(valid, ["affected", Access.at(0)], &Map.put(&1, "ranges", [%{}]))
+
+    two_starts =
+      put_in(valid, ["affected"], [
+        affected("AlmaLinux:9", "starforge", [%{"introduced" => "0"} | fixed("1.0-2.el9")])
+      ])
+
+    unknown =
+      [unknown_range, no_events, two_starts, Map.delete(valid, "affected")] ++
+        [%{valid | "upstream" => "CVE-2099-0001"}, %{valid | "affected" => ["starforge"]}]
+
+    for advisories <- [[], [valid, "{"], [valid, "[]"] | Enum.map(unknown, &[valid, &1])] do
       assert {:error, {:invalid_export, _reason}} =
                OsvArchive.read_file(archive!(tmp_dir, advisories), "almalinux")
     end
@@ -195,5 +252,82 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchiveTest do
     <<head::binary-size(100), _::binary-size(20), rest::binary>> = content
     File.write!(path, head <> :binary.copy(<<255>>, 20) <> rest)
     assert {:error, {:invalid_export, _reason}} = OsvArchive.read_file(path, "almalinux")
+  end
+
+  # Oracle: the zip format (APPNOTE.TXT 4.3.7, 4.3.9, 4.4.4). With flag bit 3 the
+  # header has no checksum and a data descriptor after the content has it.
+  test "a changed version in an intact document is rejected", %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "all.zip")
+
+    content =
+      encode(%{
+        "upstream" => ["CVE-2099-0001"],
+        "affected" => [affected("AlmaLinux:9", "starforge", fixed("1.0-2.el9"))]
+      })
+
+    {:ok, {_name, stored}} =
+      :zip.create(~c"all.zip", [{~c"FIXTURE.json", content}], [:memory, {:compress, []}])
+
+    changed = &String.replace(&1, "1.0-2.el9", "1.0-1.el9")
+
+    for archive <- [stored, with_data_descriptor(stored, content)] do
+      File.write!(path, archive)
+      assert {:ok, %{records: [_starforge]}} = OsvArchive.read_file(path, "almalinux")
+
+      File.write!(path, changed.(archive))
+      assert {:error, {:invalid_export, _reason}} = OsvArchive.read_file(path, "almalinux")
+    end
+  end
+
+  defp with_data_descriptor(stored, content) do
+    [header, rest] = String.split(stored, content)
+
+    <<signature::binary-size(6), _flags::16, method_and_time::binary-size(6),
+      _crc_and_sizes::binary-size(12), names::binary>> = header
+
+    header = <<signature::binary, 8::16-little, method_and_time::binary, 0::96, names::binary>>
+    size = byte_size(content)
+
+    descriptor =
+      <<"PK", 7, 8, :erlang.crc32(content)::32-little, size::32-little, size::32-little>>
+
+    # The end record is 22 bytes; its offset of the central directory is at byte 16.
+    directory_size = byte_size(rest) - 22
+
+    <<directory::binary-size(directory_size), ends::binary-size(16), offset::32-little,
+      comment::16>> = rest
+
+    <<header::binary, content::binary, descriptor::binary, directory::binary, ends::binary,
+      offset + byte_size(descriptor)::32-little, comment::16>>
+  end
+
+  test "a member that inflates to more than it states is not read into memory",
+       %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "all.zip")
+    inflated_bytes = 200 * 1_048_576
+
+    members = [{~c"FIXTURE.json", :binary.copy(<<0>>, inflated_bytes)}]
+    {:ok, {_name, archive}} = :zip.create(~c"all.zip", members, [:memory])
+
+    File.write!(
+      path,
+      :binary.replace(archive, <<inflated_bytes::32-little>>, <<100::32-little>>, [:global])
+    )
+
+    {reader, monitor} =
+      :erlang.spawn_opt(
+        fn -> exit({:read, OsvArchive.read_file(path, "almalinux")}) end,
+        [
+          :monitor,
+          max_heap_size: %{
+            size: div(32 * 1_048_576, :erlang.system_info(:wordsize)),
+            include_shared_binaries: true,
+            error_logger: false
+          }
+        ]
+      )
+
+    assert_receive {:DOWN, ^monitor, :process, ^reader, result}, 10_000
+    assert {:read, {:error, {:invalid_export, _reason}}} = result
   end
 end

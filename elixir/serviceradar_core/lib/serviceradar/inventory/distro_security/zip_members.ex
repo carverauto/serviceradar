@@ -7,6 +7,8 @@ defmodule ServiceRadar.Inventory.DistroSecurity.ZipMembers do
   a second per run. The listing of the archive still comes from `:zip`.
   """
 
+  import Bitwise, only: [&&&: 2]
+
   require Record
 
   Record.defrecordp(:zip_file, Record.extract(:zip_file, from_lib: "stdlib/include/zip.hrl"))
@@ -15,12 +17,15 @@ defmodule ServiceRadar.Inventory.DistroSecurity.ZipMembers do
   @stored 0
   @deflated 8
   @raw_deflate_window_bits -15
+  # Flag bit 3: the checksum is written after the data, not before it.
+  @data_descriptor 0b1000
 
   @doc """
   Calls `fun` with the name and content of every member, and the accumulator.
 
-  A member that is larger than `max_bytes`, or that cannot be read completely,
-  stops the run with an error.
+  A member that is larger than `max_bytes`, that cannot be read completely, or
+  whose content does not have the stated size and checksum stops the run with an
+  error.
   """
   @spec reduce(Path.t(), pos_integer(), acc, (String.t(), binary(), acc -> acc)) ::
           {:ok, acc} | {:error, term()}
@@ -48,13 +53,18 @@ defmodule ServiceRadar.Inventory.DistroSecurity.ZipMembers do
     offset = zip_file(member, :offset)
     compressed_size = zip_file(member, :comp_size)
 
-    with :ok <- if(size <= max_bytes, do: :ok, else: {:error, {:too_large, size}}),
+    largest = max(size, compressed_size)
+
+    with :ok <- if(largest <= max_bytes, do: :ok, else: {:error, {:too_large, largest}}),
          {:ok,
-          <<"PK", 3, 4, _::32, method::16-little, _::128, name::16-little, extra::16-little>>} <-
+          <<"PK", 3, 4, _::16, flags::16-little, method::16-little, _::32, crc::32-little, _::64,
+            name::16-little, extra::16-little>>} <-
            :file.pread(file, offset, @local_header_bytes),
-         {:ok, data} <-
-           :file.pread(file, offset + @local_header_bytes + name + extra, compressed_size),
-         {:ok, content} when byte_size(content) == size <- inflate(method, data) do
+         data_offset = offset + @local_header_bytes + name + extra,
+         {:ok, data} <- :file.pread(file, data_offset, compressed_size),
+         {:ok, crc} <- checksum(flags, crc, file, data_offset + compressed_size),
+         {:ok, content} when byte_size(content) == size <- inflate(method, data, size),
+         ^crc <- :erlang.crc32(content) do
       {:ok, content}
     else
       {:error, reason} -> {:error, reason}
@@ -62,16 +72,29 @@ defmodule ServiceRadar.Inventory.DistroSecurity.ZipMembers do
     end
   end
 
-  defp inflate(@stored, data), do: {:ok, data}
+  defp checksum(flags, crc, _file, _offset) when (flags &&& @data_descriptor) == 0,
+    do: {:ok, crc}
 
-  defp inflate(@deflated, data) do
+  defp checksum(_flags, _crc, file, offset) do
+    case :file.pread(file, offset, 8) do
+      {:ok, <<"PK", 7, 8, crc::32-little>>} -> {:ok, crc}
+      {:ok, <<crc::32-little, _::32>>} -> {:ok, crc}
+      _cut_off -> {:error, :damaged}
+    end
+  end
+
+  defp inflate(@stored, data, _size), do: {:ok, data}
+
+  defp inflate(@deflated, data, size) do
     stream = :zlib.open()
 
     try do
       :ok = :zlib.inflateInit(stream, @raw_deflate_window_bits)
-      content = stream |> :zlib.inflate(data) |> IO.iodata_to_binary()
-      :ok = :zlib.inflateEnd(stream)
-      {:ok, content}
+
+      with {:ok, content} <- inflate_up_to(size, stream, data, []) do
+        :ok = :zlib.inflateEnd(stream)
+        {:ok, content}
+      end
     rescue
       ErlangError -> {:error, :damaged}
     after
@@ -79,5 +102,17 @@ defmodule ServiceRadar.Inventory.DistroSecurity.ZipMembers do
     end
   end
 
-  defp inflate(method, _data), do: {:error, {:unsupported_compression, method}}
+  defp inflate(method, _data, _size), do: {:error, {:unsupported_compression, method}}
+
+  # The stated size is not proof: a few kilobytes can inflate to gigabytes.
+  defp inflate_up_to(left, stream, data, inflated) do
+    {state, output} = :zlib.safeInflate(stream, data)
+    left = left - IO.iodata_length(output)
+
+    case state do
+      _any when left < 0 -> {:error, :damaged}
+      :continue -> inflate_up_to(left, stream, [], [inflated | output])
+      :finished -> {:ok, IO.iodata_to_binary([inflated | output])}
+    end
+  end
 end

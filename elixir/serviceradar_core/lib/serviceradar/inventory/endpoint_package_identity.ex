@@ -118,9 +118,9 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
         namespace: List.first(components.namespace),
         release: release_version(components.qualifiers["distro"]),
         binary_package: components.name,
-        installed_version: rpm_version(components),
+        installed_version: with_epoch(components.version, components.qualifiers),
         source_package: source_package,
-        source_version: source_version,
+        source_version: with_epoch(source_version, components.qualifiers),
         source_package_explicit: not is_nil(source_package),
         architecture: Map.get(components.qualifiers, "arch") || value(package, :architecture),
         version_scheme: version_scheme("rpm"),
@@ -134,10 +134,14 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   defp release_version(nil), do: nil
   defp release_version(distro), do: Regex.replace(~r/\A[a-z_-]+-(?=\d)/, distro, "")
 
-  defp rpm_version(%{version: version, qualifiers: %{"epoch" => epoch}})
-       when is_binary(version) and epoch not in ["", "0"], do: "#{epoch}:#{version}"
+  # The epoch is set in the spec file, so the source package has it too, but no
+  # rpm file name contains it.
+  defp with_epoch(version, %{"epoch" => epoch})
+       when is_binary(version) and epoch not in ["", "0"] do
+    if String.contains?(version, ":"), do: version, else: "#{epoch}:#{version}"
+  end
 
-  defp rpm_version(%{version: version}), do: version
+  defp with_epoch(version, _qualifiers), do: version
 
   # `name-version-release.src.rpm`; neither version nor release contains a dash.
   defp source_rpm(file) do

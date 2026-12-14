@@ -19,19 +19,19 @@ defmodule ServiceRadar.Inventory.PackageVersions.Rpm do
 
   def compare(_left, _right), do: {:error, :invalid_version}
 
-  @doc "The newest of `versions`."
-  @spec newest([String.t(), ...]) :: String.t()
+  @doc "The newest of `versions`, or an error when one of them is not a version."
+  @spec newest([String.t() | nil, ...]) :: {:ok, String.t()} | {:error, :invalid_version}
   def newest(versions) do
-    Enum.reduce(versions, fn version, newest ->
-      if compare(version, newest) == {:ok, :gt}, do: version, else: newest
-    end)
+    if Enum.all?(versions, &match?({:ok, _parsed}, parse(&1))),
+      do: {:ok, Enum.max(versions, &(compare(&1, &2) != {:ok, :lt}))},
+      else: {:error, :invalid_version}
   end
 
   @doc "Splits a version into epoch, version and release. `epoch` is nil when it is not stated."
-  @spec parse(String.t()) ::
+  @spec parse(String.t() | nil) ::
           {:ok, %{epoch: non_neg_integer() | nil, version: String.t(), release: String.t() | nil}}
           | {:error, :invalid_version}
-  def parse(text) do
+  def parse(text) when is_binary(text) do
     case Regex.run(~r/\A(?:(\d+):)?([^\s:-]+)(?:-([^\s:-]+))?\z/, text, capture: :all_but_first) do
       [epoch, version] ->
         {:ok, %{epoch: epoch(epoch), version: version, release: nil}}
@@ -43,6 +43,8 @@ defmodule ServiceRadar.Inventory.PackageVersions.Rpm do
         {:error, :invalid_version}
     end
   end
+
+  def parse(_text), do: {:error, :invalid_version}
 
   defp epoch(""), do: nil
   defp epoch(digits), do: String.to_integer(digits)

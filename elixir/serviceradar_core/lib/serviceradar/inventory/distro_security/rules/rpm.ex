@@ -15,14 +15,17 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.Rpm do
   an installed build are, in this order:
 
     * of a module package, only those of the same version stream; of any other
-      package, only those that are not from a module;
-    * the ranges with the highest start that is not above the installed version;
+      package, only those that are not from a module. A range without any
+      version is for every stream;
+    * those that start at or below the installed version;
     * the ones for the minor release the installed build was made for, when
       there are any.
 
-  The installed version must have the newest of their fixes. When a
-  distribution lists a problem again in a later update, the earlier one did not
-  fix it completely.
+  The installed version is affected when it lies in one of them, and then needs
+  the newest of their fixes. When a distribution lists a problem again in a later
+  update, the earlier one did not fix it completely.
+
+  An entry with text that is not a version is not decided.
   """
 
   @behaviour ServiceRadar.Inventory.DistroSecurity.Rules
@@ -33,82 +36,80 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.Rpm do
 
   @impl true
   def affected(%{"ranges" => ranges}, installed, package) when is_binary(installed) do
-    with {:ok, _parsed} <- Rpm.parse(installed),
-         [_ | _] = ranges <- same_stream(ranges, installed),
-         [_ | _] = ranges <- same_line(ranges, installed) do
-      ranges |> same_minor(installed, package) |> decide(installed)
+    with true <- Enum.all?([installed | versions(ranges)], &match?({:ok, _}, Rpm.parse(&1))),
+         [_ | _] = ranges <- same_stream(ranges, installed) do
+      ranges
+      |> Enum.filter(&started?(&1, installed))
+      |> same_minor(installed, package)
+      |> decide(installed)
     else
-      :not_introduced -> :not_affected
+      false -> :invalid_version
       [] -> :no_statement
-      {:error, _reason} -> :invalid_version
     end
   end
 
   def affected(_entry, _installed, _package), do: :invalid_version
 
+  defp versions(ranges), do: Enum.flat_map(ranges, &(&1 |> Map.delete("minors") |> Map.values()))
+
   defp decide(ranges, installed) do
-    fixes = for %{"fixed" => version} <- ranges, do: version
-    newest_fix = if fixes != [], do: Rpm.newest(fixes)
+    vulnerable = Enum.reject(ranges, &ended?(&1, installed))
 
     cond do
-      Enum.any?(ranges, &unfixed?(&1, installed)) -> {:affected, nil}
-      is_nil(newest_fix) -> :not_affected
-      true -> against_fix(installed, newest_fix)
+      Enum.any?(vulnerable, &(not is_map_key(&1, "fixed"))) -> {:affected, nil}
+      vulnerable != [] -> {:affected, newest_fix(vulnerable)}
+      fix = newest_fix(ranges) -> {:fixed, fix}
+      true -> :not_affected
     end
   end
 
-  defp against_fix(installed, fix) do
-    case Rpm.compare(installed, fix) do
-      {:ok, :lt} -> {:affected, fix}
-      {:ok, _at_or_above} -> {:fixed, fix}
-      {:error, _reason} -> :invalid_version
+  defp newest_fix(ranges) do
+    case for(%{"fixed" => fix} <- ranges, do: fix) do
+      [] ->
+        nil
+
+      fixes ->
+        {:ok, newest} = Rpm.newest(fixes)
+        newest
     end
   end
 
-  defp unfixed?(%{"fixed" => _version}, _installed), do: false
+  defp started?(%{"introduced" => introduced}, installed),
+    do: Rpm.compare(installed, introduced) != {:ok, :lt}
+
+  defp started?(_from_the_first_version, _installed), do: true
+
+  defp ended?(%{"fixed" => fixed}, installed), do: Rpm.compare(installed, fixed) != {:ok, :lt}
 
   # Azure Linux lists releases without the distribution tag.
-  defp unfixed?(%{"last_affected" => last_affected}, installed) do
-    ~r/\.(?:azl|cm)\d+\z/ |> Regex.replace(installed, "") |> Rpm.compare(last_affected) !=
+  defp ended?(%{"last_affected" => last_affected}, installed) do
+    ~r/\.(?:azl|cm)\d+\z/ |> Regex.replace(installed, "") |> Rpm.compare(last_affected) ==
       {:ok, :gt}
   end
 
-  defp unfixed?(_open_range, _installed), do: true
-
-  defp same_line(ranges, installed) do
-    started =
-      Enum.filter(ranges, &(start(&1) == nil or Rpm.compare(installed, start(&1)) != {:ok, :lt}))
-
-    starts = started |> Enum.map(&start/1) |> Enum.reject(&is_nil/1)
-
-    cond do
-      started == [] -> :not_introduced
-      starts == [] -> started
-      true -> Enum.filter(started, &(start(&1) == Rpm.newest(starts)))
-    end
-  end
-
-  defp start(range), do: range["introduced"]
+  defp ended?(_open_range, _installed), do: false
 
   # No source names the stream of a module package, so it is read from the
   # version: the fixes whose version agrees most with the installed one, in its
   # first two parts. That separates nodejs 18 from 20, and php 8.0 from 8.1.
   defp same_stream(ranges, installed) do
-    candidates = Enum.filter(ranges, &(module?(&1["fixed"]) == module?(installed)))
+    {for_every_stream, ranges} = Enum.split_with(ranges, &is_nil(version(&1)))
+    candidates = Enum.filter(ranges, &(module?(version(&1)) == module?(installed)))
 
     if module?(installed) do
       {agreement, closest} =
         candidates
-        |> Enum.group_by(&agreement(&1["fixed"], installed))
+        |> Enum.group_by(&agreement(version(&1), installed))
         |> Enum.max_by(&elem(&1, 0), fn -> {0, []} end)
 
-      if agreement > 0, do: closest, else: []
+      if agreement > 0, do: closest ++ for_every_stream, else: for_every_stream
     else
-      candidates
+      candidates ++ for_every_stream
     end
   end
 
-  defp module?(nil), do: false
+  defp version(range), do: range["fixed"] || range["last_affected"] || range["introduced"]
+
   defp module?(version), do: String.contains?(version, ["module+el", "module_el"])
 
   defp agreement(left, right) do
@@ -119,10 +120,8 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.Rpm do
   end
 
   defp upstream(version) do
-    case Rpm.parse(version) do
-      {:ok, %{version: version}} -> version |> String.split(".") |> Enum.take(2)
-      {:error, _reason} -> []
-    end
+    {:ok, %{version: version}} = Rpm.parse(version)
+    version |> String.split(".") |> Enum.take(2)
   end
 
   defp same_minor(ranges, installed, package) do
@@ -134,12 +133,8 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.Rpm do
     end
   end
 
-  defp minors(range) do
-    case range["fixed"] && minor(range["fixed"]) do
-      nil -> Map.get(range, "minors", [])
-      minor -> [minor]
-    end
-  end
+  defp minors(range),
+    do: Map.get(range, "minors", []) ++ List.wrap(range["fixed"] && minor(range["fixed"]))
 
   defp minor(version) do
     with [_ | _] = captures <- Regex.run(@minor, version, capture: :all_but_first),

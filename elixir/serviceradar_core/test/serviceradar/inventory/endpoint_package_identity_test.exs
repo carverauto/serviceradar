@@ -168,12 +168,19 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
                binary_package: "libstarforge",
                installed_version: "1:3.0.7-27.el9_4",
                source_package: "star-forge",
-               source_version: "3.0.7-27.el9_4",
+               source_version: "1:3.0.7-27.el9_4",
                source_package_explicit: true,
                architecture: "x86_64",
                authority: :qualified_purl,
                conflicts: []
              } = rpm_identity(purl, %{"id" => "rhel", "version_id" => "9.4"})
+    end
+
+    test "does not add a second epoch" do
+      purl =
+        "pkg:rpm/rhel/starforge@1:1.0-1?distro=rhel-9.4&epoch=1&sourcerpm=starforge-1.0-1.src.rpm"
+
+      assert %{installed_version: "1:1.0-1", source_version: "1:1.0-1"} = rpm_identity(purl)
     end
 
     test "agrees with a host whose os-release uses another name" do

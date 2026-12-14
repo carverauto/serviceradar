@@ -16,12 +16,19 @@ defmodule ServiceRadar.Inventory.RpmKernelPackage do
   @split_image ~r/\Akernel(?:-(?!modules)[a-z0-9]+)*-(?:core|uki-virt)\z/
   @red_hat_family ~w(rhel centos almalinux rocky)
 
+  @doc "Whether the package is built from a kernel source, with or without the image."
+  @spec kernel_package?(map()) :: boolean()
+  def kernel_package?(%{source_package: source}) when is_binary(source),
+    do: Regex.match?(@kernel_source, source)
+
+  def kernel_package?(_package), do: false
+
   @doc "Whether the package is built with the kernel but does not contain its image."
   @spec support_package?(map()) :: boolean()
   def support_package?(%{binary_package: binary, source_package: source} = package)
       when is_binary(binary) and is_binary(source) do
     cond do
-      not Regex.match?(@kernel_source, source) -> false
+      not kernel_package?(package) -> false
       Regex.match?(@without_image, source) -> true
       split_image?(package) -> not Regex.match?(@split_image, binary)
       true -> binary not in [source, "kernel"]
