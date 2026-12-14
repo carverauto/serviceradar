@@ -295,6 +295,7 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
       relation =
         selected.relation
         |> Map.delete(:active)
+        |> Map.put(:topology_class, selected.topology_class)
         |> enrich_relation_interface_metadata(scope)
 
       {:ok,
@@ -440,13 +441,14 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
 
   defp bundle_relation_summaries(scope, world, selection, id) do
     case TopologyAtlas.bundle_detail(world, selection, id, nil) do
-      {:ok, %{relations: relations}} when is_list(relations) and relations != [] ->
+      {:ok, %{nodes: nodes, relations: relations}} when is_list(relations) and relations != [] ->
         sample = Enum.take(relations, @max_bundle_metadata_relations)
 
         metadata =
           fetch_interface_metadata(scope, Enum.flat_map(sample, &detail_relation_endpoints/1))
 
-        Enum.map(sample, &summarize_bundle_relation(&1, metadata))
+        labels = Map.new(nodes, &{&1.device_id, &1.label})
+        Enum.map(sample, &summarize_bundle_relation(&1, metadata, labels))
 
       _ ->
         []
@@ -489,7 +491,7 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
     |> Map.put(:speed_bps, effective_speed(source_speed, target_speed))
   end
 
-  defp summarize_bundle_relation(rel, metadata) do
+  defp summarize_bundle_relation(rel, metadata, labels) do
     traffic = Map.get(rel, :traffic) || %{}
     source_id = Map.get(traffic, :source_id)
     target_id = Map.get(traffic, :target_id)
@@ -510,6 +512,8 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
       role: Map.get(rel, :role),
       source_id: source_id,
       target_id: target_id,
+      source_label: Map.get(labels, source_id),
+      target_label: Map.get(labels, target_id),
       source_if_name: source_if_name || (source_meta && source_meta.if_name),
       source_if_index: source_if_index,
       target_if_name: target_if_name || (target_meta && target_meta.if_name),
@@ -542,50 +546,34 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
   defp fetch_interface_metadata(_scope, []), do: {%{}, %{}}
 
   defp fetch_interface_metadata(scope, endpoints) do
-    device_ids = endpoints |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+    query =
+      Interface
+      |> Ash.Query.for_read(:read, %{}, scope: scope)
+      |> Ash.Query.filter(^[or: Enum.flat_map(endpoints, &interface_predicates/1)])
+      |> Ash.Query.sort(timestamp: :desc)
+      |> Ash.Query.select([:device_id, :if_index, :if_name, :speed_bps, :if_speed, :timestamp])
+      |> Ash.Query.limit(@max_interface_metadata_rows)
 
-    if_indices =
-      endpoints |> Enum.map(&elem(&1, 1)) |> Enum.filter(&positive_int?/1) |> Enum.uniq()
+    case Ash.read(query, scope: scope) do
+      {:ok, page} ->
+        rows = if is_struct(page, Ash.Page.Keyset), do: page.results, else: page
+        index_interface_metadata(rows)
 
-    if_names = endpoints |> Enum.map(&elem(&1, 2)) |> Enum.filter(&is_binary/1) |> Enum.uniq()
-
-    if device_ids == [] or (if_indices == [] and if_names == []) do
-      {%{}, %{}}
-    else
-      query =
-        Interface
-        |> Ash.Query.for_read(:read, %{}, scope: scope)
-        |> filter_interfaces(device_ids, if_indices, if_names)
-        |> Ash.Query.sort(timestamp: :desc)
-        |> Ash.Query.select([:device_id, :if_index, :if_name, :speed_bps, :if_speed, :timestamp])
-        |> Ash.Query.limit(@max_interface_metadata_rows)
-
-      case Ash.read(query, scope: scope) do
-        {:ok, page} ->
-          rows = if is_struct(page, Ash.Page.Keyset), do: page.results, else: page
-          index_interface_metadata(rows)
-
-        _ ->
-          {%{}, %{}}
-      end
+      _ ->
+        {%{}, %{}}
     end
   rescue
     _ -> {%{}, %{}}
+  catch
+    :exit, _ -> {%{}, %{}}
   end
 
-  defp filter_interfaces(query, device_ids, if_indices, if_names) when if_indices != [] and if_names != [] do
-    Ash.Query.filter(
-      query,
-      device_id in ^device_ids and (if_index in ^if_indices or if_name in ^if_names)
-    )
-  end
+  defp interface_predicates({device_id, if_index, if_name}) do
+    if_index = if positive_int?(if_index), do: if_index
 
-  defp filter_interfaces(query, device_ids, if_indices, []) do
-    Ash.Query.filter(query, device_id in ^device_ids and if_index in ^if_indices)
-  end
-
-  defp filter_interfaces(query, device_ids, [], if_names) do
-    Ash.Query.filter(query, device_id in ^device_ids and if_name in ^if_names)
+    for {field, value} <- [if_index: if_index, if_name: if_name], value != nil do
+      [{:device_id, device_id}, {field, value}]
+    end
   end
 
   defp index_interface_metadata(rows) do

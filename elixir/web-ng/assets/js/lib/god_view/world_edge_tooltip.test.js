@@ -6,11 +6,25 @@ import {decodeWorldOverlay} from "./world_overlay_frame"
 import {worldTileIpc, worldTileKey} from "./fixtures/world_tile_ipc"
 import {telemetryFrame} from "./fixtures/world_overlay_frame"
 import {tileId} from "./world_tile_cache"
+import {buildWorldEdgeSummary} from "./world_edge_tooltip"
 
 vi.mock("../GodViewRenderer", () => ({default: class {}}))
 
 function sampleTile() {
   return {...decodeWorldTile(worldTileIpc(), worldTileKey), generation: 1}
+}
+
+function deviceTile() {
+  return {
+    ...decodeWorldTile(worldTileIpc({
+      nodes: [
+        {x: 0, y: 0, label: "edge-rtr-01", details: {id: "sr:edge-rtr-01", type: "device", cluster_member_count: 1}},
+        {x: 65535, y: 65535, label: "AS64512", details: {id: "asn:64512", type: "device", cluster_member_count: 1}},
+      ],
+      metadata: {device_count: 2},
+    }), worldTileKey),
+    generation: 1,
+  }
 }
 
 function sampleOverlay(geometry, flows) {
@@ -93,7 +107,7 @@ describe("world atlas edge hover tooltip and connection panel", () => {
   })
 
   it("shows Horizon egress metadata immediately on hover for external links", () => {
-    const geometry = sampleTile()
+    const geometry = deviceTile()
     const edge = {...geometry.edges[0], kind: "bundle", topologyClass: "external"}
     const srcId = geometry.nodes[edge.source].id
     const dstId = geometry.nodes[edge.target].id
@@ -133,6 +147,81 @@ describe("world atlas edge hover tooltip and connection panel", () => {
     expect(tip.html).toContain("healthy")
     expect(tip.html).not.toContain("0us")
     expect(tip.html).not.toContain("0.0%")
+    renderer.destroy()
+  })
+
+  it("names off-tile endpoints from relation detail and never shows the boundary portal id", () => {
+    const portalId = "boundary:00000000-0000-4000-8000-000000000478/1/4170000000000000/4059000000000000"
+    const geometry = {
+      nodes: [
+        {id: "sr:edge-rtr-01", kind: "device", count: 1, index: 0, label: "edge-rtr-01"},
+        {id: portalId, kind: "boundary", count: 0, index: 1, label: ""},
+      ],
+    }
+    const object = {id: "bundle:seam", kind: "bundle", index: 0, source: 0, target: 1, count: 1, topologyClass: "external"}
+    const horizonData = {
+      egress_devices: [{id: "sr:edge-rtr-01", label: "edge-rtr-01", if_name: "eth9"}],
+      external_nodes: [{id: "asn:64512", kind: "ASN", asn: 64512, label: "Example Transit", health: "healthy"}],
+      edges: [{src_id: "sr:edge-rtr-01", dst_id: "asn:64512", if_name: "eth9", port_speed_mbps: 1000}],
+    }
+    const relation = target => ({
+      topology_class: "external",
+      source_id: "sr:edge-rtr-01",
+      source_label: "edge-rtr-01",
+      target_id: target,
+      target_label: `${target}.example.com`,
+    })
+    const summary = (count, relations) => buildWorldEdgeSummary({
+      object: {...object, count},
+      geometry,
+      horizonData,
+      detail: relations && {bundle: {relation_count: count, target: geometry.nodes[1], relations}},
+    })
+
+    expect(summary(1, null).title).toBe("edge-rtr-01 ↔ Off-tile endpoint")
+
+    const resolved = summary(1, [relation("asn:64512")])
+    expect(resolved.title).toBe("edge-rtr-01 ↔ AS64512 · Example Transit")
+    expect(resolved.rows).toContainEqual({label: "Speed", value: "1 Gbps"})
+    expect(resolved.rows).toContainEqual({label: "Interface", value: "eth9"})
+
+    expect(summary(1, [relation("host02")]).title).toBe("edge-rtr-01 ↔ host02.example.com")
+    // One portal can carry links to several devices, so neither is the endpoint.
+    expect(summary(2, [relation("host02"), relation("host03")]).title).toBe("edge-rtr-01 ↔ Off-tile endpoint · 2 links")
+    expect(summary(9, [relation("host02")]).title).toBe("edge-rtr-01 ↔ Off-tile endpoint · 9 links")
+  })
+
+  it.each([
+    ["repeated pairs that are all shown", 4, [1, 1, 2, 2], "eth1 ↔ eth1, eth2 ↔ eth2"],
+    ["unsampled links behind one pair", 10, [1, 1, 1, 1], "eth1 ↔ eth1 (+6 more)"],
+    ["hidden pairs and unsampled links", 10, [1, 2, 3, 4], "eth1 ↔ eth1, eth2 ↔ eth2 (+8 more)"],
+  ])("counts remaining interfaces for %s", (_name, count, ports, value) => {
+    const relations = ports.map(port => ({source_if_name: `eth${port}`, target_if_name: `eth${port}`}))
+    const {rows} = buildWorldEdgeSummary({object: {kind: "bundle", count}, detail: {bundle: {relation_count: count, relations}}})
+    expect(rows).toContainEqual({label: "Interfaces", value})
+  })
+
+  it.each([
+    ["the camera moves", renderer => renderer.setView({target: [1, 1, 0], zoom: 2})],
+    ["a topology layer toggles", renderer => renderer.setSceneControl("god_view:set_topology_layers", {layers: {horizon_egress: true}})],
+  ])("does not restore a tooltip after %s during the detail fetch", async (_name, change) => {
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]})
+    const geometry = sampleTile()
+    let respond
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(resolve => {respond = resolve})))
+    const setTooltip = vi.fn()
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    renderer.deck = {tooltip: {setTooltip}, setProps() {}, finalize() {}}
+    vi.spyOn(renderer, "render").mockImplementation(() => {})
+    vi.spyOn(renderer, "scheduleLocationUpdate").mockImplementation(() => {})
+
+    renderer.worldTooltip({object: {...geometry.edges[0], kind: "bundle"}, sourceTile: {content: geometry}, x: 10, y: 20})
+    await vi.advanceTimersByTimeAsync(150)
+    expect(respond).toBeTypeOf("function")
+    change(renderer)
+    respond(jsonResponse({details: {bundle: {relation_count: 1, relations: []}}}))
+    await vi.advanceTimersByTimeAsync(50)
+    expect(setTooltip).not.toHaveBeenCalled()
     renderer.destroy()
   })
 

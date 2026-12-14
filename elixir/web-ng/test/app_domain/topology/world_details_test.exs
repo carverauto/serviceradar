@@ -161,6 +161,8 @@ defmodule ServiceRadarWebNG.Topology.WorldDetailsTest do
     assert relation.id == "invented-uplink-1"
     assert relation.topology_class == "backbone"
     assert relation.evidence_class == "direct-physical"
+    assert relation.source_label == "router-a"
+    assert relation.target_label == "switch-b"
     assert relation.source_if_name == "eth10"
     assert relation.source_if_index == 10
     assert relation.target_if_name == "0/8"

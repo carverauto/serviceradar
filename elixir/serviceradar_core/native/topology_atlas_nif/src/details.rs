@@ -178,6 +178,7 @@ fn aggregate_info(env: Env<'_>, aggregate: ResourceArc<AggregateResource>) -> Te
 #[derive(NifMap)]
 struct WireRelationDetail {
     relation: RelationRow,
+    topology_class: String,
     nodes: Vec<PositionRow>,
 }
 
@@ -204,6 +205,7 @@ fn relation(env: Env<'_>, world: ResourceArc<WorldResource>, id: String) -> Term
             }
             Ok(WireRelationDetail {
                 relation: row.clone(),
+                topology_class: row.topology_class().as_str().to_owned(),
                 nodes,
             })
         })

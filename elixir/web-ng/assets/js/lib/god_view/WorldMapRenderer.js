@@ -236,6 +236,7 @@ export default class WorldMapRenderer {
       else {this.returnToMap(); this.setOverview()}
     })
     this.handleEvent("god_view:set_layers", ({layers}) => {
+      this.clearHoverEdge()
       this.setSceneControl("god_view:set_layers", {layers})
       const packetFlow = layers?.atmosphere !== false
       const trafficToggled = packetFlow !== this.packetFlow
@@ -246,6 +247,7 @@ export default class WorldMapRenderer {
     })
     this.handleEvent("god_view:set_bitmap_query", ({query}) => this.setBitmapQuery(query))
     this.handleEvent("god_view:set_filters", ({filters}) => {
+      this.clearHoverEdge()
       this.setSceneControl("god_view:set_filters", {filters})
       this.filters = {...filters}
       this.render()
@@ -308,6 +310,7 @@ export default class WorldMapRenderer {
     this.detailHandlers?.get(name)?.(payload)
     this.pendingDetail?.handlers.get(name)?.(payload)
     if (name === "god_view:set_topology_layers") {
+      this.clearHoverEdge()
       if (typeof payload.layers?.inferred === "boolean") this.inferred = payload.layers.inferred
       if (typeof payload.layers?.last_known === "boolean") this.lastKnown = payload.layers.last_known
       const wasOverview = !this.detailRenderer && this.atOverview()
@@ -401,6 +404,7 @@ export default class WorldMapRenderer {
   }
 
   setView(viewState) {
+    this.clearHoverEdge()
     this.viewState = viewState
     this.flushPendingCommands()
     this.deck?.setProps({viewState})
@@ -1204,6 +1208,7 @@ export default class WorldMapRenderer {
         this.sceneCache.set(url, scene)
         while (this.sceneCache.size > 4) this.sceneCache.delete(this.sceneCache.keys().next().value)
       }
+      this.clearHoverEdge()
       this.sceneTraffic?.cancel()
       this.detailRenderer?.destroy()
       this.detailEl?.remove()
