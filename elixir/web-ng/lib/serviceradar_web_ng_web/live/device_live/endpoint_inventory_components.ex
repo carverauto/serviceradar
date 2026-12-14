@@ -1262,91 +1262,105 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         </div>
       </div>
 
-      <table class={ui_table_class(size: "sm")}>
-        <thead>
-          <tr>
-            <th>Priority</th>
-            <th>Advisory</th>
-            <th>Package</th>
-            <th>Applicability</th>
-            <th>Versions</th>
-            <th>Freshness</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :if={@loading and @section.key == :confirmed and @section.total == 0}>
-            <td colspan="6" class="py-6 text-center text-sm text-sr-muted">
-              Loading vulnerability assessments…
-            </td>
-          </tr>
-          <tr :if={not @loading and @section.key == :confirmed and @section.total == 0}>
-            <td colspan="6" class="py-6 text-center text-sm text-sr-muted">
-              No confirmed vulnerabilities.
-            </td>
-          </tr>
-          <tr
-            :for={finding <- @section.findings}
-            class="cursor-pointer hover"
-            phx-click="endpoint_inventory_open_match"
-            phx-value-id={field(finding, :id)}
-            data-testid="cve-finding"
-            data-assessment-id={field(finding, :id)}
-            data-cve={field(finding, :cve_id)}
-            title="View assessment details"
-          >
-            <td>
-              <div class="flex flex-wrap gap-1">
-                <.ui_badge size="xs" variant={vulnerability_severity_class(field(finding, :severity))}>
-                  {vulnerability_severity(finding)}
+      <div class="overflow-x-auto">
+        <table class={ui_table_class(size: "sm")}>
+          <thead>
+            <tr>
+              <th>Priority</th>
+              <th>Advisory</th>
+              <th>Package</th>
+              <th>Applicability</th>
+              <th>Versions</th>
+              <th>Freshness</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :if={@loading and @section.key == :confirmed and @section.total == 0}>
+              <td colspan="6" class="py-6 text-center text-sm text-sr-muted">
+                Loading vulnerability assessments…
+              </td>
+            </tr>
+            <tr :if={not @loading and @section.key == :confirmed and @section.total == 0}>
+              <td colspan="6" class="py-6 text-center text-sm text-sr-muted">
+                No confirmed vulnerabilities.
+              </td>
+            </tr>
+            <tr
+              :for={finding <- @section.findings}
+              class="cursor-pointer hover"
+              phx-click="endpoint_inventory_open_match"
+              phx-value-id={field(finding, :id)}
+              data-testid="cve-finding"
+              data-assessment-id={field(finding, :id)}
+              data-cve={field(finding, :cve_id)}
+              title="View assessment details"
+            >
+              <td>
+                <div class="flex flex-wrap gap-1">
+                  <.ui_badge
+                    size="xs"
+                    variant={vulnerability_severity_class(field(finding, :severity))}
+                  >
+                    {vulnerability_severity(finding)}
+                  </.ui_badge>
+                  <.ui_badge :if={field(finding, :kev)} size="xs" variant="error">KEV</.ui_badge>
+                  <.ui_badge :if={field(finding, :exploit_available)} size="xs" variant="warning">
+                    Exploit
+                  </.ui_badge>
+                </div>
+                <div class="mt-1 font-mono text-[0.65rem] text-sr-muted">
+                  CVSS {empty_dash(field(finding, :cvss_score))}
+                </div>
+              </td>
+              <td>
+                <div class="font-medium">
+                  {field(finding, :cve_id) || field(finding, :advisory_id)}
+                </div>
+                <.ui_badge size="xs" variant={assessment_state_variant(finding)} class="mt-1">
+                  {assessment_state_label(finding)}
                 </.ui_badge>
-                <.ui_badge :if={field(finding, :kev)} size="xs" variant="error">KEV</.ui_badge>
-                <.ui_badge :if={field(finding, :exploit_available)} size="xs" variant="warning">
-                  Exploit
-                </.ui_badge>
-              </div>
-              <div class="mt-1 font-mono text-[0.65rem] text-sr-muted">
-                CVSS {empty_dash(field(finding, :cvss_score))}
-              </div>
-            </td>
-            <td>
-              <div class="font-medium">{field(finding, :cve_id) || field(finding, :advisory_id)}</div>
-              <.ui_badge size="xs" variant={assessment_state_variant(finding)} class="mt-1">
-                {assessment_state_label(finding)}
-              </.ui_badge>
-            </td>
-            <td class="max-w-48">
-              <div class="truncate font-medium">{vulnerability_package_name(finding)}</div>
-              <div class="truncate font-mono text-xs text-sr-muted">{distro_release(finding)}</div>
-            </td>
-            <td class="max-w-56 text-xs">
-              <div class="font-mono">{empty_dash(field(finding, :authority))}</div>
-              <div class="mt-1 line-clamp-2 text-sr-muted">{assessment_reason(finding)}</div>
-              <div
-                :if={unknown_terms_label(finding)}
-                class="mt-1 line-clamp-2 font-mono text-sr-muted"
-              >
-                Unknown environment: {unknown_terms_label(finding)}
-              </div>
-            </td>
-            <td class="text-xs">
-              <div class="font-mono">{empty_dash(field(finding, :installed_version))}</div>
-              <div :if={authoritative_fixed_version(finding)} class="mt-1 font-mono text-sr-muted">
-                fix {authoritative_fixed_version(finding)}
-              </div>
-            </td>
-            <td class="text-xs">
-              <div>{freshness_label(finding)}</div>
-              <.user_time
-                id={"endpoint-inventory-assessment-#{record_dom_id(finding, "assessment")}-authority-table"}
-                value={field(finding, :authority_as_of)}
-                timezone={@timezone}
-                style={:compact}
-                fallback={timestamp_fallback(field(finding, :authority_as_of))}
-              />
-            </td>
-          </tr>
-        </tbody>
-      </table>
+              </td>
+              <td class="max-w-48">
+                <div class="truncate font-medium">{vulnerability_package_name(finding)}</div>
+                <div class="truncate font-mono text-xs text-sr-muted">{distro_release(finding)}</div>
+              </td>
+              <td class="max-w-56 text-xs">
+                <div class="font-mono">{empty_dash(field(finding, :authority))}</div>
+                <div class="mt-1 line-clamp-2 wrap-anywhere text-sr-muted">
+                  {assessment_reason(finding)}
+                </div>
+                <div
+                  :if={unknown_terms_label(finding)}
+                  class="mt-1 line-clamp-2 font-mono wrap-anywhere text-sr-muted"
+                >
+                  Unknown environment: {unknown_terms_label(finding)}
+                </div>
+              </td>
+              <td class="min-w-32 text-xs">
+                <div class="font-mono wrap-anywhere">
+                  {empty_dash(field(finding, :installed_version))}
+                </div>
+                <div
+                  :if={authoritative_fixed_version(finding)}
+                  class="mt-1 font-mono wrap-anywhere text-sr-muted"
+                >
+                  fix {authoritative_fixed_version(finding)}
+                </div>
+              </td>
+              <td class="text-xs">
+                <div>{freshness_label(finding)}</div>
+                <.user_time
+                  id={"endpoint-inventory-assessment-#{record_dom_id(finding, "assessment")}-authority-table"}
+                  value={field(finding, :authority_as_of)}
+                  timezone={@timezone}
+                  style={:compact}
+                  fallback={timestamp_fallback(field(finding, :authority_as_of))}
+                />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
     """
   end
