@@ -52,6 +52,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   require Logger
 
   @distro_security_feeds Enum.map(DistroSecurity.Sources.all(), & &1.feed_key)
+  @indexed_feeds for %{layout: :index, feed_key: key} <- DistroSecurity.Sources.all(), do: key
 
   # Retry spacing, in seconds, for attempts 2..4.
   #
@@ -84,6 +85,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   # Preparing and projecting the bounded official Ubuntu archives takes close
   # to an hour on remote runners. Keep a finite whole-job limit with headroom.
   def timeout(%Oban.Job{args: %{"feed" => "ubuntu-osv-vex"}}), do: 4_500_000
+
+  # Downloads every document in its index, some two hundred.
+  def timeout(%Oban.Job{args: %{"feed" => feed}}) when feed in @indexed_feeds, do: 3_600_000
 
   def timeout(%Oban.Job{args: %{"feed" => feed}}) when feed in @distro_security_feeds,
     do: 1_200_000
@@ -622,9 +626,14 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   defp do_run(feed, _opts) when feed in @distro_security_feeds do
     {:ok, source} = DistroSecurity.Sources.fetch(feed)
 
+    # The index and the documents of Microsoft are XML unless JSON is asked for.
+    opts =
+      [timeout_ms: 600_000] ++
+        if(source.layout == :index, do: [accept: "application/json"], else: [])
+
     with %{url: url} <- Config.source(feed),
-         {:ok, acquired} <- Acquisition.acquire_export(feed, url, run_id(), timeout_ms: 600_000) do
-      with_run_cleanup(acquired, fn -> load_distro_security(source, acquired.path) end)
+         {:ok, acquired} <- Acquisition.acquire_export(feed, url, run_id(), opts) do
+      with_run_cleanup(acquired, fn -> load_distro_security(source, url, acquired, opts) end)
     end
   end
 
@@ -635,9 +644,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   end
 
   @doc false
-  def load_distro_security(source, path) do
+  def load_distro_security(source, url, acquired, opts \\ []) do
     with {:ok, %{records: records, skipped_without_cve: skipped}} <-
-           source.reader.read_file(path, source.namespace),
+           read_distro_security(source, url, acquired, opts),
          {:ok, stored} <-
            DistroSecurity.Store.replace(source.feed_key, source.package_type, records) do
       {:ok,
@@ -647,6 +656,16 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
          complete_generation_at: DateTime.utc_now()
        })}
     end
+  end
+
+  defp read_distro_security(%{layout: :file} = source, _url, acquired, _opts),
+    do: source.reader.read_file(acquired.path, source.namespace)
+
+  defp read_distro_security(%{layout: :index, reader: reader} = source, url, acquired, opts) do
+    with {:ok, urls} <- reader.document_urls(acquired.path, url),
+         {:ok, documents} <-
+           Acquisition.read_documents(acquired.run_dir, urls, &reader.read_document/1, opts),
+         do: reader.records(documents, source.namespace)
   end
 
   # Failed nist-nvd2 runs used to keep the 900 MB extract. On demo that piled

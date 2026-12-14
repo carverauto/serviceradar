@@ -70,7 +70,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedRegistry do
                              display_name: source.display_name,
                              feed_type: @default_feed_type,
                              requires_credential: false,
-                             refresh_interval_seconds: 21_600
+                             refresh_interval_seconds: source.refresh_interval_seconds
                            }
                          end)
 

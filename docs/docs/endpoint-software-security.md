@@ -22,8 +22,9 @@ Store credentials.
 
 Endpoint software inventory follows this path:
 
-1. The endpoint inventory scanner add-on or compatibility collector runs on an
-   eligible agent.
+1. The endpoint inventory scanner add-on runs on an eligible Linux agent. On
+   macOS and Windows the agent itself reads the software (see
+   [macOS and Windows](#macos-and-windows)).
 2. The agent submits a bounded inventory payload through agent-gateway. Agents do
    not talk to web-ng or NATS JetStream directly.
 3. `ServiceRadar.Inventory.EndpointInventoryIngestor` validates the payload,
@@ -67,7 +68,36 @@ scanner add-on package and the contracts it submits.
 
 The existing package-manager collectors are compatibility fallback code during
 the migration to scanner add-ons. New extraction work should target scanner
-add-ons rather than adding more bespoke parser code to the agent.
+add-ons rather than adding more bespoke parser code to the agent. macOS and
+Windows are the exception, because add-ons do not run there.
+
+## macOS and Windows
+
+The agent on a Mac or a Windows host reports its software without an add-on or a
+profile. This is on by default and starts a few minutes after the agent receives
+its first configuration. A full scan runs every 12 hours. It only reads files and
+the registry, and installs and changes nothing.
+
+What is collected:
+
+| System | Item | Read from | Reported |
+| --- | --- | --- | --- |
+| Windows | Windows itself | registry key `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | product, such as `windows-11-24h2` or `windows-server-2022`, and the full build, such as `10.0.26100.1234` |
+| macOS | macOS itself | the system's version file | version, such as `26.4` |
+| macOS | Homebrew formulas | folder names in `/opt/homebrew/Cellar` and `/usr/local/Cellar` | name and version, without the `_1` that Homebrew adds when it builds a version again |
+| macOS | Applications | the `Info.plist` file of each application in `/Applications` and in each user's `Applications` folder | bundle identifier, such as `com.example.app`, and version |
+
+Windows programs other than Windows itself, the applications that are part of
+macOS, Homebrew in another folder, and software outside the folders above are not
+reported. Homebrew casks appear as applications.
+
+The scan does not report where an application was found, so the names of the
+users' folders never leave the host. When the agent's inventory configuration
+turns `collect_paths` on, the paths are reported, and they contain these names.
+The scan states which was done.
+
+An application or folder that the agent cannot read is left out. The scan's
+source diagnostics say how many there were.
 
 ## Endpoint Inventory Profiles
 
@@ -142,6 +172,12 @@ only the distribution knows which of its versions contain a fix:
   osv.dev every six hours. It lists the first fixed version of every updated
   package. CentOS Linux 6 to 8 hosts use Red Hat's data. CentOS Stream has its
   own builds and no published security data.
+- Windows: core downloads the Microsoft Security Update Guide once a day. It
+  names the build that fixes a problem, for each Windows product. The guide is
+  one document per month, about two hundred in all, and every run reads them all.
+- macOS: core downloads the SOFA feed of the Mac Admins community
+  (<https://sofa.macadmins.io>) every six hours. It lists the problems that each
+  macOS release fixed, from Apple's security notes.
 
 ### Built-in feed enablement
 
@@ -158,8 +194,9 @@ Enablement alone does not confirm vulnerable packages: the feed must complete
 a run and the matcher must run against that evidence.
 
 Where outbound traffic is restricted, allow `security-metadata.canonical.com`
-(Ubuntu), `security-tracker.debian.org` (Debian) and `storage.googleapis.com`
-(the other distributions).
+(Ubuntu), `security-tracker.debian.org` (Debian), `api.msrc.microsoft.com`
+(Windows), `sofafeed.macadmins.io` (macOS) and `storage.googleapis.com` (the
+other distributions).
 
 ### Distribution security data
 
@@ -192,6 +229,31 @@ problems are listed once, on the package with the kernel image.
 When a distribution stops listing a release, usually because support ended, the
 last data for it stays in use, so hosts that still run the release keep their
 findings.
+
+### Windows and macOS security data
+
+Windows and macOS are packages of the host, so their problems are listed and
+resolved like those of any other package. NVD alone never confirms one.
+
+A Windows host is affected when its build is below the build that Microsoft names
+for its product. Builds are compared only within one Windows release. Some
+problems have two fixed builds, one for the monthly update and a lower one for
+hosts on hotpatches. The lower one counts, because hosts on hotpatches never
+reach the other. Problems for which Microsoft names no fixed build, and products
+other than Windows itself, are not decided. When Microsoft ends support for a
+Windows release, it names no more fixes for it, so newer problems of that release
+are not found.
+
+A Mac is affected when its version is below the macOS release that fixed the
+problem in the same major version. If several releases of a major version name the
+problem, the last one counts. An older major version is compared with its own last
+releases; problems that Apple fixed only in newer major versions are not found.
+A background security update, which adds a letter to the version, cannot be told
+apart from the release it belongs to.
+
+Homebrew formulas and applications have no security data of their own. NVD can
+name one, but only by guessing the product from the name, so such a finding stays
+an unverified candidate.
 
 Each source definition tracks:
 

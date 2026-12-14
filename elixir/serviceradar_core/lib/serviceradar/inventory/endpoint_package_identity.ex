@@ -205,6 +205,12 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
        })
        when is_binary(version) and distro != "", do: :qualified_purl
 
+  # The agent reads the version from the system itself.
+  defp purl_authority(%{type: type, version: version, namespace: [namespace]})
+       when {type, namespace} in [{"windows", "microsoft"}, {"macos", "apple"}] and
+              is_binary(version),
+       do: :qualified_purl
+
   defp purl_authority(_components), do: :purl
 
   defp nonblank_qualifier(qualifiers, key) do
@@ -240,9 +246,11 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
     namespace_conflicts ++ release_conflicts
   end
 
-  # The PURL namespaces that differ from the id in os-release.
+  # The PURL namespaces that differ from the id of the system.
   defp purl_namespace("sles"), do: "suse"
   defp purl_namespace("mariner"), do: "azurelinux"
+  defp purl_namespace("windows"), do: "microsoft"
+  defp purl_namespace("macos"), do: "apple"
   defp purl_namespace(id), do: id
 
   defp conflict(nil, _os_value, _field), do: []

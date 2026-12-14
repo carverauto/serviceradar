@@ -23,13 +23,13 @@
 
 ## 4. Windows
 
-- [ ] 4.1 Report Windows as a package with its product and full build (design D3)
-- [ ] 4.2 Add the Microsoft Security Update Guide feed and build matching
+- [x] 4.1 Report Windows as a package with its product and full build (design D3)
+- [x] 4.2 Add the Microsoft Security Update Guide feed and build matching
 
 ## 5. macOS
 
-- [ ] 5.1 Report macOS as a package with its version (design D3), and Homebrew packages and applications
-- [ ] 5.2 Add the SOFA feed and decide the macOS version with it
+- [x] 5.1 Report macOS as a package with its version (design D3), and Homebrew packages and applications
+- [x] 5.2 Add the SOFA feed and decide the macOS version with it
 - [ ] 5.3 Match Homebrew packages and applications with NVD through the scanner's product mapping; a product guessed from the name gives a candidate at most
 - [ ] 5.4 Test on a real Mac that is behind on updates and on one that is current
 

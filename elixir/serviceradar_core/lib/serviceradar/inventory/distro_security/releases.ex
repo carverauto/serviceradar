@@ -7,6 +7,8 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Releases do
   `EndpointPackageIdentity`; `listed/2` reads an OSV ecosystem name.
   """
 
+  @no_release "all"
+
   @red_hat_rebuilds ~w(almalinux rocky)
   @sles ~w(suse sled sles_sap)
   @sles_micro ~w(sle-micro sl-micro)
@@ -20,8 +22,18 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Releases do
   @sles_product ~r/\ASUSE:(?:Linux Enterprise|Package Hub).* (\d+)(?:\.(\d+)|[ -]SP(\d+))?(?:[ -](?:LTSS|ESPOS|BCL)[-A-Z ]*)?\z/
   @sles_micro_product ~r/\ASUSE:Linux (?:Enterprise )?Micro (\d+\.\d+)\z/
 
+  @doc "The release of the records of a source that has no releases."
+  @spec no_release() :: String.t()
+  def no_release, do: @no_release
+
   @doc "The `{namespace, release}` of an installed package, or nil when it names none."
   @spec installed(map()) :: {String.t(), String.t()} | nil
+  def installed(%{namespace: "microsoft"}), do: {"microsoft", @no_release}
+
+  # The version of macOS names its release.
+  def installed(%{namespace: "apple", installed_version: version}) when is_binary(version),
+    do: {"apple", major(version)}
+
   def installed(%{namespace: namespace, release: release})
       when is_binary(namespace) and is_binary(release),
       do: installed(namespace, release)
