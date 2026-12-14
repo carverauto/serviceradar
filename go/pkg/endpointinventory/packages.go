@@ -25,7 +25,25 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+// maxCoordinateBytes is far above every name and version in a registry.
+const maxCoordinateBytes = 512
+
+// IsCoordinate tells whether a package can have this name and version. They can
+// come from a file that any user of the host can write, and one that core cannot
+// store would keep every other package from being stored.
+func IsCoordinate(name, version string) bool {
+	for _, value := range []string{name, version} {
+		if len(value) > maxCoordinateBytes || !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl) {
+			return false
+		}
+	}
+
+	return strings.TrimSpace(name) != ""
+}
 
 func CollectDpkgPackages(path string) ([]Package, error) {
 	file, err := os.Open(path)

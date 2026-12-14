@@ -18,6 +18,7 @@ package endpointinventory
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -58,7 +59,7 @@ func BuildCycloneDX(cfg Config, timestamp time.Time, osInfo OSInfo, packages []P
 		{Name: "serviceradar:collection_cadence", Value: cfg.Cadence},
 		{Name: "serviceradar:collect_paths", Value: fmt.Sprintf("%t", cfg.CollectPaths)},
 		{Name: "serviceradar:collect_file_hashes", Value: fmt.Sprintf("%t", cfg.CollectFileHashes)},
-		{Name: "serviceradar:redaction_paths", Value: redactionState(cfg.CollectPaths)},
+		{Name: "serviceradar:redaction_paths", Value: pathRedactionState(cfg.CollectPaths, packages)},
 		{Name: "serviceradar:redaction_file_hashes", Value: redactionState(cfg.CollectFileHashes)},
 	}
 	if osInfo.ID != "" {
@@ -88,6 +89,16 @@ func BuildCycloneDX(cfg Config, timestamp time.Time, osInfo OSInfo, packages []P
 		},
 		Components: components,
 	}
+}
+
+// pathRedactionState says what was done with the paths of packages. Application
+// libraries always have them, because nobody could find a copy otherwise.
+func pathRedactionState(collect bool, packages []Package) string {
+	if !collect && slices.ContainsFunc(packages, func(pkg Package) bool { return len(pkg.Paths) > 0 }) {
+		return redactionStateUserNamesMasked
+	}
+
+	return redactionState(collect)
 }
 
 // Locations returns where the component was found.
