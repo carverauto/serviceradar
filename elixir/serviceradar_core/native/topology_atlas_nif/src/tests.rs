@@ -1732,6 +1732,214 @@ fn obstructed_external_position_publishes_a_relocation_without_a_graph_change() 
 }
 
 #[test]
+fn active_non_stale_internal_edges_steer_egress_relocation_while_stale_edges_do_not() {
+    use dgraph_topology::{EgressTopologyResult, ExternalEdgeRef, ExternalNodeRef};
+
+    let router = EXT_EDGE;
+    let wall_a = "sr:wall-a.example.test";
+    let wall_b = "sr:wall-b.example.test";
+    let component = Cell::new(1, 0, 0).unwrap();
+    let unit = component.width() / 8;
+    let obstructed_cell = Cell::new(3, 1, 4).unwrap();
+    let (ox, oy) = obstructed_cell.origin();
+
+    let persisted_positions = vec![
+        PositionRow {
+            device_id: router.into(),
+            label: "edge-01".into(),
+            x: 4 * unit,
+            y: 6 * unit,
+            min_zoom: 8,
+            parent_id: None,
+            component_id: router.into(),
+            component_z: component.z,
+            component_x: component.x,
+            component_y: component.y,
+            placement_depth: 4,
+            active: true,
+        },
+        PositionRow {
+            device_id: wall_a.into(),
+            label: "wall-a".into(),
+            x: unit,
+            y: 7 * unit,
+            min_zoom: 8,
+            parent_id: Some(router.into()),
+            component_id: router.into(),
+            component_z: component.z,
+            component_x: component.x,
+            component_y: component.y,
+            placement_depth: 4,
+            active: true,
+        },
+        PositionRow {
+            device_id: wall_b.into(),
+            label: "wall-b".into(),
+            x: 7 * unit,
+            y: 7 * unit,
+            min_zoom: 8,
+            parent_id: Some(router.into()),
+            component_id: router.into(),
+            component_z: component.z,
+            component_x: component.x,
+            component_y: component.y,
+            placement_depth: 4,
+            active: true,
+        },
+        PositionRow {
+            device_id: "asn:64512".into(),
+            label: "Example Transit".into(),
+            x: ox + obstructed_cell.width() / 2,
+            y: oy + obstructed_cell.width() / 2,
+            min_zoom: 4,
+            parent_id: None,
+            component_id: "ext:asn:64512".into(),
+            component_z: obstructed_cell.z,
+            component_x: obstructed_cell.x,
+            component_y: obstructed_cell.y,
+            placement_depth: 2,
+            active: true,
+        },
+    ];
+
+    let source = |wall_stale: bool| {
+        let mut wall_edge = view_edge(
+            "CANONICAL_TOPOLOGY",
+            "wall-ab",
+            (wall_a, 2, "eth1"),
+            (wall_b, 2, "eth1"),
+            "direct-physical",
+            true,
+        );
+        if wall_stale {
+            wall_edge = wall_edge.with_stale(true);
+        }
+        let view = TopologyView::new(
+            vec![
+                canonical_device(router, "edge-01"),
+                canonical_device(wall_a, "wall-a"),
+                canonical_device(wall_b, "wall-b"),
+            ],
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "uplink-a",
+                    (router, 1, "eth0"),
+                    (wall_a, 1, "eth0"),
+                    "direct-physical",
+                    true,
+                ),
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "uplink-b",
+                    (router, 2, "eth1"),
+                    (wall_b, 1, "eth0"),
+                    "direct-physical",
+                    true,
+                ),
+                wall_edge,
+            ],
+        );
+        let egress = EgressTopologyResult {
+            max_hops: 3,
+            truncated: false,
+            claims: Default::default(),
+            egress_devices: vec![],
+            external_nodes: vec![ExternalNodeRef {
+                id: "asn:64512".into(),
+                kind: "ASN".into(),
+                label: Some("Example Transit".into()),
+                asn: Some(64512),
+                region: None,
+                ip: None,
+                rpki_state: Some("valid".into()),
+                rtbh_active: Some(false),
+                outage_state: None,
+                port_speed_mbps: None,
+                metro: None,
+                iata: None,
+                country_code: None,
+            }],
+            edges: vec![ExternalEdgeRef {
+                src_id: router.into(),
+                dst_id: "asn:64512".into(),
+                kind: "EGRESSES_TO".into(),
+                border_asn: Some(64512),
+                as_boundary_confidence: None,
+                avg_rtt_us: Some(4200),
+                loss_pct: Some(0.0),
+                port_speed_mbps: Some(10_000),
+                if_name: Some("eth2".into()),
+                if_index: Some(3),
+                egress_source: Some("manual".into()),
+                egress_primary: Some(true),
+                last_seen: Some("2026-11-27T00:00:00Z".into()),
+            }],
+        };
+        SourceGraph::from_view_with_egress(view, Some(egress)).unwrap()
+    };
+
+    let build_from_persisted = || {
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder.add_positions(persisted_positions.clone()).unwrap();
+        builder
+    };
+    let find = |candidate: &crate::model::Candidate, id: &str| {
+        candidate
+            .positions
+            .iter()
+            .find(|row| row.device_id == id)
+            .unwrap()
+            .clone()
+    };
+
+    // Stale physical wall edge is excluded from base_edges, so the persisted ASN stays put.
+    let stale_result = build_from_persisted().reconcile(source(true)).unwrap();
+    assert_eq!(stale_result.world.info.layout_version, "synthetic-layout");
+    assert!(stale_result.deltas.relocate_positions.is_empty());
+    let stale_asn = find(&stale_result, "asn:64512");
+    assert_eq!(
+        (
+            stale_asn.component_z,
+            stale_asn.component_x,
+            stale_asn.component_y
+        ),
+        (obstructed_cell.z, obstructed_cell.x, obstructed_cell.y)
+    );
+
+    // Active non-stale physical wall edge is wired into reconcile_layer and forces relocation.
+    let active_result = build_from_persisted().reconcile(source(false)).unwrap();
+    assert_eq!(active_result.world.info.layout_version, "synthetic-layout");
+    let relocated: Vec<_> = active_result
+        .deltas
+        .relocate_positions
+        .iter()
+        .map(|&i| active_result.positions[i].device_id.as_str())
+        .collect();
+    assert_eq!(relocated, ["asn:64512"]);
+    let moved_asn = find(&active_result, "asn:64512");
+    assert_ne!(
+        (
+            moved_asn.component_z,
+            moved_asn.component_x,
+            moved_asn.component_y
+        ),
+        (obstructed_cell.z, obstructed_cell.x, obstructed_cell.y)
+    );
+    for row in persisted_positions.iter().take(3) {
+        assert_eq!(
+            find(&active_result, &row.device_id).position(),
+            row.position()
+        );
+    }
+
+    // Reconciling the relocated world again is strictly idempotent.
+    let stable = imported(&active_result).reconcile(source(false)).unwrap();
+    assert!(stable.deltas.relocate_positions.is_empty());
+    assert_eq!(find(&stable, "asn:64512").position(), moved_asn.position());
+}
+
+#[test]
 fn dual_radio_endpoint_is_a_leaf_but_mesh_transit_survives() {
     let ids = ["root", "relay", "other", "client"];
     let edges = vec![

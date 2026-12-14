@@ -25,9 +25,9 @@ Runtime behavior:
 The overview is a quadtree of world tiles over a persisted, versioned radial
 ELK layout. The background worker composes bounded ELK batches before publishing
 coordinates; individual tiles never run their own layout. Additions that leave
-the trusted parent tree unchanged preserve existing positions. A change to that
-tree, including deletion of a connected endpoint, stages a fresh layout under a
-new layout version and keeps the accepted world until that replacement
+the trusted parent tree unchanged preserve existing internal positions. A change
+to that tree, including deletion of a connected endpoint, stages a fresh layout
+under a new layout version and keeps the accepted world until that replacement
 activates. After wireless association selection, stable identifiers break ties
 between equally trusted eligible edges regardless of observation time. A refresh
 that makes a stale attachment current can still change the parent tree.

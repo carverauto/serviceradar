@@ -1,5 +1,6 @@
-//! Server-authored topology geometry. Coordinates survive incremental updates;
-//! changing the coordinate space requires a new, explicitly published layout.
+//! Server-authored topology geometry. Internal coordinates survive incremental
+//! updates; changing the coordinate space requires a new, explicitly published
+//! layout.
 
 mod details;
 mod elk;
