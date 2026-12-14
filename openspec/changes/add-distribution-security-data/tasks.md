@@ -18,8 +18,8 @@
 
 ## 3. Alpine
 
-- [ ] 3.1 Add apk version ordering and report the origin package in the scan
-- [ ] 3.2 Add the Alpine feed
+- [x] 3.1 Add apk version ordering and report the origin package in the scan
+- [x] 3.2 Add the Alpine feed
 
 ## 4. Windows
 

@@ -48,8 +48,9 @@ format.
 
 | Format | Version information |
 | --- | --- |
-| deb, apk, Windows, macOS | one fixed version |
+| deb, Windows, macOS | one fixed version |
 | rpm | a list of ranges `{introduced, fixed or last_affected or neither, minors}` |
+| apk | a list of ranges without `minors` |
 | OSV `Linux`, application libraries | a list of ranges without `minors`, and optionally a list of affected versions |
 
 Several rpm ranges of one CVE, such as a general fix and an extended support
@@ -178,7 +179,26 @@ Kernel packages follow design D9.
 
 ### D6. Alpine
 
-Names are source (origin) package names and the release is `vX.Y`.
+Names are source (origin) package names and the release is `vX.Y`. The scanner
+already reports the origin in the package URL. All packages built from one origin
+have its version. A package without an origin, as an old agent reports it, is not
+decided.
+
+- Versions are compared with the ordering of apk-tools.
+- **Start of a problem.** One entry in six names the version that brought the
+  problem in. An older version is not affected.
+- **Several fixes.** When Alpine names more than one fix for the same problem, the
+  first one was not complete, so the installed version must have the newest.
+- **Fixed in version 0** means that the package never had the problem: not
+  affected.
+- **Typing errors.** A few fixed versions are not versions (`0.8.21.r2`). Such an
+  entry is not decided, and the finding stays a candidate.
+- The development branch (edge) has no data. Its os-release names the release it
+  will become, with `_alpha` in the version, and is not compared with the data of
+  that release.
+- The kernel source `linux-lts` builds two images, `linux-lts` and `linux-virt`.
+  Each installed image carries its findings. apk keeps one version of a package,
+  so there is no older kernel to leave out.
 
 ### D7. Windows
 

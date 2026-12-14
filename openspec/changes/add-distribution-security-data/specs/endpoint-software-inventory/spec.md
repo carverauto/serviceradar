@@ -105,6 +105,26 @@ version. It SHALL be matched like any other package.
 - **WHEN** matching runs
 - **THEN** the assessment SHALL have disposition `fixed`
 
+#### Scenario: Alpine package is decided by its origin
+
+- **GIVEN** Alpine package `libexample` built from origin `example` at `3.1.4_p2-r0` on release 3.20
+- **AND** Alpine `v3.20` data for `example` with fixed version `3.1.4_p2-r1`
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected` and that fixed version
+
+#### Scenario: Alpine names two fixes
+
+- **GIVEN** an Alpine entry with fixed versions `1.2.4-r0` and `1.2.7-r1`
+- **AND** an installed package at `1.2.4-r0`
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected` and fixed version `1.2.7-r1`
+
+#### Scenario: Agent does not report the origin
+
+- **GIVEN** an Alpine package without an origin in the scan
+- **WHEN** matching runs
+- **THEN** Alpine's data SHALL neither confirm nor rule out the package
+
 #### Scenario: Host has no other package
 
 - **GIVEN** a Windows or macOS host on which no other software is found

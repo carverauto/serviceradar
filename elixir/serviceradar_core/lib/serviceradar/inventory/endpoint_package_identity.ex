@@ -57,7 +57,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   defp from_components(components, package, os, authority) do
     namespace = List.first(components.namespace)
     release = Map.get(components.qualifiers, "distro")
-    source_qualifier = nonblank_qualifier(components.qualifiers, "source")
+    source_qualifier = nonblank_qualifier(components.qualifiers, source_key(components.type))
     source_version_qualifier = nonblank_qualifier(components.qualifiers, "sourceversion")
     binary_package = components.name || value(package, :name)
 
@@ -68,9 +68,10 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
 
         # dpkg writes "Source: name (version)" only when the source version
         # differs from the binary version (deb-control(5)), so a deb PURL that
-        # names a source without a version has the installed version. Other
-        # package types give no such guarantee.
-        components.type == "deb" ->
+        # names a source without a version has the installed version. All packages
+        # that one APKBUILD builds have its version. Other package types give no
+        # such guarantee.
+        components.type in ["deb", "apk"] ->
           components.version
 
         source_qualifier && not same_token?(source_qualifier, binary_package) ->
@@ -105,6 +106,10 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
       os
     )
   end
+
+  # apk names the source package the origin.
+  defp source_key("apk"), do: "origin"
+  defp source_key(_type), do: "source"
 
   # An rpm PURL written from the rpm database has the epoch, the source package
   # file and the release (`rhel-9.4`, the id and version of os-release) in
@@ -205,6 +210,10 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
        })
        when is_binary(version) and distro != "", do: :qualified_purl
 
+  defp purl_authority(%{type: "apk", namespace: [_ | _], qualifiers: %{"distro" => distro}})
+       when distro != "",
+       do: :qualified_purl
+
   defp purl_authority(_components), do: :purl
 
   defp nonblank_qualifier(qualifiers, key) do
@@ -292,7 +301,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   defp field_rank("release"), do: 1
   defp field_rank(_field), do: 2
 
-  defp version_scheme(type) when type in ["deb", "rpm"], do: type
+  defp version_scheme(type) when type in ["deb", "rpm", "apk"], do: type
   defp version_scheme(_type), do: nil
 
   defp manager_type("dpkg"), do: "deb"
@@ -300,6 +309,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
 
   defp manager_version_scheme("dpkg"), do: "deb"
   defp manager_version_scheme("rpm"), do: "rpm"
+  defp manager_version_scheme("apk"), do: "apk"
   defp manager_version_scheme(_manager), do: nil
 
   defp release_vocabulary(value) when is_binary(value) do

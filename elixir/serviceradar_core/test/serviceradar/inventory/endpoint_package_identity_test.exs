@@ -202,6 +202,42 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
     end
   end
 
+  describe "a package read from the apk database" do
+    defp apk_identity(qualifiers) do
+      EndpointPackageIdentity.from_package(
+        %{
+          purl: "pkg:apk/alpine/libstarforge@3.1.4_p2-r1?" <> qualifiers,
+          package_manager: "apk"
+        },
+        %{"id" => "alpine", "version_id" => "3.20.3"}
+      )
+    end
+
+    test "belongs to its origin, which has the same version" do
+      assert %{
+               package_type: "apk",
+               namespace: "alpine",
+               release: "3.20.3",
+               binary_package: "libstarforge",
+               installed_version: "3.1.4_p2-r1",
+               source_package: "star-forge",
+               source_version: "3.1.4_p2-r1",
+               source_package_explicit: true,
+               architecture: "x86_64",
+               authority: :qualified_purl,
+               conflicts: []
+             } = apk_identity("arch=x86_64&distro=3.20.3&origin=star-forge")
+    end
+
+    test "has no known source package without an origin" do
+      assert %{source_package_explicit: false} = apk_identity("arch=x86_64&distro=3.20.3")
+    end
+
+    test "does not count as the distribution's package without its release" do
+      assert %{authority: :purl} = apk_identity("arch=x86_64&origin=star-forge")
+    end
+  end
+
   test "does not grant Ubuntu distro authority to a cross-ecosystem PURL" do
     package = %{
       purl: "pkg:rpm/ubuntu/example-agent@42.0?arch=x86_64&distro=noble",

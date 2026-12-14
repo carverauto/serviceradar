@@ -142,6 +142,9 @@ only the distribution knows which of its versions contain a fix:
   osv.dev every six hours. It lists the first fixed version of every updated
   package. CentOS Linux 6 to 8 hosts use Red Hat's data. CentOS Stream has its
   own builds and no published security data.
+- Alpine Linux: core downloads Alpine's archive from osv.dev every six hours. It
+  lists the first fixed version of every source package per release, such as
+  `v3.20`.
 
 ### Built-in feed enablement
 
@@ -188,6 +191,12 @@ not fixed yet stays an unverified candidate.
 rpm keeps earlier kernels installed. The newest installed kernel decides whether
 the host has a fix, also when the host has not been restarted yet. Kernel
 problems are listed once, on the package with the kernel image.
+
+Alpine packages are decided by the source package they were built from (the
+origin), which the scan reports for every package. A package that an old agent
+reported without its origin stays an unverified candidate until the agent is
+updated and scans again. Alpine edge has no data, and Alpine does not list
+problems without a fix.
 
 When a distribution stops listing a release, usually because support ended, the
 last data for it stays in use, so hosts that still run the release keep their

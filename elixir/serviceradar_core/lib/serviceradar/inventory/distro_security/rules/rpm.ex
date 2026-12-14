@@ -3,11 +3,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.Rpm do
   Decides between the version ranges an rpm distribution publishes for one
   problem.
 
-  An entry has `"ranges"`. A range is vulnerable from `"introduced"` (from the
-  first version when it is missing) to `"fixed"`, or up to and including
-  `"last_affected"` when there is no fix yet, or without end when it has
-  neither. `"minors"` lists the minor releases a fix was published for when only
-  hosts that stay on them get it.
+  An entry has `"ranges"`; `Rules.Ranges` describes them and how the installed
+  version is compared with the ones that are left. `"minors"` lists the minor
+  releases a fix was published for when only hosts that stay on them get it.
 
   The same problem often has several ranges in one major release: one per minor
   release (`el9_4`, `el9_6`), one per version stream of a module (nodejs 18,
@@ -21,27 +19,26 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.Rpm do
     * the ones for the minor release the installed build was made for, when
       there are any.
 
-  The installed version is affected when it lies in one of them, and then needs
-  the newest of their fixes. When a distribution lists a problem again in a later
-  update, the earlier one did not fix it completely.
-
   An entry with text that is not a version is not decided.
   """
 
   @behaviour ServiceRadar.Inventory.DistroSecurity.Rules
 
+  alias ServiceRadar.Inventory.DistroSecurity.Rules.Ranges
   alias ServiceRadar.Inventory.PackageVersions.Rpm
 
+  @azure_tag ~r/\.(?:azl|cm)\d+\z/
   @minor ~r/\.el\d+_(\d+)|module[+_]el\d+\.(\d+)/
 
   @impl true
   def affected(%{"ranges" => ranges}, installed, package) when is_binary(installed) do
-    with true <- Enum.all?([installed | versions(ranges)], &match?({:ok, _}, Rpm.parse(&1))),
+    with true <-
+           Enum.all?([installed | Ranges.versions(ranges)], &match?({:ok, _}, Rpm.parse(&1))),
          [_ | _] = ranges <- same_stream(ranges, installed) do
       ranges
-      |> Enum.filter(&started?(&1, installed))
+      |> Ranges.started(installed, &compare/2)
       |> same_minor(installed, package)
-      |> decide(installed)
+      |> Ranges.decide(installed, &compare/2)
     else
       false -> :invalid_version
       [] -> :no_statement
@@ -50,44 +47,12 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.Rpm do
 
   def affected(_entry, _installed, _package), do: :invalid_version
 
-  defp versions(ranges), do: Enum.flat_map(ranges, &(&1 |> Map.delete("minors") |> Map.values()))
-
-  defp decide(ranges, installed) do
-    vulnerable = Enum.reject(ranges, &ended?(&1, installed))
-
-    cond do
-      Enum.any?(vulnerable, &(not is_map_key(&1, "fixed"))) -> {:affected, nil}
-      vulnerable != [] -> {:affected, newest_fix(vulnerable)}
-      fix = newest_fix(ranges) -> {:fixed, fix}
-      true -> :not_affected
-    end
+  # Azure Linux lists versions without the distribution tag.
+  defp compare(installed, listed) do
+    if Regex.match?(@azure_tag, listed),
+      do: Rpm.compare(installed, listed),
+      else: @azure_tag |> Regex.replace(installed, "") |> Rpm.compare(listed)
   end
-
-  defp newest_fix(ranges) do
-    case for(%{"fixed" => fix} <- ranges, do: fix) do
-      [] ->
-        nil
-
-      fixes ->
-        {:ok, newest} = Rpm.newest(fixes)
-        newest
-    end
-  end
-
-  defp started?(%{"introduced" => introduced}, installed),
-    do: Rpm.compare(installed, introduced) != {:ok, :lt}
-
-  defp started?(_from_the_first_version, _installed), do: true
-
-  defp ended?(%{"fixed" => fixed}, installed), do: Rpm.compare(installed, fixed) != {:ok, :lt}
-
-  # Azure Linux lists releases without the distribution tag.
-  defp ended?(%{"last_affected" => last_affected}, installed) do
-    ~r/\.(?:azl|cm)\d+\z/ |> Regex.replace(installed, "") |> Rpm.compare(last_affected) ==
-      {:ok, :gt}
-  end
-
-  defp ended?(_open_range, _installed), do: false
 
   # No source names the stream of a module package, so it is read from the
   # version: the fixes whose version agrees most with the installed one, in its

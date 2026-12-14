@@ -19,6 +19,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Releases do
 
   @sles_product ~r/\ASUSE:(?:Linux Enterprise|Package Hub).* (\d+)(?:\.(\d+)|[ -]SP(\d+))?(?:[ -](?:LTSS|ESPOS|BCL)[-A-Z ]*)?\z/
   @sles_micro_product ~r/\ASUSE:Linux (?:Enterprise )?Micro (\d+\.\d+)\z/
+  @alpine_release ~r/\A(\d+\.\d+)(?:\.\d+)?\z/
 
   @doc "The `{namespace, release}` of an installed package, or nil when it names none."
   @spec installed(map()) :: {String.t(), String.t()} | nil
@@ -50,6 +51,13 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Releases do
   defp installed("opensuse-leap", version), do: {"opensuse", version}
   defp installed("opensuse-leap-micro", version), do: {"opensuse", "micro-#{version}"}
   defp installed("opensuse-tumbleweed", _snapshot), do: {"opensuse", "tumbleweed"}
+
+  # The development branch (3.23.0_alpha20990101) is ahead of the data for the
+  # release it will become.
+  defp installed("alpine", version) do
+    with [branch] <- capture(@alpine_release, version), do: {"alpine", "v" <> branch}
+  end
+
   defp installed(_namespace, _release), do: nil
 
   @doc """
@@ -60,6 +68,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Releases do
   stay on that minor release.
   """
   @spec listed(String.t(), String.t()) :: {String.t(), non_neg_integer() | nil} | nil
+  def listed("alpine", "Alpine:" <> release), do: {release, nil}
   def listed("almalinux", "AlmaLinux:" <> major), do: {major, nil}
   def listed("rocky", "Rocky Linux:" <> major), do: {major, nil}
   def listed("azurelinux", "Azure Linux:" <> major), do: {major, nil}

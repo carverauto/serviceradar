@@ -8,10 +8,10 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchive do
   Red Hat's archive is 290 MB of JSON.
 
   An advisory lists every package it updated with the first fixed version, or
-  with the last vulnerable version when there is no fix. `Rules.Rpm` describes
-  how this is stored and decided. Advisories without a
-  CVE are bug fixes or have only an identifier of their own, and withdrawn
-  advisories were published by mistake; both are skipped.
+  with the last vulnerable version when there is no fix. `Rules.Ranges` describes
+  how this is stored and decided. Advisories without a CVE are bug fixes or have
+  only an identifier of their own, and withdrawn advisories were published by
+  mistake; both are skipped.
   """
 
   alias ServiceRadar.Inventory.DistroSecurity.Record
@@ -140,6 +140,11 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchive do
   defp pairs([{"introduced", introduced}, {"fixed", version} | rest], done)
        when is_binary(introduced) and is_binary(version),
        do: pairs(rest, [Map.put(introduced(introduced), :fixed, version) | done])
+
+  # Alpine names a second fix when the first one was not complete.
+  defp pairs([{"fixed", version} | rest], [%{fixed: _} = range | _] = done)
+       when is_binary(version),
+       do: pairs(rest, [%{range | fixed: version} | done])
 
   defp pairs([{"introduced", introduced}, {"last_affected", version} | rest], done)
        when is_binary(introduced) and is_binary(version),

@@ -73,7 +73,13 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
       osv("rockylinux", "Rocky Linux Security Advisories", "Rocky%20Linux", "rocky", :binary),
       osv("suse", "SUSE Security Advisories", "SUSE", "suse", :binary),
       osv("opensuse", "openSUSE Security Advisories", "openSUSE", "opensuse", :binary),
-      osv("azurelinux", "Azure Linux Security Data", "Azure%20Linux", "azurelinux", :source)
+      osv("azurelinux", "Azure Linux Security Data", "Azure%20Linux", "azurelinux", :source),
+      %{
+        osv("alpine", "Alpine Linux Security Data", "Alpine", "alpine", :source)
+        | package_type: "apk",
+          package_manager: "apk",
+          rules: Rules.Apk
+      }
     ]
   end
 
