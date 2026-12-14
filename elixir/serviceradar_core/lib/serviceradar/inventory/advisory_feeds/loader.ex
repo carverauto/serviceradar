@@ -46,9 +46,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   the ordinal of every source object it observes, written or skipped, in an
   in-memory `OrdinalSet`; nothing is written for an unchanged object.
   Finalization runs only after the observed count matches the validated
-  snapshot count: it promotes the run's new rows and withdraws the feed's
-  current rows whose ordinal was not observed, each in bounded batches that
-  commit separately.
+  snapshot count: it promotes every observed row that is not current and
+  withdraws the feed's current rows whose ordinal was not observed, each in
+  bounded batches that commit separately.
 
   `current` remains the matcher liveness bit. Skipped rows retain their content
   generation and timestamps.
@@ -448,13 +448,14 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
 
   @doc """
   Map of
-  `source_object_id => %{modified_at:, content_hash:, normalization_version:, projection_digest:, ordinal:}`
-  for the feed's live advisories. The ordinal lets a skipped record be observed
-  without another read.
+  `source_object_id => %{modified_at:, content_hash:, normalization_version:, projection_digest:, ordinal:, current:}`
+  for all of the feed's stored advisories. The ordinal lets a skipped record be
+  observed without another read.
 
-  Scoped to `current == true` on purpose: a row that is not current is either
-  half-written by an aborted run or already demoted, and must be rewritten
-  rather than skipped.
+  Rows that are not current are included. Each chunk commits an advisory with
+  all its children in one transaction, so a stored row is never half-written and
+  an unchanged one can be skipped. Finalization promotes every observed row that
+  is not current.
   """
   @spec existing_comparison_state(String.t(), String.t()) :: %{
           optional(String.t()) => %{
@@ -839,8 +840,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
 
   # Runs only after the load validated. Each batch commits on its own: a
   # promoted or withdrawn advisory is whole either way, and a batch that fails
-  # leaves the next run to finish the job (unpromoted rows are not current, so
-  # they are rewritten; withdrawal is recomputed from current rows).
+  # leaves the next run to finish the job (it skips unchanged rows and promotes
+  # every observed row that is not current; withdrawal is recomputed from current
+  # rows).
   defp finalize_generation(opts, generation, seen) do
     provider = Keyword.fetch!(opts, :provider)
     feed_key = Keyword.fetch!(opts, :feed_key)
