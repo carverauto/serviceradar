@@ -1,35 +1,35 @@
 ## 1. Storage, matching and Debian
 
-- [ ] 1.1 Add `distro_security_packages` and its loader: validate first, apply in one transaction, write only changed records
-- [ ] 1.2 Add the table of sources and decide packages from records; NVD never confirms a package that has its own source (design D3)
-- [ ] 1.3 Build the lookup key from the record's normalized identity for every package a source decides for, and queue the devices with changed records in the load's transaction
-- [ ] 1.4 Add the Debian feed and the rules in design D4
-- [ ] 1.5 Turn the feeds on by default without changing a row an operator edited; add their hosts to the chart's egress allowlist
-- [ ] 1.6 Test that a second run over the same export writes nothing
-- [ ] 1.7 Keep releases that are missing from an export, and reject an empty export or a release that shrank too much unless the operator uses the override
+- [x] 1.1 Add `distro_security_packages` and its loader: validate first, apply in one transaction, write only changed records
+- [x] 1.2 Add the table of sources and decide packages from records; NVD never confirms a package that has its own source (design D3)
+- [x] 1.3 Build the lookup key from the record's normalized identity for every package a source decides for, and queue the devices with changed records in the load's transaction
+- [x] 1.4 Add the Debian feed and the rules in design D4
+- [x] 1.5 Turn the feeds on by default without changing a row an operator edited; add their hosts to the chart's egress allowlist
+- [x] 1.6 Test that a second run over the same export writes nothing
+- [x] 1.7 Keep releases that are missing from an export, and reject an empty export or a release that shrank too much unless the operator uses the override
 
 ## 2. RPM distributions
 
-- [ ] 2.1 Add rpm version ordering, tested with rpm's own published cases
-- [ ] 2.2 Derive the rpm identity: namespace, major release (CentOS Linux 6 to 8 as Red Hat), epoch, and whether it comes from a module
-- [ ] 2.3 Add the OSV archive reader, which leaves out withdrawn advisories, and the AlmaLinux, Rocky Linux, RHEL and Azure Linux feeds
-- [ ] 2.4 Store rpm ranges, with and without a fix, and choose among them by module, stream and minor release (design D5)
-- [ ] 2.5 Add SUSE and openSUSE
+- [x] 2.1 Add rpm version ordering, tested with rpm's own published cases
+- [x] 2.2 Derive the rpm identity: namespace, major release (CentOS Linux 6 to 8 as Red Hat), epoch, and whether it comes from a module
+- [x] 2.3 Add the OSV archive reader, which leaves out withdrawn advisories, and the AlmaLinux, Rocky Linux, RHEL and Azure Linux feeds
+- [x] 2.4 Store rpm ranges, with and without a fix, and choose among them by module, stream and minor release (design D5)
+- [x] 2.5 Add SUSE and openSUSE
 
 ## 3. Alpine
 
-- [ ] 3.1 Add apk version ordering and report the origin package in the scan
-- [ ] 3.2 Add the Alpine feed
+- [x] 3.1 Add apk version ordering and report the origin package in the scan
+- [x] 3.2 Add the Alpine feed
 
 ## 4. Windows
 
-- [ ] 4.1 Report Windows as a package with its product and full build (design D3)
-- [ ] 4.2 Add the Microsoft Security Update Guide feed and build matching
+- [x] 4.1 Report Windows as a package with its product and full build (design D3)
+- [x] 4.2 Add the Microsoft Security Update Guide feed and build matching
 
 ## 5. macOS
 
-- [ ] 5.1 Report macOS as a package with its version (design D3), and Homebrew packages and applications
-- [ ] 5.2 Add the SOFA feed and decide the macOS version with it
+- [x] 5.1 Report macOS as a package with its version (design D3), and Homebrew packages and applications
+- [x] 5.2 Add the SOFA feed and decide the macOS version with it
 - [ ] 5.3 Match Homebrew packages and applications with NVD through the scanner's product mapping; a product guessed from the name gives a candidate at most
 - [ ] 5.4 Test on a real Mac that is behind on updates and on one that is current
 
@@ -45,7 +45,7 @@
 
 - [ ] 7.1 Add the viewer-safe function in core that returns each system's name and state (design D10)
 - [ ] 7.2 Replace the empty-state text when a system has no usable data
-- [ ] 7.3 Mark overdue feeds and record the overdue and recovered events
+- [x] 7.3 Mark overdue feeds and record the overdue and recovered events
 
 ## 8. Application libraries
 

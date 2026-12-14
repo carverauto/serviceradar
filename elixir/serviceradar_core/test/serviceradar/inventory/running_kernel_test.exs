@@ -4,11 +4,11 @@ defmodule ServiceRadar.Inventory.RunningKernelTest do
   alias ServiceRadar.Inventory.EndpointPackageIdentity
   alias ServiceRadar.Inventory.RunningKernel
 
-  defp host(running_kernel, purls, scan_ref \\ "scan") do
-    for purl <- purls do
-      manager = if String.starts_with?(purl, "pkg:deb/"), do: "dpkg", else: "rpm"
+  @managers %{"deb" => "dpkg", "rpm" => "rpm", "apk" => "apk", "linux" => "linux"}
 
-      %{purl: purl, package_manager: manager}
+  defp host(running_kernel, purls, scan_ref \\ "scan") do
+    for "pkg:" <> rest = purl <- purls do
+      %{purl: purl, package_manager: @managers[rest |> String.split("/") |> hd()]}
       |> EndpointPackageIdentity.from_package(nil)
       |> Map.merge(%{id: {scan_ref, purl}, scan_ref: scan_ref, running_kernel: running_kernel})
     end
@@ -86,6 +86,25 @@ defmodule ServiceRadar.Inventory.RunningKernelTest do
     packages = host("6.8.0-5-generic", [marked_deb("6.8.0-10"), marked_deb("6.8.0-20")])
 
     assert [{"linux-image-6.8.0-20-generic", _version}] = selected(packages)
+  end
+
+  test "Alpine's running flavor remains" do
+    apk = fn name, release ->
+      "pkg:apk/alpine/#{name}@6.6.#{release}-r0?arch=x86_64&distro=3.20.3&origin=#{name}"
+    end
+
+    packages =
+      host("6.6.40-0-virt", [
+        apk.("linux-lts", 41) <> "&kernel=6.6.41-0-lts",
+        apk.("linux-virt", 40) <> "&kernel=6.6.40-0-virt",
+        "pkg:apk/alpine/linux-headers@6.6-r0?arch=x86_64&distro=3.20.3&origin=linux-headers",
+        "pkg:apk/alpine/linux-pam@1.6.0-r0?arch=x86_64&distro=3.20.3&origin=linux-pam"
+      ])
+
+    assert [%{binary_package: "linux-virt"} = kernel, %{binary_package: "linux-pam"}] =
+             RunningKernel.select(packages)
+
+    refute Map.has_key?(kernel, :next_kernel)
   end
 
   test "a container has no kernel of its own" do

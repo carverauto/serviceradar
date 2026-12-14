@@ -1,7 +1,7 @@
 defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
   @moduledoc """
-  Retention cleanup for historical endpoint inventory scans, SBOM artifacts and
-  resolved vulnerability records.
+  Retention cleanup for historical endpoint inventory scans, unused package sets,
+  SBOM artifacts and resolved vulnerability records.
   """
 
   alias Ecto.Adapters.SQL

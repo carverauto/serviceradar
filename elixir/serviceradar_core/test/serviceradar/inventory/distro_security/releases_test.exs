@@ -20,7 +20,8 @@ defmodule ServiceRadar.Inventory.DistroSecurity.ReleasesTest do
     {{"suse", "16.0"}, "SUSE:Linux Enterprise Server 16.0", nil},
     {{"sle-micro", "5.5"}, "SUSE:Linux Enterprise Micro 5.5", nil},
     {{"opensuse-leap", "15.6"}, "openSUSE:Leap 15.6", nil},
-    {{"opensuse-tumbleweed", "20990101"}, "openSUSE:Tumbleweed", nil}
+    {{"opensuse-tumbleweed", "20990101"}, "openSUSE:Tumbleweed", nil},
+    {{"alpine", "3.20.3"}, "Alpine:v3.20", nil}
   ]
 
   test "installed packages and published data arrive at the same release" do
@@ -40,5 +41,11 @@ defmodule ServiceRadar.Inventory.DistroSecurity.ReleasesTest do
     refute Releases.installed(%{namespace: "centos", release: "9"})
     refute Releases.installed(%{namespace: "fedora", release: "42"})
     refute Releases.installed(%{namespace: "rhel", release: nil})
+    refute Releases.installed(%{namespace: "wolfi", release: "20990101"})
+  end
+
+  # /etc/os-release of Alpine edge names the release that edge will become.
+  test "the development branch of Alpine is not the release it will become" do
+    refute Releases.installed(%{namespace: "alpine", release: "3.20.0_alpha20990101"})
   end
 end

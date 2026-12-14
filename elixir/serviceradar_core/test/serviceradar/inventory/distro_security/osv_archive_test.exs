@@ -167,6 +167,32 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchiveTest do
              ])
   end
 
+  test "a problem that was fixed twice has a range for each fix", %{tmp_dir: tmp_dir} do
+    events = [
+      %{"introduced" => "1.2.0"},
+      %{"fixed" => "1.2.4-r0"},
+      %{"fixed" => "1.2.5-r0"},
+      %{"fixed" => "1.2.7-r1"}
+    ]
+
+    advisories = [
+      %{
+        "upstream" => ["CVE-2099-0001"],
+        "affected" => [affected("Alpine:v3.20", "starforge", events)]
+      }
+    ]
+
+    assert {records, 0} = records!(tmp_dir, advisories, "alpine")
+
+    assert [%{"ranges" => ranges}] = records[{"v3.20", "starforge"}]
+
+    assert ranges ==
+             for(
+               fix <- ["1.2.4-r0", "1.2.5-r0", "1.2.7-r1"],
+               do: %{"introduced" => "1.2.0", "fixed" => fix}
+             )
+  end
+
   # Oracle: https://ossf.github.io/osv-schema/ makes these fields optional.
   test "fields an advisory may leave out do not stop the run", %{tmp_dir: tmp_dir} do
     starforge = affected("AlmaLinux:9", "starforge", fixed("1.0-2.el9"))

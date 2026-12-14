@@ -464,6 +464,46 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.AcquisitionTest do
     end
   end
 
+  describe "read_documents/4" do
+    setup %{root: root} do
+      run_dir = Path.join(root, "run")
+      File.mkdir_p!(run_dir)
+      {:ok, run_dir: run_dir}
+    end
+
+    test "passes every document to the reader and keeps none", %{run_dir: run_dir} do
+      http_get = fn url, opts ->
+        Enum.into([url], opts[:into])
+        {:ok, %{status: 200}}
+      end
+
+      urls = for n <- 1..5, do: "https://example.invalid/#{n}"
+
+      assert {:ok, read} =
+               Acquisition.read_documents(run_dir, urls, &File.read/1, http_get: http_get)
+
+      assert Enum.sort(read) == urls
+      assert File.ls!(run_dir) == []
+    end
+
+    test "one failed document fails the run and is named", %{run_dir: run_dir} do
+      http_get = fn
+        "https://example.invalid/2", _opts ->
+          {:ok, %{status: 503}}
+
+        url, opts ->
+          Enum.into([url], opts[:into])
+          {:ok, %{status: 200}}
+      end
+
+      urls = for n <- 1..2, do: "https://example.invalid/#{n}"
+
+      assert {:error,
+              {:document_failed, %{url: "https://example.invalid/2", reason: {:http_status, 503}}}} =
+               Acquisition.read_documents(run_dir, urls, &File.read/1, http_get: http_get)
+    end
+  end
+
   describe "default HTTP client" do
     @tag :requires_app
     test "streams a successful response through the default egress client" do

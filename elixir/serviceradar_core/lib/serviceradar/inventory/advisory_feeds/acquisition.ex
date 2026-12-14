@@ -77,6 +77,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
   }
   @ubuntu_archive_limits %{compressed_bytes: 256 * 1_024 * 1_024}
   @distro_export_limits %{compressed_bytes: 512 * 1_024 * 1_024}
+  # A document is decoded in memory, and the largest one seen is 23 MB.
+  @distro_document_limits %{compressed_bytes: 128 * 1_024 * 1_024}
+  @distro_document_concurrency 2
   @ubuntu_combined_compressed_bytes 512 * 1_024 * 1_024
 
   @type acquired :: %{
@@ -179,6 +182,51 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
 
       cleanup_failed_run(paths.run_dir, result)
     end
+  end
+
+  @doc """
+  Download the documents that the index of a distribution security feed lists.
+
+  Each document is passed to `read` as a path in `run_dir` and removed
+  afterwards, so the disk holds only the few that are being read. Returns what
+  `read` returned for each, in no particular order. The first failure ends it.
+  """
+  @spec read_documents(
+          Path.t(),
+          [String.t()],
+          (Path.t() -> {:ok, term()} | {:error, term()}),
+          keyword()
+        ) ::
+          {:ok, [term()]} | {:error, term()}
+  def read_documents(run_dir, urls, read, opts \\ []) do
+    opts = Keyword.put_new(opts, :limits, @distro_document_limits)
+
+    urls
+    |> Enum.with_index()
+    |> Task.async_stream(
+      fn {url, index} ->
+        read_document(url, Path.join(run_dir, "document-#{index}"), read, opts)
+      end,
+      ordered: false,
+      max_concurrency: @distro_document_concurrency,
+      timeout: :infinity
+    )
+    |> Enum.reduce_while({:ok, []}, fn
+      {:ok, {:ok, result}}, {:ok, results} -> {:cont, {:ok, [result | results]}}
+      {:ok, {:error, _reason} = error}, _results -> {:halt, error}
+    end)
+  end
+
+  defp read_document(url, path, read, opts) do
+    result =
+      case stream_archive(url, path, opts) do
+        {:ok, _response} -> read.(path)
+        {:error, {:download_failed, reason}} -> {:error, reason}
+      end
+
+    _ = File.rm(path)
+
+    with {:error, reason} <- result, do: {:error, {:document_failed, %{url: url, reason: reason}}}
   end
 
   @doc """
@@ -447,7 +495,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
              into: %CappedFile{path: path, max_bytes: limits.compressed_bytes},
              receive_timeout: timeout
            ] ++
-             egress_opts(opts)
+             Keyword.take(opts, [:accept]) ++ egress_opts(opts)
          ) do
       :ok -> {:ok, %{status: 200}}
       {:ok, %{status: status} = response} when status in 200..299 -> {:ok, response}
@@ -468,10 +516,14 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
   # compressed cap is enforced by the client before a chunk reaches the file.
   defp default_archive_get(url, opts) do
     {%CappedFile{path: path, max_bytes: max_bytes}, opts} = Keyword.pop!(opts, :into)
+    {accept, opts} = Keyword.pop(opts, :accept, "*/*")
 
     with {:ok, _uri} <- OutboundURLPolicy.validate_https_public_url(url) do
       opts =
-        Keyword.merge(opts, max_bytes: max_bytes, headers: [{"user-agent", @user_agent}])
+        Keyword.merge(opts,
+          max_bytes: max_bytes,
+          headers: [{"user-agent", @user_agent}, {"accept", accept}]
+        )
 
       case write_to_file(path, &EgressClient.get(url, Keyword.put(opts, :into, &1))) do
         {:error, :response_too_large} -> {:error, {:archive_limit_exceeded, :compressed_bytes}}

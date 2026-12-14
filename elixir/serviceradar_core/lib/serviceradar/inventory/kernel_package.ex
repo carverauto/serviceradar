@@ -11,6 +11,7 @@ defmodule ServiceRadar.Inventory.KernelPackage do
   any other package the names decide.
   """
 
+  alias ServiceRadar.Inventory.ApkKernelPackage
   alias ServiceRadar.Inventory.DebKernelPackage
   alias ServiceRadar.Inventory.RpmKernelPackage
 
@@ -21,6 +22,9 @@ defmodule ServiceRadar.Inventory.KernelPackage do
   def kernel_package?(%{package_type: "rpm"} = package),
     do: RpmKernelPackage.kernel_package?(package)
 
+  def kernel_package?(%{package_type: "apk"} = package),
+    do: ApkKernelPackage.kernel_package?(package)
+
   def kernel_package?(package), do: DebKernelPackage.kernel_source?(package.source_package)
 
   @doc "Whether the package is built from a kernel source but does not contain the image."
@@ -29,6 +33,9 @@ defmodule ServiceRadar.Inventory.KernelPackage do
 
   def support_package?(%{package_type: "rpm"} = package),
     do: RpmKernelPackage.support_package?(package)
+
+  def support_package?(%{package_type: "apk"} = package),
+    do: ApkKernelPackage.support_package?(package)
 
   def support_package?(package),
     do: DebKernelPackage.support_package?(package.binary_package, package.source_package)

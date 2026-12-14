@@ -21,14 +21,16 @@ defmodule ServiceRadar.Inventory.PackageVersions.Kernel do
     end
   end
 
-  defp parse(release) when is_binary(release) do
+  @doc "The release as a term that sorts in the order of releases."
+  @spec parse(String.t() | nil) :: {:ok, tuple()} | {:error, :invalid_version}
+  def parse(release) when is_binary(release) do
     case Regex.run(@release, release, capture: :all_but_first) do
       [numbers | candidate] -> {:ok, {numbers(numbers), candidate(candidate)}}
       nil -> {:error, :invalid_version}
     end
   end
 
-  defp parse(_release), do: {:error, :invalid_version}
+  def parse(_release), do: {:error, :invalid_version}
 
   # 6.10 and 6.10.0 are the same release.
   defp numbers(text) do

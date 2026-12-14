@@ -15,7 +15,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.KernelTest do
         {"4.1.9", :not_affected},
         {"4.2", {:affected, "5.10.213"}},
         {"5.10.212-handmade", {:affected, "5.10.213"}},
-        {"5.10.213-handmade", :not_affected},
+        {"5.10.213-handmade", {:fixed, "5.10.213"}},
         {"5.11.0", {:affected, "6.1.82"}}
       ] do
     test "#{installed} is compared with the fix of its own line" do
@@ -38,7 +38,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.KernelTest do
     entry = %{"status" => "affected", "ranges" => [Enum.at(@ranges, 3)]}
 
     assert Rules.decide(Rules.Kernel, entry, "6.10.0-rc7-handmade", %{}) == {:affected, "6.10"}
-    assert Rules.decide(Rules.Kernel, entry, "6.10.0-handmade", %{}) == :not_affected
+    assert Rules.decide(Rules.Kernel, entry, "6.10.0-handmade", %{}) == {:fixed, "6.10"}
   end
 
   test "text that is not a release is not decided" do

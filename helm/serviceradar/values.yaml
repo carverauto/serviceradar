@@ -2975,8 +2975,10 @@ networkPolicy:
     #   - *.amazonaws.com              (VulnCheck's former presigned S3 host)
     #   - services.nvd.nist.gov        (NVD CVE 2.0 API fallback)
     #   - security-metadata.canonical.com (Ubuntu OSV + OpenVEX tar.xz)
-    #   - storage.googleapis.com       (OSV archives of the rpm distributions)
+    #   - storage.googleapis.com       (OSV archives of the rpm distributions and Alpine)
     #   - security-tracker.debian.org  (Debian Security Tracker JSON)
+    #   - api.msrc.microsoft.com       (Microsoft Security Update Guide JSON)
+    #   - sofafeed.macadmins.io        (SOFA macOS releases JSON)
     # VulnCheck chooses the archive host in each backup-index response, so it
     # can move without a ServiceRadar change; a feed error naming a host shows
     # which one to admit.
@@ -2988,6 +2990,8 @@ networkPolicy:
       - services.nvd.nist.gov
       - security-metadata.canonical.com
       - security-tracker.debian.org
+      - api.msrc.microsoft.com
+      - sofafeed.macadmins.io
       - storage.googleapis.com
   calicoLogDenied:
     enabled: false

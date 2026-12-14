@@ -100,5 +100,7 @@ defmodule ServiceRadar.Inventory.RunningKernel do
   defp compare("deb", left, right), do: PackageVersions.Debian.compare(left, right)
   defp compare("rpm", left, right), do: PackageVersions.Rpm.compare(left, right)
   defp compare("linux", left, right), do: PackageVersions.Kernel.compare(left, right)
+  # apk keeps one version of each flavor, and the version does not tell which
+  # flavor the host starts.
   defp compare(_type, _left, _right), do: {:error, :invalid_version}
 end
