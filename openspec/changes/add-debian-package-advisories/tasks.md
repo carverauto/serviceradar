@@ -20,6 +20,8 @@
 - [ ] 3.2 Show coverage on the Software tab and replace the empty-state text and the "Unknown" risk level
 - [ ] 3.3 Add the section for findings the vendor rates unimportant
 - [ ] 3.4 Mark overdue feeds on the feeds page and record the overdue and recovered events
+- [ ] 3.5 Replace reason codes such as `missing_fresh_distro_assertion` with plain sentences
+- [ ] 3.6 Report how many packages each scanner source found; the page shows 0 for all of them today
 
 ## 4. Validation
 
