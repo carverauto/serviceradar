@@ -645,7 +645,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
     end)
   end
 
-  # The live comparison state stays off this process's heap for the whole run;
+  # The stored comparison state stays off this process's heap for the whole run;
   # see Loader.existing_comparison_table/2.
   defp with_comparison_table(provider, feed_key, fun) do
     table = Loader.existing_comparison_table(provider, feed_key)
@@ -671,7 +671,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
     {expected_minimum, retained_count_floor} =
       snapshot_minimum(
         feed_key,
-        Loader.comparison_state_size(existing_state),
+        Loader.live_count(existing_state),
         absolute_minimum,
         accept_snapshot_contraction: Keyword.get(opts, :accept_snapshot_contraction) == true
       )

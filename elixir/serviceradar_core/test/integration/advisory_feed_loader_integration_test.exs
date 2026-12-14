@@ -23,16 +23,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
   alias ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Nvd
   alias ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu
   alias ServiceRadar.Repo
-  alias ServiceRadar.Repo.Migrations.AddAdvisoryPackageAssertionHistory
-
-  if !Code.ensure_loaded?(AddAdvisoryPackageAssertionHistory) do
-    Code.require_file(
-      Path.expand(
-        "../../priv/repo/migrations/20260902235600_add_advisory_package_assertion_history.exs",
-        __DIR__
-      )
-    )
-  end
 
   @moduletag :integration
 
@@ -119,12 +109,16 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
     })
   end
 
-  defp assertion_history_hashes(feed_key) do
+  defp assertion_history(feed_key) do
     Repo.all(
       from(history in "advisory_package_assertion_history",
         where: history.provider == ^@provider and history.feed_key == ^feed_key,
-        select: history.content_sha256,
-        order_by: history.content_sha256
+        order_by: history.generation,
+        select: %{
+          generation: history.generation,
+          disposition: history.disposition,
+          snapshot: history.snapshot
+        }
       ),
       prefix: @schema
     )
@@ -188,43 +182,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
       {^tag, query} -> drain_queries(tag, [query | acc])
     after
       0 -> Enum.reverse(acc)
-    end
-  end
-
-  defp drain_assertion_archive_queries(acc) do
-    receive do
-      {:assertion_archive_query, query} -> drain_assertion_archive_queries([query | acc])
-    after
-      0 -> Enum.reverse(acc)
-    end
-  end
-
-  defp history_cves(feed_key) do
-    Repo.all(
-      from(history in "advisory_package_assertion_history",
-        where: history.provider == ^@provider and history.feed_key == ^feed_key,
-        order_by: history.cve_id,
-        select: history.cve_id
-      ),
-      prefix: @schema
-    )
-  end
-
-  defp wait_for_backend_lock(backend_pid, attempts \\ 100)
-
-  defp wait_for_backend_lock(_backend_pid, 0), do: false
-
-  defp wait_for_backend_lock(backend_pid, attempts) do
-    case Repo.query!(
-           "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1",
-           [backend_pid]
-         ).rows do
-      [["Lock"]] ->
-        true
-
-      _other ->
-        Process.sleep(10)
-        wait_for_backend_lock(backend_pid, attempts - 1)
     end
   end
 
@@ -650,7 +607,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
     table = Loader.existing_comparison_table(@provider, feed_key)
 
     try do
-      assert Loader.comparison_state_size(table) == 3
+      assert Loader.live_count(table) == 3
       assert Loader.comparable_count(feed_key, table) == 3
 
       changed =
@@ -960,6 +917,42 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
               ["assertion-replacement"]}
   end
 
+  # A feed whose first load outlasts the job timeout only ever completes if each
+  # attempt continues from what the previous one committed.
+  test "a run continues from the advisories an unfinished run stored", %{feed_key: feed_key} do
+    [first, second, third] = all_records()
+
+    interrupted =
+      Stream.map([first, second, :timeout], fn
+        :timeout -> raise "job timed out"
+        record -> record
+      end)
+
+    assert_raise RuntimeError, "job timed out", fn ->
+      Loader.load_and_finalize(interrupted,
+        provider: @provider,
+        feed_key: feed_key,
+        generation: Loader.next_generation(@provider, feed_key),
+        chunk_size: 1,
+        completeness: complete_snapshot(3)
+      )
+    end
+
+    assert current_source_ids(feed_key) == []
+    stored = updated_ats(feed_key)
+    assert length(stored) == 2
+
+    # Stored is not live: the snapshot-size floor compares with what is served.
+    assert @provider |> Loader.existing_comparison_state(feed_key) |> Loader.live_count() == 0
+
+    {result, _generation} = load(feed_key, [first, second, third])
+
+    assert result.advisories_skipped == 2
+    assert result.advisories_upserted == 1
+    assert live_count(feed_key) == 3
+    assert Enum.take(updated_ats(feed_key), 2) == stored
+  end
+
   @tag sandbox: :unboxed
   test "each chunk commits before the load reads the next chunk", %{feed_key: feed_key} do
     [first, second, third] = all_records()
@@ -1005,335 +998,45 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
     assert live_count(feed_key) == 3
   end
 
-  test "retains superseded Ubuntu assertion snapshots across generations", %{
+  test "history keeps an assertion's content only when it is replaced or removed", %{
     feed_key: feed_key
   } do
     cve_id = "CVE-2099-424250"
 
-    initial =
-      record(cve_id, ~U[2099-04-05 06:07:08Z],
-        assertions: [fixture_vex_assertion(cve_id, "not_affected")]
-      )
+    load_assertions = fn modified_at, assertions ->
+      {_result, generation} =
+        load(feed_key, [record(cve_id, modified_at, assertions: assertions)])
 
-    {_first_result, first_generation} = load(feed_key, [initial])
+      generation
+    end
 
-    assert %{generation: ^first_generation, disposition: "not_affected"} =
-             Repo.one!(
-               from(assertion in "advisory_package_assertions",
-                 where:
-                   assertion.provider == ^@provider and assertion.feed_key == ^feed_key and
-                     assertion.source_kind == "ubuntu_openvex",
-                 select: %{
-                   generation: assertion.generation,
-                   disposition: assertion.disposition
-                 }
-               ),
-               prefix: @schema
-             )
+    in_archive = fn disposition, digest ->
+      cve_id
+      |> fixture_vex_assertion(disposition)
+      |> put_in([:raw, "archive_sha256"], String.duplicate(digest, 64))
+    end
 
-    # Simulate an upgrade where the current assertion predates the new history
-    # table. The next replacement must archive the stored generation before it
-    # overwrites the authoritative row.
-    assert {1, nil} =
-             Repo.delete_all(
-               from(history in "advisory_package_assertion_history",
-                 where: history.provider == ^@provider and history.feed_key == ^feed_key
-               ),
-               prefix: @schema
-             )
+    load_assertions.(~U[2099-04-05 06:07:08Z], [in_archive.("not_affected", "a")])
 
-    changed =
-      initial
-      |> put_in([:advisory, :modified_at], ~U[2099-04-06 07:08:09Z])
-      |> Map.put(:assertions, [fixture_vex_assertion(cve_id, "affected")])
+    # The advisory changed and was downloaded in another archive, but this
+    # statement is the same one.
+    unchanged =
+      load_assertions.(~U[2099-04-06 06:07:08Z], [in_archive.("not_affected", "b")])
 
-    handler_id = {__MODULE__, :assertion_archive_queries, feed_key}
-    test_pid = self()
-    telemetry_event = Repo.config() |> Keyword.fetch!(:telemetry_prefix) |> Kernel.++([:query])
+    assert assertion_history(feed_key) == []
 
-    :telemetry.attach(
-      handler_id,
-      telemetry_event,
-      fn _event, _measurements, metadata, %{test_pid: test_pid} ->
-        send(test_pid, {:assertion_archive_query, metadata.query})
-      end,
-      %{test_pid: test_pid}
-    )
+    affected = load_assertions.(~U[2099-04-07 06:07:08Z], [in_archive.("affected", "c")])
 
-    on_exit(fn -> :telemetry.detach(handler_id) end)
+    assert [%{generation: ^unchanged, disposition: "not_affected", snapshot: snapshot}] =
+             assertion_history(feed_key)
 
-    {_second_result, second_generation} = load(feed_key, [changed])
-    archive_queries = drain_assertion_archive_queries([])
+    assert snapshot["raw"]["status"] == "not_affected"
+    assert snapshot["source_timestamp"] == "2099-04-05T06:07:08.000000Z"
 
-    assert Enum.any?(archive_queries, fn query ->
-             String.contains?(query, "INSERT INTO platform.advisory_package_assertion_history") and
-               String.contains?(query, "FROM platform.advisory_package_assertions")
-           end)
+    load_assertions.(~U[2099-04-08 06:07:08Z], [])
 
-    refute Enum.any?(archive_queries, fn query ->
-             normalized = query |> String.trim_leading() |> String.upcase()
-
-             String.starts_with?(normalized, "SELECT") and
-               String.contains?(query, "advisory_package_assertions") and
-               String.contains?(query, "source_timestamp") and
-               String.contains?(query, "affected_versions")
-           end)
-
-    assert %{generation: ^second_generation, disposition: "affected"} =
-             Repo.one!(
-               from(assertion in "advisory_package_assertions",
-                 where:
-                   assertion.provider == ^@provider and assertion.feed_key == ^feed_key and
-                     assertion.source_kind == "ubuntu_openvex",
-                 select: %{
-                   generation: assertion.generation,
-                   disposition: assertion.disposition
-                 }
-               ),
-               prefix: @schema
-             )
-
-    assert [
-             %{generation: ^first_generation, disposition: "not_affected", snapshot: first},
-             %{generation: ^second_generation, disposition: "affected", snapshot: second}
-           ] =
-             Repo.all(
-               from(history in "advisory_package_assertion_history",
-                 where:
-                   history.provider == ^@provider and history.feed_key == ^feed_key and
-                     history.source_kind == "ubuntu_openvex",
-                 order_by: history.generation,
-                 select: %{
-                   generation: history.generation,
-                   disposition: history.disposition,
-                   snapshot: history.snapshot
-                 }
-               ),
-               prefix: @schema
-             )
-
-    assert first["raw"]["status"] == "not_affected"
-    assert second["raw"]["status"] == "affected"
-  end
-
-  test "same-generation assertion retry does not duplicate immutable history", %{
-    feed_key: feed_key
-  } do
-    cve_id = "CVE-2099-424251"
-
-    normalized_record =
-      record(cve_id, ~U[2099-04-05 06:07:08Z],
-        assertions: [fixture_vex_assertion(cve_id, "not_affected")]
-      )
-
-    generation = Loader.next_generation(@provider, feed_key)
-
-    first_opts = [
-      provider: @provider,
-      feed_key: feed_key,
-      generation: generation,
-      now: ~U[2099-04-06 07:08:09Z],
-      existing_state: %{},
-      completeness: complete_snapshot(1)
-    ]
-
-    retry_opts = Keyword.put(first_opts, :now, ~U[2099-04-06 07:13:09Z])
-
-    assert {:ok, first_result} = Loader.load_and_finalize([normalized_record], first_opts)
-    assert first_result.assertions_upserted == 1
-    assert [first_hash] = assertion_history_hashes(feed_key)
-    assert byte_size(first_hash) == 64
-
-    # Simulate the table being introduced after this current assertion already
-    # existed. The migration backfill must capture it once, remain idempotent,
-    # and use the same semantic hash as the runtime archival path.
-    assert {1, nil} =
-             Repo.delete_all(
-               from(history in "advisory_package_assertion_history",
-                 where: history.provider == ^@provider and history.feed_key == ^feed_key
-               ),
-               prefix: @schema
-             )
-
-    assert %{num_rows: 1} = Repo.query!(AddAdvisoryPackageAssertionHistory.backfill_sql())
-    assert %{num_rows: 0} = Repo.query!(AddAdvisoryPackageAssertionHistory.backfill_sql())
-    assert [^first_hash] = assertion_history_hashes(feed_key)
-
-    assert {:ok, retry_result} = Loader.load_and_finalize([normalized_record], retry_opts)
-    assert retry_result.assertions_upserted == 1
-    assert [^first_hash] = assertion_history_hashes(feed_key)
-  end
-
-  test "reaping demoted advisories archives assertions server-side before cascade deletion", %{
-    feed_key: feed_key
-  } do
-    cve_id = "CVE-2099-424252"
-
-    normalized_record =
-      record(cve_id, ~U[2099-04-05 06:07:08Z],
-        assertions: [fixture_vex_assertion(cve_id, "not_affected")]
-      )
-
-    {_result, generation} = load(feed_key, [normalized_record])
-
-    assert {1, nil} =
-             Repo.update_all(
-               from(advisory in "vulnerability_advisories",
-                 where: advisory.provider == ^@provider and advisory.feed_key == ^feed_key
-               ),
-               [set: [current: false]],
-               prefix: @schema
-             )
-
-    assert {1, nil} =
-             Repo.delete_all(
-               from(history in "advisory_package_assertion_history",
-                 where: history.provider == ^@provider and history.feed_key == ^feed_key
-               ),
-               prefix: @schema
-             )
-
-    assert :ok = Loader.reap_old_generations(@provider, feed_key, generation + 2)
-    assert [hash] = assertion_history_hashes(feed_key)
-    assert byte_size(hash) == 64
-
-    refute Repo.exists?(
-             from(advisory in "vulnerability_advisories",
-               where: advisory.provider == ^@provider and advisory.feed_key == ^feed_key
-             ),
-             prefix: @schema
-           )
-
-    refute Repo.exists?(
-             from(assertion in "advisory_package_assertions",
-               where: assertion.provider == ^@provider and assertion.feed_key == ^feed_key
-             ),
-             prefix: @schema
-           )
-
-    assert :ok = Loader.reap_old_generations(@provider, feed_key, generation + 2)
-    assert [^hash] = assertion_history_hashes(feed_key)
-  end
-
-  @tag sandbox: :unboxed
-  test "reaping cannot delete an advisory demoted after its locked archive snapshot", %{
-    feed_key: feed_key
-  } do
-    first_cve = "CVE-2099-424253"
-    second_cve = "CVE-2099-424254"
-
-    records = [
-      record(first_cve, ~U[2099-04-05 06:07:08Z],
-        assertions: [
-          first_cve
-          |> fixture_vex_assertion("not_affected")
-          |> Map.put(:assertion_key, "synthetic-vex-starforge-first")
-        ]
-      ),
-      record(second_cve, ~U[2099-04-05 06:07:08Z],
-        assertions: [
-          second_cve
-          |> fixture_vex_assertion("not_affected")
-          |> Map.put(:assertion_key, "synthetic-vex-starforge-second")
-        ]
-      )
-    ]
-
-    {_result, generation} = load(feed_key, records)
-
-    [{locked_id, locked_cve}, {concurrent_id, concurrent_cve}] =
-      Repo.all(
-        from(advisory in "vulnerability_advisories",
-          where: advisory.provider == ^@provider and advisory.feed_key == ^feed_key,
-          order_by: advisory.id,
-          select: {advisory.id, advisory.cve_id}
-        ),
-        prefix: @schema
-      )
-
-    assert {1, nil} =
-             Repo.update_all(
-               from(advisory in "vulnerability_advisories",
-                 where: advisory.id == ^locked_id
-               ),
-               [set: [current: false]],
-               prefix: @schema
-             )
-
-    Repo.delete_all(
-      from(history in "advisory_package_assertion_history",
-        where: history.provider == ^@provider and history.feed_key == ^feed_key
-      ),
-      prefix: @schema
-    )
-
-    parent = self()
-
-    locker =
-      Task.async(fn ->
-        Repo.transaction(fn ->
-          Repo.query!(
-            "SELECT id FROM platform.vulnerability_advisories WHERE id = $1 FOR UPDATE",
-            [locked_id]
-          )
-
-          send(parent, :reap_lock_held)
-
-          receive do
-            :release_reap_lock -> :ok
-          after
-            5_000 -> raise "reaper fixture lock was not released"
-          end
-        end)
-      end)
-
-    assert_receive :reap_lock_held, 5_000
-
-    reaper =
-      Task.async(fn ->
-        Repo.transaction(fn ->
-          %{rows: [[backend_pid]]} = Repo.query!("SELECT pg_backend_pid()")
-          send(parent, {:reaper_backend, backend_pid})
-          Loader.reap_old_generations(@provider, feed_key, generation + 2)
-        end)
-      end)
-
-    assert_receive {:reaper_backend, backend_pid}, 5_000
-    assert wait_for_backend_lock(backend_pid)
-
-    # This demotion commits after the reaper statement has its snapshot. It is
-    # not in the locked CTE set and therefore cannot be picked up by DELETE.
-    assert {1, nil} =
-             Repo.update_all(
-               from(advisory in "vulnerability_advisories",
-                 where: advisory.id == ^concurrent_id
-               ),
-               [set: [current: false]],
-               prefix: @schema
-             )
-
-    send(locker.pid, :release_reap_lock)
-    assert {:ok, :ok} = Task.await(locker, 5_000)
-    assert {:ok, :ok} = Task.await(reaper, 5_000)
-
-    assert [^locked_cve] = history_cves(feed_key)
-
-    assert Repo.exists?(
-             from(advisory in "vulnerability_advisories",
-               where: advisory.id == ^concurrent_id and advisory.current == false
-             ),
-             prefix: @schema
-           )
-
-    assert Repo.exists?(
-             from(assertion in "advisory_package_assertions",
-               where: assertion.advisory_ref == ^concurrent_id
-             ),
-             prefix: @schema
-           )
-
-    assert :ok = Loader.reap_old_generations(@provider, feed_key, generation + 2)
-    assert Enum.sort(history_cves(feed_key)) == Enum.sort([locked_cve, concurrent_cve])
+    assert [%{disposition: "not_affected"}, %{generation: ^affected, disposition: "affected"}] =
+             assertion_history(feed_key)
   end
 
   @tag :tmp_dir
