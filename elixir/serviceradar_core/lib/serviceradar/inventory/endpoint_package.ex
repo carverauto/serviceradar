@@ -38,7 +38,13 @@ defmodule ServiceRadar.Inventory.EndpointPackage do
         :architecture,
         :ecosystem,
         :source_scope,
-        :metadata
+        :metadata,
+        :purl,
+        :supplier,
+        :license,
+        :source,
+        :evidence,
+        :component_metadata
       ]
     end
 
@@ -60,6 +66,14 @@ defmodule ServiceRadar.Inventory.EndpointPackage do
 
   attributes do
     uuid_primary_key :id
+
+    attribute :ordinal, :integer do
+      description "Number that package sets refer to. Assigned once and never reused."
+      allow_nil? false
+      generated? true
+      writable? false
+      public? true
+    end
 
     attribute :coordinate_key, :string do
       allow_nil? false
@@ -111,6 +125,31 @@ defmodule ServiceRadar.Inventory.EndpointPackage do
     attribute :metadata, :map do
       allow_nil? false
       default %{}
+      public? true
+    end
+
+    attribute :purl, :string do
+      public? true
+    end
+
+    attribute :supplier, :string do
+      public? true
+    end
+
+    attribute :license, :string do
+      public? true
+    end
+
+    attribute :source, :string do
+      public? true
+    end
+
+    attribute :evidence, :map do
+      description "What the scanner reported about the package. Empty until it was described."
+      public? true
+    end
+
+    attribute :component_metadata, :map do
       public? true
     end
 

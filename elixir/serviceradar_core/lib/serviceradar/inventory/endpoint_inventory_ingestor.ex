@@ -18,6 +18,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   alias ServiceRadar.Inventory.EndpointInventoryPayload, as: Payload
   alias ServiceRadar.Inventory.EndpointInventoryTelemetry
   alias ServiceRadar.Inventory.EndpointInventoryVulnerabilityRisk
+  alias ServiceRadar.Inventory.EndpointPackageSets
   alias ServiceRadar.Repo
 
   require Logger
@@ -84,10 +85,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
                  previous_packages = current_package_rows(context)
                  context = maybe_apply_package_delta(context, current, previous_packages)
                  context = apply_hash_freshness(context, current, current_row_count)
-                 scan_ref = upsert_scan(context, artifact)
+                 package_set = package_set(context, current)
+                 scan_ref = upsert_scan(context, artifact, package_set.set_ref)
                  insert_scan_activity_event(scan_ref, context)
                  EndpointInventoryArtifactPersistence.replace(scan_ref, context, artifact)
-                 package_count = maybe_replace_packages(scan_ref, context)
+                 package_count = maybe_replace_packages(scan_ref, context, package_set)
 
                  history =
                    EndpointInventoryHistory.record_changed(
@@ -712,7 +714,22 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   defp call_device_fleet_ordinal_allocator(_allocator, _device_uid), do: {:ok, nil}
 
-  defp upsert_scan(context, artifact) do
+  # A scan that keeps the current packages keeps their set too. One that did not
+  # succeed and has no packages of its own says nothing about what is installed.
+  defp package_set(%{package_replacement_noop?: true} = context, current) do
+    set_ref = if successful_scan?(context), do: Map.get(current || %{}, :package_set_ref)
+    %{set_ref: set_ref, package_refs: %{}}
+  end
+
+  defp package_set(context, _current) do
+    if context.packages != [] or successful_scan?(context) do
+      EndpointPackageSets.store(context.packages, context.now)
+    else
+      %{set_ref: nil, package_refs: %{}}
+    end
+  end
+
+  defp upsert_scan(context, artifact, package_set_ref) do
     row = %{
       device_uid: context.device_uid,
       agent_id: context.agent_id,
@@ -739,6 +756,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       package_set_hash_mismatch: context.package_set_hash_mismatch?,
       unchanged_scan_count: context.unchanged_scan_count,
       reconcile_floor_due: context.reconcile_floor_due?,
+      package_set_ref: package_set_ref,
       metadata: scan_metadata(context),
       inserted_at: context.now,
       updated_at: context.now
@@ -775,6 +793,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
              :package_set_hash_mismatch,
              :unchanged_scan_count,
              :reconcile_floor_due,
+             :package_set_ref,
              :metadata,
              :updated_at
            ]},
@@ -785,16 +804,18 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     id
   end
 
-  defp replace_packages(scan_ref, context) do
+  defp replace_packages(scan_ref, context, package_set) do
     delete_scan_rows("endpoint_inventory_packages", scan_ref)
-    endpoint_package_refs = ensure_endpoint_packages(context.packages, context.now)
 
     rows =
       Enum.map(context.packages, fn package ->
         Map.merge(package, %{
           scan_ref: scan_ref,
           endpoint_package_ref:
-            Map.fetch!(endpoint_package_refs, EndpointInventoryPackageSet.coordinate_key(package)),
+            Map.fetch!(
+              package_set.package_refs,
+              EndpointInventoryPackageSet.coordinate_key(package)
+            ),
           device_uid: context.device_uid,
           agent_id: context.agent_id,
           current: false,
@@ -808,11 +829,16 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     length(rows)
   end
 
-  defp maybe_replace_packages(_scan_ref, %{package_replacement_noop?: true} = context) do
+  defp maybe_replace_packages(
+         _scan_ref,
+         %{package_replacement_noop?: true} = context,
+         _package_set
+       ) do
     context.package_count
   end
 
-  defp maybe_replace_packages(scan_ref, context), do: replace_packages(scan_ref, context)
+  defp maybe_replace_packages(scan_ref, context, package_set),
+    do: replace_packages(scan_ref, context, package_set)
 
   defp insert_scan_activity_event(scan_ref, context) do
     event_time = context.last_scan_at || context.ingested_at || context.now
@@ -951,41 +977,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     |> deterministic_uuid()
   end
 
-  defp ensure_endpoint_packages([], _now), do: %{}
-
-  defp ensure_endpoint_packages(packages, now) do
-    rows =
-      packages
-      |> Enum.map(&EndpointInventoryPackageSet.endpoint_package_row(&1, now))
-      |> Enum.uniq_by(& &1.coordinate_key)
-      # Scans of other hosts update the same rows. One order prevents deadlocks.
-      |> Enum.sort_by(& &1.coordinate_key)
-
-    {_count, returned} =
-      BulkInsert.insert_all("endpoint_packages", rows,
-        prefix: "platform",
-        on_conflict:
-          {:replace,
-           [
-             :purl_canonical,
-             :primary_cpe,
-             :cpes,
-             :package_manager,
-             :name,
-             :version,
-             :architecture,
-             :ecosystem,
-             :source_scope,
-             :metadata,
-             :updated_at
-           ]},
-        conflict_target: [:coordinate_key],
-        returning: [:id, :coordinate_key]
-      )
-
-    Map.new(returned, fn row -> {row.coordinate_key, row.id} end)
-  end
-
   defp maybe_promote_current(scan_ref, context) do
     if successful_scan?(context) do
       promote_current(scan_ref, context)
@@ -1122,6 +1113,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
           last_changed_scan_at: s.last_changed_scan_at,
           unchanged_scan_count: s.unchanged_scan_count,
           reconcile_floor_due: s.reconcile_floor_due,
+          package_set_ref: s.package_set_ref,
           metadata: s.metadata,
           current: s.current
         },
