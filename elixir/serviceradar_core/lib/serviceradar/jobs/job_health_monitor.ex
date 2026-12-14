@@ -114,7 +114,8 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
     new = Map.reject(crontab, fn {worker, cron} -> state.crontab[worker] == cron end)
 
     with false <- new == %{},
-         :ok <- attempt("register recurring background jobs", fn -> JobHealth.expect(new) end) do
+         :ok <-
+           attempt("register recurring background jobs", fn -> JobHealth.also_expect(new) end) do
       {:noreply, %{state | crontab: Map.merge(state.crontab, new)}}
     else
       _known_or_failed -> {:noreply, state}

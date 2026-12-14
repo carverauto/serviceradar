@@ -88,7 +88,7 @@ defmodule ServiceRadar.Jobs.CronChain do
   @doc """
   Runs `fun` as the work of `job` and returns its result.
 
-  Inserts the next run when `job` is part of the chain and will not be tried again.
+  Inserts the next run when `job` is part of the chain and will not run again.
   """
   @spec run(Job.t(), String.t() | nil, (-> Oban.Worker.result())) :: Oban.Worker.result()
   def run(%Job{} = job, expression, fun) do
@@ -106,6 +106,7 @@ defmodule ServiceRadar.Jobs.CronChain do
   defp finished?(%Job{attempt: attempt, max_attempts: max_attempts}, {:error, _reason}),
     do: attempt >= max_attempts
 
+  defp finished?(_job, {:snooze, _period}), do: false
   defp finished?(_job, _result), do: true
 
   # Counted from the later time, so that a server whose clock is behind the one that

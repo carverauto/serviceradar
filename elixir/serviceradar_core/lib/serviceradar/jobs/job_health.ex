@@ -87,15 +87,32 @@ defmodule ServiceRadar.Jobs.JobHealth do
   def expect(crontab, _now) when crontab == %{}, do: :ok
 
   def expect(crontab, now) do
+    register(crontab, now)
+    postpone(__MODULE__, now)
+  end
+
+  @doc """
+  Like `expect/2`, for jobs that a running server adds later. Only the jobs of
+  `crontab` get the time of one run; the others keep theirs.
+  """
+  @spec also_expect(crontab(), DateTime.t()) :: :ok
+  def also_expect(crontab, now \\ DateTime.utc_now()) do
+    register(crontab, now)
+    postpone(from(h in __MODULE__, where: h.name in ^Map.keys(crontab)), now)
+  end
+
+  defp register(crontab, now) do
     rows =
       for {name, cron} <- Enum.sort(crontab), expectation = from_cron(name, cron, now) do
         Map.put(expectation, :name, name)
       end
 
     Repo.insert_all(__MODULE__, rows, on_conflict: :nothing)
+  end
 
+  defp postpone(jobs, now) do
     grace =
-      from(h in __MODULE__,
+      from(h in jobs,
         where: not is_nil(h.overdue_at) and is_nil(h.overdue_alert),
         update: [
           set: [

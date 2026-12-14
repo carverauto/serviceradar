@@ -57,9 +57,11 @@ defmodule ServiceRadar.Jobs.CronChainDbTest do
     {:ok, job} = CronChain.ensure_scheduled(ChainWorker, @yearly)
     job = executing!(job, 1)
 
-    # It will be tried again itself.
-    assert {:error, :failed} = CronChain.run(job, @yearly, fn -> {:error, :failed} end)
-    assert [%Job{state: "executing"}] = jobs()
+    # It will run again itself.
+    for result <- [{:error, :failed}, {:snooze, 60}] do
+      assert CronChain.run(job, @yearly, fn -> result end) == result
+      assert [%Job{state: "executing"}] = jobs()
+    end
 
     # Run twice, as after the rescue from a server that was only cut off.
     for _ <- 1..2, do: assert(:ok = CronChain.run(job, @yearly, fn -> :ok end))
