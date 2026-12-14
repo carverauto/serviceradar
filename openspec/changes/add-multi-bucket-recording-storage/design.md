@@ -32,7 +32,7 @@ limit they set is for the bucket in use.
 This rule exists in three places today: SQL in `ArchiveCapacity`, and Elixir in
 `RetentionCalculator` and `StorageUsageReports`. It becomes one function for
 loaded rows, `ArchiveBinding.same_storage?/2`, and one SQL fragment in
-`ArchiveCapacity` that the other queries share. Tests cover both.
+`RecordingUsage` that the other queries share. Tests cover both.
 
 Overwriting already orders candidates by recording time. With the wider set the
 oldest video goes first whichever bucket holds it.

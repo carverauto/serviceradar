@@ -531,7 +531,7 @@ defmodule ServiceRadar.Camera.RecordingUsage do
          do: {:ok, bytes}
   end
 
-  # Hours are kept for #{@hours_kept_days} days. Only a usage report for an older
+  # Hours are kept for 40 days (@hours_kept_days). Only a usage report for an older
   # day that was never computed needs more, once.
   defp with_moves(sql, since, params) do
     if DateTime.diff(DateTime.utc_now(), since, :day) < @hours_kept_days do

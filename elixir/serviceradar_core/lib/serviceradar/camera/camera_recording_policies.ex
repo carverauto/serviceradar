@@ -333,7 +333,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
   under `settings.recording.view | manage | operate` authorization.
 
   Supports `:loaders` (`settings_loader`, `policies_loader`, `profiles_loader` /
-  `profile_loader`, `usage_loader`, `archive_usage_loader`, `bindings_loader`,
+  `profile_loader`, `usage_loader`, `archive_usage_loader`,
   `storage_settings_loader`) and direct option overrides
   (`:local_budget_bytes`, `:pinned_bytes`, `:non_reapable_bytes`, `:usage_bytes`,
   `:max_sessions`, `:max_blocks`, `:measured_archive_goodput_bytes_per_sec`,
