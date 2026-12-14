@@ -3109,6 +3109,26 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     assert {:ok, false} =
              ArchiveCapacity.upload_held?(operator, nil, moved_from.id, size, read_pinned)
+
+    # The policy preview counts the same storage.
+    change_row(oldest, "archive_last_error_class = 'blocked_by_provider'")
+
+    for {settings, stored_bytes, pinned_bytes} <- [{full, total, size}, {operator, size, 0}] do
+      assert {:ok, %{object_projection: projection}} =
+               CameraRecordingPolicies.what_if_preview(
+                 %{
+                   camera_source_id: ctx.source.id,
+                   stream_profile_id: ctx.profile.id,
+                   mode: :continuous,
+                   nvr_member: "nvr-0",
+                   storage: :local_and_archive
+                 },
+                 Keyword.merge(ctx.opts, settings: settings, now: now)
+               )
+
+      assert projection.usage_bytes == stored_bytes
+      assert projection.non_reapable_bytes == pinned_bytes
+    end
   end
 
   test "warns that archived footage will not last as long as the chosen days", ctx do
@@ -3462,6 +3482,28 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     end
 
     assert after_hold.archive_state == :verified
+
+    # A hold that is released, and a deletion that starts, do not change what was
+    # held before them.
+    {:ok, _} =
+      RecordingHolds.release_hold(
+        hold.id,
+        %{reason: "invented"},
+        Keyword.put(ctx.opts, :now, at.(2))
+      )
+
+    {:ok, %{entry: %{archive_state: :deleting}}} =
+      ArchiveRetention.begin(held, %{reason: :object_capacity}, at.(1))
+
+    for {hours, copies, held_bytes, pinned_bytes} <- [
+          {4, 5, size, pinned},
+          {1, 4, 0, pinned - size}
+        ] do
+      assert {:ok, [then]} = RecordingUsage.archive(binding.id, at.(hours), at.(hours))
+
+      assert {hours, then.stored_copies, then.held_bytes, then.pinned_bytes} ==
+               {hours, copies, held_bytes, pinned_bytes}
+    end
   end
 
   test "usage of a recorder and the backlog count each block by what still keeps it", ctx do

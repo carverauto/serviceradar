@@ -24,6 +24,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.NVRStorageSettings
@@ -352,6 +353,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
          {:ok, archive_usage} <-
            load_archive_usage(
              fetch_field(base_settings, :active_archive_binding_id),
+             usage.archive,
              now,
              loaders
            ) do
@@ -1145,11 +1147,29 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
   defp load_usage(loaders, now) when loaders == %{}, do: RecordingUsage.load(now)
   defp load_usage(_loaders, _now), do: {:ok, RecordingUsage.new(%{})}
 
-  defp load_archive_usage(binding_id, now, loaders) do
+  defp load_archive_usage(binding_id, archive, now, loaders) do
     case Map.get(loaders, :archive_usage_loader) do
       loader when is_function(loader, 1) -> loader.(binding_id)
       _ when map_size(loaders) > 0 -> ArchiveCapacity.usage(nil, now)
-      _ -> ArchiveCapacity.usage(binding_id, now)
+      _ -> active_archive_usage(binding_id, archive)
+    end
+  end
+
+  defp active_archive_usage(binding_id, archive) do
+    with {:ok, bindings} <-
+           ArchiveBinding
+           |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
+           |> Ash.Query.select([:id, :endpoint, :bucket, :provisioning_ref])
+           |> Ash.read(actor: @system_actor) do
+      active = Enum.find(bindings, &(&1.id == binding_id))
+      ids = for b <- bindings, ArchiveBinding.same_storage?(active, b), do: b.id
+      rows = Enum.filter(archive, &(&1.archive_binding_id in ids))
+
+      {:ok,
+       %{
+         stored_bytes: Enum.sum_by(rows, & &1.stored_bytes),
+         pinned_bytes: Enum.sum_by(rows, & &1.pinned_bytes)
+       }}
     end
   end
 

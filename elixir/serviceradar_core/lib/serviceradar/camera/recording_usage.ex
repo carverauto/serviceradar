@@ -255,7 +255,9 @@ defmodule ServiceRadar.Camera.RecordingUsage do
                OR c.sealed_at AT TIME ZONE 'UTC' < $2::timestamptz) AS queued,
            c.local_state = 'quarantined' AS quarantined,
            c.archive_last_error_class IS NOT DISTINCT FROM '#{@blocked_class}' AS blocked,
-           c.archive_state <> 'deleting' AND c.id IN (SELECT id FROM held) AS held
+           (c.archive_state <> 'deleting'
+             OR COALESCE(c.archive_state_at AT TIME ZONE 'UTC' >= $2::timestamptz, false))
+             AND c.id IN (SELECT id FROM held) AS held
     FROM marked
     JOIN platform.camera_recording_catalog AS c ON c.id = marked.id
     CROSS JOIN LATERAL platform.camera_archive_copy(c) AS copy
