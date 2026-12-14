@@ -133,7 +133,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageSetsTest do
       prefix: "platform"
     )
 
-    assert {:ok, %{deleted_package_sets: 0}} = EndpointInventoryRetention.prune(dry_run: true)
+    assert {:ok, %{deleted_package_sets: 0}} = EndpointInventoryRetention.prune(dry_run?: true)
     assert set_exists?(unused)
 
     assert {:ok, %{deleted_package_sets: deleted}} = EndpointInventoryRetention.prune()
