@@ -8,6 +8,11 @@ An Armis northbound run in production remained in Oban's `executing` state after
 - Keep the stale threshold configurable so operators can tune the duplicate-execution trade-off without code changes.
 - Preserve explicit user-facing error handling for manual enqueue paths that still encounter stale uniqueness conflicts before the background recovery tick runs.
 - Stop expanding subsystem-specific stale-job allowlists as the primary recovery mechanism.
+- Return jobs to the queue when a server stops, and rescue them within minutes when one disappears, judged by a heartbeat in the database instead of by age. The rescue runs outside the job queues. This replaces the periodic-job reaper and the rescues of single workers.
+- Give every job a time limit.
+- Schedule self-scheduling jobs again on a running system when their chain broke.
+- Raise an alert when a recurring job stops completing or keeps being interrupted.
+- Fail a publish that no JetStream stream captures at once instead of after a timeout.
 
 ## Impact
 - Affected specs: `job-scheduling`

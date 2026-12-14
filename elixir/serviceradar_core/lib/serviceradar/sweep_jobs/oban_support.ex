@@ -8,11 +8,10 @@ defmodule ServiceRadar.SweepJobs.ObanSupport do
 
   import Ecto.Query, warn: false
 
+  alias ServiceRadar.Jobs.TimeLimit
   alias ServiceRadar.Repo
 
   require Logger
-
-  @default_stale_conflict_cutoff_seconds 14_400
 
   @spec available?() :: boolean()
   def available? do
@@ -60,7 +59,7 @@ defmodule ServiceRadar.SweepJobs.ObanSupport do
     Application.get_env(
       :serviceradar_core,
       :oban_stale_conflict_cutoff_seconds,
-      @default_stale_conflict_cutoff_seconds
+      div(TimeLimit.rescue_after(), 1_000)
     )
   end
 

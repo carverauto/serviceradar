@@ -9,8 +9,9 @@ defmodule ServiceRadar.NATS.JetStreamPublish do
   a PubAck (`{"stream": ..., "seq": ...}` with a sequence above 0 and no
   `"error"`) as a failure.
 
-  The wait is bounded: a subject no stream captures otherwise blocks for Gnat's
-  default receive timeout.
+  The wait is bounded. A subject no stream captures fails at once as
+  `{:error, :no_responders}`; a stream without a leader does too, so this alone does not
+  say that retrying is pointless.
 
   A broker that denies the publish never answers it (see
   `ServiceRadar.NATS.PublishDenials`). On the shared connection a denied publish

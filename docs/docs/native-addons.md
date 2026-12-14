@@ -56,6 +56,9 @@ until an operator selects it:
   its transparency-log receipt from ServiceRadar's Rekor log, which ServiceRadar verifies offline at import
   and records on the package as `transparency_receipt` (`verified`, or
   `absent_allowlisted` for an add-on published before receipts were introduced).
+  Agents on macOS and Windows refuse a pushed add-on without a signed artifact, and
+  an `agent-sidecar` add-on that declares CPU, memory or task limits, because they
+  cannot apply those limits. The add-on status gives the reason.
 - **Out-of-process by default.** The `agent-sidecar` model runs add-ons as
   [HashiCorp `go-plugin`](https://github.com/hashicorp/go-plugin) subprocesses
   (gRPC over a Unix-domain socket with AutoMTLS). The base agent never imports an
@@ -77,6 +80,12 @@ obtain and run it:
   runtime-push rail, staged and activated by the agent.
 - `os-package` - a deb/rpm that depends on `serviceradar-agent` and is dormant until
   selected.
+
+These are the manifest spellings. Agent assignments, including the `delivery` field
+in an agent's local `addons.local.json`, use `compiled_in`, `pushed_artifact` and
+`os_package` (omitting `delivery` defaults to `pushed_artifact`, so a local
+`binary_path` override on macOS or Windows needs `"delivery": "os_package"`).
+Agents on macOS and Windows refuse any other value.
 
 **Supervision** - how the capability runs on the host:
 

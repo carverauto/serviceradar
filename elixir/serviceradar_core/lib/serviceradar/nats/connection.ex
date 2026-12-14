@@ -121,8 +121,9 @@ defmodule ServiceRadar.NATS.Connection do
   fire-and-forget like `publish/3`. The reply body carries the JetStream
   `PubAck` JSON (`{"stream", "seq", "duplicate"}`) or an error object.
 
-  Returns `{:ok, %Gnat.Message{}}` on a reply, `{:error, :timeout}` when no
-  reply arrives within `:receive_timeout`, or `{:error, reason}` otherwise.
+  Returns `{:ok, %Gnat.Message{}}` on a reply, `{:error, :no_responders}` when nobody
+  listens on the subject, `{:error, :timeout}` when no reply arrives within
+  `:receive_timeout`, or `{:error, reason}` otherwise.
 
   ## Examples
 

@@ -7,6 +7,10 @@ defmodule ServiceRadarWebNG.Jobs.RefreshLogsSeverityStatsWorker do
 
   alias ServiceRadar.Jobs.RefreshLogsSeverityStatsWorker
 
+  # Aggregates all logs since the last run.
+  @impl Oban.Worker
+  def timeout(_job), do: to_timeout(hour: 1)
+
   @impl Oban.Worker
   def perform(job) do
     RefreshLogsSeverityStatsWorker.perform(job)

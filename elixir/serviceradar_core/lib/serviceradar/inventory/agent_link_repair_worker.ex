@@ -50,6 +50,7 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Identity.AgentAnchor
   alias ServiceRadar.Inventory.IdentityReconciler
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
 
@@ -420,7 +421,7 @@ defmodule ServiceRadar.Inventory.AgentLinkRepairWorker do
     reschedule_seconds =
       positive_int(Keyword.get(config, :reschedule_seconds), @default_reschedule_seconds)
 
-    _ = ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 60)))
+    _ = SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 60))
     :ok
   end
 

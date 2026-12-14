@@ -47,6 +47,7 @@ go_test(
         "record_instance_handshake_test.go",
         "relay_lifecycle_test.go",
         "resource_limits_linux_test.go",
+        "resource_limits_other_test.go",
         "state_env_test.go",
         "status_proto_test.go",
         "supervise_unresponsive_test.go",

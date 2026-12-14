@@ -41,7 +41,6 @@ SHARED_FIXTURE_SOURCES = {
     "test/app_domain/fieldsurvey_raw_ingest_test.exs",
     "test/app_domain/infrastructure_test.exs",
     "test/app_domain/inventory_test.exs",
-    "test/app_domain/jobs/reap_stale_periodic_jobs_worker_test.exs",
     "test/app_domain/jobs/refresh_trace_summaries_worker_test.exs",
     "test/app_domain/otel_services_access_db_test.exs",
     "test/app_domain/outbound_mail_settings_test.exs",

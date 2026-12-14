@@ -48,8 +48,7 @@ If `raw_latest` is materially newer than `summary_latest` or `rollup_latest`, tr
 ## Check the Scheduler
 
 See the [OTel storage model](./otel.md#storage-model) for trace summary refresh
-triggers and scheduling. A separate reaper clears stale periodic jobs. Inspect
-their recent runs:
+triggers and scheduling. Inspect the recent runs:
 
 ```sql
 SELECT worker, state, queue, attempt, attempted_at, completed_at, scheduled_at
@@ -59,36 +58,27 @@ ORDER BY inserted_at DESC
 LIMIT 20;
 ```
 
-In a healthy steady state, the trace refresh and reaper workers show recent
-`completed` rows and no long-lived `executing` rows.
+In a healthy steady state, the trace refresh worker shows recent `completed`
+rows and no long-lived `executing` rows. Jobs left `executing` by a server that
+is gone are returned to the queue automatically within a few minutes.
 
 ## Remediation
 
-The stale-job reaper and trace summary refresh both run automatically. If
-recovery is lagging, an operator can trigger them immediately from a release
-shell in the core runtime:
+The trace summary refresh runs automatically. If recovery is lagging, an
+operator can trigger it immediately from a release shell in the core runtime:
 
 ```bash
 kubectl exec -it deploy/serviceradar-core-elx -n <namespace> -- /app/bin/serviceradar_core_elx remote
 ```
 
-### 1. Reap stale periodic jobs
-
-```elixir
-alias ServiceRadar.Jobs.ReapStalePeriodicJobsWorker
-{:ok, _job} = Oban.insert(ReapStalePeriodicJobsWorker.new(%{}, queue: :maintenance))
-```
-
-### 2. Trigger trace summary refresh
-
-After stale jobs are cleared, enqueue a refresh from the same shell:
+### 1. Trigger trace summary refresh
 
 ```elixir
 alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
 {:ok, _job} = Oban.insert(RefreshTraceSummariesWorker.new(%{}, queue: :maintenance))
 ```
 
-### 3. Verify progress
+### 2. Verify progress
 
 Re-run the freshness query:
 

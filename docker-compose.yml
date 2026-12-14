@@ -436,7 +436,8 @@ services:
       - OBAN_QUEUE_EDGE=${OBAN_QUEUE_EDGE:-1}
       - OBAN_QUEUE_INTEGRATIONS=${OBAN_QUEUE_INTEGRATIONS:-1}
       - OBAN_QUEUE_NATS_ACCOUNTS=${OBAN_QUEUE_NATS_ACCOUNTS:-1}
-      - OBAN_QUEUE_MAINTENANCE=${OBAN_QUEUE_MAINTENANCE:-1}
+      # Two, so one long maintenance job does not hold up the short periodic ones.
+      - OBAN_QUEUE_MAINTENANCE=${OBAN_QUEUE_MAINTENANCE:-2}
       - OBAN_QUEUE_MONITORING=${OBAN_QUEUE_MONITORING:-1}
       - TRACE_SUMMARIES_REFRESH_CRON=${TRACE_SUMMARIES_REFRESH_CRON:-*/15 * * * *}
       - TRACE_SUMMARIES_CLEANUP_BATCH_SIZE=${TRACE_SUMMARIES_CLEANUP_BATCH_SIZE:-5000}
@@ -605,7 +606,7 @@ services:
       start_period: 300s
     # Outlives Oban's shutdown wait (OBAN_SHUTDOWN_GRACE_PERIOD_MS, 60s by
     # default) so jobs still running at `docker compose down`/recreate finish
-    # instead of being killed and left `executing`. Compose's default is 10s.
+    # or get handed back by ServerHeartbeat. Compose's default is 10s.
     stop_grace_period: 90s
     networks:
       - serviceradar-net
@@ -1097,6 +1098,8 @@ services:
   web-ng:
     image: ghcr.io/carverauto/serviceradar-web-ng:${APP_TAG:-latest}
     container_name: serviceradar-web-ng-mtls
+    # Above the shutdown grace of web-ng's background jobs (10 s) plus their hand-back.
+    stop_grace_period: 30s
     env_file:
       # JetStream sizing profile (small, medium or large); see docker/compose/profiles.
       - ./docker/compose/profiles/${SERVICERADAR_NATS_PROFILE:-small}.env

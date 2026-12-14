@@ -8,14 +8,13 @@ defmodule ServiceRadar.Observability.IpEnrichmentCleanupWorker do
   use Oban.Worker,
     queue: :maintenance,
     max_attempts: 3,
-    # Exclude :executing so the self-reschedule in perform/1 isn't deduped
-    # against the still-running job (double-seed guarded by check_existing_job).
     unique: [period: :infinity, states: :incomplete]
 
   import Ash.Expr
   import Ecto.Query, only: [from: 2]
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.IpGeoEnrichmentCache
   alias ServiceRadar.Observability.IpRdnsCache
   alias ServiceRadar.Repo
@@ -66,7 +65,7 @@ defmodule ServiceRadar.Observability.IpEnrichmentCleanupWorker do
     prune_resource(IpGeoEnrichmentCache, actor, now, batch_size, :geo)
     prune_resource(IpRdnsCache, actor, now, batch_size, :rdns)
 
-    ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 300)))
+    SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 300))
     :ok
   end
 

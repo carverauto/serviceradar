@@ -1,6 +1,6 @@
 defmodule ServiceRadar.Jobs.CronBacklogRepairDbTest do
   @moduledoc """
-  The reaper pass repairs pending periodic jobs that will never run: redundant cron
+  The repair covers pending periodic jobs that will never run: redundant cron
   ticks and periodic jobs starved behind higher-priority work. Rows are synthetic
   and confined to a per-test queue, so assertions ignore whatever else the
   database holds.
@@ -11,7 +11,7 @@ defmodule ServiceRadar.Jobs.CronBacklogRepairDbTest do
   import Ecto.Query
 
   alias Oban.Job
-  alias ServiceRadar.Jobs.ReapStalePeriodicJobsWorker
+  alias ServiceRadar.Jobs.CronBacklogRepair
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
 
@@ -37,7 +37,7 @@ defmodule ServiceRadar.Jobs.CronBacklogRepairDbTest do
     {:ok, queue: "cron_repair_#{System.unique_integer([:positive])}"}
   end
 
-  test "a wedged queue recovers on the next reaper pass, and a second pass changes nothing",
+  test "a wedged queue recovers on the next pass, and a second pass changes nothing",
        %{queue: queue} do
     long_ago = DateTime.shift(DateTime.utc_now(), day: -2)
 
@@ -75,7 +75,7 @@ defmodule ServiceRadar.Jobs.CronBacklogRepairDbTest do
     starved_worker =
       insert_job!(queue, worker: @ash_worker, priority: 2, scheduled_at: long_ago)
 
-    assert :ok = ReapStalePeriodicJobsWorker.perform(%Job{})
+    CronBacklogRepair.run()
 
     rows = rows_by_id(queue)
 
@@ -93,12 +93,12 @@ defmodule ServiceRadar.Jobs.CronBacklogRepairDbTest do
     snoozed_ids = Enum.map(snoozed, & &1.id)
     Repo.update_all(from(j in Job, where: j.id in ^snoozed_ids), set: [state: "available"])
 
-    assert :ok = ReapStalePeriodicJobsWorker.perform(%Job{})
+    CronBacklogRepair.run()
     rows = rows_by_id(queue)
     for tick <- stale_ticks, do: assert(%{state: "cancelled"} = rows[tick.id])
     assert %{state: "available"} = rows[newest_tick.id]
 
-    assert :ok = ReapStalePeriodicJobsWorker.perform(%Job{})
+    CronBacklogRepair.run()
     assert rows_by_id(queue) == rows
   end
 
@@ -120,7 +120,7 @@ defmodule ServiceRadar.Jobs.CronBacklogRepairDbTest do
 
     before = rows_by_id(queue)
 
-    assert :ok = ReapStalePeriodicJobsWorker.perform(%Job{})
+    CronBacklogRepair.run()
     assert rows_by_id(queue) == before
   end
 
@@ -153,7 +153,7 @@ defmodule ServiceRadar.Jobs.CronBacklogRepairDbTest do
         scheduled_at: long_ago
       )
 
-    assert :ok = ReapStalePeriodicJobsWorker.perform(%Job{})
+    CronBacklogRepair.run()
 
     rows = rows_by_id(queue)
     assert %{state: "available", priority: 3} = rows[duplicate.id]

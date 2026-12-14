@@ -28,6 +28,10 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetentionWorker do
     end
   end
 
+  # One object-store request after the other.
+  @impl Oban.Worker
+  def timeout(_job), do: to_timeout(hour: 1)
+
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
     if enabled?(args) do

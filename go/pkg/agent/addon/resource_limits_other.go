@@ -8,25 +8,32 @@
 package addon
 
 import (
-	"errors"
 	"fmt"
 	"os/exec"
-	"runtime"
+	"strings"
 
 	"github.com/rs/zerolog"
 )
 
-var errCgroupEnforcementUnavailable = errors.New("cgroup enforcement is unavailable")
-
-// applyResourceLimits reports declared limits as unenforced on non-Linux
-// platforms: cgroup v2 enforcement is Linux-only. Edge add-ons run on Linux
-// agents; this stub keeps the agent buildable on darwin/windows for development.
-func applyResourceLimits(_ *exec.Cmd, id string, res Resources, _ string, log zerolog.Logger) (func(), string, error) {
-	if !res.IsZero() {
-		log.Debug().Str("addon", id).
-			Msg("add-on resource limits declared but cgroup enforcement is unavailable on this platform")
-
-		return nil, "", fmt.Errorf("resource limits declared but %w on %s", errCgroupEnforcementUnavailable, runtime.GOOS)
+// applyResourceLimits applies nothing: only Linux has limits for add-ons
+// (cgroup v2). It refuses an add-on that declares any, so that none runs
+// without them. A systemd slice is not a limit and is ignored.
+func applyResourceLimits(_ *exec.Cmd, _ string, res Resources, _ string, _ zerolog.Logger) (func(), string, error) {
+	var declared []string
+	if res.CPUMaxPercent != 0 {
+		declared = append(declared, "cpu_max_percent")
+	}
+	if res.MemoryMaxBytes != 0 {
+		declared = append(declared, "memory_max_bytes")
+	}
+	if res.MemoryHighBytes != 0 {
+		declared = append(declared, "memory_high_bytes")
+	}
+	if res.TasksMax != 0 {
+		declared = append(declared, "tasks_max")
+	}
+	if len(declared) > 0 {
+		return nil, "", fmt.Errorf("%w:%s", errResourceLimitUnenforceable, strings.Join(declared, ","))
 	}
 	return func() {}, "", nil
 }

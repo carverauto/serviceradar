@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -270,10 +271,11 @@ func gatewayIDFromClient(gateway *agentgateway.GatewayClient) string {
 // NewPushLoop creates a new push loop.
 func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval time.Duration, log logger.Logger) *PushLoop {
 	return newPushLoop(server, gateway, interval, log, systemdAddonHost{
-		unitDir:     defaultSystemdUnitDir,
-		install:     installStagedAddonSystemdUnitsViaUpdater,
-		uninstall:   uninstallAddonSystemdUnitsViaUpdater,
-		activeState: readSystemdUnitActiveState,
+		unitDir:       defaultSystemdUnitDir,
+		install:       installStagedAddonSystemdUnitsViaUpdater,
+		uninstall:     uninstallAddonSystemdUnitsViaUpdater,
+		activeState:   readSystemdUnitActiveState,
+		requireSigned: runtime.GOOS != linuxOS,
 	})
 }
 
