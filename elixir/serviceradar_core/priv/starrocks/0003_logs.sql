@@ -18,7 +18,15 @@ CREATE TABLE IF NOT EXISTS serviceradar.logs (
   event_name VARCHAR(1048576),
   source_ip VARCHAR(64),
   service_version VARCHAR(1048576),
-  observed_timestamp DATETIME
+  observed_timestamp DATETIME,
+  trace_flags INT,
+  service_instance VARCHAR(1048576),
+  scope_name VARCHAR(1048576),
+  scope_version VARCHAR(1048576),
+  scope_attributes VARCHAR(1048576),
+  attributes VARCHAR(1048576),
+  resource_attributes VARCHAR(1048576),
+  created_at DATETIME
 )
 PRIMARY KEY (id, `timestamp`)
 PARTITION BY date_trunc('day', `timestamp`)

@@ -59,15 +59,7 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaTest do
   test "every shipped column-type modification is recognised and matches its table's CREATE" do
     statements = Enum.flat_map(Schema.migrations(), & &1.statements)
 
-    created =
-      for statement <- statements,
-          [_, table] <-
-            [Regex.run(~r/^CREATE TABLE IF NOT EXISTS serviceradar\.(\w+) \(/, statement)],
-          [_, column, type] <- Regex.scan(~r/^\s+`?(\w+)`?\s+([A-Z]+(?:\(\d+\))?)/m, statement),
-          reduce: %{} do
-        acc -> Map.put(acc, {table, column}, String.downcase(type))
-      end
-
+    created = created_columns(statements)
     modifications = Enum.filter(statements, &(&1 =~ ~r/^ALTER TABLE \S+ MODIFY COLUMN/))
     assert modifications != []
 
@@ -76,6 +68,51 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaTest do
 
       assert created[{table, column}] == type,
              "#{table}.#{column}: CREATE has #{created[{table, column}]}, #{statement}"
+    end
+  end
+
+  # A column a table's CREATE and an ALTER both declare comes from the CREATE on a
+  # fresh install and from the ALTER on an existing one, so a different type makes
+  # two installs of the same release disagree. The MODIFYs above own the type of a
+  # column they change.
+  test "every shipped added column matches its table's CREATE" do
+    statements = Enum.flat_map(Schema.migrations(), & &1.statements)
+    created = created_columns(statements)
+
+    modified =
+      for statement <- statements,
+          {:ok, {table, column, _type}} <- [Schema.modify_column(statement)] do
+        {table, column}
+      end
+
+    added =
+      for statement <- statements,
+          [_, table, column, type] <- [
+            Regex.run(
+              ~r/^ALTER TABLE serviceradar\.(\w+) ADD COLUMN `?(\w+)`?\s+([A-Z]+(?:\(\d+\))?)/,
+              statement
+            )
+          ],
+          {table, column} not in modified,
+          is_map_key(created, {table, column}),
+          do: {table, column, String.downcase(type)}
+
+    assert added != []
+
+    for {table, column, type} <- added do
+      assert created[{table, column}] == type,
+             "#{table}.#{column}: CREATE has #{created[{table, column}]}, ADD COLUMN #{type}"
+    end
+  end
+
+  defp created_columns(statements) do
+    for statement <- statements,
+        [_, table] <- [
+          Regex.run(~r/^CREATE TABLE IF NOT EXISTS serviceradar\.(\w+) \(/, statement)
+        ],
+        [_, column, type] <- Regex.scan(~r/^\s+`?(\w+)`?\s+([A-Z]+(?:\(\d+\))?)/m, statement),
+        reduce: %{} do
+      acc -> Map.put(acc, {table, column}, String.downcase(type))
     end
   end
 

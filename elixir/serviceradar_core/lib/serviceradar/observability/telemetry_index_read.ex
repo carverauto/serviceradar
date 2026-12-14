@@ -3,17 +3,14 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   Manual read action behind the JSON:API telemetry `index` routes and the
   `ServiceRadar.Monitoring.OcsfEvent` read.
 
-  Each dataset is read from the backend that is still receiving its rows.
-  With `analytics.starrocks.enabled` off, the read delegates to the resource's
-  CNPG data layer query unchanged. With it on, a dataset whose writes have
-  moved to the warehouse is served from its warehouse table: OTel metric
-  samples and points, OTel traces and summaries, and raw and hourly
-  timeseries metrics follow the enabled flag, while logs and OCSF events follow
-  the per-dataset cutover list, so a row still written to CNPG is still read
-  from CNPG and no reader serves history frozen at the switch. A
-  dataset with no warehouse table (the interface/disk hourly aggregates and
-  the legacy sysmon tables retired under #4861) stays CNPG-backed, because
-  its rows are still written to CNPG.
+  Each dataset is read from the backend that is receiving its rows. With
+  `analytics.starrocks.enabled` off, the read delegates to the resource's CNPG
+  data layer query unchanged. With it on, logs, OCSF events, OTel metric
+  samples and points, OTel traces and summaries, and raw and hourly timeseries
+  metrics are served from their warehouse tables, so no reader serves history
+  frozen at the switch. A dataset with no warehouse table (the interface/disk
+  hourly aggregates and the legacy sysmon tables retired under #4861) stays
+  CNPG-backed, because its rows are still written to CNPG.
 
   The Frontend is queried over the MySQL text protocol, which takes no bind
   parameters, so filter values and pagination bounds reach it as literals.
@@ -65,8 +62,10 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
          src_endpoint dst_endpoint raw_data created_at)a,
     "logs" =>
       ~w(id timestamp observed_timestamp trace_id span_id severity_text severity_number body
-         event_name source source_ip service_name service_version ingest_identity
-         ingest_agent_id ingest_partition)a,
+         event_name source source_ip service_name service_version service_instance
+         scope_name scope_version scope_attributes trace_flags attributes
+         resource_attributes created_at ingest_identity ingest_agent_id
+         ingest_partition)a,
     "otel_metrics" => ~w(timestamp trace_id span_id service_name span_name span_kind duration_ms
          duration_seconds metric_type http_method http_route http_status_code grpc_service
          grpc_method grpc_status_code is_slow component level unit ingest_identity
