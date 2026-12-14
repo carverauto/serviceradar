@@ -43,8 +43,9 @@ type systemdAddonHost struct {
 	install     installUnitsFn
 	uninstall   func(context.Context, []string) error
 	activeState func(string) (string, error)
-	// requireSigned refuses pushed add-ons without a signed artifact, whatever
-	// their supervision model. It is set on every system other than Linux.
+	// requireSigned allows only compiled_in, os_package, or pushed_artifact
+	// assignments with both an artifact and a signature, whatever their
+	// supervision model. It is set on every system other than Linux.
 	requireSigned bool
 }
 
@@ -173,9 +174,11 @@ func (p *PushLoop) pruneAddonCache(keep map[string]bool) {
 // stageAndCapability stages a pushed-artifact add-on (fetch + verify + versioned stage +
 // atomic current symlink). File capabilities are applied later, only to the verified
 // root-owned copy, by InstallAddonSystemdUnits. It returns the resolved binary path; for
-// non-pushed delivery it returns the assignment's binary_path unchanged. A non-nil error
-// means the add-on must not be (re)activated this round; the caller decides the fallback
-// for its supervision model.
+// compiled_in and os_package (and any non-pushed delivery when requireSigned is false) it
+// returns the assignment's binary_path unchanged. When requireSigned is true, any other
+// delivery value or a pushed_artifact missing its artifact or signature is refused before
+// download. A non-nil error means the add-on must not be (re)activated this round; the
+// caller decides the fallback for its supervision model.
 func (p *PushLoop) stageAndCapability(ctx context.Context, a *proto.AddonAssignmentConfig, delivery string) (string, error) {
 	if p.addonHost.requireSigned && delivery != addonDeliveryCompiledIn && delivery != addonDeliveryOSPackage &&
 		(delivery != addonDeliveryPushedArtifact ||

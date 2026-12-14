@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -76,7 +77,10 @@ func statusServer(t *testing.T, status int) (*httptest.Server, *int64) {
 	return srv, &hits
 }
 
-const unavailableSidecarVersion = "1.0.0"
+const (
+	unavailableSidecarVersion = "1.0.0"
+	testAddonSignature        = "c2ln"
+)
 
 func sidecar404Assignment(addonID, downloadURL string) *proto.AddonAssignmentConfig {
 	return &proto.AddonAssignmentConfig{
@@ -152,15 +156,23 @@ func TestUnsignedAddonIsRefusedWhereSignaturesAreRequired(t *testing.T) {
 		change        func(*proto.AddonAssignmentConfig)
 		refused       bool
 	}{
-		"unsigned":                      {true, func(*proto.AddonAssignmentConfig) {}, true},
-		"unsigned without artifact":     {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey = "" }, true},
-		"signature without artifact":    {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey, a.ArtifactSignature = "", "c2ln" }, true},
-		"signature with blank artifact": {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey, a.ArtifactSignature = "  ", "c2ln" }, true},
-		"signed, manifest spelling":     {true, func(a *proto.AddonAssignmentConfig) { a.Delivery, a.ArtifactSignature = "pushed-artifact", "c2ln" }, true},
-		"signed, padded delivery":       {true, func(a *proto.AddonAssignmentConfig) { a.Delivery, a.ArtifactSignature = " pushed_artifact ", "c2ln" }, true},
-		"signed, unknown delivery":      {true, func(a *proto.AddonAssignmentConfig) { a.Delivery, a.ArtifactSignature = "sideload", "c2ln" }, true},
-		"signed":                        {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactSignature = "c2ln" }, false},
-		"signature not required":        {false, func(*proto.AddonAssignmentConfig) {}, false},
+		"unsigned":                  {true, func(*proto.AddonAssignmentConfig) {}, true},
+		"unsigned without artifact": {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey = "" }, true},
+		"signature without artifact": {true, func(a *proto.AddonAssignmentConfig) {
+			a.ArtifactObjectKey, a.ArtifactSignature = "", testAddonSignature
+		}, true},
+		"signature with blank artifact": {true, func(a *proto.AddonAssignmentConfig) {
+			a.ArtifactObjectKey, a.ArtifactSignature = "  ", testAddonSignature
+		}, true},
+		"signed, manifest spelling": {true, func(a *proto.AddonAssignmentConfig) {
+			a.Delivery, a.ArtifactSignature = "pushed-artifact", testAddonSignature
+		}, true},
+		"signed, padded delivery": {true, func(a *proto.AddonAssignmentConfig) {
+			a.Delivery, a.ArtifactSignature = " pushed_artifact ", testAddonSignature
+		}, true},
+		"signed, unknown delivery": {true, func(a *proto.AddonAssignmentConfig) { a.Delivery, a.ArtifactSignature = "sideload", testAddonSignature }, true},
+		"signed":                   {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactSignature = testAddonSignature }, false},
+		"signature not required":   {false, func(*proto.AddonAssignmentConfig) {}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, hits := statusServer(t, http.StatusNotFound)
@@ -197,9 +209,9 @@ func TestCorrectedUnsignedAddonIsRetriedWithoutBackoff(t *testing.T) {
 		correct func(*proto.AddonAssignmentConfig)
 		want    error
 	}{
-		"signature added":      {func(a *proto.AddonAssignmentConfig) { a.ArtifactSignature = "c2ln" }, ErrAddonArtifactDownloadFailed},
-		"os_package delivery":  {func(a *proto.AddonAssignmentConfig) { a.Delivery = "os_package" }, nil},
-		"compiled_in delivery": {func(a *proto.AddonAssignmentConfig) { a.Delivery = "compiled_in" }, nil},
+		"signature added":      {func(a *proto.AddonAssignmentConfig) { a.ArtifactSignature = testAddonSignature }, ErrAddonArtifactDownloadFailed},
+		"os_package delivery":  {func(a *proto.AddonAssignmentConfig) { a.Delivery = addonDeliveryOSPackage }, nil},
+		"compiled_in delivery": {func(a *proto.AddonAssignmentConfig) { a.Delivery = addonDeliveryCompiledIn }, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, _ := statusServer(t, http.StatusNotFound)
@@ -216,6 +228,108 @@ func TestCorrectedUnsignedAddonIsRetriedWithoutBackoff(t *testing.T) {
 				t.Fatalf("corrected delivery err = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// Refusing an unsigned pushed update must not stop a version that is already running;
+// the running status is annotated with the failed candidate's version and refusal reason.
+func TestUnsignedUpdateKeepsRunningAddonVersionWhenSignaturesAreRequired(t *testing.T) {
+	srv, hits := statusServer(t, http.StatusNotFound)
+	addons := &recordingAddonManager{}
+	pl := newTestPushLoop(t, &Server{
+		config:       &ServerConfig{AgentID: "agent-test"},
+		addonManager: addons,
+	}, nil, 30*time.Second, logger.NewTestLogger())
+	setHostNetworkVisibilitySupportForTest(pl, true)
+	pl.addonHost.requireSigned = true
+
+	const candidateVersion = "2.0.0"
+
+	runningSpec := agentaddon.Spec{
+		ID:         "ref",
+		Version:    unavailableSidecarVersion,
+		BinaryPath: "/var/lib/serviceradar/agent/addons/ref/versions/1.0.0/serviceradar-ref",
+	}
+	pl.rememberAddonSpec(runningSpec)
+
+	unsignedUpdate := sidecar404Assignment("ref", srv.URL)
+	unsignedUpdate.Version = candidateVersion
+
+	disposition, _ := pl.applyAddonAssignments(context.Background(), []*proto.AddonAssignmentConfig{unsignedUpdate})
+	if disposition != addonDeliveryPermanentFailure {
+		t.Fatalf("disposition = %v, want permanent failure", disposition)
+	}
+	if atomic.LoadInt64(hits) != 0 {
+		t.Fatalf("artifact requested %d times, want 0 (must refuse before download)", atomic.LoadInt64(hits))
+	}
+	if len(addons.applied) != 1 || addons.applied[0].Version != unavailableSidecarVersion || addons.applied[0].BinaryPath != runningSpec.BinaryPath {
+		t.Fatalf("applied specs = %+v, want previously running 1.0.0 spec kept", addons.applied)
+	}
+
+	existing := []*proto.SidecarStatus{{
+		Name:    "addon:ref",
+		State:   string(agentaddon.StateRunning),
+		Version: unavailableSidecarVersion,
+	}}
+	if extra := pl.addonDeliveryFailureStatuses(existing); len(extra) != 0 {
+		t.Fatalf("expected no duplicate status entry for running add-on, got %+v", extra)
+	}
+	if existing[0].GetState() != string(agentaddon.StateRunning) || existing[0].GetVersion() != unavailableSidecarVersion {
+		t.Fatalf("running status was altered: %+v", existing[0])
+	}
+	if existing[0].GetDesiredVersion() != candidateVersion || !strings.Contains(existing[0].GetApplyError(), errAddonUnsignedRefused.Error()) {
+		t.Fatalf("running status missing unsigned refusal annotation: %+v", existing[0])
+	}
+}
+
+// On a system that requires signatures, an addons.local.json entry naming only
+// binary_path defaults to pushed_artifact and is refused; adding delivery=os_package
+// takes effect immediately on the next reconcile without waiting out delivery backoff.
+func TestLocalAddonOverrideRequiresOSPackageWhenSignaturesAreRequired(t *testing.T) {
+	dir := t.TempDir()
+	overridePath := filepath.Join(dir, addonLocalOverrideFile)
+	binaryPath := "/usr/local/lib/serviceradar/bin/serviceradar-local-addon"
+
+	unsignedOverride := fmt.Sprintf(`{"addons":[{"addon_id":"local","version":"0.1.0","binary_path":%q}]}`, binaryPath)
+	if err := os.WriteFile(overridePath, []byte(unsignedOverride), 0o600); err != nil {
+		t.Fatalf("write unsigned local override: %v", err)
+	}
+
+	addons := &recordingAddonManager{}
+	pl := newTestPushLoop(t, &Server{
+		config:       &ServerConfig{AgentID: "agent-test"},
+		configDir:    dir,
+		addonManager: addons,
+	}, nil, 30*time.Second, logger.NewTestLogger())
+	setHostNetworkVisibilitySupportForTest(pl, true)
+	pl.addonHost.requireSigned = true
+
+	disposition, _ := pl.applyAddonAssignments(context.Background(), nil)
+	if disposition != addonDeliveryPermanentFailure {
+		t.Fatalf("unsigned local override disposition = %v, want permanent failure", disposition)
+	}
+	if len(addons.applied) != 0 {
+		t.Fatalf("unsigned local override was applied: %+v", addons.applied)
+	}
+	statuses := pl.addonDeliveryFailureStatuses(nil)
+	if len(statuses) != 1 || statuses[0].GetState() != string(agentaddon.StateUnhealthy) || !strings.Contains(statuses[0].GetLastError(), errAddonUnsignedRefused.Error()) {
+		t.Fatalf("unsigned local override failure statuses = %+v, want unhealthy refusal", statuses)
+	}
+
+	osPackageOverride := fmt.Sprintf(`{"addons":[{"addon_id":"local","version":"0.1.0","binary_path":%q,"delivery":"os_package"}]}`, binaryPath)
+	if err := os.WriteFile(overridePath, []byte(osPackageOverride), 0o600); err != nil {
+		t.Fatalf("write os_package local override: %v", err)
+	}
+
+	disposition, err := pl.applyAddonAssignments(context.Background(), nil)
+	if disposition != addonDeliverySucceeded || err != nil {
+		t.Fatalf("os_package local override disposition = %v (%v), want immediate success without backoff", disposition, err)
+	}
+	if len(addons.applied) != 1 || addons.applied[0].ID != "local" || addons.applied[0].BinaryPath != binaryPath {
+		t.Fatalf("os_package local override applied specs = %+v, want local binary", addons.applied)
+	}
+	if statuses := pl.addonDeliveryFailureStatuses(nil); len(statuses) != 0 {
+		t.Fatalf("expected failure status cleared after os_package override, got %+v", statuses)
 	}
 }
 

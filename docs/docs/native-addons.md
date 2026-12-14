@@ -83,7 +83,9 @@ obtain and run it:
 
 These are the manifest spellings. Agent assignments, including the `delivery` field
 in an agent's local `addons.local.json`, use `compiled_in`, `pushed_artifact` and
-`os_package`. Agents on macOS and Windows refuse any other value.
+`os_package` (omitting `delivery` defaults to `pushed_artifact`, so a local
+`binary_path` override on macOS or Windows needs `"delivery": "os_package"`).
+Agents on macOS and Windows refuse any other value.
 
 **Supervision** - how the capability runs on the host:
 

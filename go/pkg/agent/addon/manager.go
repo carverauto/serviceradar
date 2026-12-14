@@ -222,8 +222,9 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 			retire(id, r)
 			m.startRunnerLocked(spec)
 		case r.finished():
-			// Circuit-open runners stay visible until their cooldown expires,
-			// but still absorb config-only updates for the eventual restart.
+			// Refused and circuit-open runners stay visible until their limits
+			// change or cooldown expires, while still absorbing config-only
+			// updates for the eventual restart.
 			r.update(spec)
 			if r.refusedWith(spec.Resources) {
 				continue
