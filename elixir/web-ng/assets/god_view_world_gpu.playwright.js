@@ -1032,27 +1032,42 @@ const flowRoutes = [
 ]
 
 async function openFlowRoute(page, route, target, zoom) {
-  await page.route("http://localhost:4774/**", request => request.fulfill({path: html, contentType: "text/html"}))
-  await page.goto(`http://localhost:4774/?flow-route=${encodeURIComponent(JSON.stringify(route))}`)
-  await expect(page.locator("#status")).toContainText("GPU smoke: webgpu")
-  await page.evaluate(({target, zoom}) => {
+  if (!page.url().startsWith("http://localhost:4774/")) {
+    await page.route("http://localhost:4774/**", request => request.fulfill({path: html, contentType: "text/html"}))
+    await page.goto(`http://localhost:4774/?flow-route=${encodeURIComponent(JSON.stringify(route))}`)
+    await expect(page.locator("#status")).toContainText("GPU smoke: webgpu")
+    await page.evaluate(({target, zoom}) => {
+      const {deck} = window.__SR_WORLD_GPU_SMOKE__
+      deck.layerManager.context.timeline.pause()
+      deck.setProps({initialViewState: {target: [...target, 0], zoom}})
+    }, {target, zoom})
+  } else {
+    await page.evaluate(({route, target, zoom}) => {
+      const smoke = window.__SR_WORLD_GPU_SMOKE__
+      smoke.setFlowRoute(route)
+      smoke.deck.layerManager.context.timeline.pause()
+      smoke.deck.setProps({initialViewState: {target: [...target, 0], zoom}})
+    }, {route, target, zoom})
+  }
+  await page.waitForFunction(({target, zoom}) => {
     const {deck} = window.__SR_WORLD_GPU_SMOKE__
-    deck.layerManager.context.timeline.pause()
-    deck.setProps({initialViewState: {target: [...target, 0], zoom}})
+    const viewport = deck.getViewports()[0]
+    const root = deck.props.layers[0]
+    if (!viewport || viewport.zoom !== zoom || !root?.isLoaded) return false
+    const [cx, cy] = viewport.project([...target, 0])
+    if (Math.hypot(cx - viewport.width / 2, cy - viewport.height / 2) > 0.5) return false
+    return deck.layerManager.getLayers().filter(layer => layer.id.startsWith(`${root.id}-`) &&
+      layer.id.endsWith("-packets") && layer.props.tile.isVisible && layer.props.tile.index.z === zoom).length >= 2
   }, {target, zoom})
-  await page.waitForFunction(zoom => {
-    const {deck} = window.__SR_WORLD_GPU_SMOKE__
-    return deck.getViewports()[0].zoom === zoom && deck.props.layers[0].isLoaded &&
-      deck.layerManager.getLayers().filter(layer => layer.id.endsWith("-packets") &&
-        layer.props.tile.isVisible && layer.props.tile.index.z === zoom).length >= 2
-  }, zoom)
 }
 
 // Brightness along the route, in travel order, with the camera target in the middle.
 async function flowProfile(page, {from, to}, reverse, seconds) {
   await page.evaluate(async seconds => {
-    window.__SR_WORLD_GPU_SMOKE__.deck.layerManager.context.timeline.setTime(seconds * 1000)
-    for (let frame = 0; frame < 3; frame += 1) await new Promise(resolve => requestAnimationFrame(resolve))
+    const {deck} = window.__SR_WORLD_GPU_SMOKE__
+    deck.layerManager.context.timeline.setTime(seconds * 1000)
+    deck.redraw("flow-sample")
+    for (let frame = 0; frame < 2; frame += 1) await new Promise(resolve => requestAnimationFrame(resolve))
   }, seconds)
   const clip = {x: 640 - FLOW_REACH - 10, y: 410 - FLOW_REACH - 10, width: 2 * FLOW_REACH + 20, height: 2 * FLOW_REACH + 20}
   const png = (await page.screenshot({clip, scale: "css"})).toString("base64")
@@ -1163,20 +1178,34 @@ for (const deviceScaleFactor of [1, 2]) {
   test.describe(`world tiles at DPR ${deviceScaleFactor}`, () => {
     test.use({viewport: {width: 1280, height: 720}, deviceScaleFactor})
 
-    for (const {name, zoom, route, short = false} of flowRoutes) {
+    for (const reverse of [false, true]) {
+      test(`measured packets cross a tile seam across long routes, ${reverse ? "reverse" : "forward"}`, async ({page}) => {
+        for (const {name, zoom, route} of flowRoutes.filter(item => !item.short)) {
+          await test.step(`${name}, ${reverse ? "reverse" : "forward"}`, async () => {
+            await openFlowRoute(page, {...route, reverse}, SEAM, zoom)
+            const samples = []
+            for (let step = 0; step < 12; step += 1) {
+              samples.push(await flowProfile(page, route, reverse, 5 + step * 0.2))
+            }
+            expectPacketsCrossTarget(withoutBackground(samples, await stopFlow(page, route, reverse)))
+          })
+        }
+      })
+    }
+
+    test("measured packets cross a tile seam on a 16-pixel route", async ({page}) => {
+      const {zoom, route} = flowRoutes.find(item => item.short)
       for (const reverse of [false, true]) {
-        test(`measured packets cross a tile seam on a ${name} route, ${reverse ? "reverse" : "forward"}`, async ({page}) => {
+        await test.step(`16-pixel, ${reverse ? "reverse" : "forward"}`, async () => {
           await openFlowRoute(page, {...route, reverse}, SEAM, zoom)
           const samples = []
-          for (let step = 0; step < (short ? 40 : 12); step += 1) {
-            samples.push(await flowProfile(page, route, reverse, 5 + step * (short ? 1 : 0.2)))
+          for (let step = 0; step < 40; step += 1) {
+            samples.push(await flowProfile(page, route, reverse, 5 + step))
           }
-          const lit = withoutBackground(samples, await stopFlow(page, route, reverse))
-          if (short) expectShortLinkFlows(lit)
-          else expectPacketsCrossTarget(lit)
+          expectShortLinkFlows(withoutBackground(samples, await stopFlow(page, route, reverse)))
         })
       }
-    }
+    })
 
     test("measured packets leave a true route endpoint at deep zoom", async ({page}) => {
       const route = {from: [0, 256.03125], to: [512, 256.03125]}

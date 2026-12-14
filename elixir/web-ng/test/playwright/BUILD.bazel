@@ -123,7 +123,7 @@ playwright_bin.playwright_test(
 
 playwright_bin.playwright_test(
     name = "world_gpu_test",
-    size = "medium",
+    size = "large",
     args = ["test", "--config=world_gpu.config.js"],
     chdir = package_name(),
     data = [

@@ -19,10 +19,11 @@ if (new URLSearchParams(window.location.search).has("bitmap")) {
 // GPU smoke only: invented bounded Arrow tiles. This does not stand in for the
 // million-device server/HTTP/browser acceptance workload.
 const status = document.querySelector("#status")
-const flowRoute = JSON.parse(new URLSearchParams(window.location.search).get("flow-route"))
+let flowRoute = JSON.parse(new URLSearchParams(window.location.search).get("flow-route"))
 const samples = new Map()
 const overlays = new Map()
 let overlayRevision = 0
+let routeRevision = 0
 let unhealthy = false
 let failed = false
 let loads = 0
@@ -112,11 +113,21 @@ const deck = new Deck({
   onAfterRender: () => {frames += 1; if (frames % 30 === 0) report()},
   onClick: info => {picked = info.object?.id || "none"; report()},
 })
+function setFlowRoute(nextRoute) {
+  flowRoute = nextRoute
+  unhealthy = false
+  samples.clear()
+  overlays.clear()
+  overlayRevision += 1
+  routeRevision += 1
+  render()
+  report()
+}
 // Acceptance-only inspection of the real deck instance; never imported by app.js.
-window.__SR_WORLD_GPU_SMOKE__ = {deck, samples, get detail() {return detail}}
+window.__SR_WORLD_GPU_SMOKE__ = {deck, samples, setFlowRoute, get detail() {return detail}}
 function render() {
   deck.setProps({layers: [new WorldTileLayer({
-    id: "world-smoke", maxZoom: 16, getTileData,
+    id: routeRevision ? `world-smoke-${routeRevision}` : "world-smoke", maxZoom: 16, getTileData,
     overlays, overlayRevision, onTileError: fail,
     onViewportLoad: () => {if (frames === 0 && performance.now() - started > 30000) fail("No GPU frame"); report()},
   })]})
