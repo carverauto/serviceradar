@@ -1,0 +1,55 @@
+# Change: Confirm vulnerable packages on every major distribution and on Windows
+
+## Why
+
+The rule an operator expects is simple: a package that is installed and
+vulnerable appears under confirmed vulnerabilities.
+
+NVD, VulnCheck and CISA KEV cannot decide that for a distribution package. They
+list upstream versions, and distributions add fixes without changing the
+upstream version. Only the distribution's own list says which of its versions
+is fixed. Ubuntu is the only distribution whose list is loaded, so a Debian,
+RHEL, AlmaLinux, Rocky, SUSE or Alpine host always shows 0 confirmed
+vulnerabilities and a long list of unverified candidates. Windows hosts get no
+operating system check at all.
+
+A feed that never finishes a run is also silent today, and the empty result
+reads as good news.
+
+On 2026-12-14 the demo deployment had 2,743 active Debian candidates on 11
+hosts and 0 decisions. Comparing the same packages with that day's Debian
+Security Tracker export gives a definite answer for 94%: 1,511 are fixed or not
+affected, and 1,056 are real.
+
+## What Changes
+
+- Load the security data that distributions publish, with feeds that need no
+  credential and are on by default: Debian, RHEL, AlmaLinux, Rocky Linux, SUSE,
+  openSUSE, Azure Linux and Alpine. Ubuntu keeps its present feed.
+- Load Microsoft's monthly security updates, and have the Windows agent report
+  the installed Windows build.
+- Store one compact record per package and release that holds all its CVEs,
+  instead of one row per CVE.
+- Decide each installed package with its own distribution's data and version
+  ordering (dpkg, rpm, apk, Windows build).
+- Show every vulnerable package as confirmed. A distribution's low rating
+  changes only the severity.
+- Say on the Software tab, in one sentence, when no usable security data exists
+  for the host's system, instead of "No confirmed vulnerabilities."
+- Report a feed that has not completed a run in time as overdue.
+
+Oracle Linux, Amazon Linux and Fedora publish their data in other formats and
+come last. Until then their hosts say that no security data exists.
+
+## Impact
+
+- Affected specs: `advisory-feed-producers`, `endpoint-software-inventory`
+- Affected code: `inventory/advisory_feeds/*`,
+  `inventory/endpoint_vulnerability_adjudicator.ex`,
+  `inventory/endpoint_vulnerability_matcher.ex`,
+  `inventory/endpoint_package_identity.ex`, `inventory/package_versions/*`,
+  `go/pkg/scalibrinventory`, the Software tab and feeds page in web-ng, the
+  chart's default egress allowlist
+- Depends on: the dpkg source identity fix, which treats an omitted `Source`
+  version as the installed version
+- Storage: under 100 MB for all Linux feeds together (design D2)

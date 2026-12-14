@@ -1,17 +1,17 @@
 ## ADDED Requirements
 
-### Requirement: Debian Packages Are Decided By Debian Security Data
+### Requirement: Packages Are Decided By Their Distribution's Security Data
 
-The endpoint vulnerability matcher SHALL decide Debian packages with fresh
-Debian Security Tracker assertions for the same release and source package. It
-SHALL compare source versions with the dpkg algorithm. Each distribution's
-assertions SHALL apply only to packages of that distribution and release. A CVE
-that Debian does not list for the package SHALL remain unknown.
+The endpoint vulnerability matcher SHALL decide a distribution package with
+fresh security data of the same distribution and release, and SHALL compare
+versions with that distribution's ordering. One distribution's data SHALL NOT
+decide for another distribution's packages. A CVE that the source does not list
+for the package SHALL remain unknown.
 
 #### Scenario: Installed version is below the fix
 
 - **GIVEN** a `bookworm` package built from source `example` at version `2.1-1`
-- **AND** a fresh Debian assertion with fixed version `2.1-1+deb12u1`
+- **AND** fresh Debian data with fixed version `2.1-1+deb12u1`
 - **WHEN** matching runs
 - **THEN** the assessment SHALL be confirmed with disposition `affected` and that fixed version
 - **AND** the result SHALL NOT depend on an NVD match existing
@@ -26,21 +26,47 @@ that Debian does not list for the package SHALL remain unknown.
 
 - **GIVEN** binary package `libexample1` built from source `example`
 - **WHEN** matching runs
-- **THEN** the assertion for source `example` SHALL apply to `libexample1`
+- **THEN** the data for source `example` SHALL apply to `libexample1`
 
-#### Scenario: Assertions do not cross distributions
+#### Scenario: Data does not cross distributions
 
-- **GIVEN** an Ubuntu package and a Debian assertion for the same source package and CVE
+- **GIVEN** an Ubuntu package and Debian data for the same source package and CVE
 - **WHEN** matching runs
-- **THEN** the Debian assertion SHALL neither confirm nor rule out the Ubuntu package
+- **THEN** the Debian data SHALL neither confirm nor rule out the Ubuntu package
 
 #### Scenario: Kernel headers are not a kernel
 
 - **GIVEN** a host with `linux-libc-dev` and a `linux-image` package installed
-- **AND** a Debian assertion for source `linux`
+- **AND** Debian data for source `linux`
 - **WHEN** matching runs
-- **THEN** the assertion SHALL apply to the `linux-image` package
+- **THEN** the data SHALL apply to the `linux-image` package
 - **AND** it SHALL NOT apply to `linux-libc-dev`
+
+#### Scenario: RPM without an epoch
+
+- **GIVEN** an installed rpm without an epoch and a fixed version written with epoch 0
+- **WHEN** matching runs
+- **THEN** the two versions SHALL be compared as having the same epoch
+
+#### Scenario: Extended support release has its own fix
+
+- **GIVEN** an installed rpm at `2.0-5.el9_4.3`
+- **AND** fixes at `2.0-5.el9_4.2` for extended support and `2.0-9.el9_6` for the general release
+- **WHEN** matching runs
+- **THEN** the assessment SHALL have disposition `fixed`
+
+#### Scenario: Fix belongs to another module stream
+
+- **GIVEN** an installed module package of stream 15
+- **AND** a fix that exists only for stream 16
+- **WHEN** matching runs
+- **THEN** that fix SHALL neither confirm nor rule out the installed package
+
+#### Scenario: Windows build is below the fixed build
+
+- **GIVEN** a Windows host that reports a build below the fixed build Microsoft lists for its product
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected` and that fixed build
 
 ### Requirement: Vulnerable Packages Are Confirmed Whatever Their Rating
 
