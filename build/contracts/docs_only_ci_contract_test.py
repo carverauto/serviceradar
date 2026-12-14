@@ -5,7 +5,8 @@ build/ci/detect_docs_only.py is the one definition of a docs-only change. GitHub
 cannot import it, so every push or pull_request workflow carries a `paths:` filter that
 mirrors it. This contract evaluates those filters with GitHub's ordered, last-match-wins
 semantics against that definition, checks that the required BuildBuddy actions always
-start, and runs the no-mistakes gate commands against docs-only and code diffs.
+start, and runs the no-mistakes gate and formatter commands against docs-only and code
+diffs.
 """
 
 from __future__ import annotations
@@ -236,7 +237,7 @@ class DocsOnlyCiContractTest(unittest.TestCase):
 
 
 class NoMistakesGateTest(unittest.TestCase):
-    """Runs each configured gate command in a scratch repository with a stub `bazel`."""
+    """Runs each configured gate and formatter command in a scratch repo with a stub `bazel`."""
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory(prefix="docs-only-gate-")
