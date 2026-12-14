@@ -113,6 +113,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/inventory/distro_security/store_test.exs",
     "test/serviceradar/inventory/endpoint_inventory_fleet_ordinal_test.exs",
     "test/serviceradar/inventory/endpoint_inventory_retention_test.exs",
+    "test/serviceradar/inventory/endpoint_package_sets_test.exs",
     "test/serviceradar/inventory/endpoint_vulnerability_assessment_identity_migration_db_test.exs",
     "test/serviceradar/inventory/ephemeral_device_expiry_test.exs",
     "test/serviceradar/inventory/hypervisor_enrichment_ingestor_db_test.exs",

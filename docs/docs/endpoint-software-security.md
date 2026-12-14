@@ -35,8 +35,11 @@ Endpoint software inventory follows this path:
 5. `EndpointInventoryArtifactPersistence` stores artifact metadata in
    `platform.endpoint_inventory_artifacts` and de-duplicates raw content in
    `platform.endpoint_inventory_artifact_contents`.
-6. Current package rows are stored in `platform.endpoint_inventory_packages` and
-   normalized package coordinates are stored in `platform.endpoint_packages`.
+6. Current package rows are stored in `platform.endpoint_inventory_packages`,
+   normalized package catalog entries (with stable ordinals and descriptive
+   metadata) are stored in `platform.endpoint_packages`, and each scan's shared
+   package list is stored in `platform.endpoint_package_sets` and referenced
+   from `platform.endpoint_inventory_scans`.
 7. The central matcher retains coordinate-level evidence in
    `platform.endpoint_vulnerability_matches` and writes one stable applicability
    decision per device/package/CVE to
