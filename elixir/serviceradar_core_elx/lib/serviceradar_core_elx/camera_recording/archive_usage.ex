@@ -18,7 +18,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveUsage do
     GenServer.start_link(__MODULE__, opts, name: name)
   end
 
-  @doc "How much of what the binding's bucket holds cannot be overwritten, at most 60 seconds old."
+  @doc "How much of what the binding's storage holds cannot be overwritten, at most 60 seconds old."
   @spec pinned_bytes(String.t(), GenServer.server()) :: {:ok, non_neg_integer()} | {:error, term()}
   def pinned_bytes(binding_id, server \\ __MODULE__) do
     GenServer.call(server, {:pinned_bytes, binding_id}, :infinity)

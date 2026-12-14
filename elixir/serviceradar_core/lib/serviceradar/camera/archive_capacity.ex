@@ -231,7 +231,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
     end
   end
 
-  @doc "How much of what the active binding's bucket holds cannot be overwritten."
+  @doc "How much of what the active binding's storage holds cannot be overwritten."
   @spec pinned_bytes(String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def pinned_bytes(active_binding_id) do
     with {:ok, usage} <- usage(active_binding_id, DateTime.utc_now()),
