@@ -986,8 +986,8 @@ defmodule ServiceRadar.EventWriter.Config do
   until the operator releases `signals.analytics.>` there (see the change
   runbook); fresh installs converge automatically.
 
-  Shared by `default_streams/0` and both runtime.exs stream lists so the
-  retention stanza cannot drift.
+  Shared by `analytics_inventory_stream/0`, `default_streams/0`, and both
+  runtime.exs stream lists so the retention stanza cannot drift.
   """
   @spec analytics_predictions_stream() :: stream_config()
   def analytics_predictions_stream do
@@ -1003,6 +1003,27 @@ defmodule ServiceRadar.EventWriter.Config do
       stream_discard: "old",
       stream_max_bytes: 1_073_741_824,
       stream_max_age: 86_400_000_000_000
+    }
+  end
+
+  @doc """
+  The ANALYTICS_INVENTORY consumer: the signals core publishes about a device's
+  inventory, such as a vulnerability finding opening or closing.
+
+  A second subject on the `analytics_predictions` stream, which already holds
+  core's other analytics signals for 24 hours, so it reserves no further
+  JetStream storage. The shape comes from `analytics_predictions_stream/0`
+  because each consumer reconciles the stream it shares.
+
+  Every worker consumes it: `AnalyticsSignals` takes a lock per finding and
+  orders its transitions by version, so replicas cannot lose or reorder one.
+  """
+  @spec analytics_inventory_stream() :: stream_config()
+  def analytics_inventory_stream do
+    %{
+      analytics_predictions_stream()
+      | name: "ANALYTICS_INVENTORY",
+        subject: "signals.analytics.inventory.>"
     }
   end
 
@@ -1477,6 +1498,7 @@ defmodule ServiceRadar.EventWriter.Config do
         batch_timeout: 1_000
       },
       analytics_predictions_stream(),
+      analytics_inventory_stream(),
       edge_record_stream(),
       edge_record_audit_stream(),
       edge_record_security_quarantine_stream(),

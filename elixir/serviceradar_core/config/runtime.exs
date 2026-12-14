@@ -2094,10 +2094,12 @@ if config_env() == :prod do
           batch_size: 100,
           batch_timeout: 1_000
         },
-        # Dedicated anomaly/capacity verdict stream (restore-anomaly-alerting
-        # design D9); definition shared with Config.default_streams/0 so the
-        # retention stanza cannot drift.
+        # Anomaly/capacity verdicts and inventory signals share the
+        # `analytics_predictions` stream (restore-anomaly-alerting design D9);
+        # definitions shared with Config.default_streams/0 so the retention
+        # stanza cannot drift.
         Config.analytics_predictions_stream(),
+        Config.analytics_inventory_stream(),
         # Durable edge records the agent gateway publishes with PubAck, their
         # audit and security-quarantine routes, and EventWriter's dead-letter
         # for records whose projection kept failing; shared with
