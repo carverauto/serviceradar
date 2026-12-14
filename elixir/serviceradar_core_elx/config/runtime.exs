@@ -1993,6 +1993,7 @@ if config_env() == :prod do
         # design D9); definition shared with Config.default_streams/0 so the
         # retention stanza cannot drift.
         Config.analytics_predictions_stream(),
+        Config.analytics_inventory_stream(),
         # Durable edge records the agent gateway publishes with PubAck, their
         # audit and security-quarantine routes, and EventWriter's dead-letter
         # for records whose projection kept failing; shared with

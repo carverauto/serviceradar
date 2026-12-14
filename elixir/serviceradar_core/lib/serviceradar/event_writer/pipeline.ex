@@ -715,7 +715,8 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     :arancini_causal,
     :arancini_peers,
     :siem_causal,
-    :analytics_predictions
+    :analytics_predictions,
+    :analytics_inventory
   ]
 
   @doc false
@@ -851,6 +852,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       {:logs, &log_subject?/1},
       {:default, &ignore_events_subject?/1},
       {:analytics_predictions, &analytics_predictions_subject?/1},
+      {:analytics_inventory, &String.starts_with?(&1, "signals.analytics.inventory.")},
       {:bmp_causal, &bmp_or_analytics_subject?/1},
       {:arancini_causal, &arancini_causal_subject?/1},
       {:arancini_peers, &arancini_peers_subject?/1},
@@ -913,7 +915,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
         String.starts_with?(subject, "signals.analytics.predictions.")
 
   # BMP routing events AND the generic analytics-signal catch-all (`signals.analytics.*`,
-  # e.g. inventory/overlay verdicts) share the AnalyticsSignals processor + batcher.
+  # e.g. overlay verdicts) share the AnalyticsSignals processor + batcher.
   defp bmp_or_analytics_subject?(subject),
     do:
       subject == "bmp.events" or String.starts_with?(subject, "bmp.events.") or
@@ -991,6 +993,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   defp get_processor(:arancini_routers), do: BmpRouterState
   defp get_processor(:siem_causal), do: AnalyticsSignals
   defp get_processor(:analytics_predictions), do: AnalyticsSignals
+  defp get_processor(:analytics_inventory), do: AnalyticsSignals
   defp get_processor(:causal_signals), do: AnalyticsSignals
   defp get_processor(:logs), do: ServiceRadar.EventWriter.Processors.Logs
   defp get_processor(:metrics), do: Metrics
