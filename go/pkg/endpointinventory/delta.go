@@ -17,6 +17,7 @@
 package endpointinventory
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -25,27 +26,21 @@ import (
 // ScanPayload when an upload carries a delta rather than a full anchor.
 const PackageSetDeltaSchema = "serviceradar.endpoint_inventory.package_delta.v1"
 
-// PackageChange describes a single package transitioning between versions in a
-// delta. For "changed" entries both PreviousVersion and Version are populated.
-type PackageChange struct {
-	Package
-	PreviousVersion string `json:"previous_version,omitempty"`
-}
-
 // PackageSetDelta is the change-only representation of a package set transition.
-// Identity is by coordinate (manager+name+arch+canonical-purl namespace, version
-// independent): a version bump is a "changed" entry, a new coordinate is
-// "added", and a vanished coordinate is "removed". BasePackageSetHash is the
+// Packages are aligned by manager, name, architecture and version, because a host
+// can have several versions of one package at once. A new version is therefore an
+// "added" entry and the old one a "removed" entry. A "changed" entry is the same
+// package version with another PURL or other paths. BasePackageSetHash is the
 // hash core must currently hold for the delta to apply; TargetPackageSetHash is
 // the hash after the delta is applied (used for reconciliation).
 type PackageSetDelta struct {
-	Schema               string          `json:"schema"`
-	BasePackageSetHash   string          `json:"base_package_set_hash"`
-	TargetPackageSetHash string          `json:"target_package_set_hash"`
-	HashAlgorithm        string          `json:"hash_algorithm,omitempty"`
-	Added                []Package       `json:"added"`
-	Removed              []Package       `json:"removed"`
-	Changed              []PackageChange `json:"changed"`
+	Schema               string    `json:"schema"`
+	BasePackageSetHash   string    `json:"base_package_set_hash"`
+	TargetPackageSetHash string    `json:"target_package_set_hash"`
+	HashAlgorithm        string    `json:"hash_algorithm,omitempty"`
+	Added                []Package `json:"added"`
+	Removed              []Package `json:"removed"`
+	Changed              []Package `json:"changed"`
 }
 
 // IsEmpty reports whether the delta carries no package transitions.
@@ -53,35 +48,15 @@ func (d *PackageSetDelta) IsEmpty() bool {
 	return d == nil || (len(d.Added) == 0 && len(d.Removed) == 0 && len(d.Changed) == 0)
 }
 
-// packageCoordinate is the version-independent identity used to align packages
-// across two sets when computing a delta.
+// packageCoordinate is the identity used to align packages across two sets when
+// computing a delta. Core aligns them by the same four fields.
 func packageCoordinate(pkg Package) string {
 	return strings.Join([]string{
 		normalizePURLToken(pkg.Manager),
 		normalizePURLToken(pkg.Name),
 		normalizePURLToken(pkg.Arch),
-		canonicalCoordinatePURL(pkg),
+		strings.TrimSpace(pkg.Version),
 	}, "\x00")
-}
-
-// canonicalCoordinatePURL strips the version qualifier from the canonical purl
-// so two versions of the same package share a coordinate.
-func canonicalCoordinatePURL(pkg Package) string {
-	purl := CanonicalPackagePURL(pkg)
-	if purl == "" {
-		return ""
-	}
-	// The canonical purl encodes version after '@'. Drop it (and any trailing
-	// qualifiers) so the coordinate is version independent.
-	if at := strings.IndexByte(purl, '@'); at >= 0 {
-		rest := purl[at+1:]
-		if q := strings.IndexByte(rest, '?'); q >= 0 {
-			return purl[:at] + purl[at+1+q:]
-		}
-		return purl[:at]
-	}
-
-	return purl
 }
 
 // ComputePackageSetDelta diffs a previous package set against the current one
@@ -98,7 +73,7 @@ func ComputePackageSetDelta(previous, current []Package, baseHash, targetHash st
 		HashAlgorithm:        HashAlgorithm,
 		Added:                []Package{},
 		Removed:              []Package{},
-		Changed:              []PackageChange{},
+		Changed:              []Package{},
 	}
 
 	for coord, currPkg := range currByCoord {
@@ -108,10 +83,7 @@ func ComputePackageSetDelta(previous, current []Package, baseHash, targetHash st
 			continue
 		}
 		if !packageIdentityEqual(prevPkg, currPkg) {
-			delta.Changed = append(delta.Changed, PackageChange{
-				Package:         currPkg,
-				PreviousVersion: strings.TrimSpace(prevPkg.Version),
-			})
+			delta.Changed = append(delta.Changed, currPkg)
 		}
 	}
 
@@ -123,9 +95,7 @@ func ComputePackageSetDelta(previous, current []Package, baseHash, targetHash st
 
 	sortPackagesByCoordinate(delta.Added)
 	sortPackagesByCoordinate(delta.Removed)
-	sort.Slice(delta.Changed, func(i, j int) bool {
-		return packageCoordinate(delta.Changed[i].Package) < packageCoordinate(delta.Changed[j].Package)
-	})
+	sortPackagesByCoordinate(delta.Changed)
 
 	return delta
 }
@@ -144,8 +114,8 @@ func indexPackagesByCoordinate(packages []Package) map[string]Package {
 }
 
 func packageIdentityEqual(a, b Package) bool {
-	return strings.TrimSpace(a.Version) == strings.TrimSpace(b.Version) &&
-		CanonicalPackagePURL(a) == CanonicalPackagePURL(b)
+	return CanonicalPackagePURL(a) == CanonicalPackagePURL(b) &&
+		slices.Equal(hashPaths(a.Paths), hashPaths(b.Paths))
 }
 
 func sortPackagesByCoordinate(packages []Package) {

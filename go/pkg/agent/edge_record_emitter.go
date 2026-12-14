@@ -97,6 +97,23 @@ func edgeBatchRecord(
 	tooLarge error,
 	validate func(*edgev1.EdgeRecordV1) error,
 ) (record *edgev1.EdgeRecordV1, body, payload []byte, err error) {
+	return edgeBatchRecordWithin(
+		edgeMetricsMaxPayloadBytes, batch, capability, rows, maxRows, writeBytesPerRow, tooLarge, validate,
+	)
+}
+
+// edgeBatchRecordWithin is edgeBatchRecord with the contract's own bound on the
+// uncompressed payload.
+func edgeBatchRecordWithin(
+	maxPayloadBytes int,
+	batch proto.Message,
+	capability *edgev1.EdgeSignedCapabilityV1,
+	rows int,
+	maxRows uint64,
+	writeBytesPerRow uint64,
+	tooLarge error,
+	validate func(*edgev1.EdgeRecordV1) error,
+) (record *edgev1.EdgeRecordV1, body, payload []byte, err error) {
 	if rows == 0 || uint64(rows) > maxRows {
 		return nil, nil, nil, tooLarge
 	}
@@ -104,7 +121,7 @@ func edgeBatchRecord(
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if len(payload) > edgeMetricsMaxPayloadBytes {
+	if len(payload) > maxPayloadBytes {
 		return nil, nil, nil, tooLarge
 	}
 	record, err = newEdgeRecord(capability, nil, payload, uint32(rows), uint64(rows)*writeBytesPerRow)

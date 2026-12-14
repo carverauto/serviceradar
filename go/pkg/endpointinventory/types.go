@@ -246,6 +246,9 @@ type Package struct {
 	Ecosystem string   `json:"ecosystem,omitempty"`
 	PURL      string   `json:"purl,omitempty"`
 	CPEs      []string `json:"cpes,omitempty"`
+	// Paths are the files that show an application library is present. Packages
+	// of the operating system have none.
+	Paths []string `json:"paths,omitempty"`
 }
 
 type CycloneDXBOM struct {
@@ -279,6 +282,16 @@ type CycloneDXComponent struct {
 	PURL       string              `json:"purl,omitempty"`
 	CPE        string              `json:"cpe,omitempty"`
 	Properties []CycloneDXProperty `json:"properties,omitempty"`
+	Evidence   *CycloneDXEvidence  `json:"evidence,omitempty"`
+}
+
+// CycloneDXEvidence states where a component was found.
+type CycloneDXEvidence struct {
+	Occurrences []CycloneDXOccurrence `json:"occurrences"`
+}
+
+type CycloneDXOccurrence struct {
+	Location string `json:"location"`
 }
 
 type CycloneDXProperty struct {

@@ -94,7 +94,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
       "version" => Payload.string_value(package, :version),
       "purl" => Payload.string_value(package, :purl),
       "cpe" => anchor_cpe(package),
-      "properties" => anchor_properties(package)
+      "properties" => anchor_properties(package),
+      "evidence" => %{
+        "occurrences" =>
+          package |> Payload.string_list_value(:paths) |> Enum.map(&%{"location" => &1})
+      }
     }
   end
 
@@ -126,17 +130,17 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
   Applies a normalized delta (added/removed/changed lists of normalized
   packages) to the current package set and returns the reconstructed target set.
 
-  Packages are aligned by `identity_key/1` (manager+name+arch), which is version
-  independent, so a `changed` entry replaces the prior coordinate and
-  an `added` entry whose coordinate already exists also replaces it (idempotent).
+  Packages are aligned by manager, name, architecture and version, because a host
+  can have several versions of one package at once. A `changed` entry is the same
+  package version with another PURL or other paths.
   The caller MUST verify the reconstructed set's `server_package_set_hash/1`
   matches the delta's declared target hash before trusting it; this function does
   not validate hashes itself.
   """
   def apply_delta(current_packages, %{added: added, removed: removed, changed: changed}) do
-    indexed = Map.new(current_packages, &{identity_key(&1), &1})
+    indexed = Map.new(current_packages, &{version_key(&1), &1})
 
-    removed_keys = MapSet.new(removed, &identity_key/1)
+    removed_keys = MapSet.new(removed, &version_key/1)
 
     indexed
     |> Map.reject(fn {key, _package} -> MapSet.member?(removed_keys, key) end)
@@ -151,7 +155,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
 
   defp apply_delta_upserts(indexed, packages) do
     Enum.reduce(packages, indexed, fn package, acc ->
-      Map.put(acc, identity_key(package), package)
+      Map.put(acc, version_key(package), package)
     end)
   end
 
@@ -383,42 +387,45 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
     }
   end
 
+  @doc """
+  The packages that were added, removed or changed between two scans. One
+  version that takes the place of another is one version change. With several
+  versions installed there is no telling which replaced which, so they are
+  additions and removals.
+  """
   def diff_events(previous_packages, packages) do
-    previous_by_key = Map.new(previous_packages, &{identity_key(&1), &1})
-    current_by_key = Map.new(packages, &{identity_key(&1), &1})
+    previous_by_key = Enum.group_by(previous_packages, &identity_key/1)
+    current_by_key = Enum.group_by(packages, &identity_key/1)
 
-    added =
-      current_by_key
-      |> Map.drop(Map.keys(previous_by_key))
-      |> Map.values()
-      |> Enum.map(&%{event_type: @package_event_added, package: &1})
+    previous_by_key
+    |> Map.merge(current_by_key)
+    |> Map.keys()
+    |> Enum.flat_map(fn key ->
+      previous = Map.get(previous_by_key, key, [])
+      current = Map.get(current_by_key, key, [])
 
-    removed =
-      previous_by_key
-      |> Map.drop(Map.keys(current_by_key))
-      |> Map.values()
-      |> Enum.map(&%{event_type: @package_event_removed, previous_package: &1})
+      coordinate_events(without(previous, current), without(current, previous))
+    end)
+  end
 
-    version_changed =
-      previous_by_key
-      |> Map.take(Map.keys(current_by_key))
-      |> Enum.flat_map(fn {key, previous_package} ->
-        package = Map.fetch!(current_by_key, key)
+  defp coordinate_events([previous_package], [package]) do
+    [
+      %{
+        event_type: @package_event_version_changed,
+        previous_package: previous_package,
+        package: package
+      }
+    ]
+  end
 
-        if version_changed?(previous_package, package) do
-          [
-            %{
-              event_type: @package_event_version_changed,
-              previous_package: previous_package,
-              package: package
-            }
-          ]
-        else
-          []
-        end
-      end)
+  defp coordinate_events(removed, added) do
+    Enum.map(added, &%{event_type: @package_event_added, package: &1}) ++
+      Enum.map(removed, &%{event_type: @package_event_removed, previous_package: &1})
+  end
 
-    added ++ removed ++ version_changed
+  defp without(packages, others) do
+    others = MapSet.new(others, &installed_key/1)
+    Enum.reject(packages, &MapSet.member?(others, installed_key(&1)))
   end
 
   def coordinate_hash(package) do
@@ -488,7 +495,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
         supplier: Payload.string_value(package, :supplier),
         license: Payload.string_value(package, :license),
         source: Payload.string_value(package, :source),
-        evidence: Payload.map_value(package, :evidence),
+        evidence:
+          package
+          |> Payload.map_value(:evidence)
+          |> put_paths(Payload.string_list_value(package, :paths)),
         metadata: Payload.metadata(package)
       }
     end
@@ -521,13 +531,28 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
         license: license(component),
         source: Map.get(properties, "serviceradar:source"),
         evidence:
-          Payload.compact_map(%{"component_type" => Payload.string_value(component, :type)}),
+          %{"component_type" => Payload.string_value(component, :type)}
+          |> Payload.compact_map()
+          |> put_paths(occurrence_locations(component)),
         metadata: %{"properties" => properties}
       }
     end
   end
 
   defp normalize_component(_component), do: nil
+
+  defp occurrence_locations(component) do
+    component
+    |> Payload.map_value(:evidence)
+    |> Payload.list_value(:occurrences)
+    |> Enum.map(&Payload.string_value(&1, :location))
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp put_paths(evidence, []), do: evidence
+
+  defp put_paths(evidence, paths),
+    do: Map.put(evidence, "paths", paths |> Enum.uniq() |> Enum.sort())
 
   # The canonical PURL, and so package_set_hash, reads only fields that every
   # upload form carries: name, version, architecture, package manager and the raw
@@ -672,11 +697,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
     )
   end
 
-  defp version_changed?(previous_package, package) do
-    normalized_coordinate_value(previous_package.version) !=
-      normalized_coordinate_value(package.version) or
-      normalized_coordinate_value(previous_package.purl_canonical) !=
-        normalized_coordinate_value(package.purl_canonical)
+  defp version_key(package), do: {identity_key(package), Payload.trimmed(package.version)}
+
+  defp installed_key(package) do
+    {normalized_coordinate_value(package.version),
+     normalized_coordinate_value(package.purl_canonical)}
   end
 
   defp coordinate_fragment(nil), do: nil
@@ -715,9 +740,19 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
           Payload.json_string(Payload.trimmed(package.architecture)),
           ",\"purl_canonical\":",
           Payload.json_string(Payload.trimmed(package.purl_canonical)),
+          paths_fragment(package),
           "}"
         ])
       ]
+    end
+  end
+
+  # Only application libraries have paths. A package without them hashes as it
+  # did before paths existed.
+  defp paths_fragment(package) do
+    case package |> Map.get(:evidence) |> Payload.string_list_value(:paths) do
+      [] -> []
+      paths -> [",\"paths\":[", Enum.map_intersperse(paths, ",", &Payload.json_string/1), "]"]
     end
   end
 

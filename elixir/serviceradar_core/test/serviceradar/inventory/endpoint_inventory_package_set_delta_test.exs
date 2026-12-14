@@ -17,7 +17,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
       "version" => version,
       "architecture" => Keyword.get(opts, :arch, "amd64"),
       "manager" => Keyword.get(opts, :manager, "dpkg"),
-      "ecosystem" => Keyword.get(opts, :ecosystem)
+      "ecosystem" => Keyword.get(opts, :ecosystem),
+      "paths" => Keyword.get(opts, :paths, [])
     }
   end
 
@@ -33,52 +34,44 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
     assert package.name == "bash"
   end
 
-  test "apply_delta adds, removes, and replaces by coordinate" do
+  test "apply_delta adds, removes and replaces installed versions" do
     current = [
       normalized("bash", "5.1"),
-      normalized("curl", "7.80"),
-      normalized("openssl", "3.0")
+      normalized("linux-image", "6.1.1"),
+      normalized("openssl", "3.0"),
+      normalized("example-library", "1.0.0", paths: ["/srv/one"])
     ]
 
     delta = %{
-      added: [normalized("nginx", "1.24")],
+      added: [normalized("linux-image", "6.1.2")],
       removed: [normalized("openssl", "3.0")],
-      changed: [normalized("curl", "7.81")]
+      changed: [normalized("example-library", "1.0.0", paths: ["/srv/two", "/srv/one"])]
     }
 
-    reconstructed = PackageSet.apply_delta(current, delta)
-    names_versions = reconstructed |> Enum.map(&{&1.name, &1.version}) |> Enum.sort()
-
-    assert names_versions == [{"bash", "5.1"}, {"curl", "7.81"}, {"nginx", "1.24"}]
-  end
-
-  test "apply_delta then server_package_set_hash equals hash of the equivalent full set" do
-    current = [normalized("bash", "5.1"), normalized("curl", "7.80")]
-
-    delta = %{
-      added: [normalized("nginx", "1.24")],
-      removed: [],
-      changed: [normalized("curl", "7.81")]
-    }
-
-    reconstructed = PackageSet.apply_delta(current, delta)
-
-    full_equivalent = [
+    target = [
       normalized("bash", "5.1"),
-      normalized("curl", "7.81"),
-      normalized("nginx", "1.24")
+      normalized("example-library", "1.0.0", paths: ["/srv/one", "/srv/two"]),
+      normalized("linux-image", "6.1.1"),
+      normalized("linux-image", "6.1.2")
     ]
+
+    reconstructed = PackageSet.apply_delta(current, delta)
+
+    assert reconstructed |> Enum.map(&{&1.name, &1.version}) |> Enum.sort() ==
+             target |> Enum.map(&{&1.name, &1.version}) |> Enum.sort()
 
     assert PackageSet.server_package_set_hash(reconstructed) ==
-             PackageSet.server_package_set_hash(full_equivalent)
+             PackageSet.server_package_set_hash(target)
+
+    refute PackageSet.server_package_set_hash(reconstructed) ==
+             PackageSet.server_package_set_hash(current)
   end
 
-  test "apply_delta is idempotent for an added coordinate that already exists" do
+  test "apply_delta is idempotent for an added version that already exists" do
     current = [normalized("bash", "5.1")]
-    delta = %{added: [normalized("bash", "5.2")], removed: [], changed: []}
+    delta = %{added: [normalized("bash", "5.1")], removed: [], changed: []}
 
-    reconstructed = PackageSet.apply_delta(current, delta)
-    assert [%{name: "bash", version: "5.2"}] = reconstructed
+    assert PackageSet.apply_delta(current, delta) == current
   end
 
   # Core's current rows come from the CycloneDX anchor, which carries no
@@ -122,9 +115,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
     current = anchor.([{"bash", "5.1"}, {"curl", "7.80"}, {"openssl", "3.0"}])
 
     delta = %{
-      added: [entry.("nginx", "1.24")],
-      removed: [entry.("openssl", "3.0")],
-      changed: [entry.("curl", "7.81")]
+      added: [entry.("curl", "7.81"), entry.("nginx", "1.24")],
+      removed: [entry.("curl", "7.80"), entry.("openssl", "3.0")],
+      changed: []
     }
 
     target = anchor.([{"bash", "5.1"}, {"curl", "7.81"}, {"nginx", "1.24"}])
@@ -166,13 +159,13 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
       ]
     }
 
-    [changed] = PackageSet.normalize_delta_packages([producer])
+    [added] = PackageSet.normalize_delta_packages([producer])
 
     [written] =
       PackageSet.apply_delta([normalized("curl", "7.80.0-1")], %{
-        added: [],
-        removed: [],
-        changed: [changed]
+        added: [added],
+        removed: [normalized("curl", "7.80.0-1")],
+        changed: []
       })
 
     [anchor] =

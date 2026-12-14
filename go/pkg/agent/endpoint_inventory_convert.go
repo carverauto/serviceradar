@@ -255,6 +255,8 @@ func convertEndpointInventorySBOMComponent(
 		Purl:       comp.PURL,
 		Cpe:        comp.CPE,
 		Properties: convertEndpointInventorySBOMProperties(comp.Properties),
+
+		OccurrenceLocations: comp.Locations(),
 	}
 }
 
@@ -307,13 +309,14 @@ func convertEndpointInventoryPackages(
 			Ecosystem:    pkg.Ecosystem,
 			Purl:         pkg.PURL,
 			Cpes:         append([]string(nil), pkg.CPEs...),
+			Paths:        append([]string(nil), pkg.Paths...),
 		})
 	}
 	return out
 }
 
 func convertEndpointInventoryPackageChanges(
-	changes []endpointinventory.PackageChange,
+	changes []endpointinventory.Package,
 ) []*edgev1.EndpointInventoryPackageChangeV1 {
 	if len(changes) == 0 {
 		return nil
@@ -321,14 +324,14 @@ func convertEndpointInventoryPackageChanges(
 	out := make([]*edgev1.EndpointInventoryPackageChangeV1, 0, len(changes))
 	for _, chg := range changes {
 		out = append(out, &edgev1.EndpointInventoryPackageChangeV1{
-			Name:            chg.Name,
-			Version:         chg.Version,
-			Architecture:    chg.Arch,
-			Manager:         chg.Manager,
-			Ecosystem:       chg.Ecosystem,
-			Purl:            chg.PURL,
-			Cpes:            append([]string(nil), chg.CPEs...),
-			PreviousVersion: chg.PreviousVersion,
+			Name:         chg.Name,
+			Version:      chg.Version,
+			Architecture: chg.Arch,
+			Manager:      chg.Manager,
+			Ecosystem:    chg.Ecosystem,
+			Purl:         chg.PURL,
+			Cpes:         append([]string(nil), chg.CPEs...),
+			Paths:        append([]string(nil), chg.Paths...),
 		})
 	}
 	return out
