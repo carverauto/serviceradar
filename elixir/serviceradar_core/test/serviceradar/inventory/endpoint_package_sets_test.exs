@@ -130,12 +130,12 @@ defmodule ServiceRadar.Inventory.EndpointPackageSetsTest do
 
     [alpha] = catalog(unique)
 
-    after_scans_selected(fn ->
+    replace = fn ->
       scan!(first, "two", [component("beta-#{unique}", "2.0")])
       send(self(), :replaced)
-    end)
+    end
 
-    assert {:ok, 0} = EndpointPackageSets.build_missing()
+    assert {:ok, 0} = after_scans_selected(replace, &EndpointPackageSets.build_missing/0)
     assert_received :replaced
 
     assert Repo.all(
@@ -218,8 +218,8 @@ defmodule ServiceRadar.Inventory.EndpointPackageSetsTest do
              )
   end
 
-  # Runs `fun` once, right after this process next reads the scans.
-  defp after_scans_selected(fun) do
+  # Runs `run`, and `on_select` once, right after `run` first reads the scans.
+  defp after_scans_selected(on_select, run) do
     test = self()
     handler = {__MODULE__, make_ref()}
 
@@ -229,13 +229,17 @@ defmodule ServiceRadar.Inventory.EndpointPackageSetsTest do
       fn _event, _measurements, metadata, _config ->
         if self() == test and metadata.source == "endpoint_inventory_scans" do
           :telemetry.detach(handler)
-          fun.()
+          on_select.()
         end
       end,
       nil
     )
 
-    on_exit(fn -> :telemetry.detach(handler) end)
+    try do
+      run.()
+    after
+      :telemetry.detach(handler)
+    end
   end
 
   defp component(name, version) do
