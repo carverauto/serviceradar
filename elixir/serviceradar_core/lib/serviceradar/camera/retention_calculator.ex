@@ -1068,8 +1068,8 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
   Reads live CNPG `ArchiveBinding`, `RecordingCatalogEntry`, `NVRArchiveReceipt`,
   and `RecordingBlock` rows under `settings.recording.view | manage | operate`
   authorization and returns usage totals (grouped across all retained bindings
-  sharing `{endpoint, bucket}` with the active binding per `C3a`, with other
-  buckets reported separately) together with calculated object and local
+  in the active storage per `ArchiveBinding.same_storage?/2`, with destinations
+  outside it reported separately) together with calculated object and local
   retention projections.
   """
   @spec usage_summary(keyword()) :: {:ok, map()} | {:error, term()}

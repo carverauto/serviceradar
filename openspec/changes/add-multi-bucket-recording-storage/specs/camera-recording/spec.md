@@ -34,10 +34,10 @@ The recording catalog SHALL record, for every archived recording, the destinatio
 - **THEN** the recording SHALL be uploaded to the bucket it was assigned to
 
 ### Requirement: Control plane activates recording storage
-On a hosted install the system SHALL let the authenticated control plane make a delivered destination active. It SHALL refuse while a key or the storage plan is missing, for an operator's destination, and while an operator's destination or one of another storage is active, and a refusal SHALL change nothing. Activation SHALL turn cloud upload on only when no destination was active before.
+On a hosted install the system SHALL let the authenticated control plane make a delivered destination active. It SHALL refuse while a key or an enabled recordings storage plan is missing, for an operator's destination, and while an operator's destination or one of another storage is active, and a refusal SHALL change nothing. Activation SHALL turn cloud upload on only when no destination was active before.
 
 #### Scenario: First activation
-- **GIVEN** a registered control-plane destination, its upload, playback and deletion keys and an applied storage plan
+- **GIVEN** a registered control-plane destination, its upload, playback and deletion keys and an applied storage plan with recordings enabled
 - **WHEN** the control plane activates it
 - **THEN** it SHALL be the active destination and cloud upload SHALL be on
 

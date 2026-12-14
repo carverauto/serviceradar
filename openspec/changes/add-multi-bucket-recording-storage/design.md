@@ -47,7 +47,7 @@ It is refused, with nothing changed, when
 - the destination is not registered or is an operator's own;
 - the upload, playback or deletion key has not been delivered by the control
   plane;
-- no storage plan is applied;
+- no storage plan with recordings enabled is applied;
 - an operator's own destination is active. The install's operator chose it;
 - another control-plane reference is active. The two would be separate storages,
   and video in the first would drop out of the space limit.

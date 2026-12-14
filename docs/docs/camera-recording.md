@@ -486,9 +486,9 @@ the recorded footage prefix.
   across **all retained `ArchiveBinding` generations sharing the active
   `{endpoint, bucket}`**, regardless of key prefix. Buckets that ServiceRadar
   Cloud added to the same storage count together, and the oldest footage is
-  overwritten first whichever bucket holds it. Bytes retained in other
-  buckets are displayed separately and excluded from the active budget. Uploads
-  still in flight are shown beside usage and do not count toward it.
+  overwritten first whichever bucket holds it. Bytes retained outside that
+  active storage are displayed separately and excluded from the active budget.
+  Uploads still in flight are shown beside usage and do not count toward it.
 
 #### Hold pin rules (`PD5`) and `local_only_after_archive` semantics
 
