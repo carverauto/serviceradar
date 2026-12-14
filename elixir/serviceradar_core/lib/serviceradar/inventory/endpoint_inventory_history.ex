@@ -356,8 +356,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryHistory do
   end
 
   # Returns the new count of every changed key. Scans of other hosts change the
-  # same rows, so all existing rows are locked in key order before any update,
-  # and new rows are inserted in the same order.
+  # same rows, so missing rows are added with a count of 0 in key order, then all
+  # rows are locked in key order, and only locked rows are changed.
   defp change_current_counts(changes, table, key, attributes, refresh, now) do
     totals =
       changes
@@ -365,33 +365,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryHistory do
       |> Enum.map(fn {value, deltas} -> {value, Enum.sum(deltas)} end)
       |> Enum.sort()
 
-    lock_current_counts(table, key, Enum.map(totals, &elem(&1, 0)))
-
     {increases, decreases} = Enum.split_with(totals, fn {_value, delta} -> delta >= 0 end)
 
-    table
-    |> increase_current_counts(key, increases, attributes, refresh, now)
-    |> Map.merge(decrease_current_counts(table, key, decreases, now))
-  end
-
-  defp lock_current_counts(_table, _key, []), do: :ok
-
-  defp lock_current_counts(table, key, values) do
-    Repo.query!(
-      """
-      SELECT 1
-      FROM platform.#{table}
-      WHERE #{key} = ANY($1::text[])
-      ORDER BY #{key} COLLATE "C"
-      FOR UPDATE
-      """,
-      [values]
-    )
-
-    :ok
-  end
-
-  defp increase_current_counts(table, key, increases, attributes, refresh, now) do
     rows =
       Enum.map(increases, fn {value, delta} ->
         value
@@ -405,6 +380,37 @@ defmodule ServiceRadar.Inventory.EndpointInventoryHistory do
         })
       end)
 
+    BulkInsert.insert_all(table, Enum.map(rows, &%{&1 | host_count: 0}),
+      prefix: "platform",
+      on_conflict: :nothing,
+      conflict_target: [key]
+    )
+
+    locked = lock_current_counts(table, key, Enum.map(totals, &elem(&1, 0)))
+    decreases = Enum.filter(decreases, fn {value, _delta} -> MapSet.member?(locked, value) end)
+
+    table
+    |> increase_current_counts(key, rows, refresh, now)
+    |> Map.merge(decrease_current_counts(table, key, decreases, now))
+  end
+
+  defp lock_current_counts(table, key, values) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT #{key}
+        FROM platform.#{table}
+        WHERE #{key} = ANY($1::text[])
+        ORDER BY #{key} COLLATE "C"
+        FOR UPDATE
+        """,
+        [values]
+      )
+
+    MapSet.new(rows, fn [value] -> value end)
+  end
+
+  defp increase_current_counts(table, key, rows, refresh, now) do
     {_count, counted} =
       BulkInsert.insert_all(table, rows,
         prefix: "platform",
