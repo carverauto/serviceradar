@@ -348,7 +348,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       parent_group: :sys_cluster,
       subgroup: nil,
       title: "Endpoint Inventory",
-      description: "Set how long historical endpoint software and SBOM scans are kept.",
+      description: "Set how long historical endpoint software scans, SBOMs, and resolved vulnerabilities are kept.",
       icon: "hero-clipboard-document-check",
       route: "/settings/agents/endpoint-inventory",
       live_view: ServiceRadarWebNGWeb.Settings.EndpointInventoryLive.Index,

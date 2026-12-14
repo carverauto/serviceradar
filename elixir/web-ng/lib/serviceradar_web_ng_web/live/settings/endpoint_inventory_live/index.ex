@@ -109,7 +109,7 @@ defmodule ServiceRadarWebNGWeb.Settings.EndpointInventoryLive.Index do
                   type="number"
                   min="1"
                   max="365"
-                  label="Historical scan retention (days)"
+                  label="Keep old scans and resolved vulnerabilities (days)"
                 />
               </div>
 

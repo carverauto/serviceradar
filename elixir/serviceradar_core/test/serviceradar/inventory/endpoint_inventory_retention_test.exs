@@ -177,6 +177,167 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetentionTest do
     assert package_exists?("paged-d-1-#{unique}")
   end
 
+  test "deletes vulnerability records resolved before the retention period" do
+    device_uid = "sr:vulnerability-retention-#{System.unique_integer([:positive])}"
+
+    _old_match = insert_match!(device_uid, "resolved", -45)
+    cited_match = insert_match!(device_uid, "resolved", -45)
+    recent_match = insert_match!(device_uid, "resolved", -5)
+    active_match = insert_match!(device_uid, "active", nil)
+
+    _old = insert_assessment!(device_uid, "resolved", -45)
+    recent = insert_assessment!(device_uid, "resolved", -5)
+    active = insert_assessment!(device_uid, "active", nil, supporting_match_ids: [cited_match])
+
+    unpublished =
+      insert_assessment!(device_uid, "resolved", -45, metadata: %{"finding_sync_pending" => true})
+
+    assert {:ok, %{assessments: _, matches: _}} =
+             EndpointInventoryRetention.prune_resolved_vulnerabilities(retention_days: 30)
+
+    assert remaining("endpoint_vulnerability_matches", device_uid) ==
+             Enum.sort([cited_match, recent_match, active_match])
+
+    assert remaining("endpoint_vulnerability_assessments", device_uid) ==
+             Enum.sort([recent, active, unpublished])
+  end
+
+  test "deletes resolved vulnerability records in batches up to the run cap" do
+    device_uid = "sr:vulnerability-retention-cap-#{System.unique_integer([:positive])}"
+
+    Repo.delete_all(from(m in "endpoint_vulnerability_matches", where: m.status == "resolved"),
+      prefix: "platform"
+    )
+
+    for _ <- 1..5, do: insert_match!(device_uid, "resolved", -45)
+
+    opts = [retention_days: 30, batch_size: 2, max_rows: 3]
+
+    assert {:ok, %{matches: 3}} = EndpointInventoryRetention.prune_resolved_vulnerabilities(opts)
+    assert {:ok, %{matches: 2}} = EndpointInventoryRetention.prune_resolved_vulnerabilities(opts)
+    assert remaining("endpoint_vulnerability_matches", device_uid) == []
+  end
+
+  defp insert_match!(device_uid, status, resolved_days) do
+    id = Ecto.UUID.bingenerate()
+    seen_at = DateTime.shift(DateTime.utc_now(), day: -60)
+
+    Repo.insert_all(
+      "endpoint_vulnerability_matches",
+      [
+        %{
+          id: id,
+          device_uid: device_uid,
+          endpoint_package_ref: insert_catalog_package!(id),
+          advisory_ref: insert_advisory!(id),
+          provider: "nvd",
+          feed_key: "retention-fixture",
+          advisory_id: "CVE-2099-0001",
+          cve_id: "CVE-2099-0001",
+          coordinate_type: "cpe",
+          coordinate_value: "cpe:2.3:a:fixture:fixture:1:*:*:*:*:*:*:*",
+          status: status,
+          first_seen_at: seen_at,
+          last_seen_at: seen_at,
+          resolved_at: resolved_at(resolved_days)
+        }
+      ],
+      prefix: "platform"
+    )
+
+    id
+  end
+
+  defp insert_assessment!(device_uid, status, resolved_days, attrs \\ []) do
+    id = Ecto.UUID.bingenerate()
+    seen_at = DateTime.shift(DateTime.utc_now(), day: -60)
+
+    Repo.insert_all(
+      "endpoint_vulnerability_assessments",
+      [
+        Map.merge(
+          %{
+            id: id,
+            device_uid: device_uid,
+            package_identity_key: "retention:#{Ecto.UUID.load!(id)}",
+            source_scope: "host",
+            endpoint_package_ref: insert_catalog_package!(id),
+            cve_id: "CVE-2099-0001",
+            status: status,
+            assessment: "candidate",
+            disposition: "unknown",
+            applicability_reason: "fixture",
+            freshness: "fresh",
+            metadata: %{},
+            first_seen_at: seen_at,
+            last_seen_at: seen_at,
+            resolved_at: resolved_at(resolved_days),
+            inserted_at: seen_at,
+            updated_at: seen_at
+          },
+          Map.new(attrs)
+        )
+      ],
+      prefix: "platform"
+    )
+
+    id
+  end
+
+  defp insert_catalog_package!(id) do
+    now = DateTime.utc_now()
+
+    Repo.insert_all(
+      "endpoint_packages",
+      [
+        %{
+          id: id,
+          coordinate_key: "retention:#{Ecto.UUID.load!(id)}",
+          package_manager: "dpkg",
+          name: "fixture",
+          source_scope: "host",
+          metadata: %{},
+          inserted_at: now,
+          updated_at: now
+        }
+      ],
+      prefix: "platform"
+    )
+
+    id
+  end
+
+  defp insert_advisory!(id) do
+    now = DateTime.utc_now()
+
+    Repo.insert_all(
+      "vulnerability_advisories",
+      [
+        %{
+          id: id,
+          provider: "nvd",
+          feed_key: "retention-fixture",
+          source_object_id: Ecto.UUID.load!(id),
+          advisory_id: Ecto.UUID.load!(id),
+          inserted_at: now,
+          updated_at: now
+        }
+      ],
+      prefix: "platform"
+    )
+
+    id
+  end
+
+  defp resolved_at(nil), do: nil
+  defp resolved_at(days), do: DateTime.shift(DateTime.utc_now(), day: days)
+
+  defp remaining(table, device_uid) do
+    from(row in table, where: row.device_uid == ^device_uid, select: row.id)
+    |> Repo.all(prefix: "platform")
+    |> Enum.sort()
+  end
+
   defp insert_scan!(agent_id, scan_id, current?, age_days) do
     timestamp = DateTime.shift(DateTime.utc_now(), day: age_days)
 

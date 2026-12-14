@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
   @moduledoc """
-  Retention cleanup for historical endpoint inventory scans and SBOM artifacts.
+  Retention cleanup for historical endpoint inventory scans, SBOM artifacts and
+  resolved vulnerability records.
   """
 
   alias Ecto.Adapters.SQL
@@ -19,6 +20,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
   # application role's statement_timeout: deleting a run's scans in one
   # statement cascaded to millions of package rows and was cancelled every time.
   @default_package_batch_size 10_000
+  # Resolved vulnerability rows per DELETE, and per run and table. Deleting an
+  # assessment runs its exposure triggers, so its batches are small.
+  @match_batch_size 5_000
+  @assessment_batch_size 500
+  @max_resolved_rows 200_000
   @default_retention_days 30
   @default_timeout_ms 30_000
   @query_timeout_ms 120_000
@@ -78,6 +84,89 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
       end
 
       {:ok, summary}
+    end
+  end
+
+  @doc """
+  Deletes vulnerability assessments and match evidence resolved more than
+  `:retention_days` ago.
+
+  An assessment whose resolution has not been published yet is kept, and so is
+  evidence that an active assessment still cites. One run deletes at most
+  `:max_rows` rows of each table; the next run continues.
+  """
+  @spec prune_resolved_vulnerabilities(keyword()) ::
+          {:ok, %{assessments: non_neg_integer(), matches: non_neg_integer()}} | {:error, term()}
+  def prune_resolved_vulnerabilities(opts \\ []) do
+    retention_days = positive_integer(opts[:retention_days], @default_retention_days)
+    max_rows = positive_integer(opts[:max_rows], @max_resolved_rows)
+    assessment_batch = positive_integer(opts[:batch_size], @assessment_batch_size)
+    match_batch = positive_integer(opts[:batch_size], @match_batch_size)
+
+    with {:ok, assessments} <-
+           delete_resolved(assessments_sql(), retention_days, assessment_batch, max_rows, 0),
+         {:ok, matches} <-
+           delete_resolved(matches_sql(), retention_days, match_batch, max_rows, 0) do
+      {:ok, %{assessments: assessments, matches: matches}}
+    end
+  end
+
+  # The outer conditions are evaluated again on the locked row, so a row that
+  # was changed meanwhile stays.
+  defp assessments_sql do
+    """
+    DELETE FROM platform.endpoint_vulnerability_assessments AS a
+    WHERE a.status = 'resolved'
+      AND a.resolved_at < (NOW() AT TIME ZONE 'utc') - ($1::int * INTERVAL '1 day')
+      AND NOT COALESCE(a.metadata ? 'finding_sync_pending', FALSE)
+      AND a.id IN (
+        SELECT old.id
+        FROM platform.endpoint_vulnerability_assessments AS old
+        WHERE old.status = 'resolved'
+          AND old.resolved_at < (NOW() AT TIME ZONE 'utc') - ($1::int * INTERVAL '1 day')
+          AND NOT COALESCE(old.metadata ? 'finding_sync_pending', FALSE)
+        LIMIT $2
+      )
+    """
+  end
+
+  defp matches_sql do
+    """
+    DELETE FROM platform.endpoint_vulnerability_matches AS m
+    WHERE m.status = 'resolved'
+      AND m.resolved_at < (NOW() AT TIME ZONE 'utc') - ($1::int * INTERVAL '1 day')
+      AND m.id IN (
+        SELECT old.id
+        FROM platform.endpoint_vulnerability_matches AS old
+        WHERE old.status = 'resolved'
+          AND old.resolved_at < (NOW() AT TIME ZONE 'utc') - ($1::int * INTERVAL '1 day')
+          AND NOT EXISTS (
+            SELECT 1
+            FROM platform.endpoint_vulnerability_assessments AS citing
+            WHERE citing.device_uid = old.device_uid
+              AND citing.status = 'active'
+              AND old.id = ANY (citing.supporting_match_ids)
+          )
+        LIMIT $2
+      )
+    """
+  end
+
+  defp delete_resolved(_sql, _retention_days, _batch_size, max_rows, deleted)
+       when deleted >= max_rows, do: {:ok, deleted}
+
+  defp delete_resolved(sql, retention_days, batch_size, max_rows, deleted) do
+    limit = min(batch_size, max_rows - deleted)
+
+    case SQL.query(Repo, sql, [retention_days, limit], timeout: @query_timeout_ms) do
+      {:ok, %{num_rows: 0}} ->
+        {:ok, deleted}
+
+      {:ok, %{num_rows: count}} ->
+        delete_resolved(sql, retention_days, batch_size, max_rows, deleted + count)
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 

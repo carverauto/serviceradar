@@ -233,6 +233,7 @@ defmodule ServiceRadar.Observability.DataRetentionWorker do
       prune_sweep_group_executions(config, batch_size),
       prune_trivy_reports(config, batch_size),
       prune_endpoint_inventory(config),
+      prune_resolved_endpoint_vulnerabilities(config),
       prune_dataset_snapshots(
         "netflow_provider_dataset_snapshots",
         "netflow_provider_cidrs",
@@ -1093,13 +1094,7 @@ defmodule ServiceRadar.Observability.DataRetentionWorker do
   # hundreds of package rows, and EndpointInventoryRetention bounds its own
   # statements and its scans per run.
   defp prune_endpoint_inventory(config) do
-    retention_days =
-      config
-      |> Keyword.get(
-        :endpoint_inventory_retention_days,
-        @default_endpoint_inventory_retention_days
-      )
-      |> EndpointInventorySettingsRuntime.retention_days()
+    retention_days = endpoint_inventory_retention_days(config)
 
     case EndpointInventoryRetention.prune(
            retention_days: retention_days,
@@ -1113,6 +1108,29 @@ defmodule ServiceRadar.Observability.DataRetentionWorker do
 
         0
     end
+  end
+
+  defp prune_resolved_endpoint_vulnerabilities(config) do
+    case EndpointInventoryRetention.prune_resolved_vulnerabilities(
+           retention_days: endpoint_inventory_retention_days(config)
+         ) do
+      {:ok, %{assessments: assessments, matches: matches}} ->
+        assessments + matches
+
+      {:error, error} ->
+        Logger.warning("Failed to prune resolved vulnerability records: #{format_error(error)}")
+
+        0
+    end
+  end
+
+  defp endpoint_inventory_retention_days(config) do
+    config
+    |> Keyword.get(
+      :endpoint_inventory_retention_days,
+      @default_endpoint_inventory_retention_days
+    )
+    |> EndpointInventorySettingsRuntime.retention_days()
   end
 
   defp format_error(error) when is_exception(error), do: Exception.message(error)
