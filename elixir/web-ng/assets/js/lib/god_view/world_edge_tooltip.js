@@ -130,17 +130,24 @@ export function extractEdgeTraffic(edge, overlay) {
   return {totalBps, forwardBps, reverseBps, totalPps, forwardPps, reversePps}
 }
 
-export function topologyClassLabel(topologyClass, relation = null) {
-  if (cleanText(relation?.role).toLowerCase() === "wireguard") return "WireGuard Tunnel"
+function sharedRelationValue(relations, count, read) {
+  if (relations.length === 0 || relations.length < count) return ""
+  const [value, ...others] = new Set(relations.map(read))
+  return others.length === 0 ? value : ""
+}
+
+function relationRole(relation) {
+  return cleanText(relation?.role).toLowerCase()
+}
+
+export function topologyClassLabel(topologyClass, role = "") {
+  if (role === "wireguard") return "WireGuard Tunnel"
   const key = cleanText(topologyClass).toLowerCase()
   return CLASS_LABELS[key] || "Topology Link"
 }
 
 function evidenceLabel(relation) {
-  if (!relation || typeof relation !== "object") return ""
-  const role = cleanText(relation.role).toLowerCase()
-  if (role === "wireguard") return ""
-  const raw = cleanText(relation.evidence_class).toLowerCase()
+  const raw = cleanText(relation?.evidence_class).toLowerCase()
   if (!raw) return ""
   return EVIDENCE_LABELS[raw] || raw.replaceAll("-", " ")
 }
@@ -159,9 +166,8 @@ function endpointLabel(node, externalNode = null) {
 }
 
 function soleRelationEndpoint(side, relations, count) {
-  if (relations.length === 0 || relations.length < count) return null
-  const [id, ...others] = new Set(relations.map(relation => cleanText(relation?.[`${side}_id`])))
-  if (!id || others.length > 0) return null
+  const id = sharedRelationValue(relations, count, relation => cleanText(relation?.[`${side}_id`]))
+  if (!id) return null
   return {id, label: cleanText(relations[0][`${side}_label`]), kind: "device"}
 }
 
@@ -233,15 +239,15 @@ function summarizeRelations(detail) {
   return []
 }
 
-function summarizeSpeed(relations, horizonMatch) {
-  const speeds = [...new Set(
-    relations
-      .map(rel => Number(rel?.speed_bps))
-      .filter(bps => Number.isFinite(bps) && bps > 0),
-  )].sort((a, b) => a - b)
+function summarizeSpeed(relations, count, horizonMatch) {
+  const known = relations
+    .map(rel => Number(rel?.speed_bps))
+    .filter(bps => Number.isFinite(bps) && bps > 0)
+  const speeds = [...new Set(known)].sort((a, b) => a - b)
+  const suffix = known.length < count ? ` (${formatCount(known.length)} of ${formatCount(count)} links)` : ""
 
-  if (speeds.length === 1) return formatLinkSpeedBps(speeds[0])
-  if (speeds.length > 1) return `${formatLinkSpeedBps(speeds[0])} – ${formatLinkSpeedBps(speeds.at(-1))}`
+  if (speeds.length === 1) return `${formatLinkSpeedBps(speeds[0])}${suffix}`
+  if (speeds.length > 1) return `${formatLinkSpeedBps(speeds[0])} – ${formatLinkSpeedBps(speeds.at(-1))}${suffix}`
 
   return formatLinkSpeedBps(Number(horizonMatch?.portSpeedMbps) * 1_000_000)
 }
@@ -300,8 +306,11 @@ export function buildWorldEdgeSummary({object, geometry = null, overlay = null, 
   const targetLabel = endpointLabel(targetNode, externalId && cleanText(targetNode?.id) === externalId ? horizonMatch.externalNode : null)
   const stale = object?.stale === true || primary?.stale === true
   const topologyClass = primary?.topology_class || object?.topologyClass || "unknown"
-  const typeLabel = topologyClassLabel(topologyClass, primary)
-  const lastSeen = cleanText(detail?.bundle?.last_seen) || cleanText(primary?.last_seen) || cleanText(object?.lastSeen)
+  const role = sharedRelationValue(relations, count, relationRole)
+  const typeLabel = topologyClassLabel(topologyClass, role)
+  const lastSeen = detail?.bundle
+    ? cleanText(detail.bundle.last_seen)
+    : cleanText(detail?.relation?.last_seen) || cleanText(object?.lastSeen)
 
   const hasRichEndpoints = Boolean(sourceLabel && targetLabel) &&
     !(sourceLabel === OFF_TILE_LABEL && targetLabel === OFF_TILE_LABEL)
@@ -309,14 +318,14 @@ export function buildWorldEdgeSummary({object, geometry = null, overlay = null, 
   const title = count > 1 ? `${titleBase} · ${formatCount(count)} links` : titleBase
 
   const typeParts = [typeLabel]
-  const evidence = evidenceLabel(primary)
+  const evidence = role === "wireguard" ? "" : sharedRelationValue(relations, count, evidenceLabel)
   if (evidence && evidence.toLowerCase() !== typeLabel.toLowerCase() && !typeLabel.toLowerCase().includes(evidence.toLowerCase())) {
     typeParts.push(evidence)
   }
   if (stale) typeParts.push("Last known")
 
   const rows = [{label: "Type", value: typeParts.join(" · ")}]
-  const speed = summarizeSpeed(relations, horizonMatch)
+  const speed = summarizeSpeed(relations, count, horizonMatch)
   if (speed) rows.push({label: "Speed", value: speed})
 
   const ifaces = summarizeInterfaces(relations, count, horizonMatch)
@@ -327,7 +336,7 @@ export function buildWorldEdgeSummary({object, geometry = null, overlay = null, 
 
   if (horizonMatch) {
     if (horizonMatch.egressSource) {
-      const role =
+      const egressRole =
         horizonMatch.egressPrimary === true
           ? "primary"
           : horizonMatch.egressPrimary === false
@@ -335,7 +344,7 @@ export function buildWorldEdgeSummary({object, geometry = null, overlay = null, 
             : ""
       rows.push({
         label: "Source",
-        value: role ? `${horizonMatch.egressSource} (${role})` : horizonMatch.egressSource,
+        value: egressRole ? `${horizonMatch.egressSource} (${egressRole})` : horizonMatch.egressSource,
       })
     }
     if (horizonMatch.health) {

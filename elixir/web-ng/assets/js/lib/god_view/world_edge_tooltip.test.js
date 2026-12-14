@@ -201,6 +201,46 @@ describe("world atlas edge hover tooltip and connection panel", () => {
     expect(rows).toContainEqual({label: "Interfaces", value})
   })
 
+  describe("bundle attributes", () => {
+    const seen = "2026-01-02T03:04:05Z"
+    const tunnel = {topology_class: "logical", role: "wireguard", evidence_class: "direct-logical", last_seen: seen}
+    const summary = (count, relations, last_seen = null) => {
+      const {rows} = buildWorldEdgeSummary({
+        object: {kind: "bundle", count, topologyClass: relations[0].topology_class},
+        detail: {bundle: {relation_count: count, last_seen, relations}},
+      })
+      return Object.fromEntries(rows.map(row => [row.label, row.value]))
+    }
+
+    it("omits the observation time when members disagree on it", () => {
+      const members = [tunnel, {...tunnel, last_seen: "2026-01-01T00:00:00Z"}]
+      expect(summary(2, members)).not.toHaveProperty("Last seen")
+      expect(summary(2, [tunnel, tunnel], seen)["Last seen"]).toBe(seen)
+    })
+
+    it.each([
+      ["every member is a tunnel", 2, [tunnel, tunnel], "WireGuard Tunnel"],
+      ["only some members are tunnels", 2, [tunnel, {...tunnel, role: null}], "Logical Link · Direct logical"],
+      ["some members were not sampled", 5, [tunnel, tunnel], "Logical Link"],
+      ["members have different evidence", 2, [
+        {topology_class: "endpoints", evidence_class: "direct-physical"},
+        {topology_class: "endpoints", evidence_class: "endpoint-attachment"},
+      ], "Endpoint Link"],
+      ["evidence spellings mean the same thing", 2, [
+        {topology_class: "endpoints", evidence_class: "direct"},
+        {topology_class: "endpoints", evidence_class: "direct-physical"},
+      ], "Endpoint Link · Direct physical"],
+    ])("labels the type when %s", (_name, count, relations, type) => {
+      expect(summary(count, relations).Type).toBe(type)
+    })
+
+    it("says how many links a speed covers when some are unknown", () => {
+      const gigabit = {...tunnel, speed_bps: 1_000_000_000}
+      expect(summary(2, [gigabit, gigabit]).Speed).toBe("1 Gbps")
+      expect(summary(10, [gigabit, gigabit, tunnel]).Speed).toBe("1 Gbps (2 of 10 links)")
+    })
+  })
+
   it.each([
     ["the camera moves", renderer => renderer.setView({target: [1, 1, 0], zoom: 2})],
     ["a topology layer toggles", renderer => renderer.setSceneControl("god_view:set_topology_layers", {layers: {horizon_egress: true}})],
