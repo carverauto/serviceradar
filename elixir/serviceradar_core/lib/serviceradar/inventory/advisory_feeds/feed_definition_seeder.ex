@@ -23,6 +23,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedDefinitionSeeder do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.AdvisoryFeeds.Config
   alias ServiceRadar.Inventory.AdvisoryFeeds.FeedRegistry
+  alias ServiceRadar.Inventory.DistroSecurity
   alias ServiceRadar.Inventory.VulnerabilityFeedDefinition
 
   require Ash.Query
@@ -64,8 +65,10 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedDefinitionSeeder do
     end
   end
 
+  # A distribution's own data is what confirms a package as vulnerable, needs no
+  # credential and no setup, so every install has it.
   defp default_enabled?(%{provider: "ubuntu", feed_key: "ubuntu-osv-vex"}), do: true
-  defp default_enabled?(_), do: false
+  defp default_enabled?(%{feed_key: key}), do: match?({:ok, _}, DistroSecurity.Sources.fetch(key))
 
   # A row is seed-pristine when it never ran (no attempt of any outcome) and
   # no operator ever edited it (any settings-UI edit bumps `updated_at` past

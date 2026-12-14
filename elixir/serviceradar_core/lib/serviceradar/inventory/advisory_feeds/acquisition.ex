@@ -12,7 +12,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
     verified.
   * **CISA** is a single public JSON streamed to disk.
 
-  Every download (CISA, presigned VulnCheck, and the Ubuntu OSV/VEX pair) uses
+  Every download (CISA, presigned VulnCheck, the Ubuntu OSV/VEX pair, and
+  distribution security exports) uses
   `ServiceRadar.HTTP.EgressClient`; see its module documentation for the
   streaming and CONNECT-proxy contract.
   All downloads stream to a file - the archive is never held whole in memory.
@@ -75,6 +76,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
     compressed_bytes: 2 * 1_024 * 1_024 * 1_024
   }
   @ubuntu_archive_limits %{compressed_bytes: 256 * 1_024 * 1_024}
+  @distro_export_limits %{compressed_bytes: 512 * 1_024 * 1_024}
   @ubuntu_combined_compressed_bytes 512 * 1_024 * 1_024
 
   @type acquired :: %{
@@ -146,6 +148,33 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
 
           {:error, _} = error ->
             error
+        end
+
+      cleanup_failed_run(paths.run_dir, result)
+    end
+  end
+
+  @doc """
+  Download the export of a distribution security feed to disk.
+
+  Returns the path of the file inside the run directory, which the caller
+  removes. A failed transfer names the URL host:
+  `{:download_failed, %{host: "...", reason: reason}}`.
+  """
+  @spec acquire_export(String.t(), String.t(), String.t(), keyword()) ::
+          {:ok, %{run_dir: Path.t(), path: Path.t()}} | {:error, term()}
+  def acquire_export(feed, url, run_id, opts \\ []) do
+    with {:ok, paths} <- Staging.prepare_run(feed, run_id) do
+      path = Path.join(paths.run_dir, "export")
+      opts = Keyword.put_new(opts, :limits, @distro_export_limits)
+
+      result =
+        case stream_archive(url, path, opts) do
+          {:ok, _response} ->
+            {:ok, %{run_dir: paths.run_dir, path: path}}
+
+          {:error, {:download_failed, reason}} ->
+            {:error, {:download_failed, %{host: url_host(url), reason: reason}}}
         end
 
       cleanup_failed_run(paths.run_dir, result)

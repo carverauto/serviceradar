@@ -127,24 +127,66 @@ NVD version matching. There is no `in:devices cpe:` and no `in:cpes` entity.
 
 Vulnerability feeds are normally source-owned. A native add-on or Wasm plugin
 fetches, validates, and normalizes provider data, then submits a
-`serviceradar.advisory_feed.contract.v1` batch. Canonical's paired Ubuntu
-OSV/OpenVEX publication is the deliberate built-in exception: core acquires
-both archives atomically and consumes a bounded normalized projection so distro
-version and not-affected evidence retain their authority.
+`serviceradar.advisory_feed.contract.v1` batch. The data a distribution
+publishes about its own packages is the deliberate built-in exception, because
+only the distribution knows which of its versions contain a fix:
+
+- Ubuntu: core acquires Canonical's paired OSV/OpenVEX archives atomically and
+  consumes a bounded normalized projection so distro version and not-affected
+  evidence retain their authority.
+- Debian: core downloads the Debian Security Tracker export every six hours. It
+  states for every release whether a source package is affected, fixed and in
+  which version, or was never affected.
+- Red Hat Enterprise Linux, AlmaLinux, Rocky Linux, SUSE Linux Enterprise,
+  openSUSE and Azure Linux: core downloads the distribution's archive from
+  osv.dev every six hours. It lists the first fixed version of every updated
+  package. CentOS Linux 6 to 8 hosts use Red Hat's data. CentOS Stream has its
+  own builds and no published security data.
 
 ### Built-in feed enablement
 
-At boot, core seeds Ubuntu OSV + OpenVEX (`ubuntu-osv-vex`) enabled by
-default. CISA KEV, VulnCheck KEV, and NVD start disabled until an operator
-enables them. On upgrade, core also enables an existing disabled Ubuntu row
-only if it has no attempt, success, or failure timestamps and its creation and
-update timestamps are equal. Previously edited or attempted rows retain their
-settings, including an operator's disablement.
+At boot, core seeds the distribution feeds listed above enabled by default.
+CISA KEV, VulnCheck KEV, and NVD start disabled until an operator enables them.
+On upgrade, core also enables an existing disabled distribution row only if it
+has no attempt, success, or failure timestamps and its creation and update
+timestamps are equal. Previously edited or attempted rows retain their settings,
+including an operator's disablement.
 
-If Ubuntu was previously edited or attempted while disabled, enable it in
-**Settings -> Security -> Vulnerability Feeds** when Ubuntu matching is wanted.
+If one of them was previously edited or attempted while disabled, enable it in
+**Settings -> Security -> Vulnerability Feeds** when its matching is wanted.
 Enablement alone does not confirm vulnerable packages: the feed must complete
-a validated OSV/OpenVEX generation and the matcher must run against that evidence.
+a run and the matcher must run against that evidence.
+
+Where outbound traffic is restricted, allow `security-metadata.canonical.com`
+(Ubuntu), `security-tracker.debian.org` (Debian) and `storage.googleapis.com`
+(the other distributions).
+
+### Distribution security data
+
+A vulnerable distribution package is listed as confirmed even when no other feed
+connects the CVE to it. Severity, CVSS score and the KEV mark then come from the
+enabled feeds that describe the CVE. A problem Debian rates `unimportant` is
+confirmed with low severity.
+
+Problems that the installed version already fixes are not listed. They resolve a
+finding that exists.
+
+rpm distributions publish more than one fix for the same problem, for example one
+per minor release (`el9_4`, `el9_6`) or per module stream (nodejs 18 and 20). The
+installed version is compared with the fix for its own minor release and stream.
+The stream is read from the version number, because neither the host's package
+list nor the security data names it.
+
+The Red Hat archive lists problems that have a fix. A problem that Red Hat has
+not fixed yet stays an unverified candidate.
+
+rpm keeps earlier kernels installed. The newest installed kernel decides whether
+the host has a fix, also when the host has not been restarted yet. Kernel
+problems are listed once, on the package with the kernel image.
+
+When a distribution stops listing a release, usually because support ended, the
+last data for it stays in use, so hosts that still run the release keep their
+findings.
 
 Each source definition tracks:
 
@@ -264,7 +306,7 @@ writes one stable device/package/CVE assessment with:
 
 Matching is incremental. A run every five minutes evaluates only the devices
 whose current packages changed and the devices that changed advisories can
-reach (by package URL, name, CPE vendor and product, or distro source package,
+reach (by package URL, name, CPE vendor and product, or distro package,
 or because the device already has a finding for the CVE). A full pass over
 every device runs daily and whenever the feed configuration or a feed's
 freshness changes. A device's latest matcher evaluation, and so the `last_seen_at`

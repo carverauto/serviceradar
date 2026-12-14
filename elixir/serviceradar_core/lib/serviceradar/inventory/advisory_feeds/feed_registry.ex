@@ -19,6 +19,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedRegistry do
   writes the worker performs.
   """
 
+  alias ServiceRadar.Inventory.DistroSecurity
+
   @default_feed_type "addon_normalized_advisory_feed"
 
   @feeds [
@@ -60,6 +62,20 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedRegistry do
     }
   ]
 
+  @distro_security_feeds Enum.map(DistroSecurity.Sources.all(), fn source ->
+                           %{
+                             feed: source.feed_key,
+                             provider: source.provider,
+                             feed_key: source.feed_key,
+                             display_name: source.display_name,
+                             feed_type: @default_feed_type,
+                             requires_credential: false,
+                             refresh_interval_seconds: 21_600
+                           }
+                         end)
+
+  @all_feeds @feeds ++ @distro_security_feeds
+
   @type entry :: %{
           feed: String.t(),
           provider: String.t(),
@@ -72,12 +88,12 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedRegistry do
 
   @doc "All registry entries."
   @spec all() :: [entry()]
-  def all, do: @feeds
+  def all, do: @all_feeds
 
   @doc "Lookup a registry entry by `FeedWorker` feed key."
   @spec fetch(String.t()) :: {:ok, entry()} | :error
   def fetch(feed) when is_binary(feed) do
-    case Enum.find(@feeds, &(&1.feed == feed)) do
+    case Enum.find(@all_feeds, &(&1.feed == feed)) do
       nil -> :error
       entry -> {:ok, entry}
     end
@@ -91,7 +107,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedRegistry do
   """
   @spec feed_for(String.t(), String.t()) :: {:ok, String.t()} | :error
   def feed_for(provider, feed_key) when is_binary(provider) and is_binary(feed_key) do
-    case Enum.find(@feeds, &(&1.provider == provider and &1.feed_key == feed_key)) do
+    case Enum.find(@all_feeds, &(&1.provider == provider and &1.feed_key == feed_key)) do
       nil -> :error
       entry -> {:ok, entry.feed}
     end

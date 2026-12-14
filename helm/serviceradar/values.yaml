@@ -1077,7 +1077,7 @@ core:
     #
     # Set to "" to fall back to the old existence-only check (for operators
     # running the chart against a deliberately pinned schema).
-    expectedVersion: "20261214021500"
+    expectedVersion: "20261214060000"
   # Stale device reaper settings - controls cleanup of IP-only "ghost" devices
   reaper:
     # How often to run the reaper job
@@ -2983,6 +2983,8 @@ networkPolicy:
     #   - *.amazonaws.com              (VulnCheck's former presigned S3 host)
     #   - services.nvd.nist.gov        (NVD CVE 2.0 API fallback)
     #   - security-metadata.canonical.com (Ubuntu OSV + OpenVEX tar.xz)
+    #   - storage.googleapis.com       (OSV archives of the rpm distributions)
+    #   - security-tracker.debian.org  (Debian Security Tracker JSON)
     # VulnCheck chooses the archive host in each backup-index response, so it
     # can move without a ServiceRadar change; a feed error naming a host shows
     # which one to admit.
@@ -2993,6 +2995,8 @@ networkPolicy:
       - "*.amazonaws.com"
       - services.nvd.nist.gov
       - security-metadata.canonical.com
+      - security-tracker.debian.org
+      - storage.googleapis.com
   calicoLogDenied:
     enabled: false
     selector: "app.kubernetes.io/part-of == 'serviceradar'"

@@ -119,7 +119,7 @@ Do not mix these up:
    not the advisory catalog and not the matcher table.
 
 SRQL does **not** re-evaluate `versionStartIncluding` / `versionEndExcluding` or
-Debian version rules. Ask the catalog for bounds; ask assessments for the
+distribution version rules. Ask the catalog for bounds; ask assessments for the
 persisted applicability decision.
 
 ### Devices by CVE or KEV
