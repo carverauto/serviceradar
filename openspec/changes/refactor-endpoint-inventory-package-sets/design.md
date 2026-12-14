@@ -315,12 +315,13 @@ It moves to the path of all other telemetry:
 Two sets show only what changed on one host, not how many hosts of the fleet have a
 package. The counts are therefore snapshots and no longer recorded per scan:
 
-- A job belongs to one hour, and a retry keeps that hour. It publishes the count it
-  reads, and a record for the same hour and the same package or CPE replaces the
-  earlier one.
-- The count row remembers the last recorded hour and the count and change time that
-  were recorded. It is updated only after JetStream has stored the record. A change
-  that comes in between is newer than the recorded one and is taken by the next run.
+- A job belongs to one hour, and a retry keeps that hour. A record for the same hour
+  and the same package or CPE replaces the earlier one.
+- When JetStream has stored a record, the count row remembers its hour, its count
+  and the change time of that count.
+- The run for an hour publishes only counts that changed since then and whose last
+  recorded hour is earlier than its own or unset. A retry therefore leaves out what
+  is already recorded for its hour; later changes wait for the next hour.
 - After a missed hour the next run records the count of its own time. Only the
   resolution is lost.
 - A count that reached zero is recorded before retention may remove its row.

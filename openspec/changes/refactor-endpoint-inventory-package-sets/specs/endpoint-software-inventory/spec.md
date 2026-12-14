@@ -186,7 +186,8 @@ and SHALL publish them on JetStream.
 
 Fleet host counts SHALL be recorded once per hour and not per scan. An hourly job
 SHALL publish the current count of each package and CPE whose count changed since it
-was last recorded. A record SHALL be identified by its hour and its package or CPE
+was last recorded. The run for an hour SHALL publish only counts whose last recorded
+hour is earlier than that hour or unset. A record SHALL be identified by its hour and its package or CPE
 and SHALL replace an earlier one with the same identity. A count SHALL be marked as
 recorded only after JetStream has stored its record.
 
@@ -218,6 +219,14 @@ both. Every reader of the history SHALL read the store that is written.
 - **GIVEN** a count run stopped after it published some records
 - **WHEN** the run is repeated for the same hour
 - **THEN** there SHALL be one record for that hour and each changed package or CPE
+
+#### Scenario: Count changes again before a run is repeated
+
+- **GIVEN** the run for 10:00 recorded a change from 5 to 8 hosts and stopped at a later count
+- **AND** the count then rose to 9
+- **WHEN** the run for 10:00 is repeated
+- **THEN** the record for 10:00 SHALL stay at 8 hosts with a net change of 3
+- **AND** the next hourly run SHALL record 9 hosts with a net change of 1
 
 #### Scenario: Hourly count run is late
 
