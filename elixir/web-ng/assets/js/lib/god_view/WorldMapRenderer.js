@@ -12,6 +12,7 @@ import {WorldMembership} from "./world_membership"
 import {WorldFilterPanel} from "./world_filter_panel"
 import {capabilityIdentity} from "./bitmap_capability"
 import WorldTileLayer from "./world_tile_layer"
+import {buildWorldEdgeSummary, buildWorldEdgeTooltip} from "./world_edge_tooltip"
 import {WORLD_EXTENT, WORLD_TILE_SIZE, MAX_TILE_BYTES} from "./world_tile_decode"
 import {readBoundedBody, topologyTarget, worldExchange, worldJson, worldJsonParams} from "./world_http"
 import {clearPlanLocation, readPlanLocation, planLocationURL} from "../spatial_location"
@@ -90,6 +91,10 @@ export default class WorldMapRenderer {
     this.filters = {}
     this.destroyed = false
     this.sceneCache = new Map()
+    this.edgeDetailCache = new Map()
+    this.hoverDetailTimer = null
+    this.hoverDetailRequest = null
+    this.activeHoverEdge = null
     this.sceneControls = new Map()
     this.cache = new WorldTileCache({
       onChange: () => {
@@ -204,7 +209,7 @@ export default class WorldMapRenderer {
         this.setView(viewState)
       },
       onClick: info => {if (info.object) void this.pick(info); else this.dismissPanel()},
-      getTooltip: info => info.object ? this.worldTooltip(info) : null,
+      getTooltip: info => this.worldTooltip(info),
     })
     this.resize = new ResizeObserver(() => {
       const width = this.el.clientWidth
@@ -231,6 +236,7 @@ export default class WorldMapRenderer {
       else {this.returnToMap(); this.setOverview()}
     })
     this.handleEvent("god_view:set_layers", ({layers}) => {
+      this.clearHoverEdge()
       this.setSceneControl("god_view:set_layers", {layers})
       const packetFlow = layers?.atmosphere !== false
       const trafficToggled = packetFlow !== this.packetFlow
@@ -241,6 +247,7 @@ export default class WorldMapRenderer {
     })
     this.handleEvent("god_view:set_bitmap_query", ({query}) => this.setBitmapQuery(query))
     this.handleEvent("god_view:set_filters", ({filters}) => {
+      this.clearHoverEdge()
       this.setSceneControl("god_view:set_filters", {filters})
       this.filters = {...filters}
       this.render()
@@ -277,6 +284,8 @@ export default class WorldMapRenderer {
       return
     }
     this.returnToMap()
+    this.clearHoverEdge()
+    this.edgeDetailCache.clear()
     this.sceneCache.clear()
     this.queryGeneration = (this.queryGeneration || 0) + 1
     this.bitmapQuery = next
@@ -301,6 +310,7 @@ export default class WorldMapRenderer {
     this.detailHandlers?.get(name)?.(payload)
     this.pendingDetail?.handlers.get(name)?.(payload)
     if (name === "god_view:set_topology_layers") {
+      this.clearHoverEdge()
       if (typeof payload.layers?.inferred === "boolean") this.inferred = payload.layers.inferred
       if (typeof payload.layers?.last_known === "boolean") this.lastKnown = payload.layers.last_known
       const wasOverview = !this.detailRenderer && this.atOverview()
@@ -394,6 +404,7 @@ export default class WorldMapRenderer {
   }
 
   setView(viewState) {
+    this.clearHoverEdge()
     this.viewState = viewState
     this.flushPendingCommands()
     this.deck?.setProps({viewState})
@@ -550,6 +561,8 @@ export default class WorldMapRenderer {
       this.clearMembershipRetry()
       this.invalidateMembership()
       this.geometryRevision += 1
+      this.clearHoverEdge()
+      this.edgeDetailCache.clear()
       this.sceneCache.clear()
       this.overlays.setVisible([])
       this.returnToMap()
@@ -747,9 +760,118 @@ export default class WorldMapRenderer {
     this.pushEvent("god_view_stream_stats", payload)
   }
 
+  edgeOverlayFor(geometry) {
+    if (!geometry?.key) return null
+    const candidate = this.overlays.entries.get(tileId(geometry.key))
+    return candidate?.layout_version === geometry.key.layout_version &&
+      candidate?.generation === geometry.generation && candidate?.revision === geometry.revision
+      ? candidate
+      : null
+  }
+
+  edgeDetailCacheKey(object, geometry) {
+    if (!geometry?.key || !object?.id) return null
+    return `${geometry.key.layout_version}:${geometry.generation}:${geometry.revision}:${geometry.key.layers || ""}:${object.kind}:${object.id}`
+  }
+
+  cacheEdgeDetail(cacheKey, details) {
+    if (!cacheKey || !details) return
+    this.edgeDetailCache.delete(cacheKey)
+    this.edgeDetailCache.set(cacheKey, details)
+    while (this.edgeDetailCache.size > 64) {
+      this.edgeDetailCache.delete(this.edgeDetailCache.keys().next().value)
+    }
+  }
+
+  clearHoverEdge() {
+    clearTimeout(this.hoverDetailTimer)
+    this.hoverDetailTimer = null
+    this.hoverDetailRequest?.abort()
+    this.hoverDetailRequest = null
+    this.activeHoverEdge = null
+  }
+
+  updateActiveTooltip(tooltip, info) {
+    const widgetManager = this.deck?.widgetManager
+    const widget = widgetManager?.getWidgets?.().find(
+      item => item?.id === "default-tooltip" && typeof item.setTooltip === "function",
+    )
+    if (!widget) return
+    const bounds = widgetManager?.getCanvasBounds?.(info?.viewport)
+    widget.setTooltip(tooltip, (info?.x || 0) + (bounds?.x || 0), (info?.y || 0) + (bounds?.y || 0))
+  }
+
+  scheduleEdgeHoverDetail(cacheKey, info) {
+    if (this.activeHoverEdge?.cacheKey === cacheKey && (this.hoverDetailTimer || this.hoverDetailRequest)) {
+      this.activeHoverEdge = {cacheKey, info}
+      return
+    }
+    this.clearHoverEdge()
+    this.activeHoverEdge = {cacheKey, info}
+    const geometry = info.sourceTile?.content
+    const object = info.object
+    if (!geometry?.key || !object?.id) return
+    const params = {
+      ...geometry.key,
+      generation: geometry.generation,
+      tile_revision: geometry.revision,
+      kind: object.kind,
+      id: object.id,
+    }
+    this.hoverDetailTimer = setTimeout(() => {
+      this.hoverDetailTimer = null
+      if (this.destroyed || this.activeHoverEdge?.cacheKey !== cacheKey || this.bitmapQuery !== null) return
+      const request = new globalThis.AbortController()
+      this.hoverDetailRequest = request
+      void worldJsonParams("/topology/details", params, {signal: request.signal, csrfToken: this.csrfToken})
+        .then(result => {
+          if (this.destroyed || request.signal.aborted || !result?.details) return
+          this.cacheEdgeDetail(cacheKey, result.details)
+          if (this.activeHoverEdge?.cacheKey !== cacheKey) return
+          const activeInfo = this.activeHoverEdge.info
+          const activeGeometry = activeInfo?.sourceTile?.content || geometry
+          const updated = buildWorldEdgeTooltip({
+            object: activeInfo?.object || object,
+            geometry: activeGeometry,
+            overlay: this.edgeOverlayFor(activeGeometry),
+            horizonData: this.horizonEgressEnabled ? this.horizonEgressData : null,
+            detail: result.details,
+          })
+          this.updateActiveTooltip(updated, activeInfo)
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (this.hoverDetailRequest === request) this.hoverDetailRequest = null
+        })
+    }, 120)
+  }
+
   worldTooltip(info) {
     const object = info?.object
-    if (!object) return null
+    if (!object) {
+      this.clearHoverEdge()
+      return null
+    }
+    if (object.kind === "bundle" || object.kind === "relation") {
+      const geometry = info.sourceTile?.content || null
+      const overlay = geometry ? this.edgeOverlayFor(geometry) : null
+      const cacheKey = geometry ? this.edgeDetailCacheKey(object, geometry) : null
+      const detail = cacheKey ? this.edgeDetailCache.get(cacheKey) || null : null
+      if (cacheKey && !detail && this.bitmapQuery === null) {
+        this.scheduleEdgeHoverDetail(cacheKey, info)
+      } else {
+        if (this.activeHoverEdge?.cacheKey !== cacheKey) this.clearHoverEdge()
+        this.activeHoverEdge = cacheKey ? {cacheKey, info} : null
+      }
+      return buildWorldEdgeTooltip({
+        object,
+        geometry,
+        overlay,
+        horizonData: this.horizonEgressEnabled ? this.horizonEgressData : null,
+        detail,
+      })
+    }
+    this.clearHoverEdge()
     if (this.horizonEgressEnabled && typeof object.id === "string" && this.horizonMetadataById.has(object.id)) {
       const meta = this.horizonMetadataById.get(object.id)
       const badges = horizonEntityBadges(meta)
@@ -963,14 +1085,32 @@ export default class WorldMapRenderer {
       } catch (error) {if (!selection.signal.aborted && !this.destroyed) this.locationNotice(error.message)}
       return
     }
-    return this.showSelection(object, {...geometry.key, generation: geometry.generation, tile_revision: geometry.revision, kind: object.kind, id: object.id})
+    return this.showSelection(
+      object,
+      {...geometry.key, generation: geometry.generation, tile_revision: geometry.revision, kind: object.kind, id: object.id},
+      {geometry},
+    )
   }
 
-  async showSelection(object, params) {
+  async showSelection(object, params, {geometry = null} = {}) {
     this.selection?.abort()
     const selection = new globalThis.AbortController()
     this.selection = selection
-    const title = element("h3", "min-w-0 text-base font-semibold", selectionTitle(object))
+    const isEdge = object?.kind === "bundle" || object?.kind === "relation"
+    const overlay = geometry ? this.edgeOverlayFor(geometry) : null
+    const cacheKey = isEdge && geometry ? this.edgeDetailCacheKey(object, geometry) : null
+    const cachedDetail = cacheKey ? this.edgeDetailCache.get(cacheKey) || null : null
+    const initialEdgeSummary = isEdge
+      ? buildWorldEdgeSummary({
+        object,
+        geometry,
+        overlay,
+        horizonData: this.horizonEgressEnabled ? this.horizonEgressData : null,
+        detail: cachedDetail,
+      })
+      : null
+    const initialTitle = initialEdgeSummary?.hasRichContext ? initialEdgeSummary.title : selectionTitle(object)
+    const title = element("h3", "min-w-0 text-base font-semibold", initialTitle)
     this.openPanel(title)
     try {
       params = this.queryParams(params)
@@ -978,15 +1118,39 @@ export default class WorldMapRenderer {
       this.assertQuery(params)
       if (selection.signal.aborted || this.destroyed) return
       const details = result.details
+      if (cacheKey) this.cacheEdgeDetail(cacheKey, details)
       const seen = storedObservation(details)
       const stale = object?.stale === true || details?.relation?.stale === true
-      title.textContent = selectionTitle({...object, stale, lastSeen: seen})
-      const text = details.members ? `${details.members.toLocaleString()} devices` : details.device?.label || details.device?.id || "Selected topology connection"
-      if (text !== object.label) this.panel.append(element("p", "mt-2 text-sr-muted", text))
-      const observation = []
-      if (stale) observation.push("last known")
-      if (seen) observation.push(seen)
-      if (observation.length > 0) this.panel.append(element("p", "mt-2 text-sr-muted", observation.join(" · ")))
+      const edgeSummary = isEdge
+        ? buildWorldEdgeSummary({
+          object: {...object, stale, lastSeen: seen},
+          geometry,
+          overlay,
+          horizonData: this.horizonEgressEnabled ? this.horizonEgressData : null,
+          detail: details,
+        })
+        : null
+      if (edgeSummary?.hasRichContext) {
+        title.textContent = edgeSummary.title
+        const list = element("dl", "mt-2 space-y-1 text-xs")
+        for (const row of edgeSummary.rows) {
+          const item = element("div", "flex items-baseline justify-between gap-3")
+          item.append(
+            element("dt", "shrink-0 text-sr-muted", row.label),
+            element("dd", "min-w-0 text-right font-medium text-sr-ink", row.value),
+          )
+          list.append(item)
+        }
+        this.panel.append(list)
+      } else {
+        title.textContent = selectionTitle({...object, stale, lastSeen: seen})
+        const text = details.members ? `${details.members.toLocaleString()} devices` : details.device?.label || details.device?.id || "Selected topology connection"
+        if (text !== object.label) this.panel.append(element("p", "mt-2 text-sr-muted", text))
+        const observation = []
+        if (stale) observation.push("last known")
+        if (seen) observation.push(seen)
+        if (observation.length > 0) this.panel.append(element("p", "mt-2 text-sr-muted", observation.join(" · ")))
+      }
       const actions = element("div", "mt-3 flex flex-wrap gap-2 border-t border-sr-line pt-3")
       actions.setAttribute("role", "group")
       actions.setAttribute("aria-label", object.kind === "device" ? "Device actions" : "Connection actions")
@@ -1054,6 +1218,7 @@ export default class WorldMapRenderer {
         this.sceneCache.set(url, scene)
         while (this.sceneCache.size > 4) this.sceneCache.delete(this.sceneCache.keys().next().value)
       }
+      this.clearHoverEdge()
       this.sceneTraffic?.cancel()
       this.detailRenderer?.destroy()
       this.detailEl?.remove()
@@ -1154,6 +1319,8 @@ export default class WorldMapRenderer {
     this.lifetime.abort()
     this.filterPanel?.destroy()
     this.selection?.abort()
+    this.clearHoverEdge()
+    this.edgeDetailCache.clear()
     this.returnToMap()
     clearInterval(this.timer)
     clearTimeout(this.watchTimer)

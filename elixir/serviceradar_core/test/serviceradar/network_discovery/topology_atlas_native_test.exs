@@ -412,8 +412,8 @@ defmodule ServiceRadar.TopologyAtlasNativeTest do
     assert selected_by_id["synthetic-link-a"].source_interface_degree == 0
     assert selected_by_id["synthetic-link-a"].target_interface_degree == 0
 
-    for binding <- bindings do
-      assert {:ok, %{relation: picked, nodes: [source, target]}} =
+    for {binding, class} <- Enum.zip(bindings, ["backbone", "hosted"]) do
+      assert {:ok, %{relation: picked, topology_class: ^class, nodes: [source, target]}} =
                TopologyAtlas.relation(world, binding.relation_id)
 
       assert Map.take(picked, Map.keys(binding)) == binding

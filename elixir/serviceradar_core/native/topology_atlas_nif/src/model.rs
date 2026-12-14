@@ -7,8 +7,8 @@ use std::sync::Arc;
 use dgraph_topology::{CanonicalEdge, EgressClaim, EgressTopologyResult, TopologyView};
 use rustler::NifMap;
 use serviceradar_topology_atlas::{
-    reconcile, reconcile_layer, Cell, Device, Position, Relation, TopologyClass, World, ALGORITHM,
-    WORLD_EXTENT,
+    reconcile, reconcile_layer, BaseEdge, Cell, Device, Position, Relation, TopologyClass, World,
+    ALGORITHM, WORLD_EXTENT,
 };
 use sha2::{Digest, Sha256};
 
@@ -34,6 +34,17 @@ pub struct PositionRow {
 }
 
 impl PositionRow {
+    fn same_placement(&self, other: &Self) -> bool {
+        self.x == other.x
+            && self.y == other.y
+            && self.parent_id == other.parent_id
+            && self.component_id == other.component_id
+            && self.component_z == other.component_z
+            && self.component_x == other.component_x
+            && self.component_y == other.component_y
+            && self.placement_depth == other.placement_depth
+    }
+
     pub fn position(&self) -> Position {
         Position {
             id: self.device_id.clone(),
@@ -463,6 +474,15 @@ impl Builder {
         let next_external = if external_devices.is_empty() {
             Vec::new()
         } else {
+            let base_edges: Vec<_> = internal_relations
+                .iter()
+                .filter(|row| row.active && !row.stale)
+                .map(|row| BaseEdge {
+                    source: row.source_id.clone(),
+                    target: row.target_id.clone(),
+                    physical: row.topology_class() == TopologyClass::Backbone,
+                })
+                .collect();
             let ext_geometry: Vec<_> = external_relations
                 .iter()
                 .map(RelationRow::geometry)
@@ -470,6 +490,7 @@ impl Builder {
             let prior_external: Vec<_> = old_external.values().map(PositionRow::position).collect();
             reconcile_layer(
                 &next_internal,
+                &base_edges,
                 external_devices.into_values().collect(),
                 &ext_geometry,
                 &prior_external,
@@ -1722,6 +1743,7 @@ pub struct PositionUpdate {
 pub struct Deltas {
     pub insert_positions: Vec<usize>,
     pub update_positions: Vec<PositionUpdate>,
+    pub relocate_positions: Vec<usize>,
     pub activate_device_ids: Vec<String>,
     pub deactivate_device_ids: Vec<String>,
     pub upsert_relations: Vec<usize>,
@@ -1746,6 +1768,12 @@ impl Deltas {
                             label: row.label.clone(),
                             min_zoom: row.min_zoom,
                         });
+                    }
+                    if is_external_position(row)
+                        && is_external_position(old)
+                        && !row.same_placement(old)
+                    {
+                        delta.relocate_positions.push(i);
                     }
                     if row.active && !old.active {
                         delta.activate_device_ids.push(row.device_id.clone());

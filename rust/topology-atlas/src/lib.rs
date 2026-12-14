@@ -1,5 +1,6 @@
-//! Server-authored topology geometry. Coordinates survive incremental updates;
-//! changing the coordinate space requires a new, explicitly published layout.
+//! Server-authored topology geometry. Internal coordinates survive incremental
+//! updates; changing the coordinate space requires a new, explicitly published
+//! layout.
 
 mod details;
 mod elk;
@@ -43,6 +44,13 @@ pub struct Relation {
     pub id: String,
     pub source: String,
     pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BaseEdge {
+    pub source: String,
+    pub target: String,
+    pub physical: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
