@@ -28,7 +28,8 @@ process attribution to 30. The newest 120 days fit. Flows, logs and metrics keep
 **The forecast** is for display and for one event (D5). It never deletes anything.
 It uses the same sum, and adds the dataset's daily growth for each of its newest
 min(N, its setting) days that is before its oldest stored day. "Days that fit" is
-found with that sum like days to keep, with the same lower bound.
+the largest N, from 0 to the longest setting, for which that sum is at most the
+target, or 0 when there is none. It has no lower bound, because it deletes nothing.
 "Space needed" is the sum for the longest setting, divided by 0.9.
 
 Daily growth is the bytes of the last 7 full days divided by 7. Days without data
@@ -61,8 +62,10 @@ How much and how long is measured before the 90% is settled (task 1.1).
 
 ## D3. How it runs
 
-The retention applier and `partition_live_number` do not change: they apply each
-dataset's own setting, as today.
+The space limit does not use `partition_live_number`. The retention applier sets
+it, as today, from each dataset's own setting. The only change is that it uses
+min(stored setting, `retention.max_days`) (D4), and runs when that value changes,
+also when a pending `max_days` takes effect.
 
 A job on one core node calculates days to keep every 15 minutes. When it is less
 than a dataset's setting, the job drops that dataset's daily partitions that lie

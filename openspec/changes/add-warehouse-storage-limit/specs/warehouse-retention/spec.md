@@ -88,12 +88,12 @@ Users with `settings.data_retention.manage` SHALL be able to set, change and rem
 #### Scenario: Maximum days
 - **GIVEN** a retention setting of 400 days
 - **WHEN** an entitlement with a warehouse `retention.max_days` of 365 is applied
-- **THEN** at most 365 days SHALL be kept and the stored setting SHALL stay 400
+- **THEN** at most 365 days SHALL be kept, also when everything fits, and the stored setting SHALL stay 400
 
 ### Requirement: Warehouse space is visible
 The data retention page, the metrics and the storage usage report SHALL show the limit, the space used, daily growth, days stored, days that fit and the space needed for the wanted retention. An unknown figure SHALL be shown as unknown and not as 0. The system SHALL store the figures once per UTC day, as the last reading of that day, and the storage usage report SHALL read them from there. The system SHALL emit an event when the days that fit or the days to keep fall below a retention setting, when that ends, and at the first deletion for space in between.
 
-Daily growth, days that fit and space needed are a forecast and SHALL NOT delete anything. Daily growth SHALL be the bytes of a dataset in the last 7 full days divided by 7, with days without data as 0. When its oldest stored day is more recent, only the full days since then SHALL count. Without a full day of data it SHALL be 0. The days that fit SHALL be calculated like the days to keep, with the same lower bound, except that each day within the setting of a dataset and before its oldest stored day counts with its daily growth. The space needed SHALL be the same sum for the longest retention setting, divided by 0.9. Only a warehouse without one full day SHALL have no forecast.
+Daily growth, days that fit and space needed are a forecast and SHALL NOT delete anything. Daily growth SHALL be the bytes of a dataset in the last 7 full days divided by 7, with days without data as 0. When its oldest stored day is more recent, only the full days since then SHALL count. Without a full day of data it SHALL be 0. The days that fit SHALL be the largest N, from 0 to the longest retention setting, for which the sum used for the days to keep is at most 90% of the limit, and 0 when there is none. Here the sum also includes, for each dataset, its daily growth for each of its newest days that is before its oldest stored day, looking at as many newest days as the smaller of N and its setting. The space needed SHALL be the same sum for the longest retention setting, divided by 0.9. Only a warehouse without one full day SHALL have no forecast.
 
 #### Scenario: Fewer days fit
 - **GIVEN** a retention setting of 365 days and a limit into which 120 days fit
@@ -104,6 +104,12 @@ Daily growth, days that fit and space needed are a forecast and SHALL NOT delete
 - **GIVEN** a warehouse that stores 120 days with a setting of 365 days
 - **WHEN** 90% of the limit has room for 80 more days at the daily growth
 - **THEN** the days that fit SHALL be 200
+
+#### Scenario: Fewer than 7 days fit
+- **GIVEN** a setting of 7 days for every dataset, 2 full days stored at 50 GB per day, no other data and a limit of 200 GB
+- **WHEN** the figures are read
+- **THEN** the days that fit SHALL be below 7 and the event that fewer days fit than wanted SHALL be sent
+- **AND** nothing SHALL be deleted
 
 #### Scenario: Dataset with a shorter setting
 - **GIVEN** flows set to 365 days with 100 days stored at 1 GB per day, process attribution set to 30 days with 30 days stored at 4 GB per day, no other data and a limit of 600 GB
