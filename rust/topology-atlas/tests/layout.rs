@@ -919,3 +919,79 @@ fn reconcile_layer_relocates_obstructed_persisted_egress_and_stabilizes() {
     .unwrap();
     assert_eq!(stable, relocated);
 }
+
+#[test]
+fn relocating_an_egress_tree_keeps_a_retired_member_reservation_valid() {
+    use serviceradar_topology_atlas::{BaseEdge, Position, reconcile_layer};
+
+    const RETIRED: &str = "asn:64999";
+    let component = Cell::new(1, 0, 0).unwrap();
+    let unit = component.width() / 8;
+    let base = |id: &str, x, y| Position {
+        id: id.into(),
+        label: id.into(),
+        x,
+        y,
+        min_zoom: 0,
+        parent_id: None,
+        component_id: "example".into(),
+        component,
+        placement_depth: 4,
+    };
+    let nodes = vec![
+        base(GATEWAY, 4 * unit, 6 * unit),
+        base("sr:wall-a.example.test", unit, 7 * unit),
+        base("sr:wall-b.example.test", 7 * unit, 7 * unit),
+    ];
+    let walls = [BaseEdge {
+        source: "sr:wall-a.example.test".into(),
+        target: "sr:wall-b.example.test".into(),
+        physical: true,
+    }];
+    let old_cell = Cell::new(3, 1, 4).unwrap();
+    let (left, top) = old_cell.origin();
+    let external = |id: &str, parent: Option<&str>, shift| Position {
+        id: id.into(),
+        label: id.into(),
+        x: left + old_cell.width() / 2 + shift,
+        y: top + old_cell.width() / 2,
+        min_zoom: 4,
+        parent_id: parent.map(Into::into),
+        component_id: format!("ext:{UPSTREAM}"),
+        component: old_cell,
+        placement_depth: 2,
+    };
+    let retired = external(RETIRED, Some(UPSTREAM), 4096);
+    let links = [relation(GATEWAY, UPSTREAM)];
+    let place = |devices: &[&str], links: &[_], previous: &[Position]| {
+        reconcile_layer(
+            &nodes,
+            &walls,
+            devices.iter().map(|id| device(id, 1)).collect(),
+            links,
+            previous,
+        )
+        .unwrap()
+    };
+
+    let relocated = place(
+        &[UPSTREAM],
+        &links,
+        &[external(UPSTREAM, None, 0), retired.clone()],
+    );
+    assert_ne!(relocated[0].component, old_cell);
+    assert!(relocated[0].component_id.starts_with("ext:"));
+
+    let persisted = [relocated[0].clone(), retired.clone()];
+    assert_eq!(place(&[UPSTREAM], &links, &persisted), relocated);
+
+    let returned = place(
+        &[UPSTREAM, RETIRED],
+        &[relation(GATEWAY, UPSTREAM), relation(UPSTREAM, RETIRED)],
+        &persisted,
+    );
+    for old in &persisted {
+        let kept = returned.iter().find(|p| p.id == old.id).unwrap();
+        assert_eq!((kept.x, kept.y), (old.x, old.y));
+    }
+}

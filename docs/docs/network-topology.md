@@ -325,9 +325,12 @@ one edge per `(interface, upstream ASN)`.
 
 When Atlas places new external nodes linked to a single internal gateway, it
 prefers a nearby cell outside the LAN component where each new link from that
-gateway clears the internal device positions. Atlas uses its usual disjoint
-external placement when no nearby cell qualifies or when the layer links to
-multiple internal gateways. Existing external nodes keep their positions.
+gateway crosses the fewest internal links and devices, avoiding physical links
+first. Atlas uses its usual disjoint external placement when no nearby cell is
+free or when the layer links to multiple internal gateways. Existing external
+nodes keep their positions unless their gateway links are obstructed and a
+strictly cleaner nearby cell exists. Atlas then moves the external layer within
+the same layout version; internal positions do not change.
 
 Per egress interface, `EgressStitch` selects the primary upstream
 (`topo.egress_primary: true`) using the first source that applies:

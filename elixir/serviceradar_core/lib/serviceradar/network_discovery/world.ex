@@ -4,10 +4,11 @@ defmodule ServiceRadar.NetworkDiscovery.World do
 
   A layout version changes when a relayout is staged, including the automatic
   rebuild after the trusted parent tree changes. Incremental publications keep
-  the active layout version and existing placements, including inactive
-  positions, while that tree is unchanged, and update the shared generation
-  after all relation and membership changes commit. Geometry tile revisions
-  belong to the tile engine and must not include this generation.
+  the active layout version and existing internal placements, including inactive
+  positions, while that tree is unchanged. Obstructed external positions can
+  move to a cleaner cell within the same version. Publications update the shared
+  generation after all relation and membership changes commit. Geometry tile
+  revisions belong to the tile engine and must not include this generation.
 
   Bootstrap streams batches of at most 500 rows under a shared head lock. Every publisher
   locks that same row before changing visible data. Callbacks should only feed
@@ -52,6 +53,17 @@ defmodule ServiceRadar.NetworkDiscovery.World do
     :node_count,
     :relation_count,
     :pipeline_stats
+  ]
+  @external_component_prefix "ext:"
+  @placement_fields [
+    :x,
+    :y,
+    :parent_id,
+    :component_id,
+    :component_z,
+    :component_x,
+    :component_y,
+    :placement_depth
   ]
   @resources [WorldHead, WorldLayout, WorldPosition, WorldRelation]
   @manifest_fields [
@@ -269,10 +281,12 @@ defmodule ServiceRadar.NetworkDiscovery.World do
   Applies a geometry delta atomically, rejecting stale producers.
 
   The delta contains `insert_positions`, `activate_device_ids`,
-  `deactivate_device_ids`, `update_positions`, `upsert_relations`, `deactivate_relation_ids`,
-  `source_digest`, `node_count`, and `relation_count`. Collections can be lazy
-  enumerables; each database operation consumes at most one bounded batch.
-  Existing coordinates and placement metadata are never updated.
+  `deactivate_device_ids`, `update_positions`, `relocate_positions`,
+  `upsert_relations`, `deactivate_relation_ids`, `source_digest`, `node_count`,
+  and `relation_count`. Collections can be lazy enumerables; each database operation consumes at most one bounded batch.
+  Internal coordinates and placement metadata are never updated. `relocate_positions`
+  moves existing external positions only; naming an internal one rejects the whole
+  delta with `{:error, :immutable_position}`.
   """
   def publish_delta(expected_generation, delta) when is_map(delta) do
     @resources
@@ -283,6 +297,8 @@ defmodule ServiceRadar.NetworkDiscovery.World do
              {:ok, layout} <- active_layout(head),
              :ok <- insert_positions(layout.layout_version, Map.get(delta, :insert_positions, [])),
              :ok <- update_positions(layout.layout_version, Map.get(delta, :update_positions, [])),
+             :ok <-
+               relocate_positions(layout.layout_version, Map.get(delta, :relocate_positions, [])),
              :ok <-
                set_active(
                  WorldPosition,
@@ -588,19 +604,47 @@ defmodule ServiceRadar.NetworkDiscovery.World do
   end
 
   defp update_positions(version, rows) do
+    each_batch(rows, &update_position_batch(version, &1, :update_display, [:label, :min_zoom]))
+  end
+
+  defp relocate_positions(version, rows) do
     each_batch(rows, fn batch ->
-      batch
-      |> Enum.map(fn %{device_id: id} = row ->
-        {%{layout_version: version, device_id: id}, Map.take(row, [:label, :min_zoom])}
-      end)
-      |> Ash.update_many(WorldPosition, :update_display,
-        actor: actor(),
-        batch_size: @batch_size,
-        return_errors?: true
-      )
-      |> bulk_result()
+      with :ok <- verify_external_positions(version, batch) do
+        update_position_batch(version, batch, :relocate_external, @placement_fields)
+      end
     end)
   end
+
+  defp update_position_batch(version, batch, action, fields) do
+    batch
+    |> Enum.map(fn %{device_id: id} = row ->
+      {%{layout_version: version, device_id: id}, Map.take(row, fields)}
+    end)
+    |> Ash.update_many(WorldPosition, action,
+      actor: actor(),
+      batch_size: @batch_size,
+      return_errors?: true
+    )
+    |> bulk_result()
+  end
+
+  defp verify_external_positions(version, batch) do
+    ids = Enum.map(batch, & &1.device_id)
+
+    with {:ok, existing} <-
+           WorldPosition
+           |> Ash.Query.for_read(:read)
+           |> Ash.Query.filter(layout_version == ^version and device_id in ^ids)
+           |> Ash.Query.select([:device_id, :component_id])
+           |> Ash.read(actor: actor(), page: false) do
+      if length(existing) == length(ids) and Enum.all?(existing ++ batch, &external_position?/1),
+        do: :ok,
+        else: reject(:immutable_position)
+    end
+  end
+
+  defp external_position?(%{component_id: component_id}),
+    do: String.starts_with?(component_id, @external_component_prefix)
 
   defp retire_positions(version, ids) do
     each_batch(ids, fn batch ->

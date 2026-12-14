@@ -191,7 +191,7 @@ pub fn reconcile_layer(
         })
         .flatten();
     let obstacles = single_gateway
-        .map(|gateway| obstacle_segments(&gateway.id, base_positions, base_edges))
+        .map(|gateway| EgressObstacles::new(&gateway.id, base_positions, base_edges))
         .unwrap_or_default();
 
     let mut trees = forest(&rooted_devices, &edges, &known);
@@ -207,16 +207,14 @@ pub fn reconcile_layer(
             .collect();
         if !current_targets.is_empty() {
             let (current_score, _) =
-                score_egress_targets(gateway, base_positions, &obstacles, &current_targets);
+                score_egress_targets(gateway, &obstacles, &current_targets, EgressScore::WORST);
             if current_score > EgressScore::CLEAR {
-                let active_ids: HashSet<&str> =
-                    layer_devices.iter().map(|d| d.id.as_str()).collect();
                 let retained_previous: Vec<Position> = base_positions
                     .iter()
                     .chain(
                         previous_layer
                             .iter()
-                            .filter(|p| !active_ids.contains(p.id.as_str())),
+                            .filter(|p| !index.contains_key(p.id.as_str())),
                     )
                     .cloned()
                     .collect();
@@ -238,7 +236,7 @@ pub fn reconcile_layer(
                     &anchored_indices,
                 )?;
                 if let Some((best_cell, best_score)) =
-                    relocate_cells.egress_cell(gateway, base_positions, &obstacles, &depth_targets)
+                    relocate_cells.egress_cell(gateway, &obstacles, &depth_targets)
                     && best_score < current_score
                 {
                     let geometry =
@@ -301,7 +299,7 @@ pub fn reconcile_layer(
                 &anchored_indices,
             )?;
             cells
-                .egress_cell(gateway, base_positions, &obstacles, &depth_targets)
+                .egress_cell(gateway, &obstacles, &depth_targets)
                 .map(|(cell, _)| cell)
         } else {
             None
@@ -318,6 +316,12 @@ pub fn reconcile_layer(
         ))
     };
 
+    let retained_components: HashMap<&str, Cell> = previous_layer
+        .iter()
+        .filter(|p| known.contains_key(p.id.as_str()) || !index.contains_key(p.id.as_str()))
+        .map(|p| (p.component_id.as_str(), p.component))
+        .collect();
+
     for tree in trees {
         let anchor = tree
             .iter()
@@ -325,7 +329,15 @@ pub fn reconcile_layer(
         let root = tree[0].0;
         let component = anchor.map_or_else(|| fresh.as_ref().unwrap().0, |p| p.component);
         let component_id = anchor.map_or_else(
-            || format!("ext:{}", layer_devices[root].id),
+            || {
+                let id = format!("ext:{}", layer_devices[root].id);
+                match retained_components.get(id.as_str()) {
+                    Some(cell) if *cell != component => {
+                        format!("{id}@{}/{}/{}", component.z, component.x, component.y)
+                    }
+                    _ => id,
+                }
+            },
             |p| p.component_id.clone(),
         );
         let placement_depth =
@@ -652,14 +664,16 @@ impl ComponentCells {
     fn egress_cell(
         &self,
         gateway: &Position,
-        base: &[Position],
-        obstacles: &[ObstacleSegment],
+        obstacles: &EgressObstacles,
         depth_targets: &[(u8, Vec<(u32, u32)>)],
     ) -> Option<(Cell, EgressScore)> {
         let mut best: Option<(EgressScore, u8, f64, Cell)> = None;
         for (offset, targets) in depth_targets {
             if targets.is_empty() {
                 continue;
+            }
+            if best.is_some_and(|(score, ..)| score == EgressScore::CLEAR) {
+                break;
             }
             let z = gateway.component.z + offset;
             let scale = 1u32 << offset;
@@ -685,8 +699,12 @@ impl ComponentCells {
                         .iter()
                         .map(|&(ox, oy)| (left + ox, top + oy))
                         .collect();
+                    let bound = best.map_or(EgressScore::WORST, |(score, ..)| score);
                     let (score, length) =
-                        score_egress_targets(gateway, base, obstacles, &world_targets);
+                        score_egress_targets(gateway, obstacles, &world_targets, bound);
+                    if score > bound {
+                        continue;
+                    }
                     let better = match best {
                         None => true,
                         Some((best_score, best_z, best_len, best_cell)) => (score, z)
@@ -846,6 +864,11 @@ impl EgressScore {
         total_crossings: 0,
         blocked_nodes: 0,
     };
+    const WORST: Self = Self {
+        physical_crossings: usize::MAX,
+        total_crossings: usize::MAX,
+        blocked_nodes: usize::MAX,
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -853,6 +876,25 @@ struct ObstacleSegment {
     a: (i64, i64),
     b: (i64, i64),
     physical: bool,
+}
+
+#[derive(Default)]
+struct EgressObstacles {
+    segments: Vec<ObstacleSegment>,
+    nodes: Vec<(i64, i64)>,
+}
+
+impl EgressObstacles {
+    fn new(gateway_id: &str, base_positions: &[Position], base_edges: &[BaseEdge]) -> Self {
+        Self {
+            segments: obstacle_segments(gateway_id, base_positions, base_edges),
+            nodes: base_positions
+                .iter()
+                .filter(|p| p.id != gateway_id)
+                .map(|p| (i64::from(p.x), i64::from(p.y)))
+                .collect(),
+        }
+    }
 }
 
 fn obstacle_segments(
@@ -922,9 +964,9 @@ fn segments_intersect(a: (i64, i64), b: (i64, i64), c: (i64, i64), d: (i64, i64)
 
 fn score_egress_targets(
     gateway: &Position,
-    base: &[Position],
-    obstacles: &[ObstacleSegment],
+    obstacles: &EgressObstacles,
     targets: &[(u32, u32)],
+    bound: EgressScore,
 ) -> (EgressScore, f64) {
     let gw = (i64::from(gateway.x), i64::from(gateway.y));
     let clearance = i128::from((gateway.component.width() / 96).max(1));
@@ -941,26 +983,29 @@ fn score_egress_targets(
         if length2 == 0 {
             continue;
         }
-        for seg in obstacles {
+        for seg in &obstacles.segments {
             if segments_intersect(gw, target, seg.a, seg.b) {
                 score.total_crossings += 1;
                 if seg.physical {
                     score.physical_crossings += 1;
                 }
+                if score > bound {
+                    return (score, total_length);
+                }
             }
         }
         let threshold = clearance2 * length2;
-        for p in base {
-            if p.id == gateway.id {
-                continue;
-            }
-            let px = i128::from(i64::from(p.x) - gw.0);
-            let py = i128::from(i64::from(p.y) - gw.1);
+        for &(x, y) in &obstacles.nodes {
+            let px = i128::from(x - gw.0);
+            let py = i128::from(y - gw.1);
             let along = px * i128::from(dx) + py * i128::from(dy);
             if along > 0 && along < length2 {
                 let cross = px * i128::from(dy) - py * i128::from(dx);
                 if cross * cross <= threshold {
                     score.blocked_nodes += 1;
+                    if score > bound {
+                        return (score, total_length);
+                    }
                 }
             }
         }

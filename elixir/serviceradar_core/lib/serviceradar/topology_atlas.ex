@@ -38,6 +38,7 @@ defmodule ServiceRadar.TopologyAtlas do
   @operations [
     :insert_positions,
     :update_positions,
+    :relocate_positions,
     :activate_device_ids,
     :deactivate_device_ids,
     :upsert_relations,

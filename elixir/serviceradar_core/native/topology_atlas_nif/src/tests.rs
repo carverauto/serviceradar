@@ -1670,6 +1670,68 @@ fn persisted_counts_include_the_external_layer_a_publication_writes() {
 }
 
 #[test]
+fn obstructed_external_position_publishes_a_relocation_without_a_graph_change() {
+    let source = || {
+        let (view, egress) = egress_view();
+        SourceGraph::from_view_with_egress(view, Some(egress)).unwrap()
+    };
+    let find = |candidate: &crate::model::Candidate, id: &str| {
+        candidate
+            .positions
+            .iter()
+            .find(|row| row.device_id == id)
+            .unwrap()
+            .clone()
+    };
+    let mut obstructed = Builder::new("synthetic-layout".into(), 16)
+        .unwrap()
+        .reconcile(source())
+        .unwrap();
+
+    // Put the upstream ASN on the ray from its router through the other device.
+    let router = find(&obstructed, EXT_EDGE).position();
+    let blocker = find(&obstructed, EXT_CORE).position();
+    let step = |from: u32, to: u32, n: i64| {
+        u32::try_from(i64::from(from) + (i64::from(to) - i64::from(from)) * n / 8).unwrap()
+    };
+    let (x, y) = (9..)
+        .map(|n| (step(router.x, blocker.x, n), step(router.y, blocker.y, n)))
+        .find(|&(x, y)| !router.component.contains(x, y))
+        .unwrap();
+    let cell = Cell::at_point(router.component.z + 2, x, y).unwrap();
+    let row = obstructed
+        .positions
+        .iter_mut()
+        .find(|row| row.device_id == "asn:64512")
+        .unwrap();
+    (row.x, row.y) = (x, y);
+    (row.component_z, row.component_x, row.component_y) = (cell.z, cell.x, cell.y);
+
+    let moved = imported(&obstructed).reconcile(source()).unwrap();
+    assert_eq!(moved.source_digest, obstructed.source_digest);
+    assert_eq!(moved.world.info.layout_version, "synthetic-layout");
+    let relocated: Vec<_> = moved
+        .deltas
+        .relocate_positions
+        .iter()
+        .map(|&i| moved.positions[i].device_id.as_str())
+        .collect();
+    assert_eq!(relocated, ["asn:64512"]);
+    let after = find(&moved, "asn:64512");
+    assert_ne!((after.x, after.y), (x, y));
+    for id in [EXT_CORE, EXT_EDGE] {
+        assert_eq!(
+            find(&moved, id).position(),
+            find(&obstructed, id).position()
+        );
+    }
+
+    let stable = imported(&moved).reconcile(source()).unwrap();
+    assert!(stable.deltas.relocate_positions.is_empty());
+    assert_eq!(find(&stable, "asn:64512").position(), after.position());
+}
+
+#[test]
 fn dual_radio_endpoint_is_a_leaf_but_mesh_transit_survives() {
     let ids = ["root", "relay", "other", "client"];
     let edges = vec![
