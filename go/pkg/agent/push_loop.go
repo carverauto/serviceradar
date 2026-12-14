@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,7 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/agent/remoteaccess"
 	agentgateway "github.com/carverauto/serviceradar/go/pkg/agentgateway"
 	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
+	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
 	srgrpc "github.com/carverauto/serviceradar/go/pkg/grpc"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/models"
@@ -584,6 +586,9 @@ func (p *PushLoop) Start(ctx context.Context) error {
 	go p.certificateRenewalLoop(runCtx)
 	go p.managedCertificatePolicyLoop(runCtx)
 	p.startManagedLocalNATS(runCtx)
+	if len(endpointinventory.PlatformSources(runtime.GOOS)) > 0 {
+		go p.endpointInventoryScanLoop(runCtx)
+	}
 
 	// Use a resettable timer so updated intervals take effect
 	timer := time.NewTimer(0) // fire immediately for first tick

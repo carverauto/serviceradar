@@ -317,7 +317,7 @@ func (c *EndpointInventoryStatusConfig) effectiveSpoolPath() string {
 
 func (c *EndpointInventoryStatusConfig) effectiveCacheDir() string {
 	if c == nil || c.CacheDir == "" {
-		return endpointinventory.DefaultConfig().CacheDir
+		return filepath.Join(defaultStateDir(), "endpoint-inventory", "cache")
 	}
 
 	return c.CacheDir
@@ -325,7 +325,7 @@ func (c *EndpointInventoryStatusConfig) effectiveCacheDir() string {
 
 func (c *EndpointInventoryStatusConfig) effectiveProfilePath() string {
 	if c == nil || c.ProfilePath == "" {
-		return endpointinventory.DefaultConfig().ProfilePath
+		return filepath.Join(defaultStateDir(), "endpoint-inventory", "profile", "runtime.json")
 	}
 
 	return c.ProfilePath
@@ -333,7 +333,7 @@ func (c *EndpointInventoryStatusConfig) effectiveProfilePath() string {
 
 func (c *EndpointInventoryStatusConfig) effectiveTmpDir() string {
 	if c == nil || c.TmpDir == "" {
-		return endpointinventory.DefaultConfig().TmpDir
+		return filepath.Join(defaultStateDir(), "endpoint-inventory", "tmp")
 	}
 
 	return c.TmpDir

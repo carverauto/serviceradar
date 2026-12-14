@@ -85,6 +85,9 @@ type Config struct {
 	// skip so an explicit operator-triggered force-fresh scan always performs a
 	// full collection. It is a runtime-only flag and is never persisted.
 	ForceFreshScan bool `json:"-"`
+
+	// root is put in front of the macOS paths. It is empty outside tests.
+	root string
 }
 
 type RuntimeProfile struct {
