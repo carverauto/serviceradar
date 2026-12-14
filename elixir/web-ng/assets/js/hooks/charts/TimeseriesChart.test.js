@@ -146,6 +146,25 @@ describe("TimeseriesChart hook", () => {
     expect(el.timeTitle.textContent).toBe(el.titleFallback)
     ctx.destroyed()
   })
+
+  it("formats errors_per_sec tooltip values with per-second rate units", () => {
+    const el = chartElement({
+      chartLeftPad: "72",
+      chartRightPad: "32",
+      chartWidth: "800",
+      points: JSON.stringify([{dt: "2026-08-30T18:00:00Z", v: 1500}]),
+      timezone: "Etc/UTC",
+      unit: "errors_per_sec",
+    })
+    const ctx = {el, ...TimeseriesChart}
+
+    ctx.mounted()
+    el.svgContainer.listeners.mousemove({clientX: 10})
+
+    expect(el.tooltip.classList.contains("hidden")).toBe(false)
+    expect(el.tooltip.innerHTML).toContain("1.50 K/s @")
+    ctx.destroyed()
+  })
 })
 
 describe("TimeseriesCombinedChart hook", () => {
@@ -224,6 +243,32 @@ describe("TimeseriesCombinedChart hook", () => {
     ctx.updated()
 
     expect(el.timeTitle.textContent).toBe(el.titleFallback)
+    ctx.destroyed()
+  })
+
+  it("formats errors_per_sec series tooltips with per-second rate units", () => {
+    const el = chartElement({
+      chartLeftPad: "72",
+      chartRightPad: "32",
+      chartWidth: "800",
+      series: JSON.stringify([
+        {
+          color: "#EF4444",
+          label: "ifInErrors",
+          points: [{dt: "2026-08-30T18:00:00Z", v: 2.5}],
+          unit: "errors_per_sec",
+        },
+      ]),
+      timezone: "Etc/UTC",
+    })
+    const ctx = {el, ...TimeseriesCombinedChart}
+
+    ctx.mounted()
+    el.svgContainer.listeners.mousemove({clientX: 10})
+
+    expect(el.tooltip.classList.contains("hidden")).toBe(false)
+    expect(el.tooltip.innerHTML).toContain("ifInErrors")
+    expect(el.tooltip.innerHTML).toContain("2.50 /s")
     ctx.destroyed()
   })
 })

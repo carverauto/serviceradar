@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
+  alias Phoenix.LiveView.Socket
   alias ServiceRadar.AgentConfig.ConfigInvalidator
   alias ServiceRadar.AgentConfig.DependencyDispatcher
   alias ServiceRadar.Inventory.InterfaceSettings
@@ -554,7 +555,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       inferred_uid = "ifindex:91"
       uids = MapSet.new([port_uid, host_uid, inferred_uid])
 
-      socket = %Phoenix.LiveView.Socket{
+      socket = %Socket{
         assigns: %{
           __changed__: %{},
           flash: %{},
@@ -948,7 +949,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
           }
         end
 
-      socket = %Phoenix.LiveView.Socket{
+      socket = %Socket{
         assigns: %{
           __changed__: %{},
           flash: %{},
@@ -986,7 +987,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       shown = %{"interface_uid" => uid, "if_index" => 57, "metadata" => %{"source" => "sysmon"}}
       discovered = Map.put(shown, "available_metrics", @error_catalog)
 
-      socket = %Phoenix.LiveView.Socket{
+      socket = %Socket{
         assigns: %{
           __changed__: %{},
           flash: %{},
@@ -1882,7 +1883,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       socket = fn catalog ->
         row = %{"interface_uid" => uid, "if_index" => 92, "available_metrics" => catalog, "metrics_enabled" => false}
 
-        %Phoenix.LiveView.Socket{
+        %Socket{
           assigns: %{
             __changed__: %{},
             flash: %{},
@@ -2416,7 +2417,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
          polled_names(id)}
       end
 
-      socket = %Phoenix.LiveView.Socket{
+      socket = %Socket{
         assigns: %{
           __changed__: %{},
           flash: %{},
@@ -2582,7 +2583,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       disable = fn on? ->
         row = %{"interface_uid" => uid, "if_index" => 95, "available_metrics" => [], "metrics_enabled" => on?}
 
-        %Phoenix.LiveView.Socket{
+        %Socket{
           assigns: %{
             __changed__: %{},
             flash: %{},
@@ -2712,7 +2713,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       row = %{"interface_uid" => uid, "if_index" => 84, "metadata" => %{"source" => "sysmon"}}
 
-      socket = %Phoenix.LiveView.Socket{
+      socket = %Socket{
         assigns: %{
           __changed__: %{},
           flash: %{},
@@ -2767,7 +2768,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         {:ok, _} = InterfaceSettings.upsert(id, uid, %{favorited: true, metrics_enabled: false}, scope: scope)
       end
 
-      socket = %Phoenix.LiveView.Socket{
+      socket = %Socket{
         assigns: %{
           __changed__: %{},
           flash: %{},
@@ -3570,11 +3571,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
     end
   end
 
-  # ============================================================================
-  # Task 7.2: Integration tests for composite charts metric grouping
-  # See interface_live_metrics_test.exs for unit tests
-  # ============================================================================
-
   describe "composite charts metric grouping" do
     setup %{conn: conn} do
       device_uid = "test-device-groups-#{System.unique_integer([:positive])}"
@@ -3616,6 +3612,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       {:ok, conn: conn, device_uid: device_uid, interface_uid: interface_uid}
     end
 
+    # ============================================================================
+    # Task 7.2: Integration tests for composite charts metric grouping
+    # See interface_live_metrics_test.exs for unit tests
+    # ============================================================================
     test "shows composite charts section", %{
       conn: conn,
       device_uid: device_uid,

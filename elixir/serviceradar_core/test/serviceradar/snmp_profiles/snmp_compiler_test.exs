@@ -2340,7 +2340,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
         |> Ash.read!(actor: actor)
         |> Enum.each(&Ash.destroy!(&1, actor: actor))
 
-        unless Enum.any?(Ash.load!(polled, :oid_configs, actor: actor).oid_configs),
+        if !Enum.any?(Ash.load!(polled, :oid_configs, actor: actor).oid_configs),
           do: poll_uptime(polled, actor)
 
         ids = compiled_ids.()

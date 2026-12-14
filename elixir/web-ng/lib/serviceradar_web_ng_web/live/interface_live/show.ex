@@ -523,8 +523,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       else: {:error, :group_changed}
   end
 
-  defp update_or_create_group(_groups, nil, group_id, _group_name, _metrics)
-       when is_binary(group_id) and group_id != "", do: {:error, :group_not_found}
+  defp update_or_create_group(_groups, nil, group_id, _group_name, _metrics) when is_binary(group_id) and group_id != "",
+    do: {:error, :group_not_found}
 
   defp update_or_create_group(groups, nil, _group_id, group_name, metrics) do
     new_group = %{
@@ -894,12 +894,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                         :for={metric <- @available_metrics}
                         metric={metric}
                         enabled={metric_selected?(metric, selected_metrics)}
-                        event_enabled={
-                          metric_event_enabled?(@settings, metric, @interface)
-                        }
-                        alert_enabled={
-                          metric_alert_enabled?(@settings, metric, @interface)
-                        }
+                        event_enabled={metric_event_enabled?(@settings, metric, @interface)}
+                        alert_enabled={metric_alert_enabled?(@settings, metric, @interface)}
                         threshold_skipped={
                           invalid_percentage?(
                             metric_raw_name(metric),
@@ -1450,7 +1446,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
             <div class="flex flex-col gap-1.5">
               <label class="flex items-center justify-between gap-2">
                 <span class="text-xs font-medium text-sr-ink font-medium">Threshold Type</span>
-                <span :if={@octets and !@has_speed_data} class="text-xs text-sr-muted text-warning text-xs">
+                <span
+                  :if={@octets and !@has_speed_data}
+                  class="text-xs text-sr-muted text-warning text-xs"
+                >
                   <.icon name="hero-exclamation-triangle-mini" class="size-3" />
                   Interface speed unknown
                 </span>
@@ -1470,7 +1469,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     class="hidden"
                     checked={@form[:threshold_type].value != "percentage"}
                   />
-                  <.icon name="hero-cube" class="size-4" /> Absolute ({threshold_unit("absolute", @metric_name)})
+                  <.icon name="hero-cube" class="size-4" />
+                  Absolute ({threshold_unit("absolute", @metric_name)})
                 </label>
                 <label class={[
                   "flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-sr-control border px-3 py-2 text-sm font-semibold transition-colors",
@@ -2204,10 +2204,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
          do: {:ok, assign(socket, :settings, settings)}
   end
 
-  defp upsert_chart_settings(socket, attrs) do
-    %{current_scope: scope, device_uid: device_uid, interface_uid: interface_uid, metric_source: source} = socket.assigns
-
-    upsert_interface_setting(scope, device_uid, interface_uid, attrs, metric_source: source)
+  defp upsert_chart_settings(%{assigns: assigns}, attrs) do
+    upsert_interface_setting(
+      assigns.current_scope,
+      assigns.device_uid,
+      assigns.interface_uid,
+      attrs,
+      metric_source: assigns.metric_source
+    )
   end
 
   defp metrics_save_error(reason, summary) do

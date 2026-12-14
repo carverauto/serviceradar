@@ -177,13 +177,15 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
 
   test "an update cannot add an agent counter to the SNMP selection, and keeps a stored one" do
     update = fn enabled, stored, attrs ->
-      %InterfaceSettings{
-        device_id: "node-a",
-        interface_uid: "ifindex:38",
-        metrics_enabled: enabled,
-        metrics_selected: stored
-      }
-      |> Ash.Changeset.for_update(:update, attrs,
+      Ash.Changeset.for_update(
+        %InterfaceSettings{
+          device_id: "node-a",
+          interface_uid: "ifindex:38",
+          metrics_enabled: enabled,
+          metrics_selected: stored
+        },
+        :update,
+        attrs,
         actor: SystemActor.system(:interface_settings_test)
       )
     end

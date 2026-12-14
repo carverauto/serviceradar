@@ -519,8 +519,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
             error: nil,
             favorited_count: total_favorited,
             action: :discover,
-            message:
-              "No SNMP counters were reported for these favorites. Check SNMP access and run interface discovery."
+            message: "No SNMP counters were reported for these favorites. Check SNMP access and run interface discovery."
           }
 
         not Enum.any?(snmp_favorites, & &1.enabled) ->

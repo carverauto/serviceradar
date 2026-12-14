@@ -728,10 +728,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
         selected_count={MapSet.size(@selected_interfaces)}
         interface_metrics_busy={@interface_metrics_busy}
         can_enable_metrics={
-          not MapSet.disjoint?(@selected_interfaces, InterfaceData.metrics_editable_uids(@network_interfaces, true))
+          not MapSet.disjoint?(
+            @selected_interfaces,
+            InterfaceData.metrics_editable_uids(@network_interfaces, true)
+          )
         }
         can_disable_metrics={
-          not MapSet.disjoint?(@selected_interfaces, InterfaceData.metrics_editable_uids(@network_interfaces, false))
+          not MapSet.disjoint?(
+            @selected_interfaces,
+            InterfaceData.metrics_editable_uids(@network_interfaces, false)
+          )
         }
       />
 

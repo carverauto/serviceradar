@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
   use ExUnit.Case, async: true
 
+  alias Phoenix.LiveView.Socket
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
   alias ServiceRadarWebNGWeb.InterfaceLive.Show
 
@@ -46,7 +47,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
       }
 
       {:noreply, socket} =
-        Show.handle_event("open_metric_modal", %{"metric" => "ifInErrors"}, %Phoenix.LiveView.Socket{assigns: assigns})
+        Show.handle_event("open_metric_modal", %{"metric" => "ifInErrors"}, %Socket{assigns: assigns})
 
       form = socket.assigns.metric_form
 
@@ -66,7 +67,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
       }
 
       {:noreply, socket} =
-        Show.handle_event("open_metric_modal", %{"metric" => metric}, %Phoenix.LiveView.Socket{assigns: assigns})
+        Show.handle_event("open_metric_modal", %{"metric" => metric}, %Socket{assigns: assigns})
 
       form = socket.assigns.metric_form
       {form[:enabled].value, form[:alert_enabled].value, form[:threshold_type].value}
@@ -149,7 +150,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
       }
 
       {:noreply, socket} =
-        Show.handle_event("open_metric_modal", %{"metric" => "ifInErrors"}, %Phoenix.LiveView.Socket{assigns: assigns})
+        Show.handle_event("open_metric_modal", %{"metric" => "ifInErrors"}, %Socket{assigns: assigns})
 
       assert {stored, socket.assigns.metric_form[:duration_seconds].value} == {stored, seconds}
     end
@@ -177,7 +178,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
   end
 
   defp open_threshold_form(stored) do
-    {:ok, socket} = Show.mount(%{}, %{}, %Phoenix.LiveView.Socket{})
+    {:ok, socket} = Show.mount(%{}, %{}, %Socket{})
 
     socket =
       Phoenix.Component.assign(socket,

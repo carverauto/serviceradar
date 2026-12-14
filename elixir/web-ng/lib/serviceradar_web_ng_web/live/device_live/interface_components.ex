@@ -275,7 +275,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                     </td>
                     <td class="w-8 text-center">
                       <% metrics_enabled = Map.get(iface, "metrics_enabled", false) %>
-                      <% metrics_editable = InterfaceData.metrics_editable?(iface, not metrics_enabled) %>
+                      <% metrics_editable =
+                        InterfaceData.metrics_editable?(iface, not metrics_enabled) %>
                       <.ui_button
                         :if={iface_uid && metrics_editable}
                         id={"interface-metrics-toggle-#{iface_uid}"}

@@ -204,8 +204,7 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
 
   @doc "The name of the severity a threshold raises its events with, as settings spell it."
   @spec event_severity(map()) :: String.t()
-  def event_severity(config),
-    do: Map.get(@severity_names, event_severity_id(config), "unknown")
+  def event_severity(config), do: Map.get(@severity_names, event_severity_id(config), "unknown")
 
   @doc "The metric source that owns a chart group, by its stored counter names."
   @spec group_source(map()) :: :sysmon | :snmp
