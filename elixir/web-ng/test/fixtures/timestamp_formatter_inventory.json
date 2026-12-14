@@ -1128,30 +1128,6 @@
     "reason": "availability bucket identity encoded as canonical UTC"
   },
   {
-    "path": "lib/serviceradar_web_ng_web/live/device_live/endpoint_inventory_components.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 1,
-    "fingerprint": "10f486ce79214b9c5b4e65cbe2b3e07b95657eb3674f53924b77c41afb32d0e3",
-    "classification": "infrastructure",
-    "reason": "canonical fallback text for the shared UserTime presentation contract; browser localization preserves the instant"
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/device_live/endpoint_inventory_components.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 2,
-    "fingerprint": "8ff79689ad96157df8968dd5e61b5b70835646f832e5bc8ea19e5076471a513d",
-    "classification": "infrastructure",
-    "reason": "canonical fallback text for the shared UserTime presentation contract; browser localization preserves the instant"
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/device_live/endpoint_inventory_components.ex",
-    "matcher": "naive_datetime_iso8601",
-    "occurrence": 1,
-    "fingerprint": "755118de8fbd35c94a7515917e63197895aa110ff5da2cadf98e538a2c055936",
-    "classification": "infrastructure",
-    "reason": "canonical fallback text for the shared UserTime presentation contract; browser localization preserves the instant"
-  },
-  {
     "path": "lib/serviceradar_web_ng_web/live/device_live/flow_runtime.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,

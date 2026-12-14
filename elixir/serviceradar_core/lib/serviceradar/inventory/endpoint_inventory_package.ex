@@ -17,7 +17,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackage do
   code_interface do
     define :list_current_by_agent, action: :current_by_agent, args: [:agent_id]
     define :list_current_by_device, action: :current_by_device, args: [:device_uid]
-    define :count_current_by_device, action: :count_current_by_device, args: [:device_uid]
   end
 
   actions do
@@ -60,53 +59,28 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackage do
       prepare build(sort: [package_manager: :asc, name: :asc, version: :asc])
     end
 
-    # Paginated + filterable view of current packages for a device. Drives the
-    # device "Software" tab so every package row is reachable (not capped at a
-    # fixed limit) and filterable server-side. All text filters are optional and
-    # case-insensitive substring matches; blank/nil args are ignored.
+    # The package list of a device page.
     read :current_by_device_paged do
       argument :device_uid, :string, allow_nil?: false
-      argument :q, :string, allow_nil?: true
-      argument :package_manager, :string, allow_nil?: true
-      argument :version, :string, allow_nil?: true
-      argument :purl, :string, allow_nil?: true
-      argument :cpe, :string, allow_nil?: true
+
+      argument :name, :ci_string do
+        description "Part of the package name"
+      end
+
+      argument :package_manager, :string
+
+      argument :vulnerable, :boolean do
+        description "Only packages with known vulnerabilities"
+        default false
+      end
 
       filter expr(device_uid == ^arg(:device_uid) and current == true)
+      filter expr(is_nil(^arg(:name)) or contains(name, ^arg(:name)))
+      filter expr(is_nil(^arg(:package_manager)) or package_manager == ^arg(:package_manager))
+      filter expr(not (^arg(:vulnerable)) or exists(known_vulnerabilities, true))
 
-      filter expr(
-               is_nil(^arg(:q)) or
-                 contains(name, ^arg(:q)) or contains(version, ^arg(:q)) or
-                 contains(package_manager, ^arg(:q)) or contains(architecture, ^arg(:q)) or
-                 contains(purl, ^arg(:q)) or contains(purl_canonical, ^arg(:q))
-             )
-
-      filter expr(
-               is_nil(^arg(:package_manager)) or contains(package_manager, ^arg(:package_manager))
-             )
-
-      filter expr(is_nil(^arg(:version)) or contains(version, ^arg(:version)))
-
-      filter expr(
-               is_nil(^arg(:purl)) or contains(purl, ^arg(:purl)) or
-                 contains(purl_canonical, ^arg(:purl))
-             )
-
-      filter expr(
-               is_nil(^arg(:cpe)) or
-                 contains(fragment("array_to_string(?, ' ')", cpes), ^arg(:cpe))
-             )
-
-      pagination offset?: true, default_limit: 100, max_page_size: 500, countable: true
-      prepare build(sort: [package_manager: :asc, name: :asc, version: :asc])
-    end
-
-    # Count of stored current package rows for a device. Used to make the
-    # "reported N vs stored M" warning reflect the real total instead of the
-    # capped page size.
-    read :count_current_by_device do
-      argument :device_uid, :string, allow_nil?: false
-      filter expr(device_uid == ^arg(:device_uid) and current == true)
+      pagination offset?: true, default_limit: 20, max_page_size: 100, countable: true
+      prepare build(sort: [name: :asc, version: :asc, architecture: :asc, id: :asc])
     end
   end
 
@@ -227,6 +201,16 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackage do
       define_attribute? false
       allow_nil? false
       public? true
+    end
+
+    has_many :known_vulnerabilities, ServiceRadar.Inventory.EndpointVulnerabilityAssessment do
+      source_attribute :endpoint_package_ref
+      destination_attribute :endpoint_package_ref
+
+      filter expr(
+               device_uid == parent(device_uid) and status == "active" and
+                 assessment == "confirmed" and disposition == "affected"
+             )
     end
   end
 end

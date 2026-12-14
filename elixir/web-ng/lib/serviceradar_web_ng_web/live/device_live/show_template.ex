@@ -16,7 +16,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   import ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents
   import ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents
   import ServiceRadarWebNGWeb.DeviceLive.DiscoverySourcesComponents
-  import ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents
   import ServiceRadarWebNGWeb.DeviceLive.FactProvenanceComponents
   import ServiceRadarWebNGWeb.DeviceLive.FlowComponents
   import ServiceRadarWebNGWeb.DeviceLive.HealthcheckComponents
@@ -26,6 +25,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   import ServiceRadarWebNGWeb.DeviceLive.MtrComponents
   import ServiceRadarWebNGWeb.DeviceLive.OcsfComponents
   import ServiceRadarWebNGWeb.DeviceLive.ProcessMetricsComponents
+  import ServiceRadarWebNGWeb.DeviceLive.SoftwareComponents
   import ServiceRadarWebNGWeb.DeviceLive.SweepComponents
   import ServiceRadarWebNGWeb.DeviceLive.SysmonProfileComponents
   import ServiceRadarWebNGWeb.DeviceLive.VirtualizationComponents
@@ -42,6 +42,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData
+  alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
   alias ServiceRadarWebNGWeb.ObservabilityPaths
 
@@ -196,7 +197,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               <.ocsf_info_section
                 :if={is_map(@device_row)}
                 device_row={@device_row}
-                vulnerability_assessments={@endpoint_inventory_vulnerability_assessments}
+                vulnerability_score={@software.risk_score}
               />
 
               <.discovery_sources_section
@@ -379,32 +380,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
           </div>
 
           <div :if={@active_tab == "software" and @software_tab_visible}>
-            <.endpoint_inventory_section
-              scan={@endpoint_inventory_scan}
-              scans={@endpoint_inventory_scans}
-              packages={@endpoint_inventory_packages}
-              package_total={@endpoint_inventory_package_total}
-              package_page={@endpoint_inventory_package_page}
-              package_page_size={@endpoint_inventory_package_page_size}
-              stored_package_count={@endpoint_inventory_stored_package_count}
-              artifacts={@endpoint_inventory_artifacts}
-              vulnerability_assessments={@endpoint_inventory_vulnerability_assessments}
-              vulnerability_check={@endpoint_inventory_vulnerability_check}
-              error={@endpoint_inventory_error}
-              loading={@endpoint_inventory_loading}
-              has_inventory={@has_software_inventory}
-              show_controls={device_has_agent?(@device_row)}
-              device_row={@device_row}
-              query_form={@endpoint_inventory_query_form}
-              cohort_form={@endpoint_inventory_cohort_form}
-              package_filter_form={@endpoint_inventory_package_filter_form}
-              live_query_result={@endpoint_inventory_live_query_result}
-              cohort_query_result={@endpoint_inventory_cohort_query_result}
-              command_notice={@endpoint_inventory_command_notice}
-              command_error={@endpoint_inventory_command_error}
-              query_running={@endpoint_inventory_query_running}
-              force_refresh_running={@endpoint_inventory_force_refresh_running}
-              cohort_running={@endpoint_inventory_cohort_running}
+            <.software_tab
+              software={@software}
+              view={@software_view}
+              commands={@software_commands}
+              loading={@software_loading}
+              agent?={device_has_agent?(@device_row)}
+              permissions={SoftwareRuntime.permissions(@current_scope)}
               timezone={@current_scope.user.timezone || "Etc/UTC"}
             />
           </div>
@@ -707,20 +689,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
         timezone={@current_scope.user.timezone || "Etc/UTC"}
       />
 
-      <.endpoint_inventory_package_modal
-        show={@show_endpoint_inventory_package_modal}
-        package={@endpoint_inventory_selected_package}
-        assessment_details={@endpoint_inventory_selected_package_assessment_details}
-        vulnerability_check={@endpoint_inventory_vulnerability_check}
-        timezone={@current_scope.user.timezone || "Etc/UTC"}
-      />
-
-      <.endpoint_inventory_match_modal
-        show={@show_endpoint_inventory_match_modal}
-        group={@endpoint_inventory_selected_match_group}
-        timezone={@current_scope.user.timezone || "Etc/UTC"}
-      />
-
       <%!-- Interfaces Bulk Edit Modal --%>
       <.interfaces_bulk_edit_modal
         :if={@show_interfaces_bulk_edit}
@@ -809,8 +777,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
     # row loaded (the old `is_map(device_row)` clause made this true for every device,
     # so routers like farm01/tonka01 wrongly showed the tab).
     DeviceStateData.agent?(device_row) or
-      Map.get(assigns, :has_software_inventory, false) or
-      is_binary(Map.get(assigns, :endpoint_inventory_error))
+      assigns.software.has_inventory or
+      is_binary(assigns.software.error)
   end
 
   defp sysmon_metrics_visible?(assigns) do

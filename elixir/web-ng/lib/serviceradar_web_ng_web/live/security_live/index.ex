@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
       socket
       |> assign(:page_title, "Security")
       |> assign(:security_overview, empty_security_overview(:loading))
-      |> assign(:vulnerability_service, VulnerabilityCheckComponents.pending().service)
+      |> assign(:vulnerability_service, VulnerabilityCheckComponents.pending())
       |> assign(:selected_trivy_finding_uuid, nil)
       |> assign(:selected_detection_event_id, nil)
       |> assign(:selected_trivy_finding, nil)

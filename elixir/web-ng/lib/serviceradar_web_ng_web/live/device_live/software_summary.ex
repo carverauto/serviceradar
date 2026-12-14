@@ -1,0 +1,307 @@
+defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
+  @moduledoc """
+  Says in one plain sentence how the software of a device stands, with a short
+  sentence for everything that limits it.
+
+  Missing answers are never worded as software without vulnerabilities.
+  """
+
+  @stale_scan_hours 26
+
+  @type summary :: %{
+          tone: :good | :neutral | :attention | :urgent,
+          text: String.t(),
+          facts: [String.t()],
+          notes: [String.t()],
+          settings: nil | :service | :scans
+        }
+
+  @spec summarize(map(), boolean(), DateTime.t()) :: summary()
+  def summarize(software, agent?, now \\ DateTime.utc_now()) do
+    {tone, text} = headline(software, agent?, now)
+
+    %{
+      tone: tone,
+      text: text,
+      facts: facts(software, text, now),
+      notes: notes(software, now),
+      settings: settings(software)
+    }
+  end
+
+  defp headline(%{error: error}, _agent?, _now) when is_binary(error), do: {:attention, error}
+
+  defp headline(%{scan: nil, package_count: 0}, true, _now),
+    do: {:neutral, "The software of this host has not been read yet"}
+
+  defp headline(%{scan: nil, package_count: 0}, false, _now),
+    do: {:neutral, "The software of this host is not read, because no agent runs on it"}
+
+  defp headline(%{package_count: 0} = software, _agent?, _now) do
+    case scan_state(software.scan) do
+      :disabled -> {:neutral, "Reading the software of this host is turned off"}
+      :failed -> {:attention, "The software of this host could not be read"}
+      :unsupported -> {:neutral, "No supported package manager was found on this host"}
+      _read -> {:neutral, "No packages were found on this host"}
+    end
+  end
+
+  defp headline(%{counts: %{updates: %{packages: updates, exploited: exploited}}}, _agent?, _now) when updates > 0 do
+    {if(exploited > 0, do: :urgent, else: :attention),
+     "#{packages(updates)} #{plural(updates, "needs", "need")} an update" <> update_reason(updates, exploited)}
+  end
+
+  defp headline(%{counts: %{no_fix: %{packages: packages, exploited: exploited}}}, _agent?, _now) when packages > 0 do
+    {if(exploited > 0, do: :urgent, else: :attention),
+     "#{packages(packages)} #{plural(packages, "has", "have")} known vulnerabilities without a fix" <>
+       if(exploited > 0, do: ", #{exploited} of them actively exploited", else: "")}
+  end
+
+  defp headline(%{service: %{state: :not_configured}, check: %{checked_at: %DateTime{}}}, _agent?, _now),
+    do: {:neutral, "Not checked any more: no vulnerability service is configured"}
+
+  defp headline(%{service: %{state: :not_configured}}, _agent?, _now),
+    do: {:neutral, "Not checked: no vulnerability service is configured"}
+
+  defp headline(%{check: %{state: :checked}} = software, _agent?, now) do
+    checked = software.package_count - not_checked(software)
+    age = "checked #{ago(software.check.checked_at, now)}"
+
+    cond do
+      checked <= 0 ->
+        {:neutral, "None of the #{packages(software.package_count)} could be checked"}
+
+      checked < software.package_count ->
+        {:neutral, "No known vulnerabilities in #{delimited(checked)} of #{packages(software.package_count)}, #{age}"}
+
+      true ->
+        tone = if check_notes(software, now) == [] and scan_notes(software, now) == [], do: :good, else: :neutral
+        {tone, "No known vulnerabilities in #{packages(checked)}, #{age}"}
+    end
+  end
+
+  defp headline(%{check: %{state: :failed}}, _agent?, _now),
+    do: {:attention, "Not checked: the vulnerability service could not answer"}
+
+  defp headline(_software, _agent?, _now), do: {:neutral, "Not checked for vulnerabilities yet"}
+
+  defp update_reason(_updates, 0), do: ""
+  defp update_reason(updates, updates), do: " for actively exploited vulnerabilities"
+  defp update_reason(_updates, exploited), do: ", #{exploited} of them for actively exploited vulnerabilities"
+
+  defp facts(%{scan: nil}, _headline, _now), do: []
+  defp facts(%{error: error}, _headline, _now) when is_binary(error), do: []
+
+  defp facts(software, headline, now) do
+    count = packages(software.package_count)
+    checked_at = software.check && software.check.checked_at
+
+    Enum.reject(
+      [
+        if(software.package_count > 0 and not String.contains?(headline, count), do: "#{count} installed"),
+        if(scanned_at(software.scan), do: "Last scan #{ago(scanned_at(software.scan), now)}"),
+        if(checked_at && not String.contains?(headline, ", checked "),
+          do: "Last vulnerability check #{ago(checked_at, now)}"
+        )
+      ],
+      &is_nil/1
+    )
+  end
+
+  defp notes(%{error: error}, _now) when is_binary(error), do: ["Reload the page to try again."]
+
+  defp notes(software, now) do
+    scan_notes(software, now) ++ if(software.package_count > 0, do: check_notes(software, now), else: [])
+  end
+
+  defp scan_notes(%{scan: nil}, _now), do: []
+
+  defp scan_notes(%{scan: scan} = software, now) do
+    old_packages? = software.package_count > 0
+
+    state =
+      case {scan_state(scan), problem(scan)} do
+        {:failed, nil} -> "The last scan failed."
+        {:failed, problem} -> "The last scan failed: #{problem}."
+        {:partial, nil} -> "The last scan did not read everything, so packages may be missing."
+        {:partial, problem} -> "The last scan did not read everything: #{problem}."
+        {:disabled, _problem} when old_packages? -> "Reading the software of this host is turned off."
+        {_state, _problem} -> nil
+      end
+
+    Enum.reject(
+      [
+        state,
+        if(old_packages? and not current?(scan, now), do: "The last scan is old, so this list may be out of date."),
+        if(is_integer(scan.package_count) and scan.package_count > software.package_count,
+          do: "The scan found #{packages(scan.package_count)}, but only #{software.package_count} are stored."
+        )
+      ],
+      &is_nil/1
+    )
+  end
+
+  defp check_notes(software, now) do
+    known? = Enum.any?(software.counts, fn {_list, count} -> count.packages > 0 end)
+
+    possible_notes(software) ++
+      service_notes(software.service, known? or match?(%{state: :checked}, software.check), known?, now) ++
+      device_notes(software, known?)
+  end
+
+  # Only said when the headline speaks of no known vulnerabilities.
+  defp possible_notes(%{counts: %{updates: %{packages: 0}, no_fix: %{packages: 0}}} = software) do
+    case possible(software) do
+      0 -> []
+      count -> ["#{packages(count)} may be vulnerable, see \"Possibly vulnerable\" below."]
+    end
+  end
+
+  defp possible_notes(_software), do: []
+
+  defp possible(software), do: software.counts.possible.packages
+
+  # `results?` is whether there is anything the last check said.
+  defp service_notes(%{state: :unreachable, since: since}, results?, _known?, now) do
+    ["The vulnerability service has not answered #{since(since, now)}." <> last_check(results?)]
+  end
+
+  defp service_notes(%{state: :key_rejected}, results?, _known?, _now),
+    do: ["The vulnerability service does not accept the key." <> last_check(results?)]
+
+  defp service_notes(%{state: :subscription_ended}, _results?, _known?, _now),
+    do: ["The subscription for the vulnerability service has ended, so nothing new is checked."]
+
+  defp service_notes(%{state: :not_configured}, _results?, true, _now),
+    do: ["No vulnerability service is configured any more. This is the result of the last check."]
+
+  defp service_notes(_service, _results?, _known?, _now), do: []
+
+  defp last_check(true), do: " This is the result of the last check."
+  defp last_check(false), do: ""
+
+  defp device_notes(%{service: %{state: :not_configured}}, _known?), do: []
+
+  defp device_notes(%{service: %{state: :available}, check: %{state: :waiting}}, true),
+    do: ["The packages changed. They are checked again within a few minutes."]
+
+  defp device_notes(%{service: %{state: state}, check: %{state: :waiting}}, false) when state in [:available, :waiting],
+    do: ["The first check starts within a few minutes."]
+
+  defp device_notes(%{service: %{state: :available}, check: %{state: :failed}}, _known?),
+    do: ["The last check failed. It is repeated automatically."]
+
+  defp device_notes(%{check: %{state: :checked} = check}, _known?) do
+    not_checked =
+      for {reason, count} <- Enum.sort(check.not_judged) do
+        "#{packages(count)} could not be checked: #{reason(reason)}."
+      end
+
+    incomplete =
+      for ecosystem <- check.incomplete |> Enum.map(& &1["ecosystem"]) |> Enum.uniq() |> Enum.sort() do
+        "The vulnerability data for #{ecosystem} packages is incomplete, so some vulnerabilities may be missing."
+      end
+
+    remarks =
+      for %{"ecosystem" => ecosystem, "reason" => reason} <- check.remarks do
+        "For #{ecosystem} packages: #{String.trim_trailing(reason, ".")}."
+      end
+
+    not_checked ++ incomplete ++ Enum.uniq(remarks)
+  end
+
+  defp device_notes(_software, _known?), do: []
+
+  defp reason("no_data"), do: "there is no vulnerability data for them"
+  defp reason("unknown_version"), do: "their version could not be read"
+  defp reason("unsupported"), do: "this kind of package is not supported"
+  defp reason(reason), do: String.replace(reason, "_", " ")
+
+  defp settings(%{error: nil, package_count: 0, scan: scan}) when is_map(scan),
+    do: if(scan_state(scan) == :disabled, do: :scans)
+
+  defp settings(%{service: %{state: state}, package_count: count, error: nil})
+       when state in [:not_configured, :key_rejected] and count > 0, do: :service
+
+  defp settings(_software), do: nil
+
+  defp not_checked(software), do: software.check.not_judged |> Map.values() |> Enum.sum()
+
+  @doc false
+  def scan_state(scan) do
+    states = Enum.map([scan.state, scan.coverage_state], &(&1 |> to_string() |> String.downcase()))
+
+    cond do
+      "disabled" in states -> :disabled
+      Enum.any?(states, &(&1 in ["scan_failed", "failed"])) -> :failed
+      "partial" in states -> :partial
+      Enum.any?(states, &(&1 in ["not_scanned", "not_supported", "no_supported_package_source"])) -> :unsupported
+      true -> :read
+    end
+  end
+
+  # What the first source that could not be read says about it.
+  defp problem(scan) do
+    Enum.find_value(scan.source_summaries || [], fn source ->
+      if source["state"] not in ["scanned", "complete", "ok"] do
+        case source["reason"] || source["error"] || source["skipped_reason"] do
+          problem when is_binary(problem) and problem != "" -> String.trim_trailing(problem, ".")
+          _none -> nil
+        end
+      end
+    end)
+  end
+
+  defp current?(scan, now) do
+    case scanned_at(scan) do
+      nil -> false
+      scanned_at -> DateTime.diff(now, scanned_at, :hour) < @stale_scan_hours
+    end
+  end
+
+  defp scanned_at(scan), do: scan.last_successful_scan_at || scan.last_scan_at
+
+  defp packages(count), do: "#{delimited(count)} #{plural(count, "package", "packages")}"
+  defp plural(1, one, _many), do: one
+  defp plural(_count, _one, many), do: many
+
+  @doc "The number as people write it: 1,500."
+  def delimited(number) do
+    number
+    |> Integer.to_string()
+    |> String.replace(~r/(?<=\d)(?=(\d{3})+$)/, ",")
+  end
+
+  defp since(nil, _now), do: "for some time"
+
+  defp since(time, now) do
+    case age(time, now) do
+      nil -> "since a moment ago"
+      age -> "for #{age}"
+    end
+  end
+
+  @doc "How long ago something was, such as \"10 minutes ago\"."
+  def ago(nil, _now), do: "at an unknown time"
+
+  def ago(time, now) do
+    case age(time, now) do
+      nil -> "just now"
+      age -> "#{age} ago"
+    end
+  end
+
+  defp age(time, now) do
+    minutes = DateTime.diff(now, time, :minute)
+
+    cond do
+      minutes < 1 -> nil
+      minutes < 60 -> unit(minutes, "minute")
+      minutes < 48 * 60 -> unit(div(minutes, 60), "hour")
+      true -> unit(div(minutes, 24 * 60), "day")
+    end
+  end
+
+  defp unit(1, name), do: "1 #{name}"
+  defp unit(count, name), do: "#{count} #{name}s"
+end

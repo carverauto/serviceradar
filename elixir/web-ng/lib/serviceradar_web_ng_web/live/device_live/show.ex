@@ -18,8 +18,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
-  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData
-  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.EventsData
   alias ServiceRadarWebNGWeb.DeviceLive.FlowRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
@@ -30,12 +28,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.NorthboundInterfaceRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData
+  alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.VirtualizationData
   alias ServiceRadarWebNGWeb.MetricWindowComponents
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
-  alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
 
   require Logger
 
@@ -168,15 +166,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   end
 
   def handle_info({:command_result, %{command_type: "endpoint_inventory." <> _} = msg}, socket) do
-    {:noreply, EndpointInventoryRuntime.apply_command_update(socket, :result, msg)}
+    {:noreply, SoftwareRuntime.handle_command_result(socket, msg)}
   end
 
-  def handle_info({:command_ack, %{command_type: "endpoint_inventory." <> _} = msg}, socket) do
-    {:noreply, EndpointInventoryRuntime.apply_command_update(socket, :ack, msg)}
-  end
-
-  def handle_info({:command_progress, %{command_type: "endpoint_inventory." <> _} = msg}, socket) do
-    {:noreply, EndpointInventoryRuntime.apply_command_update(socket, :progress, msg)}
+  def handle_info(:refresh_software, socket) do
+    {:noreply, SoftwareRuntime.refresh(socket, socket.assigns.device_uid, socket.assigns.current_scope)}
   end
 
   def handle_info({:mtr_trace_ingested, event}, socket) do
@@ -265,29 +259,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
-  def handle_async({:device_endpoint_inventory, device_uid, request_ref}, {:ok, inventory}, socket) do
-    current_ref = Map.get(socket.assigns, :endpoint_inventory_request_ref)
-
-    if device_uid == socket.assigns.device_uid and request_ref == current_ref do
-      {:noreply, apply_endpoint_inventory_assigns(socket, inventory)}
-    else
-      {:noreply, socket}
-    end
+  def handle_async({:device_software, device_uid, request_ref}, result, socket) do
+    {:noreply, SoftwareRuntime.handle_loaded(socket, device_uid, request_ref, result)}
   end
 
-  def handle_async({:device_endpoint_inventory, device_uid, request_ref}, {:exit, reason}, socket) do
-    Logger.warning("Endpoint inventory task failed for #{device_uid}: #{inspect(reason)}")
-
-    if device_uid == socket.assigns.device_uid and
-         request_ref == socket.assigns.endpoint_inventory_request_ref do
-      {:noreply,
-       socket
-       |> assign(:endpoint_inventory_loading, false)
-       |> assign(:endpoint_inventory_request_ref, nil)
-       |> assign(:endpoint_inventory_error, "Failed to load endpoint software inventory.")}
-    else
-      {:noreply, socket}
-    end
+  def handle_async(:software_ask_hosts, result, socket) do
+    {:noreply, SoftwareRuntime.handle_hosts_answer(socket, result)}
   end
 
   def handle_async({:device_metrics, device_uid, request_ref}, {:ok, assigns}, socket) do
@@ -1184,7 +1161,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     )
     |> begin_device_details_refresh(uid, request_ref, supplemental_context)
     |> DeviceTabRuntime.maybe_reload_availability_for_active_tab(requested_tab, uid, srql_module)
-    |> begin_endpoint_inventory_refresh(uid, scope)
+    |> SoftwareRuntime.refresh(uid, scope)
     |> begin_device_events_refresh(uid, scope)
     |> begin_device_alerts_refresh(uid, scope)
     |> then(&{:noreply, &1})
@@ -1260,20 +1237,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> assign(:snmp_polling_source, ServiceRadarWebNGWeb.DeviceLive.SNMPPollingSource.empty())
     |> assign(:northbound_device_history, [])
     |> assign(:northbound_device_history_error, nil)
-    |> assign(:endpoint_inventory_scan, nil)
-    |> assign(:endpoint_inventory_scans, [])
-    |> assign(:endpoint_inventory_packages, [])
-    |> assign(:endpoint_inventory_package_total, 0)
-    |> assign(:endpoint_inventory_artifacts, [])
-    |> assign(
-      :endpoint_inventory_vulnerability_assessments,
-      EndpointInventoryData.empty_assessment_pages()
-    )
-    |> assign(:endpoint_inventory_vulnerability_check, VulnerabilityCheckComponents.pending())
-    |> assign(:endpoint_inventory_error, nil)
-    |> assign(:has_software_inventory, false)
-    |> assign(:endpoint_inventory_loading, true)
-    |> assign(:endpoint_inventory_request_ref, nil)
+    |> SoftwareRuntime.assign_defaults(loading: true)
     |> assign(:bumblebee_postures, [])
     |> assign(:bumblebee_findings, [])
     |> assign(:bumblebee_error, nil)
@@ -1301,26 +1265,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     else
       start_async(socket, {:device_details, uid, request_ref}, fn ->
         load_device_details_assigns(context)
-      end)
-    end
-  end
-
-  # Software packages + vulnerability matches must not wait on the details
-  # batch. That batch's yield_many also runs has_ifaces/has_flows SRQL probes,
-  # which can take the full 15s tab timeout and kept Software empty until they
-  # finished.
-  defp begin_endpoint_inventory_refresh(socket, uid, scope) do
-    request_ref = make_ref()
-    keep_existing? = software_inventory_present?(socket.assigns)
-
-    if Application.get_env(:serviceradar_web_ng, :env) == :test do
-      apply_endpoint_inventory_assigns(socket, EndpointInventoryData.load(scope, uid))
-    else
-      socket
-      |> assign(:endpoint_inventory_request_ref, request_ref)
-      |> assign(:endpoint_inventory_loading, not keep_existing?)
-      |> start_async({:device_endpoint_inventory, uid, request_ref}, fn ->
-        EndpointInventoryData.load(scope, uid)
       end)
     end
   end
@@ -1380,55 +1324,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       end)
     end
   end
-
-  defp apply_endpoint_inventory_assigns(socket, inventory) when is_map(inventory) do
-    socket
-    |> assign(:endpoint_inventory_scan, Map.get(inventory, :scan))
-    |> assign(:endpoint_inventory_scans, Map.get(inventory, :scans, []))
-    |> assign(:endpoint_inventory_packages, Map.get(inventory, :packages, []))
-    |> assign(:endpoint_inventory_package_total, Map.get(inventory, :package_total, 0))
-    |> assign(:endpoint_inventory_package_page, Map.get(inventory, :package_page, 1))
-    |> assign(
-      :endpoint_inventory_package_page_size,
-      Map.get(inventory, :package_page_size, EndpointInventoryData.default_page_size())
-    )
-    |> assign(
-      :endpoint_inventory_stored_package_count,
-      Map.get(inventory, :stored_package_count, 0)
-    )
-    |> assign(:endpoint_inventory_artifacts, Map.get(inventory, :artifacts, []))
-    |> assign(
-      :endpoint_inventory_vulnerability_assessments,
-      Map.get(
-        inventory,
-        :vulnerability_assessments,
-        EndpointInventoryData.empty_assessment_pages()
-      )
-    )
-    |> assign(
-      :endpoint_inventory_vulnerability_check,
-      Map.get(inventory, :vulnerability_check, VulnerabilityCheckComponents.pending())
-    )
-    |> assign(:endpoint_inventory_error, Map.get(inventory, :error))
-    |> assign(:has_software_inventory, Map.get(inventory, :has_inventory, false))
-    |> assign(:endpoint_inventory_loading, false)
-    |> assign(:endpoint_inventory_request_ref, nil)
-  end
-
-  defp software_inventory_present?(assigns) do
-    assigns.endpoint_inventory_packages != [] or
-      assessment_total(assigns.endpoint_inventory_vulnerability_assessments) > 0
-  end
-
-  defp assessment_total(pages) when is_map(pages) do
-    pages
-    |> Map.values()
-    |> Enum.reduce(0, fn page, total ->
-      total + if(is_map(page), do: Map.get(page, :total, Map.get(page, "total", 0)), else: 0)
-    end)
-  end
-
-  defp assessment_total(_pages), do: 0
 
   # Runs inside the async task (or synchronously in tests). Returns a plain map
   # of assigns; the follow-up tab resolution and background loads that must run
@@ -1718,41 +1613,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
-  def handle_event("endpoint_inventory_query", %{"endpoint_inventory_query" => params} = event, socket) do
-    socket =
-      if EndpointInventoryRuntime.query_permitted?(socket) do
-        case Map.get(event, "action") do
-          "force_refresh" -> EndpointInventoryRuntime.dispatch_force_refresh(socket, params)
-          _ -> EndpointInventoryRuntime.dispatch_device_query(socket, params)
-        end
-      else
-        EndpointInventoryRuntime.deny_query(socket)
-      end
-
-    {:noreply, socket}
-  end
-
-  def handle_event("endpoint_inventory_force_refresh", %{"endpoint_inventory_query" => params}, socket) do
-    {:noreply, EndpointInventoryRuntime.dispatch_force_refresh(socket, params)}
-  end
-
-  def handle_event("endpoint_inventory_cohort_query", %{"endpoint_inventory_cohort_query" => params}, socket) do
-    socket =
-      if EndpointInventoryRuntime.query_permitted?(socket) do
-        EndpointInventoryRuntime.dispatch_cohort_query(socket, params)
-      else
-        EndpointInventoryRuntime.deny_query(socket)
-      end
-
-    {:noreply, socket}
-  end
-
-  def handle_event("endpoint_inventory_package_filter", %{"endpoint_inventory_filter" => params}, socket) do
-    {:noreply, EndpointInventoryRuntime.apply_package_filter(socket, params)}
-  end
-
-  def handle_event("endpoint_inventory_package_page", %{"page" => page}, socket) do
-    {:noreply, EndpointInventoryRuntime.change_package_page(socket, page)}
+  def handle_event("software_" <> _ = event, params, socket) do
+    {:noreply, SoftwareRuntime.handle_event(event, params, socket)}
   end
 
   def handle_event("process_listeners_search", %{"search" => search}, socket) do
@@ -1801,22 +1663,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   end
 
   def handle_event("anomaly_findings_filter", _params, socket), do: {:noreply, socket}
-
-  def handle_event("endpoint_inventory_open_package", %{"ref" => ref}, socket) do
-    {:noreply, EndpointInventoryRuntime.open_package_detail(socket, ref)}
-  end
-
-  def handle_event("endpoint_inventory_close_package", _params, socket) do
-    {:noreply, EndpointInventoryRuntime.close_package_detail(socket)}
-  end
-
-  def handle_event("endpoint_inventory_open_match", %{"id" => id}, socket) do
-    {:noreply, EndpointInventoryRuntime.open_match_detail(socket, id)}
-  end
-
-  def handle_event("endpoint_inventory_close_match", _params, socket) do
-    {:noreply, EndpointInventoryRuntime.close_match_detail(socket)}
-  end
 
   def handle_event("open_anomaly_capacity_detail", %{"kind" => kind, "index" => raw_index}, socket) do
     with {index, ""} <- Integer.parse(raw_index),
