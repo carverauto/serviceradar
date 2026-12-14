@@ -366,6 +366,7 @@ func TestEndpointInventoryOversizedScanIsDroppedOnceAndMarkedFailed(t *testing.T
 	deferred := &edgev1.EndpointInventoryScanPayloadV1{}
 	require.NoError(t, gproto.Unmarshal(recordBody(t, records[0]), deferred))
 	require.Nil(t, deferred.GetSbom())
+	require.Nil(t, deferred.GetPackageDelta())
 	require.Equal(t, uint64(1), edgeDrops(loop, edgeProducerEndpointInventory, edgeDropInvalidRecord),
 		"the same unsendable payload must be counted once, not once per tick")
 

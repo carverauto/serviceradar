@@ -554,12 +554,12 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
   defp put_paths(evidence, paths),
     do: Map.put(evidence, "paths", paths |> Enum.uniq() |> Enum.sort())
 
-  # The canonical PURL, and so package_set_hash, reads only fields that every
-  # upload form carries: name, version, architecture, package manager and the raw
-  # PURL. Ecosystem is deliberately not an input. The CycloneDX anchor the
-  # producer uploads has no ecosystem, so a canonical form that read it would
-  # hash a `packages` payload or delta entry differently from the same package
-  # arriving as an SBOM component.
+  # The canonical PURL reads only fields that every upload form carries: name,
+  # version, architecture, package manager and the raw PURL (package_set_hash
+  # also hashes application-library paths). Ecosystem is deliberately not an
+  # input. The CycloneDX anchor the producer uploads has no ecosystem, so a
+  # canonical form that read it would hash a `packages` payload or delta entry
+  # differently from the same package arriving as an SBOM component.
   defp canonical_purl(package, package_manager, properties \\ %{}) do
     attrs = %{
       package_manager: package_manager,

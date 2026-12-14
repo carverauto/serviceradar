@@ -194,6 +194,58 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
              PackageSet.server_package_set_hash(current)
   end
 
+  test "diff_events keeps multiple installed versions and ignores path-only moves" do
+    base = [
+      normalized("example-lib", "1.0.0", manager: "npm", arch: "noarch", paths: ["/srv/one"]),
+      normalized("example-lib", "1.3.0", manager: "npm", arch: "noarch", paths: ["/srv/three"])
+    ]
+
+    moved_paths = [
+      normalized("example-lib", "1.0.0", manager: "npm", arch: "noarch", paths: ["/srv/four"]),
+      normalized("example-lib", "1.3.0", manager: "npm", arch: "noarch", paths: ["/srv/three"])
+    ]
+
+    assert PackageSet.diff_events(base, moved_paths) == []
+
+    upgraded_one = [
+      normalized("example-lib", "1.0.1", manager: "npm", arch: "noarch", paths: ["/srv/four"]),
+      normalized("example-lib", "1.3.0", manager: "npm", arch: "noarch", paths: ["/srv/three"])
+    ]
+
+    assert [
+             %{
+               event_type: "version_changed",
+               previous_package: %{version: "1.0.0"},
+               package: %{version: "1.0.1"}
+             }
+           ] = PackageSet.diff_events(moved_paths, upgraded_one)
+
+    added_third =
+      upgraded_one ++
+        [normalized("example-lib", "1.4.0", manager: "npm", arch: "noarch", paths: ["/srv/five"])]
+
+    assert [%{event_type: "added", package: %{version: "1.4.0"}}] =
+             PackageSet.diff_events(upgraded_one, added_third)
+
+    replaced_multiple = [
+      normalized("example-lib", "2.0.0", manager: "npm", arch: "noarch", paths: ["/srv/a"]),
+      normalized("example-lib", "2.1.0", manager: "npm", arch: "noarch", paths: ["/srv/b"])
+    ]
+
+    events = PackageSet.diff_events(base, replaced_multiple)
+
+    assert Enum.sort(
+             Enum.map(events, fn event ->
+               {event.event_type, (event[:package] || event[:previous_package]).version}
+             end)
+           ) == [
+             {"added", "2.0.0"},
+             {"added", "2.1.0"},
+             {"removed", "1.0.0"},
+             {"removed", "1.3.0"}
+           ]
+  end
+
   test "canonical persistence decodes encoded PURL components once" do
     version = "7:42.0~test1-0ubuntu99.7+fixture1"
 
