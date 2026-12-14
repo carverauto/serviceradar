@@ -665,7 +665,7 @@ impl ComponentCells {
         &self,
         gateway: &Position,
         obstacles: &EgressObstacles,
-        depth_targets: &[(u8, Vec<(u32, u32)>)],
+        depth_targets: &[DepthTargets],
     ) -> Option<(Cell, EgressScore)> {
         let mut best: Option<(EgressScore, u8, f64, Cell)> = None;
         for (offset, targets) in depth_targets {
@@ -828,13 +828,15 @@ fn compose_elk(tree: &[(usize, Option<usize>)]) -> Result<crate::elk_hierarchy::
     })
 }
 
+type DepthTargets = (u8, Vec<(u32, u32)>);
+
 fn egress_depth_targets(
     drawing: &crate::elk_hierarchy::Drawing,
     tree_len: usize,
     gateway_z: u8,
     finest: u8,
     anchored_indices: &[usize],
-) -> Result<Vec<(u8, Vec<(u32, u32)>)>, Error> {
+) -> Result<Vec<DepthTargets>, Error> {
     if anchored_indices.is_empty() {
         return Ok(Vec::new());
     }
