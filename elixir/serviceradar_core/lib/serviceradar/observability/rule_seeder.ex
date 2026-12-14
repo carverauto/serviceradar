@@ -382,9 +382,9 @@ defmodule ServiceRadar.Observability.RuleSeeder do
       %{
         name: "core_health_check_unhealthy",
         managed: true,
-        template_version: 1,
+        template_version: 2,
         description:
-          "Open one critical incident per core health check (for example the anomaly tripwires, the seasonal-baseline producer, edge agent spools and edge record dead letters) when it goes unhealthy, and clear it when the check recovers.",
+          "Open one critical incident per core health check (for example the anomaly tripwires, the seasonal-baseline producer, edge agent spools, edge record dead letters and overdue advisory feeds) when it goes unhealthy, and clear it when the check recovers.",
         priority: 30,
         enabled: true,
         signal: :event,
@@ -407,7 +407,7 @@ defmodule ServiceRadar.Observability.RuleSeeder do
           "message" => "Core health check {health.entity_id} is unhealthy ({health.reason})"
         },
         alert: %{
-          "title" => "Anomaly pipeline check unhealthy",
+          "title" => "Core health check unhealthy",
           "severity" => "critical"
         }
       },
