@@ -22,6 +22,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   alias ServiceRadar.Inventory.Availability.ExpiryWorker
   alias ServiceRadar.Inventory.Availability.PinSilenceWorker
   alias ServiceRadar.Inventory.Availability.ResolverWorker
+  alias ServiceRadar.Inventory.EndpointPackageSetBuildWorker
   alias ServiceRadar.Inventory.ExposureDeviceRefreshWorker
   alias ServiceRadar.Inventory.ExposureDimensionRefreshWorker
   alias ServiceRadar.Inventory.ExposurePublicationPrepareWorker
@@ -73,6 +74,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {"*/5 * * * *", RootSpanRatioWorker, queue: :maintenance},
       {"*/2 * * * *", ReapStalePeriodicJobsWorker, queue: :maintenance},
       {"17 * * * *", PruneStaleAgentsWorker, queue: :maintenance},
+      {"27 * * * *", EndpointPackageSetBuildWorker, queue: :maintenance},
       {"*/2 * * * *", RefreshLogsSeverityStatsWorker, queue: :maintenance},
       {"* * * * *", ExposureDeviceRefreshWorker, queue: :maintenance},
       {"* * * * *", ExposureSnapshotMaintenanceWorker, queue: :maintenance},

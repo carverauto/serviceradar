@@ -1,11 +1,12 @@
 defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
   @moduledoc """
-  Retention cleanup for historical endpoint inventory scans, SBOM artifacts and
-  resolved vulnerability records.
+  Retention cleanup for historical endpoint inventory scans, unused package sets,
+  SBOM artifacts and resolved vulnerability records.
   """
 
   alias Ecto.Adapters.SQL
   alias ServiceRadar.DataService.Client, as: DataServiceClient
+  alias ServiceRadar.Inventory.EndpointPackageSets
   alias ServiceRadar.Repo
   alias ServiceRadar.Sync.Client, as: SyncClient
 
@@ -34,6 +35,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
           eligible_scans: non_neg_integer(),
           deleted_scans: non_neg_integer(),
           deleted_packages: non_neg_integer(),
+          deleted_package_sets: non_neg_integer(),
           deleted_objects: non_neg_integer(),
           failed_objects: non_neg_integer(),
           dry_run: boolean(),
@@ -43,7 +45,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
   @doc """
   Deletes up to `:batch_size` non-current scans older than `:retention_days`,
   oldest first, with their package rows and every SBOM object no other scan
-  references.
+  references, and then the package sets that no scan refers to any more.
 
   The work runs `:scan_batch_size` scans at a time, and package rows are deleted
   `:package_batch_size` at a time before their scans, so no statement grows with
@@ -68,14 +70,17 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
       delete_object: Keyword.get(opts, :delete_object, &default_delete_object/2)
     }
 
-    with {:ok, summary} <- prune_pages(ctx, nil, empty_summary(dry_run?)) do
+    with {:ok, summary} <- prune_pages(ctx, nil, empty_summary(dry_run?)),
+         {:ok, deleted_sets} <- prune_package_sets(dry_run?) do
+      summary = %{summary | deleted_package_sets: deleted_sets}
       if summary.deleted_scans > 0, do: delete_orphaned_artifact_contents()
 
-      if summary.deleted_scans > 0 or summary.failed_objects > 0 do
+      if summary.deleted_scans > 0 or summary.failed_objects > 0 or deleted_sets > 0 do
         Logger.info("Endpoint inventory retention completed",
           scanned: summary.scanned,
           deleted_scans: summary.deleted_scans,
           deleted_packages: summary.deleted_packages,
+          deleted_package_sets: summary.deleted_package_sets,
           deleted_objects: summary.deleted_objects,
           failed_objects: summary.failed_objects,
           retention_days: retention_days,
@@ -170,12 +175,16 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetention do
     end
   end
 
+  defp prune_package_sets(true), do: {:ok, 0}
+  defp prune_package_sets(false), do: EndpointPackageSets.prune_unused()
+
   defp empty_summary(dry_run?) do
     %{
       scanned: 0,
       eligible_scans: 0,
       deleted_scans: 0,
       deleted_packages: 0,
+      deleted_package_sets: 0,
       deleted_objects: 0,
       failed_objects: 0,
       dry_run: dry_run?,
