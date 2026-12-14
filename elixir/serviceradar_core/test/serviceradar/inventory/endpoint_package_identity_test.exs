@@ -75,6 +75,30 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
              EndpointPackageIdentity.from_package(package, nil)
   end
 
+  # Source and version pairs as Ubuntu and Debian write them for signed images.
+  test "a signed kernel image belongs to the kernel source it was built from" do
+    for {namespace, release, purl_version, source, expected_source, expected_version} <- [
+          {"ubuntu", "noble", "6.8.0-99.99", "linux-signed", "linux", "6.8.0-99.99"},
+          {"ubuntu", "noble", "7.0.0-9.9~24.04.1", "linux-signed-hwe-7.0", "linux-hwe-7.0",
+           "7.0.0-9.9~24.04.1"},
+          {"debian", "bookworm", "6.1.999-1", "linux-signed-amd64&sourceversion=6.1.999%2B1",
+           "linux", "6.1.999-1"}
+        ] do
+      package = %{
+        purl:
+          "pkg:deb/#{namespace}/linux-image-fixture@#{purl_version}?arch=amd64&distro=#{release}&source=#{source}",
+        package_manager: "dpkg",
+        name: "linux-image-fixture"
+      }
+
+      assert %{
+               source_package: ^expected_source,
+               source_version: ^expected_version,
+               source_package_explicit: true
+             } = EndpointPackageIdentity.from_package(package, nil)
+    end
+  end
+
   # deb-control(5), "Source": the version is given in parentheses only when it
   # differs from the binary package's version.
   test "a deb source package without a version has the installed version" do

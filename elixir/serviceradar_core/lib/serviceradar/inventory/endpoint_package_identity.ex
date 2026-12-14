@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   @moduledoc false
 
+  alias ServiceRadar.Inventory.DebKernelPackage
   alias ServiceRadar.Inventory.PackageUrl
 
   @spec from_package(map(), map() | nil) :: map()
@@ -73,6 +74,13 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
           components.version
       end
 
+    {source_package, source_version} =
+      kernel_source(
+        components,
+        source_qualifier || binary_package,
+        source_version
+      )
+
     reconcile(
       %{
         package_type: components.type,
@@ -80,7 +88,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
         release: release,
         binary_package: binary_package,
         installed_version: components.version || value(package, :version),
-        source_package: source_qualifier || binary_package,
+        source_package: source_package,
         source_version: source_version,
         source_package_explicit: not is_nil(source_qualifier) or dpkg_record?(package, authority),
         architecture: Map.get(components.qualifiers, "arch") || value(package, :architecture),
@@ -91,6 +99,19 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
       os
     )
   end
+
+  # Security data lists a signed kernel image under the source it was built
+  # from. The signing package's own version is not comparable (Debian writes
+  # 6.1.140+1 for a 6.1.140-1 kernel); the image has the kernel's version.
+  defp kernel_source(%{type: "deb", version: version}, source_package, source_version) do
+    case DebKernelPackage.signed_from(source_package) do
+      {:ok, kernel_source} -> {kernel_source, version}
+      :error -> {source_package, source_version}
+    end
+  end
+
+  defp kernel_source(_components, source_package, source_version),
+    do: {source_package, source_version}
 
   defp manager_only(package) do
     %{
