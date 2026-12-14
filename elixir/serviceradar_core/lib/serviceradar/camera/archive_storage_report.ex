@@ -14,6 +14,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
   alias ServiceRadar.Camera.ArchiveRates
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.RecordingArchiveSettings
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Repo
 
   @history_days 30
@@ -27,33 +28,19 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
           removed_bytes: non_neg_integer()
         }
 
-  # Receipts outlive the copies they describe, so days before a deletion keep
-  # their uploads. Timestamps are stored in UTC without a zone.
-  @daily_sql """
-  WITH same_bucket AS (#{ArchiveCapacity.same_bucket_sql()}),
-  moved AS (
-    SELECT r.verified_at::date AS day, COALESCE(receipt.bytes, 0) AS added, 0::bigint AS removed
-    FROM platform.camera_nvr_archive_receipts AS r
-    #{ArchiveCapacity.receipt_bytes_sql()}
-    WHERE r.archive_binding_id IN (SELECT id FROM same_bucket)
-      AND r.verified_at >= $2::date
-    UNION ALL
-    SELECT c.archive_state_at::date, 0::bigint, COALESCE(receipt.bytes, c.media_bytes, 0)
+  @oldest_sql """
+  WITH same_storage AS (#{RecordingUsage.same_storage_sql()})
+  SELECT min(oldest.timeline_start_us)
+  FROM same_storage
+  CROSS JOIN LATERAL (
+    SELECT c.timeline_start_us
     FROM platform.camera_recording_catalog AS c
-    #{ArchiveCapacity.catalog_receipt_bytes_sql()}
-    WHERE c.archive_state = 'deleted'
-      AND c.archive_state_at >= $2::date
-      AND c.archive_binding_id IN (SELECT id FROM same_bucket)
-  ),
-  first_upload AS (
-    SELECT min(verified_at)::date AS day
-    FROM platform.camera_nvr_archive_receipts
-    WHERE archive_binding_id IN (SELECT id FROM same_bucket)
-  )
-  SELECT first_upload.day, moved.day, sum(added)::bigint, sum(removed)::bigint
-  FROM first_upload
-  LEFT JOIN moved ON true
-  GROUP BY first_upload.day, moved.day
+    WHERE c.archive_binding_id = same_storage.id
+      AND c.archive_state = 'verified'
+      AND c.local_state <> 'quarantined'
+    ORDER BY c.timeline_start_us
+    LIMIT 1
+  ) AS oldest
   """
 
   @doc "The report for the saved settings, for a user who may view recording settings."
@@ -66,7 +53,13 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
          {:ok, usage} <- ArchiveCapacity.usage(settings.active_archive_binding_id, now),
          {:ok, rates} <- ArchiveRates.load(settings, entitlement, usage, now),
          {:ok, policies} <- CameraRecordingPolicies.list_policies(opts),
-         {:ok, history} <- history(settings.active_archive_binding_id, DateTime.to_date(now)) do
+         {:ok, history} <-
+           history(
+             settings.active_archive_binding_id,
+             DateTime.to_date(now),
+             usage.stored_bytes
+           ),
+         {:ok, oldest} <- oldest_recorded_at(settings.active_archive_binding_id) do
       budget = ArchiveCapacity.budget(settings, entitlement) || %{}
 
       {:ok,
@@ -76,7 +69,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
          stored_bytes: usage.stored_bytes,
          pinned_bytes: usage.pinned_bytes,
          queued_bytes: usage.queued_bytes,
-         oldest_archived_at: oldest(usage.cameras),
+         oldest_recorded_at: oldest,
          limit_bytes: budget[:limit_bytes],
          policy: budget[:policy],
          object_retention_enforced?: overview.object_retention_enforced?,
@@ -214,34 +207,41 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
   end
 
   @doc """
-  Bytes uploaded to and removed from the binding's bucket on each of the last
-  #{@history_days} UTC days, and the day of its first upload, whatever its age.
+  Bytes uploaded to and removed from the binding's storage on each of the last
+  #{@history_days} UTC days, and the first of these days that counts in averages:
+  the first one with an upload, or the first of all when footage was stored before.
+
+  `stored_bytes` is what the storage holds now.
   """
-  @spec history(String.t() | nil, Date.t()) ::
+  @spec history(String.t() | nil, Date.t(), non_neg_integer()) ::
           {:ok, %{days: [day()], first_upload_on: Date.t() | nil}} | {:error, term()}
-  def history(nil, today), do: {:ok, %{days: fill_days([], today), first_upload_on: nil}}
+  def history(binding_id, today, stored_bytes) do
+    first_day = Date.add(today, 1 - @history_days)
 
-  def history(binding_id, today) do
-    with {:ok, %{rows: [[first_upload_on | _] | _] = rows}} <-
-           Repo.query(@daily_sql, [binding_id, first_day(today)]),
-         do: {:ok, %{days: fill_days(rows, today), first_upload_on: first_upload_on}}
-  end
+    with {:ok, moved} <- moved(binding_id, first_day, today) do
+      by_day = Map.new(moved, &{&1.date, &1})
 
-  defp fill_days(rows, today) do
-    by_day = Map.new(rows, fn [_first, day, added, removed] -> {day, {added, removed}} end)
+      days =
+        for date <- Date.range(first_day, today) do
+          day = Map.get(by_day, date, %{uploaded_bytes: 0, removed_bytes: 0})
+          %{date: date, added_bytes: day.uploaded_bytes, removed_bytes: day.removed_bytes}
+        end
 
-    for date <- Date.range(first_day(today), today) do
-      {added, removed} = Map.get(by_day, date, {0, 0})
-      %{date: date, added_bytes: added, removed_bytes: removed}
+      stored_before =
+        stored_bytes - Enum.sum_by(days, & &1.added_bytes) + Enum.sum_by(days, & &1.removed_bytes)
+
+      first = if stored_before > 0, do: hd(days), else: Enum.find(days, &(&1.added_bytes > 0))
+      {:ok, %{days: days, first_upload_on: first[:date]}}
     end
   end
 
-  defp first_day(today), do: Date.add(today, 1 - @history_days)
+  defp moved(nil, _from, _to), do: {:ok, []}
+  defp moved(binding_id, from, to), do: RecordingUsage.days(binding_id, from, to)
 
-  defp oldest(cameras) do
-    cameras
-    |> Enum.map(& &1.oldest_archived_at)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.min(DateTime, fn -> nil end)
+  defp oldest_recorded_at(nil), do: {:ok, nil}
+
+  defp oldest_recorded_at(binding_id) do
+    with {:ok, %{rows: [[start_us]]}} <- Repo.query(@oldest_sql, [binding_id]),
+         do: {:ok, start_us && DateTime.from_unix!(start_us, :microsecond)}
   end
 end

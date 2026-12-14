@@ -626,6 +626,7 @@ defmodule ServiceRadar.DeclarativeChecks.PostureEvaluators do
               not is_nil(sealed_at) and sealed_at >= ^cutoff
           )
           |> Ash.Query.select([:camera_source_id, :stream_profile_id])
+          |> Ash.Query.distinct([:camera_source_id, :stream_profile_id])
 
         with {:ok, rows} <- Ash.read(query, actor: @system_actor, domain: ServiceRadar.Camera) do
           pairs =
