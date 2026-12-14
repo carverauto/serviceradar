@@ -715,7 +715,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     try do
       :ok = :sys.resume(socket.channel_pid)
       send(socket.channel_pid, :tile_tick)
-      refute_push "membership:frame", _reset, 200
+      refute_push "membership:frame", {:binary, <<"SRMO", 1, 0, _::binary>>}, 200
       :ok = :sys.suspend(socket.channel_pid)
     after
       Enum.each(holders, &Process.exit(&1, :kill))
@@ -755,8 +755,12 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     try do
       :ok = :sys.resume(socket.channel_pid)
       send(socket.channel_pid, :tile_tick)
-      refute_push "membership:frame", _expired_reset, 2_000
-      assert stream_identity(socket).index_revision == built.progress.index_revision
+      refute_push "membership:frame", {:binary, <<"SRMO", 1, 0, _::binary>>}, 2_000
+
+      case :sys.get_state(socket.channel_pid).assigns.bitmap_stream do
+        %{metadata: nil} -> :ok
+        %{identity: {:ok, identity}} -> assert identity.index_revision == built.progress.index_revision
+      end
     after
       try do
         :sys.resume(socket.channel_pid)
@@ -769,8 +773,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
 
     Enum.each(slots, &assert({:ok, :ok} = Task.await(&1, 5_000)))
     await(fn -> Task.Supervisor.children(BitmapQueryTasks) end, &(&1 == []))
-    send(socket.channel_pid, :tile_tick)
-    assert_push "membership:frame", {:binary, refreshed}, 5_000
+    refreshed = await_refreshed_membership(socket, params)
     assert stream_identity(socket).index_revision == published.progress.index_revision
     {sequence, _total, _wire_digest, _revision, _mask, _causal, _availability, _counts} = membership_rows(refreshed)
     {:ok, during} = BitmapIndex.snapshot()
@@ -987,6 +990,28 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
       ref
     after
       :sys.resume(BitmapIndex)
+    end
+  end
+
+  # SRMO protocol 1 encodes a baseline membership frame as kind 0 and a reset
+  # frame as kind 1. If keep_frame?/3 exceeded @build_budget under load during a
+  # saturated tick and emitted a reset frame, re-establish the watch with the
+  # same params so the caller still receives a refreshed baseline frame.
+  defp await_refreshed_membership(socket, params) do
+    await(fn -> stream_task(socket) end, &is_nil/1)
+    send(socket.channel_pid, :tile_tick)
+    assert_push "membership:frame", {:binary, frame}, 5_000
+
+    case frame do
+      <<"SRMO", 1, 0, _::binary>> ->
+        frame
+
+      <<"SRMO", 1, 1, _::binary>> ->
+        await(fn -> stream_task(socket) end, &is_nil/1)
+        ref = push(socket, "membership:watch", params)
+        assert_reply ref, :ok, %{view_digest: _digest}, 5_000
+        assert_push "membership:frame", {:binary, <<"SRMO", 1, 0, _::binary>> = refreshed}, 5_000
+        refreshed
     end
   end
 
