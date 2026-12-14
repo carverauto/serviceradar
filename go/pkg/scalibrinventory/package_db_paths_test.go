@@ -68,6 +68,24 @@ func TestScanReportsPackagesOnceWhenAnOldDatabaseLocationIsALink(t *testing.T) {
 	requireScannedPackages(t, payload, "synth-apk")
 }
 
+// An absolute link in a mounted root points into that root, not at the scanning host.
+func TestScanFollowsAnAbsoluteDatabaseLinkInsideTheScanRoot(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "srv/synth-apk-db/installed"), "P:synth-apk\nV:1.2.3-r0\nA:x86_64\n\n")
+	for _, dir := range []string{"lib/apk", "var/lib/dpkg/status.d"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/srv/synth-apk-db", filepath.Join(root, "lib/apk/db")); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := runTestScan(t, func(cfg *Config) { cfg.ScanRoots = []string{root} })
+
+	requireScannedPackages(t, payload, "synth-apk")
+}
+
 func TestScanReadsThePackageDatabaseOfEveryScanRoot(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
 	writeTestFile(t, filepath.Join(first, "var/lib/dpkg/status"), dpkgStatus("first-pkg"))

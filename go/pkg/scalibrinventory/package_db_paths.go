@@ -25,6 +25,7 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/os/apk"
 	"github.com/google/osv-scalibr/extractor/filesystem/os/dpkg"
 	"github.com/google/osv-scalibr/extractor/filesystem/os/rpm"
+	scalibrfs "github.com/google/osv-scalibr/fs"
 )
 
 // packageDatabases lists, per OS package reader, every place under a scan root where
@@ -46,7 +47,7 @@ func packageDatabases() map[string][]string {
 // location to the new one, and reading both would report every package twice. When
 // root has no package database at all, every candidate is returned, so the readers
 // still run and report that they found nothing.
-func packageDatabasePaths(root string, extractors []scalibrfilesystem.Extractor) []string {
+func packageDatabasePaths(root *scalibrfs.ScanRoot, extractors []scalibrfilesystem.Extractor) []string {
 	databases := packageDatabases()
 
 	var (
@@ -62,10 +63,10 @@ func packageDatabasePaths(root string, extractors []scalibrfilesystem.Extractor)
 		}
 
 		for _, rel := range paths {
-			path := filepath.Join(root, filepath.FromSlash(rel))
+			path := filepath.Join(root.Path, filepath.FromSlash(rel))
 			candidates = append(candidates, path)
 
-			info, err := os.Stat(path)
+			info, err := root.FS.Stat(rel)
 			if err != nil || slices.ContainsFunc(seen, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
 				continue
 			}

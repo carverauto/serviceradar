@@ -575,7 +575,7 @@ func runScaLibrFilesystemScan(
 		statuses []*plugin.Status
 	)
 	for _, root := range scanRoots {
-		paths := packageDatabasePaths(root.Path, extractors)
+		paths := packageDatabasePaths(root, extractors)
 		rootCfg := cfg
 		if len(paths) > 0 {
 			// The limit is for the files a walk comes across. An RPM database can be
