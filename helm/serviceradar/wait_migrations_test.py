@@ -96,6 +96,16 @@ class WaitMigrationsTest(unittest.TestCase):
                     shutil.copy2(source, chart / name)
             tests = chart / "tests"
             tests.mkdir()
+            values_files = {}
+            for name, literal in (
+                ("pinned_number", PINNED), ("any_number", "0"), ("null", "null"),
+            ):
+                values_file = tests / f"{name}.yaml"
+                values_file.write_text(
+                    f"core:\n  migrations:\n    expectedVersion: {literal}\n",
+                    encoding="utf-8",
+                )
+                values_files[name] = [values_file.name]
             suite = {
                 "suite": "migration guard executable configuration",
                 "templates": [
@@ -109,6 +119,7 @@ class WaitMigrationsTest(unittest.TestCase):
                         "it": name,
                         "template": template,
                         "set": overrides,
+                        "values": values_files.get(name, []),
                         "documentSelector": {"path": "kind", "value": kind},
                         "asserts": [{"matchSnapshot": {
                             "path": "spec.template.spec.initContainers",
@@ -118,6 +129,10 @@ class WaitMigrationsTest(unittest.TestCase):
                         ("default", "templates/web.yaml", "Deployment", {}),
                         ("pinned", "templates/web.yaml", "Deployment", {"core.migrations.expectedVersion": PINNED}),
                         ("any", "templates/web.yaml", "Deployment", {"core.migrations.expectedVersion": "0"}),
+                        ("pinned_number", "templates/web.yaml", "Deployment", {}),
+                        ("any_number", "templates/web.yaml", "Deployment", {}),
+                        ("any_set_number", "templates/web.yaml", "Deployment", {"core.migrations.expectedVersion": 0}),
+                        ("null", "templates/web.yaml", "Deployment", {}),
                         ("core_default", "templates/core.yaml", "Deployment", {}),
                         ("migrations_job", "templates/core-migrations-job.yaml", "Job", {}),
                     )
@@ -147,6 +162,10 @@ class WaitMigrationsTest(unittest.TestCase):
                 ("default", "wait-migrations"),
                 ("pinned", "wait-migrations"),
                 ("any", "wait-migrations"),
+                ("pinned_number", "wait-migrations"),
+                ("any_number", "wait-migrations"),
+                ("any_set_number", "wait-migrations"),
+                ("null", "wait-migrations"),
                 ("core_default", "wait-migrations"),
                 ("migrations_job", "wait-for-cnpg"),
             ):
@@ -311,6 +330,20 @@ class WaitMigrationsTest(unittest.TestCase):
             with self.subTest(name, case="no ledger"):
                 self.assert_guard(name, None, shipped, 1, "schema_migrations unreadable")
 
+    def test_expected_version_renders_as_plain_digits_however_it_is_typed(self):
+        for name, expected in (
+            ("default", ""),
+            ("null", ""),
+            ("pinned", PINNED),
+            ("pinned_number", PINNED),
+            ("any", "0"),
+            ("any_number", "0"),
+            ("any_set_number", "0"),
+        ):
+            with self.subTest(name):
+                env = {entry["name"]: entry.get("value") for entry in self.rendered[name]["env"]}
+                self.assertEqual(env["MIGRATIONS_EXPECTED_VERSION"], expected)
+
     def test_explicit_version_and_unlisted_image_compare_the_newest_applied(self):
         pinned = int(PINNED)
         shipped = f"{pinned}\n{pinned + 1}\n"
@@ -318,6 +351,7 @@ class WaitMigrationsTest(unittest.TestCase):
             ("pinned", [pinned - 1], shipped, 1, "schema is stale"),
             ("pinned", [pinned], shipped, 0, "Migrations current"),
             ("any", [1], shipped, 0, "Migrations current"),
+            ("any_number", [1], shipped, 0, "Migrations current"),
             ("any", None, shipped, 1, "schema_migrations unreadable"),
             # A tools image that predates the list.
             ("default", [1], None, 0, "this image lists no migrations"),

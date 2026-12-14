@@ -969,6 +969,12 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
 {{- $cnpgClusterName := include "serviceradar.cnpgClusterName" . -}}
 {{- $coreVals := default (dict) .Values.core -}}
 {{- $migrationVals := default (dict) $coreVals.migrations -}}
+{{- $expectedVersion := $migrationVals.expectedVersion -}}
+{{- if kindIs "invalid" $expectedVersion -}}
+{{- $expectedVersion = "" -}}
+{{- else if kindIs "float64" $expectedVersion -}}
+{{- $expectedVersion = int64 $expectedVersion -}}
+{{- end -}}
 - name: wait-migrations
   image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-tools" "service" "tools") }}
   imagePullPolicy: {{ include "serviceradar.imagePullPolicy" . }}
@@ -976,7 +982,7 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
   command: ["/bin/sh", "-c"]
   env:
   - name: MIGRATIONS_EXPECTED_VERSION
-    value: {{ default "" $migrationVals.expectedVersion | quote }}
+    value: {{ $expectedVersion | toString | quote }}
   - name: MIGRATIONS_SHIPPED_FILE
     value: /usr/local/share/serviceradar/schema-migrations
   - name: CNPG_HOST
