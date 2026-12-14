@@ -44,6 +44,10 @@ func TestWindowsVersionNamesTheProductMicrosoftLists(t *testing.T) {
 			"pkg:windows/microsoft/windows-11-24h2@10.0.26100.1234",
 		},
 		{
+			"first windows 11 release", client("Windows 10 Pro", "21H2", "2009", 22000, 5),
+			"pkg:windows/microsoft/windows-11-21h2@10.0.22000.5",
+		},
+		{
 			"windows 10", client("Windows 10 Enterprise", "22H2", "2009", 19045, 99),
 			"pkg:windows/microsoft/windows-10-22h2@10.0.19045.99",
 		},

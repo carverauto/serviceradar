@@ -19,7 +19,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.MicrosoftUpdates do
       highest build counts.
     * A hotpatch brings a host to a lower build than the monthly update, with the
       same fixes. A host on hotpatches never reaches the monthly build, so the
-      hotpatch build counts.
+      hotpatch build counts. Of several hotpatches the highest build counts.
 
   A product that has no fixed build for a CVE is not decided. These are counted,
   not stored.
@@ -35,7 +35,8 @@ defmodule ServiceRadar.Inventory.DistroSecurity.MicrosoftUpdates do
   @other_products ~r/\AMariner\b/
 
   @client ~r/\AWindows (10|11) version (\w+)/i
-  @first_client ~r/\AWindows (10|11) for /
+  @first_windows_10 ~r/\AWindows 10 for /
+  @first_windows_11 ~r/\AWindows 11 for /
   @annual_server ~r/\AWindows Server, version (\w+)/i
   @annual_edition ~r/\AWindows Server \d{4}, (\w+) Edition\b/
   @server ~r/\AWindows Server (\d{4}(?: R2)?)(?: \(|\z)/
@@ -166,8 +167,11 @@ defmodule ServiceRadar.Inventory.DistroSecurity.MicrosoftUpdates do
         [_, number, version] = match
         "windows-#{number}-#{String.downcase(version)}"
 
-      match = Regex.run(@first_client, name) ->
-        "windows-#{Enum.at(match, 1)}"
+      name =~ @first_windows_10 ->
+        "windows-10"
+
+      name =~ @first_windows_11 ->
+        "windows-11-21h2"
 
       match = Regex.run(@annual_server, name) || Regex.run(@annual_edition, name) ->
         "windows-server-#{match |> Enum.at(1) |> String.downcase()}"
@@ -208,11 +212,10 @@ defmodule ServiceRadar.Inventory.DistroSecurity.MicrosoftUpdates do
   end
 
   defp fixed_build(builds) do
-    case Enum.group_by(builds, &elem(&1, 0), &elem(&1, 1)) do
-      %{hotpatch: hotpatches, update: updates} -> min(Enum.min(hotpatches), Enum.max(updates))
-      %{hotpatch: hotpatches} -> Enum.min(hotpatches)
-      %{update: updates} -> Enum.max(updates)
-    end
+    builds
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.map(fn {_kind, builds} -> Enum.max(builds) end)
+    |> Enum.min()
   end
 
   defp log_undecided(documents) do

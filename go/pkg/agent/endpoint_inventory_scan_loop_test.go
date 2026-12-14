@@ -50,8 +50,7 @@ func TestEndpointInventoryScanWritesTheSpoolOnceTheInventoryIsEnabled(t *testing
 
 	// The gateway names Linux package databases for every agent.
 	enabled := true
-	sources := []string{endpointinventory.PackageSourceDpkg}
-	profile := endpointinventory.RuntimeProfile{Enabled: &enabled, Sources: sources}
+	profile := endpointinventory.RuntimeProfile{Enabled: &enabled, Sources: []string{"dpkg"}}
 	if _, err := endpointinventory.WriteRuntimeProfile(status.ProfilePath, status.TmpDir, profile); err != nil {
 		t.Fatal(err)
 	}
@@ -67,10 +66,14 @@ func TestEndpointInventoryScanWritesTheSpoolOnceTheInventoryIsEnabled(t *testing
 	if err := json.Unmarshal(data, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if own := endpointinventory.PlatformSources(runtime.GOOS); own != nil {
-		sources = own
+	want := []string{"dpkg"}
+	switch runtime.GOOS {
+	case "darwin":
+		want = []string{"macos", "homebrew", "applications"}
+	case "windows":
+		want = []string{"windows"}
 	}
-	if !slices.Equal(payload.EnabledPlugins, sources) {
-		t.Fatalf("sources = %q, want %q", payload.EnabledPlugins, sources)
+	if !slices.Equal(payload.EnabledPlugins, want) {
+		t.Fatalf("sources = %q, want %q", payload.EnabledPlugins, want)
 	}
 }

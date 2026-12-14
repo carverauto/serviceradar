@@ -19,14 +19,11 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Rules.Apk do
   def affected(%{"ranges" => ranges}, installed, _package) do
     if Enum.all?([installed | Ranges.versions(ranges)], &match?({:ok, _}, Apk.parse(&1))) do
       ranges
+      |> Enum.reject(&(&1["fixed"] in @never_affected))
       |> Ranges.started(installed, &Apk.compare/2)
       |> Ranges.decide(installed, &Apk.compare/2)
-      |> never_affected()
     else
       :invalid_version
     end
   end
-
-  defp never_affected({:fixed, fix}) when fix in @never_affected, do: :not_affected
-  defp never_affected(outcome), do: outcome
 end

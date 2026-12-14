@@ -132,6 +132,20 @@ defmodule ServiceRadar.Inventory.DistroSecurity.MicrosoftUpdatesTest do
            ]
   end
 
+  test "both names of the first Windows 11 release are the one that the agent reports", %{
+    path: path
+  } do
+    for name <- [
+          "Windows 11 for x64-based Systems",
+          "Windows 11 version 21H2 for x64-based Systems"
+        ] do
+      update = {["1"], "10.0.22000.5", "Security Update"}
+      document = document([{"1", name}], [vulnerability("CVE-2099-10001", ["1"], [update])])
+
+      assert fixed(path, [document]) == %{{"windows-11-21h2", "CVE-2099-10001"} => "10.0.22000.5"}
+    end
+  end
+
   test "chooses the build that contains the whole fix", %{path: path} do
     product = "windows-11-24h2"
     products = [{"1", "Windows 11 Version 24H2 for x64-based Systems"}]
@@ -149,20 +163,28 @@ defmodule ServiceRadar.Inventory.DistroSecurity.MicrosoftUpdatesTest do
           {["1"], "10.0.26100.1000", "Security Update"},
           {["1"], "10.0.26100.990", "Security Hotpatch Update"}
         ]),
-        vulnerability("CVE-2099-10003", ["1"], [{["1"], "10.0.26100.9", "Security Update"}])
+        vulnerability("CVE-2099-10003", ["1"], [{["1"], "10.0.26100.9", "Security Update"}]),
+        vulnerability("CVE-2099-10004", ["1"], [
+          {["1"], "10.0.26100.990", "Security Hotpatch Update"}
+        ])
       ])
 
     # The fix of a later document replaces the one before it.
     second =
       documents.([
-        vulnerability("CVE-2099-10003", ["1"], [{["1"], "10.0.26100.1100", "Security Update"}])
+        vulnerability("CVE-2099-10003", ["1"], [{["1"], "10.0.26100.1100", "Security Update"}]),
+        vulnerability("CVE-2099-10004", ["1"], [
+          {["1"], "10.0.26100.1100", "Security Update"},
+          {["1"], "10.0.26100.1090", "Security Hotpatch Update"}
+        ])
       ])
 
     for order <- [[first, second], [second, first]] do
       assert fixed(path, order) == %{
                {product, "CVE-2099-10001"} => "10.0.26100.1000",
                {product, "CVE-2099-10002"} => "10.0.26100.990",
-               {product, "CVE-2099-10003"} => "10.0.26100.1100"
+               {product, "CVE-2099-10003"} => "10.0.26100.1100",
+               {product, "CVE-2099-10004"} => "10.0.26100.1090"
              }
     end
   end
