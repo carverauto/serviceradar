@@ -233,6 +233,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     refute Enum.any?(lines, &(&1.label == "Interface rate"))
   end
 
+  test "a threshold label shows its operator however the comparison is spelled" do
+    for {comparison, symbol} <- [
+          {"GT", ">"},
+          {"Gte", ">="},
+          {"LT", "<"},
+          {"LTE", "<="},
+          {"EQ", "="},
+          {:gte, ">="}
+        ] do
+      threshold = %{"comparison" => comparison, "value" => 50}
+      interface = %{"metrics_selected" => ["ifInErrors"], "metric_thresholds" => %{"ifInErrors" => threshold}}
+
+      assert [%{label: label}] = InterfaceData.interface_reference_lines(interface, nil)
+      assert label == "ifInErrors #{symbol} 50"
+    end
+  end
+
   test "favorite and section charts draw a threshold only while its own counter is collected" do
     threshold = %{"comparison" => "gt", "value" => 24}
 

@@ -1552,6 +1552,45 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert stored.() == []
     end
 
+    test "deselecting a counter that conflicts with a kept or moved one rejects the save", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:88"
+      _polled? = polled_host_port(id, uid, 88)
+      put_catalog(id, uid, [@out_errors | @error_catalog])
+      on = &%{metrics_enabled: true, metrics_selected: &1}
+      assert {:ok, _} = InterfaceSettings.upsert(id, uid, on.(["ifInErrors", "ifOutErrors"]), scope: scope)
+
+      rows =
+        "FROM platform.snmp_oid_configs WHERE snmp_target_id = (SELECT id FROM platform.snmp_targets WHERE host = $1)"
+
+      host = ["#{id}.example.test"]
+
+      Repo.query!(
+        "UPDATE platform.snmp_oid_configs SET oid = '.1.3.6.1.2.1.2.2.1.14.88', scale = 8 WHERE id IN (SELECT id #{rows} AND name LIKE 'ifOutErrors::%')",
+        host
+      )
+
+      stored = fn -> Repo.query!("SELECT id, name, oid, scale #{rows} ORDER BY id", host).rows end
+      conflicting = stored.()
+      assert length(conflicting) == 2
+
+      settled = [@out_errors | @error_catalog]
+      moved = [@out_errors, %{hd(@error_catalog) | "oid" => "1.3.6.1.2.1.2.2.1.15"}]
+      undiscovered = [@out_errors]
+
+      for catalog <- [settled, moved, undiscovered] do
+        put_catalog(id, uid, catalog)
+        assert {:error, error} = InterfaceSettings.upsert(id, uid, on.(["ifInErrors"]), scope: scope)
+        assert Exception.message(error) =~ "conflicting definitions"
+        assert stored.() == conflicting
+
+        assert {:ok, %{metrics_selected: ["ifInErrors", "ifOutErrors"]}} =
+                 InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      end
+    end
+
     test "a custom counter on the same OID rejects the save and keeps everything as it was", %{
       conn: conn,
       scope: scope,
@@ -3615,7 +3654,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       settings = %{
         metrics_enabled: true,
-        metric_thresholds: %{"ifInOctets" => %{"enabled" => true, "comparison" => "gt", "value" => "24"}}
+        metric_thresholds: %{"ifInOctets" => %{"enabled" => true, "comparison" => "GT", "value" => "24"}}
       }
 
       {:ok, _} = InterfaceSettings.upsert(device_uid, interface_uid, settings, scope: scope)
@@ -3647,7 +3686,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
                {"Outbound Traffic", "bytes_per_sec", 19.0}
              ]
 
-      assert has_element?(view, "[data-testid=timeseries-reference-line][data-reference-series=ifHCInOctets]")
+      line = "[data-testid=timeseries-reference-line][data-reference-series=ifHCInOctets]"
+      assert has_element?(view, line <> "[data-reference-label$=' > 24']")
       assert html =~ "Outbound Traffic"
     end
 

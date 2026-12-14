@@ -1258,6 +1258,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
     case compile_oids(target.oid_configs) do
       {:ok, []} ->
+        WarningLedger.forget(subject)
         {:ok, nil}
 
       {:ok, oids} ->

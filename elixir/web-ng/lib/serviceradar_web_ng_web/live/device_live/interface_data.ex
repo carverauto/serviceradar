@@ -732,7 +732,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   defp threshold_label(metric, config) do
-    comparison = config_value(config, :comparison)
+    comparison = config |> config_value(:comparison) |> to_string() |> String.downcase()
     value = config_value(config, :value)
 
     [metric, comparison_symbol(comparison), value]
@@ -767,15 +767,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp legacy_metric_name_for("utilization"), do: "ifInOctets"
   defp legacy_metric_name_for(other), do: to_string(other)
 
-  defp comparison_symbol(:gt), do: ">"
   defp comparison_symbol("gt"), do: ">"
-  defp comparison_symbol(:gte), do: ">="
   defp comparison_symbol("gte"), do: ">="
-  defp comparison_symbol(:lt), do: "<"
   defp comparison_symbol("lt"), do: "<"
-  defp comparison_symbol(:lte), do: "<="
   defp comparison_symbol("lte"), do: "<="
-  defp comparison_symbol(:eq), do: "="
   defp comparison_symbol("eq"), do: "="
   defp comparison_symbol(value), do: value
 

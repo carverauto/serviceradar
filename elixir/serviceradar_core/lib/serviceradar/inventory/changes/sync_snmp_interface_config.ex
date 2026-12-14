@@ -403,13 +403,8 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     retained = ((existing -- replaced) -- removed) ++ updated
     changes = Enum.map(removed, &{:destroy, &1}) ++ changes
 
-    replaced_oids = MapSet.new(replaced, &SNMPOIDConfig.canonical_oid(&1.oid))
-
-    sources =
-      Enum.filter(
-        existing -- Enum.reject(removed, desired?),
-        &(SNMPOIDConfig.canonical_oid(&1.oid) in replaced_oids)
-      )
+    kept_oids = MapSet.new(own -- removed, &SNMPOIDConfig.canonical_oid(&1.oid))
+    sources = Enum.filter(existing, &(SNMPOIDConfig.canonical_oid(&1.oid) in kept_oids))
 
     with false <- Enum.empty?(selected_oid_names(settings)),
          nil <- Enum.find(custom, desired?),

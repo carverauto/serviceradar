@@ -7,6 +7,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
   use ServiceRadar.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.AgentConfig.ConfigInvalidator
@@ -2457,6 +2459,50 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       assert compile.(with_template.(1.0))[device.uid] == [".1.3.6.1.2.1.2.2.1.10.1"]
       assert Map.keys(compile.(with_template.(8.0))) == [same.id]
       assert_received {:ambiguous_oid, _, %{profile_id: ^profile_id, target_id: nil}}
+    end
+
+    @tag :integration
+    test "a target's conflict is logged once, and again when it returns after its OIDs were removed",
+         %{actor: actor, gateway_id: gateway_id} do
+      profile = create_gateway_profile(gateway_id, actor)
+      host = ServiceRadar.TestSupport.unique_device_ip()
+      name = "Tuned #{gateway_id}"
+      target = explicit_target(profile, name, host, %{community: "public"}, actor)
+
+      add_conflict = fn ->
+        SNMPOIDConfig
+        |> Ash.Changeset.for_create(
+          :create,
+          %{snmp_target_id: target.id, oid: "1.3.6.1.2.1.1.3.0", name: "sysUpTime", scale: 8.0},
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+      end
+
+      logged? = fn ->
+        log =
+          capture_log(fn ->
+            assert {:ok, _config} =
+                     SNMPCompiler.compile_profile(profile, actor, agent_id: "agent-#{gateway_id}")
+          end)
+
+        log =~ name
+      end
+
+      add_conflict.()
+      assert logged?.()
+      refute logged?.()
+
+      target
+      |> Ash.load!(:oid_configs, actor: actor)
+      |> Map.fetch!(:oid_configs)
+      |> Enum.each(&Ash.destroy!(&1, actor: actor))
+
+      refute logged?.()
+
+      poll_uptime(target, actor)
+      add_conflict.()
+      assert logged?.()
     end
   end
 

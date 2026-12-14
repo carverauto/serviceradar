@@ -2041,6 +2041,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     comparison =
       config
       |> config_value(:comparison)
+      |> to_string()
+      |> String.downcase()
       |> comparison_symbol()
 
     value = config_value(config, :value)
