@@ -105,20 +105,13 @@ func (p *PushLoop) emitEndpointInventoryEdgeStatus(
 		return
 	}
 
-	claims := capability.GetProduction()
-	maxRows := min(
-		uint64(claims.GetMaxProjectedRowCount()),
-		claims.GetMaxProjectedWriteBytes()/edgerecord.EndpointInventoryProjectedWriteBytesPerRecord,
-	)
-	record, body, _, err := edgeBatchRecord(
-		protoScan,
-		capability,
-		edgerecord.EndpointInventoryScanRows(protoScan),
-		maxRows,
-		edgerecord.EndpointInventoryProjectedWriteBytesPerRecord,
-		errEndpointInventoryRecordTooLarge,
-		edgerecord.ValidateEndpointInventoryRecord,
-	)
+	record, body, err := endpointInventoryRecord(protoScan, capability)
+	if err != nil && protoScan.GetSbom() != nil && protoScan.GetPackageDelta() != nil {
+		// The bill of materials is complete without the delta, which only saves
+		// core work and can be as large again.
+		protoScan.PackageDelta = nil
+		record, body, err = endpointInventoryRecord(protoScan, capability)
+	}
 	if err != nil {
 		p.dropEdgeTelemetry(edgeProducerEndpointInventory, edgeDropInvalidRecord, 1)
 		p.logger.Warn().Err(err).Msg("Dropping endpoint inventory scan that cannot form an edge record")
@@ -135,6 +128,32 @@ func (p *PushLoop) emitEndpointInventoryEdgeStatus(
 	if !p.appendEndpointInventoryBuilt(built, now) {
 		p.endpointInventoryEdge.built = built
 	}
+}
+
+// endpointInventoryRecord builds the record of one scan. A scan is projected
+// from the record itself and never republished as one message, so only the
+// bounds of the record format apply: the list of packages compresses well, and
+// its encoded size is checked with the record.
+func endpointInventoryRecord(
+	scan *edgev1.EndpointInventoryScanPayloadV1,
+	capability *edgev1.EdgeSignedCapabilityV1,
+) (*edgev1.EdgeRecordV1, []byte, error) {
+	claims := capability.GetProduction()
+	record, body, _, err := edgeBatchRecordWithin(
+		edgerecord.MaxUncompressedBytes,
+		scan,
+		capability,
+		edgerecord.EndpointInventoryScanRows(scan),
+		min(
+			uint64(claims.GetMaxProjectedRowCount()),
+			claims.GetMaxProjectedWriteBytes()/edgerecord.EndpointInventoryProjectedWriteBytesPerRecord,
+		),
+		edgerecord.EndpointInventoryProjectedWriteBytesPerRecord,
+		errEndpointInventoryRecordTooLarge,
+		edgerecord.ValidateEndpointInventoryRecord,
+	)
+
+	return record, body, err
 }
 
 func (p *PushLoop) appendEndpointInventoryBuilt(built *endpointInventoryBuiltItem, now time.Time) bool {

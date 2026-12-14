@@ -284,8 +284,14 @@ defmodule ServiceRadar.Edge.Projectors.EndpointInventory do
       "properties",
       Enum.map(comp.properties || [], &sbom_property_map/1)
     )
+    |> DiscoveryCommon.put_present("evidence", sbom_evidence_map(comp.occurrence_locations))
     |> DiscoveryCommon.compact()
   end
+
+  defp sbom_evidence_map([]), do: nil
+
+  defp sbom_evidence_map(locations),
+    do: %{"occurrences" => Enum.map(locations, &%{"location" => &1})}
 
   defp sbom_property_map(%EndpointInventoryCycloneDXPropertyV1{} = prop) do
     %{
@@ -321,6 +327,7 @@ defmodule ServiceRadar.Edge.Projectors.EndpointInventory do
       "purl" => pkg.purl
     }
     |> DiscoveryCommon.put_present("cpes", pkg.cpes)
+    |> DiscoveryCommon.put_present("paths", pkg.paths)
     |> DiscoveryCommon.compact()
   end
 
@@ -335,6 +342,7 @@ defmodule ServiceRadar.Edge.Projectors.EndpointInventory do
       "previous_version" => chg.previous_version
     }
     |> DiscoveryCommon.put_present("cpes", chg.cpes)
+    |> DiscoveryCommon.put_present("paths", chg.paths)
     |> DiscoveryCommon.compact()
   end
 end

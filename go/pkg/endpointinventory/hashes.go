@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -45,6 +46,7 @@ type artifactHashComponentPayload struct {
 	PURL       string                 `json:"purl,omitempty"`
 	CPE        string                 `json:"cpe,omitempty"`
 	Properties []artifactHashProperty `json:"properties,omitempty"`
+	Paths      []string               `json:"paths,omitempty"`
 }
 
 type artifactHashProperty struct {
@@ -61,8 +63,9 @@ type artifactHashProperty struct {
 //
 // Core hashes the package set it reads back out of the uploaded CycloneDX
 // anchor, so the identity uses only fields BuildCycloneDX puts on the wire:
-// name, version, architecture, package manager and the raw PURL. Ecosystem is
-// not uploaded and is therefore not an input.
+// name, version, architecture, package manager, the raw PURL and the paths of an
+// application library. Ecosystem is not uploaded and is therefore not an input.
+// A package without paths hashes as it did before paths existed.
 //
 // Unlike core, an empty set still hashes (to the digest of the version byte);
 // core treats an empty set as having no hash and never compares it.
@@ -120,6 +123,7 @@ func canonicalArtifactComponents(components []CycloneDXComponent) []artifactHash
 			PURL:       strings.TrimSpace(component.PURL),
 			CPE:        strings.TrimSpace(component.CPE),
 			Properties: canonicalArtifactProperties(component.Properties),
+			Paths:      hashPaths(component.Locations()),
 		}
 		if payload.Name == "" {
 			continue
@@ -169,6 +173,7 @@ type packageHashIdentity struct {
 	Version        string
 	Architecture   string
 	PURLCanonical  string
+	Paths          []string
 }
 
 // hashLine renders the identity exactly as core does: fixed key order and Jason
@@ -186,6 +191,16 @@ func (identity packageHashIdentity) hashLine() string {
 	writeJasonString(&builder, identity.Architecture)
 	builder.WriteString(`,"purl_canonical":`)
 	writeJasonString(&builder, identity.PURLCanonical)
+	if len(identity.Paths) > 0 {
+		builder.WriteString(`,"paths":[`)
+		for index, path := range identity.Paths {
+			if index > 0 {
+				builder.WriteByte(',')
+			}
+			writeJasonString(&builder, path)
+		}
+		builder.WriteByte(']')
+	}
 	builder.WriteString(`}`)
 
 	return builder.String()
@@ -210,6 +225,7 @@ func packageSetIdentities(packages []Package) []packageHashIdentity {
 			Version:        pkg.Version,
 			Architecture:   pkg.Arch,
 			PURLCanonical:  canonicalPackagePURL(pkg),
+			Paths:          pkg.Paths,
 		}
 
 		key := identity.PURLCanonical
@@ -237,7 +253,20 @@ func normalizeHashPackage(pkg Package) Package {
 		Arch:    hashField(pkg.Arch),
 		Manager: hashField(pkg.Manager),
 		PURL:    hashField(pkg.PURL),
+		Paths:   hashPaths(pkg.Paths),
 	}
+}
+
+func hashPaths(raw []string) []string {
+	paths := make([]string, 0, len(raw))
+	for _, path := range raw {
+		if path = hashField(path); path != "" {
+			paths = append(paths, path)
+		}
+	}
+	sort.Strings(paths)
+
+	return slices.Compact(paths)
 }
 
 func hashField(value string) string {

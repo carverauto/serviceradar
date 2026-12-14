@@ -1207,6 +1207,117 @@
           "version": "0.4.1"
         }
       ]
+    },
+    {
+      "components": [
+        {
+          "evidence": {
+            "occurrences": [
+              {
+                "location": "/srv/two/node_modules/example-left-pad/package.json"
+              },
+              {
+                "location": " /srv/one/node_modules/example-left-pad/package.json "
+              },
+              {
+                "location": "/srv/two/node_modules/example-left-pad/package.json"
+              },
+              {
+                "location": " "
+              }
+            ]
+          },
+          "name": "example-left-pad",
+          "properties": [
+            {
+              "name": "serviceradar:package_manager",
+              "value": "npm"
+            }
+          ],
+          "purl": "pkg:npm/example-left-pad@1.0.0",
+          "type": "library",
+          "version": "1.0.0"
+        },
+        {
+          "evidence": {
+            "occurrences": [
+              {
+                "location": "/srv/caf\u00E9 & \"three\"/node_modules/example-left-pad/package.json"
+              }
+            ]
+          },
+          "name": "example-left-pad",
+          "properties": [
+            {
+              "name": "serviceradar:package_manager",
+              "value": "npm"
+            }
+          ],
+          "purl": "pkg:npm/example-left-pad@1.3.0",
+          "type": "library",
+          "version": "1.3.0"
+        },
+        {
+          "evidence": {
+            "occurrences": [
+              {
+                "location": " "
+              }
+            ]
+          },
+          "name": "example-requests",
+          "properties": [
+            {
+              "name": "serviceradar:package_manager",
+              "value": "pypi"
+            }
+          ],
+          "purl": "pkg:pypi/example-requests@2.0.0",
+          "type": "library",
+          "version": "2.0.0"
+        }
+      ],
+      "expected_hash": "4a087c3f8cd1193a2100f1d5d83e6e7b7fe76028e8123d45a2fcf0a9e46f9aed",
+      "expected_package_count": 3,
+      "expected_purls": [
+        "pkg:npm/example-left-pad@1.0.0",
+        "pkg:npm/example-left-pad@1.3.0",
+        "pkg:pypi/example-requests@2.0.0"
+      ],
+      "name": "library_paths",
+      "note": "The paths of an application library are part of the identity, sorted and without duplicates or blanks. A package without paths hashes as it did before paths existed. Two installed versions of one library are two packages.",
+      "packages": [
+        {
+          "manager": "npm",
+          "name": "example-left-pad",
+          "paths": [
+            "/srv/two/node_modules/example-left-pad/package.json",
+            " /srv/one/node_modules/example-left-pad/package.json ",
+            "/srv/two/node_modules/example-left-pad/package.json",
+            " "
+          ],
+          "purl": "pkg:npm/example-left-pad@1.0.0",
+          "version": "1.0.0"
+        },
+        {
+          "manager": "npm",
+          "name": "example-left-pad",
+          "paths": [
+            "/srv/caf\u00E9 & \"three\"/node_modules/example-left-pad/package.json"
+          ],
+          "purl": "pkg:npm/example-left-pad@1.3.0",
+          "version": "1.3.0"
+        },
+        {
+          "manager": "pypi",
+          "name": "example-requests",
+          "paths": [
+            " "
+          ],
+          "purl": "pkg:pypi/example-requests@2.0.0",
+          "version": "2.0.0"
+        }
+      ]
     }
   ],
   "description": "Shared package_set_hash (sha256-v1) vectors. Expected values were generated from the authoritative Elixir implementation (ServiceRadar.Inventory.EndpointInventoryPackageSet); go/pkg/endpointinventory and serviceradar_core both test against this file. Each case carries the packages and the CycloneDX components BuildCycloneDX uploads for them; core must hash both forms to expected_hash, and the Go producer must hash the packages to it and emit exactly those components. All data is invented. The empty set is deliberately absent: core treats it as no hash (nil) while the producer reports a digest, and core never compares the two.",

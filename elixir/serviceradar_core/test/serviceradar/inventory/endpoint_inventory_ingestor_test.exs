@@ -1535,6 +1535,106 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
     end
   end
 
+  # One statement takes 65,535 parameters, which about 3,400 packages use up.
+  test "stores a host with thousands of packages", %{actor: actor} do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-large-device-#{unique}")
+    agent_id = "endpoint-inventory-large-agent-#{unique}"
+    create_agent!(actor, agent_id, device.uid)
+
+    components =
+      for index <- 1..5_000,
+          do: package_component("library-#{unique}-#{index}", "1.0.0", "npm", "noarch")
+
+    assert {:ok, result} =
+             EndpointInventoryIngestor.ingest_report(
+               scan_payload(agent_id, "scan-large-#{unique}", components: components),
+               actor: actor,
+               upload_object: successful_upload(),
+               causal_signal_publisher: fn _subject, _payload -> :ok end
+             )
+
+    assert result.package_event_count == 5_000
+    assert package_row_count(agent_id) == 5_000
+    assert package_count_history_count(agent_id) == 5_000
+    assert current_package_host_count("library-#{unique}-4999", "1.0.0") == 1
+  end
+
+  test "keeps every installed version of a library with the places it was found at", %{
+    actor: actor
+  } do
+    unique = System.unique_integer([:positive])
+    library = "example-library-#{unique}"
+
+    agents =
+      for host <- 1..2 do
+        agent_id = "endpoint-inventory-versions-agent-#{unique}-#{host}"
+        device = create_device!(actor, "endpoint-inventory-versions-device-#{unique}-#{host}")
+        create_agent!(actor, agent_id, device.uid)
+        agent_id
+      end
+
+    [first_agent, second_agent] = agents
+
+    scan = fn agent_id, scan, libraries ->
+      components =
+        for {version, paths} <- libraries do
+          library
+          |> package_component(version, "npm", "noarch")
+          |> Map.put("evidence", %{"occurrences" => Enum.map(paths, &%{"location" => &1})})
+        end
+
+      assert {:ok, result} =
+               EndpointInventoryIngestor.ingest_report(
+                 scan_payload(agent_id, "scan-#{scan}-#{unique}", components: components),
+                 actor: actor,
+                 upload_object: successful_upload(),
+                 causal_signal_publisher: fn _subject, _payload -> :ok end
+               )
+
+      result
+    end
+
+    installed = fn agent_id ->
+      Repo.all(
+        from(
+          p in {"endpoint_inventory_packages", ServiceRadar.Inventory.EndpointInventoryPackage},
+          where: p.agent_id == ^agent_id and p.current,
+          order_by: p.version,
+          select: {p.version, p.evidence["paths"]}
+        ),
+        prefix: "platform"
+      )
+    end
+
+    both = [{"1.0.0", ["/srv/two", "/srv/one"]}, {"1.3.0", ["/srv/three"]}]
+    scan.(first_agent, "first", both)
+    scan.(second_agent, "other", both)
+
+    assert installed.(first_agent) == [
+             {"1.0.0", ["/srv/one", "/srv/two"]},
+             {"1.3.0", ["/srv/three"]}
+           ]
+
+    assert current_package_host_count(library, "1.0.0") == 2
+    assert current_package_host_count(library, "1.3.0") == 2
+
+    # A library that is found somewhere else is another package set, but no
+    # package was added to the host or removed from it.
+    moved = scan.(first_agent, "moved", [{"1.0.0", ["/srv/four"]}, {"1.3.0", ["/srv/three"]}])
+    assert moved.package_event_count == 0
+    assert installed.(first_agent) == [{"1.0.0", ["/srv/four"]}, {"1.3.0", ["/srv/three"]}]
+
+    scan.(first_agent, "updated", [{"1.0.1", ["/srv/four"]}, {"1.3.0", ["/srv/three"]}])
+
+    assert [%{event_type: "version_changed", previous_version: "1.0.0", new_version: "1.0.1"}] =
+             package_event_rows(first_agent, "scan-updated-#{unique}")
+
+    assert current_package_host_count(library, "1.0.0") == 1
+    assert current_package_host_count(library, "1.0.1") == 1
+    assert current_package_host_count(library, "1.3.0") == 2
+  end
+
   test "deduplicates content-addressed SBOM payloads across scan provenance rows", %{
     actor: actor
   } do

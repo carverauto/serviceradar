@@ -1,7 +1,10 @@
 defmodule ServiceRadar.Inventory.EndpointInventoryHistory do
   @moduledoc false
 
+  import Ecto.Query
+
   alias ServiceRadar.Events.SignalPublisher
+  alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.Inventory.EndpointInventoryPackageSet
   alias ServiceRadar.Inventory.EndpointInventoryPayload, as: Payload
   alias ServiceRadar.Repo
@@ -117,7 +120,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryHistory do
       end)
 
     {count, _rows} =
-      Repo.insert_all("endpoint_inventory_package_events", rows,
+      BulkInsert.insert_all("endpoint_inventory_package_events", rows,
         prefix: "platform",
         on_conflict: :nothing,
         conflict_target: [:scan_time, :event_id]
@@ -262,25 +265,34 @@ defmodule ServiceRadar.Inventory.EndpointInventoryHistory do
     |> Payload.compact_map()
   end
 
+  # A first scan changes the count of every package of the host, so the counts
+  # are updated by the set and not one by one.
   defp apply_current_count_changes([], _context), do: :ok
 
   defp apply_current_count_changes(package_events, context) do
-    package_events
-    |> Enum.flat_map(&package_count_changes/1)
-    |> Enum.each(fn {package, delta, event} ->
-      event_id = package_count_event_id(context, event, package, delta)
-      host_count = upsert_current_package_count(package, delta, context)
-      insert_package_count_history(package, delta, host_count, event_id, context)
-
-      package
-      |> Map.get(:cpes, [])
-      |> Enum.uniq()
-      |> Enum.reject(&Payload.blank?/1)
-      |> Enum.each(fn cpe ->
-        cpe_host_count = upsert_current_cpe_count(cpe, delta, context)
-        insert_cpe_count_history(cpe, delta, cpe_host_count, event_id, context)
+    changes =
+      package_events
+      |> Enum.flat_map(&package_count_changes/1)
+      |> Enum.map(fn {package, delta, event} ->
+        %{
+          package: package,
+          delta: delta,
+          event_id: package_count_event_id(context, event, package, delta),
+          coordinate_hash: EndpointInventoryPackageSet.coordinate_hash(package)
+        }
       end)
-    end)
+
+    package_counts = change_current_package_counts(changes, context)
+    insert_package_count_history(changes, package_counts, context)
+
+    cpe_changes =
+      for change <- changes,
+          cpe <- Enum.uniq(change.package.cpes || []),
+          not Payload.blank?(cpe),
+          do: %{cpe: cpe, delta: change.delta, event_id: change.event_id}
+
+    cpe_counts = change_current_cpe_counts(cpe_changes, context)
+    insert_cpe_count_history(cpe_changes, cpe_counts, context)
 
     :ok
   end
@@ -305,126 +317,187 @@ defmodule ServiceRadar.Inventory.EndpointInventoryHistory do
     [{previous_package, -1, event}, {package, 1, event}]
   end
 
-  defp upsert_current_package_count(package, delta, context) do
-    coordinate_hash = EndpointInventoryPackageSet.coordinate_hash(package)
+  defp change_current_package_counts(changes, context) do
+    packages = Map.new(changes, &{&1.coordinate_hash, &1.package})
 
-    %{rows: [[host_count]]} =
-      Repo.query!(
-        """
-        INSERT INTO platform.endpoint_inventory_current_package_counts (
-          coordinate_hash,
-          package_manager,
-          ecosystem,
-          name,
-          version,
-          architecture,
-          purl_canonical,
-          cpes,
-          host_count,
-          first_seen_at,
-          last_seen_at,
-          updated_at
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, GREATEST($9::integer, 0), $10, $10, $10)
-        ON CONFLICT (coordinate_hash) DO UPDATE SET
-          package_manager = EXCLUDED.package_manager,
-          ecosystem = EXCLUDED.ecosystem,
-          name = EXCLUDED.name,
-          version = EXCLUDED.version,
-          architecture = EXCLUDED.architecture,
-          purl_canonical = EXCLUDED.purl_canonical,
-          cpes = EXCLUDED.cpes,
-          host_count = GREATEST(0, endpoint_inventory_current_package_counts.host_count + $9::integer),
-          last_seen_at = $10,
-          updated_at = $10
-        RETURNING host_count
-        """,
-        [
-          coordinate_hash,
-          package.package_manager,
-          package.ecosystem,
-          package.name,
-          package.version,
-          package.architecture,
-          package.purl_canonical,
-          package.cpes || [],
-          delta,
-          context.now
-        ]
-      )
-
-    host_count
+    changes
+    |> Enum.map(&{&1.coordinate_hash, &1.delta})
+    |> change_current_counts(
+      "endpoint_inventory_current_package_counts",
+      :coordinate_hash,
+      fn coordinate_hash ->
+        packages
+        |> Map.fetch!(coordinate_hash)
+        |> Map.take([
+          :package_manager,
+          :ecosystem,
+          :name,
+          :version,
+          :architecture,
+          :purl_canonical
+        ])
+        |> Map.put(:cpes, Map.fetch!(packages, coordinate_hash).cpes || [])
+      end,
+      &from(c in &1, update: [set: [cpes: fragment("EXCLUDED.cpes")]]),
+      context.now
+    )
   end
 
-  defp insert_package_count_history(package, delta, host_count, event_id, context) do
-    Repo.insert_all(
-      "endpoint_inventory_package_count_history",
-      [
-        %{
-          scan_time: changed_scan_time(context),
-          event_id: event_id,
-          coordinate_hash: EndpointInventoryPackageSet.coordinate_hash(package),
+  defp change_current_cpe_counts(changes, context) do
+    changes
+    |> Enum.map(&{&1.cpe, &1.delta})
+    |> change_current_counts(
+      "endpoint_inventory_current_cpe_counts",
+      :cpe,
+      fn _cpe -> %{} end,
+      & &1,
+      context.now
+    )
+  end
+
+  # Returns the new count of every changed key. Scans of other hosts change the
+  # same rows, so missing rows are added with a count of 0 in key order, then all
+  # rows are locked in key order, and only locked rows are changed.
+  defp change_current_counts(changes, table, key, attributes, refresh, now) do
+    totals =
+      changes
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.map(fn {value, deltas} -> {value, Enum.sum(deltas)} end)
+      |> Enum.sort()
+
+    {increases, decreases} = Enum.split_with(totals, fn {_value, delta} -> delta >= 0 end)
+
+    rows =
+      Enum.map(increases, fn {value, delta} ->
+        value
+        |> attributes.()
+        |> Map.merge(%{
+          key => value,
+          host_count: delta,
+          first_seen_at: now,
+          last_seen_at: now,
+          updated_at: now
+        })
+      end)
+
+    BulkInsert.insert_all(table, Enum.map(rows, &%{&1 | host_count: 0}),
+      prefix: "platform",
+      on_conflict: :nothing,
+      conflict_target: [key]
+    )
+
+    locked = lock_current_counts(table, key, Enum.map(totals, &elem(&1, 0)))
+    decreases = Enum.filter(decreases, fn {value, _delta} -> MapSet.member?(locked, value) end)
+
+    table
+    |> increase_current_counts(key, rows, refresh, now)
+    |> Map.merge(decrease_current_counts(table, key, decreases, now))
+  end
+
+  defp lock_current_counts(table, key, values) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT #{key}
+        FROM platform.#{table}
+        WHERE #{key} = ANY($1::text[])
+        ORDER BY #{key} COLLATE "C"
+        FOR UPDATE
+        """,
+        [values]
+      )
+
+    MapSet.new(rows, fn [value] -> value end)
+  end
+
+  defp increase_current_counts(table, key, rows, refresh, now) do
+    {_count, counted} =
+      BulkInsert.insert_all(table, rows,
+        prefix: "platform",
+        on_conflict:
+          table
+          |> from(
+            as: :current,
+            update: [
+              set: [
+                host_count: fragment("? + EXCLUDED.host_count", as(:current).host_count),
+                last_seen_at: ^now,
+                updated_at: ^now
+              ]
+            ]
+          )
+          |> refresh.(),
+        conflict_target: [key],
+        returning: [key, :host_count]
+      )
+
+    Map.new(counted, &{Map.fetch!(&1, key), &1.host_count})
+  end
+
+  defp decrease_current_counts(_table, _key, [], _now), do: %{}
+
+  defp decrease_current_counts(table, key, decreases, now) do
+    {values, deltas} = Enum.unzip(decreases)
+
+    %{rows: rows} =
+      Repo.query!(
+        """
+        UPDATE platform.#{table} AS current
+        SET host_count = GREATEST(0, current.host_count + change.delta),
+            last_seen_at = $3,
+            updated_at = $3
+        FROM unnest($1::text[], $2::integer[]) AS change (value, delta)
+        WHERE current.#{key} = change.value
+        RETURNING current.#{key}, current.host_count
+        """,
+        [values, deltas, now]
+      )
+
+    Map.new(rows, fn [value, host_count] -> {value, host_count} end)
+  end
+
+  defp insert_package_count_history(changes, counts, context) do
+    rows =
+      Enum.map(changes, fn %{package: package} = change ->
+        context
+        |> count_history_row(change, Map.get(counts, change.coordinate_hash, 0))
+        |> Map.merge(%{
+          coordinate_hash: change.coordinate_hash,
           package_manager: package.package_manager,
           ecosystem: package.ecosystem,
           name: package.name,
           version: package.version,
           architecture: package.architecture,
           purl_canonical: package.purl_canonical,
-          cpes: package.cpes || [],
-          host_count: host_count,
-          count_delta: delta,
-          agent_id: context.agent_id,
-          device_uid: context.device_uid,
-          scan_id: context.scan_id,
-          inserted_at: context.now
-        }
-      ],
-      prefix: "platform"
-    )
+          cpes: package.cpes || []
+        })
+      end)
+
+    BulkInsert.insert_all("endpoint_inventory_package_count_history", rows, prefix: "platform")
   end
 
-  defp upsert_current_cpe_count(cpe, delta, context) do
-    %{rows: [[host_count]]} =
-      Repo.query!(
-        """
-        INSERT INTO platform.endpoint_inventory_current_cpe_counts (
-          cpe,
-          host_count,
-          first_seen_at,
-          last_seen_at,
-          updated_at
-        )
-        VALUES ($1, GREATEST($2::integer, 0), $3, $3, $3)
-        ON CONFLICT (cpe) DO UPDATE SET
-          host_count = GREATEST(0, endpoint_inventory_current_cpe_counts.host_count + $2::integer),
-          last_seen_at = $3,
-          updated_at = $3
-        RETURNING host_count
-        """,
-        [cpe, delta, context.now]
-      )
+  defp insert_cpe_count_history(changes, counts, context) do
+    rows =
+      Enum.map(changes, fn change ->
+        context
+        |> count_history_row(change, Map.get(counts, change.cpe, 0))
+        |> Map.put(:cpe, change.cpe)
+      end)
 
-    host_count
+    BulkInsert.insert_all("endpoint_inventory_cpe_count_history", rows, prefix: "platform")
   end
 
-  defp insert_cpe_count_history(cpe, delta, host_count, event_id, context) do
-    Repo.insert_all(
-      "endpoint_inventory_cpe_count_history",
-      [
-        %{
-          scan_time: changed_scan_time(context),
-          event_id: event_id,
-          cpe: cpe,
-          host_count: host_count,
-          count_delta: delta,
-          agent_id: context.agent_id,
-          device_uid: context.device_uid,
-          scan_id: context.scan_id,
-          inserted_at: context.now
-        }
-      ],
-      prefix: "platform"
-    )
+  defp count_history_row(context, change, host_count) do
+    %{
+      scan_time: changed_scan_time(context),
+      event_id: change.event_id,
+      host_count: host_count,
+      count_delta: change.delta,
+      agent_id: context.agent_id,
+      device_uid: context.device_uid,
+      scan_id: context.scan_id,
+      inserted_at: context.now
+    }
   end
 
   defp package_event_id(context, event_type, coordinate_hash) do

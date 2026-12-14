@@ -18,6 +18,7 @@ package endpointinventory
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -28,16 +29,24 @@ func pkg(name, version string) Package {
 	return Package{Name: name, Version: version, Arch: "amd64", Manager: PackageSourceDpkg}
 }
 
+func library(paths ...string) Package {
+	return Package{Name: "example-left-pad", Version: "1.0.0", Manager: "npm", Paths: paths}
+}
+
 func TestComputePackageSetDeltaAddRemoveChange(t *testing.T) {
 	previous := []Package{
 		pkg("bash", "5.1"),
 		pkg(deltaTestPkgCurl, "7.80"),
 		pkg("openssl", "3.0"),
+		pkg("linux-image", "6.1.1"),
+		library("/srv/one"),
 	}
 	current := []Package{
-		pkg("bash", "5.1"),            // unchanged
-		pkg(deltaTestPkgCurl, "7.81"), // changed (version bump)
-		pkg("nginx", "1.24"),          // added
+		pkg("bash", "5.1"),              // unchanged
+		pkg(deltaTestPkgCurl, "7.81"),   // takes the place of 7.80
+		pkg("linux-image", "6.1.1"),     // unchanged
+		pkg("linux-image", "6.1.2"),     // installed next to 6.1.1
+		library("/srv/one", "/srv/two"), // also found elsewhere
 		// openssl removed
 	}
 
@@ -46,17 +55,17 @@ func TestComputePackageSetDeltaAddRemoveChange(t *testing.T) {
 	if delta.BasePackageSetHash != "base" || delta.TargetPackageSetHash != "target" {
 		t.Fatalf("unexpected hashes: %#v", delta)
 	}
-	if len(delta.Added) != 1 || delta.Added[0].Name != "nginx" {
-		t.Fatalf("added = %#v, want [nginx]", delta.Added)
+	added := []Package{pkg(deltaTestPkgCurl, "7.81"), pkg("linux-image", "6.1.2")}
+	if !reflect.DeepEqual(delta.Added, added) {
+		t.Fatalf("added = %#v, want %#v", delta.Added, added)
 	}
-	if len(delta.Removed) != 1 || delta.Removed[0].Name != "openssl" {
-		t.Fatalf("removed = %#v, want [openssl]", delta.Removed)
+	removed := []Package{pkg(deltaTestPkgCurl, "7.80"), pkg("openssl", "3.0")}
+	if !reflect.DeepEqual(delta.Removed, removed) {
+		t.Fatalf("removed = %#v, want %#v", delta.Removed, removed)
 	}
-	if len(delta.Changed) != 1 || delta.Changed[0].Name != deltaTestPkgCurl {
-		t.Fatalf("changed = %#v, want [curl]", delta.Changed)
-	}
-	if delta.Changed[0].PreviousVersion != "7.80" || delta.Changed[0].Version != "7.81" {
-		t.Fatalf("changed curl versions = %q -> %q", delta.Changed[0].PreviousVersion, delta.Changed[0].Version)
+	changed := []Package{library("/srv/one", "/srv/two")}
+	if !reflect.DeepEqual(delta.Changed, changed) {
+		t.Fatalf("changed = %#v, want %#v", delta.Changed, changed)
 	}
 }
 
