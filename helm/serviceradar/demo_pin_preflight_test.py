@@ -490,6 +490,103 @@ class DemoPinPreflightTest(unittest.TestCase):
                 },
             )
 
+    def test_equal_schema_preserves_guard_pin_presence(self):
+        version = "20261211160000"
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as tmp:
+            root = Path(tmp)
+            trees = {
+                (role, pin): _write_tree(
+                    root / f"{role}-{pin}",
+                    chart_expected_version=version,
+                    migration_versions=[version],
+                    argocd_params=_base_params(expected_version_pin=pin, digests=digests),
+                )
+                for role, digests in (("base", None), ("pr", {"core": CORE_DIGEST}))
+                for pin in (None, version)
+            }
+            receipt = _make_receipt()
+
+            for label, base_pin, pr_pin in (("cleared", version, None), ("added", None, version)):
+                with self.subTest(label), self.assertRaisesRegex(
+                    preflight.PreflightError, "guard unchanged"
+                ):
+                    self._run(
+                        reviewed_dir=trees["base", None],
+                        base_dir=trees["base", base_pin],
+                        pr_dir=trees["pr", pr_pin],
+                        receipt=receipt,
+                    )
+
+            summary = self._run(
+                reviewed_dir=trees["base", None],
+                base_dir=trees["base", version],
+                pr_dir=trees["pr", version],
+                receipt=receipt,
+            )
+            self.assertEqual(summary["pr_guard_source"], "pin")
+            self.assertEqual(summary["pr_effective_guard"], version)
+
+    def test_argocd_source_rejects_overrides_outside_helm_parameters(self):
+        version = "20261211160000"
+        params = _base_params(digests={"core": CORE_DIGEST})
+        cases = {
+            "values": ({"helm": {"parameters": params, "values": "core: {}"}}, "helm.values"),
+            "values-object": (
+                {"helm": {"parameters": params, "valuesObject": {"core": {"replicas": 7}}}},
+                "helm.valuesObject",
+            ),
+            "value-files": (
+                {"helm": {"parameters": params, "valueFiles": ["other.yaml"]}},
+                "helm.valueFiles",
+            ),
+            "file-parameters": (
+                {"helm": {"parameters": params, "fileParameters": []}},
+                "helm.fileParameters",
+            ),
+            "top-level": ({"helm": {"parameters": params}, "kustomize": {}}, "kustomize"),
+            "root-list": ([], "must be a YAML mapping"),
+            "helm-list": ({"helm": []}, "must be a YAML mapping"),
+            "helm-string": ({"helm": "parameters"}, "must be a YAML mapping"),
+        }
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as tmp:
+            root = Path(tmp)
+            base = _write_tree(
+                root / "base",
+                chart_expected_version=version,
+                migration_versions=[version],
+                argocd_params=_base_params(),
+            )
+            pr = _write_tree(
+                root / "pr",
+                chart_expected_version=version,
+                migration_versions=[version],
+                argocd_params=params,
+            )
+            for label, (content, message) in cases.items():
+                with self.subTest(label):
+                    (pr / preflight.ARGOCD_SOURCE_REL).write_text(
+                        yaml.safe_dump(content), encoding="utf-8"
+                    )
+                    with self.assertRaisesRegex(preflight.PreflightError, message):
+                        self._run(reviewed_dir=base, base_dir=base, pr_dir=pr, receipt=_make_receipt())
+
+    def test_chart_values_reject_non_mapping_nodes(self):
+        version = "20261211160000"
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as tmp:
+            tree = _write_tree(
+                Path(tmp) / "tree",
+                chart_expected_version=version,
+                migration_versions=[version],
+                argocd_params=_base_params(digests={"core": CORE_DIGEST}),
+            )
+            for content in (["core"], {"core": "migrations"}, {"core": {"migrations": [version]}}):
+                with self.subTest(content=content):
+                    (tree / preflight.VALUES_REL).write_text(
+                        yaml.safe_dump(content), encoding="utf-8"
+                    )
+                    with self.assertRaisesRegex(preflight.PreflightError, "must be a YAML mapping"):
+                        self._run(reviewed_dir=tree, base_dir=tree, pr_dir=tree, receipt=_make_receipt())
+
     def test_chart_values_forcestring_and_demo_overlay_invariants(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as tmp:
             root = Path(tmp)
@@ -689,6 +786,8 @@ class DemoPinPreflightTest(unittest.TestCase):
                 GIT_AUTHOR_EMAIL="synthetic@example.test",
                 GIT_COMMITTER_NAME="Synthetic Test",
                 GIT_COMMITTER_EMAIL="synthetic@example.test",
+                GIT_CONFIG_NOSYSTEM="1",
+                GIT_CONFIG_GLOBAL="/dev/null",
             )
             subprocess.run(["git", "init", "-b", "demo/prod-release", str(repo)], check=True, env=env, capture_output=True)
 

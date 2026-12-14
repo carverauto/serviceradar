@@ -248,9 +248,17 @@ def newest_migration_version(source: TreeSource) -> str:
     return versions[-1]
 
 
+def require_mapping(node: Any, label: str) -> dict[str, Any]:
+    if not isinstance(node, dict):
+        raise PreflightError(f"{label} must be a YAML mapping, got {type(node).__name__}")
+    return node
+
+
 def chart_expected_version(source: TreeSource) -> str:
-    values = yaml.safe_load(source.read_text(VALUES_REL)) or {}
-    expected = (((values.get("core") or {}).get("migrations") or {}).get("expectedVersion"))
+    values = require_mapping(yaml.safe_load(source.read_text(VALUES_REL)), str(VALUES_REL))
+    core = require_mapping(values.get("core"), f"{VALUES_REL} core")
+    migrations = require_mapping(core.get("migrations"), f"{VALUES_REL} core.migrations")
+    expected = migrations.get("expectedVersion")
     if not isinstance(expected, str) or not VERSION_RE.fullmatch(expected):
         raise PreflightError(
             f"{VALUES_REL} core.migrations.expectedVersion must be a 14-digit string, got {expected!r}"
@@ -259,8 +267,18 @@ def chart_expected_version(source: TreeSource) -> str:
 
 
 def parse_argocd_parameters(source: TreeSource) -> dict[str, dict[str, Any]]:
-    raw = yaml.safe_load(source.read_text(ARGOCD_SOURCE_REL)) or {}
-    params = (raw.get("helm") or {}).get("parameters")
+    raw = require_mapping(
+        yaml.safe_load(source.read_text(ARGOCD_SOURCE_REL)), str(ARGOCD_SOURCE_REL)
+    )
+    helm = require_mapping(raw.get("helm"), f"{ARGOCD_SOURCE_REL} helm")
+    unsupported = [str(key) for key in raw if key != "helm"]
+    unsupported += [f"helm.{key}" for key in helm if key != "parameters"]
+    if unsupported:
+        raise PreflightError(
+            f"{ARGOCD_SOURCE_REL} may only set helm.parameters; "
+            f"unsupported keys: {sorted(unsupported)}"
+        )
+    params = helm.get("parameters")
     if not isinstance(params, list):
         raise PreflightError(f"{ARGOCD_SOURCE_REL} missing helm.parameters list")
     parsed: dict[str, dict[str, Any]] = {}
@@ -505,6 +523,11 @@ def run_preflight(
             raise PreflightError(
                 f"pin PR effective migration guard {pr_effective} must match reviewed version "
                 f"{reviewed_version}"
+            )
+        if pr_guard_source != base_guard_source:
+            raise PreflightError(
+                "pin PR must leave the core.migrations.expectedVersion guard unchanged when the "
+                f"schema version does not advance ({base_guard_source} -> {pr_guard_source})"
             )
         if pr_guard_source == "pin":
             require_forcestring_true(
