@@ -168,6 +168,31 @@ defmodule ServiceRadarWebNG.Topology.WorldDetailsTest do
     assert relation.target_if_name == "0/8"
     assert relation.target_if_index == 8
     assert relation.speed_bps == nil
+
+    relation_params = %{
+      "kind" => "relation",
+      "id" => "invented-uplink-1",
+      "layout_version" => @version,
+      "generation" => "1"
+    }
+
+    assert {:ok, %{content: %{details: %{relation: rel_detail}}}} =
+             WorldDetails.fetch(nil, relation_params)
+
+    assert rel_detail.topology_class == "backbone"
+    assert rel_detail.evidence_class == "direct-physical"
+    assert rel_detail.source_if_name == "eth10"
+    assert rel_detail.target_if_name == "0/8"
+    assert rel_detail.speed_bps == nil
+
+    # Verify non-nil scope exercises the Ash interface query path and degrades cleanly without Repo.
+    scope =
+      ServiceRadarWebNG.Accounts.Scope.for_user(ServiceRadar.Actors.SystemActor.system(:world_details_test))
+
+    assert {:ok, %{content: %{details: %{bundle: scoped_bundle}}}} =
+             WorldDetails.fetch(scope, params)
+
+    assert [%{id: "invented-uplink-1", speed_bps: nil}] = scoped_bundle.relations
   end
 
   defp interface_world do

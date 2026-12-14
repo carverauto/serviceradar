@@ -251,7 +251,11 @@ describe("world atlas edge hover tooltip and connection panel", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(resolve => {respond = resolve})))
     const setTooltip = vi.fn()
     const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
-    renderer.deck = {tooltip: {setTooltip}, setProps() {}, finalize() {}}
+    renderer.deck = {
+      widgetManager: {getWidgets: () => [{id: "default-tooltip", setTooltip}], getCanvasBounds: () => ({x: 0, y: 0})},
+      setProps() {},
+      finalize() {},
+    }
     vi.spyOn(renderer, "render").mockImplementation(() => {})
     vi.spyOn(renderer, "scheduleLocationUpdate").mockImplementation(() => {})
 
@@ -297,7 +301,10 @@ describe("world atlas edge hover tooltip and connection panel", () => {
 
     const setTooltip = vi.fn()
     const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
-    renderer.deck = {tooltip: {setTooltip}, finalize() {}}
+    renderer.deck = {
+      widgetManager: {getWidgets: () => [{id: "default-tooltip", setTooltip}], getCanvasBounds: () => ({x: 0, y: 0})},
+      finalize() {},
+    }
 
     // Hovering off before debounce expires cancels the request.
     renderer.worldTooltip({object: edge, sourceTile: {content: geometry}, x: 10, y: 20})

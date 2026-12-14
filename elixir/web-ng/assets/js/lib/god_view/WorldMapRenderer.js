@@ -791,6 +791,16 @@ export default class WorldMapRenderer {
     this.activeHoverEdge = null
   }
 
+  updateActiveTooltip(tooltip, info) {
+    const widgetManager = this.deck?.widgetManager
+    const widget = widgetManager?.getWidgets?.().find(
+      item => item?.id === "default-tooltip" && typeof item.setTooltip === "function",
+    )
+    if (!widget) return
+    const bounds = widgetManager?.getCanvasBounds?.(info?.viewport)
+    widget.setTooltip(tooltip, (info?.x || 0) + (bounds?.x || 0), (info?.y || 0) + (bounds?.y || 0))
+  }
+
   scheduleEdgeHoverDetail(cacheKey, info) {
     if (this.activeHoverEdge?.cacheKey === cacheKey && (this.hoverDetailTimer || this.hoverDetailRequest)) {
       this.activeHoverEdge = {cacheKey, info}
@@ -827,7 +837,7 @@ export default class WorldMapRenderer {
             horizonData: this.horizonEgressEnabled ? this.horizonEgressData : null,
             detail: result.details,
           })
-          this.deck?.tooltip?.setTooltip?.(updated, activeInfo.x, activeInfo.y)
+          this.updateActiveTooltip(updated, activeInfo)
         })
         .catch(() => {})
         .finally(() => {
