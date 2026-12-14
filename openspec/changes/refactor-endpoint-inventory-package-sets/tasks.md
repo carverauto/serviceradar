@@ -2,11 +2,11 @@
 
 ## 1. Package sets
 
-- [ ] 1.1 Add the package ordinal and descriptive fields to the catalog, `endpoint_package_sets` and the reference on the scan
-- [ ] 1.2 Store full lists and change reports as sets; a known set writes no package
+- [x] 1.1 Add the package ordinal and descriptive fields to the catalog, `endpoint_package_sets` and the reference on the scan
+- [x] 1.2 Store full lists and change reports as sets; a known set writes no package
 - [ ] 1.3 Update the current package and CPE counts from the added and removed ordinals
-- [ ] 1.4 Build the sets of existing scans in a background job
-- [ ] 1.5 Move device merge, retention and the CDC table list to sets
+- [x] 1.4 Build the sets of existing scans in a background job
+- [x] 1.5 Move device merge, retention and the CDC table list to sets
 
 ## 2. Package verdicts
 
