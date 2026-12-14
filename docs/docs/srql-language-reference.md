@@ -431,8 +431,8 @@ fields; using a field that the entity does not support returns an
 | `otel_services` | — | Catalog of OTel `service.name` values that reported logs, traces or metrics (not monitored service checks; see `services`). Requires at least one of `observability.logs.view`, `observability.traces.view`, `observability.metrics.view`. |
 | `composite_results` | `composite_check_results`, `composite_verdicts` | Composite-check evaluations. Row queries return per-device verdicts; `stats:count()` groups by check / verdict / vantage (`input_*`). |
 | `endpoint_packages` | `endpoint_package`, `packages`, `endpoint_inventory` | Current and historical endpoint software inventory (installed packages, CPE arrays) |
-| `vulnerability_advisories` | `advisories`, `cves`, `vulnerability_advisory` | NVD/KEV advisory catalog. Default `current:true`. |
-| `advisory_coordinates` | `advisory_cpes`, `cpe_coordinates` | Per-advisory CPE/PURL rows with version bounds. Not an alias of `cpes`. |
+| `vulnerability_advisories` | `advisories`, `cves`, `vulnerability_advisory` | Advisory catalog of earlier releases. It is no longer updated. Default `current:true`. |
+| `advisory_coordinates` | `advisory_cpes`, `cpe_coordinates` | Per-advisory CPE/PURL rows with version bounds, from earlier releases. They are no longer updated. Not an alias of `cpes`. |
 | `endpoint_vulnerability_assessments` | `endpoint_vulnerability_assessment`, `package_vulnerabilities`, `endpoint_vulnerability_matches`, `vulnerability_matches`, `cve_matches`, `advisory_matches` | Stable device/package/CVE assessments, including candidates and resolved history. |
 
 > The engine also exposes specialized entities — device graph (`device_graph`),
@@ -1346,6 +1346,10 @@ in:rum time:last_24h stats:"p75(lcp_ms) as p75_lcp by metric_path"
 maintained count tables, not ad hoc `GROUP BY`.
 
 ### vulnerability_advisories
+
+This catalog was filled by earlier releases and is no longer updated. New
+installations have no rows in it. Use `endpoint_vulnerability_assessments` for
+current results.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|

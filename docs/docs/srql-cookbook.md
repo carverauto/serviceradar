@@ -709,8 +709,8 @@ Fleet queries for CVE, CPE, KEV, and matcher exposure. Full walkthrough:
 in:cves cve:CVE-2024-1234
 ```
 
-NVD/KEV advisory metadata. Default `current:true`. Not "is this on our
-fleet."
+Advisory metadata that earlier releases stored. It is no longer updated. Not "is
+this on our fleet."
 
 ### List KEV advisories by CVSS
 

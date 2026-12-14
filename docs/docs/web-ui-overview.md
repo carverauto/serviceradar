@@ -132,8 +132,8 @@ groups:
     - **Remote Access**: Session Recordings, Host Keys and Desktop Targets.
       See [Remote Access](./remote-access.md).
     - **Threat Intelligence**: Threat Intel
-      (`/settings/networks/threat-intel`) and Vulnerability Feeds
-      (`/settings/security/vulnerability-feeds`).
+      (`/settings/networks/threat-intel`) and Vulnerability Service
+      (`/settings/security/vulnerability-service`).
   - **Alerts**: Rules (`/settings/rules`; see the
     [Rule Builder](./rule-builder.md)), Anomaly Detection, and Notifications
     (`/settings/notifications`; start with the

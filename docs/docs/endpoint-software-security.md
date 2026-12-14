@@ -6,17 +6,13 @@ sidebar_label: Endpoint Software Security
 
 # Endpoint Software Security
 
-ServiceRadar separates endpoint software collection from vulnerability matching.
-Agents and add-ons collect package and SBOM evidence. Vulnerability intelligence
-add-ons or Wasm plugins own feed downloads, provider-specific validation, and
-advisory normalization. The control plane owns the generic advisory contract,
-source/snapshot metadata, matching, risk scoring, and finding display.
+ServiceRadar separates the collection of endpoint software from the question
+which of it is vulnerable. Agents and add-ons collect package and SBOM evidence.
+Core asks a vulnerability service about the packages, stores the answers per
+host, and derives findings, device risk and alerts from them.
 
-The runtime boundary is intentionally neutral. Native add-ons are not required
-just because a producer needs durable artifacts, credentials, or large feed
-snapshots. Wasm plugins and native add-ons both use logical ServiceRadar APIs
-brokered by agent-gateway. Neither runtime receives direct NATS JetStream Object
-Store credentials.
+Without a vulnerability service, installed software is still collected and shown,
+but it is not checked. The pages say so.
 
 ## Data Path
 
@@ -39,10 +35,9 @@ Endpoint software inventory follows this path:
    metadata) are stored in `platform.endpoint_packages`, and each scan's shared
    package list is stored in `platform.endpoint_package_sets` and referenced
    from `platform.endpoint_inventory_scans`.
-7. The central matcher retains coordinate-level evidence in
-   `platform.endpoint_vulnerability_matches` and writes one stable applicability
-   decision per device/package/CVE to
-   `platform.endpoint_vulnerability_assessments`.
+7. Core sends every distinct set of packages to the vulnerability service once,
+   stores the answer, and writes one stable decision per device, package and CVE
+   to `platform.endpoint_vulnerability_assessments`.
 
 The raw SBOM object key is a content-addressed path:
 
@@ -115,211 +110,62 @@ in:endpoint_packages cpe:cpe:2.3:a:nginx:nginx:% current:true
 in:cve_matches status:active assessment:confirmed disposition:affected kev:true sort:cvss_score:desc
 in:cve_matches stats:count() as audit_rows
 in:cve_matches status:active assessment:confirmed disposition:affected stats:count() as exposed
-in:cves cve:CVE-2024-1234
-in:advisory_cpes cve:CVE-2024-1234 coordinate_type:cpe
 ```
 
-`in:cves` is the global catalog. `in:cve_matches` is a compatibility alias for
+`in:cve_matches` is a compatibility alias for
 the assessment-grain deployment view, including candidates and resolved
 history. Its unqualified `stats:count()` counts persisted audit/state rows, not
 exposure; exposure counts require the exact active + confirmed + affected
 filters shown above. `in:endpoint_packages cpe:` is installed CPE overlap, not
 NVD version matching. There is no `in:devices cpe:` and no `in:cpes` entity.
 
-## Vulnerability Intelligence Sources
+## Vulnerability Service
 
-Vulnerability feeds are normally source-owned. A native add-on or Wasm plugin
-fetches, validates, and normalizes provider data, then submits a
-`serviceradar.advisory_feed.contract.v1` batch. The data a distribution
-publishes about its own packages is the deliberate built-in exception, because
-only the distribution knows which of its versions contain a fix:
+Set the address and the key under **Settings -> Security -> Vulnerability
+Service** (`/settings/security/vulnerability-service`). The key is an encrypted
+credential; see [Credentials](./credentials.md#vulnerability-service). The address
+must be a public `https://` address. Where outbound traffic is restricted, allow
+its host.
 
-- Ubuntu: core acquires Canonical's paired OSV/OpenVEX archives atomically and
-  consumes a bounded normalized projection so distro version and not-affected
-  evidence retain their authority.
-- Debian: core downloads the Debian Security Tracker export every six hours. It
-  states for every release whether a source package is affected, fixed and in
-  which version, or was never affected.
-- Red Hat Enterprise Linux, AlmaLinux, Rocky Linux, SUSE Linux Enterprise,
-  openSUSE and Azure Linux: core downloads the distribution's archive from
-  osv.dev every six hours. It lists the first fixed version of every updated
-  package. CentOS Linux 6 to 8 hosts use Red Hat's data. CentOS Stream has its
-  own builds and no published security data.
+### What is sent
 
-### Built-in feed enablement
+Core sends the distribution, its release and architecture, the running kernel
+when it is known, and for every package its kind, name, version, architecture,
+source package and package URL. It never sends host names, addresses, device or
+agent ids, users or file paths. Hosts with the same packages are asked about
+once.
 
-At boot, core seeds the distribution feeds listed above enabled by default.
-CISA KEV, VulnCheck KEV, and NVD start disabled until an operator enables them.
-On upgrade, core also enables an existing disabled distribution row only if it
-has no attempt, success, or failure timestamps and its creation and update
-timestamps are equal. Previously edited or attempted rows retain their settings,
-including an operator's disablement.
+### When packages are checked
 
-If one of them was previously edited or attempted while disabled, enable it in
-**Settings -> Security -> Vulnerability Feeds** when its matching is wanted.
-Enablement alone does not confirm vulnerable packages: the feed must complete
-a run and the matcher must run against that evidence.
+- When the packages of a host change, within about five minutes.
+- When the service has newer data. Core asks for its state every 15 minutes.
 
-Where outbound traffic is restricted, allow `security-metadata.canonical.com`
-(Ubuntu), `security-tracker.debian.org` (Debian) and `storage.googleapis.com`
-(the other distributions).
+### What the states mean
 
-### Distribution security data
+| State | Meaning |
+| --- | --- |
+| Not configured | No address or no key is set. Nothing is checked. |
+| Not reachable | The service has not answered since the shown time. The results of the last check are kept. |
+| Key not accepted | The service refused the key. The results of the last check are kept. |
+| Subscription ended | Nothing new is checked. The results of the last check are kept. |
 
-A vulnerable distribution package is listed as confirmed even when no other feed
-connects the CVE to it. Severity, CVSS score and the KEV mark then come from the
-enabled feeds that describe the CVE. A problem Debian rates `unimportant` is
-confirmed with low severity.
+The **Software** tab of a device shows these states. It also says when its
+packages have not been checked yet, how many packages the service could not
+judge and why, and for which kinds of packages the data is incomplete. "No
+confirmed vulnerabilities" without such a note means that every package was
+checked against complete data.
 
-When a distribution's security data decides a finding, only that distribution
-names the fixed version; if it has no fix yet, no fixed version is shown even
-when NVD names an upstream release (the matched NVD range stays in the raw match
-evidence).
+A finding is resolved when the service no longer reports it or when the package
+was removed. A finding whose package could not be judged this time is kept and
+marked as unconfirmed.
 
-Problems that the installed version already fixes are not listed. They resolve a
-finding that exists.
+### Plugins that publish advisories
 
-rpm distributions publish more than one fix for the same problem, for example one
-per minor release (`el9_4`, `el9_6`) or per module stream (nodejs 18 and 20). The
-installed version is compared with the fix for its own minor release and stream.
-The stream is read from the version number, because neither the host's package
-list nor the security data names it.
+Core no longer keeps its own advisory database. Advisory batches that plugins
+and add-ons submit are dropped, and core logs the reason. Data of earlier
+releases stays in the database and is not updated.
 
-The Red Hat archive lists problems that have a fix. A problem that Red Hat has
-not fixed yet stays an unverified candidate.
-
-rpm keeps earlier kernels installed. The newest installed kernel decides whether
-the host has a fix, also when the host has not been restarted yet. Kernel
-problems are listed once, on the package with the kernel image.
-
-When a distribution stops listing a release, usually because support ended, the
-last data for it stays in use, so hosts that still run the release keep their
-findings.
-
-Each source definition tracks:
-
-- provider and feed key
-- enablement
-- contract type
-- retention period
-- last submit status and error
-- add-on/plugin provenance in metadata
-
-Operators can disable matching for a registered source from the control plane.
-Changing provider URLs, credentials, schema rules, and download cadence is owned
-by the producer package rather than core.
-
-Common first-party sources include CISA KEV, NVD/NIST feeds, VulnCheck KEV, and
-VulnCheck NVD mirrors. Third-party producers can add more sources without core
-code changes when they emit the same advisory batch contract.
-
-Credential and artifact handling is always gateway-mediated:
-
-- Producers ask the host SDK for named credentials instead of reading platform
-  secrets directly.
-- Producers stage raw or normalized snapshots through artifact APIs such as
-  open, write, commit, abort, metadata, and digest validation.
-- The agent forwards those calls to agent-gateway, and agent-gateway writes to
-  the internal object path.
-- Producers submit advisory batches with the committed object identity and
-  validation metadata.
-
-Do not build a producer that writes directly to NATS JetStream Object Store or
-calls web-ng from an agent. That bypasses ServiceRadar's edge trust boundary.
-
-## Scheduled Feed Producers
-
-Feed producers that need recurring downloads declare `producer_schedules` in
-their package manifest. The schedule contract is owned by the plugin or add-on
-package and includes the action id, cadence bounds, optional cron support,
-jitter, required settings, credential requirements, payload template, and target
-scope. Core persists that contract when the package is imported or approved.
-
-Operators configure cadence, enablement, credentials, and target scope from
-**Settings -> Security -> Vulnerability Feeds**. The UI is generated from the
-package contract and stores operator choices separately from the package
-manifest, so upgrading a producer does not silently overwrite local schedule
-state.
-
-Due runs are dispatched by the core AshOban scheduler through the existing agent
-commandbus. Wasm producers use `plugin.run_action`; native add-on producers use
-`addon.run_command`. Both receive a `serviceradar.producer_schedule_run.v1`
-payload through agent-gateway and the selected agent. Credential selections are
-converted into scoped broker grants before the command reaches the agent; raw
-credential refs remain platform state. Producers never receive direct access to
-web-ng, core-elx, or NATS JetStream object storage.
-
-## Snapshot Validation
-
-Accepted raw or normalized feed snapshots are stored by the producer through
-gateway-mediated artifact storage under a producer-owned object key such as:
-
-```text
-vulnerability-feeds/<provider>/<feed-key>/<sha256>.<format>
-```
-
-The control plane records producer-supplied snapshot metadata in
-`platform.vulnerability_feed_snapshots`, including source URL when provided,
-object key, content hash, validation result, size, and accepted timestamp.
-
-Provider-specific validation happens in the producer. For example, a CISA KEV
-producer should validate the published JSON Schema, and a VulnCheck producer
-should verify backup pointer SHA-256 values before submitting a batch. Core
-records that validation result but does not implement those provider parsers.
-
-Large pointer JSON feeds and zip archives can be processed by a Wasm plugin when
-the Wasm host exposes the needed gateway-backed APIs for credentials, bounded
-download, chunked artifact writes, digest validation, and scheduling. Use a
-native add-on only when the producer needs runtime capabilities outside the Wasm
-sandbox, not because it needs the object store.
-
-## Advisory Normalization
-
-Accepted producer records are stored in `platform.vulnerability_advisories`.
-An advisory preserves:
-
-- provider and feed key
-- source object identity
-- CVE or advisory id
-- severity and CVSS fields when available
-- publication and modified timestamps
-- KEV or exploit metadata
-- references
-- affected coordinates and match semantics
-
-Affected coordinates keep their type. CPE, PURL, package, ecosystem, vendor, and
-version range data should not be collapsed into an opaque string because the
-matcher must be able to explain why a package matched.
-
-## Matching
-
-Matching runs in the control plane. Agents do not download vulnerability feeds and
-do not run feed matching jobs.
-
-The matcher reads current endpoint package rows, advisory coordinates, and
-distro assertions. It retains raw coordinate matches as supporting evidence and
-writes one stable device/package/CVE assessment with:
-
-- device UID and agent id
-- endpoint package and scan references
-- CVE/advisory identity and authoritative provider
-- installed, introduced, and fixed-version evidence
-- confirmed or candidate assessment and affected/fixed/not-affected disposition
-- authority, applicability reason, and freshness
-- supporting raw-match and normalized-assertion IDs
-- KEV and exploit flags
-- first seen, last changed, and resolved timestamps (SRQL and the Software tab
-  report an active assessment as last seen at the device's latest matcher
-  evaluation; see the SRQL `last_seen_at` field for the full rule)
-
-Matching is incremental. A run every five minutes evaluates only the devices
-whose current packages changed and the devices that changed advisories can
-reach (by package URL, name, CPE vendor and product, or distro package,
-or because the device already has a finding for the CVE). A full pass over
-every device runs daily and whenever the feed configuration or a feed's
-freshness changes. A device's latest matcher evaluation, and so the `last_seen_at`
-of its active assessments, therefore advances when its inputs change and at
-least once a day.
+## Assessments
 
 Each assessment that becomes actionable, stops being actionable, or changes an
 actionable attribute (installed version, severity, CVSS, KEV, exploit or fixed
@@ -335,8 +181,8 @@ remain evidence and audit context, not the primary remediation workflow.
 Resolved assessments and their match evidence are kept for the number of days
 set under **Settings -> Endpoint Inventory** (30 by default), the same time as
 old scans, and are then deleted. Evidence that an active assessment still uses
-is kept. When a device is deleted or merged into another one, the next full
-matcher pass resolves the assessments it left behind.
+is kept. When a device is deleted or merged into another one, its assessments are
+resolved.
 
 ## Security Views
 
@@ -344,7 +190,7 @@ Endpoint inventory, Trivy, Falco, Bumblebee, and PowerDNS all feed the Security
 experience through OCSF-derived contracts.
 
 - `/security` is the triage entry point. It links to the canonical security
-  dashboard, common SRQL drill-downs, feed settings, and selected finding or
+  dashboard, common SRQL drill-downs, vulnerability service settings, and selected finding or
   detection detail panels.
 - `/dashboards/security-findings` is the canonical data surface for current
   security posture. It owns source coverage, security finding severity, scan
