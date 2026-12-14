@@ -188,6 +188,9 @@ func TestAddonConfigContract_ScalibrEndpointInventory(t *testing.T) {
 	require.Equal(t, "12h", cfg.Cadence)
 	require.True(t, cfg.CollectPaths)
 	require.Equal(t, 100000, cfg.MaxPackages)
+	require.True(t, cfg.ApplicationPackages)
+	require.Equal(t, "20m", cfg.ApplicationScanTimeout)
+	require.EqualValues(t, 268435456, cfg.ApplicationMaxMemory)
 }
 
 func TestAddonConfigContract_RDPAdapterDeliversNoConfig(t *testing.T) {

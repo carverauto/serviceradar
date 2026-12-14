@@ -769,6 +769,12 @@ go_deps.gazelle_override(
     path = "github.com/nats-io/nats.go",
 )
 go_deps.gazelle_override(
+    directives = [
+        "gazelle:proto disable",
+    ],
+    path = "deps.dev/api/v3",
+)
+go_deps.gazelle_override(
     build_file_generation = "on",
     directives = [
         "gazelle:resolve go github.com/google/osv-scalibr/binary/proto/scan_result_go_proto //binary/proto/scan_result_go_proto",
@@ -824,6 +830,7 @@ use_repo(
     "com_github_charmbracelet_bubbletea",
     "com_github_charmbracelet_lipgloss",
     "com_github_cilium_ebpf",
+    "com_github_erikvarga_go_rpmdb",
     "com_github_google_osv_scalibr",
     "com_github_google_uuid",
     "com_github_gorilla_websocket",
