@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "adapter.go",
         "config.go",
+        "package_db_paths.go",
         "skip_dirs.go",
     ],
     importpath = "github.com/carverauto/serviceradar/go/pkg/scalibrinventory",
@@ -32,6 +33,7 @@ go_test(
     name = "scalibrinventory_test",
     srcs = [
         "adapter_test.go",
+        "package_db_paths_test.go",
         "skip_dirs_test.go",
     ],
     embed = [":scalibrinventory"],

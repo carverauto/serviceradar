@@ -45,7 +45,9 @@
     "paths_to_extract": {
       "type": "array",
       "items": { "type": "string" },
-      "default": []
+      "default": [],
+      "title": "Paths to read",
+      "description": "Absolute files or directories to read instead of the package databases. Leave empty to read only the places the operating system keeps its package database."
     },
     "dirs_to_skip": {
       "type": "array",
@@ -72,7 +74,7 @@
     },
     "network_online": { "type": "boolean", "default": false },
     "read_symlinks": { "type": "boolean", "default": false },
-    "max_file_size": { "type": "integer", "minimum": 0, "default": 33554432 },
+    "max_file_size": { "type": "integer", "minimum": 0, "default": 33554432, "title": "Largest file to read (bytes)", "description": "Applies to files under the paths to read. A package database is always read, whatever its size." },
     "max_inodes": { "type": "integer", "minimum": 0, "default": 0 },
     "cadence": { "type": "string", "default": "24h" },
     "collect_paths": { "type": "boolean", "default": false },

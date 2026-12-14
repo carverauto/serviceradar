@@ -552,6 +552,10 @@ func allDiagnosticsSucceeded(diagnostics []endpointinventory.SourceSummary) bool
 	return true
 }
 
+// runScaLibrFilesystemScan reads the package databases of every scan root. Unless the
+// configuration names the paths to read, it visits only the places those databases can
+// be: walking a whole host costs minutes on one with millions of files, and the walker
+// crashes when a directory disappears while it is being read.
 func runScaLibrFilesystemScan(
 	ctx context.Context,
 	started time.Time,
@@ -559,11 +563,54 @@ func runScaLibrFilesystemScan(
 	scanRoots []*scalibrfs.ScanRoot,
 	extractors []scalibrfilesystem.Extractor,
 ) *result.ScanResult {
-	inv, statuses, err := scalibrfilesystem.Run(ctx, &scalibrfilesystem.Config{
+	if len(cfg.PathsToExtract) > 0 {
+		inv, statuses, err := runScaLibrExtractors(ctx, cfg, scanRoots, cfg.PathsToExtract, extractors)
+
+		return scaLibrResult(started, cfg, inv, statuses, err)
+	}
+
+	// One run per root: osv-scalibr applies the paths of one run to all of its roots.
+	var (
+		inv      scalibrinventory.Inventory
+		statuses []*plugin.Status
+	)
+	for _, root := range scanRoots {
+		paths := packageDatabasePaths(root.Path, extractors)
+		rootCfg := cfg
+		if len(paths) > 0 {
+			// The limit is for the files a walk comes across. An RPM database can be
+			// larger, and leaving it out would report the host as having no packages.
+			rootCfg.MaxFileSize = 0
+		}
+
+		rootInv, rootStatuses, err := runScaLibrExtractors(ctx, rootCfg, []*scalibrfs.ScanRoot{root}, paths, extractors)
+		inv.Append(rootInv)
+		if err != nil {
+			return scaLibrResult(started, cfg, inv, nil, err)
+		}
+		statuses = append(statuses, rootStatuses...)
+	}
+
+	return scaLibrResult(started, cfg, inv, statuses, nil)
+}
+
+func runScaLibrExtractors(
+	ctx context.Context,
+	cfg Config,
+	scanRoots []*scalibrfs.ScanRoot,
+	paths []string,
+	extractors []scalibrfilesystem.Extractor,
+) (scalibrinventory.Inventory, []*plugin.Status, error) {
+	rootPaths := make([]string, 0, len(scanRoots))
+	for _, root := range scanRoots {
+		rootPaths = append(rootPaths, root.Path)
+	}
+
+	return scalibrfilesystem.Run(ctx, &scalibrfilesystem.Config{
 		ReadSymlinks:   cfg.ReadSymlinks,
 		Extractors:     extractors,
-		PathsToExtract: cloneStrings(cfg.PathsToExtract),
-		DirsToSkip:     cloneStrings(resolveSkipDirectories(cfg.ScanRoots, cfg.DirsToSkip).Dirs),
+		PathsToExtract: cloneStrings(paths),
+		DirsToSkip:     cloneStrings(resolveSkipDirectories(rootPaths, cfg.DirsToSkip).Dirs),
 		ScanRoots:      scanRoots,
 		MaxInodes:      cfg.MaxInodes,
 		MaxFileSize:    cfg.MaxFileSize,
@@ -572,15 +619,20 @@ func runScaLibrFilesystemScan(
 		// the first inode of every scan. Provide the library's no-op collector.
 		Stats: stats.NoopCollector{},
 	})
+}
 
-	ended := time.Now().UTC()
-	status := scaLibrAggregateScanStatus(inv, statuses, err)
-
+func scaLibrResult(
+	started time.Time,
+	cfg Config,
+	inv scalibrinventory.Inventory,
+	statuses []*plugin.Status,
+	err error,
+) *result.ScanResult {
 	return &result.ScanResult{
 		Version:      cfg.ScannerVersion,
 		StartTime:    started,
-		EndTime:      ended,
-		Status:       status,
+		EndTime:      time.Now().UTC(),
+		Status:       scaLibrAggregateScanStatus(inv, statuses, err),
 		PluginStatus: statuses,
 		Inventory:    inv,
 	}

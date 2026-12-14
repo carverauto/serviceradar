@@ -691,7 +691,7 @@ func TestRunnerExecutesScaLibrScanWithInt64MaxFileSize(t *testing.T) {
 		}
 	})
 
-	t.Run("small limit excludes oversized dpkg status file", func(t *testing.T) {
+	t.Run("small limit excludes an oversized file at a configured path", func(t *testing.T) {
 		stateDir := t.TempDir()
 		cfg := DefaultConfig()
 		cfg.Enabled = true
@@ -699,6 +699,7 @@ func TestRunnerExecutesScaLibrScanWithInt64MaxFileSize(t *testing.T) {
 		cfg.ScanRoots = []string{scanRoot}
 		cfg.ScaLibrPlugins = []string{"os/dpkg"}
 		cfg.MaxFileSize = 16
+		cfg.PathsToExtract = []string{filepath.Join(dpkgDir, "status")}
 		cfg.SpoolDir = filepath.Join(stateDir, "spool")
 		cfg.CacheDir = filepath.Join(stateDir, "cache")
 		cfg.TmpDir = filepath.Join(stateDir, "tmp")
