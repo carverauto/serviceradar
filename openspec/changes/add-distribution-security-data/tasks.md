@@ -25,19 +25,25 @@
 - [ ] 4.1 Report the Windows product, edition and build from the agent
 - [ ] 4.2 Add the Microsoft Security Update Guide feed and build matching
 
-## 5. Software tab and feeds page
+## 5. macOS
 
-- [ ] 5.1 Replace the empty-state text when a system has no usable data (design D8)
-- [ ] 5.2 Mark overdue feeds and record the overdue and recovered events
-- [ ] 5.3 Replace reason codes such as `missing_fresh_distro_assertion` with plain sentences
-- [ ] 5.4 Report how many packages each scanner source found; the page shows 0 for all of them today
+- [ ] 5.1 Report the macOS version and build, Homebrew packages and applications from the agent
+- [ ] 5.2 Match the macOS version with the NVD ranges for `apple:macos`
+- [ ] 5.3 Test on a real Mac that is behind on updates and on one that is current
 
-## 6. Other distributions
+## 6. Software tab and feeds page
 
-- [ ] 6.1 Add Oracle Linux, Amazon Linux and Fedora from their own formats
+- [ ] 6.1 Replace the empty-state text when a system has no usable data (design D9)
+- [ ] 6.2 Mark overdue feeds and record the overdue and recovered events
+- [ ] 6.3 Replace reason codes such as `missing_fresh_distro_assertion` with plain sentences
+- [ ] 6.4 Report how many packages each scanner source found; the page shows 0 for all of them today
 
-## 7. Validation
+## 7. Other distributions
 
-- [ ] 7.1 Load every full export into a scratch database; record duration, memory and size
-- [ ] 7.2 On demo, confirm that Debian hosts get confirmed, fixed and not-affected results, and compare a sample with the tracker's web pages
-- [ ] 7.3 Update `docs/docs/endpoint-software-security.md`, including attribution for each source
+- [ ] 7.1 Add Oracle Linux, Amazon Linux and Fedora from their own formats
+
+## 8. Validation
+
+- [ ] 8.1 Load every full export into a scratch database; record duration, memory and size
+- [ ] 8.2 On demo, confirm that Debian hosts get confirmed, fixed and not-affected results, and compare a sample with the tracker's web pages
+- [ ] 8.3 Update `docs/docs/endpoint-software-security.md`, including attribution for each source

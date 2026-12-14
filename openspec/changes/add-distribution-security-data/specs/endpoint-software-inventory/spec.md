@@ -68,6 +68,26 @@ for the package SHALL remain unknown.
 - **WHEN** matching runs
 - **THEN** the assessment SHALL be confirmed with disposition `affected` and that fixed build
 
+### Requirement: macOS Hosts Are Checked
+
+The macOS agent SHALL report the macOS version, Homebrew packages and installed
+applications. The matcher SHALL decide the macOS version with the NVD version
+range for the installed major version.
+
+#### Scenario: macOS is behind on updates
+
+- **GIVEN** a host on macOS 26.4
+- **AND** a CVE whose NVD range for macOS is from 26.0 up to but excluding 26.5
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected` and fixed version 26.5
+
+#### Scenario: Range belongs to another major version
+
+- **GIVEN** a host on macOS 26.5
+- **AND** a CVE with the ranges 15.0 to 15.8, 26.0 to 26.5 and 27.0 to 27.1, each excluding its upper bound
+- **WHEN** matching runs
+- **THEN** the host SHALL NOT be reported as affected
+
 ### Requirement: Vulnerable Packages Are Confirmed Whatever Their Rating
 
 The system SHALL list every installed package that the distribution's fresh

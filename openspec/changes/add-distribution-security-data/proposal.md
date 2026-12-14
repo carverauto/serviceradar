@@ -1,4 +1,4 @@
-# Change: Confirm vulnerable packages on every major distribution and on Windows
+# Change: Confirm vulnerable packages on every major distribution, Windows and macOS
 
 ## Why
 
@@ -10,8 +10,8 @@ list upstream versions, and distributions add fixes without changing the
 upstream version. Only the distribution's own list says which of its versions
 is fixed. Ubuntu is the only distribution whose list is loaded, so a Debian,
 RHEL, AlmaLinux, Rocky, SUSE or Alpine host always shows 0 confirmed
-vulnerabilities and a long list of unverified candidates. Windows hosts get no
-operating system check at all.
+vulnerabilities and a long list of unverified candidates. Windows and macOS
+hosts get no check at all.
 
 A feed that never finishes a run is also silent today, and the empty result
 reads as good news.
@@ -28,6 +28,8 @@ affected, and 1,056 are real.
   openSUSE, Azure Linux and Alpine. Ubuntu keeps its present feed.
 - Load Microsoft's monthly security updates, and have the Windows agent report
   the installed Windows build.
+- Have the macOS agent report the macOS version, Homebrew packages and installed
+  applications, and decide them with the NVD data that is already loaded.
 - Store one compact record per package and release that holds all its CVEs,
   instead of one row per CVE.
 - Decide each installed package with its own distribution's data and version

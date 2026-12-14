@@ -20,6 +20,7 @@ orderings, and a matcher that accepts more than Ubuntu.
 | Azure Linux | Microsoft's OSV files | no | yes |
 | Alpine | Alpine's OSV files | no | no |
 | Windows | Microsoft Security Update Guide | no | no |
+| macOS | NVD (present feed) | no | yes |
 | Ubuntu | Canonical OSV and VEX (present feed) | yes | yes |
 
 The OSV files come from the public OSV export, one archive per distribution.
@@ -115,7 +116,25 @@ Updates without a fixed build, and products other than Windows itself, are not
 decided here. Third-party Windows programs keep their NVD result, which is
 confirmed directly because no distribution changes their version.
 
-### D8. Missing security data
+### D8. macOS
+
+Apple does not backport fixes under an old version number, so a version range
+in NVD decides macOS directly. NVD lists a separate range for each supported
+major version, for example `26.0` up to `26.7.2`. No new feed is needed.
+
+The agent reports three things:
+
+- the macOS version and build, as the operating system product `apple:macos`;
+- Homebrew packages with their upstream version, without the `_N` revision that
+  Homebrew adds;
+- applications in `/Applications` and the users' application folders, with
+  bundle identifier and version.
+
+Applications and Homebrew packages are matched only when their NVD product is
+known from the scanner's own product mapping. A name alone is not enough
+evidence to confirm a finding.
+
+### D9. Missing security data
 
 | Situation | Text in the confirmed section |
 | --- | --- |
@@ -127,7 +146,7 @@ confirmed directly because no distribution changes their version.
 The text is computed from the host's packages and the feed definitions. There
 is no new status field.
 
-### D9. Overdue feeds
+### D10. Overdue feeds
 
 A feed that is on is overdue when it has not completed for three refresh
 intervals, counted from when it was turned on if it has never completed. The
