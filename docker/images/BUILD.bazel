@@ -158,13 +158,6 @@ file_layer_amd64(
 )
 
 file_layer_amd64(
-    name = "ubuntu_feed_merge_layer_amd64",
-    src = "//go/cmd/tools/ubuntu-feed-merge",
-    target_compatible_with = [],
-    target_path = "usr/local/bin/serviceradar-ubuntu-feed-merge",
-)
-
-file_layer_amd64(
     name = "statfs_layer_amd64",
     src = "//go/cmd/tools/statfs",
     target_compatible_with = [],
@@ -252,7 +245,6 @@ declare_elixir_release_container_with_debs_amd64(
     extra_tars = [
         ":sshca_signer_layer_amd64",
         ":statfs_layer_amd64",
-        ":ubuntu_feed_merge_layer_amd64",
         ":web_ng_ca_bundle_layer_amd64",
         "//third_party/debian_elixir_runtime:git_runtime_layer",
     ],
