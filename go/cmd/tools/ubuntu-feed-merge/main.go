@@ -33,6 +33,7 @@ import (
 const (
 	recordFrame                  byte = 1
 	controlFrame                 byte = 2
+	unchangedFrame               byte = 3
 	runVersion                        = 2
 	runHeaderBytes                    = 8 + sha256.Size
 	maxAuditControlBytes              = 64 << 10
@@ -1511,24 +1512,29 @@ func (c *frameCreditLimiter) consume() error {
 
 func streamPrepared(dir string, out io.Writer, lim limits) error {
 	// The terminal frame plus a zero process exit is the stream's commit marker.
-	// Callers may receive complete record frames before a late error, but the
-	// loader keeps them inside one transaction and rolls back without a terminal.
-	return streamPreparedWithCredits(dir, out, nil, 0, lim)
+	// Callers may receive complete record frames before a late error; the loader
+	// commits them per chunk as unpromoted rows and does not promote or withdraw
+	// current advisories without a validated terminal frame.
+	return streamPreparedWithCredits(dir, "", out, nil, 0, lim)
 }
 
-func streamPreparedWithCredits(dir string, out io.Writer, creditIn io.Reader, creditFrames int, lim limits) error {
+func streamPreparedWithCredits(dir, knownDocumentsPath string, out io.Writer, creditIn io.Reader, creditFrames int, lim limits) error {
+	known, err := readKnownDocuments(knownDocumentsPath, lim)
+	if err != nil {
+		return err
+	}
 	credits, err := newFrameCreditLimiter(creditIn, creditFrames)
 	if err != nil {
 		return err
 	}
-	return projectPreparedWithCredits(dir, out, credits, lim)
+	return projectPreparedWithCredits(dir, out, credits, known, lim)
 }
 
 func projectPrepared(dir string, out io.Writer, lim limits) error {
-	return projectPreparedWithCredits(dir, out, nil, lim)
+	return projectPreparedWithCredits(dir, out, nil, nil, lim)
 }
 
-func projectPreparedWithCredits(dir string, out io.Writer, credits *frameCreditLimiter, lim limits) error {
+func projectPreparedWithCredits(dir string, out io.Writer, credits *frameCreditLimiter, known knownDocuments, lim limits) error {
 	if err := validateLimits(lim); err != nil {
 		return err
 	}
@@ -1558,13 +1564,13 @@ func projectPreparedWithCredits(dir string, out io.Writer, credits *frameCreditL
 		return err
 	}
 	defer vr.close()
-	return projectPreparedPass(or, vr, &m, out, credits, lim)
+	return projectPreparedPass(or, vr, &m, out, credits, known, lim)
 }
 
-func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, credits *frameCreditLimiter, lim limits) error {
+func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, credits *frameCreditLimiter, known knownDocuments, lim limits) error {
 	oRecord, oErr := or.next(lim)
 	vRecord, vErr := vr.next(lim)
-	oi, vi, records := 0, 0, int64(0)
+	oi, vi, records, unchanged := 0, 0, int64(0), int64(0)
 	projection := newProjectionState()
 	wireLimit, err := projectedManifestWireByteBound(m, lim)
 	if err != nil {
@@ -1608,7 +1614,12 @@ func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, credits 
 			oRecord, oErr = or.next(lim)
 			vRecord, vErr = vr.next(lim)
 		}
-		if err := emitProjectedRecord(cve, oraw, vraw, m, projection, out, credits, lim, &wire); err != nil {
+		if known.match(cve, oraw, vraw) {
+			if err := emitUnchangedRecord(cve, out, credits, lim, &wire); err != nil {
+				return err
+			}
+			unchanged++
+		} else if err := emitProjectedRecord(cve, oraw, vraw, m, projection, out, credits, lim, &wire); err != nil {
 			return err
 		}
 		records++
@@ -1620,6 +1631,7 @@ func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, credits 
 		ProtocolVersion:               projectionVersion,
 		CVECount:                      records,
 		RecordCount:                   records,
+		UnchangedCount:                unchanged,
 		OSVDocumentCount:              projection.counters.OSVDocuments,
 		VEXDocumentCount:              projection.counters.VEXDocuments,
 		OSVCount:                      m.OSV.Count,
@@ -1666,6 +1678,20 @@ func emitProjectedRecord(cve string, oraw, vraw []byte, m *manifest, projection 
 		return fmt.Errorf("%s projection frame: %w", cve, err)
 	}
 	return nil
+}
+
+// emitUnchangedRecord replaces the projection of a CVE whose source documents are
+// the ones already stored. It names the CVE only: the consumer keeps the stored
+// record, and a later record that shares its products carries their definitions.
+func emitUnchangedRecord(cve string, out io.Writer, credits *frameCreditLimiter, lim limits, wire *wireCounters) error {
+	encoded, err := json.Marshal(ref{CVE: cve})
+	if err != nil {
+		return err
+	}
+	if err := credits.consume(); err != nil {
+		return err
+	}
+	return writeCountedTypedFrame(out, unchangedFrame, encoded, lim.frameBytes, wire)
 }
 
 type wireCounters struct {
@@ -1816,7 +1842,7 @@ func (w *auditFrameWriter) Write(p []byte) (int, error) {
 			w.typeSeen = true
 			chunk = chunk[1:]
 			switch w.frameType {
-			case recordFrame:
+			case recordFrame, unchangedFrame:
 				w.recordFrames++
 			case controlFrame:
 				w.control = w.control[:0]
@@ -1902,7 +1928,7 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var osv, vex, dir string
+	var osv, vex, dir, knownDocumentsPath string
 	var creditFrames int
 	switch args[0] {
 	case "prepare":
@@ -1918,11 +1944,12 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		}
 	case "stream":
 		fs.StringVar(&dir, "prepared-dir", "", "prepared input directory")
+		fs.StringVar(&knownDocumentsPath, "known-documents", "", "optional list of stored source documents to report as unchanged")
 		fs.IntVar(&creditFrames, "credit-frames", 0, "optional frame credit window read from stdin")
 		if fs.Parse(args[1:]) != nil || dir == "" || creditFrames < 0 {
 			return 2
 		}
-		if err := streamPreparedWithCredits(dir, stdout, stdin, creditFrames, defaultLimits()); err != nil {
+		if err := streamPreparedWithCredits(dir, knownDocumentsPath, stdout, stdin, creditFrames, defaultLimits()); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 1
 		}

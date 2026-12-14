@@ -14,6 +14,9 @@ import (
 )
 
 const (
+	// Bump this when the projection of an unchanged source document changes.
+	// The stream skips a document whose stored copy has this version, so a
+	// projection change without a bump never reaches the stored records.
 	projectionVersion = 2
 	// Keep one bounded frame per advisory while leaving explicit headroom for
 	// normal publication growth.
@@ -181,6 +184,7 @@ type terminalDTO struct {
 	ProtocolVersion               int   `json:"protocol_version"`
 	CVECount                      int64 `json:"cve_count"`
 	RecordCount                   int64 `json:"record_count"`
+	UnchangedCount                int64 `json:"unchanged_count"`
 	OSVDocumentCount              int64 `json:"osv_document_count"`
 	VEXDocumentCount              int64 `json:"vex_document_count"`
 	OSVCount                      int64 `json:"osv_count"`

@@ -28,7 +28,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
     merge_passes
   )
   @terminal_required ~w(
-    protocol_version cve_count record_count osv_document_count vex_document_count osv_count
+    protocol_version cve_count record_count unchanged_count osv_document_count vex_document_count osv_count
     vex_count withdrawn_document_count vex_tombstone_count osv_affected_entry_count
     vex_statement_count logical_product_occurrence_count unique_product_count
     unique_product_set_count assertion_count unscoped_product_count repaired_source_purl_count
@@ -40,6 +40,13 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
     vex_statements logical_product_occurrences assertions unscoped_products repaired_source_purls
   )a
 
+  @doc """
+  Unpacks the acquired pair and returns a lazy stream of its records.
+
+  `:known_documents` is the path of a file written by `UbuntuKnownDocuments`. The
+  helper does not project a CVE whose source documents match it, and the stream
+  yields `{:ok, %{unchanged: source_object_id}}` for it.
+  """
   def prepare_pair(acquired, opts \\ []) do
     helper = Keyword.get(opts, :helper, @default_helper)
     runner = Keyword.get(opts, :runner, &System.cmd/3)
@@ -277,6 +284,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       })
 
     args_prefix = Keyword.get(opts, :helper_args_prefix, [])
+    known_documents = Keyword.get(opts, :known_documents)
 
     Stream.resource(
       fn ->
@@ -287,7 +295,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
           parser_opts,
           args_prefix,
           timeout,
-          credit_frames
+          credit_frames,
+          known_documents
         )
       end,
       &next_port_record/1,
@@ -302,7 +311,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
          parser_opts,
          args_prefix,
          timeout,
-         credit_frames
+         credit_frames,
+         known_documents
        ) do
     expected_cves =
       (Enum.map(manifest["osv"]["refs"], & &1["cve"]) ++
@@ -312,7 +322,10 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       |> List.to_tuple()
 
     validation_context = Ubuntu.new_validation_context()
-    stream_args = stream_args(acquired.prepared_dir, credit_frames)
+
+    stream_args =
+      stream_args(acquired.prepared_dir, credit_frames) ++
+        known_documents_args(known_documents)
 
     port =
       try do
@@ -337,6 +350,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       opts: parser_opts,
       expected_cves: expected_cves,
       record_count: 0,
+      unchanged_count: 0,
       credit_frames: credit_frames,
       credit_batch: max(div(credit_frames, 2), 1),
       ungranted_frames: 0,
@@ -362,6 +376,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
   defp stream_args(prepared_dir, _credit_frames) do
     ["stream", "--prepared-dir", prepared_dir]
   end
+
+  defp known_documents_args(nil), do: []
+  defp known_documents_args(path) when is_binary(path), do: ["--known-documents", path]
 
   defp maybe_replenish_credits(%{credit_frames: credit_frames} = state)
        when not is_integer(credit_frames) or credit_frames <= 0, do: state
@@ -416,6 +433,23 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
           {:error, reason} ->
             raise "invalid Ubuntu projection frame: #{inspect(reason)}"
         end
+
+      {^port, {:data, <<3, payload::binary>> = frame}}
+      when state.terminal == false and byte_size(frame) <= @frame_cap ->
+        cve = expected_cve!(state)
+
+        if Jason.decode(payload) != {:ok, %{"cve" => cve}} do
+          raise "invalid Ubuntu unchanged frame: expected #{cve}"
+        end
+
+        next =
+          state
+          |> account_wire(frame)
+          |> Map.put(:record_count, state.record_count + 1)
+          |> Map.put(:unchanged_count, state.unchanged_count + 1)
+          |> maybe_replenish_credits()
+
+        {[{:ok, %{unchanged: "UBUNTU-" <> cve}}], next}
 
       {^port, {:data, <<2, payload::binary>> = frame}}
       when state.terminal == false and byte_size(frame) <= @frame_cap ->
@@ -509,6 +543,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       "protocol_version" => @protocol_version,
       "cve_count" => tuple_size(state.expected_cves),
       "record_count" => tuple_size(state.expected_cves),
+      "unchanged_count" => state.unchanged_count,
       "osv_document_count" => counters.osv_documents,
       "vex_document_count" => counters.vex_documents,
       "osv_count" => manifest["osv"]["count"],
