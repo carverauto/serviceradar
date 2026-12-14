@@ -1,6 +1,9 @@
-suite: removed StarRocks analytics values refuse to render
+suite: removed StarRocks analytics values
 templates:
 - templates/serviceradar-config.yaml
+- templates/starrocks-analytics-config.yaml
+- templates/web.yaml
+- templates/NOTES.txt
 release:
   namespace: serviceradar-test
 tests:
@@ -12,6 +15,7 @@ tests:
     analytics.starrocks.enabled: true
     analytics.starrocks.catalog.fePasswordSecretName: sr-fe-password
     analytics.starrocks.shadowDatasets: [flows, metrics, logs, events]
+  template: templates/serviceradar-config.yaml
   asserts:
   - failedTemplate:
       errorMessage: 'analytics.starrocks.shadowDatasets was removed: each telemetry dataset is written only to the store it is read from, so nothing is shadowed into CNPG. Delete the key from your values. See docs/docs/helm-configuration.md, "Optional StarRocks Analytics".'
@@ -19,11 +23,54 @@ tests:
 - it: refuses an empty shadowDatasets list on a disabled warehouse
   set:
     analytics.starrocks.shadowDatasets: []
+  template: templates/serviceradar-config.yaml
   asserts:
   - failedTemplate:
       errorMessage: 'analytics.starrocks.shadowDatasets was removed: each telemetry dataset is written only to the store it is read from, so nothing is shadowed into CNPG. Delete the key from your values. See docs/docs/helm-configuration.md, "Optional StarRocks Analytics".'
 
-- it: renders the default values
+# Rendered values of existing installs still carry this key. `enabled` alone
+# picks the store now, so the key must neither stop the render nor reach a pod,
+# whatever it lists, and the operator is told that it does nothing.
+- it: ignores analytics.starrocks.cutoverDatasets and says so
+  set:
+    analytics.starrocks.enabled: true
+    analytics.starrocks.catalog.fePasswordSecretName: sr-fe-password
+    analytics.starrocks.cutoverDatasets: [flows, metrics]
+  asserts:
+  - notExists:
+      path: data.cutoverDatasets
+    template: templates/starrocks-analytics-config.yaml
+  - equal:
+      path: data.enabled
+      value: "true"
+    template: templates/starrocks-analytics-config.yaml
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: SERVICERADAR_STARROCKS_ENABLED
+        value: "true"
+    documentSelector:
+      path: kind
+      value: Deployment
+    template: templates/web.yaml
+  - notContains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: SERVICERADAR_STARROCKS_CUTOVER_DATASETS
+      any: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    template: templates/web.yaml
+  - matchRegexRaw:
+      pattern: analytics\.starrocks\.cutoverDatasets no longer has any effect
+    template: templates/NOTES.txt
+
+- it: renders the default values and says nothing about removed keys
   asserts:
   - isKind:
       of: ConfigMap
+    template: templates/serviceradar-config.yaml
+  - notMatchRegexRaw:
+      pattern: cutoverDatasets
+    template: templates/NOTES.txt
