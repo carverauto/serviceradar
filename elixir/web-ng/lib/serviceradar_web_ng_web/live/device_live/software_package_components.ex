@@ -53,7 +53,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwarePackageComponents do
         id="software-filter"
         phx-change="software_filter"
         phx-submit="software_filter"
-        class="grid gap-3 px-4 py-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto] sm:items-end"
+        class={[
+          "grid gap-3 px-4 py-3 sm:items-end",
+          if(@software.has_results,
+            do: "sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto]",
+            else: "sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
+          )
+        ]}
       >
         <.input
           field={@form[:name]}
@@ -74,6 +80,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwarePackageComponents do
           }
         />
         <.input
+          :if={@software.has_results}
           field={@form[:vulnerable]}
           type="checkbox"
           label="Has vulnerabilities"
@@ -94,13 +101,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwarePackageComponents do
         aria-hidden="true"
         class={[
           "hidden gap-x-4 border-t border-sr-line bg-sr-subtle/60 py-2 pl-4 pr-11 text-xs font-semibold text-sr-muted md:grid",
-          columns()
+          columns(@software)
         ]}
       >
         <span>Package</span>
         <span>Version</span>
         <span>Source</span>
-        <span>Vulnerabilities</span>
+        <span :if={@software.has_results}>Vulnerabilities</span>
       </div>
       <ul :if={@page.total > 0} class="border-t border-sr-line">
         <.software_row
@@ -108,13 +115,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwarePackageComponents do
           list={:packages}
           row={package}
           details={@details}
-          columns={columns()}
+          columns={columns(@software)}
         >
           <span class="break-words font-medium">{package.name}</span>
           <span class="break-all font-mono text-xs">{package.version || "Version unknown"}</span>
           <span class="hidden text-sr-muted md:inline">{package.package_manager}</span>
           <span :if={package.vulnerable} class="flex flex-wrap items-center gap-2">
             <.package_vulnerabilities vulnerable={package.vulnerable} />
+          </span>
+          <span
+            :if={@software.has_results and is_nil(package.vulnerable) and not package.checked}
+            class="text-sr-muted"
+          >
+            Not checked
           </span>
           <:opened>
             <.package_details package={package} timezone={@timezone} />
@@ -133,7 +146,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwarePackageComponents do
     """
   end
 
-  defp columns, do: "md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.5fr)_minmax(0,0.6fr)_minmax(0,1.2fr)]"
+  # Without any result, an empty column would look like software without
+  # vulnerabilities.
+  defp columns(%{has_results: true}), do: "md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.5fr)_minmax(0,0.6fr)_minmax(0,1.2fr)]"
+  defp columns(_software), do: "md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.5fr)_minmax(0,0.6fr)]"
 
   attr(:vulnerable, :map, required: true)
 

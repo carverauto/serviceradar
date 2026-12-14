@@ -111,8 +111,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
   defp notes(%{error: error}, _now) when is_binary(error), do: ["Reload the page to try again."]
 
   defp notes(software, now) do
-    scan_notes(software, now) ++ if(software.package_count > 0, do: check_notes(software, now), else: [])
+    scan_notes(software, now) ++
+      if(software.package_count > 0, do: check_notes(software, now) ++ publisher_notes(software), else: [])
   end
+
+  # What complete data of a publisher leaves out. Everything was checked, so this
+  # does not change the tone of the headline.
+  defp publisher_notes(%{service: %{state: service}, check: %{state: :checked} = check})
+       when service != :not_configured do
+    for %{"ecosystem" => ecosystem, "reason" => reason} <- Enum.uniq(check.remarks) do
+      "For #{ecosystem} packages: #{String.trim_trailing(reason, ".")}."
+    end
+  end
+
+  defp publisher_notes(_software), do: []
 
   defp scan_notes(%{scan: nil}, _now), do: []
 
@@ -202,12 +214,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
         "The vulnerability data for #{ecosystem} packages is incomplete, so some vulnerabilities may be missing."
       end
 
-    remarks =
-      for %{"ecosystem" => ecosystem, "reason" => reason} <- check.remarks do
-        "For #{ecosystem} packages: #{String.trim_trailing(reason, ".")}."
-      end
-
-    not_checked ++ incomplete ++ Enum.uniq(remarks)
+    not_checked ++ incomplete
   end
 
   defp device_notes(_software, _known?), do: []

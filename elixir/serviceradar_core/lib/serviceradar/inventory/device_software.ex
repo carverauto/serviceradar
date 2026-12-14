@@ -137,6 +137,34 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
     {rows, Repo.aggregate(query, :count)}
   end
 
+  @doc """
+  Which of the given packages of a device have no answer: the service has not
+  seen them yet or could not judge them. Takes and returns the ids of the rows.
+  """
+  @spec unchecked([String.t()]) :: [String.t()]
+  def unchecked(ids) do
+    Repo.all(
+      from(package in "endpoint_inventory_packages",
+        join: catalog in "endpoint_packages",
+        on: catalog.id == package.endpoint_package_ref,
+        left_join: link in "vulnerability_scan_checks",
+        on: link.scan_ref == package.scan_ref,
+        left_join: check in "vulnerability_package_checks",
+        on: check.id == link.check_ref and not is_nil(check.checked_at),
+        where: package.id in type(^ids, {:array, :binary_id}),
+        where:
+          is_nil(check.id) or
+            fragment(
+              "EXISTS (SELECT 1 FROM jsonb_each(?) AS reason WHERE reason.value @> to_jsonb(?))",
+              check.not_judged,
+              catalog.ordinal
+            ),
+        select: type(package.id, :binary_id)
+      ),
+      prefix: @prefix
+    )
+  end
+
   @doc "Where the installed packages come from, such as `dpkg`, with their number."
   @spec sources(String.t()) :: [{String.t(), pos_integer()}]
   def sources(device_uid) do
