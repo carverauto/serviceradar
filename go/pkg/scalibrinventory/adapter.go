@@ -24,19 +24,16 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/addon"
 	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
-	cpb "github.com/google/osv-scalibr/binary/proto/config_go_proto"
 	scalibrfilesystem "github.com/google/osv-scalibr/extractor/filesystem"
-	"github.com/google/osv-scalibr/extractor/filesystem/os/apk"
 	apkmeta "github.com/google/osv-scalibr/extractor/filesystem/os/apk/metadata"
-	"github.com/google/osv-scalibr/extractor/filesystem/os/dpkg"
 	dpkgmeta "github.com/google/osv-scalibr/extractor/filesystem/os/dpkg/metadata"
-	"github.com/google/osv-scalibr/extractor/filesystem/os/rpm"
 	rpmmeta "github.com/google/osv-scalibr/extractor/filesystem/os/rpm/metadata"
 	scalibrfs "github.com/google/osv-scalibr/fs"
 	scalibrinventory "github.com/google/osv-scalibr/inventory"
@@ -49,10 +46,14 @@ const (
 	ProducerID = "serviceradar.scalibr.endpoint_inventory"
 	// ProducerVersion keys the agent's inventory cache, so bumping it discards
 	// cached hashes. Bump it whenever package_set_hash changes.
-	ProducerVersion       = "0.1.7"
+	ProducerVersion       = "0.1.8"
 	DefaultScannerID      = "osv-scalibr"
-	DefaultScannerVersion = "v0.5.2"
+	DefaultScannerVersion = "v0.5.4"
 	defaultCadence        = "24h"
+
+	defaultApplicationScanTimeout = 30 * time.Minute
+	defaultApplicationMaxMemory   = 512 << 20
+	minApplicationMaxMemory       = 128 << 20
 
 	metadataScannerActivityKey = "scanner_activity"
 	metadataScannerFindingsKey = "scanner_findings"
@@ -94,6 +95,12 @@ type Config struct {
 	ReadSymlinks   bool     `json:"read_symlinks"`
 	MaxFileSize    int64    `json:"max_file_size"`
 	MaxInodes      int      `json:"max_inodes"`
+
+	// ApplicationPackages also reports libraries that are installed or deployed
+	// outside the package databases of the operating system.
+	ApplicationPackages    bool   `json:"application_packages"`
+	ApplicationScanTimeout string `json:"application_scan_timeout"`
+	ApplicationMaxMemory   int64  `json:"application_max_memory"`
 }
 
 func DefaultConfig() Config {
@@ -107,15 +114,20 @@ func DefaultConfig() Config {
 		ScannerVersion: DefaultScannerVersion,
 		ScaLibrPlugins: []string{"os/dpkg", "os/rpm", "os/apk"},
 		ScanRoots:      []string{"/"},
+
+		ApplicationScanTimeout: defaultApplicationScanTimeout.String(),
+		ApplicationMaxMemory:   defaultApplicationMaxMemory,
 	}
 }
 
 type Runner struct {
 	cfg Config
+	// hostRoot is where the files of the running system are.
+	hostRoot string
 }
 
 func NewRunner(cfg Config) *Runner {
-	return &Runner{cfg: cfg}
+	return &Runner{cfg: cfg, hostRoot: "/"}
 }
 
 func (r *Runner) Run(ctx context.Context) (*endpointinventory.ScanPayload, error) {
@@ -146,13 +158,14 @@ func (r *Runner) Run(ctx context.Context) (*endpointinventory.ScanPayload, error
 				started,
 				endpointinventory.CachedReconcileReplay{
 					CollectorVersion: ProducerVersion,
-					EnabledPlugins:   append([]string(nil), r.cfg.ScaLibrPlugins...),
+					EnabledPlugins:   enabledPlugins(r.cfg),
 					Metadata: map[string]any{
 						"scanner_family":           "endpoint_inventory",
 						"scanner_producer_id":      ProducerID,
 						"scanner_producer_version": ProducerVersion,
 						"scanner_id":               firstNonEmpty(r.cfg.ScannerID, DefaultScannerID),
 						"scanner_version":          r.cfg.ScannerVersion,
+						metadataRunningKernelKey:   runningKernel(r.hostRoot),
 					},
 				},
 			)
@@ -165,40 +178,34 @@ func (r *Runner) Run(ctx context.Context) (*endpointinventory.ScanPayload, error
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, endpointinventory.ScanTimeout(r.cfg.Config))
-	defer cancel()
-
-	extractors, err := scalibrExtractors(r.cfg.ScaLibrPlugins)
+	systemNames, applicationNames, err := selectedReaders(r.cfg)
+	if err != nil {
+		return r.failurePayload(started, configHash, nil, err), nil
+	}
+	extractors, err := buildReaders(systemNames)
 	if err != nil {
 		return r.failurePayload(started, configHash, nil, err), nil
 	}
 
-	scanRoots := make([]*scalibrfs.ScanRoot, 0, len(r.cfg.ScanRoots))
-	for _, root := range r.cfg.ScanRoots {
-		root = strings.TrimSpace(root)
-		if root == "" {
-			continue
-		}
-		scanRoots = append(scanRoots, scalibrfs.RealFSScanRoots(root)...)
-	}
+	scanRoots := hostScanRoots(r.cfg, nil)
 	if len(scanRoots) == 0 {
 		return r.failurePayload(started, configHash, nil, errScanRootRequired), nil
 	}
 
-	capabilities := &plugin.Capabilities{
-		OS:              plugin.OSLinux,
-		Network:         plugin.NetworkOffline,
-		DirectFS:        true,
-		RunningSystem:   true,
-		ExtractFromDirs: true,
-	}
-	if r.cfg.NetworkOnline {
-		capabilities.Network = plugin.NetworkOnline
-	}
-
-	extractors = filterExtractorsByCapabilities(extractors, capabilities)
+	extractors = filterExtractorsByCapabilities(extractors, scanCapabilities(r.cfg))
 	scanResult := runScaLibrFilesystemScan(ctx, started, r.cfg, scanRoots, extractors)
-	payload, packages := r.payloadAndPackagesFromResult(started, configHash, scanResult)
+	// Without its kernels the list of packages is still right, so the scan does not fail.
+	kernels, kernelErr := readHostKernels(ctx, scanRoots)
+	var applications applicationScan
+	if len(applicationNames) > 0 && scanResult.Status.Status == plugin.ScanStatusSucceeded {
+		applications = scanApplications(
+			ctx, r.cfg, kernels.addTo(endpointPackages(scanResult.Inventory)), cachedPackages(cache, r.cfg.AgentID),
+		)
+	}
+	payload, packages := r.payloadAndPackagesFromResult(started, configHash, scanResult, kernels, applications)
+	if kernelErr != nil {
+		payload.Metadata[metadataKernelErrorKey] = kernelErr.Error()
+	}
 	if payload.State == scanStateScanned && payload.CoverageState == coverageComplete {
 		discarded, err := r.finalizeFullScan(
 			r.cfg.Config,
@@ -217,6 +224,61 @@ func (r *Runner) Run(ctx context.Context) (*endpointinventory.ScanPayload, error
 	}
 
 	return payload, nil
+}
+
+// hostScanRoots returns the scan roots of the configuration. unreadable is called
+// for every folder that cannot be read, and can be nil.
+func hostScanRoots(cfg Config, unreadable func()) []*scalibrfs.ScanRoot {
+	roots := make([]*scalibrfs.ScanRoot, 0, len(cfg.ScanRoots))
+	for _, root := range cfg.ScanRoots {
+		if root = strings.TrimSpace(root); root != "" {
+			roots = append(roots, &scalibrfs.ScanRoot{
+				FS:   hostFS{FS: scalibrfs.DirFS(root), unreadable: unreadable},
+				Path: root,
+			})
+		}
+	}
+
+	return roots
+}
+
+func scanCapabilities(cfg Config) *plugin.Capabilities {
+	capabilities := &plugin.Capabilities{
+		OS:              plugin.OSLinux,
+		Network:         plugin.NetworkOffline,
+		DirectFS:        true,
+		RunningSystem:   true,
+		ExtractFromDirs: true,
+	}
+	if cfg.NetworkOnline {
+		capabilities.Network = plugin.NetworkOnline
+	}
+
+	return capabilities
+}
+
+// enabledPlugins returns the readers that the configuration names, and those
+// that it turns on together as application packages.
+func enabledPlugins(cfg Config) []string {
+	enabled := slices.Clone(cfg.ScaLibrPlugins)
+	_, applications, _ := selectedReaders(cfg)
+	for _, name := range applications {
+		if !slices.Contains(enabled, name) {
+			enabled = append(enabled, name)
+		}
+	}
+
+	return enabled
+}
+
+// cachedPackages returns the packages of the last complete scan of this agent,
+// whatever configuration it ran with.
+func cachedPackages(cache *endpointinventory.InventoryCacheManifest, agentID string) []endpointinventory.Package {
+	if cache == nil || cache.AgentID != agentID {
+		return nil
+	}
+
+	return cache.Packages
 }
 
 func (r *Runner) finalizeFullScan(
@@ -239,13 +301,15 @@ func (r *Runner) payloadAndPackagesFromResult(
 	started time.Time,
 	configHash string,
 	scanResult *result.ScanResult,
+	kernels hostKernels,
+	applications applicationScan,
 ) (*endpointinventory.ScanPayload, []endpointinventory.Package) {
 	if scanResult == nil {
 		return r.failurePayload(started, configHash, nil, errNilScaLibrScanResult), nil
 	}
 
-	endedAt := firstTime(scanResult.EndTime, time.Now().UTC())
-	packages := endpointPackages(scanResult.Inventory)
+	endedAt := firstTime(applications.endedAt, scanResult.EndTime, time.Now().UTC())
+	packages := kernels.addTo(endpointPackages(scanResult.Inventory))
 	diagnostics := sourceDiagnostics(scanResult.PluginStatus)
 	if len(diagnostics) == 0 && len(r.cfg.ScaLibrPlugins) > 0 {
 		for _, name := range r.cfg.ScaLibrPlugins {
@@ -265,7 +329,12 @@ func (r *Runner) payloadAndPackagesFromResult(
 		), nil
 	}
 
+	// The state of the scan is that of the package databases. The application
+	// scan reports its own in the diagnostics.
 	state, coverage := scanState(scanResult.Status, diagnostics, len(packages))
+	packages = append(packages, applications.packages...)
+	sortPackages(packages)
+	diagnostics = append(diagnostics, applications.diagnostics...)
 	var (
 		sbom           *endpointinventory.CycloneDXBOM
 		packageSetHash string
@@ -290,7 +359,7 @@ func (r *Runner) payloadAndPackagesFromResult(
 		ConfigHash:           configHash,
 		LastScanAt:           started,
 		LastSuccessfulScanAt: successfulAt(state, endedAt),
-		EnabledPlugins:       append([]string(nil), r.cfg.ScaLibrPlugins...),
+		EnabledPlugins:       enabledPlugins(r.cfg),
 		DetectedPlugins:      detectedPlugins(diagnostics),
 		Diagnostics:          diagnostics,
 		PackageCount:         len(packages),
@@ -308,10 +377,11 @@ func (r *Runner) payloadAndPackagesFromResult(
 			"scanner_producer_version":     ProducerVersion,
 			"scanner_id":                   firstNonEmpty(r.cfg.ScannerID, DefaultScannerID),
 			"scanner_version":              r.cfg.ScannerVersion,
+			metadataRunningKernelKey:       runningKernel(r.hostRoot),
 			"scanner_findings_count":       len(findings),
 			metadataScannerActivityKey:     activity,
 			metadataScannerFindingsKey:     findings,
-			"scalibr_enabled_plugin_names": append([]string(nil), r.cfg.ScaLibrPlugins...),
+			"scalibr_enabled_plugin_names": enabledPlugins(r.cfg),
 		},
 	}
 	return payload, packages
@@ -333,7 +403,7 @@ func (r *Runner) unchangedPayload(
 		ConfigHash:           configHash,
 		LastScanAt:           scannedAt,
 		LastSuccessfulScanAt: cache.LastSuccessfulScanAt,
-		EnabledPlugins:       append([]string(nil), r.cfg.ScaLibrPlugins...),
+		EnabledPlugins:       enabledPlugins(r.cfg),
 		DetectedPlugins:      detectedPlugins(cache.SourceSummaries),
 		Diagnostics:          append([]endpointinventory.SourceSummary(nil), cache.SourceSummaries...),
 		PackageCount:         cache.PackageCount,
@@ -350,7 +420,8 @@ func (r *Runner) unchangedPayload(
 			"scanner_producer_version":     ProducerVersion,
 			"scanner_id":                   firstNonEmpty(r.cfg.ScannerID, DefaultScannerID),
 			"scanner_version":              r.cfg.ScannerVersion,
-			"scalibr_enabled_plugin_names": append([]string(nil), r.cfg.ScaLibrPlugins...),
+			metadataRunningKernelKey:       runningKernel(r.hostRoot),
+			"scalibr_enabled_plugin_names": enabledPlugins(r.cfg),
 		},
 	}
 }
@@ -383,7 +454,7 @@ func (r *Runner) failurePayload(
 		CoverageState:    coverageFailed,
 		ConfigHash:       configHash,
 		LastScanAt:       started,
-		EnabledPlugins:   append([]string(nil), r.cfg.ScaLibrPlugins...),
+		EnabledPlugins:   enabledPlugins(r.cfg),
 		Diagnostics:      diagnostics,
 		DurationMillis:   endedAt.Sub(started).Milliseconds(),
 		Metadata: map[string]any{
@@ -393,6 +464,7 @@ func (r *Runner) failurePayload(
 			"scanner_producer_version": ProducerVersion,
 			"scanner_id":               firstNonEmpty(r.cfg.ScannerID, DefaultScannerID),
 			"scanner_version":          r.cfg.ScannerVersion,
+			metadataRunningKernelKey:   runningKernel(r.hostRoot),
 			"error":                    err.Error(),
 			metadataScannerActivityKey: activity,
 		},
@@ -409,7 +481,7 @@ func disabledPayload(cfg Config, scannedAt time.Time, configHash string) *endpoi
 		CoverageState:    "disabled",
 		ConfigHash:       configHash,
 		LastScanAt:       scannedAt,
-		EnabledPlugins:   append([]string(nil), cfg.ScaLibrPlugins...),
+		EnabledPlugins:   enabledPlugins(cfg),
 		Diagnostics:      []endpointinventory.SourceSummary{},
 		Metadata: map[string]any{
 			"scanner_family":           "endpoint_inventory",
@@ -493,6 +565,11 @@ func endpointPackages(inv scalibrinventory.Inventory) []endpointinventory.Packag
 			PURL:      purl,
 		})
 	}
+
+	return packages
+}
+
+func sortPackages(packages []endpointinventory.Package) {
 	sort.Slice(packages, func(i, j int) bool {
 		if packages[i].Manager == packages[j].Manager {
 			if packages[i].Name == packages[j].Name {
@@ -503,8 +580,6 @@ func endpointPackages(inv scalibrinventory.Inventory) []endpointinventory.Packag
 
 		return packages[i].Manager < packages[j].Manager
 	})
-
-	return packages
 }
 
 func sourceDiagnostics(statuses []*plugin.Status) []endpointinventory.SourceSummary {
@@ -563,6 +638,9 @@ func runScaLibrFilesystemScan(
 	scanRoots []*scalibrfs.ScanRoot,
 	extractors []scalibrfilesystem.Extractor,
 ) *result.ScanResult {
+	ctx, cancel := context.WithTimeout(ctx, endpointinventory.ScanTimeout(cfg.Config))
+	defer cancel()
+
 	if len(cfg.PathsToExtract) > 0 {
 		inv, statuses, err := runScaLibrExtractors(ctx, cfg, scanRoots, cfg.PathsToExtract, extractors)
 
@@ -653,64 +731,6 @@ func scaLibrAggregateScanStatus(
 	default:
 		return &plugin.ScanStatus{Status: plugin.ScanStatusSucceeded}
 	}
-}
-
-func scalibrExtractors(names []string) ([]scalibrfilesystem.Extractor, error) {
-	cfg := &cpb.PluginConfig{}
-	pluginsByName := make(map[string]scalibrfilesystem.Extractor)
-
-	for _, name := range names {
-		switch strings.TrimSpace(name) {
-		case "", "os":
-			for _, pluginName := range []string{dpkg.Name, rpm.Name, apk.Name} {
-				if err := addScaLibrPlugin(pluginsByName, pluginName, cfg); err != nil {
-					return nil, err
-				}
-			}
-		case dpkg.Name, rpm.Name, apk.Name:
-			if err := addScaLibrPlugin(pluginsByName, name, cfg); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, fmt.Errorf("%w: %q", errUnsupportedScaLibrPlugin, name)
-		}
-	}
-
-	out := make([]scalibrfilesystem.Extractor, 0, len(pluginsByName))
-	for _, name := range []string{dpkg.Name, rpm.Name, apk.Name} {
-		if p := pluginsByName[name]; p != nil {
-			out = append(out, p)
-		}
-	}
-
-	return out, nil
-}
-
-func addScaLibrPlugin(plugins map[string]scalibrfilesystem.Extractor, name string, cfg *cpb.PluginConfig) error {
-	if plugins[name] != nil {
-		return nil
-	}
-
-	var (
-		p   scalibrfilesystem.Extractor
-		err error
-	)
-	switch name {
-	case dpkg.Name:
-		p, err = dpkg.New(cfg)
-	case rpm.Name:
-		p, err = rpm.New(cfg)
-	case apk.Name:
-		p, err = apk.New(cfg)
-	default:
-		return fmt.Errorf("%w: %q", errUnsupportedScaLibrPlugin, name)
-	}
-	if err != nil {
-		return err
-	}
-	plugins[name] = p
-
-	return nil
 }
 
 func filterExtractorsByCapabilities(
@@ -1133,6 +1153,10 @@ func computeConfigHash(cfg Config) string {
 		CollectFileHashes bool     `json:"collect_file_hashes"`
 		MaxPackages       int      `json:"max_packages"`
 		MaxOutputBytes    int64    `json:"max_output_bytes"`
+
+		ApplicationPackages    bool   `json:"application_packages"`
+		ApplicationScanTimeout string `json:"application_scan_timeout"`
+		ApplicationMaxMemory   int64  `json:"application_max_memory"`
 	}{
 		ScannerID:         cfg.ScannerID,
 		ScannerVersion:    cfg.ScannerVersion,
@@ -1153,6 +1177,10 @@ func computeConfigHash(cfg Config) string {
 		CollectFileHashes: cfg.CollectFileHashes,
 		MaxPackages:       cfg.MaxPackages,
 		MaxOutputBytes:    cfg.MaxOutputBytes,
+
+		ApplicationPackages:    cfg.ApplicationPackages,
+		ApplicationScanTimeout: cfg.ApplicationScanTimeout,
+		ApplicationMaxMemory:   cfg.ApplicationMaxMemory,
 	})
 	if err != nil {
 		return ""
@@ -1201,7 +1229,7 @@ func cloneStrings(values []string) []string {
 func scanSkipMetadata(cfg Config) map[string]any {
 	resolved := resolveSkipDirectories(cfg.ScanRoots, cfg.DirsToSkip)
 	meta := map[string]any{
-		"enabled_plugins":  append([]string(nil), cfg.ScaLibrPlugins...),
+		"enabled_plugins":  enabledPlugins(cfg),
 		"paths_to_extract": append([]string(nil), cfg.PathsToExtract...),
 		"dirs_to_skip":     append([]string(nil), resolved.Dirs...),
 	}

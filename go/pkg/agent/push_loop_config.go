@@ -824,15 +824,13 @@ func (p *PushLoop) applyEndpointInventoryConfig(
 	p.server.mu.RUnlock()
 
 	agentID := ""
-	profilePath := endpointinventory.DefaultConfig().ProfilePath
-	tmpDir := endpointinventory.DefaultConfig().TmpDir
+	var current *EndpointInventoryStatusConfig
 	if serverConfig != nil {
 		agentID = serverConfig.AgentID
+		current = serverConfig.EndpointInventory
 	}
-	if serverConfig != nil && serverConfig.EndpointInventory != nil {
-		profilePath = serverConfig.EndpointInventory.effectiveProfilePath()
-		tmpDir = serverConfig.EndpointInventory.effectiveTmpDir()
-	}
+	profilePath := current.effectiveProfilePath()
+	tmpDir := current.effectiveTmpDir()
 
 	if cfg.Enabled {
 		statusCfg := &EndpointInventoryStatusConfig{
@@ -840,10 +838,10 @@ func (p *PushLoop) applyEndpointInventoryConfig(
 			ProfilePath: profilePath,
 			TmpDir:      tmpDir,
 		}
-		if serverConfig != nil && serverConfig.EndpointInventory != nil {
-			statusCfg.ConfigPath = serverConfig.EndpointInventory.ConfigPath
-			statusCfg.SpoolPath = serverConfig.EndpointInventory.SpoolPath
-			statusCfg.CacheDir = serverConfig.EndpointInventory.CacheDir
+		if current != nil {
+			statusCfg.ConfigPath = current.ConfigPath
+			statusCfg.SpoolPath = current.SpoolPath
+			statusCfg.CacheDir = current.CacheDir
 		}
 		p.server.ensureEndpointInventorySpoolService(statusCfg)
 	}

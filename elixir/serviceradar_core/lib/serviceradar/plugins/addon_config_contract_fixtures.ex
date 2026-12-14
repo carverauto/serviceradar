@@ -150,6 +150,10 @@ defmodule ServiceRadar.Plugins.AddonConfigContractFixtures do
       # compat: scalar CSV string -> list (a schema-required field)
       "scalibr_plugins" => "os/dpkg, os/rpm, os/apk",
       "scan_roots" => ["/"],
+      "application_packages" => true,
+      "application_scan_timeout" => "20m",
+      # compat: string -> integer
+      "application_max_memory" => "268435456",
       "cadence" => "12h",
       "collect_paths" => true,
       "collect_file_hashes" => false,

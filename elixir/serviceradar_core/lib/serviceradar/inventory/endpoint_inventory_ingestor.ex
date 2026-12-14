@@ -141,10 +141,38 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         end
       end
 
+    case with_result do
+      {:ok, %{duplicate_scan?: true}} -> :ok
+      {:ok, %{agent_id: agent_id}} -> store_running_kernel(payload, agent_id)
+      _not_ingested -> :ok
+    end
+
     normalize_short_circuit_result(with_result)
   end
 
   def ingest_report(_payload, _opts), do: {:error, :invalid_endpoint_inventory_payload}
+
+  # A restart changes the running kernel and no package. Reports without a change
+  # are not stored otherwise, so the current scan takes the kernel from them too.
+  defp store_running_kernel(payload, agent_id) do
+    case payload |> Payload.metadata() |> Payload.value(:running_kernel) do
+      release when is_binary(release) ->
+        Repo.query!(
+          """
+          UPDATE platform.endpoint_inventory_scans
+          SET metadata =
+                COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('running_kernel', $2::text),
+              updated_at = now() AT TIME ZONE 'utc'
+          WHERE agent_id = $1 AND current
+            AND (metadata ->> 'running_kernel') IS DISTINCT FROM $2::text
+          """,
+          [agent_id, release]
+        )
+
+      _not_reported ->
+        :ok
+    end
+  end
 
   defp maybe_short_circuit_hash_noop(context) do
     if hash_noop_candidate?(context) do
@@ -393,7 +421,12 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   defp maybe_short_circuit_noop(payload, agent_id, scan_id) do
     cond do
       scan = existing_short_circuit_scan(payload, agent_id, scan_id) ->
-        {:ok, emit_short_circuit_result(scan, agent_id, scan_id, short_circuit_reason(payload))}
+        duplicate? = EndpointInventoryPackageSet.scan_state(payload) != "unchanged"
+
+        {:ok,
+         scan
+         |> emit_short_circuit_result(agent_id, scan_id, short_circuit_reason(payload))
+         |> Map.put(:duplicate_scan?, duplicate?)}
 
       upload_already_acknowledged?(payload) ->
         short_circuit_acknowledged_unchanged(payload, agent_id, scan_id)
@@ -464,7 +497,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp normalize_short_circuit_result({:ok, %{short_circuited?: true} = result}) do
-    {:ok, Map.delete(result, :short_circuited?)}
+    {:ok, Map.drop(result, [:short_circuited?, :duplicate_scan?])}
   end
 
   defp normalize_short_circuit_result(other), do: other

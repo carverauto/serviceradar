@@ -923,6 +923,122 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
     refute_receive :unexpected_acknowledged_upload, 100
   end
 
+  # A restart changes no package, so the running kernel arrives with reports that
+  # are otherwise not stored.
+  test "every kind of report updates the running kernel", %{actor: actor} do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-kernel-device-#{unique}")
+    agent_id = "endpoint-inventory-kernel-agent-#{unique}"
+    create_agent!(actor, agent_id, device.uid)
+
+    kernel_after = fn payload, metadata ->
+      assert {:ok, _result} =
+               payload
+               |> Map.put("metadata", metadata)
+               |> EndpointInventoryIngestor.ingest_report(
+                 actor: actor,
+                 upload_object: successful_upload()
+               )
+
+      current_scan(agent_id).metadata["running_kernel"]
+    end
+
+    full = scan_payload(agent_id, "scan-kernel-full-#{unique}")
+    assert kernel_after.(full, %{"running_kernel" => "9.1.0-10-synth"}) == "9.1.0-10-synth"
+
+    scan = current_scan(agent_id)
+
+    unchanged =
+      agent_id
+      |> scan_payload("scan-kernel-unchanged-#{unique}", components: [])
+      |> Map.delete("sbom")
+      |> Map.merge(%{
+        "state" => "unchanged",
+        "package_count" => scan.package_count,
+        "package_set_hash" => scan.package_set_hash,
+        "artifact_hash" => scan.artifact_hash,
+        "upload_reason" => "unchanged"
+      })
+
+    for {reason, release} <- [
+          {"cadence_not_due", "9.1.0-20-synth"},
+          {"upload_already_acknowledged", "9.1.0-30-synth"}
+        ] do
+      assert kernel_after.(unchanged, %{"reason" => reason, "running_kernel" => release}) ==
+               release
+    end
+
+    # An older agent does not report it, and a container has none.
+    assert kernel_after.(unchanged, %{"reason" => "cadence_not_due"}) == "9.1.0-30-synth"
+
+    assert kernel_after.(unchanged, %{"reason" => "cadence_not_due", "running_kernel" => ""}) ==
+             ""
+
+    assert current_scan(agent_id).id == scan.id
+  end
+
+  test "a container's empty running kernel is stored when an older scanner reported none", %{
+    actor: actor
+  } do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-no-kernel-device-#{unique}")
+    agent_id = "endpoint-inventory-no-kernel-agent-#{unique}"
+    create_agent!(actor, agent_id, device.uid)
+
+    full = scan_payload(agent_id, "scan-no-kernel-#{unique}")
+    assert {:ok, _result} = ingest_with_upload(full, actor)
+    refute Map.has_key?(current_scan(agent_id).metadata, "running_kernel")
+
+    unchanged = stabilized_payload(agent_id, current_scan(agent_id))
+    assert ingest_kernel_report!(unchanged, "", actor) == ""
+  end
+
+  test "a stored scan that is delivered again does not bring back an earlier kernel", %{
+    actor: actor
+  } do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-replay-device-#{unique}")
+    agent_id = "endpoint-inventory-replay-agent-#{unique}"
+    create_agent!(actor, agent_id, device.uid)
+
+    full = scan_payload(agent_id, "scan-replay-full-#{unique}")
+    assert ingest_kernel_report!(full, "9.1.0-10-synth", actor) == "9.1.0-10-synth"
+
+    unchanged = stabilized_payload(agent_id, current_scan(agent_id))
+    assert ingest_kernel_report!(unchanged, "9.1.0-20-synth", actor) == "9.1.0-20-synth"
+    assert ingest_kernel_report!(full, "9.1.0-10-synth", actor) == "9.1.0-20-synth"
+  end
+
+  # The agent sends every unchanged report of one package set with the same scan id
+  # and without times. The first one is stored when core has no scan of the agent.
+  test "stabilized unchanged reports store a new kernel", %{actor: actor} do
+    for stored_first? <- [false, true] do
+      unique = System.unique_integer([:positive])
+      device = create_device!(actor, "endpoint-inventory-stabilized-device-#{unique}")
+      agent_id = "endpoint-inventory-stabilized-agent-#{unique}"
+      create_agent!(actor, agent_id, device.uid)
+
+      unchanged =
+        if stored_first? do
+          stabilized_payload(agent_id, %{
+            package_count: 1,
+            package_set_hash: String.duplicate("a", 64),
+            artifact_hash: String.duplicate("b", 64)
+          })
+        else
+          full = scan_payload(agent_id, "scan-stabilized-full-#{unique}")
+          assert {:ok, _result} = ingest_with_upload(full, actor)
+          stabilized_payload(agent_id, current_scan(agent_id))
+        end
+
+      for release <- ["9.1.0-20-synth", "9.1.0-30-synth"] do
+        assert ingest_kernel_report!(unchanged, release, actor) == release
+      end
+
+      assert current_scan(agent_id).scan_id == unchanged["scan_id"] == stored_first?
+    end
+  end
+
   test "repeated empty not-scanned reports short-circuit after first status row", %{actor: actor} do
     unique = System.unique_integer([:positive])
     agent_id = "endpoint-inventory-not-scanned-agent-#{unique}"
@@ -1896,6 +2012,39 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
       },
       "metadata" => %{"test_scan_id" => scan_id}
     }
+  end
+
+  # An acknowledged unchanged report as the agent sends it.
+  defp stabilized_payload(agent_id, scan) do
+    agent_id
+    |> scan_payload("unchanged-#{scan.package_set_hash}", components: [])
+    |> Map.drop(["sbom", "last_scan_at", "last_successful_scan_at"])
+    |> Map.merge(%{
+      "state" => "unchanged",
+      "coverage_state" => "unchanged",
+      "package_count" => scan.package_count,
+      "package_set_hash" => scan.package_set_hash,
+      "artifact_hash" => scan.artifact_hash,
+      "upload_reason" => "unchanged",
+      "metadata" => %{"reason" => "upload_already_acknowledged"}
+    })
+  end
+
+  # Returns the running kernel of the current scan after the report.
+  defp ingest_kernel_report!(payload, release, actor) do
+    assert {:ok, _result} =
+             payload
+             |> put_in(["metadata", "running_kernel"], release)
+             |> ingest_with_upload(actor)
+
+    current_scan(payload["agent_id"]).metadata["running_kernel"]
+  end
+
+  defp ingest_with_upload(payload, actor) do
+    EndpointInventoryIngestor.ingest_report(payload,
+      actor: actor,
+      upload_object: successful_upload()
+    )
   end
 
   defp package_component(name, version, package_manager \\ "dpkg", architecture \\ "amd64") do
