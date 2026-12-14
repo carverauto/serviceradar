@@ -22,8 +22,9 @@ Store credentials.
 
 Endpoint software inventory follows this path:
 
-1. The endpoint inventory scanner add-on or compatibility collector runs on an
-   eligible agent.
+1. The endpoint inventory scanner add-on runs on an eligible Linux agent. On
+   macOS and Windows the agent itself reads the software (see
+   [macOS and Windows](#macos-and-windows)).
 2. The agent submits a bounded inventory payload through agent-gateway. Agents do
    not talk to web-ng or NATS JetStream directly.
 3. `ServiceRadar.Inventory.EndpointInventoryIngestor` validates the payload,
@@ -70,7 +71,104 @@ scanner add-on package and the contracts it submits.
 
 The existing package-manager collectors are compatibility fallback code during
 the migration to scanner add-ons. New extraction work should target scanner
-add-ons rather than adding more bespoke parser code to the agent.
+add-ons rather than adding more bespoke parser code to the agent. macOS and
+Windows are the exception, because add-ons do not run there.
+
+## Linux packages and kernels
+
+The scanner add-on reads the package databases of dpkg, rpm and apk. For Alpine
+packages it also reports the source package they were built from.
+
+Hosts keep earlier kernels installed. The scanner marks every package that
+contains a kernel image with the release of that kernel, as `uname -r` prints it,
+and reports a kernel in `/boot` that no package installed as a package named
+`Kernel`. For a Proxmox VE kernel it also reports the version of the Ubuntu
+kernel that the package's changelog names as its base.
+
+Every report of a host carries the release of the kernel that is running, so a
+restart is visible without a full scan. A container reports an empty release,
+because it runs the kernel of its host.
+
+When the file lists of the package databases cannot be read, the packages are
+reported without this mark, and the scan metadata field `kernel_error` says why.
+
+## Application libraries on Linux
+
+The scanner add-on can also find the libraries of installed applications. This is
+off by default. Turn on **Application libraries** (`application_packages`) in the
+configuration of the add-on.
+
+| Language | What is read |
+| --- | --- |
+| Python | wheel and egg metadata |
+| Node.js | `package.json` in `node_modules`, Electron archives, VS Code extensions |
+| Java | archives, including nested ones |
+| Go, Rust | binaries; for Rust those with embedded dependency data |
+| Ruby | installed gems |
+| .NET | `*.deps.json` |
+| PHP, Erlang, Elixir | `composer.lock`, `rebar.lock`, `mix.lock` |
+| Haskell, Julia, R | installed packages |
+
+Every library is reported with its version and the paths where it was found. The
+name of a user's folder is replaced, so `/home/user01/app` is reported as
+`/home/*/app`, unless `collect_paths` is on. The scan states which was done.
+
+Not reported are:
+
+- libraries that a package of the distribution installed, because that package is
+  reported already;
+- what the lock files and manifests of source checkouts ask for. To add one, name
+  its reader in `scalibr_plugins`, for example `python/requirements` or
+  `go/gomod`;
+- files of containers, snaps and snapshots, temporary files, and files on network
+  file systems. To search a network file system, name its folder in `scan_roots`.
+
+The search visits every other file of the host. It runs in a process of its own
+with the lowest processor and disk priority, and has these limits:
+
+| Setting | Default | Limit |
+| --- | --- | --- |
+| `application_scan_timeout` | `30m` | duration |
+| `application_max_memory` | 512 MiB | memory |
+| `max_inodes` | none | files and folders visited |
+| `max_packages` | 100000 | packages and libraries together |
+
+When the search reaches a limit or fails, the packages of the distribution are
+still reported, the libraries that were already known are kept, and the source
+diagnostic `application_packages` says what happened. The diagnostics also say how
+many files and folders could not be read.
+
+A scan is sent as one record of at most 512 KiB, compressed. When the libraries do
+not fit with their paths, they are reported without paths and the diagnostic says
+`application_paths_omitted`.
+
+## macOS and Windows
+
+The agent on a Mac or a Windows host reports its software without an add-on or a
+profile. This is on by default and starts a few minutes after the agent receives
+its first configuration. A full scan runs every 12 hours. It only reads files and
+the registry, and installs and changes nothing.
+
+What is collected:
+
+| System | Item | Read from | Reported |
+| --- | --- | --- | --- |
+| Windows | Windows itself | registry key `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | product, such as `windows-11-24h2` or `windows-server-2022`, and the full build, such as `10.0.26100.1234` |
+| macOS | macOS itself | the system's version file | version, such as `26.4` |
+| macOS | Homebrew formulas | folder names in `/opt/homebrew/Cellar` and `/usr/local/Cellar` | name and version, without the `_1` that Homebrew adds when it builds a version again |
+| macOS | Applications | the `Info.plist` file of each application in `/Applications` and in each user's `Applications` folder | bundle identifier, such as `com.example.app`, and version |
+
+Windows programs other than Windows itself, the applications that are part of
+macOS, Homebrew in another folder, and software outside the folders above are not
+reported. Homebrew casks appear as applications.
+
+The scan does not report where an application was found, so the names of the
+users' folders never leave the host. When the agent's inventory configuration
+turns `collect_paths` on, the paths are reported, and they contain these names.
+The scan states which was done.
+
+An application, Homebrew formula or folder that the agent cannot read is left
+out. The scan's source diagnostics say how many there were.
 
 ## Endpoint Inventory Profiles
 
