@@ -22,7 +22,7 @@ follow-up in `add-nvr-retention-and-timeline-playback`.
 - The limit comes from **Settings, Data retention**, or from the storage
   entitlement on managed installations, where the page shows it read-only.
 - The page, the metrics and the storage usage report show use, growth, days kept
-  and days that fit.
+  and days that fit. The figures are stored once per day for the report.
 - Events when fewer days fit than wanted and when deletion for space starts.
 
 Without a limit nothing changes.

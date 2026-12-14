@@ -7,18 +7,31 @@ The limit uses the same mechanism:
 
     days kept for a dataset = min(its retention setting, days that fit)
 
-"Days that fit" is one number for all datasets: the most recent days, counted
-back from today, whose data fits into 90% of the limit together. Datasets with a
-shorter setting are not affected until the number drops below it. So the oldest
-data goes first, whatever its kind.
+"Days that fit" is one number for all datasets. Datasets with a shorter setting
+are not affected until the number drops below it. So the oldest data goes first,
+whatever its kind.
+
+It is a projection, not a count of stored partitions. The target is 90% of the
+limit minus the bytes of tables that cannot be deleted for space (D2).
+
+- Stored dataset bytes above the target: the number of most recent stored days
+  whose bytes fit the target.
+- At or below the target: the stored days plus (target minus stored bytes)
+  divided by growth per day, rounded down. With less than 7 full days of data, or
+  no growth, the number is unknown and limits nothing.
+
+It is never below 7. A young or nearly empty warehouse loses nothing.
+
+Stored days are counted from the oldest stored day of any dataset to today.
+Growth per day is the average size of the last 7 full days.
 
 Example: the limit is 450 GB, flows, logs and metrics are set to 365 days,
 process attribution to 30. 120 days fit. Flows, logs and metrics keep 120 days,
 process attribution keeps 30.
 
 The setting itself is never changed. When the limit is raised or less data
-arrives, more days are kept again, up to the setting. Deleted data does not come
-back.
+arrives, more days are kept again, up to the setting: 200 days can fit while only
+120 are stored. Deleted data does not come back.
 
 ## D2. What counts
 
@@ -28,7 +41,7 @@ already reads, for every table and materialized view in the warehouse database.
 | Data | Counts | Can be deleted for space |
 | --- | --- | --- |
 | Datasets on the retention page | yes | yes, oldest days |
-| Their hourly summaries | yes | no; they are small and keep their own retention |
+| Their hourly summaries | yes, with their dataset | not directly; their daily partitions follow their base tables |
 | Other tables, such as exposure facts | yes | no |
 
 If any size is missing or unreadable, the days that fit are not recalculated and
@@ -50,9 +63,6 @@ status.
   shorter. If 7 days do not fit, nothing more is deleted and an event reports
   that the limit is exceeded. A limit that is far too small must not empty the
   dashboards.
-- **At most half at once.** If a calculation would delete more than half of what
-  is stored, it is applied only when the next one, 15 minutes later, agrees.
-  That guards against one wrong reading.
 - **Telemetry is never refused.** Writing goes on when the limit is exceeded.
 
 Correlation and other jobs read the days that are really kept, not the setting.
@@ -65,16 +75,21 @@ shows how many days fit and which data would be deleted, and asks for
 confirmation when that is any.
 
 **Storage entitlement.** On a managed installation, `consumers.warehouse`
-applies. `allocation_bytes` is the limit. The page shows it read-only.
+applies, with the same rules as `consumers.recordings`. The page shows the limit
+read-only.
 
+- `allocation_bytes` is the limit. With metered overage, `overage.cap_bytes` is.
+- `pending` is shown before it applies and takes effect at its `effective_at`. A
+  pending allocation below the metered cap then becomes the limit.
+- `retention.max_days` caps the settings. The stored setting is kept, and the
+  smaller of the two counts as the retention setting everywhere in this design.
 - `capacity_policy` has to be `reap_oldest`. An enabled warehouse part with
   `stop_archiving` is refused: stopping would drop telemetry.
 - `enabled: false`, or no warehouse part, means no limit.
-- `retention.max_days` caps the settings, as for recordings.
 
-An entitlement is applied as a whole or refused as a whole, as today. The private
-API reports `warehouse_limit` in its capabilities, so that a sender can tell
-whether the version applies it.
+An entitlement is applied as a whole or refused as a whole, as today. The sender
+uses the existing `storage_entitlement` chart capability with the first version
+that applies the warehouse part.
 
 ## D5. What is reported
 
@@ -87,9 +102,19 @@ whether the version applies it.
 | Retention wanted | per dataset | no | longest |
 | Space needed for the wanted retention | yes | yes | yes |
 
-Space needed is the space used plus growth per day times the missing days, for
-each dataset, divided by 0.9. With less than 7 full days of data it is unknown,
-not 0.
+Space needed is the sum of the following, divided by 0.9:
+
+- the bytes of tables that cannot be deleted for space;
+- for each dataset with data, its stored bytes plus its growth per day times
+  max(0, setting minus stored days).
+
+Datasets without data count as 0. Space needed is unknown, not 0, only when a
+dataset with data has less than 7 full days.
+
+The 15 minute job stores these figures in one row per UTC day, so the row ends up
+with the last reading of that day. A run with missing sizes does not write it.
+The storage usage report reads the row. A day without a row is unknown and is
+never filled from today's numbers.
 
 Events: "fewer days fit than wanted", when it begins and when it ends; "telemetry
 deleted for space", once when it begins; "space limit exceeded", when 7 days do

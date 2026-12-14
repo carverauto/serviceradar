@@ -1,7 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: Space limit for the warehouse
-The system SHALL support an optional space limit for the telemetry warehouse. It SHALL keep, for each dataset, the smaller of its retention setting and the number of most recent days whose data fits into 90% of the limit together. The retention settings SHALL NOT be changed by it. Without a limit, retention SHALL work by days alone.
+The system SHALL support an optional space limit for the telemetry warehouse. It SHALL keep, for each dataset, the smaller of its retention setting and the days that fit, which is one number for all datasets. The retention settings SHALL NOT be changed by it. Without a limit, retention SHALL work by days alone.
+
+The target is 90% of the limit minus the bytes of tables that cannot be deleted for space. The days that fit SHALL be:
+
+- when the stored dataset bytes are above the target, the number of most recent stored days whose bytes fit the target;
+- otherwise, the stored days plus the target minus the stored bytes, divided by growth per day. With less than 7 full days of data, or no growth, they SHALL be unknown and SHALL NOT limit anything.
+
+The days that fit SHALL never be below 7.
 
 #### Scenario: Oldest data first across datasets
 - **GIVEN** a limit into which 120 days fit, flows and logs set to 365 days and process attribution set to 30 days
@@ -9,14 +16,16 @@ The system SHALL support an optional space limit for the telemetry warehouse. It
 - **THEN** flows and logs SHALL keep 120 days and process attribution SHALL keep 30 days
 
 #### Scenario: Everything fits
-- **GIVEN** a limit into which all wanted days fit
+- **GIVEN** a warehouse that stores 20 days in 40 GB, a limit of 1000 GB and a setting of 365 days
 - **WHEN** the limit is applied
-- **THEN** every dataset SHALL keep its retention setting
+- **THEN** the days that fit SHALL be projected from growth per day and not be the 20 stored days
+- **AND** every dataset SHALL keep its retention setting
 
 #### Scenario: Limit raised
 - **GIVEN** datasets that keep 120 days because of the limit, with a setting of 365 days
 - **WHEN** the limit is raised so that 200 days fit
-- **THEN** data SHALL be kept until it is 200 days old, and data that was already deleted SHALL stay deleted
+- **THEN** the days that fit SHALL be 200 while 120 days are stored
+- **AND** data SHALL be kept until it is 200 days old, and data that was already deleted SHALL stay deleted
 
 #### Scenario: No limit
 - **GIVEN** an installation without a limit
@@ -24,7 +33,7 @@ The system SHALL support an optional space limit for the telemetry warehouse. It
 - **THEN** nothing SHALL be deleted before its retention setting
 
 ### Requirement: The limit deletes only on reliable figures
-The system SHALL NOT delete telemetry for space when the size of any part of the warehouse is unknown. It SHALL keep at least 7 days of each dataset, or its retention setting if that is shorter. A calculation that would delete more than half of the stored telemetry SHALL be applied only when the next calculation agrees.
+The system SHALL NOT delete telemetry for space when the size of any part of the warehouse is unknown. It SHALL keep at least 7 days of each dataset, or its retention setting if that is shorter.
 
 #### Scenario: Size missing
 - **WHEN** the warehouse does not return the size of a table
@@ -32,24 +41,20 @@ The system SHALL NOT delete telemetry for space when the size of any part of the
 - **AND** after an hour an event SHALL report that the limit cannot be checked
 
 #### Scenario: Limit far too small
-- **GIVEN** a limit into which 3 days fit
+- **GIVEN** a warehouse that stores 30 days and a limit with room for only the last 3
 - **WHEN** the limit is applied
 - **THEN** 7 days SHALL be kept and an event SHALL report that the limit is exceeded
-
-#### Scenario: One wrong reading
-- **WHEN** one calculation says that 10 days fit instead of 120 and the next says 120 again
-- **THEN** nothing SHALL be deleted because of the first
 
 ### Requirement: Telemetry is accepted when the limit is reached
 The system SHALL keep storing new telemetry when the warehouse is at or above its limit.
 
 #### Scenario: Above the limit
-- **GIVEN** a warehouse above its limit
+- **GIVEN** a warehouse that stores 30 days and is above its limit
 - **WHEN** new telemetry arrives
 - **THEN** it SHALL be stored and the oldest days SHALL be deleted
 
 ### Requirement: Setting the limit
-Users with `settings.data_retention.manage` SHALL be able to set, change and remove the limit on the data retention page. The page SHALL show how many days fit and which data would be deleted, and SHALL ask for confirmation when data would be deleted. An applied storage entitlement with an enabled warehouse part SHALL set the limit, and the page SHALL then show it read-only.
+Users with `settings.data_retention.manage` SHALL be able to set, change and remove the limit on the data retention page. The page SHALL show how many days fit and which data would be deleted, and SHALL ask for confirmation when data would be deleted. An applied storage entitlement with an enabled warehouse part SHALL set the limit, and the page SHALL then show it read-only. The limit SHALL be the allocation or, with metered overage, its `cap_bytes`. A pending change SHALL apply at its `effective_at` and `retention.max_days` SHALL cap the retention settings, both with the same rules as for recordings.
 
 #### Scenario: Limit that deletes data
 - **GIVEN** a warehouse that stores 400 GB
@@ -57,19 +62,29 @@ Users with `settings.data_retention.manage` SHALL be able to set, change and rem
 - **THEN** the page SHALL show the oldest day that would be kept and SHALL save only after confirmation
 
 #### Scenario: Managed installation
-- **WHEN** a storage entitlement with a warehouse allocation is applied
+- **WHEN** a storage entitlement with a warehouse allocation and overage off is applied
 - **THEN** that allocation SHALL be the limit and the field SHALL NOT be editable
 
 #### Scenario: Policy that stops storing
 - **WHEN** an entitlement has an enabled warehouse part with the policy `stop_archiving`
 - **THEN** the entitlement SHALL be refused and the previous one SHALL stay in force
 
-#### Scenario: Sender checks support
-- **WHEN** a sender reads the capabilities of the private storage API
-- **THEN** they SHALL say whether the installation applies a warehouse limit
+#### Scenario: Metered overage
+- **WHEN** the warehouse part has an allocation of 400 GB and metered overage with a cap of 600 GB
+- **THEN** the limit SHALL be 600 GB
+
+#### Scenario: Pending change
+- **GIVEN** a warehouse allocation of 400 GB, overage off, and a pending allocation of 300 GB
+- **WHEN** its `effective_at` is reached
+- **THEN** the limit SHALL change from 400 GB to 300 GB, and not before
+
+#### Scenario: Maximum days
+- **GIVEN** a retention setting of 400 days
+- **WHEN** an entitlement with a warehouse `retention.max_days` of 365 is applied
+- **THEN** at most 365 days SHALL be kept and the stored setting SHALL stay 400
 
 ### Requirement: Warehouse space is visible
-The data retention page, the metrics and the storage usage report SHALL show the limit, the space used, growth per day, days kept, days that fit and the space the wanted retention needs. An unknown figure SHALL be shown as unknown and not as 0. The system SHALL emit an event when fewer days fit than wanted, when that ends, and when deletion for space begins.
+The data retention page, the metrics and the storage usage report SHALL show the limit, the space used, growth per day, days kept, days that fit and the space the wanted retention needs. An unknown figure SHALL be shown as unknown and not as 0. The system SHALL store the figures once per UTC day, as the last reading of that day, and the storage usage report SHALL read them from there. The system SHALL emit an event when fewer days fit than wanted, when that ends, and when deletion for space begins.
 
 #### Scenario: Fewer days fit
 - **GIVEN** a retention setting of 365 days and a limit into which 120 days fit
@@ -79,4 +94,14 @@ The data retention page, the metrics and the storage usage report SHALL show the
 #### Scenario: New installation
 - **GIVEN** a warehouse with 2 days of telemetry
 - **WHEN** the figures are read
-- **THEN** growth per day and the space needed SHALL be unknown
+- **THEN** growth per day, the days that fit and the space needed SHALL be unknown
+
+#### Scenario: Dataset without data
+- **GIVEN** one dataset without data and all others with at least 7 full days
+- **WHEN** the space needed is calculated
+- **THEN** the empty dataset SHALL count as 0 and the result SHALL be known
+
+#### Scenario: Day without a reading
+- **GIVEN** a past day for which no figures were stored
+- **WHEN** the storage usage report is read for that day
+- **THEN** its warehouse figures SHALL be unknown and SHALL NOT be filled from today's figures
