@@ -324,6 +324,12 @@ shows those decisions beside the inventory that produced them while retaining
 candidates and resolved history for investigation. Raw match and event rows
 remain evidence and audit context, not the primary remediation workflow.
 
+Resolved assessments and their match evidence are kept for the number of days
+set under **Settings -> Endpoint Inventory** (30 by default), the same time as
+old scans, and are then deleted. Evidence that an active assessment still uses
+is kept. When a device is deleted or merged into another one, the next full
+matcher pass resolves the assessments it left behind.
+
 ## Security Views
 
 Endpoint inventory, Trivy, Falco, Bumblebee, and PowerDNS all feed the Security
