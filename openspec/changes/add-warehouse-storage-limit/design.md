@@ -4,7 +4,11 @@
 
 Telemetry is stored in daily partitions. With a limit:
 
-    a dataset keeps min(its retention setting, days to keep)
+    kept days of a dataset for N = max(min(its retention setting, N), its floor)
+
+A dataset keeps its kept days for N = days to keep. Its floor is the existing
+`Retention.min_partitions`: 2 for process attribution, because correlation looks
+across midnight, and 1 for every other dataset.
 
 "Days to keep" is one number for all datasets, so the oldest data goes first,
 whatever its kind. Days are UTC calendar days, counted back from today.
@@ -14,7 +18,7 @@ is the largest N, from the lower bound to the longest setting, for which this su
 is at most the target:
 
     bytes of tables that cannot be deleted for space (D2)
-    + for each dataset, its stored days among the newest min(N, its setting) days
+    + for each dataset, its stored days among its kept days for N
 
 The lower bound is min(7, longest setting). When not even the lower bound fits,
 days to keep is the lower bound.
@@ -24,10 +28,10 @@ process attribution to 30. The newest 120 days fit. Flows, logs and metrics keep
 120 days, process attribution keeps 30.
 
 **The forecast** is for display and for one event (D5). It never deletes anything.
-It uses the same sum, and adds the dataset's daily growth for each of its newest
-min(N, its setting) days that is before its oldest stored day. "Days that fit" is
-the largest N, from 0 to the longest setting, for which that sum is at most the
-target, or 0 when there is none. It has no lower bound, because it deletes nothing.
+It uses the same sum, and adds the dataset's daily growth for each of its kept days
+for N that is before its oldest stored day. "Days that fit" is the largest N, from
+0 to the longest setting, for which that sum is at most the target, or 0 when there
+is none. It has no lower bound, because it deletes nothing.
 "Space needed" is the sum for the longest setting, divided by 0.9.
 
 Daily growth is the bytes of the last 7 full days divided by 7. Days without data
@@ -67,15 +71,14 @@ also when a pending `max_days` takes effect.
 
 A job on one core node calculates days to keep every 15 minutes. While all stored
 bytes together (D2) are above the target, it drops the daily partitions of each
-dataset that lie completely before the first of its newest min(days to keep, its
-setting) days:
+dataset that lie completely before the first of its kept days (D1):
 
 - by name, with `ALTER TABLE ... DROP PARTITION`, for each table of the dataset;
 - only after every size was read;
 - only after checking once more that the end of the partition is not after the
   start of that first day.
 
-This includes partitions older than the setting that `partition_live_number` still
+This includes partitions older than the kept days that `partition_live_number` still
 keeps, because it counts partitions, not days. At or below the target, they are
 left to the setting.
 
@@ -83,9 +86,9 @@ Data that arrives in between cannot cause a newer day to be deleted. A failed dr
 is tried again in the next run. Raising the limit needs no change to a table.
 
 - **Lower bound.** At least 7 days of each dataset are kept, or its setting if
-  shorter. If the lower bound of D1 does not fit, nothing more is deleted and an
-  event reports that the limit is exceeded. A limit that is far too small must
-  not empty the dashboards.
+  shorter, but never less than its floor (D1). If the lower bound of D1 does not
+  fit, nothing more is deleted and an event reports that the limit is exceeded. A
+  limit that is far too small must not empty the dashboards.
 - **Telemetry is never refused.** Writing goes on when the limit is exceeded.
 
 Correlation and other jobs read how many days are really stored, not the setting.

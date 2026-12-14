@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Space limit for the warehouse
-The system SHALL support an optional space limit for the telemetry warehouse. Each dataset SHALL keep the smaller of its retention setting and the days to keep, which is one number for all datasets. The retention settings SHALL NOT be changed by it. Without a limit, retention SHALL work by days alone.
+The system SHALL support an optional space limit for the telemetry warehouse. The kept days of a dataset for a number N SHALL be the smaller of N and its retention setting, but at least 2 for process attribution and at least 1 for every other dataset. Each dataset SHALL keep its kept days for the days to keep, which is one number for all datasets. The retention settings SHALL NOT be changed by it. Without a limit, retention SHALL work by days alone.
 
-Days SHALL be UTC calendar days, counted back from today. The lower bound is the smaller of 7 and the longest retention setting. The days to keep SHALL be the largest N, from the lower bound to the longest setting, for which the bytes of tables that cannot be deleted for space plus, for each dataset, its stored days among the newest days, as many as the smaller of N and its setting, are at most 90% of the limit. They SHALL be the lower bound when not even that fits. Only stored sizes SHALL be used.
+Days SHALL be UTC calendar days, counted back from today. The lower bound is the smaller of 7 and the longest retention setting. The days to keep SHALL be the largest N, from the lower bound to the longest setting, for which the bytes of tables that cannot be deleted for space plus, for each dataset, its stored days among its kept days for N are at most 90% of the limit. They SHALL be the lower bound when not even that fits. Only stored sizes SHALL be used.
 
-While all stored bytes together are above 90% of the limit, the system SHALL drop the daily partitions of each dataset that are older than the smaller of the days to keep and its setting. It SHALL NOT drop any other partition for space.
+While all stored bytes together are above 90% of the limit, the system SHALL drop the daily partitions of each dataset that are older than its kept days. It SHALL NOT drop any other partition for space.
 
 #### Scenario: Oldest data first across datasets
 - **GIVEN** stored data of which the newest 120 days fit, flows and logs set to 365 days and process attribution set to 30 days
@@ -29,6 +29,11 @@ While all stored bytes together are above 90% of the limit, the system SHALL dro
 - **THEN** the days to keep SHALL be 30 and only data older than 30 days SHALL be deleted
 - **AND** no event SHALL say that fewer days fit than wanted
 
+#### Scenario: Process attribution set to 1 day
+- **GIVEN** process attribution set to 1 day and stored data above 90% of the limit
+- **WHEN** the limit is applied
+- **THEN** process attribution from today and yesterday SHALL be kept
+
 #### Scenario: All settings shorter than 7 days
 - **GIVEN** a setting of 5 days for every dataset and stored data that fits
 - **WHEN** the limit is applied
@@ -46,7 +51,7 @@ While all stored bytes together are above 90% of the limit, the system SHALL dro
 - **THEN** nothing SHALL be deleted before its retention setting
 
 ### Requirement: The limit deletes only on reliable figures
-The system SHALL NOT delete telemetry for space when the size of any part of the warehouse is unknown. It SHALL keep at least 7 days of each dataset, or its retention setting if that is shorter.
+The system SHALL NOT delete telemetry for space when the size of any part of the warehouse is unknown. It SHALL keep at least 7 days of each dataset, or its retention setting if that is shorter, and at least 2 days of process attribution.
 
 #### Scenario: Size missing
 - **WHEN** the warehouse does not return the size of a table
@@ -99,7 +104,7 @@ Users with `settings.data_retention.manage` SHALL be able to set, change and rem
 ### Requirement: Warehouse space is visible
 The data retention page, the metrics and the storage usage report SHALL show the limit, the space used, daily growth, days stored, days that fit and the space needed for the wanted retention. An unknown figure SHALL be shown as unknown and not as 0. The system SHALL store the figures once per UTC day, as the last reading of that day, and the storage usage report SHALL read them from there. The system SHALL emit an event when the days that fit or the days to keep fall below a retention setting, when that ends, and at the first deletion for space in between.
 
-Daily growth, days that fit and space needed are a forecast and SHALL NOT delete anything. Daily growth SHALL be the bytes of a dataset in the last 7 full days divided by 7, with days without data as 0. When its oldest stored day is more recent, only the full days since then SHALL count. Without a full day of data it SHALL be 0. The days that fit SHALL be the largest N, from 0 to the longest retention setting, for which the sum used for the days to keep is at most 90% of the limit, and 0 when there is none. Here the sum also includes, for each dataset, its daily growth for each of its newest days that is before its oldest stored day, looking at as many newest days as the smaller of N and its setting. The space needed SHALL be the same sum for the longest retention setting, divided by 0.9. Only a warehouse without one full day SHALL have no forecast.
+Daily growth, days that fit and space needed are a forecast and SHALL NOT delete anything. Daily growth SHALL be the bytes of a dataset in the last 7 full days divided by 7, with days without data as 0. When its oldest stored day is more recent, only the full days since then SHALL count. Without a full day of data it SHALL be 0. The days that fit SHALL be the largest N, from 0 to the longest retention setting, for which the sum used for the days to keep is at most 90% of the limit, and 0 when there is none. Here the sum also includes, for each dataset, its daily growth for each of its kept days for N that is before its oldest stored day. The space needed SHALL be the same sum for the longest retention setting, divided by 0.9. Only a warehouse without one full day SHALL have no forecast.
 
 #### Scenario: Fewer days fit
 - **GIVEN** a retention setting of 365 days and a limit into which 120 days fit
