@@ -14,7 +14,7 @@ Routing column:
 - **Readers**: branches through `ServiceRadar.Analytics.StarRocks.Readers` (directly or through
   `LogEventConsumers`, `MetricConsumers`, `FlowConsumers` or `MtrWarehouse`).
 - **SRQL routed**: an SRQL entity that `Readers.dataset_for_entity/1` maps to a dataset, so it is
-  served by StarRocks once that dataset is cut over (MTR keys on `enabled?/0` instead).
+  served by StarRocks whenever it is enabled.
 - **SRQL CNPG**: an SRQL entity with no dataset mapping; it always runs on CNPG.
 - **direct**: raw SQL, Ecto or Ash read against CNPG.
 
@@ -62,9 +62,9 @@ Excluded as control plane: `stateful_alert_rule_histories`, `otel_service_catalo
 
 | Reader | Reads | Surface |
 |---|---|---|
-| `RefreshLogsSeverityStatsWorker` `C/jobs/refresh_logs_severity_stats_worker.ex:146`, `:215` | logs, logs_severity_stats_5m | Oban (web-ng shim) |
-| `OtelServiceCatalogBackfillWorker` `C/observability/otel_service_catalog_backfill_worker.ex:85` | logs_severity_stats_5m, spans_red_1h, otel_metrics_hourly_stats | one-shot Oban |
-| JSON:API `/api/v2/logs` (`C/observability/log.ex`) | logs | API; routes through `TelemetryIndexRead` (warehouse once logs are cut over, CNPG until then) |
+| `RefreshLogsSeverityStatsWorker` `C/jobs/refresh_logs_severity_stats_worker.ex:146`, `:215` | logs, logs_severity_stats_5m | Oban (web-ng shim); does nothing when StarRocks is enabled |
+| `OtelServiceCatalogBackfillWorker` `C/observability/otel_service_catalog_backfill_worker.ex:85` | logs_severity_stats_5m, spans_red_1h, otel_metrics_hourly_stats | one-shot Oban; reads the history written before the switch, so it keeps reading CNPG |
+| JSON:API `/api/v2/logs` (`C/observability/log.ex`) | logs | API; every read action routes through `TelemetryIndexRead` (warehouse when enabled, CNPG otherwise) |
 
 ### Metrics
 
@@ -75,7 +75,7 @@ Excluded as control plane: `stateful_alert_rule_histories`, `otel_service_catalo
 | `DeviceCorrelation` `C/event_writer/device_correlation.ex:173`, `:191`, `:208` | raw + interface_hourly | EventWriter enrichment |
 | `InterfaceThresholdWorker.get_latest_metric_value` `C/inventory/interface_threshold_worker.ex:409` | timeseries_metrics | Oban |
 | `CapacityForecasting.Source` `:109`, `:123`; `SeasonalDisposition.Source` `:201` | disk/interface hourly caggs | non-UI (via the unmapped SRQL entities) |
-| JSON:API RawMetricResource / HourlyMetricResource | raw + caggs | API; `timeseries_metrics` and `timeseries_metrics_hourly` route through `TelemetryIndexRead` (warehouse once metrics are cut over); interface/disk hourly and sysmon stay on CNPG with StarRocks enabled (no warehouse table) |
+| JSON:API RawMetricResource / HourlyMetricResource | raw + caggs | API; `timeseries_metrics` and `timeseries_metrics_hourly` route through `TelemetryIndexRead` (warehouse when enabled); interface/disk hourly and sysmon stay on CNPG with StarRocks enabled (no warehouse table) |
 
 ### OTel traces and metrics (metrics SRQL routed by 3.1; traces by 3.2)
 
@@ -152,15 +152,15 @@ Go, `serviceradar_core_elx`, `serviceradar_agent_gateway`, `datasvc`, `palisade`
 2. **Dedicated sysmon readers: resolved in issue #4861.** The sysmon entries
    above describe the original inventory snapshot; their disposition is recorded
    in [task 3.3](tasks.md).
-3. **`Readers.mode_for/1` routes events, logs and metrics on `cutover_datasets`, not
-   `enabled?/0`.** Every reader marked routed above still reads CNPG until the cutover list
-   names its dataset; 5.2 collapses this to `enabled?/0`.
+3. **`Readers.mode_for/1` routed events, logs and metrics on `cutover_datasets`, not
+   `enabled?/0`.** Resolved by 5.2: the list is gone and every dataset routes on
+   `enabled?/0`.
 4. **Two metrics SRQL entities are unmapped** (`timeseries_metric_interface_hourly`,
    `timeseries_metric_disk_hourly`), so capacity forecasting and seasonal disposition read CNPG
    unconditionally.
 5. **Flow reader routing resolved (issue #4869).** The dashboard throughput sparkline,
    device Flows-tab probes and `DeviceRiskIocExposure` now consult `Readers`.
-   See [NetFlow: Flow cutover and delivery](../../../docs/docs/netflow.md#flow-cutover-and-delivery)
+   See [NetFlow: Flow storage and delivery](../../../docs/docs/netflow.md#flow-storage-and-delivery)
    for the routing contract, risk-reader exception and upgrade limitations.
 
 6. **`rust/srql/src/server.rs:51` (`/api/query`) runs every entity on CNPG** and bypasses

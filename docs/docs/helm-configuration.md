@@ -557,26 +557,32 @@ routing events. It is off by default. NetFlow requires it: the chart refuses
 to render `flowCollector.enabled` unless `analytics.starrocks.enabled` is set.
 Flow storage, acknowledgement and the historical-attribution limitation are
 documented in
-[NetFlow: Flow cutover and delivery](./netflow.md#flow-cutover-and-delivery).
+[NetFlow: Flow storage and delivery](./netflow.md#flow-storage-and-delivery).
 BMP routing events are warehouse-only while StarRocks is enabled; the table
 and retention contract is in `k8s/starrocks/README.md`. So are scalar metrics,
 MTR and OTel metrics and traces.
 
-Each telemetry dataset is written only to the store it is read from; nothing is
-shadowed into CNPG. Logs and events are written to and read from the warehouse
-only once named in `analytics.starrocks.cutoverDatasets`, and from CNPG only
-until then. The one exception is the lifecycle events that `AnalyticsSignals`
+`analytics.starrocks.enabled` is the only switch. While it is set, every
+telemetry dataset, logs and events included, is written to and read from the
+warehouse only; while it is not, from CNPG only. Nothing is shadowed into the
+other store, and turning the warehouse on does not copy the history CNPG
+already holds. The one exception is the lifecycle events that `AnalyticsSignals`
 records (inventory vulnerability findings and causal predictions): their CNPG
 row is the state the next transition is computed from, so it is kept, and the
-event is also loaded into the warehouse when `events` is cut over.
+event is also loaded into the warehouse.
 `analytics.starrocks.shadowDatasets` was removed; the chart refuses to render
 while it is set, including an empty list. Delete it from your values.
+`analytics.starrocks.cutoverDatasets`, the former per-dataset list, no longer
+has any effect: the chart ignores it and says so in its install notes. Delete it
+too. An installation whose list left `logs` or `events` out kept those datasets
+in CNPG; after the upgrade they are written to and read from the warehouse, and
+the rows already in CNPG stay there unread until their retention expires.
 
 web-ng and core read these settings once at boot, so the chart stamps a digest
-of `analytics.starrocks.*` on both pods: a `helm upgrade` that changes the
-cut-over datasets rolls them without a manual restart. Removing `logs` or
-`events` from the list moves that dataset's writes and reads back to CNPG,
-which does not hold what was written while it was listed.
+of `analytics.starrocks.*` on both pods: a `helm upgrade` that changes a
+setting rolls them without a manual restart. Disabling the warehouse moves
+writes and reads back to CNPG, which does not hold what was written while it was
+enabled.
 
 The StarRocks Frontend is never reached passwordless. With
 `analytics.starrocks.enabled=true` the chart **fails to render** unless

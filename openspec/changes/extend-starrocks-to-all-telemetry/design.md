@@ -21,7 +21,7 @@ orders of magnitude over every other dataset, which is why they moved to the war
   replacing the JetStream-first single-owner write path; making StarRocks mandatory
   for datasets other than flows (an installation without it keeps CNPG telemetry
   except flows, which require StarRocks; see
-  [NetFlow](../../../docs/docs/netflow.md#flow-cutover-and-delivery)).
+  [NetFlow](../../../docs/docs/netflow.md#flow-storage-and-delivery)).
 
 ## Decisions
 
@@ -32,7 +32,7 @@ picks one. Enabled: EventWriter writes every append-only telemetry dataset to th
 nothing to CNPG, and every reader reads the warehouse. Disabled: every dataset except flows
 is written to and read from CNPG. Flows are never written to or read from CNPG; without the
 warehouse they are not stored
-([NetFlow](../../../docs/docs/netflow.md#flow-cutover-and-delivery)). Never both. There is no per-dataset
+([NetFlow](../../../docs/docs/netflow.md#flow-storage-and-delivery)). Never both. There is no per-dataset
 shadow list, no per-dataset cutover list and no soak. `shadowDatasets` and `cutoverDatasets`
 are removed from Helm, Compose and `ServiceRadar.Analytics.StarRocks.Env`; the reader and
 destination code that branches on them (`Readers.mode_for/1`, `Destination.persist_after_cnpg/3`)
@@ -60,7 +60,7 @@ Consequences, accepted deliberately:
   redelivers; there is no CNPG fallback write. Stream retention bounds how long an outage can
   last without loss, and is stated in operator docs.
 - **CNPG is not ripped out.** Flows have no CNPG writer or reader
-  ([NetFlow](../../../docs/docs/netflow.md#flow-cutover-and-delivery)). Every other writer and
+  ([NetFlow](../../../docs/docs/netflow.md#flow-storage-and-delivery)). Every other writer and
   reader keeps its CNPG implementation next to the warehouse one, selected by the switch, and no
   migration drops a CNPG telemetry table, continuous aggregate or policy: installations without
   StarRocks depend on them, and the schema is shared. On a StarRocks installation those tables

@@ -17,7 +17,7 @@
 
 1. **Telemetry storage routing is described in [Data Pipeline](./data-pipeline.md).**
    CNPG is not a convergence point for all telemetry. For the flow storage and
-   delivery contract, see [NetFlow](./netflow.md#flow-cutover-and-delivery).
+   delivery contract, see [NetFlow](./netflow.md#flow-storage-and-delivery).
 
 2. **The uniform API over it is SRQL** (ServiceRadar Query Language) — and,
    critically for you, **SRQL already exists as an embeddable Rust crate**

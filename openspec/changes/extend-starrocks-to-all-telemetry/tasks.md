@@ -26,7 +26,7 @@
   - `dataset_filter_sql` compiles `severity_text`/`severity`/`level` to the bucket the cards group by (recognized text authoritative, the number speaking only for a row whose text is absent or unrecognized) and `device_id`/`uid` to the device identity arms. `severity_match:any` is not a plain OR of the two lists: `filter_predicates` folds it, the text filter and the number filter into the one predicate `query/logs/filters.rs` writes for CNPG. A log field with no warehouse column stays refused.
 - [x] 2.3 Events filter vocabulary on StarRocks: `log_level`, `event_type`, `host`, `device_id`, `finding_uid`.
   - `log_level` is an ordinary column, added by `priv/starrocks/0018_events_documents.sql` along with the `metadata`/`unmapped`/`device`/`observables` documents. `event_type`, `finding_uid` and `host_id`/`hostname` read the same document paths CNPG reads, via `get_json_string`; `device_id` compiles to CNPG's canonical, alias and document-scan arms in both polarities. The three remaining differences from CNPG, and the row-shape decoding that makes a warehouse event row indistinguishable from a CNPG one, are recorded in `k8s/starrocks/README.md`.
-- [ ] 2.4 Route the direct CNPG readers through `Readers`: dashboard throughput sparklines, device Flows-tab presence probes, and any logs/events stat card that bypasses SRQL.
+- [x] 2.4 Route the direct CNPG readers through `Readers`: dashboard throughput sparklines, device Flows-tab presence probes, and any logs/events stat card that bypasses SRQL.
   - [x] Flows readers (finding 5, issue #4869): the dashboard throughput sparkline
     (`TrafficSparklines.warehouse_traffic_rows/2`) and the device Flows-tab presence probes
     (`DeviceLive.FlowData`) now route through `Readers` and render empty/unavailable on
@@ -42,11 +42,10 @@
     the routing and the warehouse SQL shape.
   - [x] DeviceRiskIocExposure warehouse cutover (issue #4869). The routing,
     required-delivery contract and historical-attribution limitation are owned by
-    [NetFlow: Flow cutover and delivery](../../../docs/docs/netflow.md#flow-cutover-and-delivery).
+    [NetFlow: Flow storage and delivery](../../../docs/docs/netflow.md#flow-storage-and-delivery).
     Tests: `DestinationTest` pins
     required-before-ACK before any cutover, outage-redelivery and idempotent
-    replay (stable record ids); `EnvTest` and the elx production runtime config
-    test pin the default cutover set; `DeviceRiskIocExposureRoutingTest` pins
+    replay (stable record ids); `DeviceRiskIocExposureRoutingTest` pins
     the warehouse page, no flow read at all for a disabled warehouse, the strict
     window bound, the dropped un-enriched in-window row, and retention of a
     maximum-risk contribution from full and partial encodings for an agent-only
@@ -55,7 +54,9 @@
     process and agent fields through protobuf decoding and warehouse encoding.
     Migration `0023_ocsf_network_activity_agent_id.sql` adds the agent column;
     `SchemaTest` enforces unique versions for the shipped migration set.
-  - [ ] Logs/events stat cards that bypass SRQL (still open).
+  - [x] Logs/events stat cards that bypass SRQL: the log severity rollup health check
+    (`Stats.logs_rollup_status`) and the dashboard event window (`DashboardLive.EventWindow`) read
+    the warehouse through `LogEventConsumers`; the log severity and event cards themselves are SRQL.
 - [ ] 2.5 Measure log search on the deployed profile: which index types shared-data supports, and latency of a substring search over 1, 30 and 365 days; document the supported behaviour.
 - [ ] 2.6 Run the parity harness for the `logs` and `events` warehouse readers; ship each reader only after it passes; verify cards and charts against ground truth after the rollout completes.
 
@@ -291,20 +292,19 @@
     and the partial-write counter; the chart refuses to render while the key is set. Logs and
     events (EventWriter `Logs`, `Events`, `FalcoEvents`, `TrivyReports`, `AnalyticsSignals`
     insert-only rows, `LogPromotion`) are written to the one store `Readers.backend/1` serves
-    them from (`Destination.warehouse?/1`): the warehouse only when cut over, CNPG only
+    them from (`Destination.warehouse?/1`): the warehouse only when it is enabled, CNPG only
     otherwise. `AnalyticsSignals` lifecycle rows (inventory vulnerability findings, causal
     predictions) keep their CNPG row, which is their transition and admission state, and are
-    also loaded when events are cut over. `cutoverDatasets` remains for logs, events and the
-    flows reader. Test: `LogsEventsSingleStoreDBTest`.
+    also loaded into the warehouse. Test: `LogsEventsSingleStoreDBTest`.
   - [x] Event readers that bypassed `Readers`. `OcsfEvent`'s read is served by
-    `TelemetryIndexRead` (`events` table when events are cut over, CNPG otherwise), which routes
+    `TelemetryIndexRead` (`events` table when StarRocks is enabled, CNPG otherwise), which routes
     the dashboard-package event push (`DashboardFrameChannel.Events.visible_ids`), the Security
     detection detail and `CameraRelayHealth` with their read policy unchanged; God View's
     `fetch_recent_ocsf_causal_events` has a warehouse branch beside its CNPG query. The
     AnalyticsLive hourly chart was deleted in #5248.
   - [x] The warehouse `events` row carries the whole CNPG `ocsf_events` row (`priv/starrocks/0036`:
     actor, src_endpoint and dst_endpoint documents, status_code, status_detail, log_version,
-    raw_data, created_at), so a cut-over event loses no field. Test: `LogsEventsSingleStoreDBTest`,
+    raw_data, created_at), so an event loses no field. Test: `LogsEventsSingleStoreDBTest`,
     `RowsTest`.
   - [x] Nothing is cut on the way into `events` or `logs` (`priv/starrocks/0037`): free text is
     VARCHAR(1048576) and stored whole; an identifier past its protocol width (trace_id,
@@ -312,6 +312,21 @@
     (`[:serviceradar, :starrocks, dataset, :scalar_invalid]`). `SchemaMigrator` skips a
     `MODIFY COLUMN` whose column already has the type and awaits each one. Test: `RowsTest`,
     `SchemaMigratorTest`.
+  - [x] Per-dataset list. `cutoverDatasets` is removed from Helm, Compose and `Env`;
+    `Readers.mode_for/1` routes flows, logs and events on `enabled?/0` like every other dataset,
+    and flows still refuse without the warehouse. Values that still carry the key render: the
+    chart ignores it and says so in its notes. An installation whose list left logs or events out
+    moves them to the warehouse on upgrade; their CNPG history is not copied. With StarRocks
+    enabled `RefreshLogsSeverityStatsWorker` does nothing.
+    Test: `ReadersTest`, `LogsEventsSingleStoreDBTest`, `RefreshLogsSeverityStatsWorkerTest`,
+    `starrocks_removed_values_test.yaml`.
+  - [x] The warehouse `logs` row carries the whole CNPG `logs` row (`priv/starrocks/0048`:
+    trace_flags, service_instance, scope_name, scope_version, scope_attributes, attributes,
+    resource_attributes, created_at). The attribute columns stay text, as in CNPG. SRQL answers
+    `service_instance`, `scope_name`, `scope_version`, `source_device_uid`, `gateway_id` and
+    `agent_id` on logs from the warehouse, and `/api/v2/logs` returns the new columns. Every read
+    action of the `Log` resource is served by `TelemetryIndexRead`. Test: `RowsTest`,
+    `TelemetryIndexReadTest`, the SRQL dialect tests and the parity inventory.
 - [ ] 5.3 A shared "unavailable with StarRocks enabled" result for readers with no warehouse
   implementation, rendered explicitly by each page and card, so no reader queries a frozen CNPG
   table; a test per reader until it has a warehouse implementation.

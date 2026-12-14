@@ -7,7 +7,7 @@ title: Data Pipeline
 ServiceRadar uses two primary data paths:
 
 - Agent ingestion (durable edge records and ephemeral status summaries) via mTLS gRPC to `agent-gateway`
-- Bulk telemetry ingestion via NATS JetStream. EventWriter persists logs and the other CNPG telemetry datasets. NetFlow is stored only in StarRocks; see [NetFlow](./netflow.md#flow-cutover-and-delivery).
+- Bulk telemetry ingestion via NATS JetStream. EventWriter persists logs, events and the other telemetry datasets in CNPG, or in StarRocks when it is enabled. NetFlow is stored only in StarRocks; see [NetFlow](./netflow.md#flow-storage-and-delivery).
 
 This page is intentionally high-level. It focuses on the mental model and the moving parts you will see when debugging.
 
@@ -41,8 +41,8 @@ flowchart LR
 
 `serviceradar_core` is the bulk-ingestion writer for these streams. It runs the
 Zen decision rules in-process for log normalization and persists log records
-into CNPG. Flow batches are Stream Loaded to StarRocks and are not written to
-CNPG; see [NetFlow](./netflow.md#flow-cutover-and-delivery). EventWriter's logs
+into CNPG, or into StarRocks instead when it is enabled. Flow batches are Stream
+Loaded to StarRocks and are not written to CNPG; see [NetFlow](./netflow.md#flow-storage-and-delivery). EventWriter's logs
 consumer promotes logs that match an event rule into
 OCSF events as it stores them; there is no separate promotion consumer, so each
 log is promoted once, under an id derived from the JetStream message.
@@ -289,12 +289,12 @@ The BMP table and retention contract is in `k8s/starrocks/README.md`. CNPG
 remains the system of record for inventory,
 configuration, credentials and current alert state. Each telemetry dataset is
 written only to the store it is read from, never to both: with the warehouse
-enabled, scalar metrics, MTR, OTel metrics and traces and BMP routing events
-are stored there only, and logs and event history are stored there only once
-named in `analytics.starrocks.cutoverDatasets` (CNPG only until then). Flows are
-stored only in StarRocks and are never written to CNPG. Without the warehouse
+enabled (`analytics.starrocks.enabled`, the only switch), scalar metrics, MTR,
+OTel metrics and traces, BMP routing events, logs and event history are stored
+there only; without it, in CNPG only. Flows are stored only in StarRocks and are
+never written to CNPG. Without the warehouse
 they are not stored, and `in:flows` and the NetFlow dashboard are refused. See
-[NetFlow](./netflow.md#flow-cutover-and-delivery) and
+[NetFlow](./netflow.md#flow-storage-and-delivery) and
 [Helm Deployment and Configuration](./helm-configuration.md) for the chart
 values and where the warehouse install is documented.
 

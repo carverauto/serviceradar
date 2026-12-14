@@ -10,7 +10,7 @@ ServiceRadar has **two parallel planes** that both feed the UI:
 
 1. **Bulk telemetry plane** — metrics, logs, events and flows ride **NATS JetStream** into
    `serviceradar_core`, the bulk writer. Flows are stored only in StarRocks
-   ([NetFlow](../../docs/docs/netflow.md#flow-cutover-and-delivery)). Other telemetry is written
+   ([NetFlow](../../docs/docs/netflow.md#flow-storage-and-delivery)). Other telemetry is written
    to CNPG unless that dataset's warehouse path is the active store.
 2. **Control / coordination plane** — `agent-gateway`, `core`, and `web-ng` form one
    **Erlang (ERTS) cluster** and coordinate live status/config over RPC + Phoenix PubSub,
@@ -208,7 +208,7 @@ Foundational migrations:
 `netflow_metrics` was **dropped** (`20260403191500`). The CNPG hypertable
 `ocsf_network_activity` remains until a separate drop. New flow rows are stored only in
 StarRocks (`serviceradar.ocsf_network_activity`); see
-[NetFlow](../../docs/docs/netflow.md#flow-cutover-and-delivery).
+[NetFlow](../../docs/docs/netflow.md#flow-storage-and-delivery).
 
 ### 5.3 Flow / NetFlow
 

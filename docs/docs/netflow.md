@@ -32,31 +32,30 @@ Raw flows use a **dedicated JetStream stream** (`flows` by default), not the sha
 - **AutoScopedParser**: RFC-compliant per-source template isolation
 - **NATS JetStream (`flows`)**: Dedicated stream for protobuf `FlowMessage` bytes on `flows.raw.netflow` / `flows.raw.sflow` (owned max_bytes/max_age, R=3 in HA)
 - **EventWriter flow pipeline**: Dedicated Elixir/Broadway demand domain that long-polls JetStream, decodes protobuf, Stream Loads OCSF flow rows into StarRocks, and derives BGP observations
-- **StarRocks (required for NetFlow)**: The only flow store. EventWriter Stream Loads flow rows into the warehouse `ocsf_network_activity` table. See [Flow cutover and delivery](#flow-cutover-and-delivery) for routing, acknowledgement and upgrade behavior.
+- **StarRocks (required for NetFlow)**: The only flow store. EventWriter Stream Loads flow rows into the warehouse `ocsf_network_activity` table. See [Flow storage and delivery](#flow-storage-and-delivery) for routing, acknowledgement and upgrade behavior.
 - **CNPG**: Derived `bgp_routing_info` and the enrichment and attribution current state the warehouse joins. CNPG stores no flow rows.
 - **SRQL**: Query flows via `in:flows` from the warehouse's `ocsf_network_activity`.
 - **Web UI**: NetFlow dashboard with BGP topology visualization
 
-### Flow cutover and delivery
+### Flow storage and delivery
 
-With the warehouse enabled, an unset or blank cutover list selects `flows` by
-default. Helm uses `analytics.starrocks.cutoverDatasets`; Compose uses
-`STARROCKS_CUTOVER_DATASETS`. A non-blank list replaces the default.
+Flows follow the warehouse switch alone: `analytics.starrocks.enabled` in Helm,
+`STARROCKS_ENABLED` in Compose.
 
 The NetFlow dashboard and `in:flows` require warehouse reads. The dashboard
 throughput sparkline and device Flows-tab presence probes also route through
-`Readers`: without flow cutover, the sparkline renders empty and the probes
+`Readers`: without the warehouse, the sparkline renders empty and the probes
 report no flows. They do not fall back to CNPG on a warehouse failure.
-`DeviceRiskIocExposure` reads warehouse flows after cutover and otherwise finds
-no flow evidence; it never reads CNPG flows. Its IOC cache and device-identity
+`DeviceRiskIocExposure` reads warehouse flows and without the warehouse finds no
+flow evidence; it never reads CNPG flows. Its IOC cache and device-identity
 lookups remain in CNPG.
 
 NetFlow, sFlow and IPFIX flows are stored only in the warehouse. EventWriter
 never writes them to CNPG: the legacy CNPG `platform.ocsf_network_activity`
 hypertable and its continuous aggregates are dropped by migration
 `20261019160000_drop_cnpg_flow_hypertable_and_caggs`. Flow
-Stream Load success or durable quarantine is required before JetStream ACK,
-independently of the read-cutover list. Warehouse failures backpressure
+Stream Load success or durable quarantine is required before JetStream ACK.
+Warehouse failures backpressure
 ingestion; JetStream retention bounds how long unacknowledged data remains
 available, and redelivery reuses stable identities, so the warehouse upserts
 rather than duplicates.
@@ -72,10 +71,10 @@ The risk reader resolves device identity through `ocsf_agents` first, then the
 destination IP in `device_identifiers`. Migration
 `0023_ocsf_network_activity_agent_id.sql` adds the agent column without a
 backfill. Older warehouse rows lack agent identity, and older best-effort
-shadow loads may have left gaps. Immediate cutover can therefore miss
+shadow loads may have left gaps. Enabling the warehouse can therefore miss
 agent-only hostile-IOC exposure until these rows leave the effective risk
 lookback (`window_seconds`, default one hour). There is no automatic hold or
-backfill. The default cutover is intended for the accepted dev/test rollout.
+backfill.
 
 ## BGP Routing Support
 
