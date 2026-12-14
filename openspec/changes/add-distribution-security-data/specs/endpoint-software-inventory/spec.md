@@ -133,7 +133,8 @@ and SHALL match the host again when it changes. The matcher SHALL report kernel
 vulnerabilities for the running kernel only, or for the newest installed one when
 the running kernel is not known. It SHALL decide a distribution kernel with the
 distribution's data. It SHALL use the OSV `Linux` version ranges only for a kernel
-release that no installed package provides.
+release that no installed package provides. An agent in a container SHALL report
+that it has no kernel of its own, and no kernel SHALL then be matched.
 
 #### Scenario: Running kernel is vulnerable
 
@@ -172,6 +173,12 @@ release that no installed package provides.
 - **GIVEN** a host with two installed kernel images that does not report its running kernel
 - **WHEN** matching runs
 - **THEN** only the newest installed image SHALL be checked
+
+#### Scenario: Agent in a container
+
+- **GIVEN** an agent in a container whose image contains a vulnerable kernel package
+- **WHEN** matching runs
+- **THEN** no kernel vulnerability SHALL be reported for the container
 
 #### Scenario: Two versions of one kernel package
 

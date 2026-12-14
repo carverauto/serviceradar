@@ -2,6 +2,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Inventory.EndpointPackageIdentity
+  alias ServiceRadar.Inventory.KernelPackage
 
   @version "7:42.0~test1-0ubuntu99.7+fixture1"
   @encoded_version "7:42.0~test1-0ubuntu99.7%2Bfixture1"
@@ -29,7 +30,8 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
              architecture: "amd64",
              version_scheme: "deb",
              authority: :qualified_purl,
-             conflicts: []
+             conflicts: [],
+             kernel_release: nil
            }
   end
 
@@ -97,6 +99,46 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
                source_package_explicit: true
              } = EndpointPackageIdentity.from_package(package, nil)
     end
+  end
+
+  test "a Proxmox VE kernel is decided as the Ubuntu kernel it is built from" do
+    package = %{
+      purl:
+        "pkg:deb/debian/proxmox-kernel-6.8.99-9-pve-signed@6.8.99-9?arch=amd64&distro=bookworm" <>
+          "&source=proxmox-kernel-signed-6.8&kernel=6.8.99-9-pve&ubuntu_kernel=6.8.0-99.99",
+      package_manager: "dpkg"
+    }
+
+    debian = %{"id" => "debian", "version_codename" => "bookworm"}
+
+    assert %{
+             namespace: "ubuntu",
+             release: "noble",
+             source_package: "linux",
+             source_version: "6.8.0-99.99",
+             source_package_explicit: true,
+             installed_version: "6.8.99-9",
+             conflicts: []
+           } = identity = EndpointPackageIdentity.from_package(package, debian)
+
+    refute KernelPackage.support_package?(identity)
+
+    # Matching with NVD compares the identity with the host once more.
+    assert %{conflicts: []} = EndpointPackageIdentity.reconcile(identity, debian)
+
+    # The package is still one of the host's own distribution.
+    other = %{"id" => "debian", "version_codename" => "trixie"}
+
+    assert %{conflicts: [%{field: :release, package: "bookworm", os: "trixie"}]} =
+             EndpointPackageIdentity.from_package(package, other)
+
+    unknown_series = %{
+      package
+      | purl: String.replace(package.purl, "ubuntu_kernel=6.8.0", "ubuntu_kernel=2.6.0")
+    }
+
+    assert %{namespace: "debian", source_package: "proxmox-kernel-signed-6.8"} =
+             EndpointPackageIdentity.from_package(unknown_series, debian)
   end
 
   # deb-control(5), "Source": the version is given in parentheses only when it

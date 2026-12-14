@@ -3,6 +3,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
 
   alias ServiceRadar.Inventory.DebKernelPackage
   alias ServiceRadar.Inventory.PackageUrl
+  alias ServiceRadar.Inventory.ProxmoxKernelPackage
 
   @spec from_package(map(), map() | nil) :: map()
   def from_package(package, os) when is_map(package) do
@@ -11,7 +12,9 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
         from_rpm(components, package, os, authority)
 
       {:ok, components, authority} ->
-        from_components(components, package, os, authority)
+        components
+        |> from_components(package, os, authority)
+        |> built_from_ubuntu(components.qualifiers["ubuntu_kernel"])
 
       :error ->
         reconcile(manager_only(package), os)
@@ -97,6 +100,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
         source_package: source_package,
         source_version: source_version,
         source_package_explicit: not is_nil(source_qualifier) or dpkg_record?(package, authority),
+        kernel_release: nonblank_qualifier(components.qualifiers, "kernel"),
         architecture: Map.get(components.qualifiers, "arch") || value(package, :architecture),
         version_scheme: version_scheme(components.type),
         authority: authority,
@@ -122,6 +126,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
         source_package: source_package,
         source_version: with_epoch(source_version, components.qualifiers),
         source_package_explicit: not is_nil(source_package),
+        kernel_release: nonblank_qualifier(components.qualifiers, "kernel"),
         architecture: Map.get(components.qualifiers, "arch") || value(package, :architecture),
         version_scheme: version_scheme("rpm"),
         authority: authority,
@@ -164,6 +169,28 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   defp kernel_source(_components, source_package, source_version),
     do: {source_package, source_version}
 
+  # The security data for the kernel of Proxmox VE is the data of the Ubuntu
+  # kernel it is built from. The package itself belongs to the distribution of
+  # the host, so that is what the host's own evidence is compared with.
+  defp built_from_ubuntu(%{conflicts: []} = identity, version) do
+    case ProxmoxKernelPackage.built_from(version) do
+      {:ok, release, version} ->
+        Map.merge(identity, %{
+          namespace: "ubuntu",
+          release: release,
+          source_package: "linux",
+          source_version: version,
+          source_package_explicit: true,
+          packaged_for: Map.take(identity, [:namespace, :release])
+        })
+
+      :error ->
+        identity
+    end
+  end
+
+  defp built_from_ubuntu(identity, _version), do: identity
+
   defp manager_only(package) do
     %{
       package_type: manager_type(value(package, :package_manager) || value(package, :manager)),
@@ -174,6 +201,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
       source_package: value(package, :name),
       source_version: value(package, :version),
       source_package_explicit: false,
+      kernel_release: nil,
       architecture: value(package, :architecture),
       version_scheme:
         manager_version_scheme(value(package, :package_manager) || value(package, :manager)),
@@ -205,6 +233,11 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
        })
        when is_binary(version) and distro != "", do: :qualified_purl
 
+  # The agent read it from the kernel itself.
+  defp purl_authority(%{type: "linux", version: version, qualifiers: %{"kernel" => _}})
+       when is_binary(version),
+       do: :qualified_purl
+
   defp purl_authority(_components), do: :purl
 
   defp nonblank_qualifier(qualifiers, key) do
@@ -226,6 +259,8 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   defp same_token?(_left, _right), do: false
 
   defp identity_conflicts(identity, os) do
+    identity = value(identity, :packaged_for) || identity
+
     namespace_conflicts =
       os
       |> evidence_values([:namespace, :id, :provider])

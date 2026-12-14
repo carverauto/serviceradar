@@ -142,6 +142,8 @@ only the distribution knows which of its versions contain a fix:
   osv.dev every six hours. It lists the first fixed version of every updated
   package. CentOS Linux 6 to 8 hosts use Red Hat's data. CentOS Stream has its
   own builds and no published security data.
+- Linux kernels that no distribution built: core downloads the archive of
+  kernel.org's CVE data from osv.dev every six hours.
 
 ### Built-in feed enablement
 
@@ -159,7 +161,7 @@ a run and the matcher must run against that evidence.
 
 Where outbound traffic is restricted, allow `security-metadata.canonical.com`
 (Ubuntu), `security-tracker.debian.org` (Debian) and `storage.googleapis.com`
-(the other distributions).
+(the other distributions and the Linux kernel).
 
 ### Distribution security data
 
@@ -185,9 +187,27 @@ list nor the security data names it.
 The Red Hat archive lists problems that have a fix. A problem that Red Hat has
 not fixed yet stays an unverified candidate.
 
-rpm keeps earlier kernels installed. The newest installed kernel decides whether
-the host has a fix, also when the host has not been restarted yet. Kernel
-problems are listed once, on the package with the kernel image.
+### Linux kernel
+
+Hosts keep earlier kernels installed, and an update of the kernel takes effect
+when the host is restarted. Kernel problems are therefore decided for the kernel
+that is running, and listed once, on the package with its image. A finding whose
+fix is installed but not running says that a restart is needed. The agent reports
+the running kernel with every scan report, so the finding is cleared after the
+restart without a full scan. A container reports no kernel of its own: its
+kernel problems belong to the host.
+
+When an older agent does not report the running kernel, or its package was
+removed, the newest installed kernel is decided instead.
+
+| Kernel | Security data |
+| --- | --- |
+| Built by the host's distribution | That distribution's data |
+| Proxmox VE | Canonical's data for the Ubuntu kernel it is built from. The agent reads that version from the changelog in the package |
+| Not installed by a package | kernel.org's data, by release number |
+
+Canonical stops updating its data for an Ubuntu release when support ends. A
+Proxmox VE kernel built from such a release shows the problems known until then.
 
 When a distribution stops listing a release, usually because support ended, the
 last data for it stays in use, so hosts that still run the release keep their

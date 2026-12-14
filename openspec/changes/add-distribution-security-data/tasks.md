@@ -35,11 +35,11 @@
 
 ## 6. Linux kernel
 
-- [ ] 6.1 Report the Ubuntu base version of Proxmox kernels from the agent, and the running kernel release with every scan report, also an unchanged one; keep it on the current scan and match the host again when it changes
-- [ ] 6.2 Include the version in the inventory delta key in the agent and in core, so that several versions of one package are kept
+- [x] 6.1 Report the Ubuntu base version of Proxmox kernels from the agent, and the running kernel release with every scan report, also an unchanged one; keep it on the current scan and match the host again when it changes
+- [x] 6.2 Include the version in the inventory delta key in the agent and in core, so that several versions of one package are kept
 - [ ] 6.3 Report kernel findings for the running kernel only, treat several installed versions as no conflict, and say when a restart is needed
-- [ ] 6.4 Add the table of kernel series and Ubuntu releases, and decide Proxmox VE kernels and build their lookup key with it
-- [ ] 6.5 Enable `os/kernel/vmlinuz`, add the OSV `Linux` feed, and decide kernels that no installed package provides
+- [x] 6.4 Add the table of kernel series and Ubuntu releases, and decide Proxmox VE kernels and build their lookup key with it
+- [x] 6.5 Report kernel files that no package owns, add the OSV `Linux` feed, and decide kernels that no installed package provides
 
 ## 7. Software tab and feeds page
 

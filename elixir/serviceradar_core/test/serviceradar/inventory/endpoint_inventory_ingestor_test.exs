@@ -923,6 +923,65 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
     refute_receive :unexpected_acknowledged_upload, 100
   end
 
+  # A restart changes no package, so the running kernel arrives with reports that
+  # are otherwise known already.
+  test "every kind of report updates the running kernel and queues the device", %{actor: actor} do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-kernel-device-#{unique}")
+    agent_id = "endpoint-inventory-kernel-agent-#{unique}"
+    create_agent!(actor, agent_id, device.uid)
+    full = scan_payload(agent_id, "scan-kernel-full-#{unique}")
+
+    ingest = fn payload, metadata ->
+      assert {:ok, _result} =
+               payload
+               |> Map.put("metadata", metadata)
+               |> EndpointInventoryIngestor.ingest_report(
+                 actor: actor,
+                 upload_object: successful_upload()
+               )
+
+      queued =
+        Repo.query!(
+          "DELETE FROM platform.endpoint_vulnerability_match_queue WHERE device_uid = $1",
+          [device.uid]
+        )
+
+      {current_scan(agent_id).running_kernel, queued.num_rows}
+    end
+
+    assert {"6.8.0-10-generic", 1} = ingest.(full, %{"running_kernel" => "6.8.0-10-generic"})
+
+    scan = current_scan(agent_id)
+    refute is_map_key(scan.metadata, "running_kernel")
+
+    unchanged =
+      agent_id
+      |> scan_payload("scan-kernel-unchanged-#{unique}", components: [])
+      |> Map.delete("sbom")
+      |> Map.merge(%{
+        "state" => "unchanged",
+        "package_count" => scan.package_count,
+        "package_set_hash" => scan.package_set_hash,
+        "artifact_hash" => scan.artifact_hash,
+        "upload_reason" => "unchanged"
+      })
+
+    acknowledged = &%{"reason" => "upload_already_acknowledged", "running_kernel" => &1}
+
+    assert {"6.8.0-20-generic", 1} =
+             ingest.(unchanged, %{
+               "reason" => "cadence_not_due",
+               "running_kernel" => "6.8.0-20-generic"
+             })
+
+    assert {"6.8.0-30-generic", 1} = ingest.(unchanged, acknowledged.("6.8.0-30-generic"))
+    assert {"6.8.0-30-generic", 0} = ingest.(unchanged, acknowledged.("6.8.0-30-generic"))
+    assert {"", 1} = ingest.(unchanged, acknowledged.(""))
+    # An agent that does not report it changes nothing.
+    assert {"", 0} = ingest.(unchanged, %{"reason" => "upload_already_acknowledged"})
+  end
+
   test "repeated empty not-scanned reports short-circuit after first status row", %{actor: actor} do
     unique = System.unique_integer([:positive])
     agent_id = "endpoint-inventory-not-scanned-agent-#{unique}"
@@ -1941,6 +2000,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
         where: s.agent_id == ^agent_id and s.current == true,
         select: %{
           id: s.id,
+          running_kernel: s.running_kernel,
           device_uid: s.device_uid,
           scan_id: s.scan_id,
           state: s.state,

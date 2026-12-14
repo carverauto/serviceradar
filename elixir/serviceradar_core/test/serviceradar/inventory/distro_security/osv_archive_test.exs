@@ -203,6 +203,35 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchiveTest do
     assert [%{"cve" => "CVE-2099-0001"}] = records[{"9", "starforge"}]
   end
 
+  # The archive for the kernels of kernel.org.
+  test "an advisory named after a CVE is about that one and lists commits as well",
+       %{tmp_dir: tmp_dir} do
+    commits = %{"type" => "GIT", "events" => [%{"introduced" => "a1"}, %{"fixed" => "b2"}]}
+    releases = affected("Linux", "Kernel", [%{"introduced" => "4.2.0"}, %{"fixed" => "4.19.310"}])
+
+    advisories = [
+      %{
+        "id" => "CVE-2099-0001",
+        "related" => ["CVE-2099-0002"],
+        "affected" => [
+          %{"ranges" => [commits]},
+          update_in(releases, ["ranges"], &[commits | &1])
+        ]
+      }
+    ]
+
+    assert records!(tmp_dir, advisories, "linux") ==
+             {%{
+                {"all", "Kernel"} => [
+                  %{
+                    "cve" => "CVE-2099-0001",
+                    "status" => "affected",
+                    "ranges" => [%{"introduced" => "4.2.0", "fixed" => "4.19.310"}]
+                  }
+                ]
+              }, 0}
+  end
+
   test "an archive it does not understand is rejected", %{tmp_dir: tmp_dir} do
     valid = %{
       "upstream" => ["CVE-2099-0001"],

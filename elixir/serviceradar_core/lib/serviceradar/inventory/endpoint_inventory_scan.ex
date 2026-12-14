@@ -52,6 +52,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryScan do
         :package_set_hash_mismatch,
         :unchanged_scan_count,
         :reconcile_floor_due,
+        :running_kernel,
         :metadata
       ]
     end
@@ -81,6 +82,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryScan do
         :package_set_hash_mismatch,
         :unchanged_scan_count,
         :reconcile_floor_due,
+        :running_kernel,
         :metadata
       ]
     end
@@ -239,6 +241,13 @@ defmodule ServiceRadar.Inventory.EndpointInventoryScan do
       allow_nil? false
       default false
       public? true
+    end
+
+    attribute :running_kernel, :string do
+      constraints allow_empty?: true
+      public? true
+
+      description "The release of the running kernel. Empty on a host without a kernel of its own."
     end
 
     attribute :metadata, :map do

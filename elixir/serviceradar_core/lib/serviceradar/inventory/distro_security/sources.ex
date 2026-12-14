@@ -7,6 +7,10 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
   namespace, read from the package manager's database. This table is the only
   place that says so: the feed registry, the feed worker, the matcher and the
   adjudicator all ask it.
+
+  The kernels of kernel.org are in it like a distribution with one package. They
+  are decided only for a kernel that no package manager installed: a
+  distribution adds fixes to its kernel without changing the release number.
   """
 
   alias ServiceRadar.Inventory.DistroSecurity.DebianTracker
@@ -73,7 +77,13 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
       osv("rockylinux", "Rocky Linux Security Advisories", "Rocky%20Linux", "rocky", :binary),
       osv("suse", "SUSE Security Advisories", "SUSE", "suse", :binary),
       osv("opensuse", "openSUSE Security Advisories", "openSUSE", "opensuse", :binary),
-      osv("azurelinux", "Azure Linux Security Data", "Azure%20Linux", "azurelinux", :source)
+      osv("azurelinux", "Azure Linux Security Data", "Azure%20Linux", "azurelinux", :source),
+      %{
+        osv("linux", "Linux Kernel Security Data", "Linux", "linux", :binary)
+        | package_type: "linux",
+          package_manager: "linux",
+          rules: Rules.Kernel
+      }
     ]
   end
 

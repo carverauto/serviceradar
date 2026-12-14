@@ -30,11 +30,16 @@ defmodule ServiceRadar.Inventory.DebKernelPackage do
 
   def signed_from(_source_package), do: :error
 
+  @doc "Whether the source package builds a kernel image."
+  @spec kernel_source?(String.t() | nil) :: boolean()
+  def kernel_source?(source_package),
+    do: is_binary(source_package) and Regex.match?(@kernel_source, source_package)
+
   @doc "Whether the package is built with the kernel but is not a kernel image."
   @spec support_package?(String.t() | nil, String.t() | nil) :: boolean()
   def support_package?(binary_package, source_package)
       when is_binary(binary_package) and is_binary(source_package) do
-    Regex.match?(@kernel_source, source_package) and
+    kernel_source?(source_package) and
       not String.starts_with?(binary_package, "linux-image-")
   end
 

@@ -22,6 +22,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Releases do
 
   @doc "The `{namespace, release}` of an installed package, or nil when it names none."
   @spec installed(map()) :: {String.t(), String.t()} | nil
+  # kernel.org numbers its releases once for everybody.
+  def installed(%{package_type: "linux"}), do: {"linux", "all"}
+
   def installed(%{namespace: namespace, release: release})
       when is_binary(namespace) and is_binary(release),
       do: installed(namespace, release)
@@ -60,6 +63,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Releases do
   stay on that minor release.
   """
   @spec listed(String.t(), String.t()) :: {String.t(), non_neg_integer() | nil} | nil
+  def listed("linux", "Linux"), do: {"all", nil}
   def listed("almalinux", "AlmaLinux:" <> major), do: {major, nil}
   def listed("rocky", "Rocky Linux:" <> major), do: {major, nil}
   def listed("azurelinux", "Azure Linux:" <> major), do: {major, nil}

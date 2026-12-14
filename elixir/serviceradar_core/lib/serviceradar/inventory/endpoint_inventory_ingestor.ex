@@ -141,10 +141,39 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         end
       end
 
+    with {:ok, %{agent_id: agent_id}} <- with_result, do: record_running_kernel(payload, agent_id)
+
     normalize_short_circuit_result(with_result)
   end
 
   def ingest_report(_payload, _opts), do: {:error, :invalid_endpoint_inventory_payload}
+
+  # A restart changes the running kernel and no package, so every report carries
+  # it, also one that is otherwise known or unchanged. It decides which installed
+  # kernel the host's vulnerabilities are about. The update and the request to
+  # evaluate the host again are one statement, so that neither is lost when this
+  # report has to be delivered again.
+  defp record_running_kernel(payload, agent_id) do
+    case Payload.metadata(payload) do
+      %{"running_kernel" => release} when is_binary(release) ->
+        Repo.query!(
+          """
+          WITH changed AS (
+            UPDATE platform.endpoint_inventory_scans
+            SET running_kernel = $2, updated_at = now() AT TIME ZONE 'utc'
+            WHERE agent_id = $1 AND current AND running_kernel IS DISTINCT FROM $2
+            RETURNING device_uid
+          )
+          SELECT platform.endpoint_vulnerability_enqueue_devices(
+            ARRAY(SELECT device_uid FROM changed), 'running_kernel_changed')
+          """,
+          [agent_id, release]
+        )
+
+      _not_reported ->
+        :ok
+    end
+  end
 
   defp maybe_short_circuit_hash_noop(context) do
     if hash_noop_candidate?(context) do
@@ -1384,6 +1413,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   defp scan_metadata(context) do
     context.metadata
+    # A column of the scan holds the latest one.
+    |> Map.delete("running_kernel")
     |> Map.merge(%{
       "schema_version" => Payload.string_value(context.payload, :schema_version),
       "os" => Payload.map_value(context.payload, :os),

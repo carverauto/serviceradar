@@ -89,6 +89,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchive do
     end
   end
 
+  # An advisory that is about one CVE may mention others.
+  defp cves(%{"id" => "CVE-" <> _ = cve}), do: [cve]
+
   defp cves(advisory) do
     ["aliases", "upstream", "related"]
     |> Enum.flat_map(&(list(advisory, &1) || []))
@@ -118,7 +121,10 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchive do
   end
 
   defp ranges(%{"package" => %{"name" => name}, "ranges" => [_ | _] = ranges}, id) do
-    Enum.flat_map(ranges, fn range ->
+    # A GIT range names commits of the source code.
+    ranges
+    |> Enum.reject(&match?(%{"type" => "GIT"}, &1))
+    |> Enum.flat_map(fn range ->
       with %{"events" => [_ | _] = events} <- range,
            true <- Enum.all?(events, &is_map/1),
            [_ | _] = pairs <- events |> Enum.flat_map(&Map.to_list/1) |> pairs([]) do

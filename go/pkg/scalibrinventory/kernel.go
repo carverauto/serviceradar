@@ -58,10 +58,10 @@ const (
 	// kernel is built from.
 	qualifierUbuntuKernel = "ubuntu_kernel"
 
-	// A kernel that no package manager installed is reported as a package of its own.
-	kernelPURLType      = "linux"
-	kernelPURLNamespace = "kernel"
-	kernelPackageName   = "linux"
+	// A kernel that no package manager installed is reported as a package of its own,
+	// under the name that osv.dev uses for the kernels of kernel.org.
+	kernelPURLType    = "linux"
+	kernelPackageName = "Kernel"
 )
 
 var (
@@ -358,7 +358,6 @@ func bootKernels(root *scalibrfs.ScanRoot) ([]string, error) {
 func kernelPackage(release string) endpointinventory.Package {
 	identity := purl.PackageURL{
 		Type:       kernelPURLType,
-		Namespace:  kernelPURLNamespace,
 		Name:       kernelPackageName,
 		Version:    release,
 		Qualifiers: purl.QualifiersFromMap(map[string]string{qualifierKernel: release}),

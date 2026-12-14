@@ -76,9 +76,9 @@ func TestScanReportsAKernelThatNoPackageInstalled(t *testing.T) {
 
 	payload := runTestScan(t, func(cfg *Config) { cfg.ScanRoots = []string{root} })
 
-	requireScannedPackages(t, payload, "linux", "linux-image-9.1.0-2-synth")
+	requireScannedPackages(t, payload, "Kernel", "linux-image-9.1.0-2-synth")
 	for _, component := range payload.SBOM.Components {
-		if component.Name == "linux" && component.PURL != "pkg:linux/kernel/linux@9.3.7-handmade?kernel=9.3.7-handmade" {
+		if component.Name == "Kernel" && component.PURL != "pkg:linux/Kernel@9.3.7-handmade?kernel=9.3.7-handmade" {
 			t.Fatalf("kernel PURL = %q", component.PURL)
 		}
 	}

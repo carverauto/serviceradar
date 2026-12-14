@@ -254,17 +254,33 @@ that installed a fixed kernel but has not restarted is still vulnerable, so
 kernel findings are reported for the running kernel only. Other installed
 kernels are not reported. When the running kernel is not known, the newest
 installed one counts. When a fixed kernel is installed but not running, the
-finding says that a restart is needed.
+finding says that a restart is needed: core decides the CVE for the newest
+installed kernel with the same data, and adds the note when that one has the fix.
+
+In a container the agent reports an empty release, because the kernel belongs to
+the host. Core then decides no kernel for it.
+
+The agent marks every package that contains a kernel image with the release of
+that kernel. It reads the release from the package's file list
+(`/boot/vmlinuz-<release>` or `/lib/modules/<release>/vmlinuz`), because package
+names do not follow one pattern and distributions also give empty packages an
+image name. Core compares that mark with the running release. For an agent that
+does not mark packages, core goes by the package names.
 
 **Packages.** Only the image package carries kernel findings. Headers, modules,
 tools and `linux-libc-dev` come from the same source and would repeat each of
 them. Signed images name a separate signing source, which is mapped to the
 kernel source.
 
-**Scanner.** `os/kernel/vmlinuz` is enabled to find kernels that no package
-manager owns. It also finds the `/boot/vmlinuz-*` files of distribution
-packages. A file whose kernel release an installed package provides is not
-matched with the OSV `Linux` ranges.
+**Scanner.** The agent lists the `/boot/vmlinuz-<release>` files and compares
+them with the file lists of the installed packages. A file that no package owns
+is reported as the package `pkg:linux/Kernel@<release>`, which is the name OSV
+uses. Files of packages are not reported a second time. When a file list cannot
+be read, no kernel is reported as unowned, and the scan says why.
+
+The scanner's `os/kernel/vmlinuz` reader is not used. It reads the release from
+the image, which the file name already has, and cannot tell whether a package
+owns the file.
 
 `os/kernel/module` is not enabled by default: a host has thousands of modules,
 and kernel CVEs are published for the kernel, not per module.
@@ -394,8 +410,11 @@ limit is reported as partial, and nothing is marked resolved.
   counts as one release that is always listed. An operator who has checked the
   export can accept it with the existing override for a contracted snapshot.
 - **Containers.** An agent in a container sees the host's running kernel but the
-  container's packages. The running kernel is then decided only when its image
-  package is in the scan.
+  container's packages. It reports that it has no kernel of its own, so a kernel
+  package in a container image is never decided.
+- **Proxmox VE kernels of old Ubuntu releases.** Canonical stops updating its data
+  for a release when support ends. Problems found later are not reported for a
+  kernel built from it.
 - **Scan cost.** The application readers look at many more files. An incomplete
   scan does not refresh the operating system packages either, so the cost is
   measured before the readers are turned on by default.
