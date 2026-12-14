@@ -22,8 +22,8 @@ defmodule ServiceRadar.Inventory.DistroSecurity.DebianTracker do
   @type result :: %{records: [Record.t()], skipped_without_cve: non_neg_integer()}
 
   @doc "Reads a downloaded export."
-  @spec read_file(Path.t()) :: {:ok, result()} | {:error, term()}
-  def read_file(path), do: path |> File.stream!(65_536) |> read()
+  @spec read_file(Path.t(), String.t()) :: {:ok, result()} | {:error, term()}
+  def read_file(path, @namespace), do: path |> File.stream!(65_536) |> read()
 
   @spec read(Enumerable.t()) :: {:ok, result()} | {:error, term()}
   def read(chunks) do

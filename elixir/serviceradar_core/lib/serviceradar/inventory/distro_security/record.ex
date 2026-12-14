@@ -11,13 +11,22 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Record do
   defstruct @enforce_keys
 
   @typedoc """
-  What the source says about one CVE. `fixed` is the first fixed version; an
-  `affected` entry without it has no fix yet.
+  What the source says about one CVE. The fields that name versions depend on
+  the package format; the module in `DistroSecurity.Rules` that decides it
+  describes them. An `affected` entry without any has no fix yet.
   """
   @type entry :: %{
           required(:cve) => String.t(),
           required(:status) => :affected | :not_affected | :under_investigation,
           optional(:fixed) => String.t(),
+          optional(:ranges) => [
+            %{
+              optional(:introduced) => String.t(),
+              optional(:fixed) => String.t(),
+              optional(:last_affected) => String.t(),
+              optional(:minors) => [non_neg_integer()]
+            }
+          ],
           optional(:rating) => String.t(),
           optional(:note) => String.t()
         }
@@ -35,8 +44,8 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Record do
   def new(namespace, release, package_name, [_ | _] = entries) do
     encoded =
       entries
-      |> Enum.sort_by(&{&1.cve, Map.get(&1, :fixed, "")})
-      |> Enum.map(&Jason.OrderedObject.new(Enum.sort(&1)))
+      |> Enum.sort_by(& &1.cve)
+      |> Enum.map(&ordered/1)
       |> Jason.encode!()
 
     %__MODULE__{
@@ -48,4 +57,15 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Record do
       content_hash: :crypto.hash(:sha256, encoded)
     }
   end
+
+  # The order of a map's keys is not stable between runs of the VM.
+  defp ordered(%{} = map) do
+    map
+    |> Enum.map(fn {key, value} -> {key, ordered(value)} end)
+    |> Enum.sort()
+    |> Jason.OrderedObject.new()
+  end
+
+  defp ordered(values) when is_list(values), do: Enum.map(values, &ordered/1)
+  defp ordered(value), do: value
 end

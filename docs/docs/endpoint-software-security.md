@@ -137,13 +137,17 @@ only the distribution knows which of its versions contain a fix:
 - Debian: core downloads the Debian Security Tracker export every six hours. It
   states for every release whether a source package is affected, fixed and in
   which version, or was never affected.
+- Red Hat Enterprise Linux, AlmaLinux, Rocky Linux, SUSE Linux Enterprise,
+  openSUSE and Azure Linux: core downloads the distribution's archive from
+  osv.dev every six hours. It lists the first fixed version of every updated
+  package. CentOS Linux 6 to 8 hosts use Red Hat's data. CentOS Stream has its
+  own builds and no published security data.
 
 ### Built-in feed enablement
 
-At boot, core seeds Ubuntu OSV + OpenVEX (`ubuntu-osv-vex`) and the Debian
-Security Tracker (`debian-security-tracker`) enabled by default. CISA KEV,
-VulnCheck KEV, and NVD start disabled until an operator enables them. On
-upgrade, core also enables an existing disabled Ubuntu or Debian row only if it
+At boot, core seeds the distribution feeds listed above enabled by default.
+CISA KEV, VulnCheck KEV, and NVD start disabled until an operator enables them.
+On upgrade, core also enables an existing disabled distribution row only if it
 has no attempt, success, or failure timestamps and its creation and update
 timestamps are equal. Previously edited or attempted rows retain their settings,
 including an operator's disablement.
@@ -154,7 +158,8 @@ Enablement alone does not confirm vulnerable packages: the feed must complete
 a run and the matcher must run against that evidence.
 
 Where outbound traffic is restricted, allow `security-metadata.canonical.com`
-(Ubuntu) and `security-tracker.debian.org` (Debian).
+(Ubuntu), `security-tracker.debian.org` (Debian) and `storage.googleapis.com`
+(the other distributions).
 
 ### Distribution security data
 
@@ -165,6 +170,19 @@ confirmed with low severity.
 
 Problems that the installed version already fixes are not listed. They resolve a
 finding that exists.
+
+rpm distributions publish more than one fix for the same problem, for example one
+per minor release (`el9_4`, `el9_6`) or per module stream (nodejs 18 and 20). The
+installed version is compared with the fix for its own minor release and stream.
+The stream is read from the version number, because neither the host's package
+list nor the security data names it.
+
+The Red Hat archive lists problems that have a fix. A problem that Red Hat has
+not fixed yet stays an unverified candidate.
+
+rpm keeps earlier kernels installed. The newest installed kernel decides whether
+the host has a fix, also when the host has not been restarted yet. Kernel
+problems are listed once, on the package with the kernel image.
 
 When a distribution stops listing a release, usually because support ended, the
 last data for it stays in use, so hosts that still run the release keep their

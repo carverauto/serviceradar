@@ -6,8 +6,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Assertions do
   a vulnerable package is found even when no other feed knows about it.
   """
 
-  alias ServiceRadar.Inventory.DebKernelPackage
+  alias ServiceRadar.Inventory.DistroSecurity.Rules
   alias ServiceRadar.Inventory.DistroSecurity.Sources
+  alias ServiceRadar.Inventory.KernelPackage
   alias ServiceRadar.Repo
 
   @source_kind "distro_security"
@@ -31,7 +32,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Assertions do
     scopes =
       packages
       |> Enum.flat_map(fn package ->
-        with {:ok, source, scope} <- scope(package),
+        with {:ok, source, scope} <- Sources.for_package(package),
              %{complete_generation: generation} when is_integer(generation) <-
                Map.get(feed_states, {source.provider, source.feed_key}) do
           [{scope, {source, generation}}]
@@ -57,13 +58,19 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Assertions do
     %__MODULE__{by_scope: by_scope}
   end
 
-  @doc "The CVEs that affect the installed version of `package`."
+  @doc """
+  The CVEs that affect the installed version of `package`.
+
+  There are none for a package that is only built with the kernel: these are
+  found on the kernel image.
+  """
   @spec affecting(t(), map()) :: [String.t()]
   def affecting(%__MODULE__{by_scope: by_scope}, package) do
-    with {:ok, source, scope} <- scope(package),
+    with false <- KernelPackage.support_package?(package),
+         {:ok, source, scope} <- Sources.for_package(package),
          {:ok, {_source, assertions}} <- Map.fetch(by_scope, scope) do
       for {cve_id, assertion} <- assertions,
-          outcome(assertion, package.source_version, source) == :affected,
+          match?({:affected, _fixed}, outcome(assertion, package, source)),
           do: cve_id
     else
       _none -> []
@@ -81,57 +88,27 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Assertions do
     |> Enum.group_by(& &1.cve_id)
   end
 
-  @doc "Whether the assertion is about this package."
-  @spec applies?(map(), map()) :: boolean()
-  def applies?(%{source_kind: @source_kind} = assertion, package) do
-    case scope(package) do
-      {:ok, source, scope} ->
-        source.feed_key == assertion.feed_key and scope == scope_of(assertion)
+  @doc "What an assertion means for `package`, or `:no_statement` when it is about another one."
+  @spec outcome(map(), map()) :: Rules.outcome()
+  def outcome(%{source_kind: @source_kind} = assertion, package) do
+    case Sources.for_package(package) do
+      {:ok, source, scope}
+      when source.feed_key == assertion.feed_key and scope == assertion.scope ->
+        outcome(assertion, package, source)
 
-      :error ->
-        false
+      _other ->
+        :no_statement
     end
   end
 
-  @doc """
-  What an assertion means for the installed version.
-
-  `:invalid_version` is returned when either version cannot be compared.
-  """
-  @spec outcome(map(), String.t() | nil) ::
-          :affected | :fixed | :not_affected | :under_investigation | :invalid_version
-  def outcome(assertion, installed) do
-    {:ok, source} = Sources.fetch(assertion.feed_key)
-    outcome(assertion, installed, source)
+  defp outcome(assertion, package, source) do
+    Rules.decide(
+      source.rules,
+      assertion.entry,
+      Sources.installed_version(source, package),
+      package
+    )
   end
-
-  defp outcome(%{disposition: "not_affected"}, _installed, _source), do: :not_affected
-
-  defp outcome(%{disposition: "under_investigation"}, _installed, _source),
-    do: :under_investigation
-
-  defp outcome(%{disposition: "affected", fixed_version: nil}, _installed, _source), do: :affected
-
-  defp outcome(%{disposition: "affected", fixed_version: fixed}, installed, source) do
-    case source.versions.compare(installed, fixed) do
-      {:ok, :lt} -> :affected
-      {:ok, _at_or_above} -> :fixed
-      {:error, _reason} -> :invalid_version
-    end
-  end
-
-  defp scope(package) do
-    if DebKernelPackage.support_package?(package.binary_package, package.source_package) do
-      :error
-    else
-      with {:ok, source} <- Sources.for_package(package),
-           release when is_binary(release) <- package.release,
-           do: {:ok, source, {package.namespace, release, package.source_package}},
-           else: (_none -> :error)
-    end
-  end
-
-  defp scope_of(assertion), do: {assertion.namespace, assertion.release, assertion.source_package}
 
   defp read(feed_key, scopes) do
     %{rows: rows} =
@@ -173,8 +150,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Assertions do
       namespace: namespace,
       release: release,
       source_package: package_name,
+      scope: {namespace, release, package_name},
+      entry: entry,
       disposition: entry["status"],
-      fixed_version: entry["fixed"],
       rating: entry["rating"],
       status_text: entry["note"]
     }

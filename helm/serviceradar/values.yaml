@@ -2983,6 +2983,7 @@ networkPolicy:
       - services.nvd.nist.gov
       - security-metadata.canonical.com
       - security-tracker.debian.org
+      - storage.googleapis.com
   calicoLogDenied:
     enabled: false
     selector: "app.kubernetes.io/part-of == 'serviceradar'"

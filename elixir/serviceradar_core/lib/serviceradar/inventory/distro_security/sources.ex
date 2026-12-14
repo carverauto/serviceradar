@@ -10,7 +10,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
   """
 
   alias ServiceRadar.Inventory.DistroSecurity.DebianTracker
-  alias ServiceRadar.Inventory.PackageVersions
+  alias ServiceRadar.Inventory.DistroSecurity.OsvArchive
+  alias ServiceRadar.Inventory.DistroSecurity.Releases
+  alias ServiceRadar.Inventory.DistroSecurity.Rules
 
   @enforce_keys [
     :provider,
@@ -22,10 +24,16 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
     :package_type,
     :namespace,
     :package_manager,
-    :versions
+    :package_names,
+    :rules
   ]
   defstruct @enforce_keys
 
+  @typedoc """
+  `namespace` is the distribution the records are stored under.
+  `package_names` tells whether the source lists the packages that are installed
+  (`:binary`) or the source packages they were built from (`:source`).
+  """
   @type t :: %__MODULE__{
           provider: String.t(),
           feed_key: String.t(),
@@ -36,8 +44,12 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
           package_type: String.t(),
           namespace: String.t(),
           package_manager: String.t(),
-          versions: module()
+          package_names: :binary | :source,
+          rules: module()
         }
+
+  @typedoc "The namespace, release and package name of a stored record."
+  @type scope :: {String.t(), String.t(), String.t()}
 
   @doc "Every distribution source."
   @spec all() :: [t()]
@@ -53,9 +65,32 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
         package_type: "deb",
         namespace: "debian",
         package_manager: "dpkg",
-        versions: PackageVersions.Debian
-      }
+        package_names: :source,
+        rules: Rules.Deb
+      },
+      osv("redhat", "Red Hat Security Data", "Red%20Hat", "rhel", :binary),
+      osv("almalinux", "AlmaLinux Security Advisories", "AlmaLinux", "almalinux", :binary),
+      osv("rockylinux", "Rocky Linux Security Advisories", "Rocky%20Linux", "rocky", :binary),
+      osv("suse", "SUSE Security Advisories", "SUSE", "suse", :binary),
+      osv("opensuse", "openSUSE Security Advisories", "openSUSE", "opensuse", :binary),
+      osv("azurelinux", "Azure Linux Security Data", "Azure%20Linux", "azurelinux", :source)
     ]
+  end
+
+  defp osv(provider, display_name, ecosystem, namespace, package_names) do
+    %__MODULE__{
+      provider: provider,
+      feed_key: provider <> "-osv",
+      display_name: display_name,
+      url: "https://storage.googleapis.com/osv-vulnerabilities/#{ecosystem}/all.zip",
+      reader: OsvArchive,
+      authority: display_name,
+      package_type: "rpm",
+      namespace: namespace,
+      package_manager: "rpm",
+      package_names: package_names,
+      rules: Rules.Rpm
+    }
   end
 
   @spec fetch(String.t()) :: {:ok, t()} | :error
@@ -67,25 +102,41 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
   end
 
   @doc """
-  The source that decides for a package, or `:error` when there is none.
+  The source that decides for a package and the record it decides with, or
+  `:error` when there is none.
 
   `package` carries the identity built by `EndpointPackageIdentity`. A package
   whose own evidence disagrees about its distribution is never decided.
   """
-  @spec for_package(map()) :: {:ok, t()} | :error
-  def for_package(%{source_package_explicit: true, conflicts: []} = package) do
-    case Enum.find(all(), &source_of?(&1, package)) do
-      nil -> :error
-      source -> {:ok, source}
+  @spec for_package(map()) :: {:ok, t(), scope()} | :error
+  def for_package(%{authority: :qualified_purl, conflicts: []} = package) do
+    with {namespace, release} <- Releases.installed(package),
+         %__MODULE__{} = source <- Enum.find(all(), &source_of?(&1, namespace, package)),
+         name when is_binary(name) <- package_name(source, package) do
+      {:ok, source, {namespace, release, name}}
+    else
+      _none -> :error
     end
   end
 
   def for_package(_package), do: :error
 
-  defp source_of?(source, package) do
-    package.authority == :qualified_purl and
-      package.package_type == source.package_type and
-      package.namespace == source.namespace and
+  @doc "The version of the package that the source's versions are compared with."
+  @spec installed_version(t(), map()) :: String.t() | nil
+  def installed_version(%__MODULE__{package_names: :source}, package), do: package.source_version
+
+  def installed_version(%__MODULE__{package_names: :binary}, package),
+    do: package.installed_version
+
+  defp source_of?(source, namespace, package) do
+    package.package_type == source.package_type and
+      namespace == source.namespace and
       package[:package_manager] == source.package_manager
   end
+
+  # A source package that is only assumed from the binary name is not evidence.
+  defp package_name(%{package_names: :binary}, package), do: package.binary_package
+
+  defp package_name(%{package_names: :source}, package),
+    do: if(package.source_package_explicit, do: package.source_package)
 end

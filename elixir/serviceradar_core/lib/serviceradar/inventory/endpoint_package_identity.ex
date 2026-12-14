@@ -7,8 +7,14 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   @spec from_package(map(), map() | nil) :: map()
   def from_package(package, os) when is_map(package) do
     case package_url(package) do
-      {:ok, components, authority} -> from_components(components, package, os, authority)
-      :error -> reconcile(manager_only(package), os)
+      {:ok, %{type: "rpm", qualifiers: %{"sourcerpm" => _}} = components, authority} ->
+        from_rpm(components, package, os, authority)
+
+      {:ok, components, authority} ->
+        from_components(components, package, os, authority)
+
+      :error ->
+        reconcile(manager_only(package), os)
     end
   end
 
@@ -100,6 +106,47 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
     )
   end
 
+  # An rpm PURL written from the rpm database has the epoch, the source package
+  # file and the release (`rhel-9.4`, the id and version of os-release) in
+  # qualifiers.
+  defp from_rpm(components, package, os, authority) do
+    {source_package, source_version} = source_rpm(components.qualifiers["sourcerpm"])
+
+    reconcile(
+      %{
+        package_type: "rpm",
+        namespace: List.first(components.namespace),
+        release: release_version(components.qualifiers["distro"]),
+        binary_package: components.name,
+        installed_version: rpm_version(components),
+        source_package: source_package,
+        source_version: source_version,
+        source_package_explicit: not is_nil(source_package),
+        architecture: Map.get(components.qualifiers, "arch") || value(package, :architecture),
+        version_scheme: version_scheme("rpm"),
+        authority: authority,
+        conflicts: []
+      },
+      os
+    )
+  end
+
+  defp release_version(nil), do: nil
+  defp release_version(distro), do: Regex.replace(~r/\A[a-z_-]+-(?=\d)/, distro, "")
+
+  defp rpm_version(%{version: version, qualifiers: %{"epoch" => epoch}})
+       when is_binary(version) and epoch not in ["", "0"], do: "#{epoch}:#{version}"
+
+  defp rpm_version(%{version: version}), do: version
+
+  # `name-version-release.src.rpm`; neither version nor release contains a dash.
+  defp source_rpm(file) do
+    case Regex.run(~r/\A(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm\z/, file, capture: :all_but_first) do
+      [name, version] -> {name, version}
+      nil -> {nil, nil}
+    end
+  end
+
   # Security data lists a signed kernel image under the source it was built
   # from. The signing package's own version is not comparable (Debian writes
   # 6.1.140+1 for a 6.1.140-1 kernel); the image has the kernel's version.
@@ -146,6 +193,14 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
     if Map.has_key?(qualifiers, "distro"), do: :qualified_purl, else: :purl
   end
 
+  defp purl_authority(%{
+         type: "rpm",
+         version: version,
+         namespace: [_ | _],
+         qualifiers: %{"distro" => distro, "sourcerpm" => _}
+       })
+       when is_binary(version) and distro != "", do: :qualified_purl
+
   defp purl_authority(_components), do: :purl
 
   defp nonblank_qualifier(qualifiers, key) do
@@ -170,6 +225,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
     namespace_conflicts =
       os
       |> evidence_values([:namespace, :id, :provider])
+      |> Enum.map(&purl_namespace/1)
       |> Enum.flat_map(&conflict(value(identity, :namespace), &1, :namespace))
 
     release_conflicts =
@@ -179,6 +235,11 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
 
     namespace_conflicts ++ release_conflicts
   end
+
+  # The PURL namespaces that differ from the id in os-release.
+  defp purl_namespace("sles"), do: "suse"
+  defp purl_namespace("mariner"), do: "azurelinux"
+  defp purl_namespace(id), do: id
 
   defp conflict(nil, _os_value, _field), do: []
   defp conflict(_package_value, nil, _field), do: []
@@ -227,13 +288,14 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   defp field_rank("release"), do: 1
   defp field_rank(_field), do: 2
 
-  defp version_scheme("deb"), do: "deb"
+  defp version_scheme(type) when type in ["deb", "rpm"], do: type
   defp version_scheme(_type), do: nil
 
   defp manager_type("dpkg"), do: "deb"
   defp manager_type(manager), do: normalize_token(manager)
 
   defp manager_version_scheme("dpkg"), do: "deb"
+  defp manager_version_scheme("rpm"), do: "rpm"
   defp manager_version_scheme(_manager), do: nil
 
   defp release_vocabulary(value) when is_binary(value) do

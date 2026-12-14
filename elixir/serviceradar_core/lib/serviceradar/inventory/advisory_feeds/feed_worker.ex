@@ -636,7 +636,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   @doc false
   def load_distro_security(source, path) do
     with {:ok, %{records: records, skipped_without_cve: skipped}} <-
-           source.reader.read_file(path),
+           source.reader.read_file(path, source.namespace),
          {:ok, stored} <-
            DistroSecurity.Store.replace(source.feed_key, source.package_type, records) do
       {:ok,

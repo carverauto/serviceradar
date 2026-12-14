@@ -152,6 +152,49 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
            } = EndpointPackageIdentity.from_package(package, nil)
   end
 
+  describe "a package read from the rpm database" do
+    defp rpm_identity(purl, os \\ nil),
+      do: EndpointPackageIdentity.from_package(%{purl: purl, package_manager: "rpm"}, os)
+
+    test "takes the epoch, the release and the source package from the PURL" do
+      purl =
+        "pkg:rpm/rhel/libstarforge@3.0.7-27.el9_4?arch=x86_64&distro=rhel-9.4&epoch=1" <>
+          "&sourcerpm=star-forge-3.0.7-27.el9_4.src.rpm"
+
+      assert %{
+               package_type: "rpm",
+               namespace: "rhel",
+               release: "9.4",
+               binary_package: "libstarforge",
+               installed_version: "1:3.0.7-27.el9_4",
+               source_package: "star-forge",
+               source_version: "3.0.7-27.el9_4",
+               source_package_explicit: true,
+               architecture: "x86_64",
+               authority: :qualified_purl,
+               conflicts: []
+             } = rpm_identity(purl, %{"id" => "rhel", "version_id" => "9.4"})
+    end
+
+    test "agrees with a host whose os-release uses another name" do
+      for {namespace, distro, os_id} <- [
+            {"suse", "sles-15.6", "sles"},
+            {"azurelinux", "mariner-2.0", "mariner"}
+          ] do
+        purl =
+          "pkg:rpm/#{namespace}/starforge@1.0-1?distro=#{distro}&sourcerpm=starforge-1.0-1.src.rpm"
+
+        assert %{authority: :qualified_purl, conflicts: []} =
+                 rpm_identity(purl, %{"id" => os_id})
+      end
+    end
+
+    test "does not count as the distribution's package without its release" do
+      assert %{authority: :purl} =
+               rpm_identity("pkg:rpm/rhel/starforge@1.0-1?sourcerpm=starforge-1.0-1.src.rpm")
+    end
+  end
+
   test "does not grant Ubuntu distro authority to a cross-ecosystem PURL" do
     package = %{
       purl: "pkg:rpm/ubuntu/example-agent@42.0?arch=x86_64&distro=noble",
