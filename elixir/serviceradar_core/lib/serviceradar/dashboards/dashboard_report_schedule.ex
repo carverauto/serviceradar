@@ -14,6 +14,7 @@ defmodule ServiceRadar.Dashboards.DashboardReportSchedule do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.Dashboards.Checks.ActorCanEditDashboardTarget
+  alias ServiceRadar.Dashboards.Validations.NextDueAdvances
   alias ServiceRadar.Dashboards.Validations.ReportScheduleFields
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
@@ -119,7 +120,18 @@ defmodule ServiceRadar.Dashboards.DashboardReportSchedule do
       change set_attribute(:last_due_at, arg(:due_at))
       change set_attribute(:last_status, :queued)
       change set_attribute(:last_error, nil)
-      validate ServiceRadar.Dashboards.Validations.NextDueAdvances
+      validate NextDueAdvances
+    end
+
+    update :skip_missed do
+      description "Moves a schedule whose due time passed long ago to a later one, without a report."
+      accept [:next_due_at]
+
+      argument :due_at, :utc_datetime_usec do
+        allow_nil? false
+      end
+
+      validate NextDueAdvances
     end
 
     update :record_delivery do

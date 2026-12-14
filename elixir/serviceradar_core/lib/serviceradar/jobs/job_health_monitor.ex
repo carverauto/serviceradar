@@ -38,6 +38,15 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
   @spec interrupted(String.t(), String.t()) :: :ok
   def interrupted(worker, reason), do: GenServer.cast(__MODULE__, {:interrupted, worker, reason})
 
+  @doc """
+  Also expects the jobs of `crontab`, which Oban's configuration does not list.
+
+  For `ServiceRadar.Jobs.CronChain`, which repeats it every minute: a schedule that
+  is known already costs nothing, and one that could not be stored is tried again.
+  """
+  @spec expect(JobHealth.crontab()) :: :ok
+  def expect(crontab), do: GenServer.cast(__MODULE__, {:expect, crontab})
+
   @impl GenServer
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -99,6 +108,17 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
       Map.update(state.interrupted, worker, {1, reason}, fn {count, _} -> {count + 1, reason} end)
 
     {:noreply, %{state | interrupted: interrupted}}
+  end
+
+  def handle_cast({:expect, crontab}, state) do
+    new = Map.reject(crontab, fn {worker, cron} -> state.crontab[worker] == cron end)
+
+    with false <- new == %{},
+         :ok <- attempt("register recurring background jobs", fn -> JobHealth.expect(new) end) do
+      {:noreply, %{state | crontab: Map.merge(state.crontab, new)}}
+    else
+      _known_or_failed -> {:noreply, state}
+    end
   end
 
   @impl GenServer

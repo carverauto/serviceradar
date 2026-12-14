@@ -26,7 +26,7 @@ objectStoreRetention:
   datasvcTimeoutMs: 30000
 ```
 
-`cron` controls the Oban cron schedule for cleanup. The default is once daily at 03:00.
+`cron` controls when cleanup runs, as a cron expression in UTC. The default is once daily at 03:00. web-ng does not start with an invalid expression and names the setting.
 
 `agentReleaseKeepLatest` controls how many locally imported agent releases are always retained. The default is `1`, so importing an older release effectively replaces the previous unreferenced import in datasvc object storage. The retention planner also protects release artifacts referenced by active or paused rollouts and non-terminal rollout targets.
 
@@ -40,12 +40,14 @@ The plugin admin UI paginates installed plugin packages ten rows at a time. Obje
 
 Agent release artifact cleanup is handled by `ServiceRadar.ObjectStore.RetentionWorker` in the `maintenance` Oban queue. Plugin blob cleanup is handled by `ServiceRadarWebNG.Plugins.BlobRetentionWorker` in the `web_maintenance` queue. Dashboard package version cleanup is handled by `ServiceRadarWebNG.Dashboards.PackageRetentionWorker` in the `web_maintenance` queue; both web-ng workers require web-ng to process the `web_maintenance` queue.
 
+web-ng schedules its two cleanup jobs itself. Earlier releases accepted the same settings but never ran these jobs on schedule, so the first run after an upgrade can find old packages of many months. To see what it would delete, start with a dry run (below).
+
 Dashboard package retention is disabled by default. Enable it and tune it with environment variables:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DASHBOARD_PACKAGE_RETENTION_ENABLED` | `false` | Set to `true` to activate the cron job |
-| `DASHBOARD_PACKAGE_RETENTION_CRON` | `0 4 * * *` | Oban cron schedule (daily at 04:00) |
+| `DASHBOARD_PACKAGE_RETENTION_ENABLED` | `false` | Set to `true` to run the cleanup on schedule |
+| `DASHBOARD_PACKAGE_RETENTION_CRON` | `0 4 * * *` | Cron expression in UTC (daily at 04:00) |
 | `DASHBOARD_PACKAGE_RETENTION_COUNT` | `2` | Versions to keep per dashboard_id |
 | `DASHBOARD_PACKAGE_RETENTION_DRY_RUN` | `false` | Log deletions without executing them |
 

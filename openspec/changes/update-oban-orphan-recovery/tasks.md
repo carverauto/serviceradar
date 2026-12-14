@@ -10,6 +10,7 @@
 - [x] 1.9 Schedule broken self-scheduling chains again on a running system.
 - [x] 1.10 Alert on recurring jobs that stop completing or keep being interrupted.
 - [x] 1.11 Fail uncaptured publishes at once, and test that the subjects core publishes on are captured.
+- [x] 1.12 Run the recurring jobs of web-ng from their cron expressions, and send late dashboard reports at most once.
 
 ## 2. Validation
 - [x] 2.1 Run focused Oban/Armis regression tests.

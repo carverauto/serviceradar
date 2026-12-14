@@ -568,6 +568,11 @@ WHERE overdue_alert IS NOT NULL OR interrupted_alert IS NOT NULL;
 The `errors` of a job say why a run ended. A job that is stopped at its limit on every
 attempt needs a faster query or a longer limit, not a retry.
 
+web-ng never leads Oban, so a crontab in its configuration does nothing. Its own
+recurring jobs are listed in `ServiceRadarWebNG.Jobs.CronScheduler` and schedule
+themselves from their cron setting (`ServiceRadar.Jobs.CronChain`). Each enabled one
+has exactly one pending job with `cron_expr` in its `meta`.
+
 ## Release Playbook
 
 Follow [Release Publishing](RELEASE_PUBLISHING.md) for release metadata,
