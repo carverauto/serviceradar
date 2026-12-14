@@ -13,11 +13,10 @@
 # limitations under the License.
 
 # Go configuration
+# GOCACHE and GOMODCACHE are deliberately not set here. Pointing them into the checkout costs
+# about 4 GB per worktree, and Go writes the module cache read-only, which makes
+# `git worktree remove --force` fail and leave the directory behind.
 GO ?= go
-GOCACHE ?= $(CURDIR)/.gocache
-GOMODCACHE ?= $(CURDIR)/.gomodcache
-export GOCACHE
-export GOMODCACHE
 GOBIN ?= $$($(GO) env GOPATH)/bin
 BUF_VERSION ?= v1.70.0
 BUF ?= go run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
