@@ -142,6 +142,18 @@ reusable credentials on the `RecordingArchiveSettings` singleton
   history for a non-compromised reason continue archiving under their recorded
   binding.
 
+#### ServiceRadar Cloud storage
+
+On a hosted install ServiceRadar Cloud creates the storage and its keys and
+turns uploads on. There is nothing to register or select. Until it is ready,
+the settings page says **Cloud storage for your recordings is being set up**
+and cameras record to the recorders. **Enable archive operations** remains
+yours: if you turn uploads off, they stay off.
+
+ServiceRadar Cloud can add buckets as your recordings grow. They are one storage
+with one space limit. The recording catalog keeps which bucket holds each
+recording, so playback, holds and deletion work across all of them.
+
 #### Registering immutable `operator:<name>` destination generations
 
 Archive destinations are immutable `ArchiveBinding` records. Registering a
@@ -188,7 +200,8 @@ protected against deletion by `GuardCredentialDestroy` while referenced.
 
 The **Storage** tab shows disk use and free space on each recorder. With an
 active archive destination, it also shows how much ServiceRadar stores across
-all prefixes in that bucket. **Free** measures room left under the space limit.
+all prefixes in that bucket, or in all buckets of your ServiceRadar Cloud
+storage. **Free** measures room left under the space limit.
 
 - **Going in** averages uploads and removals over the last seven complete UTC
   days. It skips days before the first upload and counts idle days after it.
@@ -471,9 +484,11 @@ the recorded footage prefix.
   `_quarantine/` objects and uploads with a verified receipt but no matching
   catalog entry) are summed
   across **all retained `ArchiveBinding` generations sharing the active
-  `{endpoint, bucket}`**, regardless of key prefix. Bytes retained in other
-  buckets are displayed separately and excluded from the active budget. Uploads
-  still in flight are shown beside usage and do not count toward it.
+  `{endpoint, bucket}`**, regardless of key prefix. Buckets that ServiceRadar
+  Cloud added to the same storage count together, and the oldest footage is
+  overwritten first whichever bucket holds it. Bytes retained outside that
+  active storage are displayed separately and excluded from the active budget.
+  Uploads still in flight are shown beside usage and do not count toward it.
 
 #### Hold pin rules (`PD5`) and `local_only_after_archive` semantics
 

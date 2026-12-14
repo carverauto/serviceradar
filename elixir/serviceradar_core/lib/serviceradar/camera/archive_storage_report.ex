@@ -3,7 +3,9 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
   What the recording archive uses and costs: bytes stored and free, bytes added
   and removed per day, the size it is heading for, and an estimated monthly bill.
 
-  Figures cover what ServiceRadar stored in the active destination's bucket.
+  Figures cover what ServiceRadar stored in the active destination's storage
+  (its bucket, and for control-plane destinations, every bucket under the same
+  `provisioning_ref`).
   The estimate is storage only, at the price the operator entered: request,
   download and minimum-duration charges differ per provider.
   """

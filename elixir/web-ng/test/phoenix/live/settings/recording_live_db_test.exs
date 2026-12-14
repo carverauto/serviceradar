@@ -1077,7 +1077,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
     assert has_element?(
              waiting_view,
              "#retention-waiting-entitlement-banner",
-             "Waiting for a storage entitlement"
+             "Cloud storage for your recordings is being set up"
            )
 
     # 2. Seed 400-day archive retention before entitlement push, then apply plan

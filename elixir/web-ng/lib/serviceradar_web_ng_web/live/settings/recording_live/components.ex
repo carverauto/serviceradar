@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadarWebNG.CameraRecordingSettings
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents
@@ -31,8 +32,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         role="status"
         class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-sr-ink"
       >
-        <p class="font-semibold">
-          Waiting for a storage entitlement — archive jobs are held while recording continues locally
+        <p class="font-semibold">Cloud storage for your recordings is being set up.</p>
+        <p class="mt-1 text-sr-muted">
+          Your cameras keep recording to the recorders. Uploads start when it is ready.
         </p>
       </div>
 
@@ -314,6 +316,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   attr :retention_managed_by_cloud?, :boolean, default: false
 
   def archive_panel(assigns) do
+    # Which buckets ServiceRadar Cloud stores the video in is its own business.
+    operator_bindings = Enum.reject(assigns.bindings, &ArchiveBinding.control_plane?/1)
+    assigns = assign(assigns, :operator_bindings, operator_bindings)
+
     ~H"""
     <div id="recording-tab-panel-archive" class="space-y-6">
       <div
@@ -361,7 +367,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       </section>
 
       <.archive_settings_card
-        bindings={@bindings}
+        bindings={@operator_bindings}
         credentials={@credentials}
         can_manage?={@can_manage?}
         can_manage_credentials?={@can_manage_credentials?}
@@ -392,8 +398,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       />
 
       <.archive_bindings_card
-        :if={@runtime.core_elx.nvr_installation != :not_installed or @bindings != []}
-        bindings={@bindings}
+        :if={
+          @operator_bindings != [] or
+            (@runtime.core_elx.nvr_installation != :not_installed and
+               not @active_binding_managed_by_cloud?)
+        }
+        bindings={@operator_bindings}
         active_binding_id={@active_binding_id}
       />
     </div>
@@ -493,8 +503,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               <option value="" selected={@settings_form["active_archive_binding_id"] in [nil, ""]}>
                 None (local-only mode)
               </option>
+              <option :if={@active_binding_managed_by_cloud?} selected>
+                ServiceRadar Cloud storage
+              </option>
               <option
                 :for={binding <- @bindings}
+                :if={not @active_binding_managed_by_cloud?}
                 value={binding.id}
                 selected={@settings_form["active_archive_binding_id"] == to_string(binding.id)}
               >
@@ -982,14 +996,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
                   >
                     Active
                   </.ui_badge>
-                  <.ui_badge
-                    :if={binding_managed_by_cloud?(binding)}
-                    id={"archive-binding-cloud-badge-#{binding.id}"}
-                    size="xs"
-                    variant="info"
-                  >
-                    Managed by ServiceRadar Cloud
-                  </.ui_badge>
                 </div>
               </td>
               <td class="py-2.5 pr-3 font-mono text-sr-ink">{binding.endpoint}</td>
@@ -1416,6 +1422,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   attr :usage_summary, :map, required: true
   attr :projection, :map, required: true
   attr :object_retention_enforced?, :boolean, default: false
+  attr :active_binding_managed_by_cloud?, :boolean, default: false
   attr :selected_retention_label, :string, default: "None selected (object retention not enforced)"
   attr :timezone, :string, default: "Etc/UTC"
 
@@ -1461,6 +1468,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         holds_view={@holds_view}
         retention_form={@retention_form}
         settings_struct={@settings_struct}
+        active_binding_managed_by_cloud?={@active_binding_managed_by_cloud?}
         timezone={@timezone}
       />
 
@@ -1536,8 +1544,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         role="status"
         class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-sr-ink"
       >
-        <p class="font-semibold">
-          Waiting for a storage entitlement — archive jobs are held while recording continues locally
+        <p class="font-semibold">Cloud storage for your recordings is being set up.</p>
+        <p class="mt-1 text-sr-muted">
+          Your cameras keep recording to the recorders. Uploads start when it is ready.
         </p>
       </div>
 
@@ -1680,6 +1689,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   attr :holds_view, :map, required: true
   attr :retention_form, :map, required: true
   attr :settings_struct, :map, required: true
+  attr :active_binding_managed_by_cloud?, :boolean, required: true
   attr :timezone, :string, default: "Etc/UTC"
 
   defp retention_usage_and_projection_card(assigns) do
@@ -1748,15 +1758,19 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             id="retention-same-bucket-scope"
             class="text-[11px] text-sr-muted"
           >
-            <%= if @same_bucket_count > 1 do %>
-              Counts all <strong class="text-sr-ink">{@same_bucket_count} retained bindings</strong>
-              on <span class="font-mono text-sr-ink">{@active_bucket.endpoint}</span>
-              / <span class="font-mono text-sr-ink">{@active_bucket.bucket}</span>
-              (any prefix)
+            <%= if @active_binding_managed_by_cloud? do %>
+              Everything in your ServiceRadar Cloud storage
             <% else %>
-              Active bucket <span class="font-mono">{@active_bucket.endpoint}</span>
-              / <span class="font-mono">{@active_bucket.bucket}</span>
-              (all retained bindings on same bucket)
+              <%= if @same_bucket_count > 1 do %>
+                Counts all <strong class="text-sr-ink">{@same_bucket_count} retained bindings</strong>
+                on <span class="font-mono text-sr-ink">{@active_bucket.endpoint}</span>
+                / <span class="font-mono text-sr-ink">{@active_bucket.bucket}</span>
+                (any prefix)
+              <% else %>
+                Active bucket <span class="font-mono">{@active_bucket.endpoint}</span>
+                / <span class="font-mono">{@active_bucket.bucket}</span>
+                (all retained bindings on same bucket)
+              <% end %>
             <% end %>
           </div>
         </div>
@@ -3329,13 +3343,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   end
 
   defp credential_managed_by_cloud?(_), do: false
-
-  defp binding_managed_by_cloud?(binding) when is_map(binding) do
-    ref = to_string(Map.get(binding, :provisioning_ref) || Map.get(binding, "provisioning_ref") || "")
-    ref != "" and not String.starts_with?(ref, "operator:")
-  end
-
-  defp binding_managed_by_cloud?(_), do: false
 
   defp build_pending_consequence_view(entitlement, usage_summary, settings_struct, projection, holds_view) do
     pending = is_map(entitlement) && Map.get(entitlement, :pending)

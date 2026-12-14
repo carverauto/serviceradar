@@ -516,8 +516,7 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
 
       case binding_loader.(binding_id) do
         {:ok, binding} when is_map(binding) ->
-          ref = Map.get(binding, :provisioning_ref) || Map.get(binding, "provisioning_ref") || ""
-          is_binary(ref) and ref != "" and not String.starts_with?(ref, "operator:")
+          ArchiveBinding.control_plane?(binding)
 
         _ ->
           false

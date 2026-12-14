@@ -1754,6 +1754,18 @@ webNg:
       # Never supply token bytes in values or extraEnv.
       existingSecretName: serviceradar-control-plane-media-access
       tokenSecretKey: token
+    # Authenticates the storage plan a hosted control plane applies at runtime.
+    # The plan itself (space, retention) is never a chart value.
+    entitlements:
+      enabled: false
+      # Must equal media.deploymentRef when both are enabled.
+      deploymentRef: ""
+      # Quote the canonical decimal generation (1..9223372036854775807).
+      # Increment it when rotating the token so existing pods restart.
+      generation: ""
+      # Must not be the Secret key used for another purpose.
+      existingSecretName: serviceradar-control-plane-entitlement-access
+      tokenSecretKey: token
     mediaWorker:
       enabled: false
       # Installed deployment identity, not a caller-supplied tenant selector.
@@ -2971,6 +2983,7 @@ networkPolicy:
     #   - *.amazonaws.com              (VulnCheck's former presigned S3 host)
     #   - services.nvd.nist.gov        (NVD CVE 2.0 API fallback)
     #   - security-metadata.canonical.com (Ubuntu OSV + OpenVEX tar.xz)
+    #   - storage.googleapis.com       (OSV archives of the rpm distributions)
     #   - security-tracker.debian.org  (Debian Security Tracker JSON)
     # VulnCheck chooses the archive host in each backup-index response, so it
     # can move without a ServiceRadar change; a feed error naming a host shows

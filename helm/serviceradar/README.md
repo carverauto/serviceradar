@@ -622,6 +622,19 @@ edge-record ledger entries and normal host results from the same execution
 after the rollout, followed by a check that the agent's spool stays within its
 budget. Pod readiness alone does not prove this path.
 
+### Hosted control plane credentials
+
+`webNg.controlPlaneRuntime` installs the tokens a hosted control plane uses on
+web-ng's private control-plane port. Self-hosted installs leave it off.
+
+- `media` delivers recording storage: the destination, its keys, and which
+  destination is active.
+- `entitlements` applies the storage plan (space and retention). The plan is
+  never a chart value.
+
+Each purpose needs its own Secret key, a `generation` to raise when the token is
+rotated, and the same `deploymentRef`. The chart refuses to render otherwise.
+
 ### ServiceRadar Vantage addon hooks
 
 Camera AI features (semantic clip search, detections, event clips and their

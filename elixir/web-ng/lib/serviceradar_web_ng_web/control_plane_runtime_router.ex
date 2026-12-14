@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRuntimeRouter do
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveAuthorities
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveBindings
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveCredentials
+  alias ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveDestination
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveQualifications
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneMediaWorkerGrants
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneRecordingConfiguration
@@ -26,6 +27,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRuntimeRouter do
   plug ControlPlaneRuntimeAuth
   plug ControlPlaneArchiveBindings
   plug ControlPlaneArchiveCredentials
+  plug ControlPlaneArchiveDestination
   plug ControlPlaneArchiveAuthorities
   plug ControlPlaneMediaWorkerGrants
   plug ControlPlaneRecordingConfiguration
