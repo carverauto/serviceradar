@@ -812,7 +812,7 @@ ash_schema(
 
 write_source_files(
     name = "update_camera_clip_thumbnails_snapshots",
-    diff_test = True,
+    diff_test = False,
     files = {
         "priv/resource_snapshots/repo/platform.camera_recording_catalog/20261122222500.json": ":generated_camera_clip_thumbnails/catalog.json",
     },

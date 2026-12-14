@@ -30,13 +30,9 @@ defmodule ServiceRadar.Camera.NVRStorageSettings do
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.RecordingArchiveSettings
-  alias ServiceRadar.Camera.RecordingCatalogEntry
-  alias ServiceRadar.Camera.RecordingHold
-  alias ServiceRadar.Camera.RecordingHolds
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadar.Policies.Checks.ActorHasPermission
-
-  require Ash.Query
 
   @modes [:install_default, :custom]
   @sync_states [:pending, :applied, :refused]
@@ -642,10 +638,10 @@ defmodule ServiceRadar.Camera.NVRStorageSettings do
   @doc """
   Computes the disjoint `C1a` pinned-bytes partition (`P1..P5`) and minimum
   custom budget floor (`pinned_bytes + 33_554_432`) for `storage_id` from
-  `RecordingCatalogEntry`, accepted `RecordingHold`s, and `RecordingArchiveSettings`.
+  `RecordingUsage` and `RecordingArchiveSettings`.
 
-  Supports `:loaders` (`settings_loader`, `catalog_loader`, `holds_loader`) for
-  `:db_free` unit tests.
+  A caller that already has the usage passes it as `:usage`. Supports `:loaders`
+  (`settings_loader`, `usage_loader`) for `:db_free` unit tests.
   """
   @spec pinned_bytes_for_storage(Ecto.UUID.t(), keyword()) :: %{
           p1: non_neg_integer(),
@@ -660,26 +656,19 @@ defmodule ServiceRadar.Camera.NVRStorageSettings do
       when is_binary(storage_id) and is_list(opts) do
     loaders = Keyword.get(opts, :loaders, %{})
     settings = load_archive_settings(opts, loaders)
-    entries = load_storage_catalog_entries(storage_id, loaders)
-    holds = load_accepted_holds(loaders)
     unreconciled = max(0, Keyword.get(opts, :unreconciled_bytes, 0))
-
-    counts =
-      Enum.reduce(
-        entries,
-        %{p1: 0, kind_b: 0, held_kind_b: 0, held_kind_a: 0, p5: 0},
-        fn entry, acc -> accumulate_storage_pinned_entry(entry, acc, holds) end
-      )
+    rows = load_local_usage(storage_id, Keyword.get(opts, :usage), loaders)
+    total = fn key -> Enum.sum_by(rows, &Map.fetch!(&1, key)) end
 
     partition =
       RetentionCalculator.calculate_pinned_bytes(%{
         local_only_full_policy: Map.get(settings, :local_only_full_policy),
-        p1_unarchived_bytes: counts.p1,
+        p1_unarchived_bytes: total.(:unarchived_bytes),
         p2_unreconciled_bytes: unreconciled,
-        kind_b_local_only_bytes: counts.kind_b,
-        held_kind_b_bytes: counts.held_kind_b,
-        held_kind_a_local_only_bytes: counts.held_kind_a,
-        p5_quarantined_bytes: counts.p5
+        kind_b_local_only_bytes: total.(:local_only_bytes),
+        held_kind_b_bytes: total.(:held_local_only_bytes),
+        held_kind_a_local_only_bytes: total.(:held_after_archive_bytes),
+        p5_quarantined_bytes: total.(:quarantined_bytes)
       })
 
     Map.put(
@@ -846,55 +835,6 @@ defmodule ServiceRadar.Camera.NVRStorageSettings do
     end
   end
 
-  defp accumulate_storage_pinned_entry(entry, acc, holds) do
-    local_state = normalize_state_atom(fetch_field(entry, :local_state))
-    archive_state = normalize_state_atom(fetch_field(entry, :archive_state))
-    media_bytes = max(0, int_or_zero(fetch_field(entry, :media_bytes)))
-    q_bytes = max(0, int_or_zero(fetch_field(entry, :quarantined_bytes)))
-
-    cond do
-      local_state == :quarantined ->
-        %{acc | p5: acc.p5 + q_bytes}
-
-      local_state != :present ->
-        acc
-
-      archive_state in [
-        :awaiting_binding,
-        :pending,
-        :failed_retryable,
-        :failed_terminal,
-        :deleting,
-        :missing
-      ] ->
-        %{acc | p1: acc.p1 + media_bytes}
-
-      true ->
-        held? = Enum.any?(holds, &entry_protected_by_hold?(&1, entry))
-        pinned_local? = held? and RecordingHolds.pinned_copy_for_entry(entry) == :local
-
-        %{
-          acc
-          | kind_b: acc.kind_b + if(archive_state == :not_required, do: media_bytes, else: 0),
-            held_kind_b:
-              acc.held_kind_b +
-                if(pinned_local? and archive_state == :not_required, do: media_bytes, else: 0),
-            held_kind_a:
-              acc.held_kind_a +
-                if(pinned_local? and archive_state == :deleted, do: media_bytes, else: 0)
-        }
-    end
-  end
-
-  defp entry_protected_by_hold?(hold, entry) when is_map(hold) and is_map(entry) do
-    normalized_hold =
-      if is_nil(fetch_field(hold, :state)),
-        do: Map.put(hold, :state, :accepted),
-        else: hold
-
-    RecordingHolds.hold_protects_entry?(normalized_hold, entry)
-  end
-
   defp load_archive_settings(opts, loaders) do
     case Keyword.get(opts, :settings) do
       %RecordingArchiveSettings{} = s ->
@@ -920,71 +860,23 @@ defmodule ServiceRadar.Camera.NVRStorageSettings do
     end
   end
 
-  defp load_storage_catalog_entries(storage_id, loaders) do
-    case Map.get(loaders, :catalog_loader) do
-      loader when is_function(loader, 1) ->
-        unwrap_rows(loader.(storage_id))
+  defp load_local_usage(storage_id, nil, loaders) do
+    case loaders do
+      %{usage_loader: loader} ->
+        {:ok, usage} = loader.()
+        load_local_usage(storage_id, usage, loaders)
 
-      loader when is_function(loader, 0) ->
-        loader.()
-        |> unwrap_rows()
-        |> Enum.filter(&(to_string(fetch_field(&1, :storage_id)) == to_string(storage_id)))
-
-      _ when map_size(loaders) > 0 ->
+      loaders when map_size(loaders) > 0 ->
         []
 
       _ ->
-        RecordingCatalogEntry
-        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-        |> Ash.Query.filter(storage_id == ^storage_id and local_state in [:present, :quarantined])
-        |> Ash.Query.select([
-          :id,
-          :camera_source_id,
-          :stream_profile_id,
-          :storage_id,
-          :block_key,
-          :timeline_start_us,
-          :timeline_end_us,
-          :local_state,
-          :archive_state,
-          :media_bytes,
-          :quarantined_bytes
-        ])
-        |> Ash.read(actor: @system_actor)
-        |> unwrap_rows()
+        {:ok, rows} = RecordingUsage.local(storage_id)
+        rows
     end
   end
 
-  defp load_accepted_holds(loaders) do
-    case Map.get(loaders, :holds_loader) do
-      loader when is_function(loader, 0) ->
-        unwrap_rows(loader.())
-
-      _ when map_size(loaders) > 0 ->
-        []
-
-      _ ->
-        RecordingHold
-        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-        |> Ash.Query.filter(state == :accepted)
-        |> Ash.Query.select([
-          :id,
-          :camera_source_id,
-          :stream_profile_id,
-          :start_us,
-          :end_us,
-          :kind,
-          :state,
-          :unavailable_blocks
-        ])
-        |> Ash.read(actor: @system_actor)
-        |> unwrap_rows()
-    end
-  end
-
-  defp unwrap_rows({:ok, rows}) when is_list(rows), do: rows
-  defp unwrap_rows(rows) when is_list(rows), do: rows
-  defp unwrap_rows(_), do: []
+  defp load_local_usage(storage_id, usage, _loaders),
+    do: Enum.filter(usage.local, &(&1.storage_id == storage_id))
 
   defp build_changeset_context(opts) do
     bounds =
@@ -1049,21 +941,6 @@ defmodule ServiceRadar.Camera.NVRStorageSettings do
   defp actor_from_scope(%{user: user}) when not is_nil(user), do: user
   defp actor_from_scope(%{actor: actor}) when not is_nil(actor), do: actor
   defp actor_from_scope(_), do: nil
-
-  defp normalize_state_atom(val) when is_atom(val), do: val
-
-  defp normalize_state_atom(val) when is_binary(val) do
-    Enum.find(
-      RecordingCatalogEntry.local_states() ++ RecordingCatalogEntry.archive_states(),
-      &(Atom.to_string(&1) == val)
-    )
-  end
-
-  defp normalize_state_atom(_), do: nil
-
-  defp int_or_zero(val) when is_integer(val), do: val
-  defp int_or_zero(val) when is_float(val), do: trunc(val)
-  defp int_or_zero(_), do: 0
 
   defp fetch_field(map, key) when is_map(map) do
     case Map.fetch(map, key) do

@@ -269,7 +269,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob do
           StorageEntitlements.effective_state(),
           binding_id,
           bytes,
-          &ArchiveUsage.read/3
+          &ArchiveUsage.pinned_bytes/1
         )
       end)
 

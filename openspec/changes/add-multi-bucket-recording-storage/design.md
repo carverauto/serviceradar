@@ -32,7 +32,7 @@ limit they set is for the bucket in use.
 This rule exists in three places today: SQL in `ArchiveCapacity`, and Elixir in
 `RetentionCalculator` and `StorageUsageReports`. It becomes one function for
 loaded rows, `ArchiveBinding.same_storage?/2`, and one SQL fragment in
-`ArchiveCapacity` that the other queries share. Tests cover both.
+`RecordingUsage` that the other queries share. Tests cover both.
 
 Overwriting already orders candidates by recording time. With the wider set the
 oldest video goes first whichever bucket holds it.
@@ -111,21 +111,63 @@ A receipt keeps its own byte and object count in generated columns, so that no
 query has to open its object list.
 
 **Receipts without a catalog entry** count as stored. The daily recount finds
-them, because they come from old installs and hardly change.
+them, because they come from old installs and hardly change. They have no camera
+and no hourly uploads, so they add to the space used and not to any rate.
 
 **Overwriting** reads the oldest candidates in order and stops at the batch
 size, over an index on recording time.
 
-**Recount.** A daily job recounts one stream at a time. It locks that stream's
-total, so a writer of another stream never waits, adds up the rows and compares.
-A difference is corrected, logged and published as an event.
+**The upload check** runs for every upload, so it starts with the kept totals
+alone. Footage that cannot be overwritten is part of what is stored. It can only
+change the answer between high water and the limit, and only there is it looked
+up. That search reads each held recording, so it grows with the footage on hold
+and not with the footage stored. Each node
+remembers it for a minute. The limit itself is always checked against the current
+total, so an older figure cannot take an upload past it.
+
+**Recount.** A daily job recounts one stream at a time. One statement reads the
+recordings and the kept total at the same moment and adds the difference to the
+total. An upload that commits meanwhile is kept, so nothing is locked and no
+writer waits. A difference is corrected, logged and published as an event. The
+hours are not recounted: they only feed rates and charts, and expire.
 
 **No row lists.** Nothing that runs on a page load, a metrics scrape or a
 schedule may read the catalog or the receipts without a limit. Lists on the
-health page show the newest 100 entries and the full count.
+health page show the newest 100 entries and the full count. The health page
+also stops counting reservations that became a recording, which is nearly all of
+them; it counts the ones that did not.
 
-This is a separate stage and pull request. It must be released before an install
-stores more than about 50 TB. That figure is an estimate; task 5.5 measures it.
+**Measured** on a scratch database with synthetic recordings of 200 cameras over
+100 days. 25,000 of them were on hold, or 3,400 in the smallest set. Both
+versions gave the same totals. Times are seconds, as seen over a link with a 20
+to 30 ms round trip.
+
+| | Before, 100,000 | Before, 5 million | Before, 50 million | After, 50 million |
+| --- | --- | --- | --- | --- |
+| Upload check | 1.0 | 48 | 1,064 | 0.07 |
+| Choosing what to overwrite | 1.6 to 2.7 | 73 | - | 0.1 to 0.5 |
+| Usage summary | 15 to 21 | - | - | 2.6 to 3.2 |
+| Metrics | 16 to 20 | - | - | 1.2 to 1.6 |
+| Health page | 26 to 29 | - | - | 3.0 to 5.5 |
+| Storage page | 1.6 | 57 to 61 | - | 1.6 to 1.9 |
+
+The dashes were not measured. The usage summary, the metrics and the health page
+loaded every row, and the first and last of them already needed 640 to 860 MB of
+memory at 100,000 recordings. The others would have taken too long.
+
+- The trigger adds about 0.3 ms to a state change.
+- Between high water and the limit the upload check also looks up the footage on
+  hold. That took 1.5 seconds with 10 camera-days on hold (25,000 recordings) and
+  10 to 12 seconds with 100. The usage summary, the metrics and the health page
+  grow in the same way. Uploads share one such search a
+  minute per node.
+- The recount took 7 seconds per stream and 75 seconds for receipts without a
+  catalog entry.
+- The migration took 4 minutes at 5 million rows and blocks uploads meanwhile.
+
+This is a separate stage and pull request. The old upload check passed the
+15-second query limit between 100,000 and 5 million recordings. An install has to
+have this stage before it gets there.
 
 ## Alternatives
 

@@ -497,8 +497,6 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         catalog_non_reapable_bytes: 0,
         archived_block_count: 0,
         archived_object_count: 0,
-        oldest_verified_at: nil,
-        newest_verified_at: nil,
         history_seconds: 0,
         trailing_24h_bytes: 0,
         trailing_7d_bytes: 0,
@@ -510,12 +508,10 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         rate_basis: projected.rate.basis
       },
       local_blocks: %{
-        total_reserved_blocks: 0,
         trailing_15m_blocks: 0,
         trailing_6h_blocks: 0,
         history_seconds: 0,
         by_storage: %{},
-        cataloged_block_count: 0,
         local_present_blocks: 0,
         local_present_bytes: 0,
         unarchived_local_count: 0,
@@ -531,11 +527,8 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         local_only_after_archive_count: 0,
         local_only_after_archive_bytes: 0,
         oldest_local_only_after_archive_at: nil,
-        trailing_15m_catalog_bytes: 0,
-        trailing_6h_catalog_bytes: 0,
-        catalog_r15m_bytes_per_sec: 0.0,
-        catalog_r6h_bytes_per_sec: 0.0,
-        catalog_history_seconds: 0
+        r15m_bytes_per_sec: 0.0,
+        r6h_bytes_per_sec: 0.0
       },
       holds: %{
         active_hold_count: 0,
@@ -994,9 +987,6 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     loaders = %{
       settings_loader: fn -> {:ok, base} end,
       policies_loader: fn -> {:ok, []} end,
-      catalog_loader: fn -> {:ok, []} end,
-      holds_loader: fn -> {:ok, []} end,
-      all_receipts_loader: fn -> {:ok, []} end,
       storage_settings_loader: fn -> {:ok, []} end
     }
 
@@ -2611,18 +2601,14 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
       is_integer(sim_cameras) and sim_cameras > 0 and is_integer(sim_kbps) and sim_kbps > 0
 
     default_cameras =
-      if Map.get(local_blocks, :total_reserved_blocks, 0) > 0 or
-           Map.get(local_blocks, :cataloged_block_count, 0) > 0 or
+      if Map.get(local_blocks, :local_present_blocks, 0) > 0 or
+           Map.get(local_blocks, :trailing_6h_blocks, 0) > 0 or
            Map.get(archive, :archived_block_count, 0) > 0 or
            Map.get(archive, :uploads_in_flight_count, 0) > 0,
          do: 1,
          else: 0
 
-    local_history_sec =
-      max(
-        Map.get(local_blocks, :history_seconds, 0),
-        Map.get(local_blocks, :catalog_history_seconds, 0)
-      )
+    local_history_sec = Map.get(local_blocks, :history_seconds, 0)
 
     pinned_bytes = resolve_preview_pinned_bytes(local_blocks, local_proj, projection_attrs)
 
@@ -3978,9 +3964,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         else: actor_opts(scope)
 
     preview_loaders = %{
-      settings_loader: fn -> {:ok, RecordingArchiveSettings.default_settings()} end,
-      catalog_loader: fn -> {:ok, []} end,
-      holds_loader: fn -> {:ok, []} end
+      settings_loader: fn -> {:ok, RecordingArchiveSettings.default_settings()} end
     }
 
     changeset =

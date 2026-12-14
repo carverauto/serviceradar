@@ -64,6 +64,12 @@ Checking storage use, opening the recording settings or health page, reading met
 - **WHEN** an upload checks whether there is space
 - **THEN** the check SHALL use the kept totals and SHALL finish within one second
 
+#### Scenario: Much footage on hold in nearly full storage
+- **GIVEN** storage between its high-water mark and its limit
+- **WHEN** uploads check whether footage that cannot be overwritten fills the space
+- **THEN** they SHALL look that footage up at most once a minute on each node
+- **AND** the limit itself SHALL be checked against the current total for every upload
+
 #### Scenario: Totals differ
 - **WHEN** the daily recount finds a difference
 - **THEN** the totals SHALL be corrected and the difference SHALL be logged and reported as an event

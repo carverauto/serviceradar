@@ -10,6 +10,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
   alias ServiceRadar.Camera.RecordingBlocks
   alias ServiceRadar.Camera.RecordingHealth
   alias ServiceRadar.Camera.RecordingHolds
+  alias ServiceRadar.Camera.RecordingUsage
 
   @gb 1_000_000_000
   @mib 1_048_576
@@ -305,13 +306,15 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
       # Footage left in a previous bucket does not fill the active one
       active_binding_id = settings.active_archive_binding_id
 
-      previous_bucket_entry = %{
-        id: "00000000-0000-4000-8000-000000000097",
-        archive_binding_id: "00000000-0000-4000-8000-000000000098",
-        local_state: :reclaimed,
-        archive_state: :verified,
-        media_bytes: 10_000 * @gb
-      }
+      usage =
+        RecordingUsage.new(
+          archive: [
+            %{
+              archive_binding_id: "00000000-0000-4000-8000-000000000098",
+              stored_bytes: 10_000 * @gb
+            }
+          ]
+        )
 
       for {stored, pinned, paused?} <- [
             {0, 0, false},
@@ -325,7 +328,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
                    settings: settings,
                    loaders: %{
                      policies_loader: fn -> {:ok, existing_policies} end,
-                     catalog_loader: fn -> {:ok, [previous_bucket_entry]} end,
+                     usage_loader: fn -> {:ok, usage} end,
                      archive_usage_loader: fn ^active_binding_id ->
                        {:ok, %{stored_bytes: stored, pinned_bytes: pinned}}
                      end
@@ -350,7 +353,6 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
       assert d_small.reserve_bytes == 67_108_864
 
       storage_id = "00000000-0000-4000-8000-000000000301"
-      cam_id = "00000000-0000-4000-8000-000000000302"
 
       settings = %{
         RecordingArchiveSettings.default_settings()
@@ -358,70 +360,31 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
           local_only_full_policy: :overwrite_oldest
       }
 
-      catalog_entries = [
-        # Archive-verified & held -> pins :archive, so local copy (50 MiB) is EVICTABLE (0 local pin!)
-        %{
-          id: "00000000-0000-4000-8000-000000000401",
-          camera_source_id: cam_id,
-          storage_id: storage_id,
-          block_key: String.duplicate("a", 64),
-          timeline_start_us: 1_000_000,
-          timeline_end_us: 5_000_000,
-          local_state: :present,
-          archive_state: :verified,
-          media_bytes: 50 * @mib
-        },
-        # Pending upload -> P1 (20 MiB)
-        %{
-          id: "00000000-0000-4000-8000-000000000402",
-          camera_source_id: cam_id,
-          storage_id: storage_id,
-          block_key: String.duplicate("b", 64),
-          timeline_start_us: 5_000_000,
-          timeline_end_us: 9_000_000,
-          local_state: :present,
-          archive_state: :pending,
-          media_bytes: 20 * @mib
-        },
-        # Local-only & held under overwrite_oldest -> P4 (10 MiB)
-        %{
-          id: "00000000-0000-4000-8000-000000000403",
-          camera_source_id: cam_id,
-          storage_id: storage_id,
-          block_key: String.duplicate("c", 64),
-          timeline_start_us: 9_000_000,
-          timeline_end_us: 12_000_000,
-          local_state: :present,
-          archive_state: :not_required,
-          media_bytes: 10 * @mib
-        },
-        # Quarantined -> P5 (5 MiB)
-        %{
-          id: "00000000-0000-4000-8000-000000000404",
-          storage_id: storage_id,
-          block_key: String.duplicate("d", 64),
-          local_state: :quarantined,
-          archive_state: :not_required,
-          quarantined_bytes: 5 * @mib
-        }
-      ]
-
-      holds = [
-        %{
-          id: "00000000-0000-4000-8000-000000000501",
-          camera_source_id: cam_id,
-          stream_profile_id: nil,
-          start_us: 0,
-          end_us: 20_000_000,
-          state: :accepted,
-          unavailable_blocks: []
-        }
-      ]
+      # P1 is the block still to be uploaded, P4 the held one that will never be, and
+      # P5 the quarantined one. A held block with an archive copy is not pinned here.
+      usage =
+        RecordingUsage.new(
+          local: [
+            %{
+              storage_id: storage_id,
+              present_blocks: 3,
+              present_bytes: 80 * @mib,
+              unarchived_blocks: 1,
+              unarchived_bytes: 20 * @mib,
+              local_only_bytes: 10 * @mib,
+              quarantined_blocks: 1,
+              quarantined_bytes: 5 * @mib,
+              held_blocks: 2,
+              held_bytes: 30 * @mib,
+              held_local_only_bytes: 10 * @mib
+            },
+            %{storage_id: "00000000-0000-4000-8000-000000000309", unarchived_bytes: 900 * @mib}
+          ]
+        )
 
       loaders = %{
         settings_loader: fn -> {:ok, settings} end,
-        catalog_loader: fn -> {:ok, catalog_entries} end,
-        holds_loader: fn -> {:ok, holds} end
+        usage_loader: fn -> {:ok, usage} end
       }
 
       pinned = NVRStorageSettings.pinned_bytes_for_storage(storage_id, loaders: loaders)
@@ -545,55 +508,44 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
           local_only_full_policy: :overwrite_oldest
       }
 
-      catalog_entries = [
-        %{
-          id: "00000000-0000-4000-8000-000000000701",
-          camera_source_id: cam_id,
-          stream_profile_id: prof_id,
-          storage_id: sid,
-          block_key: String.duplicate("1", 64),
-          local_state: :present,
-          archive_state: :awaiting_binding,
-          media_bytes: 4_000_000,
-          sealed_at: DateTime.shift(now, minute: -90)
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000702",
-          camera_source_id: cam_id,
-          stream_profile_id: prof_id,
-          storage_id: sid,
-          block_key: String.duplicate("2", 64),
-          local_state: :present,
-          archive_state: :failed_retryable,
-          archive_binding_id: binding_id,
-          media_bytes: 5_000_000,
-          sealed_at: DateTime.shift(now, minute: -30)
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000703",
-          camera_source_id: cam_id,
-          stream_profile_id: prof_id,
-          storage_id: sid,
-          block_key: String.duplicate("3", 64),
-          local_state: :present,
-          archive_state: :failed_terminal,
-          archive_binding_id: binding_id,
-          archive_last_error_class: "archive_receipt_conflict",
-          media_bytes: 6_000_000,
-          sealed_at: DateTime.shift(now, minute: -10)
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000704",
-          storage_id: sid,
-          block_key: String.duplicate("4", 64),
-          local_state: :quarantined,
-          quarantine_reason: :unattributable,
-          quarantined_bytes: 2_000_000,
-          archive_state: :not_required,
-          quarantine_receipt: %{"partition" => ".quarantine"},
-          local_state_at: DateTime.shift(now, minute: -20)
-        }
-      ]
+      quarantined = %{
+        id: "00000000-0000-4000-8000-000000000704",
+        storage_id: sid,
+        block_key: String.duplicate("4", 64),
+        local_state: :quarantined,
+        quarantine_reason: :unattributable,
+        quarantined_bytes: 2_000_000,
+        archive_state: :not_required,
+        quarantine_receipt: %{"partition" => ".quarantine"},
+        local_state_at: DateTime.shift(now, minute: -20)
+      }
+
+      backlog =
+        Map.merge(base_summary.archive_backlog, %{
+          unarchived_count: 3,
+          unarchived_bytes: 15_000_000,
+          oldest_unarchived_at: DateTime.shift(now, minute: -90),
+          awaiting_binding_count: 1,
+          failed_retryable_count: 1,
+          failed_terminal_count: 1,
+          quarantined_count: 1,
+          quarantined_bytes: 2_000_000
+        })
+
+      usage =
+        RecordingUsage.new(
+          local: [
+            %{
+              storage_id: sid,
+              present_blocks: 3,
+              present_bytes: 15_000_000,
+              unarchived_blocks: 3,
+              unarchived_bytes: 15_000_000,
+              quarantined_blocks: 1,
+              quarantined_bytes: 2_000_000
+            }
+          ]
+        )
 
       gaps = [
         %{
@@ -697,7 +649,9 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
                  member_by_storage_id: %{sid => "nvr-0"},
                  loaders: %{
                    settings_loader: fn -> {:ok, settings} end,
-                   catalog_loader: fn -> {:ok, catalog_entries} end,
+                   usage_loader: fn -> {:ok, usage} end,
+                   backlog_loader: fn -> {:ok, backlog} end,
+                   quarantined_loader: fn -> {:ok, [quarantined]} end,
                    gaps_loader: fn -> {:ok, gaps} end,
                    dispositions_loader: fn -> {:ok, dispositions} end,
                    storage_settings_loader: fn -> {:ok, storage_settings} end,
@@ -748,18 +702,9 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
       base_summary = RecordingHealth.default_summary()
 
       assert base_summary.reservations == %{
-               total_count: 0,
                unresolved_count: 0,
-               adopted_count: 0,
                block_absent_count: 0,
-               unrecoverable_count: 0,
                unrecoverable_journal_count: 0,
-               by_state: %{
-                 unresolved: 0,
-                 adopted: 0,
-                 block_absent: 0,
-                 unrecoverable_journal: 0
-               },
                by_storage: %{}
              }
 
@@ -876,7 +821,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
                )
 
       # 2. RecordingHealth.summary/1 loader aggregation for R.3 & R.10:
-      catalog_entries = [
+      quarantined = [
         %{
           id: "00000000-0000-4000-8000-000000000711",
           storage_id: sid,
@@ -901,19 +846,10 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
           quarantine_receipt: %{"partition_path" => ".quarantine/bbb"},
           archive_state: :not_required,
           local_state_at: DateTime.shift(now, minute: -5)
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000713",
-          storage_id: sid,
-          block_key: String.duplicate("c", 64),
-          local_state: :reclaimed,
-          quarantine_reason: :unattributable,
-          quarantined_bytes: 900_000,
-          operator_disposition_state: :disposed,
-          quarantine_receipt: %{"partition_path" => ".quarantine/ccc"},
-          archive_state: :not_required,
-          local_state_at: DateTime.shift(now, minute: -30)
-        },
+        }
+      ]
+
+      missing = [
         %{
           id: "00000000-0000-4000-8000-000000000714",
           camera_source_id: cam_id,
@@ -946,11 +882,18 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
       ]
 
       reservation_rows = [
-        %{storage_id: sid, reconciliation_state: :unresolved, count: 2},
-        %{storage_id: sid, reconciliation_state: :adopted, count: 9},
-        %{storage_id: sid, reconciliation_state: :block_absent, count: 1},
-        %{storage_id: sid, reconciliation_state: :unrecoverable_journal, count: 3}
+        %{storage_id: sid, reconciliation_state: "unresolved", count: 2},
+        %{storage_id: sid, reconciliation_state: "block_absent", count: 1},
+        %{storage_id: sid, reconciliation_state: "unrecoverable_journal", count: 3}
       ]
+
+      # The lists stop at the latest entries, so the counts come from elsewhere.
+      backlog =
+        Map.merge(base_summary.archive_backlog, %{
+          missing_count: 250,
+          quarantined_count: 120,
+          unattributable_count: 110
+        })
 
       assert {:ok, health} =
                RecordingHealth.summary(
@@ -959,23 +902,22 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
                  member_by_storage_id: %{sid => "nvr-0"},
                  loaders: %{
                    settings_loader: fn -> {:ok, RecordingArchiveSettings.default_settings()} end,
-                   catalog_loader: fn -> {:ok, catalog_entries} end,
+                   backlog_loader: fn -> {:ok, backlog} end,
+                   missing_loader: fn -> {:ok, missing} end,
+                   quarantined_loader: fn -> {:ok, quarantined} end,
                    holds_loader: fn -> {:ok, holds} end,
                    reservations_loader: fn -> {:ok, reservation_rows} end
                  }
                )
 
-      assert health.reservations.total_count == 15
       assert health.reservations.unresolved_count == 2
-      assert health.reservations.adopted_count == 9
       assert health.reservations.block_absent_count == 1
-      assert health.reservations.unrecoverable_count == 3
       assert health.reservations.unrecoverable_journal_count == 3
       assert health.storage_by_id[sid].reservations.unresolved_count == 2
 
-      # Reclaimed quarantine entry is excluded; active quarantined + delete_requested remain visible:
       assert length(health.quarantined_entries) == 2
-      assert health.unattributable_count == 1
+      assert health.archive_backlog.quarantined_count == 120
+      assert health.unattributable_count == 110
       assert [unattr_item] = health.unattributable_blocks
       assert unattr_item.evidence_summary == "Unattributable: clock_epoch_mismatch"
       assert unattr_item.operator_disposition_state == :awaiting_operator
@@ -985,7 +927,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
 
       assert deleting_item.operator_disposition_state == :delete_requested
 
-      assert health.missing_archive_count == 1
+      assert health.missing_archive_count == 250
       assert [missing_item] = health.missing_archive_entries
       assert missing_item.held? == true
       assert missing_item.hold_count == 1
@@ -1035,7 +977,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
                  loaders: %{
                    settings_loader: fn -> {:ok, RecordingArchiveSettings.default_settings()} end,
                    bindings_loader: fn -> {:ok, [%{id: q_binding_retained}]} end,
-                   catalog_loader: fn -> {:ok, review74_entries} end
+                   missing_loader: fn -> {:ok, review74_entries} end
                  }
                )
 

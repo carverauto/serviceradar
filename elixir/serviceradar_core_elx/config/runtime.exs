@@ -1499,7 +1499,8 @@ if config_env() == :prod do
         {"* * * * *", ServiceRadarCoreElx.CameraRecording.LocalRetentionJob, queue: :maintenance},
         {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.NVRReconcileJob, queue: :maintenance},
         {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, queue: :nvr_archive},
-        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, queue: :maintenance}
+        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, queue: :maintenance},
+        {"27 2 * * *", ServiceRadarCoreElx.CameraRecording.ArchiveTotalsRecountJob, queue: :maintenance}
       ]
 
   add_cron_entries = fn config, entries ->
