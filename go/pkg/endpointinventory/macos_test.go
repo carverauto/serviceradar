@@ -211,6 +211,29 @@ func TestRunnerKeepsTheOtherFormulasWhenOneCannotBeRead(t *testing.T) {
 	}
 }
 
+// The Cellar belongs to a user, and core must be able to store every name in it.
+func TestRunnerLeavesOutFormulasWithANameThatNoPackageHas(t *testing.T) {
+	t.Parallel()
+
+	root := macTestRoot(t)
+	for _, folder := range []string{"example-bell/1.0\a", "example\tTab/1.0", "example-empty/_1"} {
+		if err := os.MkdirAll(filepath.Join(root, "opt/homebrew/Cellar", folder), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	payload := runMacTestScan(t, root, false)
+	formulas := slices.DeleteFunc(macTestPURLs(payload), func(purl string) bool { return !strings.HasPrefix(purl, "pkg:brew/") })
+	if want := []string{"pkg:brew/starforge%403@3.5.0"}; !slices.Equal(formulas, want) {
+		t.Fatalf("formulas = %q, want %q", formulas, want)
+	}
+	if !slices.ContainsFunc(payload.Diagnostics, func(diagnostic SourceSummary) bool {
+		return diagnostic.Name == PackageSourceHomebrew && diagnostic.Reason == "3 formulas could not be read"
+	}) {
+		t.Fatalf("diagnostics = %+v", payload.Diagnostics)
+	}
+}
+
 func TestPropertyListOutputStopsACommandThatPrintsTooMuch(t *testing.T) {
 	t.Parallel()
 

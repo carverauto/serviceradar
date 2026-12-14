@@ -24,6 +24,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/osv-scalibr/log"
+
 	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
 	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
 )
@@ -69,22 +71,23 @@ func scanApplications(
 	}
 
 	found, err := runApplicationScan(ctx, cfg)
-	if err == nil && len(system)+len(found.Packages) > cfg.MaxPackages {
-		err = fmt.Errorf("%w: got %d, max %d",
-			errPackageLimitExceeded, len(system)+len(found.Packages), cfg.MaxPackages)
-	}
-	omitted := false
 	if err == nil {
+		omitted := false
 		found.Packages, omitted, err = fitRecord(cfg, system, found.Packages)
-	}
-	if omitted {
-		summary.Reason = reasonApplicationPathsOmitted
+		if omitted {
+			summary.Reason = reasonApplicationPathsOmitted
+		}
 	}
 	if err != nil {
-		found = applicationResult{Packages: applicationPackages(previous)}
+		known, reduced := fitKnownLibraries(cfg, system, applicationPackages(previous))
+		found = applicationResult{Packages: known}
 		summary.State = sourceStateError
 		summary.Reason = reasonApplicationScanIncomplete
 		summary.Error = err.Error()
+		if reduced != "" {
+			log.Warnf("application scan did not finish: %s", reduced)
+			summary.Error += "; " + reduced
+		}
 	}
 	summary.PackageCount = len(found.Packages)
 	summary.DurationMillis = time.Since(started).Milliseconds()
@@ -101,16 +104,41 @@ func applicationPackages(packages []endpointinventory.Package) []endpointinvento
 	return slices.DeleteFunc(slices.Clone(packages), isSystemPackage)
 }
 
+// fitKnownLibraries returns what can be reported of the libraries of the
+// previous scan next to the packages of the system, and says what was left out.
+func fitKnownLibraries(
+	cfg Config,
+	system, known []endpointinventory.Package,
+) (fitting []endpointinventory.Package, reduced string) {
+	fitting, pathsOmitted, err := fitRecord(cfg, system, known)
+	switch {
+	case err != nil:
+		return nil, fmt.Sprintf("left out %d known libraries: %v", len(known), err)
+	case pathsOmitted:
+		return fitting, fmt.Sprintf("left out the paths of %d known libraries", len(known))
+	}
+
+	return fitting, ""
+}
+
 // fitRecord leaves out the paths of the libraries when the packages would
 // otherwise not fit into the record that carries the scan, so that a host with
-// very many libraries is still reported.
+// very many libraries is still reported. It returns an error when they do not
+// fit without paths either, or are more than the configuration allows.
 func fitRecord(
 	cfg Config,
 	system, libraries []endpointinventory.Package,
 ) (fitting []endpointinventory.Package, pathsOmitted bool, err error) {
+	if count := len(system) + len(libraries); count > cfg.MaxPackages {
+		return nil, false, fmt.Errorf("%w: got %d, max %d", errPackageLimitExceeded, count, cfg.MaxPackages)
+	}
+
 	size, err := recordSize(cfg, system, libraries)
-	if err != nil || size <= maxRecordedPackageBytes {
-		return libraries, false, err
+	if err != nil {
+		return nil, false, err
+	}
+	if size <= maxRecordedPackageBytes {
+		return libraries, false, nil
 	}
 
 	withoutPaths := slices.Clone(libraries)

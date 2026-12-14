@@ -977,6 +977,50 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
     assert current_scan(agent_id).id == scan.id
   end
 
+  test "a container's empty running kernel is stored when an older scanner reported none", %{
+    actor: actor
+  } do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-no-kernel-device-#{unique}")
+    agent_id = "endpoint-inventory-no-kernel-agent-#{unique}"
+    create_agent!(actor, agent_id, device.uid)
+
+    full = scan_payload(agent_id, "scan-no-kernel-#{unique}")
+    assert {:ok, _result} = ingest_with_upload(full, actor)
+    refute Map.has_key?(current_scan(agent_id).metadata, "running_kernel")
+
+    unchanged = unchanged_payload(agent_id, "scan-no-kernel-unchanged-#{unique}")
+    assert ingest_kernel_report!(unchanged, DateTime.utc_now(), "", actor) == ""
+  end
+
+  test "a report that is delivered again does not bring back an earlier kernel", %{actor: actor} do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-replay-device-#{unique}")
+    agent_id = "endpoint-inventory-replay-agent-#{unique}"
+    create_agent!(actor, agent_id, device.uid)
+    start = DateTime.utc_now()
+
+    ingest = fn payload, minute, release ->
+      ingest_kernel_report!(payload, DateTime.add(start, minute, :minute), release, actor)
+    end
+
+    full = scan_payload(agent_id, "scan-replay-full-#{unique}")
+    assert ingest.(full, 0, "9.1.0-10-synth") == "9.1.0-10-synth"
+
+    # Reports without a change are not stored, so nothing marks them as duplicates.
+    first = unchanged_payload(agent_id, "scan-replay-first-#{unique}")
+    second = unchanged_payload(agent_id, "scan-replay-second-#{unique}")
+    assert ingest.(first, 1, "9.1.0-20-synth") == "9.1.0-20-synth"
+    assert ingest.(full, 0, "9.1.0-10-synth") == "9.1.0-20-synth"
+    assert ingest.(second, 2, "9.1.0-30-synth") == "9.1.0-30-synth"
+    assert ingest.(first, 1, "9.1.0-20-synth") == "9.1.0-30-synth"
+
+    later = scan_payload(agent_id, "scan-replay-later-#{unique}")
+    assert ingest.(later, 3, "9.1.0-40-synth") == "9.1.0-40-synth"
+    assert ingest.(full, 0, "9.1.0-10-synth") == "9.1.0-40-synth"
+    assert current_scan(agent_id).scan_id == "scan-replay-later-#{unique}"
+  end
+
   test "repeated empty not-scanned reports short-circuit after first status row", %{actor: actor} do
     unique = System.unique_integer([:positive])
     agent_id = "endpoint-inventory-not-scanned-agent-#{unique}"
@@ -1950,6 +1994,41 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
       },
       "metadata" => %{"test_scan_id" => scan_id}
     }
+  end
+
+  # The report that the current scan is still right, without its packages.
+  defp unchanged_payload(agent_id, scan_id) do
+    scan = current_scan(agent_id)
+
+    agent_id
+    |> scan_payload(scan_id, components: [])
+    |> Map.delete("sbom")
+    |> Map.merge(%{
+      "state" => "unchanged",
+      "package_count" => scan.package_count,
+      "package_set_hash" => scan.package_set_hash,
+      "artifact_hash" => scan.artifact_hash,
+      "upload_reason" => "unchanged",
+      "metadata" => %{"reason" => "cadence_not_due"}
+    })
+  end
+
+  # Returns the running kernel of the current scan after the report.
+  defp ingest_kernel_report!(payload, reported_at, release, actor) do
+    assert {:ok, _result} =
+             payload
+             |> Map.put("last_scan_at", reported_at)
+             |> put_in(["metadata", "running_kernel"], release)
+             |> ingest_with_upload(actor)
+
+    current_scan(payload["agent_id"]).metadata["running_kernel"]
+  end
+
+  defp ingest_with_upload(payload, actor) do
+    EndpointInventoryIngestor.ingest_report(payload,
+      actor: actor,
+      upload_object: successful_upload()
+    )
   end
 
   defp package_component(name, version, package_manager \\ "dpkg", architecture \\ "amd64") do

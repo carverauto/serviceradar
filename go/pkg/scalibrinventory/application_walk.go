@@ -100,12 +100,21 @@ func readApplications(ctx context.Context, cfg Config) (applicationResult, error
 		return applicationResult{}, err
 	}
 
+	roots := hostScanRoots(cfg, func() { walk.unreadableFolders++ })
+	pathsToExtract, err := pathsByRoot(cfg.PathsToExtract, roots)
+	if err != nil {
+		return applicationResult{}, err
+	}
+
 	var found []endpointinventory.Package
-	for _, root := range hostScanRoots(cfg, func() { walk.unreadableFolders++ }) {
+	for _, root := range roots {
+		if len(cfg.PathsToExtract) > 0 && len(pathsToExtract[root.Path]) == 0 {
+			continue
+		}
 		inv, statuses, err := scalibrfilesystem.Run(ctx, &scalibrfilesystem.Config{
 			ReadSymlinks:   cfg.ReadSymlinks,
 			Extractors:     guarded,
-			PathsToExtract: cloneStrings(cfg.PathsToExtract),
+			PathsToExtract: pathsToExtract[root.Path],
 			DirsToSkip:     applicationSkipDirectories(root.Path, cfg.DirsToSkip, mounts),
 			ScanRoots:      []*scalibrfs.ScanRoot{root},
 			MaxInodes:      cfg.MaxInodes,
@@ -126,6 +135,35 @@ func readApplications(ctx context.Context, cfg Config) (applicationResult, error
 	}
 
 	return applicationResult{Packages: joinPaths(found), Diagnostics: walk.diagnostics(guarded)}, nil
+}
+
+// pathsByRoot returns the paths to read below each scan root. osv-scalibr refuses
+// a path outside of the root that it walks.
+func pathsByRoot(paths []string, roots []*scalibrfs.ScanRoot) (map[string][]string, error) {
+	byRoot := make(map[string][]string, len(roots))
+	for _, name := range paths {
+		absolute, err := filepath.Abs(name)
+		if err != nil {
+			return nil, err
+		}
+
+		known := false
+		for _, root := range roots {
+			folder, err := filepath.Abs(root.Path)
+			if err != nil {
+				return nil, err
+			}
+			if relative, err := filepath.Rel(folder, absolute); err == nil && filepath.IsLocal(relative) {
+				byRoot[root.Path] = append(byRoot[root.Path], absolute)
+				known = true
+			}
+		}
+		if !known {
+			return nil, fmt.Errorf("%w: %s", scalibrfilesystem.ErrNotRelativeToScanRoots, name)
+		}
+	}
+
+	return byRoot, nil
 }
 
 // guardedReader keeps one file that a reader cannot handle from ending the

@@ -279,13 +279,22 @@ func apkDatabaseFiles(
 }
 
 func rpmFiles(ctx context.Context, root *scalibrfs.ScanRoot, add func(installedPackage, string)) error {
+	var read []fs.FileInfo
 	for _, dir := range packageDatabases()[rpm.Name] {
 		// Berkeley DB, NDB and SQLite, from old to new.
 		for _, name := range []string{"Packages", "Packages.db", "rpmdb.sqlite"} {
 			database := path.Join(dir, name)
-			if info, err := fs.Stat(root.FS, database); err != nil || info.IsDir() {
+			info, err := fs.Stat(root.FS, database)
+			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
+			if err != nil {
+				return err
+			}
+			if info.IsDir() || slices.ContainsFunc(read, func(other fs.FileInfo) bool { return os.SameFile(info, other) }) {
+				continue
+			}
+			read = append(read, info)
 			if err := rpmDatabaseFiles(ctx, root, database, add); err != nil {
 				return err
 			}
@@ -338,9 +347,13 @@ func rpmDatabaseFiles(
 // bootKernels returns the kernels in /boot by their release, which is in the name under
 // which a kernel build installs its image.
 func bootKernels(root *scalibrfs.ScanRoot) ([]string, error) {
-	files, err := fs.Glob(root.FS, "boot/vmlinuz-*")
-	if err != nil {
-		return nil, err
+	var files []string
+	for _, pattern := range []string{"boot/vmlinuz-*", "boot/vmlinux-*", "boot/Image-*"} {
+		matches, err := fs.Glob(root.FS, pattern)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, matches...)
 	}
 
 	releases := make([]string, 0, len(files))

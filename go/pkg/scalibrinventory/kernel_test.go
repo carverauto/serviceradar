@@ -19,7 +19,9 @@ package scalibrinventory
 import (
 	"bytes"
 	"compress/gzip"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,6 +83,45 @@ func TestScanReportsAKernelThatNoPackageInstalled(t *testing.T) {
 		if component.Name == "Kernel" && component.PURL != "pkg:linux/Kernel@9.3.7-handmade?kernel=9.3.7-handmade" {
 			t.Fatalf("kernel PURL = %q", component.PURL)
 		}
+	}
+}
+
+// Architectures and distributions name the image in different ways, and one kernel
+// can have both a compressed and an uncompressed one.
+func TestScanReportsEveryKindOfBootImageOnce(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "var/lib/dpkg/status"), dpkgStatus("synth-pkg"))
+	for _, name := range []string{
+		"Image-9.3.7-arm", "vmlinux-9.3.8-plain", "vmlinuz-9.3.9-both", "vmlinux-9.3.9-both", "vmlinux-9.3.9-both.gz",
+	} {
+		writeTestFile(t, filepath.Join(root, "boot", name), "x")
+	}
+
+	kernels, err := readHostKernels(t.Context(), hostScanRoots(Config{ScanRoots: []string{root}}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(kernels.unpackaged)
+	if want := []string{"9.3.7-arm", "9.3.8-plain", "9.3.9-both"}; !slices.Equal(kernels.unpackaged, want) {
+		t.Fatalf("kernels = %q, want %q", kernels.unpackaged, want)
+	}
+}
+
+func TestScanDoesNotReportKernelsWhenTheRPMDatabaseCannotBeOpened(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "boot/vmlinuz-9.1.0-2-synth"), "x")
+	if err := os.MkdirAll(filepath.Join(root, "var/lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A link to itself cannot be followed, also not by root.
+	if err := os.Symlink("rpm", filepath.Join(root, "var/lib/rpm")); err != nil {
+		t.Fatal(err)
+	}
+
+	kernels, err := readHostKernels(t.Context(), hostScanRoots(Config{ScanRoots: []string{root}}, nil))
+
+	if err == nil || len(kernels.unpackaged) != 0 {
+		t.Fatalf("kernels = %+v, error = %v", kernels, err)
 	}
 }
 

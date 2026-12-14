@@ -83,7 +83,8 @@ Hosts keep earlier kernels installed. The scanner marks every package that
 contains a kernel image with the release of that kernel, as `uname -r` prints it,
 and reports a kernel in `/boot` that no package installed as a package named
 `Kernel`. For a Proxmox VE kernel it also reports the version of the Ubuntu
-kernel that the package's changelog names as its base.
+kernel that the package's changelog names as its base, in the qualifier
+`ubuntu_kernel` of the package URL.
 
 Every report of a host carries the release of the kernel that is running, so a
 restart is visible without a full scan. A container reports an empty release,
@@ -118,10 +119,21 @@ Not reported are:
 - libraries that a package of the distribution installed, because that package is
   reported already;
 - what the lock files and manifests of source checkouts ask for. To add one, name
-  its reader in `scalibr_plugins`, for example `python/requirements` or
-  `go/gomod`;
+  its reader from the table below in `scalibr_plugins`;
 - files of containers, snaps and snapshots, temporary files, and files on network
   file systems. To search a network file system, name its folder in `scan_roots`.
+
+These readers run only when `scalibr_plugins` names them:
+
+| Language | Readers |
+| --- | --- |
+| Python | `python/requirements`, `python/pipfilelock`, `python/poetrylock`, `python/pdmlock`, `python/uvlock` |
+| Node.js | `javascript/packagelockjson`, `javascript/pnpmlock`, `javascript/yarnlock`, `javascript/bunlock` |
+| Java | `java/pomxml`, `java/gradlelockfile` |
+| Go, Rust | `go/gomod`, `rust/cargolock` |
+| Ruby | `ruby/gemfilelock` |
+| .NET | `dotnet/packagesconfig`, `dotnet/packageslockjson` |
+| Haskell, R, Dart | `haskell/stacklock`, `r/renvlock`, `dart/pubspec` |
 
 The search visits every other file of the host. It runs in a process of its own
 with the lowest processor and disk priority, and has these limits:
@@ -135,8 +147,10 @@ with the lowest processor and disk priority, and has these limits:
 
 When the search reaches a limit or fails, the packages of the distribution are
 still reported, the libraries that were already known are kept, and the source
-diagnostic `application_packages` says what happened. The diagnostics also say how
-many files and folders could not be read.
+diagnostic `application_packages` says what happened. When the known libraries no
+longer fit next to the packages of the distribution, they lose their paths first
+and are then left out. The diagnostics also say how many files and folders could
+not be read.
 
 A scan is sent as one record of at most 512 KiB, compressed. When the libraries do
 not fit with their paths, they are reported without paths and the diagnostic says

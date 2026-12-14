@@ -29,7 +29,10 @@ always reported. The name of a user's folder is replaced by `*` unless
 
 **Record size.** A scan is one durable record of at most 512 KiB. When the
 libraries do not fit, their paths are left out first. When they still do not fit,
-the search counts as incomplete.
+the search counts as incomplete. The libraries that were already known have to fit
+in the same way: they lose their paths first, and are left out when that is not
+enough, so that they never keep the packages of the operating system from being
+reported.
 
 ## Kernels
 
@@ -41,7 +44,8 @@ not installed by a package only when all file lists could be read.
 The running kernel is not a package: it changes on a restart without a change of
 any package. It is the field `running_kernel` in the metadata of every report, also
 of one that says nothing changed. Core writes it into the metadata of the current
-scan. An empty text means that the host is a container.
+scan, unless a later report has already done so: a report can be delivered again.
+An empty text means that the host is a container.
 
 ## macOS and Windows
 

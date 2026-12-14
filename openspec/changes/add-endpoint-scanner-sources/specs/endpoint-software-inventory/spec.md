@@ -62,6 +62,14 @@ operating system SHALL be reported whatever ends that process.
 - **AND** the libraries of the previous scan SHALL be kept
 - **AND** the source diagnostics SHALL say what happened
 
+#### Scenario: Known libraries do not fit next to the system packages
+
+- **GIVEN** a search that did not finish
+- **WHEN** the packages of the operating system and the libraries of the previous scan exceed `max_packages` or one record
+- **THEN** the packages of the operating system SHALL be reported
+- **AND** the libraries SHALL be reported without paths, or left out when that is not enough
+- **AND** the source diagnostics SHALL say which was done
+
 #### Scenario: Unreadable file
 
 - **GIVEN** a file that its reader cannot parse
@@ -82,6 +90,12 @@ running kernel, and core SHALL store it with the current scan of the host.
 - **GIVEN** a host whose packages did not change since the last scan
 - **WHEN** the host is restarted with another installed kernel and reports again
 - **THEN** the current scan of the host SHALL have the new running kernel
+
+#### Scenario: Earlier report is delivered again
+
+- **GIVEN** a host that reported a new running kernel
+- **WHEN** a report from before the restart is delivered again
+- **THEN** the current scan of the host SHALL keep the new running kernel
 
 #### Scenario: Two versions of one kernel package
 

@@ -118,8 +118,13 @@ func collectHomebrewPackages(root string, collectPaths bool) ([]Package, int, st
 				if !version.IsDir() || strings.HasPrefix(version.Name(), ".") {
 					continue
 				}
+				installed := revision.ReplaceAllString(version.Name(), "")
+				if strings.TrimSpace(installed) == "" || !IsCoordinate(formula.Name(), installed) {
+					unreadable++
+					continue
+				}
 				packages.add(
-					newPackage(PackageSourceHomebrew, "brew", nil, formula.Name(), revision.ReplaceAllString(version.Name(), "")),
+					newPackage(PackageSourceHomebrew, "brew", nil, formula.Name(), installed),
 					filepath.Join(cellar, formula.Name(), version.Name()),
 				)
 			}

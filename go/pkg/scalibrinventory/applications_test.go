@@ -414,37 +414,95 @@ func TestApplicationSkipDirectoriesLeavesOutFileSystemsOfOtherSystems(t *testing
 		"a scan root that is such a mount was asked for")
 }
 
-func TestFitRecordLeavesOutPathsBeforePackages(t *testing.T) {
-	// Digests do not compress, so the encoded size follows from their number.
+// incompressiblePackages returns packages whose encoded size follows from their
+// number, because digests do not compress.
+func incompressiblePackages(manager string, count int) []endpointinventory.Package {
 	digest := func(value string, index int) string {
 		sum := sha256.Sum256(fmt.Appendf(nil, "%s-%d", value, index))
 
 		return hex.EncodeToString(sum[:])
 	}
-	packages := func(count int) []endpointinventory.Package {
-		all := make([]endpointinventory.Package, 0, count)
-		for index := range count {
-			all = append(all, endpointinventory.Package{
-				Name: digest("name", index), Version: "1.0.0", Manager: "npm",
-				Paths: []string{"/srv/" + digest("path", index)},
-			})
-		}
-
-		return all
+	all := make([]endpointinventory.Package, 0, count)
+	for index := range count {
+		all = append(all, endpointinventory.Package{
+			Name: digest("name", index), Version: "1.0.0", Manager: manager,
+			Paths: []string{"/srv/" + digest("path", index)},
+		})
 	}
 
-	fitting, omitted, err := fitRecord(Config{}, nil, packages(1_000))
+	return all
+}
+
+// The libraries of the previous scan must not make the report larger than the
+// system packages of this scan leave room for.
+func TestKnownLibrariesNeverTakeTheRoomOfSystemPackages(t *testing.T) {
+	for name, test := range map[string]struct {
+		system, libraries, maxPackages int
+		wantLibraries                  int
+		wantPaths                      bool
+	}{
+		"everything fits":      {10, 20, 30, 20, true},
+		"too many packages":    {10, 20, 29, 0, false},
+		"fits without paths":   {10, 9_000, 100_000, 9_000, false},
+		"too large altogether": {11_000, 9_000, 100_000, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := applicationScanConfig(t, t.TempDir())
+			cfg.MaxPackages = test.maxPackages
+			cfg.ApplicationScanTimeout = "1ns"
+			system := incompressiblePackages("dpkg", test.system)
+			previous := slices.Concat(system, incompressiblePackages("npm", test.libraries))
+
+			got := scanApplications(t.Context(), cfg, system, previous)
+
+			require.Len(t, got.packages, test.wantLibraries)
+			require.Equal(t, test.wantPaths, len(got.packages) > 0 && got.packages[0].Paths != nil)
+			require.Equal(t, test.wantLibraries, got.diagnostics[0].PackageCount)
+			require.Equal(t, reasonApplicationScanIncomplete, got.diagnostics[0].Reason)
+			require.Equal(t, !test.wantPaths, strings.Contains(got.diagnostics[0].Error, "left out"))
+		})
+	}
+}
+
+func TestRunReadsOnlyThePathsToExtractOfEveryScanRoot(t *testing.T) {
+	library := func(name string) string { return fmt.Sprintf(`{"name": %q, "version": "1.0.0"}`, name) }
+	first := hostTree(t, map[string]string{
+		"app/node_modules/example-one/package.json":   library("example-one"),
+		"other/node_modules/example-two/package.json": library("example-two"),
+	})
+	second := hostTree(t, map[string]string{
+		"app/node_modules/example-three/package.json": library("example-three"),
+	})
+	cfg := applicationScanConfig(t, first)
+	cfg.ScanRoots = []string{first, second}
+	cfg.PathsToExtract = []string{filepath.Join(first, "app")}
+
+	payload, found := scanHost(t, cfg)
+	require.Equal(t, map[string][]string{
+		"npm example-one 1.0.0": {"app/node_modules/example-one/package.json"},
+	}, found)
+	require.Equal(t, scanStateScanned, diagnostic(t, payload, applicationSource).State)
+
+	cfg.PathsToExtract = append(cfg.PathsToExtract, t.TempDir())
+	_, err := readApplications(t.Context(), cfg)
+	require.ErrorIs(t, err, scalibrfilesystem.ErrNotRelativeToScanRoots)
+}
+
+func TestFitRecordLeavesOutPathsBeforePackages(t *testing.T) {
+	packages := func(count int) []endpointinventory.Package { return incompressiblePackages("npm", count) }
+
+	fitting, omitted, err := fitRecord(DefaultConfig(), nil, packages(1_000))
 	require.NoError(t, err)
 	require.False(t, omitted)
 	require.Equal(t, packages(1_000), fitting)
 
-	fitting, omitted, err = fitRecord(Config{}, nil, packages(9_000))
+	fitting, omitted, err = fitRecord(DefaultConfig(), nil, packages(9_000))
 	require.NoError(t, err)
 	require.True(t, omitted)
 	require.Len(t, fitting, 9_000)
 	require.Nil(t, fitting[0].Paths)
 
-	_, _, err = fitRecord(Config{}, packages(11_000), packages(9_000))
+	_, _, err = fitRecord(DefaultConfig(), packages(11_000), packages(9_000))
 	require.ErrorIs(t, err, errPackageRecordTooLarge)
 }
 
