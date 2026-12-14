@@ -6,6 +6,7 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Camera.RecordingHolds
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.RetentionCalculator
 
   @gb 1_000_000_000
@@ -373,8 +374,8 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
     end
   end
 
-  describe "usage_summary/1 authorization and loader aggregation" do
-    test "enforces settings.recording.view|manage|operate and aggregates receipts and blocks" do
+  describe "usage_summary/1" do
+    test "enforces settings.recording.view|manage|operate and reports usage and measured rates" do
       unpermitted = %{id: "u-none", role: :viewer, permissions: MapSet.new()}
       assert {:error, %Forbidden{}} = RetentionCalculator.usage_summary(actor: unpermitted)
 
@@ -398,21 +399,29 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
           max_local_age_seconds: 172_800
       }
 
-      receipts = [
-        %{
-          verified_at: DateTime.shift(now, hour: -2),
-          objects: [%{"length" => 1_000_000}, %{"length" => 2_000_000}]
-        },
-        %{
-          verified_at: DateTime.shift(now, day: -2),
-          objects: [%{"length" => 4_000_000}]
-        }
-      ]
-
-      blocks = [
-        %{storage_id: storage_id, inserted_at: DateTime.shift(now, minute: -5)},
-        %{storage_id: storage_id, inserted_at: DateTime.shift(now, hour: -1)}
-      ]
+      usage =
+        RecordingUsage.new(
+          archive: [
+            %{
+              archive_binding_id: binding_id,
+              stored_bytes: 7_000_000,
+              stored_objects: 3,
+              stored_copies: 2,
+              trailing_24h_bytes: 3_000_000,
+              trailing_7d_bytes: 7_000_000,
+              measured_since: DateTime.shift(now, day: -2)
+            }
+          ],
+          recent: [
+            %{
+              storage_id: storage_id,
+              blocks_15m: 1,
+              blocks_6h: 2,
+              oldest_sealed_at: DateTime.shift(now, hour: -1),
+              newest_sealed_at: DateTime.shift(now, minute: -5)
+            }
+          ]
+        )
 
       assert {:ok, summary} =
                RetentionCalculator.usage_summary(
@@ -420,8 +429,7 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
                  now: now,
                  loaders: %{
                    settings_loader: fn -> {:ok, settings} end,
-                   receipts_loader: fn ^binding_id -> {:ok, receipts} end,
-                   blocks_loader: fn -> {:ok, blocks} end
+                   usage_loader: fn -> {:ok, usage} end
                  }
                )
 
@@ -432,14 +440,13 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
       assert summary.archive.trailing_7d_bytes == 7_000_000
       assert summary.archive.rate_basis == :measured
       assert summary.archive.measured_rate_bytes_per_day == 3_000_000.0
-      assert summary.local_blocks.total_reserved_blocks == 2
       assert summary.local_blocks.trailing_15m_blocks == 1
       assert summary.local_blocks.trailing_6h_blocks == 2
       assert summary.shorter_archive_than_local? == true
       assert summary.object_retention_enforced? == false
     end
 
-    test "sums usage across all bindings sharing {endpoint, bucket}, excludes deleted catalog entries, and reports other buckets separately (C3a)" do
+    test "sums usage across all bindings sharing {endpoint, bucket} and reports other buckets separately (C3a)" do
       viewer = %{
         id: "u-bucket-view",
         role: :viewer,
@@ -483,107 +490,68 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
           local_only_full_policy: :stop_when_full
       }
 
-      k_verified_old_gen = String.duplicate("1", 64)
-      k_deleting_active = String.duplicate("2", 64)
-      k_pending_active = String.duplicate("3", 64)
-      k_deleted_active = String.duplicate("4", 64)
-      k_quarantine_same = String.duplicate("5", 64)
-      k_other_bucket = String.duplicate("6", 64)
-
-      receipts = [
-        %{
-          id: "00000000-0000-4000-8000-000000000301",
-          storage_id: storage_id,
-          block_key: k_verified_old_gen,
-          archive_binding_id: b_prev_same,
-          verified_at: DateTime.shift(now, hour: -4),
-          objects: [%{"length" => 3_000_000}, %{"length" => 1_000_000}]
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000302",
-          storage_id: storage_id,
-          block_key: k_deleting_active,
-          archive_binding_id: b_active_same,
-          verified_at: DateTime.shift(now, hour: -30),
-          objects: [%{"length" => 2_500_000}]
-        },
-        # Append-only receipt for an already-deleted archive copy must NOT count in usage.
-        %{
-          id: "00000000-0000-4000-8000-000000000303",
-          storage_id: storage_id,
-          block_key: k_deleted_active,
-          archive_binding_id: b_active_same,
-          verified_at: DateTime.shift(now, day: -3),
-          objects: [%{"length" => 9_000_000}]
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000304",
-          storage_id: storage_id,
-          block_key: k_other_bucket,
-          archive_binding_id: b_other_bucket,
-          verified_at: DateTime.shift(now, hour: -6),
-          objects: [%{"length" => 8_000_000}, %{"length" => 500_000}]
-        }
-      ]
-
-      catalog_entries = [
-        %{
-          id: "00000000-0000-4000-8000-000000000401",
-          storage_id: storage_id,
-          block_key: k_verified_old_gen,
-          local_state: :present,
-          archive_state: :verified,
-          archive_binding_id: b_prev_same,
-          nvr_archive_receipt_id: "00000000-0000-4000-8000-000000000301",
-          media_bytes: 3_800_000,
-          sealed_at: DateTime.shift(now, minute: -10),
-          archived_at: DateTime.shift(now, hour: -4)
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000402",
-          storage_id: storage_id,
-          block_key: k_deleting_active,
-          local_state: :reclaimed,
-          archive_state: :deleting,
-          archive_binding_id: b_active_same,
-          nvr_archive_receipt_id: "00000000-0000-4000-8000-000000000302",
-          media_bytes: 2_400_000,
-          sealed_at: DateTime.shift(now, hour: -30),
-          archived_at: DateTime.shift(now, hour: -30)
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000403",
-          storage_id: storage_id,
-          block_key: k_pending_active,
-          local_state: :present,
-          archive_state: :pending,
-          archive_binding_id: b_active_same,
-          media_bytes: 1_500_000,
-          sealed_at: DateTime.shift(now, minute: -2)
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000404",
-          storage_id: storage_id,
-          block_key: k_deleted_active,
-          local_state: :present,
-          archive_state: :deleted,
-          archive_deleted_reason: :object_capacity,
-          archive_binding_id: b_active_same,
-          nvr_archive_receipt_id: "00000000-0000-4000-8000-000000000303",
-          media_bytes: 8_800_000,
-          sealed_at: DateTime.shift(now, day: -3),
-          archived_at: DateTime.shift(now, day: -3)
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000405",
-          storage_id: storage_id,
-          block_key: k_quarantine_same,
-          local_state: :quarantined,
-          archive_state: :verified,
-          quarantine_binding_id: b_prev_same,
-          quarantined_bytes: 700_000
-        }
-      ]
+      usage =
+        RecordingUsage.new(
+          archive: [
+            # One of these two copies is quarantined.
+            %{
+              archive_binding_id: b_prev_same,
+              stored_bytes: 4_700_000,
+              stored_objects: 3,
+              stored_copies: 2,
+              quarantined_bytes: 700_000,
+              quarantined_copies: 1,
+              pinned_bytes: 700_000,
+              trailing_24h_bytes: 4_000_000,
+              trailing_7d_bytes: 4_000_000,
+              measured_since: DateTime.shift(now, hour: -4)
+            },
+            %{
+              archive_binding_id: b_active_same,
+              stored_bytes: 2_500_000,
+              stored_objects: 1,
+              stored_copies: 1,
+              queued_bytes: 1_500_000,
+              queued_copies: 1,
+              trailing_7d_bytes: 11_500_000,
+              measured_since: DateTime.shift(now, day: -3)
+            },
+            %{
+              archive_binding_id: b_other_bucket,
+              stored_bytes: 8_500_000,
+              stored_objects: 2,
+              stored_copies: 1,
+              trailing_24h_bytes: 8_500_000,
+              trailing_7d_bytes: 8_500_000,
+              measured_since: DateTime.shift(now, hour: -6)
+            }
+          ],
+          local: [
+            %{
+              storage_id: storage_id,
+              present_blocks: 3,
+              present_bytes: 14_100_000,
+              unarchived_blocks: 1,
+              unarchived_bytes: 1_500_000,
+              after_archive_blocks: 1,
+              after_archive_bytes: 8_800_000,
+              oldest_after_archive_at: DateTime.shift(now, day: -3),
+              quarantined_blocks: 1,
+              quarantined_bytes: 700_000
+            }
+          ],
+          recent: [
+            %{
+              storage_id: storage_id,
+              blocks_15m: 2,
+              bytes_15m: 5_300_000,
+              blocks_6h: 2,
+              bytes_6h: 5_300_000,
+              oldest_sealed_at: DateTime.shift(now, minute: -10),
+              newest_sealed_at: DateTime.shift(now, minute: -2)
+            }
+          ]
+        )
 
       assert {:ok, summary} =
                RetentionCalculator.usage_summary(
@@ -592,9 +560,7 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
                  loaders: %{
                    settings_loader: fn -> {:ok, settings} end,
                    bindings_loader: fn -> {:ok, bindings} end,
-                   all_receipts_loader: fn -> {:ok, receipts} end,
-                   catalog_loader: fn -> {:ok, catalog_entries} end,
-                   blocks_loader: fn -> {:ok, []} end
+                   usage_loader: fn -> {:ok, usage} end
                  }
                )
 
@@ -610,17 +576,14 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
                b_active_same
              ]
 
-      # Same-bucket verified+deleting (4.0M + 2.5M) + quarantine (0.7M) = 7.2M, uploads in flight
-      # (1.5M) reported apart (deleted 9.0M receipt and other-bucket 8.5M receipt are both excluded!)
+      # Both same-bucket bindings (4.7M + 2.5M), uploads in flight (1.5M) apart, and
+      # nothing of the other bucket.
       assert summary.archive.verified_and_deleting_bytes == 6_500_000
       assert summary.archive.uploads_in_flight_bytes == 1_500_000
       assert summary.archive.uploads_in_flight_count == 1
       assert summary.archive.quarantine_object_bytes == 700_000
       assert summary.archive.archive_used_bytes == 7_200_000
       assert summary.archive.archived_block_count == 2
-      assert summary.archive.oldest_verified_at == DateTime.shift(now, hour: -30)
-
-      # The deleted copy was uploaded this week, so it counts in the upload rate only.
       assert summary.archive.trailing_24h_bytes == 4_000_000
       assert summary.archive.trailing_7d_bytes == 15_500_000
       assert summary.archive.history_seconds == 3 * 86_400
@@ -646,8 +609,7 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
              ] = summary.archive.other_buckets
 
       # Local catalog rates & pinned bytes:
-      # 15m sealed catalog media_bytes = 3.8M + 1.5M = 5.3M -> 5,300,000 / 900 B/s
-      assert_rel_close(summary.local_blocks.catalog_r15m_bytes_per_sec, 5_300_000 / 900.0)
+      assert_rel_close(summary.local_blocks.r15m_bytes_per_sec, 5_300_000 / 900.0)
       assert summary.local_blocks.unarchived_local_bytes == 1_500_000
       assert summary.local_blocks.quarantined_local_bytes == 700_000
       assert summary.local_blocks.local_only_after_archive_bytes == 8_800_000
@@ -685,16 +647,10 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
             }
           end
 
-        stored = %{
-          id: "00000000-0000-4000-8000-000000000411",
-          storage_id: "00000000-0000-4000-8000-000000000111",
-          block_key: String.duplicate("a", 64),
-          local_state: :evicted,
-          archive_state: :verified,
-          archive_binding_id: other,
-          media_bytes: 5_000_000,
-          archived_at: ~U[2026-11-16 00:00:00Z]
-        }
+        usage =
+          RecordingUsage.new(
+            archive: [%{archive_binding_id: other, stored_bytes: 5_000_000, stored_copies: 1}]
+          )
 
         assert {:ok, %{archive: archive}} =
                  RetentionCalculator.usage_summary(
@@ -709,9 +665,7 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
                         }}
                      end,
                      bindings_loader: fn -> {:ok, bindings} end,
-                     all_receipts_loader: fn -> {:ok, []} end,
-                     catalog_loader: fn -> {:ok, [stored]} end,
-                     blocks_loader: fn -> {:ok, []} end
+                     usage_loader: fn -> {:ok, usage} end
                    }
                  )
 
@@ -757,144 +711,42 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
           object_capacity_policy: :reap_oldest
       }
 
-      k_verified = String.duplicate("a", 64)
-      k_pending = String.duplicate("b", 64)
-      k_local_only = String.duplicate("c", 64)
-      k_deleted_arch = String.duplicate("d", 64)
-      k_missing_arch = String.duplicate("e", 64)
-      k_unavail = String.duplicate("f", 64)
-
-      receipts = [
-        %{
-          id: "00000000-0000-4000-8000-000000000601",
-          storage_id: storage_id,
-          block_key: k_verified,
-          archive_binding_id: b_active,
-          verified_at: DateTime.shift(now, hour: -2),
-          objects: [%{name: "media.m4s", length: 7_500_000}]
-        }
-      ]
-
-      catalog_entries = [
-        # 1. Archive-verified & held: pins :archive (7.5M object bytes), local copy (7.2M) stays EVICTABLE!
-        %{
-          id: "00000000-0000-4000-8000-000000000701",
-          camera_source_id: camera_id,
-          stream_profile_id: profile_main,
-          storage_id: storage_id,
-          block_key: k_verified,
-          timeline_start_us: 1_000_000,
-          timeline_end_us: 5_000_000,
-          local_state: :present,
-          archive_state: :verified,
-          archive_binding_id: b_active,
-          nvr_archive_receipt_id: "00000000-0000-4000-8000-000000000601",
-          media_bytes: 7_200_000,
-          sealed_at: DateTime.shift(now, hour: -2)
-        },
-        # 2. Pending upload & held: pins :local (2.0M). Already in P1 -> counted ONCE in local pinned_bytes,
-        #    and not in the bucket yet, so not in non_reapable_bytes.
-        %{
-          id: "00000000-0000-4000-8000-000000000702",
-          camera_source_id: camera_id,
-          stream_profile_id: profile_main,
-          storage_id: storage_id,
-          block_key: k_pending,
-          timeline_start_us: 5_000_000,
-          timeline_end_us: 9_000_000,
-          local_state: :present,
-          archive_state: :pending,
-          archive_binding_id: b_active,
-          media_bytes: 2_000_000,
-          sealed_at: DateTime.shift(now, minute: -5)
-        },
-        # 3. Local-only (kind b) & held under overwrite_oldest: pins :local (3.0M) -> counted in P4!
-        %{
-          id: "00000000-0000-4000-8000-000000000703",
-          camera_source_id: camera_id,
-          stream_profile_id: profile_sub,
-          storage_id: storage_id,
-          block_key: k_local_only,
-          timeline_start_us: 2_000_000,
-          timeline_end_us: 6_000_000,
-          local_state: :present,
-          archive_state: :not_required,
-          media_bytes: 3_000_000,
-          sealed_at: DateTime.shift(now, minute: -10)
-        },
-        # 4. Archive already deleted & held: pins :local (1.2M) -> counted in P4!
-        %{
-          id: "00000000-0000-4000-8000-000000000704",
-          camera_source_id: camera_id,
-          stream_profile_id: profile_main,
-          storage_id: storage_id,
-          block_key: k_deleted_arch,
-          timeline_start_us: 9_000_000,
-          timeline_end_us: 12_000_000,
-          local_state: :present,
-          archive_state: :deleted,
-          archive_deleted_reason: :object_capacity,
-          archive_binding_id: b_active,
-          media_bytes: 1_200_000,
-          sealed_at: DateTime.shift(now, day: -2)
-        },
-        # 5. Archive missing while local present & held: pins :local (1.1M, in P1)
-        #    and increments held_archive_missing_count.
-        %{
-          id: "00000000-0000-4000-8000-000000000705",
-          camera_source_id: camera_id,
-          stream_profile_id: profile_main,
-          storage_id: storage_id,
-          block_key: k_missing_arch,
-          timeline_start_us: 12_000_000,
-          timeline_end_us: 15_000_000,
-          local_state: :present,
-          archive_state: :missing,
-          archive_binding_id: b_active,
-          media_bytes: 1_100_000,
-          sealed_at: DateTime.shift(now, day: -1)
-        },
-        # 6. Listed in hold's unavailable_blocks -> NEVER claimed by hold!
-        %{
-          id: "00000000-0000-4000-8000-000000000706",
-          camera_source_id: camera_id,
-          stream_profile_id: profile_main,
-          storage_id: storage_id,
-          block_key: k_unavail,
-          timeline_start_us: 15_000_000,
-          timeline_end_us: 18_000_000,
-          local_state: :reclaiming,
-          archive_state: :not_required,
-          media_bytes: 4_000_000,
-          sealed_at: DateTime.shift(now, day: -3)
-        }
-      ]
-
-      holds = [
-        %{
-          id: "00000000-0000-4000-8000-000000000801",
-          camera_source_id: camera_id,
-          stream_profile_id: nil,
-          start_us: 0,
-          end_us: 20_000_000,
-          kind: :investigation,
-          state: :accepted,
-          unavailable_blocks: [
-            %{"catalog_entry_id" => "00000000-0000-4000-8000-000000000706"}
+      # One held copy in the archive (7.5M), one held block waiting for upload (2.0M).
+      # On the recorder, held: waiting (2.0M), archive copy missing (1.1M), local only
+      # (3.0M) and archive copy deleted (1.2M).
+      usage =
+        RecordingUsage.new(
+          archive: [
+            %{
+              archive_binding_id: b_active,
+              stored_bytes: 7_500_000,
+              stored_objects: 1,
+              stored_copies: 1,
+              pinned_bytes: 7_500_000,
+              held_bytes: 7_500_000,
+              held_copies: 1,
+              queued_bytes: 2_000_000,
+              queued_copies: 1
+            }
+          ],
+          local: [
+            %{
+              storage_id: storage_id,
+              present_blocks: 5,
+              present_bytes: 14_500_000,
+              unarchived_blocks: 2,
+              unarchived_bytes: 3_100_000,
+              local_only_bytes: 3_000_000,
+              after_archive_blocks: 1,
+              after_archive_bytes: 1_200_000,
+              held_blocks: 4,
+              held_bytes: 7_300_000,
+              held_local_only_bytes: 3_000_000,
+              held_after_archive_bytes: 1_200_000,
+              held_missing: 1
+            }
           ]
-        },
-        # Released hold must be ignored
-        %{
-          id: "00000000-0000-4000-8000-000000000802",
-          camera_source_id: camera_id,
-          stream_profile_id: nil,
-          start_us: 0,
-          end_us: 20_000_000,
-          kind: :export,
-          state: :released,
-          unavailable_blocks: []
-        }
-      ]
+        )
 
       assert {:ok, summary} =
                RetentionCalculator.usage_summary(
@@ -903,10 +755,8 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
                  loaders: %{
                    settings_loader: fn -> {:ok, settings} end,
                    bindings_loader: fn -> {:ok, bindings} end,
-                   all_receipts_loader: fn -> {:ok, receipts} end,
-                   catalog_loader: fn -> {:ok, catalog_entries} end,
-                   holds_loader: fn -> {:ok, holds} end,
-                   blocks_loader: fn -> {:ok, []} end
+                   usage_loader: fn -> {:ok, usage} end,
+                   holds_loader: fn -> {:ok, [%{state: :accepted}]} end
                  }
                )
 
@@ -932,8 +782,101 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
                held_local_pinned_bytes: 7_300_000,
                held_archive_missing_count: 1
              }
+    end
 
-      # RecordingHolds.for_catalog_entries/2 via :loaders seam:
+    test "a hold pins one copy of each recording, and none that was already gone" do
+      viewer = %{
+        id: "viewer-holds",
+        role: :admin,
+        permissions: MapSet.new(["settings.recording.view"])
+      }
+
+      camera_id = "00000000-0000-4000-8000-000000000510"
+      profile_main = "00000000-0000-4000-8000-000000000511"
+      profile_sub = "00000000-0000-4000-8000-000000000512"
+
+      catalog_entries = [
+        %{
+          id: "00000000-0000-4000-8000-000000000701",
+          camera_source_id: camera_id,
+          stream_profile_id: profile_main,
+          timeline_start_us: 1_000_000,
+          timeline_end_us: 5_000_000,
+          local_state: :present,
+          archive_state: :verified
+        },
+        %{
+          id: "00000000-0000-4000-8000-000000000702",
+          camera_source_id: camera_id,
+          stream_profile_id: profile_main,
+          timeline_start_us: 5_000_000,
+          timeline_end_us: 9_000_000,
+          local_state: :present,
+          archive_state: :pending
+        },
+        %{
+          id: "00000000-0000-4000-8000-000000000703",
+          camera_source_id: camera_id,
+          stream_profile_id: profile_sub,
+          timeline_start_us: 2_000_000,
+          timeline_end_us: 6_000_000,
+          local_state: :present,
+          archive_state: :not_required
+        },
+        %{
+          id: "00000000-0000-4000-8000-000000000704",
+          camera_source_id: camera_id,
+          stream_profile_id: profile_main,
+          timeline_start_us: 9_000_000,
+          timeline_end_us: 12_000_000,
+          local_state: :present,
+          archive_state: :deleted
+        },
+        %{
+          id: "00000000-0000-4000-8000-000000000705",
+          camera_source_id: camera_id,
+          stream_profile_id: profile_main,
+          timeline_start_us: 12_000_000,
+          timeline_end_us: 15_000_000,
+          local_state: :present,
+          archive_state: :missing
+        },
+        %{
+          id: "00000000-0000-4000-8000-000000000706",
+          camera_source_id: camera_id,
+          stream_profile_id: profile_main,
+          timeline_start_us: 15_000_000,
+          timeline_end_us: 18_000_000,
+          local_state: :reclaiming,
+          archive_state: :not_required
+        }
+      ]
+
+      holds = [
+        %{
+          id: "00000000-0000-4000-8000-000000000801",
+          camera_source_id: camera_id,
+          stream_profile_id: nil,
+          start_us: 0,
+          end_us: 20_000_000,
+          kind: :investigation,
+          state: :accepted,
+          unavailable_blocks: [
+            %{"catalog_entry_id" => "00000000-0000-4000-8000-000000000706"}
+          ]
+        },
+        %{
+          id: "00000000-0000-4000-8000-000000000802",
+          camera_source_id: camera_id,
+          stream_profile_id: nil,
+          start_us: 0,
+          end_us: 20_000_000,
+          kind: :export,
+          state: :released,
+          unavailable_blocks: []
+        }
+      ]
+
       assert {:error, %Forbidden{}} =
                RecordingHolds.for_catalog_entries(catalog_entries,
                  actor: %{id: "unpermitted", role: :viewer, permissions: MapSet.new()}
@@ -987,22 +930,17 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
           object_capacity_policy: :reap_oldest
       }
 
-      for {archive_state, bytes, used, queued, paused?} <- [
-            {:pending, 28 * gib, 0, 28 * gib, false},
-            {:failed_retryable, 40 * gib, 0, 40 * gib, false},
-            {:verified, 28 * gib, 28 * gib, 0, false},
-            {:verified, 30 * gib, 30 * gib, 0, true}
+      for {used, queued, paused?} <- [
+            {0, 40 * gib, false},
+            {28 * gib, 0, false},
+            {30 * gib, 0, true}
           ] do
-        entry = %{
-          id: "00000000-0000-4000-8000-000000000952",
-          storage_id: "00000000-0000-4000-8000-000000000953",
-          block_key: String.duplicate("9", 64),
-          local_state: :present,
-          archive_state: archive_state,
-          archive_binding_id: binding_id,
-          media_bytes: bytes,
-          sealed_at: DateTime.shift(now, hour: -1)
-        }
+        usage =
+          RecordingUsage.new(
+            archive: [
+              %{archive_binding_id: binding_id, stored_bytes: used, queued_bytes: queued}
+            ]
+          )
 
         assert {:ok, summary} =
                  RetentionCalculator.usage_summary(
@@ -1010,7 +948,7 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
                    now: now,
                    loaders: %{
                      settings_loader: fn -> {:ok, settings} end,
-                     catalog_loader: fn -> {:ok, [entry]} end
+                     usage_loader: fn -> {:ok, usage} end
                    }
                  )
 
@@ -1141,30 +1079,27 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
         stream_profile: %{id: profile_id, metadata: %{}}
       }
 
-      copy = fn state, hours_ago, bytes ->
-        %{
-          camera_source_id: camera_id,
-          stream_profile_id: profile_id,
-          local_state: :reclaimed,
-          archive_state: state,
-          archive_binding_id: binding_id,
-          media_bytes: bytes,
-          sealed_at: DateTime.shift(now, hour: -hours_ago),
-          archived_at: DateTime.shift(now, hour: -hours_ago)
-        }
-      end
-
-      entries = [
-        copy.(:verified, 6, 25 * @gb),
-        copy.(:deleted, 20, 60 * @gb),
-        copy.(:deleted, 30, 40 * @gb),
-        copy.(:deleted, 24 * 8, 900 * @gb)
-      ]
+      # 25 GB is left of the 85 GB uploaded in the last day.
+      usage =
+        RecordingUsage.new(
+          archive: [
+            %{
+              archive_binding_id: binding_id,
+              camera_source_id: camera_id,
+              stream_profile_id: profile_id,
+              stored_bytes: 25 * @gb,
+              stored_copies: 1,
+              trailing_24h_bytes: 85 * @gb,
+              trailing_7d_bytes: 125 * @gb,
+              measured_since: DateTime.shift(now, hour: -30)
+            }
+          ]
+        )
 
       loaders = %{
         settings_loader: fn -> {:ok, settings} end,
         policies_loader: fn -> {:ok, [policy]} end,
-        catalog_loader: fn -> {:ok, entries} end,
+        usage_loader: fn -> {:ok, usage} end,
         archive_usage_loader: fn ^binding_id ->
           {:ok, %{stored_bytes: 25 * @gb, pinned_bytes: 0}}
         end
@@ -1174,7 +1109,6 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
                RetentionCalculator.usage_summary(actor: viewer, now: now, loaders: loaders)
 
       assert archive.archive_used_bytes == 25 * @gb
-      assert archive.oldest_verified_at == DateTime.shift(now, hour: -6)
       assert archive.history_seconds == 30 * 3_600
       assert archive.trailing_24h_bytes == 85 * @gb
       assert archive.trailing_7d_bytes == 125 * @gb

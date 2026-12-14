@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
 
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Camera.ArchiveDestinations
+  alias ServiceRadar.Camera.ArchiveTotals
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.IngestOwner
   alias ServiceRadar.Camera.IngestOwnership
@@ -214,8 +215,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
     assert ret_html =~ "at the current rate"
 
     # Pre-save phx-change what-if with a 1 GiB (1,073,741,824 B) object budget:
-    # The two uploads have receipts but no catalog entries, so neither can be overwritten.
-    # (858,993,459 B at 80% low water - 209,715,200 B) / 104,857,600 B/day = ~6.2 days
+    # 858,993,459 B at 80% low water / 104,857,600 B/day = ~8.2 days
     changed_html =
       ret_view
       |> element("#recording-retention-settings-form")
@@ -229,8 +229,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
         }
       })
 
-    assert changed_html =~ "Object archive holds about 6.2 days"
-    assert changed_html =~ "configured 30 days, effective about 6.2 days (capacity binds)"
+    assert changed_html =~ "Object archive holds about 8.2 days"
+    assert changed_html =~ "configured 30 days, effective about 8.2 days (capacity binds)"
 
     # Persist E1 retention settings with explicit confirmations for overwrite_oldest and reap_oldest
     saved_html =
@@ -263,7 +263,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
 
     assert saved_html =~ "Confirmed: overwrite_oldest"
     assert saved_html =~ "In effect near the limit: oldest footage is overwritten"
-    assert saved_html =~ "configured 30 days, effective about 6.2 days (capacity binds)"
+    assert saved_html =~ "configured 30 days, effective about 8.2 days (capacity binds)"
 
     {:ok, persisted} = RecordingArchiveSettings.get_settings(actor: actor)
     assert persisted.retention_credential_secret_id == retention_secret.id
@@ -440,7 +440,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
     assert entry_pending.archive_binding_id == binding_gen2.id
     assert entry_pending.reanchored == true
 
-    # Also record a retained receipt on a DIFFERENT bucket (excluded from active budget)
+    # Also record a retained receipt on a DIFFERENT bucket (excluded from active budget).
+    # It has no catalog entry, so the daily recount is what finds it.
     _receipt_other =
       record_synthetic_receipt(
         binding_other,
@@ -449,6 +450,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
         "synth-other-bkt-ver-01",
         actor
       )
+
+    {:ok, _corrections} = ArchiveTotals.recount_uncataloged()
 
     # 1. Verify ?tab=cameras renders cataloged states + received time basis alongside uncataloged open_local
     {:ok, cam_view, _cam_html} = live(conn, ~p"/settings/recording?tab=cameras")
@@ -1631,13 +1634,53 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
           ]
         })
 
-      {:ok, _receipt} =
+      {:ok, receipt} =
         NVRArchiveReceipt.record(
           binding.id,
           receipt_bytes,
           %{recording_block_id: blk.id},
           actor: actor
         )
+
+      start_us = DateTime.to_unix(verified_dt, :microsecond)
+
+      {:ok, entry} =
+        RecordingCatalogEntry
+        |> Ash.Changeset.for_create(
+          :register_sealed,
+          %{
+            recording_block_id: blk.id,
+            camera_source_id: source.id,
+            stream_profile_id: profile.id,
+            storage_id: @storage_id,
+            block_key: blk.block_key,
+            media_start_ns: 0,
+            media_end_ns: 60_000_000_000,
+            timeline_start_us: start_us - 60_000_000,
+            timeline_end_us: start_us,
+            time_basis: :received,
+            fragment_count: 1,
+            media_bytes: 104_857_600,
+            init_sha256: object_sha,
+            descriptor_sha256: object_sha,
+            local_state_at: verified_dt,
+            archive_state: :pending,
+            archive_state_at: verified_dt,
+            archive_binding_id: binding.id,
+            sealed_at: verified_dt
+          },
+          opts
+        )
+        |> Ash.create(opts)
+
+      entry
+      |> Ash.Changeset.for_update(:transition_archive_state, %{
+        archive_state: :verified,
+        archive_state_at: verified_dt,
+        archived_at: verified_dt,
+        nvr_archive_receipt_id: receipt.id
+      })
+      |> Ash.update!(opts)
     end
   end
 

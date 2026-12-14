@@ -28,12 +28,12 @@ defmodule ServiceRadar.Camera.RecordingHealth do
   alias ServiceRadar.Camera.LocalStorageBinding
   alias ServiceRadar.Camera.NVRStorageSettings
   alias ServiceRadar.Camera.RecordingArchiveSettings
-  alias ServiceRadar.Camera.RecordingBlock
   alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingDisposition
   alias ServiceRadar.Camera.RecordingGap
   alias ServiceRadar.Camera.RecordingHold
   alias ServiceRadar.Camera.RecordingHolds
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadar.Infrastructure.HealthEvent
 
@@ -46,7 +46,12 @@ defmodule ServiceRadar.Camera.RecordingHealth do
 
   @system_actor SystemActor.system(:camera_recording_health)
 
-  @backlog_states [:awaiting_binding, :pending, :failed_retryable, :failed_terminal]
+  @attention_limit 100
+  @backlog_counts ~w(
+    unarchived_count unarchived_bytes oldest_unarchived_at awaiting_binding_count pending_count
+    failed_retryable_count failed_terminal_count missing_count quarantined_count quarantined_bytes
+    unattributable_count
+  )a
 
   @doc """
   DB-free baseline health summary used during disconnected LiveView `mount/3`
@@ -81,7 +86,7 @@ defmodule ServiceRadar.Camera.RecordingHealth do
         reconciler_status: :awaiting_reconciler,
         reconciler_last_pass_at: nil
       },
-      reservations: default_reservations_summary(),
+      reservations: Map.put(zero_storage_reservations(), :by_storage, %{}),
       quarantined_entries: [],
       unattributable_count: 0,
       unattributable_blocks: [],
@@ -126,8 +131,9 @@ defmodule ServiceRadar.Camera.RecordingHealth do
   - `:member_by_storage_id` — optional `%{storage_id => member_name}` map
   - `:member_measurements` — optional `%{storage_id => %{effective_budget_bytes: ..., ...}}` map
   - `:loaders` — map of loader functions for `:db_free` unit tests:
-    `settings_loader`, `bindings_loader`, `all_receipts_loader` / `receipts_loader`,
-    `catalog_loader`, `holds_loader`, `blocks_loader`, `policies_loader`,
+    `settings_loader`, `bindings_loader`, `usage_loader` (`RecordingUsage.load/1`),
+    `backlog_loader` (`RecordingUsage.backlog/0`), `missing_loader`,
+    `quarantined_loader`, `holds_loader`, `reservations_loader`, `policies_loader`,
     `storage_settings_loader`, `local_storage_bindings_loader`, `gaps_loader`,
     `dispositions_loader`, `alerts_loader` / `health_events_loader`.
   """
@@ -137,8 +143,11 @@ defmodule ServiceRadar.Camera.RecordingHealth do
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
     with :ok <- RecordingArchiveSettings.authorize_recording_read(opts),
-         {:ok, usage} <- RetentionCalculator.usage_summary(opts),
-         {:ok, catalog_entries} <- load_full_catalog_entries(loaders),
+         {:ok, recorded} <- load_recorded_usage(loaders, now),
+         {:ok, usage} <- RetentionCalculator.usage_summary(Keyword.put(opts, :usage, recorded)),
+         {:ok, backlog} <- load_backlog(loaders),
+         {:ok, missing} <- load_attention(:missing_loader, loaders),
+         {:ok, quarantined} <- load_attention(:quarantined_loader, loaders),
          {:ok, retained_binding_ids} <- load_retained_binding_ids(loaders),
          {:ok, accepted_holds} <- load_accepted_holds(loaders),
          {:ok, reservations} <- load_reservations_summary(loaders),
@@ -153,7 +162,9 @@ defmodule ServiceRadar.Camera.RecordingHealth do
       archive_backlog =
         build_archive_backlog(
           settings,
-          catalog_entries,
+          backlog,
+          missing,
+          quarantined,
           retained_binding_ids,
           accepted_holds,
           now,
@@ -165,9 +176,8 @@ defmodule ServiceRadar.Camera.RecordingHealth do
       {storage_members, unassigned_continuous} =
         build_storage_members(
           usage,
+          recorded,
           settings,
-          catalog_entries,
-          accepted_holds,
           policies,
           storage_settings_rows,
           local_bindings,
@@ -202,161 +212,41 @@ defmodule ServiceRadar.Camera.RecordingHealth do
 
   defp build_archive_backlog(
          settings,
-         catalog_entries,
+         backlog,
+         missing,
+         quarantined,
          retained_binding_ids,
          accepted_holds,
          now,
          opts
        ) do
-    acc =
-      Enum.reduce(
-        catalog_entries,
-        %{
-          unarchived_count: 0,
-          unarchived_bytes: 0,
-          oldest_unarchived_at: nil,
-          awaiting_binding_count: 0,
-          pending_count: 0,
-          failed_retryable_count: 0,
-          failed_terminal_count: 0,
-          missing_entries: [],
-          quarantined_bytes: 0,
-          quarantined_entries: []
-        },
-        fn entry, st ->
-          accumulate_backlog_entry(entry, st, retained_binding_ids, accepted_holds)
-        end
-      )
-
-    oldest_age_seconds =
-      case acc.oldest_unarchived_at do
-        %DateTime{} = dt -> max(0, DateTime.diff(now, dt, :second))
-        _ -> nil
-      end
-
-    quarantined_sorted =
-      Enum.sort_by(
-        acc.quarantined_entries,
-        fn q ->
-          case q.recorded_at do
-            %DateTime{} = dt -> DateTime.to_unix(dt, :microsecond)
-            _ -> 0
-          end
-        end,
-        :desc
-      )
-
-    unattributable_blocks =
-      Enum.filter(quarantined_sorted, &(&1.quarantine_reason == :unattributable))
-
-    missing_sorted =
-      Enum.sort_by(
-        acc.missing_entries,
-        fn m ->
-          case m.sealed_at || m.archive_state_at do
-            %DateTime{} = dt -> DateTime.to_unix(dt, :microsecond)
-            _ -> 0
-          end
-        end,
-        :desc
-      )
-
     last_pass = Keyword.get(opts, :reconciler_last_pass_at)
-    reconciler_status = if match?(%DateTime{}, last_pass), do: :active, else: :awaiting_reconciler
+    quarantined_entries = Enum.map(quarantined, &build_quarantine_health_item/1)
 
-    %{
+    Map.merge(backlog, %{
       archive_enabled: settings.archive_enabled == true,
-      unarchived_count: acc.unarchived_count,
-      unarchived_bytes: acc.unarchived_bytes,
-      oldest_unarchived_at: acc.oldest_unarchived_at,
-      oldest_unarchived_age_seconds: oldest_age_seconds,
-      awaiting_binding_count: acc.awaiting_binding_count,
-      pending_count: acc.pending_count,
-      failed_retryable_count: acc.failed_retryable_count,
-      failed_terminal_count: acc.failed_terminal_count,
-      missing_count: length(missing_sorted),
-      missing_entries: missing_sorted,
-      quarantined_count: length(quarantined_sorted),
-      quarantined_bytes: acc.quarantined_bytes,
-      quarantined_entries: quarantined_sorted,
-      unattributable_count: length(unattributable_blocks),
-      unattributable_blocks: unattributable_blocks,
-      reconciler_status: reconciler_status,
+      oldest_unarchived_age_seconds:
+        backlog.oldest_unarchived_at &&
+          max(0, DateTime.diff(now, backlog.oldest_unarchived_at, :second)),
+      missing_entries:
+        Enum.map(
+          missing,
+          &build_missing_archive_health_item(&1, retained_binding_ids, accepted_holds)
+        ),
+      quarantined_entries: quarantined_entries,
+      unattributable_blocks:
+        Enum.filter(quarantined_entries, &(&1.quarantine_reason == :unattributable)),
+      reconciler_status:
+        if(match?(%DateTime{}, last_pass), do: :active, else: :awaiting_reconciler),
       reconciler_last_pass_at: last_pass
-    }
+    })
   end
 
-  defp accumulate_backlog_entry(entry, st, retained_binding_ids, accepted_holds) do
+  defp build_quarantine_health_item(entry) do
     local_state = normalize_catalog_state(fetch_field(entry, :local_state))
     archive_state = normalize_catalog_state(fetch_field(entry, :archive_state))
     q_reason = normalize_quarantine_reason(fetch_field(entry, :quarantine_reason))
-    quarantined? = local_state == :quarantined
-
-    active_quarantine_item? =
-      quarantined? or (local_state == :reclaiming and not is_nil(q_reason))
-
-    media_bytes = max(0, int_or_zero(fetch_field(entry, :media_bytes)))
     q_bytes = max(0, int_or_zero(fetch_field(entry, :quarantined_bytes)))
-    entry_bytes = if active_quarantine_item?, do: q_bytes, else: media_bytes
-
-    ts =
-      fetch_field(entry, :sealed_at) || fetch_field(entry, :local_state_at) ||
-        fetch_field(entry, :archive_state_at)
-
-    in_backlog? = archive_state in @backlog_states
-
-    st =
-      if in_backlog? do
-        %{
-          st
-          | unarchived_count: st.unarchived_count + 1,
-            unarchived_bytes: st.unarchived_bytes + entry_bytes,
-            oldest_unarchived_at: min_dt(st.oldest_unarchived_at, ts),
-            awaiting_binding_count:
-              st.awaiting_binding_count + if(archive_state == :awaiting_binding, do: 1, else: 0),
-            pending_count: st.pending_count + if(archive_state == :pending, do: 1, else: 0),
-            failed_retryable_count:
-              st.failed_retryable_count + if(archive_state == :failed_retryable, do: 1, else: 0),
-            failed_terminal_count:
-              st.failed_terminal_count + if(archive_state == :failed_terminal, do: 1, else: 0)
-        }
-      else
-        st
-      end
-
-    st =
-      if active_quarantine_item? do
-        q_item =
-          build_quarantine_health_item(entry, local_state, archive_state, q_reason, q_bytes)
-
-        %{
-          st
-          | quarantined_bytes: st.quarantined_bytes + if(quarantined?, do: q_bytes, else: 0),
-            quarantined_entries: [q_item | st.quarantined_entries]
-        }
-      else
-        st
-      end
-
-    if archive_state == :missing do
-      m_item =
-        build_missing_archive_health_item(
-          entry,
-          local_state,
-          q_reason,
-          entry_bytes,
-          active_quarantine_item?,
-          retained_binding_ids,
-          accepted_holds
-        )
-
-      %{st | missing_entries: [m_item | st.missing_entries]}
-    else
-      st
-    end
-  end
-
-  defp build_quarantine_health_item(entry, local_state, archive_state, q_reason, q_bytes) do
     entry_id = to_string(fetch_field(entry, :id))
     receipt = fetch_field(entry, :quarantine_receipt)
     evidence = resolve_quarantine_evidence(entry, receipt)
@@ -388,15 +278,11 @@ defmodule ServiceRadar.Camera.RecordingHealth do
     }
   end
 
-  defp build_missing_archive_health_item(
-         entry,
-         local_state,
-         q_reason,
-         media_bytes,
-         quarantined?,
-         retained_binding_ids,
-         accepted_holds
-       ) do
+  defp build_missing_archive_health_item(entry, retained_binding_ids, accepted_holds) do
+    local_state = normalize_catalog_state(fetch_field(entry, :local_state))
+    q_reason = normalize_quarantine_reason(fetch_field(entry, :quarantine_reason))
+    quarantined? = not is_nil(q_reason) and local_state in [:quarantined, :reclaiming]
+    bytes_key = if quarantined?, do: :quarantined_bytes, else: :media_bytes
     entry_id = to_string(fetch_field(entry, :id))
     binding_id = fetch_field(entry, :archive_binding_id)
     q_binding_id = fetch_field(entry, :quarantine_binding_id)
@@ -439,7 +325,7 @@ defmodule ServiceRadar.Camera.RecordingHealth do
       archive_binding_id: binding_id,
       quarantine_binding_id: q_binding_id,
       owed_binding_id: owed_binding_id,
-      media_bytes: media_bytes,
+      media_bytes: max(0, int_or_zero(fetch_field(entry, bytes_key))),
       archive_last_error_class: fetch_field(entry, :archive_last_error_class),
       sealed_at: fetch_field(entry, :sealed_at),
       archive_state_at: fetch_field(entry, :archive_state_at),
@@ -515,9 +401,8 @@ defmodule ServiceRadar.Camera.RecordingHealth do
 
   defp build_storage_members(
          usage,
+         recorded,
          settings,
-         catalog_entries,
-         accepted_holds,
          policies,
          storage_settings_rows,
          local_bindings,
@@ -542,7 +427,6 @@ defmodule ServiceRadar.Camera.RecordingHealth do
     known_sids =
       collect_known_storage_ids(
         usage,
-        catalog_entries,
         storage_settings_rows,
         local_bindings,
         reservations,
@@ -575,8 +459,7 @@ defmodule ServiceRadar.Camera.RecordingHealth do
           Map.get(measurements_by_sid, sid, %{}),
           Map.get(usage.local_blocks.by_storage, sid, %{}),
           settings,
-          catalog_entries,
-          accepted_holds,
+          recorded,
           continuous_policies,
           member_reservations
         )
@@ -585,26 +468,13 @@ defmodule ServiceRadar.Camera.RecordingHealth do
     {members, unassigned_continuous}
   end
 
-  defp collect_known_storage_ids(
-         usage,
-         catalog_entries,
-         storage_settings_rows,
-         local_bindings,
-         reservations,
-         opts
-       ) do
+  defp collect_known_storage_ids(usage, storage_settings_rows, local_bindings, reservations, opts) do
     from_opts = opts |> Keyword.get(:known_storage_ids, []) |> Enum.map(&to_string/1)
 
     from_map =
       opts |> Keyword.get(:member_by_storage_id, %{}) |> Map.keys() |> Enum.map(&to_string/1)
 
-    from_usage = usage.local_blocks.by_storage |> Map.keys() |> Enum.reject(&(&1 == "unknown"))
-
-    from_catalog =
-      catalog_entries
-      |> Enum.map(&fetch_field(&1, :storage_id))
-      |> Enum.reject(&is_nil/1)
-      |> Enum.map(&to_string/1)
+    from_usage = Map.keys(usage.local_blocks.by_storage)
 
     from_settings =
       Enum.map(storage_settings_rows, &to_string(fetch_field(&1, :storage_id)))
@@ -621,7 +491,6 @@ defmodule ServiceRadar.Camera.RecordingHealth do
        from_map ++
        from_settings ++
        from_usage ++
-       from_catalog ++
        from_bindings ++
        from_reservations)
     |> Enum.reject(&(&1 in ["", "nil", "unknown"]))
@@ -636,8 +505,7 @@ defmodule ServiceRadar.Camera.RecordingHealth do
          measurements,
          storage_block_stats,
          archive_settings,
-         catalog_entries,
-         accepted_holds,
+         recorded,
          continuous_policies,
          member_reservations
        ) do
@@ -654,16 +522,14 @@ defmodule ServiceRadar.Camera.RecordingHealth do
       NVRStorageSettings.pinned_bytes_for_storage(sid,
         settings: archive_settings,
         unreconciled_bytes: int_or_zero(fetch_field(measurements, :unreconciled_bytes)),
-        loaders: %{
-          catalog_loader: fn -> {:ok, catalog_entries} end,
-          holds_loader: fn -> {:ok, accepted_holds} end
-        }
+        usage: recorded
       )
 
     eff_budget = resolve_storage_effective_budget(desired, measurements)
 
-    {r15m, r6h, history_sec, present_blocks} =
-      storage_local_rate_stats(sid, catalog_entries, storage_block_stats)
+    r15m = Map.get(storage_block_stats, :r15m_bytes_per_sec, 0.0)
+    r6h = Map.get(storage_block_stats, :r6h_bytes_per_sec, 0.0)
+    present_blocks = Map.get(storage_block_stats, :local_present_blocks, 0)
 
     nominal_bps =
       Enum.reduce(assigned, 0, fn pol, acc ->
@@ -697,7 +563,7 @@ defmodule ServiceRadar.Camera.RecordingHealth do
         pinned_bytes: pinned_partition.total_pinned_bytes,
         r15m_bytes_per_sec: r15m,
         r6h_bytes_per_sec: r6h,
-        history_seconds: history_sec,
+        history_seconds: Map.get(storage_block_stats, :history_seconds, 0),
         estimated_bitrate_bps: nominal_bps,
         enabled_policy_count: enabled_count,
         max_blocks: fetch_field(measurements, :max_blocks)
@@ -837,36 +703,6 @@ defmodule ServiceRadar.Camera.RecordingHealth do
     end
   end
 
-  defp storage_local_rate_stats(sid, catalog_entries, storage_block_stats) do
-    r15m = Map.get(storage_block_stats, :catalog_r15m_bytes_per_sec, 0.0) * 1.0
-    r6h = Map.get(storage_block_stats, :catalog_r6h_bytes_per_sec, 0.0) * 1.0
-
-    {present_count, oldest_sealed, newest_sealed} =
-      Enum.reduce(catalog_entries, {0, nil, nil}, fn entry, {cnt, old_dt, new_dt} ->
-        if to_string(fetch_field(entry, :storage_id) || "") == sid do
-          local_st = normalize_catalog_state(fetch_field(entry, :local_state))
-          sealed_at = fetch_field(entry, :sealed_at)
-          next_cnt = cnt + if(local_st == :present, do: 1, else: 0)
-
-          if local_st == :quarantined do
-            {next_cnt, old_dt, new_dt}
-          else
-            {next_cnt, min_dt(old_dt, sealed_at), max_dt(new_dt, sealed_at)}
-          end
-        else
-          {cnt, old_dt, new_dt}
-        end
-      end)
-
-    history_sec =
-      case {oldest_sealed, newest_sealed} do
-        {%DateTime{} = a, %DateTime{} = b} -> max(0, DateTime.diff(b, a, :second))
-        _ -> 0
-      end
-
-    {r15m, r6h, history_sec, present_count}
-  end
-
   defp build_retention_and_dispositions(usage, dispositions, now) do
     cutoff_24h = DateTime.shift(now, second: -@window_24h_seconds)
 
@@ -946,45 +782,45 @@ defmodule ServiceRadar.Camera.RecordingHealth do
     }
   end
 
-  defp load_full_catalog_entries(loaders) do
-    case Map.get(loaders, :catalog_loader) do
-      loader when is_function(loader, 0) ->
+  defp load_recorded_usage(%{usage_loader: loader}, _now), do: loader.()
+  defp load_recorded_usage(loaders, now) when loaders == %{}, do: RecordingUsage.load(now)
+  defp load_recorded_usage(_loaders, _now), do: {:ok, RecordingUsage.new(%{})}
+
+  defp load_backlog(%{backlog_loader: loader}), do: loader.()
+  defp load_backlog(loaders) when loaders == %{}, do: RecordingUsage.backlog()
+
+  defp load_backlog(_loaders),
+    do: {:ok, Map.take(default_summary().archive_backlog, @backlog_counts)}
+
+  # Both lists show the latest entries only. The backlog has the full counts.
+  defp load_attention(key, loaders) do
+    case loaders do
+      %{^key => loader} ->
         loader.()
 
-      _ when map_size(loaders) > 0 ->
+      loaders when map_size(loaders) > 0 ->
         {:ok, []}
 
       _ ->
-        RecordingCatalogEntry
-        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-        |> Ash.Query.select([
-          :id,
-          :camera_source_id,
-          :stream_profile_id,
-          :storage_id,
-          :block_key,
-          :timeline_start_us,
-          :timeline_end_us,
-          :local_state,
-          :local_state_at,
-          :quarantine_reason,
-          :quarantine_receipt,
-          :quarantined_bytes,
-          :quarantine_evidence,
-          :operator_disposition_state,
-          :operator_decision,
-          :archive_state,
-          :archive_state_at,
-          :archive_binding_id,
-          :quarantine_binding_id,
-          :archive_last_error_class,
-          :media_bytes,
-          :sealed_at,
-          :archived_at,
-          :inserted_at
-        ])
+        key
+        |> attention_query()
+        |> Ash.Query.limit(@attention_limit)
         |> Ash.read(actor: @system_actor)
     end
+  end
+
+  defp attention_query(:missing_loader) do
+    RecordingCatalogEntry
+    |> Ash.Query.filter(archive_state == :missing)
+    |> Ash.Query.sort(archive_state_at: :desc, id: :desc)
+  end
+
+  defp attention_query(:quarantined_loader) do
+    RecordingCatalogEntry
+    |> Ash.Query.filter(
+      not is_nil(quarantine_reason) and local_state in [:quarantined, :reclaiming]
+    )
+    |> Ash.Query.sort(local_state_at: :desc, id: :desc)
   end
 
   defp load_retained_binding_ids(loaders) do
@@ -1018,207 +854,39 @@ defmodule ServiceRadar.Camera.RecordingHealth do
     end
   end
 
-  defp default_reservations_summary do
-    %{
-      total_count: 0,
-      unresolved_count: 0,
-      adopted_count: 0,
-      block_absent_count: 0,
-      unrecoverable_count: 0,
-      unrecoverable_journal_count: 0,
-      by_state: %{
-        unresolved: 0,
-        adopted: 0,
-        block_absent: 0,
-        unrecoverable_journal: 0
-      },
-      by_storage: %{}
-    }
-  end
+  # Almost every reservation ends as an adopted recording. Those are not counted:
+  # the rest is what can need attention, and it has an index of its own.
+  @reservation_counts %{
+    "unresolved" => :unresolved_count,
+    "block_absent" => :block_absent_count,
+    "unrecoverable_journal" => :unrecoverable_journal_count
+  }
 
-  defp zero_storage_reservations do
-    %{
-      total_count: 0,
-      unresolved_count: 0,
-      adopted_count: 0,
-      block_absent_count: 0,
-      unrecoverable_count: 0,
-      unrecoverable_journal_count: 0
-    }
-  end
+  defp zero_storage_reservations,
+    do: Map.new(@reservation_counts, fn {_state, key} -> {key, 0} end)
 
   defp load_reservations_summary(loaders) do
-    cond do
-      is_function(Map.get(loaders, :reservations_loader), 0) ->
-        with {:ok, raw} <- loaders.reservations_loader.() do
-          {:ok, normalize_reservations_input(raw)}
-        end
+    with {:ok, rows} <- load_reservations(loaders) do
+      by_storage =
+        rows
+        |> Enum.group_by(&to_string(&1.storage_id))
+        |> Map.new(fn {storage_id, rows} -> {storage_id, count_reservations(rows)} end)
 
-      is_function(Map.get(loaders, :blocks_loader), 0) ->
-        with {:ok, blocks} <- loaders.blocks_loader.() do
-          {:ok, summarize_reservation_rows(blocks)}
-        end
-
-      map_size(loaders) > 0 ->
-        {:ok, default_reservations_summary()}
-
-      true ->
-        query_reservations_summary()
+      {:ok, Map.put(count_reservations(rows), :by_storage, by_storage)}
     end
   end
 
-  defp normalize_reservations_input(%{by_state: _} = summary), do: summary
-
-  defp normalize_reservations_input(rows) when is_list(rows) do
-    summarize_reservation_rows(rows)
+  defp count_reservations(rows) do
+    for %{reconciliation_state: state, count: count} <- rows,
+        key = @reservation_counts[state],
+        reduce: zero_storage_reservations(),
+        do: (counts -> Map.update!(counts, key, &(&1 + count)))
   end
 
-  defp normalize_reservations_input(counts) when is_map(counts) do
-    unresolved =
-      int_or_zero(fetch_field(counts, :unresolved_count) || fetch_field(counts, :unresolved))
+  defp load_reservations(%{reservations_loader: loader}), do: loader.()
+  defp load_reservations(loaders) when map_size(loaders) > 0, do: {:ok, []}
 
-    adopted = int_or_zero(fetch_field(counts, :adopted_count) || fetch_field(counts, :adopted))
-
-    absent =
-      int_or_zero(fetch_field(counts, :block_absent_count) || fetch_field(counts, :block_absent))
-
-    unrecoverable =
-      int_or_zero(
-        fetch_field(counts, :unrecoverable_count) ||
-          fetch_field(counts, :unrecoverable_journal_count) ||
-          fetch_field(counts, :unrecoverable_journal)
-      )
-
-    %{
-      total_count: unresolved + adopted + absent + unrecoverable,
-      unresolved_count: unresolved,
-      adopted_count: adopted,
-      block_absent_count: absent,
-      unrecoverable_count: unrecoverable,
-      unrecoverable_journal_count: unrecoverable,
-      by_state: %{
-        unresolved: unresolved,
-        adopted: adopted,
-        block_absent: absent,
-        unrecoverable_journal: unrecoverable
-      },
-      by_storage: fetch_field(counts, :by_storage) || %{}
-    }
-  end
-
-  defp normalize_reservations_input(_), do: default_reservations_summary()
-
-  defp summarize_reservation_rows(rows) when is_list(rows) do
-    grouped =
-      Enum.reduce(rows, %{}, fn row, acc ->
-        sid =
-          case fetch_field(row, :storage_id) do
-            nil -> "unknown"
-            val -> to_string(val)
-          end
-
-        state = normalize_reconciliation_state(fetch_field(row, :reconciliation_state))
-        cnt = max(1, int_or_zero(fetch_field(row, :count)))
-        Map.update(acc, {sid, state}, cnt, &(&1 + cnt))
-      end)
-
-    build_reservations_from_grouped(grouped)
-  end
-
-  defp query_reservations_summary do
-    import Ecto.Query, only: [from: 2]
-
-    rows =
-      ServiceRadar.Repo.all(
-        from(b in {"camera_recording_blocks", RecordingBlock},
-          prefix: "platform",
-          group_by: [b.storage_id, b.reconciliation_state],
-          select: {b.storage_id, b.reconciliation_state, count(b.id)}
-        )
-      )
-
-    grouped =
-      Enum.reduce(rows, %{}, fn {sid, raw_state, cnt}, acc ->
-        sid_str = if is_nil(sid), do: "unknown", else: to_string(sid)
-        state = normalize_reconciliation_state(raw_state)
-        Map.update(acc, {sid_str, state}, cnt, &(&1 + cnt))
-      end)
-
-    {:ok, build_reservations_from_grouped(grouped)}
-  rescue
-    _ -> {:ok, default_reservations_summary()}
-  end
-
-  defp build_reservations_from_grouped(grouped) when is_map(grouped) do
-    by_storage =
-      grouped
-      |> Enum.reduce(%{}, fn {{sid, state}, cnt}, acc ->
-        current = Map.get(acc, sid, zero_storage_reservations())
-        updated = add_reservation_count(current, state, cnt)
-        Map.put(acc, sid, updated)
-      end)
-      |> Map.delete("unknown")
-
-    totals =
-      Enum.reduce(grouped, zero_storage_reservations(), fn {{_sid, state}, cnt}, acc ->
-        add_reservation_count(acc, state, cnt)
-      end)
-
-    %{
-      total_count: totals.total_count,
-      unresolved_count: totals.unresolved_count,
-      adopted_count: totals.adopted_count,
-      block_absent_count: totals.block_absent_count,
-      unrecoverable_count: totals.unrecoverable_count,
-      unrecoverable_journal_count: totals.unrecoverable_journal_count,
-      by_state: %{
-        unresolved: totals.unresolved_count,
-        adopted: totals.adopted_count,
-        block_absent: totals.block_absent_count,
-        unrecoverable_journal: totals.unrecoverable_journal_count
-      },
-      by_storage: by_storage
-    }
-  end
-
-  defp add_reservation_count(bucket, :adopted, cnt) do
-    %{bucket | total_count: bucket.total_count + cnt, adopted_count: bucket.adopted_count + cnt}
-  end
-
-  defp add_reservation_count(bucket, :block_absent, cnt) do
-    %{
-      bucket
-      | total_count: bucket.total_count + cnt,
-        block_absent_count: bucket.block_absent_count + cnt
-    }
-  end
-
-  defp add_reservation_count(bucket, :unrecoverable_journal, cnt) do
-    %{
-      bucket
-      | total_count: bucket.total_count + cnt,
-        unrecoverable_count: bucket.unrecoverable_count + cnt,
-        unrecoverable_journal_count: bucket.unrecoverable_journal_count + cnt
-    }
-  end
-
-  defp add_reservation_count(bucket, _unresolved, cnt) do
-    %{
-      bucket
-      | total_count: bucket.total_count + cnt,
-        unresolved_count: bucket.unresolved_count + cnt
-    }
-  end
-
-  defp normalize_reconciliation_state(val) when is_atom(val) do
-    if val in RecordingBlock.reconciliation_states(), do: val, else: :unresolved
-  end
-
-  defp normalize_reconciliation_state(val) when is_binary(val) do
-    Enum.find(RecordingBlock.reconciliation_states(), &(Atom.to_string(&1) == val)) || :unresolved
-  end
-
-  defp normalize_reconciliation_state(_), do: :unresolved
+  defp load_reservations(_loaders), do: RecordingUsage.unadopted_reservations()
 
   defp normalize_quarantine_reason(val) when is_atom(val) do
     if val in RecordingCatalogEntry.quarantine_reasons(), do: val
@@ -1529,16 +1197,6 @@ defmodule ServiceRadar.Camera.RecordingHealth do
   defp int_or_zero(val) when is_integer(val), do: val
   defp int_or_zero(val) when is_float(val), do: trunc(val)
   defp int_or_zero(_), do: 0
-
-  defp min_dt(nil, %DateTime{} = dt), do: dt
-  defp min_dt(%DateTime{} = dt, nil), do: dt
-  defp min_dt(%DateTime{} = a, %DateTime{} = b), do: if(DateTime.after?(a, b), do: b, else: a)
-  defp min_dt(a, _b), do: a
-
-  defp max_dt(nil, %DateTime{} = dt), do: dt
-  defp max_dt(%DateTime{} = dt, nil), do: dt
-  defp max_dt(%DateTime{} = a, %DateTime{} = b), do: if(DateTime.before?(a, b), do: b, else: a)
-  defp max_dt(a, _b), do: a
 
   defp fetch_field(map, key) when is_map(map) do
     case Map.fetch(map, key) do

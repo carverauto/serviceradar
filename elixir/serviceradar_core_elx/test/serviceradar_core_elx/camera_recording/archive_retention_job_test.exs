@@ -50,7 +50,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
       }
     end
 
-    def overwritable_entries(_settings, _entitlement, _now, selected, limit) do
+    def overwritable_entries(_settings, _entitlement, selected, limit) do
       send(self(), {:selected_before_overwrite, Enum.map(selected, & &1.id), limit})
       {:ok, Enum.take(get(:overwritable), limit)}
     end
@@ -207,7 +207,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
     defmodule NoLimit do
       @moduledoc false
       def budget(_settings, _entitlement), do: nil
-      def overwritable_entries(_settings, _entitlement, _now, _selected, _limit), do: {:ok, []}
+      def overwritable_entries(_settings, _entitlement, _selected, _limit), do: {:ok, []}
     end
 
     requested = %{

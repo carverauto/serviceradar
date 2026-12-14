@@ -24,20 +24,17 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.CameraRecordingPolicy
-  alias ServiceRadar.Camera.NVRArchiveReceipt
   alias ServiceRadar.Camera.NVRStorageSettings
   alias ServiceRadar.Camera.RecorderOwnership
   alias ServiceRadar.Camera.RecordingArchiveSettings
-  alias ServiceRadar.Camera.RecordingCatalogEntry
-  alias ServiceRadar.Camera.RecordingHold
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Policies.Checks.ActorHasPermission
   alias ServiceRadar.Storage.StorageEntitlements
-
-  require Ash.Query
 
   @seconds_per_day 86_400
   @cmaf_overhead_factor 1.02
@@ -336,8 +333,8 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
   under `settings.recording.view | manage | operate` authorization.
 
   Supports `:loaders` (`settings_loader`, `policies_loader`, `profiles_loader` /
-  `profile_loader`, `catalog_loader`, `holds_loader`, `all_receipts_loader`,
-  `archive_usage_loader`, `bindings_loader`, `storage_settings_loader`) and direct option overrides
+  `profile_loader`, `usage_loader`, `archive_usage_loader`,
+  `storage_settings_loader`) and direct option overrides
   (`:local_budget_bytes`, `:pinned_bytes`, `:non_reapable_bytes`, `:usage_bytes`,
   `:max_sessions`, `:max_blocks`, `:measured_archive_goodput_bytes_per_sec`,
   `:storage_id_by_member`) so LiveView `phx-change="preview_policy"` and `:db_free`
@@ -352,12 +349,11 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
     with :ok <- RecordingArchiveSettings.authorize_recording_read(opts),
          {:ok, base_settings} <- load_settings(opts, loaders),
          {:ok, existing_policies} <- load_policies(loaders),
-         {:ok, catalog_entries} <- load_catalog_entries(loaders),
-         {:ok, holds} <- load_accepted_holds(loaders),
-         {:ok, receipts} <- load_receipts(loaders),
+         {:ok, usage} <- load_usage(loaders, now),
          {:ok, archive_usage} <-
            load_archive_usage(
              fetch_field(base_settings, :active_archive_binding_id),
+             usage.archive,
              now,
              loaders
            ) do
@@ -376,9 +372,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
           target_member,
           merged_policies,
           profiles_by_id,
-          catalog_entries,
-          holds,
-          receipts,
+          usage,
           settings,
           opts,
           loaders,
@@ -389,9 +383,8 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
         project_object_state(
           merged_policies,
           profiles_by_id,
-          catalog_entries,
+          usage,
           archive_usage,
-          receipts,
           settings,
           opts,
           loaders,
@@ -449,9 +442,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
          target_member,
          merged_policies,
          profiles_by_id,
-         catalog_entries,
-         holds,
-         receipts,
+         usage,
          settings,
          opts,
          loaders,
@@ -475,13 +466,13 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
         member_continuous,
         %{archived_bps_sec: 0.0, local_only_bps_sec: 0.0, blocks_per_day: 0.0, unknown_ids: []},
         fn pol, acc ->
-          accumulate_member_policy_rate(pol, acc, profiles_by_id, catalog_entries, settings, now)
+          accumulate_member_policy_rate(pol, acc, profiles_by_id, usage.recent, settings, now)
         end
       )
 
     storage_id = resolve_member_storage_id(target_member, opts)
     local_budget = resolve_member_budget(storage_id, opts, loaders)
-    pinned_bytes = resolve_member_pinned_bytes(storage_id, settings, catalog_entries, holds, opts)
+    pinned_bytes = resolve_member_pinned_bytes(storage_id, settings, usage, opts)
 
     storage_mode =
       if settings.archive_enabled and rates_acc.archived_bps_sec >= rates_acc.local_only_bps_sec and
@@ -491,8 +482,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
         :local_only
       end
 
-    measured_goodput =
-      resolve_measured_goodput(storage_id, catalog_entries, receipts, opts, now)
+    measured_goodput = resolve_measured_goodput(storage_id, opts, loaders, now)
 
     measured_provider_tp =
       if is_number(measured_goodput), do: measured_goodput * 2.0
@@ -571,9 +561,9 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
     end
   end
 
-  defp accumulate_member_policy_rate(pol, acc, profiles_by_id, catalog_entries, settings, now) do
+  defp accumulate_member_policy_rate(pol, acc, profiles_by_id, recent, settings, now) do
     est = resolve_policy_estimate(pol, profiles_by_id)
-    measured_bps_sec = policy_measured_local_rate(pol, catalog_entries, now)
+    measured_bps_sec = policy_measured_local_rate(pol, recent, now)
 
     rate_bytes_per_sec =
       cond do
@@ -610,47 +600,15 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
     }
   end
 
-  defp policy_measured_local_rate(pol, catalog_entries, now) do
-    cam_id = to_string(fetch_field(pol, :camera_source_id) || "")
-    prof_id = to_string(fetch_field(pol, :stream_profile_id) || "")
-    cutoff_15m = DateTime.shift(now, second: -@window_15m_seconds)
-    cutoff_6h = DateTime.shift(now, second: -@window_6h_seconds)
+  defp policy_measured_local_rate(pol, recent, now) do
+    stream = {fetch_field(pol, :camera_source_id), fetch_field(pol, :stream_profile_id)}
+    recorded = Enum.filter(recent, &({&1.camera_source_id, &1.stream_profile_id} == stream))
 
-    matching =
-      Enum.filter(catalog_entries, fn entry ->
-        fetch_field(entry, :local_state) not in [:quarantined, "quarantined"] and
-          to_string(fetch_field(entry, :camera_source_id) || "") == cam_id and
-          to_string(fetch_field(entry, :stream_profile_id) || "") == prof_id
-      end)
-
-    oldest_sealed =
-      Enum.reduce(matching, nil, fn entry, acc ->
-        case fetch_field(entry, :sealed_at) do
-          %DateTime{} = ts -> if is_nil(acc) or DateTime.before?(ts, acc), do: ts, else: acc
-          _ -> acc
-        end
-      end)
-
-    has_15m_history? =
-      match?(%DateTime{}, oldest_sealed) and
-        DateTime.diff(now, oldest_sealed, :second) >= @window_15m_seconds
-
-    if has_15m_history? do
-      {b15, b6h} =
-        Enum.reduce(matching, {0, 0}, fn entry, {s15, s6} ->
-          bytes = max(0, int_or_zero(fetch_field(entry, :media_bytes)))
-          sealed_at = fetch_field(entry, :sealed_at)
-
-          in_15? =
-            match?(%DateTime{}, sealed_at) and DateTime.compare(sealed_at, cutoff_15m) != :lt
-
-          in_6h? =
-            match?(%DateTime{}, sealed_at) and DateTime.compare(sealed_at, cutoff_6h) != :lt
-
-          {s15 + if(in_15?, do: bytes, else: 0), s6 + if(in_6h?, do: bytes, else: 0)}
-        end)
-
-      max(b15 / @window_15m_seconds, b6h / @window_6h_seconds)
+    if Enum.any?(recorded, &(DateTime.diff(now, &1.oldest_sealed_at) >= @window_15m_seconds)) do
+      max(
+        Enum.sum_by(recorded, & &1.bytes_15m) / @window_15m_seconds,
+        Enum.sum_by(recorded, & &1.bytes_6h) / @window_6h_seconds
+      )
     else
       0.0
     end
@@ -659,9 +617,8 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
   defp project_object_state(
          merged_policies,
          profiles_by_id,
-         catalog_entries,
+         usage,
          archive_usage,
-         receipts,
          settings,
          opts,
          _loaders,
@@ -677,10 +634,12 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
         []
       end
 
+    by_stream = RecordingUsage.by_stream(usage.archive)
+
     policy_specs =
       Enum.map(archiving_policies, fn pol ->
         est = resolve_policy_estimate(pol, profiles_by_id)
-        rate_info = policy_archive_rate_info(pol, est.bitrate_bps, catalog_entries, receipts, now)
+        rate_info = RetentionCalculator.archive_rate(by_stream, pol, est.bitrate_bps, now)
         configured_days = resolve_policy_archive_retention(pol, settings)
 
         %{
@@ -722,68 +681,6 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
       end)
 
     %{calc | policies: enriched_policies}
-  end
-
-  defp policy_archive_rate_info(pol, nominal_bps, catalog_entries, receipts, now) do
-    cam_id = to_string(fetch_field(pol, :camera_source_id) || "")
-    prof_id = to_string(fetch_field(pol, :stream_profile_id) || "")
-    cutoff_24h = DateTime.shift(now, second: -@seconds_per_day)
-    cutoff_7d = DateTime.shift(now, second: -7 * @seconds_per_day)
-
-    receipts_by_id =
-      for r <- receipts,
-          id = fetch_field(r, :id),
-          not is_nil(id),
-          into: %{},
-          do: {to_string(id), r}
-
-    matching =
-      Enum.filter(catalog_entries, fn entry ->
-        fetch_field(entry, :local_state) not in [:quarantined, "quarantined"] and
-          RetentionCalculator.counts_in_archive_rate?(entry, cutoff_7d) and
-          to_string(fetch_field(entry, :camera_source_id) || "") == cam_id and
-          to_string(fetch_field(entry, :stream_profile_id) || "") == prof_id
-      end)
-
-    {oldest, b24, b7} =
-      Enum.reduce(matching, {nil, 0, 0}, fn entry, {old_acc, s24, s7} ->
-        bytes = archived_entry_bytes(entry, receipts_by_id)
-        ts = fetch_field(entry, :archived_at) || fetch_field(entry, :sealed_at)
-        next_old = min_dt(old_acc, ts)
-        in_24? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_24h) != :lt
-        in_7? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_7d) != :lt
-        {next_old, s24 + if(in_24?, do: bytes, else: 0), s7 + if(in_7?, do: bytes, else: 0)}
-      end)
-
-    history_seconds =
-      case oldest do
-        %DateTime{} = dt -> max(0, DateTime.diff(now, dt, :second))
-        _ -> 0
-      end
-
-    RetentionCalculator.rate_from_history_or_nominal(%{
-      history_seconds: history_seconds,
-      trailing_24h_bytes: b24,
-      trailing_7d_bytes: b7,
-      nominal_bitrate_bps: nominal_bps
-    })
-  end
-
-  defp archived_entry_bytes(entry, receipts_by_id) do
-    rid = fetch_field(entry, :nvr_archive_receipt_id)
-
-    case rid && Map.get(receipts_by_id, to_string(rid)) do
-      %{} = receipt ->
-        receipt
-        |> fetch_field(:objects)
-        |> List.wrap()
-        |> Enum.reduce(0, fn obj, acc ->
-          acc + max(0, int_or_zero(is_map(obj) && fetch_field(obj, :length)))
-        end)
-
-      _ ->
-        max(0, int_or_zero(fetch_field(entry, :media_bytes)))
-    end
   end
 
   defp build_what_if_warnings(candidate, candidate_estimate, settings, member_proj, object_proj) do
@@ -850,67 +747,32 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
     end
   end
 
-  defp resolve_member_pinned_bytes(storage_id, settings, catalog_entries, holds, opts) do
+  defp resolve_member_pinned_bytes(storage_id, settings, usage, opts) do
     case Keyword.get(opts, :pinned_bytes) do
       val when is_integer(val) and val >= 0 ->
         val
 
       _ when is_binary(storage_id) ->
-        NVRStorageSettings.pinned_bytes_for_storage(storage_id,
-          settings: settings,
-          loaders: %{
-            catalog_loader: fn -> {:ok, catalog_entries} end,
-            holds_loader: fn -> {:ok, holds} end
-          }
-        ).total_pinned_bytes
+        NVRStorageSettings.pinned_bytes_for_storage(storage_id, settings: settings, usage: usage).total_pinned_bytes
 
       _ ->
         0
     end
   end
 
-  defp resolve_measured_goodput(storage_id, catalog_entries, receipts, opts, now) do
+  defp resolve_measured_goodput(storage_id, opts, loaders, now) do
     case Keyword.get(opts, :measured_archive_goodput_bytes_per_sec) do
-      gp when is_number(gp) and gp >= 0 ->
-        gp * 1.0
-
-      _ ->
-        compute_catalog_goodput(storage_id, catalog_entries, receipts, now)
+      gp when is_number(gp) and gp >= 0 -> gp * 1.0
+      _ when map_size(loaders) > 0 -> nil
+      _ -> measured_goodput(storage_id, DateTime.shift(now, second: -@window_15m_seconds))
     end
   end
 
-  defp compute_catalog_goodput(storage_id, catalog_entries, receipts, now) do
-    cutoff_15m = DateTime.shift(now, second: -@window_15m_seconds)
-
-    receipts_by_id =
-      for r <- receipts,
-          id = fetch_field(r, :id),
-          not is_nil(id),
-          into: %{},
-          do: {to_string(id), r}
-
-    bytes_15m =
-      Enum.reduce(catalog_entries, 0, fn entry, acc ->
-        matches_storage? =
-          is_nil(storage_id) or
-            to_string(fetch_field(entry, :storage_id) || "") == to_string(storage_id)
-
-        archived_at = fetch_field(entry, :archived_at)
-
-        in_window? =
-          matches_storage? and
-            fetch_field(entry, :archive_state) in [:verified, "verified"] and
-            match?(%DateTime{}, archived_at) and
-            DateTime.compare(archived_at, cutoff_15m) != :lt
-
-        if in_window? do
-          acc + archived_entry_bytes(entry, receipts_by_id)
-        else
-          acc
-        end
-      end)
-
-    if bytes_15m > 0, do: bytes_15m / @window_15m_seconds
+  defp measured_goodput(storage_id, since) do
+    case RecordingUsage.archived_since(storage_id, since) do
+      {:ok, bytes} when bytes > 0 -> bytes / @window_15m_seconds
+      _ -> nil
+    end
   end
 
   defp build_profiles_index(existing_policies, candidate_change, opts, loaders) do
@@ -1281,94 +1143,33 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
     end
   end
 
-  defp load_catalog_entries(loaders) do
-    case Map.get(loaders, :catalog_loader) do
-      loader when is_function(loader, 0) ->
-        loader.()
+  defp load_usage(%{usage_loader: loader}, _now), do: loader.()
+  defp load_usage(loaders, now) when loaders == %{}, do: RecordingUsage.load(now)
+  defp load_usage(_loaders, _now), do: {:ok, RecordingUsage.new(%{})}
 
-      _ when map_size(loaders) > 0 ->
-        {:ok, []}
-
-      _ ->
-        RecordingCatalogEntry
-        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-        |> Ash.Query.select([
-          :id,
-          :camera_source_id,
-          :stream_profile_id,
-          :storage_id,
-          :block_key,
-          :timeline_start_us,
-          :timeline_end_us,
-          :local_state,
-          :archive_state,
-          :nvr_archive_receipt_id,
-          :media_bytes,
-          :quarantined_bytes,
-          :sealed_at,
-          :archived_at
-        ])
-        |> Ash.read(actor: @system_actor)
-    end
-  end
-
-  defp load_accepted_holds(loaders) do
-    case Map.get(loaders, :holds_loader) do
-      loader when is_function(loader, 0) ->
-        loader.()
-
-      _ when map_size(loaders) > 0 ->
-        {:ok, []}
-
-      _ ->
-        RecordingHold
-        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-        |> Ash.Query.filter(state == :accepted)
-        |> Ash.Query.select([
-          :id,
-          :camera_source_id,
-          :stream_profile_id,
-          :start_us,
-          :end_us,
-          :kind,
-          :state,
-          :unavailable_blocks
-        ])
-        |> Ash.read(actor: @system_actor)
-    end
-  end
-
-  defp load_receipts(loaders) do
-    cond do
-      is_function(Map.get(loaders, :all_receipts_loader), 0) ->
-        loaders.all_receipts_loader.()
-
-      is_function(Map.get(loaders, :receipts_loader), 0) ->
-        loaders.receipts_loader.()
-
-      map_size(loaders) > 0 ->
-        {:ok, []}
-
-      true ->
-        NVRArchiveReceipt
-        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-        |> Ash.Query.select([
-          :id,
-          :storage_id,
-          :block_key,
-          :archive_binding_id,
-          :objects,
-          :verified_at
-        ])
-        |> Ash.read(actor: @system_actor)
-    end
-  end
-
-  defp load_archive_usage(binding_id, now, loaders) do
+  defp load_archive_usage(binding_id, archive, now, loaders) do
     case Map.get(loaders, :archive_usage_loader) do
       loader when is_function(loader, 1) -> loader.(binding_id)
       _ when map_size(loaders) > 0 -> ArchiveCapacity.usage(nil, now)
-      _ -> ArchiveCapacity.usage(binding_id, now)
+      _ -> active_archive_usage(binding_id, archive)
+    end
+  end
+
+  defp active_archive_usage(binding_id, archive) do
+    with {:ok, bindings} <-
+           ArchiveBinding
+           |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
+           |> Ash.Query.select([:id, :endpoint, :bucket, :provisioning_ref])
+           |> Ash.read(actor: @system_actor) do
+      active = Enum.find(bindings, &(&1.id == binding_id))
+      ids = for b <- bindings, ArchiveBinding.same_storage?(active, b), do: b.id
+      rows = Enum.filter(archive, &(&1.archive_binding_id in ids))
+
+      {:ok,
+       %{
+         stored_bytes: Enum.sum_by(rows, & &1.stored_bytes),
+         pinned_bytes: Enum.sum_by(rows, & &1.pinned_bytes)
+       }}
     end
   end
 
@@ -1468,15 +1269,6 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
   end
 
   defp positive_int_or(_, fallback), do: fallback
-
-  defp int_or_zero(val) when is_integer(val), do: val
-  defp int_or_zero(val) when is_float(val), do: trunc(val)
-  defp int_or_zero(_), do: 0
-
-  defp min_dt(nil, %DateTime{} = dt), do: dt
-  defp min_dt(%DateTime{} = dt, nil), do: dt
-  defp min_dt(%DateTime{} = a, %DateTime{} = b), do: if(DateTime.after?(a, b), do: b, else: a)
-  defp min_dt(a, _b), do: a
 
   defp has_key?(map, key) when is_map(map) do
     Map.has_key?(map, key) or Map.has_key?(map, Atom.to_string(key))

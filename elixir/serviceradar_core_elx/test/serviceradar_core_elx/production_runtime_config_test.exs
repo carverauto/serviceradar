@@ -1208,14 +1208,15 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     assert {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.NVRReconcileJob, [queue: :maintenance]} in crontab
   end
 
-  test "prod Oban crontab schedules object retention and the archive space warnings" do
+  test "prod Oban crontab schedules object retention, the archive space warnings and the recount" do
     crontab = oban_crontab(read_prod_config())
 
-    for {worker, queue} <- [
-          {ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, :nvr_archive},
-          {ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, :maintenance}
+    for {schedule, worker, queue} <- [
+          {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, :nvr_archive},
+          {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, :maintenance},
+          {"27 2 * * *", ServiceRadarCoreElx.CameraRecording.ArchiveTotalsRecountJob, :maintenance}
         ] do
-      assert {"*/5 * * * *", worker, [queue: queue]} in crontab
+      assert {schedule, worker, [queue: queue]} in crontab
     end
   end
 

@@ -1705,7 +1705,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       |> assign(:other_used_bytes, Map.get(archive, :other_buckets_used_bytes, 0))
       |> assign(:other_buckets_count, Map.get(archive, :other_buckets_count, 0))
       |> assign(:other_buckets, Map.get(archive, :other_buckets, []))
-      |> assign(:cataloged_block_count, Map.get(local_blocks, :cataloged_block_count, 0))
       |> assign(:kind_b_bytes, Map.get(local_blocks, :kind_b_local_only_bytes, 0))
       |> assign(:after_archive_bytes, Map.get(local_blocks, :local_only_after_archive_bytes, 0))
       |> assign(
@@ -1724,13 +1723,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             CNPG Usage &amp; Calculated Retention Summary
           </h2>
           <p class="mt-1 text-xs text-sr-muted">
-            Computed from <code class="font-mono">RecordingCatalogEntry</code>
-            copy states, verified <code class="font-mono">NVRArchiveReceipt</code>
-            object lengths across all retained
-            bindings sharing the active <code class="font-mono">&#123;endpoint, bucket&#125;</code>,
-            Core <code class="font-mono">RecordingBlock</code>
-            reservations, and your current draft
-            inputs below (updates live before saving).
+            Counts what every retained binding on the active
+            <code class="font-mono">&#123;endpoint, bucket&#125;</code>
+            holds and what is on the recorders, with your current draft inputs below (updates live
+            before saving).
           </p>
         </div>
         <.ui_badge size="xs" variant="ghost">
@@ -1789,18 +1785,15 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         </div>
 
         <div
-          id="retention-metric-reserved-blocks"
+          id="retention-metric-local-blocks"
           class="rounded-lg border border-sr-line bg-sr-subtle/30 p-3 space-y-1"
         >
-          <div class="text-xs text-sr-muted">Core reserved &amp; cataloged blocks</div>
+          <div class="text-xs text-sr-muted">Blocks on the recorders</div>
           <div class="text-sm font-semibold font-mono text-sr-ink">
-            {@usage_summary.local_blocks.total_reserved_blocks} blocks
-            <span :if={@cataloged_block_count > 0} class="text-xs font-normal text-sr-muted">
-              ({@cataloged_block_count} cataloged)
-            </span>
+            {@usage_summary.local_blocks.local_present_blocks} blocks
           </div>
           <div class="text-[11px] text-sr-muted">
-            15m: {@usage_summary.local_blocks.trailing_15m_blocks} · 6h: {@usage_summary.local_blocks.trailing_6h_blocks}
+            New in 15m: {@usage_summary.local_blocks.trailing_15m_blocks} · 6h: {@usage_summary.local_blocks.trailing_6h_blocks}
           </div>
         </div>
 

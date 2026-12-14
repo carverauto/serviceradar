@@ -58,11 +58,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
     <.card id="storage-object" title="Object storage (S3)">
       <dl class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <.stat id="storage-stored" label="Used" value={format_bytes(@report.stored_bytes)}>
-          <span :if={@report.oldest_archived_at}>
-            oldest upload
+          <span :if={@report.oldest_recorded_at}>
+            oldest recording
             <.user_time
               id="storage-oldest"
-              value={@report.oldest_archived_at}
+              value={@report.oldest_recorded_at}
               timezone={@timezone}
               style={:date}
             />
