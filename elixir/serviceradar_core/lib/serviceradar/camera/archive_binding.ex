@@ -143,7 +143,7 @@ defmodule ServiceRadar.Camera.ArchiveBinding do
   An operator who registers another bucket under the same name is moving away from
   the old one, so that does not join them.
 
-  `ServiceRadar.Camera.ArchiveCapacity` has the same rule for its queries.
+  `ServiceRadar.Camera.RecordingUsage.same_storage_sql/0` has the same rule for SQL queries.
   """
   @spec same_storage?(map(), map()) :: boolean()
   def same_storage?(a, b), do: same_bucket?(a, b) or same_issue?(a, b)

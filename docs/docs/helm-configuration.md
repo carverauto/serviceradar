@@ -47,8 +47,8 @@ OCI chart quick start
     further configuration.
 - Treat `global.imageTag` as an override, not a release selector:
   - If you set it, it must be `v<chart-version>` for the same `--version` you
-    install. Any other tag drifts from the `core.migrations.expectedVersion`
-    and templates that chart version ships. To change releases, change
+    install. Any other tag drifts from the templates that chart version ships.
+    To change releases, change
     `--version`.
 - Pin images explicitly (immutable rollouts):
   - Pin per-service digests of those `v<chart-version>` images with

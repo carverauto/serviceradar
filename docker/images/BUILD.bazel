@@ -14,6 +14,7 @@ load(
     "declare_web_ng_release_container_amd64",
     "file_layer_amd64",
 )
+load("//docker/images:schema_migrations.bzl", "schema_migrations")
 load(
     "//docker/images:service_images.bzl",
     "alpine_3_24_base",
@@ -24,6 +25,7 @@ load(
     "declare_postgresql_client_symlink_layer",
     "declare_service_container_amd64",
     "declare_serviceradar_user_layer",
+    "service_layer",
 )
 
 exports_files([
@@ -757,6 +759,19 @@ alias(
     }),
 )
 
+# The chart's wait-migrations init container runs from the tools image and reads this
+# list to decide whether the database has every migration of the release it belongs to.
+schema_migrations(
+    name = "schema_migrations",
+    migrations = ["//elixir/serviceradar_core:migrations"],
+)
+
+service_layer(
+    name = "schema_migrations_layer",
+    files = {":schema_migrations": "usr/local/share/serviceradar/schema-migrations"},
+    modes = {"usr/local/share/serviceradar/schema-migrations": "0644"},
+)
+
 declare_custom_base_service_container_amd64(
     name = "tools_image_amd64",
     base = alpine_3_24_base(),
@@ -791,6 +806,7 @@ declare_custom_base_service_container_amd64(
             ":apk_tools_libncursesw_rootfs_arm64.tar",
             ":apk_tools_ncurses_terminfo_base_rootfs_arm64.tar",
             ":common_tools_arm64",
+            ":schema_migrations_layer",
         ],
         "//conditions:default": [
             ":alpine_netutils_rootfs_amd64",
@@ -806,6 +822,7 @@ declare_custom_base_service_container_amd64(
             ":apk_tools_ncurses_terminfo_base_rootfs_amd64.tar",
             ":apk_glibc_rootfs_amd64",
             ":common_tools_amd64",
+            ":schema_migrations_layer",
         ],
     }),
     files = {

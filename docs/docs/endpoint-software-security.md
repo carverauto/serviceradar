@@ -168,6 +168,11 @@ connects the CVE to it. Severity, CVSS score and the KEV mark then come from the
 enabled feeds that describe the CVE. A problem Debian rates `unimportant` is
 confirmed with low severity.
 
+When a distribution's security data decides a finding, only that distribution
+names the fixed version; if it has no fix yet, no fixed version is shown even
+when NVD names an upstream release (the matched NVD range stays in the raw match
+evidence).
+
 Problems that the installed version already fixes are not listed. They resolve a
 finding that exists.
 
@@ -323,6 +328,12 @@ Only an active, confirmed, affected assessment is actionable. The Software tab
 shows those decisions beside the inventory that produced them while retaining
 candidates and resolved history for investigation. Raw match and event rows
 remain evidence and audit context, not the primary remediation workflow.
+
+Resolved assessments and their match evidence are kept for the number of days
+set under **Settings -> Endpoint Inventory** (30 by default), the same time as
+old scans, and are then deleted. Evidence that an active assessment still uses
+is kept. When a device is deleted or merged into another one, the next full
+matcher pass resolves the assessments it left behind.
 
 ## Security Views
 

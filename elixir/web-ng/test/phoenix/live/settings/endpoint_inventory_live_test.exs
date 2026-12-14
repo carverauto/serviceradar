@@ -17,7 +17,7 @@ defmodule ServiceRadarWebNGWeb.Settings.EndpointInventoryLiveTest do
     {:ok, _lv, html} = live(conn, ~p"/settings/agents/endpoint-inventory")
 
     assert html =~ "Endpoint Inventory"
-    assert html =~ "Historical scan retention (days)"
+    assert html =~ "Keep old scans and resolved vulnerabilities (days)"
   end
 
   test "updates endpoint inventory settings", %{conn: conn} do

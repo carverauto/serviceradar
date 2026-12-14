@@ -210,6 +210,21 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
     assert_raise RuntimeError, ~r/terminal mismatch/, fn ->
       Enum.to_list(invalid_control.records)
     end
+
+    {bad_unchanged, bad_unchanged_prefix} =
+      helper!(tmp_dir, packet(<<3, ~s({"cve":"CVE-2099-999999"})>>), "bad-unchanged")
+
+    assert {:ok, invalid_unchanged} =
+             UbuntuAdapter.prepare_pair(
+               %{acquired | prepared_dir: Path.join(tmp_dir, "prepared-bad-unchanged")},
+               helper: bad_unchanged,
+               helper_args_prefix: bad_unchanged_prefix,
+               runner: manifest_runner(manifest)
+             )
+
+    assert_raise RuntimeError, ~r/invalid Ubuntu unchanged frame: expected CVE-2099-424242/, fn ->
+      Enum.to_list(invalid_unchanged.records)
+    end
   end
 
   test "packet replay fails on helper timeout and nonzero exit", %{tmp_dir: tmp_dir} do
@@ -426,6 +441,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
       "protocol_version" => 2,
       "cve_count" => 1,
       "record_count" => 1,
+      "unchanged_count" => 0,
       "osv_document_count" => counters.osv_documents,
       "vex_document_count" => counters.vex_documents,
       "osv_count" => manifest.osv.count,

@@ -11,6 +11,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderProductsIntegrationTest do
 
   @moduletag :integration
 
+  @repo_query_event [:service_radar, :repo, :query]
   @provider "test-provider"
   @schema "platform"
   @product_id "10000000-0000-8000-8000-000000000001"
@@ -56,14 +57,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderProductsIntegrationTest do
 
   test "a shared definition emitted by an unchanged record is available to a later changed record",
        %{feed_key: feed_key} do
-    initial =
-      "CVE-2099-2001"
-      |> record()
-      |> Map.put(:products, [])
-      |> Map.put(:product_sets, [])
-      |> Map.put(:assertions, [])
-
-    assert {:ok, _result} = load(feed_key, [initial])
+    assert {:ok, _result} = load(feed_key, [record("CVE-2099-2001")])
 
     # Simulate the projector's per-run definition suppression order: the first
     # unchanged record carries the definitions, while the later changed record
@@ -80,6 +74,27 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderProductsIntegrationTest do
     assert result.advisories_skipped == 1
     assert result.advisories_upserted == 1
     assert assertion_product_set("assertion-CVE-2099-2002") == @product_set_id
+  end
+
+  test "a run over an unchanged corpus does not read the product definitions back", %{
+    feed_key: feed_key
+  } do
+    records = [record("CVE-2099-2101"), record("CVE-2099-2102")]
+    assert {:ok, _result} = load(feed_key, records)
+
+    {{:ok, result}, unchanged_queries} = product_queries(fn -> load(feed_key, records) end)
+    assert result.advisories_skipped == 2
+    assert unchanged_queries == []
+
+    # The same capture sees the definitions being stored, so an empty list above
+    # is not a capture that never fires.
+    changed = record("CVE-2099-2101", projection_digest: String.duplicate("e", 64))
+
+    {{:ok, result}, changed_queries} =
+      product_queries(fn -> load(feed_key, [changed, record("CVE-2099-2102")]) end)
+
+    assert result.advisories_upserted == 1
+    assert changed_queries != []
   end
 
   test "updating an assertion preserves its id and reaps only omitted assertion keys", %{
@@ -354,6 +369,37 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderProductsIntegrationTest do
              ),
              prefix: @schema
            ) == "new title"
+  end
+
+  defp product_queries(fun) do
+    parent = self()
+    ref = make_ref()
+    handler_id = {__MODULE__, ref}
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        @repo_query_event,
+        fn _event, _measurements, %{query: query}, _config ->
+          if self() == parent and query =~ "advisory_product", do: send(parent, {ref, query})
+        end,
+        nil
+      )
+
+    try do
+      result = fun.()
+      {result, received(ref)}
+    after
+      :telemetry.detach(handler_id)
+    end
+  end
+
+  defp received(ref) do
+    receive do
+      {^ref, query} -> [query | received(ref)]
+    after
+      0 -> []
+    end
   end
 
   defp load(feed_key, records) do

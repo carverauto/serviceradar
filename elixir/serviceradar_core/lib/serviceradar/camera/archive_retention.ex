@@ -36,12 +36,18 @@ defmodule ServiceRadar.Camera.ArchiveRetention do
   # A hold that lists an entry as unavailable does not pin it, but this query
   # still skips it: the copy then expires when the hold is released.
   # begin_copy_deletion_intent/4 decides again under the row lock.
+  # Each camera stream gives its own oldest copies from an index, because their
+  # retention differs: one that keeps everything would otherwise be read in full.
   @due_sql """
-  SELECT c.id::text, retention.days::integer
-  FROM platform.camera_recording_catalog AS c
+  SELECT due.id::text, retention.days::integer
+  FROM (
+    SELECT DISTINCT camera_source_id, stream_profile_id
+    FROM platform.camera_archive_totals
+    WHERE cataloged AND copies > 0
+  ) AS stream
   LEFT JOIN platform.camera_recording_policies AS p
-    ON p.camera_source_id = c.camera_source_id
-   AND p.stream_profile_id = c.stream_profile_id
+    ON p.camera_source_id = stream.camera_source_id
+   AND p.stream_profile_id = stream.stream_profile_id
   CROSS JOIN LATERAL (
     SELECT CASE p.archive_retention_override_mode
              WHEN 'unlimited' THEN $2::integer
@@ -49,21 +55,29 @@ defmodule ServiceRadar.Camera.ArchiveRetention do
              ELSE $1::integer
            END AS days
   ) AS retention
-  WHERE c.archive_state = 'verified'
-    AND c.local_state <> 'quarantined'
-    AND c.archived_at <= $3::timestamptz AT TIME ZONE 'UTC' - make_interval(days => retention.days::integer)
-    AND (c.archive_last_error_class IS DISTINCT FROM $4
-         OR c.archive_state_at <= $3::timestamptz AT TIME ZONE 'UTC' - make_interval(hours => $5))
-    AND NOT EXISTS (
-      SELECT 1
-      FROM platform.camera_recording_holds AS h
-      WHERE h.state = 'accepted'
-        AND h.camera_source_id = c.camera_source_id
-        AND (h.stream_profile_id IS NULL OR h.stream_profile_id = c.stream_profile_id)
-        AND h.end_us > c.timeline_start_us
-        AND h.start_us < c.timeline_end_us
-    )
-  ORDER BY c.archived_at, c.id
+  CROSS JOIN LATERAL (
+    SELECT c.id, c.archived_at
+    FROM platform.camera_recording_catalog AS c
+    WHERE c.camera_source_id = stream.camera_source_id
+      AND c.stream_profile_id = stream.stream_profile_id
+      AND c.archive_state = 'verified'
+      AND c.local_state <> 'quarantined'
+      AND c.archived_at <= $3::timestamptz AT TIME ZONE 'UTC' - make_interval(days => retention.days::integer)
+      AND (c.archive_last_error_class IS DISTINCT FROM $4
+           OR c.archive_state_at <= $3::timestamptz AT TIME ZONE 'UTC' - make_interval(hours => $5))
+      AND NOT EXISTS (
+        SELECT 1
+        FROM platform.camera_recording_holds AS h
+        WHERE h.state = 'accepted'
+          AND h.camera_source_id = c.camera_source_id
+          AND (h.stream_profile_id IS NULL OR h.stream_profile_id = c.stream_profile_id)
+          AND h.end_us > c.timeline_start_us
+          AND h.start_us < c.timeline_end_us
+      )
+    ORDER BY c.archived_at
+    LIMIT $6
+  ) AS due
+  ORDER BY due.archived_at, due.id
   LIMIT $6
   """
 

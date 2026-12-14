@@ -21,7 +21,7 @@ global:
   # chart appVersion, which is almost always what you want -- the chart and the
   # application it deploys are released together, so `--version` alone selects
   # matching images. If you set it, use v<chart-version>: any other tag drifts
-  # from the core.migrations.expectedVersion and templates this chart ships.
+  # from the templates this chart ships.
   # For immutable references, pin image.digests.* instead.
   imageTag: ""
   # The ServiceRadar RELEASE this deployment corresponds to, as a `v<semver>`
@@ -1062,22 +1062,14 @@ core:
     imagePullPolicy: ""
     podAnnotations: {}
     markerPath: /var/lib/serviceradar/migrations/complete
-    # Newest migration timestamp this chart revision ships, used by the
-    # `wait-migrations` init container to prove the schema is CURRENT rather
-    # than merely present. Kept in sync with
-    # elixir/serviceradar_core/priv/repo/migrations by
-    # //helm/serviceradar:migrations_expected_version_test -- do not hand-edit;
-    # the gate will tell you the value to use.
+    # Leave empty. The `wait-migrations` init container then requires every
+    # migration shipped with this release, listed in the tools image, so a new
+    # migration needs no chart change.
     #
-    # New migration files take a current UTC timestamp
-    # (`date -u +%Y%m%d%H%M%S`). Taking the next number after the newest file
-    # on the branch collides once another pull request merges. The collision
-    # check and the recovery steps are in docs/agent-runbooks.md under
-    # "Ecto migration versions".
-    #
-    # Set to "" to fall back to the old existence-only check (for operators
-    # running the chart against a deliberately pinned schema).
-    expectedVersion: "20261214073038"
+    # A 14-digit version replaces that with "this version or newer is applied",
+    # for running the chart against a deliberately pinned schema. "0" accepts
+    # any migrated database.
+    expectedVersion: ""
   # Stale device reaper settings - controls cleanup of IP-only "ghost" devices
   reaper:
     # How often to run the reaper job

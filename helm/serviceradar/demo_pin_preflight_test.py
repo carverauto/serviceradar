@@ -526,6 +526,54 @@ class DemoPinPreflightTest(unittest.TestCase):
             self.assertEqual(summary["pr_guard_source"], "pin")
             self.assertEqual(summary["pr_effective_guard"], version)
 
+    def test_chart_without_a_version_takes_the_guard_from_its_migrations(self):
+        old, new = "20261211160000", "20261213045016"
+        digests = {"core": CORE_DIGEST}
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as tmp:
+            root = Path(tmp)
+            trees = {
+                name: _write_tree(
+                    root / name,
+                    chart_expected_version="",
+                    migration_versions=versions,
+                    argocd_params=_base_params(expected_version_pin=pin, digests=pinned),
+                )
+                for name, versions, pin, pinned in (
+                    ("base", [old], None, None),
+                    ("reviewed", [old, new], None, None),
+                    ("pr", [old], None, digests),
+                    ("pr-pinned", [old], new, digests),
+                )
+            }
+            receipt = _make_receipt()
+
+            # The deployed tools image lists only the old migrations, so the pin PR must name
+            # the newer schema its core image expects.
+            with self.assertRaisesRegex(preflight.PreflightError, f"advances schema version to {new}"):
+                self._run(
+                    reviewed_dir=trees["reviewed"],
+                    base_dir=trees["base"],
+                    pr_dir=trees["pr"],
+                    receipt=receipt,
+                )
+            summary = self._run(
+                reviewed_dir=trees["reviewed"],
+                base_dir=trees["base"],
+                pr_dir=trees["pr-pinned"],
+                receipt=receipt,
+            )
+            self.assertEqual(summary["base_effective_guard"], old)
+            self.assertEqual(set(summary["rendered_wait_migrations"].values()), {new})
+
+            summary = self._run(
+                reviewed_dir=trees["base"],
+                base_dir=trees["base"],
+                pr_dir=trees["pr"],
+                receipt=receipt,
+            )
+            self.assertEqual(summary["pr_effective_guard"], old)
+            self.assertEqual(set(summary["rendered_wait_migrations"].values()), {""})
+
     def test_argocd_source_rejects_overrides_outside_helm_parameters(self):
         version = "20261211160000"
         params = _base_params(digests={"core": CORE_DIGEST})

@@ -1128,6 +1128,94 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
     assert child_values(feed_key, "UBUNTU-CVE-2099-424242") == complete_children
   end
 
+  @tag :tmp_dir
+  test "Ubuntu worker hands the stored source documents to the helper and keeps what it reports unchanged",
+       %{feed_key: feed_key, tmp_dir: tmp_dir} do
+    projected = read_ubuntu_fixture("projected_record_v2.json")
+    provenance = projected["advisory"]["provenance"]
+    manifest = ubuntu_manifest()
+
+    known_line =
+      Enum.join(
+        ["CVE-2099-424242", provenance["osv_document_sha256"], provenance["vex_document_sha256"]],
+        "\t"
+      ) <> "\n"
+
+    projected_frames =
+      ubuntu_record_frame(projected) <> ubuntu_terminal_frame(projected, manifest)
+
+    # Like the real helper: reports the CVE as unchanged only when the list names
+    # its current documents.
+    helper =
+      ubuntu_script_helper!(tmp_dir, "known", """
+      ["--known-documents", path] = Enum.take(System.argv(), -2)
+      known = File.read!(path)
+
+      frames =
+        if known == #{inspect(known_line)},
+          do: "#{Base.encode64(ubuntu_unchanged_frames("CVE-2099-424242", manifest))}",
+          else: "#{Base.encode64(projected_frames)}"
+
+      frames |> Base.decode64!() |> IO.binwrite()
+      """)
+
+    run = fn suffix ->
+      {helper_path, args_prefix} = helper
+
+      tmp_dir
+      |> compact_ubuntu_acquired(suffix)
+      |> FeedWorker.load_ubuntu_snapshot(
+        provider: @provider,
+        feed_key: feed_key,
+        helper: helper_path,
+        helper_args_prefix: args_prefix,
+        runner: ubuntu_manifest_runner(manifest)
+      )
+    end
+
+    assert {:ok, %{advisories_upserted: 1, advisories_skipped: 0}} = run.("first")
+    children = child_values(feed_key, "UBUNTU-CVE-2099-424242")
+    refute children == {[], []}
+
+    assert {:ok, %{advisories_upserted: 0, advisories_skipped: 1, source_objects_seen: 1}} =
+             run.("second")
+
+    assert current_source_ids(feed_key) == ["UBUNTU-CVE-2099-424242"]
+    assert child_values(feed_key, "UBUNTU-CVE-2099-424242") == children
+
+    # A row from another normalization version was projected differently, so its
+    # documents are not known and the CVE is projected again.
+    Repo.update_all(
+      from(a in "vulnerability_advisories",
+        where: a.provider == ^@provider and a.feed_key == ^feed_key,
+        update: [set: [metadata: fragment("metadata || '{\"normalization_version\": 1}'::jsonb")]]
+      ),
+      [],
+      prefix: @schema
+    )
+
+    assert {:ok, %{advisories_upserted: 1, advisories_skipped: 0}} = run.("third")
+  end
+
+  test "a record reported as unchanged stays current, and one that is not stored fails the run",
+       %{
+         feed_key: feed_key
+       } do
+    stored = record("ITEST-UNCHANGED-1", "2024-01-01T00:00:00Z")
+    absent_next_time = record("ITEST-UNCHANGED-2", "2024-01-01T00:00:00Z")
+    load(feed_key, [stored, absent_next_time])
+
+    {result, _generation} = load(feed_key, [%{unchanged: "ITEST-UNCHANGED-1"}])
+    assert %{advisories_skipped: 1, advisories_upserted: 0} = result
+    assert current_source_ids(feed_key) == ["ITEST-UNCHANGED-1"]
+
+    assert_raise ArgumentError, ~r/reported as unchanged is not stored: ITEST-UNCHANGED-9/, fn ->
+      load(feed_key, [%{unchanged: "ITEST-UNCHANGED-9"}])
+    end
+
+    assert current_source_ids(feed_key) == ["ITEST-UNCHANGED-1"]
+  end
+
   defp compact_ubuntu_acquired(tmp_dir, suffix) do
     osv_path = Path.join(tmp_dir, "#{suffix}-osv.tar.xz")
     vex_path = Path.join(tmp_dir, "#{suffix}-vex.tar.xz")
@@ -1222,6 +1310,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
       "protocol_version" => 2,
       "cve_count" => 1,
       "record_count" => 1,
+      "unchanged_count" => 0,
       "osv_document_count" => counters.osv_documents,
       "vex_document_count" => counters.vex_documents,
       "osv_count" => manifest.osv.count,
@@ -1254,6 +1343,34 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
     ubuntu_packet(<<2, Jason.encode!(terminal)::binary>>)
   end
 
+  defp ubuntu_unchanged_frames(cve, manifest) do
+    payload = <<3, Jason.encode!(%{cve: cve})::binary>>
+
+    terminal =
+      ~w(osv_document_count vex_document_count withdrawn_document_count vex_tombstone_count
+         osv_affected_entry_count vex_statement_count logical_product_occurrence_count
+         unique_product_count unique_product_set_count assertion_count unscoped_product_count
+         repaired_source_purl_count emitted_bytes max_frame_bytes)
+      |> Map.new(&{&1, 0})
+      |> Map.merge(%{
+        "protocol_version" => 2,
+        "cve_count" => 1,
+        "record_count" => 1,
+        "unchanged_count" => 1,
+        "osv_count" => manifest.osv.count,
+        "vex_count" => manifest.vex.count,
+        "emitted_frame_count" => 2,
+        "osv_members" => manifest.osv.members,
+        "vex_members" => manifest.vex.members,
+        "osv_spool_bytes" => manifest.osv.spool_bytes,
+        "vex_spool_bytes" => manifest.vex.spool_bytes,
+        "peak_work_bytes" => manifest.peak_work_bytes
+      })
+      |> converge_ubuntu_terminal(4 + byte_size(payload), byte_size(payload))
+
+    ubuntu_packet(payload) <> ubuntu_packet(<<2, Jason.encode!(terminal)::binary>>)
+  end
+
   defp converge_ubuntu_terminal(terminal, prior_bytes, prior_max) do
     terminal_bytes = 1 + byte_size(Jason.encode!(terminal))
 
@@ -1270,13 +1387,21 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderIntegrationTest do
   defp ubuntu_packet(payload), do: <<byte_size(payload)::32-big, payload::binary>>
 
   defp ubuntu_helper!(tmp_dir, output, suffix) do
+    ubuntu_script_helper!(
+      tmp_dir,
+      suffix,
+      "Base.decode64!(\"#{Base.encode64(output)}\") |> IO.binwrite()\n"
+    )
+  end
+
+  defp ubuntu_script_helper!(tmp_dir, suffix, script) do
     path = Path.join(tmp_dir, "ubuntu-helper-#{suffix}.exs")
 
-    body =
-      "#!/usr/bin/env elixir\n:io.setopts(:standard_io, encoding: :latin1)\n" <>
-        "Base.decode64!(\"#{Base.encode64(output)}\") |> IO.binwrite()\n"
+    File.write!(
+      path,
+      "#!/usr/bin/env elixir\n:io.setopts(:standard_io, encoding: :latin1)\n" <> script
+    )
 
-    File.write!(path, body)
     File.chmod!(path, 0o755)
     {path, []}
   end

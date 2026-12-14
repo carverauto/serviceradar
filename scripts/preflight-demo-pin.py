@@ -3,14 +3,16 @@
 
 Validates a candidate pin PR against:
 1. The exact signed commit recorded in the Harbor promotion receipt.
-2. Agreement between the reviewed commit's chart default (`values.yaml`) and its
-   newest Ecto migration (`elixir/serviceradar_core/priv/repo/migrations/`).
+2. The reviewed commit's newest Ecto migration
+   (`elixir/serviceradar_core/priv/repo/migrations/`), and agreement with its
+   chart default (`values.yaml`) when that names a version.
 3. Unmodified `Chart.yaml`, `values.yaml`, `global.imageTag`, and unrelated
    Argo parameters compared to the deployment branch, with no Argo source keys
    outside `helm.parameters`.
 4. The deployment branch's effective `core.migrations.expectedVersion` guard
    (existing `.argocd-source-serviceradar-demo-prod.yaml` parameter if present,
-   otherwise the deployment branch's chart default).
+   otherwise the deployment branch's chart default, otherwise the newest
+   migration on that branch, which its tools image lists).
    - If the effective guard is older than the reviewed schema version, the PR
      must add or raise `core.migrations.expectedVersion` (with
      `forcestring: true`) to match, and pin `image.digests.core` to the
@@ -25,7 +27,8 @@ Validates a candidate pin PR against:
 6. Rendered Helm manifests (with required `values-demo.yaml` and all Argo
    parameters): both `wait-migrations` init containers (`serviceradar-core` and
    `serviceradar-web-ng`) must carry `MIGRATIONS_EXPECTED_VERSION` equal to the
-   reviewed schema version, and `Job/serviceradar-core-migrations` must
+   reviewed schema version, or empty when the tools image supplies the
+   guard, and `Job/serviceradar-core-migrations` must
    reference the pinned protected `core` digest.
 """
 
@@ -257,14 +260,18 @@ def require_mapping(node: Any, label: str) -> dict[str, Any]:
     return node
 
 
-def chart_expected_version(source: TreeSource) -> str:
+def chart_expected_version(source: TreeSource) -> str | None:
+    """Return the chart's own schema guard, or None when the tools image supplies it."""
     values = require_mapping(yaml.safe_load(source.read_text(VALUES_REL)), str(VALUES_REL))
     core = require_mapping(values.get("core"), f"{VALUES_REL} core")
     migrations = require_mapping(core.get("migrations"), f"{VALUES_REL} core.migrations")
     expected = migrations.get("expectedVersion")
+    if expected == "":
+        return None
     if not isinstance(expected, str) or not VERSION_RE.fullmatch(expected):
         raise PreflightError(
-            f"{VALUES_REL} core.migrations.expectedVersion must be a 14-digit string, got {expected!r}"
+            f"{VALUES_REL} core.migrations.expectedVersion must be empty or a 14-digit string, "
+            f"got {expected!r}"
         )
     return expected
 
@@ -310,14 +317,21 @@ def require_forcestring_true(entry: dict[str, Any], name: str) -> None:
 
 def effective_migration_guard(
     params: dict[str, dict[str, Any]],
-    default_version: str,
+    source: TreeSource,
     *,
     label: str,
 ) -> tuple[str, str]:
-    """Return `(version, source)` where source is `'pin'` or `'chart-default'`."""
+    """Return `(version, source)` where source is `'pin'`, `'chart-default'` or `'tools-image'`.
+
+    Without a pin or a chart value, `wait-migrations` requires every migration listed in the
+    tools image, which is built from the same commit as the tree.
+    """
+    chart_version = chart_expected_version(source)
     entry = params.get("core.migrations.expectedVersion")
     if entry is None:
-        return default_version, "chart-default"
+        if chart_version is not None:
+            return chart_version, "chart-default"
+        return newest_migration_version(source), "tools-image"
     value = entry.get("value")
     if not isinstance(value, str) or not VERSION_RE.fullmatch(value):
         raise PreflightError(
@@ -445,7 +459,7 @@ def run_preflight(
 
     reviewed_newest = newest_migration_version(reviewed_source)
     reviewed_chart_default = chart_expected_version(reviewed_source)
-    if reviewed_chart_default != reviewed_newest:
+    if reviewed_chart_default not in (None, reviewed_newest):
         raise PreflightError(
             f"reviewed commit {receipt_sha} has mismatched chart default "
             f"core.migrations.expectedVersion={reviewed_chart_default!r} vs newest migration "
@@ -468,9 +482,6 @@ def run_preflight(
             f"in {ARGOCD_SOURCE_REL} instead"
         )
 
-    base_chart_default = chart_expected_version(base_source)
-    pr_chart_default = chart_expected_version(pr_source)
-
     base_params = parse_argocd_parameters(base_source)
     pr_params = parse_argocd_parameters(pr_source)
 
@@ -491,10 +502,10 @@ def run_preflight(
             )
 
     base_effective, base_guard_source = effective_migration_guard(
-        base_params, base_chart_default, label="deployment branch"
+        base_params, base_source, label="deployment branch"
     )
     pr_effective, pr_guard_source = effective_migration_guard(
-        pr_params, pr_chart_default, label="pin PR"
+        pr_params, pr_source, label="pin PR"
     )
 
     if int(reviewed_version) < int(base_effective):
@@ -600,7 +611,9 @@ def run_preflight(
         pr_params,
         helm_binary=helm_binary,
     )
-    rendered_waits = verify_rendered_wait_migrations(docs, reviewed_version)
+    rendered_waits = verify_rendered_wait_migrations(
+        docs, "" if pr_guard_source == "tools-image" else reviewed_version
+    )
     core_migrations_image = verify_rendered_core_migrations_job(
         docs,
         pr_digests["core"]["value"],
