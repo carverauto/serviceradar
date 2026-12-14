@@ -1260,7 +1260,8 @@ fn canonicalize_colon_hex_aliases(
                         {
                             continue;
                         }
-                        if port(other, anchor_dev).0 != Some(anchor_idx) {
+                        let other_anchor = port(other, anchor_dev);
+                        if !ports_compatible(endpoint(original, !remote_is_source), other_anchor) {
                             continue;
                         }
                         let (other_remote_idx, other_remote_label) = port(other, remote_dev);
@@ -1275,7 +1276,10 @@ fn canonicalize_colon_hex_aliases(
                             continue;
                         }
                         remote_indices.extend(other_remote_idx);
-                        corroborated |= same_label && other.active && !other.stale;
+                        corroborated |= other_anchor.0 == Some(anchor_idx)
+                            && same_label
+                            && other.active
+                            && !other.stale;
                     }
                     if corroborated && remote_indices.len() <= 1 {
                         if remote_is_source {

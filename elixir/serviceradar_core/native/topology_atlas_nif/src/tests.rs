@@ -4922,6 +4922,59 @@ fn physical_lldp_colon_hex_alias_coalesces_only_when_corroborated_on_same_anchor
         }
     }
 
+    // A report that names the anchor without indexing it still disagrees about
+    // the remote index, and must not take its anchor index from the hex report.
+    for swapped in [false, true] {
+        for stale in [false, true] {
+            for reversed in [false, true] {
+                let mut ends = ((a, 0, "p5"), (b, 8, port1_plain));
+                if swapped {
+                    ends = (ends.1, ends.0);
+                }
+                let mut edges = vec![
+                    cable("hex", (a, 5, "p5"), (b, 0, port1_hex), false),
+                    cable("plain-7", (a, 5, "p5"), (b, 7, port1_plain), false),
+                    cable("reciprocal-8", ends.0, ends.1, stale),
+                ];
+                if reversed {
+                    edges.reverse();
+                }
+                let (_, cold) = build(edges, vec![]);
+                let published: Vec<_> = cold
+                    .relations
+                    .iter()
+                    .map(|row| {
+                        let source = (row.source_if_index, row.source_if_name.as_deref());
+                        let target = (row.target_if_index, row.target_if_name.as_deref());
+                        let (near, far) = if row.source_id == a {
+                            (source, target)
+                        } else {
+                            (target, source)
+                        };
+                        (row.relation_id.as_str(), near, far)
+                    })
+                    .collect();
+                assert_eq!(
+                    published,
+                    [
+                        ("hex", (Some(5), Some("p5")), (None, Some(port1_hex))),
+                        (
+                            "plain-7",
+                            (Some(5), Some("p5")),
+                            (Some(7), Some(port1_plain))
+                        ),
+                        (
+                            "reciprocal-8",
+                            (None, Some("p5")),
+                            (Some(8), Some(port1_plain))
+                        ),
+                    ],
+                    "swapped={swapped} stale={stale} reversed={reversed}"
+                );
+            }
+        }
+    }
+
     // Inventory that gives one port both the label and the matching address
     // indexes only the hex report, which still coalesces with the plain one.
     for ids in [["a-hex", "b-plain"], ["z-hex", "a-plain"]] {
