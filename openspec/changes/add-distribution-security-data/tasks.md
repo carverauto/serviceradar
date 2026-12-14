@@ -23,19 +23,19 @@
 
 ## 4. Windows
 
-- [ ] 4.1 Report the Windows product, edition and build from the agent
+- [ ] 4.1 Report the Windows product, edition and build from the agent with every scan report, and match the host again when they change
 - [ ] 4.2 Add the Microsoft Security Update Guide feed and build matching
 
 ## 5. macOS
 
-- [ ] 5.1 Report the macOS version and build, Homebrew packages and applications from the agent
+- [ ] 5.1 Report Homebrew packages and applications from the agent, and the macOS version and build with every scan report; match the host again when the version changes
 - [ ] 5.2 Add the SOFA feed and decide the macOS version with it
 - [ ] 5.3 Match Homebrew packages and applications with NVD through the scanner's product mapping; a product guessed from the name gives a candidate at most
 - [ ] 5.4 Test on a real Mac that is behind on updates and on one that is current
 
 ## 6. Linux kernel
 
-- [ ] 6.1 Report the running kernel release, and the Ubuntu base version of Proxmox kernels, from the agent
+- [ ] 6.1 Report the Ubuntu base version of Proxmox kernels from the agent, and the running kernel release with every scan report, also an unchanged one; keep it on the current scan and match the host again when it changes
 - [ ] 6.2 Include the version in the inventory delta key in the agent and in core, so that several versions of one package are kept
 - [ ] 6.3 Report kernel findings for the running kernel only, treat several installed versions as no conflict, and say when a restart is needed
 - [ ] 6.4 Add the table of kernel series and Ubuntu releases, and decide Proxmox VE kernels and build their lookup key with it
@@ -53,7 +53,7 @@
 - [ ] 8.2 Run the `os-duplicate` annotators and leave marked libraries out
 - [ ] 8.3 Report the paths of each library and version, store them on the device's inventory row, and replace user folder names unless `collect_paths` is on
 - [ ] 8.4 Report a scan that reaches the package limit as partial; today it is reported as failed
-- [ ] 8.5 Add the OSV feeds, version orderings and name normalization of the application ecosystems, keep advisories without a CVE under their own id, and merge advisories for the same problem
+- [ ] 8.5 Add the OSV feeds, version orderings and name normalization of the application ecosystems, keep advisories without a CVE under their own id, and merge advisories that are linked by an id or alias
 - [ ] 8.6 Decide each installed version of a library, without a version conflict, and name the vulnerable versions and paths in the finding
 - [ ] 8.7 Measure scan time, CPU and memory on a host with many Node.js and Java files
 - [ ] 8.8 After 8.7, turn on the readers of design D12 by default

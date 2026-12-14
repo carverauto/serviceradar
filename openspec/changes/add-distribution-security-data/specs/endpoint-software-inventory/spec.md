@@ -15,6 +15,10 @@ NVD SHALL NOT confirm a vulnerability for a package, library, kernel or operatin
 system that has its own source, whatever the state of that source's feed. An NVD
 product guessed from a package name alone SHALL NOT confirm anything.
 
+Every scan report, also one without package changes, SHALL carry the current
+running kernel release, Windows build or macOS version of the host. The system
+SHALL keep it on the current scan and SHALL match the host again when it changes.
+
 #### Scenario: Installed version is below the fix
 
 - **GIVEN** a `bookworm` package built from source `example` at version `2.1-1`
@@ -101,6 +105,13 @@ product guessed from a package name alone SHALL NOT confirm anything.
 - **WHEN** matching runs
 - **THEN** the assessment SHALL have disposition `fixed`
 
+#### Scenario: System is updated without a package change
+
+- **GIVEN** a Windows or macOS host with a confirmed finding for the operating system
+- **WHEN** it reports the fixed build or version in a scan report without package changes
+- **THEN** the host SHALL be matched again
+- **AND** the finding SHALL be resolved
+
 #### Scenario: Windows build is below the fixed build
 
 - **GIVEN** a Windows host that reports a build below the fixed build Microsoft lists for its product
@@ -109,7 +120,8 @@ product guessed from a package name alone SHALL NOT confirm anything.
 
 ### Requirement: The Running Linux Kernel Is Checked
 
-The Linux agent SHALL report the running kernel release. The matcher SHALL
+The Linux agent SHALL report the running kernel release with every scan report,
+also one without package changes. The matcher SHALL
 report kernel vulnerabilities for the running kernel only, or for the newest
 installed one when the running kernel is not known. It SHALL decide a
 distribution kernel with the distribution's data. It SHALL use the OSV `Linux`
@@ -127,6 +139,19 @@ version ranges only for a kernel release that no installed package provides.
 - **WHEN** an operator opens the finding
 - **THEN** it SHALL be confirmed
 - **AND** it SHALL say that a restart is needed
+
+#### Scenario: Unchanged scan before the restart
+
+- **GIVEN** a host that runs a vulnerable kernel, has the fixed kernel installed, and has a confirmed finding
+- **WHEN** it sends a scan report without package changes
+- **THEN** the finding SHALL stay confirmed for the running kernel
+
+#### Scenario: Host restarts into the fixed kernel
+
+- **GIVEN** the same host after a restart into the fixed kernel
+- **WHEN** it sends a scan report without package changes
+- **THEN** the host SHALL be matched again
+- **AND** the finding SHALL be resolved
 
 #### Scenario: Old kernel is installed but not running
 

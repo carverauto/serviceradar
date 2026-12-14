@@ -16,9 +16,13 @@ It SHALL store one record per feed, namespace, release and package name, holding
 one entry per CVE with its status and version information. An application
 ecosystem SHALL be its own namespace without a release. A distribution advisory
 without a CVE identifier SHALL be skipped and counted. An application advisory
-without one SHALL be kept under its own identifier. Application advisories for
-the same CVE, or that name each other as aliases, SHALL be one entry that keeps
-the ranges and version lists of all of them.
+without one SHALL be kept under its own identifier.
+
+Application advisories for the same package that are linked by an identifier or
+alias, in either direction and through other advisories, SHALL be one group. The
+group SHALL be stored once for each CVE that any of them names, or once under one
+identifier when none does. Each entry SHALL keep the ranges and version lists of
+the whole group and its highest severity.
 
 #### Scenario: Operator disabled a feed
 
@@ -53,10 +57,24 @@ the ranges and version lists of all of them.
 
 #### Scenario: Two advisories describe one problem
 
-- **GIVEN** a PYSEC and a GHSA advisory for one package that name each other as aliases, have no CVE, and list different affected ranges
+- **GIVEN** a PYSEC advisory that names a GHSA advisory for the same package as alias, while the GHSA advisory has no aliases
+- **AND** neither has a CVE, and they list different affected ranges
 - **WHEN** the feed runs
 - **THEN** the record SHALL contain one entry with the GHSA identifier
 - **AND** a version inside either range SHALL be affected
+
+#### Scenario: Only one of two linked advisories has the CVE
+
+- **GIVEN** a GHSA advisory with a CVE in its aliases, and a PYSEC advisory for the same package that names only the GHSA advisory
+- **WHEN** the feed runs
+- **THEN** the record SHALL contain one entry, with the CVE
+- **AND** it SHALL keep the ranges of both advisories
+
+#### Scenario: Malicious package advisory names another advisory
+
+- **GIVEN** a MAL advisory that names a GHSA advisory for the same package as alias, and neither has a CVE
+- **WHEN** the feed runs
+- **THEN** the record SHALL contain one entry with the GHSA identifier and severity critical
 
 #### Scenario: One advisory names several CVEs
 

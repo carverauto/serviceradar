@@ -100,6 +100,13 @@ The finding then stays a candidate. Today only distribution packages have this
 protection; it now also covers Windows, macOS, kernels without a package and
 application libraries.
 
+The running kernel release, the Windows build and the macOS version can change
+without a change in any package. The agent therefore sends their current values
+with every scan report, also when the packages are unchanged and the scan was
+skipped. Core keeps them on the current scan and checks the host again when one
+of them changes. Today a report without package changes carries no system data,
+and core then overwrites what it had.
+
 ### D4. Debian
 
 | Export entry | Result for an installed package |
@@ -223,7 +230,8 @@ from the same release and source package. Without the version, or when the serie
 is not in the table or the release not in the data, the finding stays a
 candidate.
 
-**Which kernel counts.** The agent reports the running kernel release. A host
+**Which kernel counts.** The agent reports the running kernel release with every
+scan report (design D3), so a restart is noticed without a package change. A host
 that installed a fixed kernel but has not restarted is still vulnerable, so
 kernel findings are reported for the running kernel only. Other installed
 kernels are not reported. When the running kernel is not known, the newest
@@ -308,12 +316,14 @@ entry and in the finding. A MAL advisory names a malicious package: an installed
 one is confirmed with severity critical. Distribution advisories without a CVE
 are still skipped, because they are bug fix updates.
 
-**Several advisories for one problem.** An advisory is stored once for each CVE in
-its aliases, or under one id when it has none. Of advisories that name each other
-as aliases, the GHSA id is used, then the first in alphabetical order. The ranges
-and version lists of advisories with the same key are kept side by side, and a
-version is affected when one of them says so. The entry has the highest severity
-among them, so a MAL advisory always makes it critical.
+**Several advisories for one problem.** Advisories for the same package that are
+linked by an id or alias form one group. It is enough that one of them names the
+other, or that both name the same alias, and links are followed from one advisory
+to the next. The group is stored once for each CVE that any of them names. When
+none names a CVE, it is stored once, under the first GHSA id in alphabetical
+order, or else the first id. The ranges and version lists of the group are kept
+side by side, and a version is affected when one of them says so. The entry has
+the highest severity in the group, so a MAL advisory always makes it critical.
 
 **Libraries from the distribution.** A library that the distribution installed,
 such as `python3-requests` on Debian, is decided only by the distribution, which
