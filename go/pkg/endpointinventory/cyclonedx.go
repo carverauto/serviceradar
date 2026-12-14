@@ -59,7 +59,6 @@ func BuildCycloneDX(cfg Config, timestamp time.Time, osInfo OSInfo, packages []P
 		{Name: "serviceradar:collect_paths", Value: fmt.Sprintf("%t", cfg.CollectPaths)},
 		{Name: "serviceradar:collect_file_hashes", Value: fmt.Sprintf("%t", cfg.CollectFileHashes)},
 		{Name: "serviceradar:redaction_paths", Value: redactionState(cfg.CollectPaths)},
-		{Name: "serviceradar:user_names_in_paths", Value: userNamesState(cfg.CollectPaths)},
 		{Name: "serviceradar:redaction_file_hashes", Value: redactionState(cfg.CollectFileHashes)},
 	}
 	if osInfo.ID != "" {

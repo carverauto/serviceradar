@@ -356,18 +356,39 @@ defmodule ServiceRadar.Inventory.EndpointInventoryHistory do
   end
 
   # Returns the new count of every changed key. Scans of other hosts change the
-  # same rows, and one order of locking them prevents deadlocks.
+  # same rows, so all existing rows are locked in key order before any update,
+  # and new rows are inserted in the same order.
   defp change_current_counts(changes, table, key, attributes, refresh, now) do
-    {increases, decreases} =
+    totals =
       changes
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
       |> Enum.map(fn {value, deltas} -> {value, Enum.sum(deltas)} end)
       |> Enum.sort()
-      |> Enum.split_with(fn {_value, delta} -> delta >= 0 end)
+
+    lock_current_counts(table, key, Enum.map(totals, &elem(&1, 0)))
+
+    {increases, decreases} = Enum.split_with(totals, fn {_value, delta} -> delta >= 0 end)
 
     table
     |> increase_current_counts(key, increases, attributes, refresh, now)
     |> Map.merge(decrease_current_counts(table, key, decreases, now))
+  end
+
+  defp lock_current_counts(_table, _key, []), do: :ok
+
+  defp lock_current_counts(table, key, values) do
+    Repo.query!(
+      """
+      SELECT 1
+      FROM platform.#{table}
+      WHERE #{key} = ANY($1::text[])
+      ORDER BY #{key} COLLATE "C"
+      FOR UPDATE
+      """,
+      [values]
+    )
+
+    :ok
   end
 
   defp increase_current_counts(table, key, increases, attributes, refresh, now) do
@@ -415,19 +436,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryHistory do
     %{rows: rows} =
       Repo.query!(
         """
-        WITH change AS (
-          SELECT decrease.value, decrease.delta
-          FROM platform.#{table} AS current
-          JOIN unnest($1::text[], $2::integer[]) AS decrease (value, delta)
-            ON decrease.value = current.#{key}
-          ORDER BY current.#{key}
-          FOR UPDATE OF current
-        )
         UPDATE platform.#{table} AS current
         SET host_count = GREATEST(0, current.host_count + change.delta),
             last_seen_at = $3,
             updated_at = $3
-        FROM change
+        FROM unnest($1::text[], $2::integer[]) AS change (value, delta)
         WHERE current.#{key} = change.value
         RETURNING current.#{key}, current.host_count
         """,

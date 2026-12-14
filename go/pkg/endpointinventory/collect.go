@@ -59,7 +59,6 @@ const (
 	metadataReasonServerReconcileFloor = "server_reconcile_floor"
 	redactionStateCollected            = "collected_when_available"
 	redactionStateOmitted              = "omitted"
-	redactionStateMasked               = "masked"
 )
 
 var (
@@ -508,14 +507,6 @@ func redactionState(collect bool) string {
 	}
 
 	return redactionStateOmitted
-}
-
-func userNamesState(collect bool) string {
-	if collect {
-		return redactionStateCollected
-	}
-
-	return redactionStateMasked
 }
 
 func withMetadataValue(metadata map[string]any, key string, value any) map[string]any {
