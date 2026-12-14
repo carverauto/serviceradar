@@ -10,7 +10,6 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
   alias ServiceRadar.Credentials.NetworkCredentialSecretDeletionAudit
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Infrastructure.Agent
-  alias ServiceRadar.Inventory.VulnerabilityFeedDefinition
   alias ServiceRadar.Plugins.Plugin
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
@@ -246,19 +245,7 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
 
     # The vulnerability-feed owner trims before it checks, and still rejects.
     assert {:error, error} =
-             VulnerabilityFeedDefinition
-             |> Ash.Changeset.for_create(
-               :upsert,
-               %{
-                 provider: "credential-reference-invalid-#{System.unique_integer([:positive])}",
-                 feed_key: "feed-#{System.unique_integer([:positive])}",
-                 display_name: "Credential reference constraints feed",
-                 feed_type: "test",
-                 credential_ref: "  credentialref:network-credential-secret:not-a-uuid  "
-               },
-               actor: system_actor()
-             )
-             |> Ash.create()
+             insert_vulnerability_feed("  credentialref:network-credential-secret:not-a-uuid  ")
 
     assert Exception.message(error) =~ "invalid network credential reference"
   end
@@ -271,7 +258,7 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
           fn id -> "  credentialref:network-credential-secret:#{String.upcase(id)}  " end
         ] do
       secret = secret_fixture()
-      feed = vulnerability_feed_fixture(%{credential_ref: ref_for.(secret.id)})
+      assert {:ok, %{rows: [[feed_id]]}} = insert_vulnerability_feed(ref_for.(secret.id))
 
       assert [
                %{
@@ -281,54 +268,13 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
                }
              ] = bindings_for(secret.id)
 
-      assert owner_id == to_string(feed.id)
+      assert owner_id == Ecto.UUID.load!(feed_id)
 
       assert {:error, %Postgrex.Error{postgres: %{constraint: constraint}}} =
                delete_secret_row(secret.id)
 
       assert constraint == "network_credential_secret_bindings_secret_id_fkey"
     end
-  end
-
-  test "a conflicting vulnerability-feed upsert binds only the persisted owner", %{secret: secret} do
-    replacement = secret_fixture()
-    provider = "credential-reference-upsert-#{System.unique_integer([:positive])}"
-    feed_key = "feed-#{System.unique_integer([:positive])}"
-
-    persisted =
-      vulnerability_feed_fixture(%{
-        provider: provider,
-        feed_key: feed_key,
-        credential_ref: SecretRefs.network_credential_ref(secret.id)
-      })
-
-    upserted =
-      VulnerabilityFeedDefinition
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          provider: provider,
-          feed_key: feed_key,
-          display_name: "Credential reference constraints feed",
-          feed_type: "test",
-          credential_ref: SecretRefs.network_credential_ref(replacement.id)
-        },
-        actor: system_actor()
-      )
-      |> Ash.create!()
-
-    assert upserted.id == persisted.id
-    assert [] = bindings_for(secret.id)
-
-    assert [
-             %{
-               owner_kind: :vulnerability_feed_definition,
-               owner_id: persisted_owner_id,
-               field_path: "$.credential_ref"
-             }
-           ] = bindings_for(replacement.id)
-
-    assert persisted_owner_id == to_string(persisted.id)
   end
 
   test "raw vulnerability helper trims the runtime Unicode whitespace set", %{secret: secret} do
@@ -600,7 +546,8 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
       "outbound_mail_settings_password_secret_id_fkey" => "r",
       "plugin_repositories_credential_secret_id_fkey" => "r",
       "snmp_profiles_credential_secret_id_fkey" => "r",
-      "snmp_targets_credential_secret_id_fkey" => "r"
+      "snmp_targets_credential_secret_id_fkey" => "r",
+      "vulnerability_service_settings_api_key_secret_id_fkey" => "r"
     }
 
     # Selected by the referenced table, not by name, so a new foreign key fails
@@ -669,21 +616,18 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
     )
   end
 
-  defp vulnerability_feed_fixture(overrides) do
-    attrs =
-      Map.merge(
-        %{
-          provider: "credential-reference-constraints",
-          feed_key: "feed-#{System.unique_integer([:positive])}",
-          display_name: "Credential reference constraints feed",
-          feed_type: "test"
-        },
-        Map.new(overrides)
-      )
-
-    VulnerabilityFeedDefinition
-    |> Ash.Changeset.for_create(:upsert, attrs, actor: system_actor())
-    |> Ash.create!()
+  # Rows of earlier releases: nothing writes this table any more.
+  defp insert_vulnerability_feed(credential_ref) do
+    SQL.query(
+      Repo,
+      """
+      INSERT INTO platform.vulnerability_feed_definitions
+        (provider, feed_key, display_name, feed_type, credential_ref)
+      VALUES ('credential-reference-constraints', $1, 'Credential reference constraints feed', 'test', $2)
+      RETURNING id
+      """,
+      ["feed-#{System.unique_integer([:positive])}", credential_ref]
+    )
   end
 
   defp plugin_assignment_fixture(overrides) do

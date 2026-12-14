@@ -90,16 +90,7 @@ defmodule ServiceRadar.Inventory do
     resource ServiceRadar.Inventory.EndpointInventoryScan
     resource ServiceRadar.Inventory.EndpointInventorySettings
     resource ServiceRadar.Inventory.EndpointPackage
-    resource ServiceRadar.Inventory.EndpointVulnerabilityMatch
-    resource ServiceRadar.Inventory.AdvisoryCoordinate
-    resource ServiceRadar.Inventory.VulnerabilityAdvisory
-    resource ServiceRadar.Inventory.AdvisoryProduct
-    resource ServiceRadar.Inventory.AdvisoryProductSet
-    resource ServiceRadar.Inventory.AdvisoryPackageAssertion
-    resource ServiceRadar.Inventory.AdvisoryFeedSourcePresence
     resource ServiceRadar.Inventory.EndpointVulnerabilityAssessment
-    resource ServiceRadar.Inventory.VulnerabilityFeedDefinition
-    resource ServiceRadar.Inventory.VulnerabilityFeedSnapshot
     resource ServiceRadar.Inventory.WebProperty
     resource ServiceRadar.Inventory.WebPropertyBinding
   end

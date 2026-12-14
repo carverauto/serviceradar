@@ -53,9 +53,7 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
         workload_identity_addon_package_seeder_child(),
         endpoint_inventory_addon_package_seeder_child(),
         anomaly_addon_profile_seeder_child(),
-        advisory_feed_definition_seeder_child(),
         retired_producer_schedule_cleaner_child(),
-        advisory_feed_scheduler_child(),
         sweep_schedule_reconciler_child(),
         contract_registry_transition_child(),
         ip_enrichment_scheduler_child(),
@@ -64,7 +62,7 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
         netflow_enrichment_dataset_scheduler_child(),
         netflow_security_scheduler_child(),
         netflow_cache_scheduler_child(),
-        endpoint_vulnerability_match_scheduler_child(),
+        vulnerability_check_scheduler_child(),
         exposure_transition_relay_child(),
         exposure_dimension_relay_child(),
         device_risk_assessment_scheduler_child(),
@@ -297,21 +295,9 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
     end
   end
 
-  defp advisory_feed_definition_seeder_child do
-    if enabled?(:seeders_enabled, true) do
-      ServiceRadar.Inventory.AdvisoryFeeds.FeedDefinitionSeeder
-    end
-  end
-
   defp retired_producer_schedule_cleaner_child do
     if enabled?(:seeders_enabled, true) do
       ServiceRadar.Plugins.RetiredProducerScheduleCleaner
-    end
-  end
-
-  defp advisory_feed_scheduler_child do
-    if enabled?("ADVISORY_FEED_SCHEDULER_ENABLED", :advisory_feed_scheduler_enabled, true) do
-      ServiceRadar.Inventory.AdvisoryFeeds.FeedScheduler
     end
   end
 
@@ -363,13 +349,13 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
     end
   end
 
-  defp endpoint_vulnerability_match_scheduler_child do
+  defp vulnerability_check_scheduler_child do
     if enabled?(
-         "ENDPOINT_VULNERABILITY_MATCH_SCHEDULER_ENABLED",
-         :endpoint_vulnerability_match_scheduler_enabled,
+         "VULNERABILITY_CHECK_SCHEDULER_ENABLED",
+         :vulnerability_check_scheduler_enabled,
          true
        ) do
-      ServiceRadar.Inventory.EndpointVulnerabilityMatchScheduler
+      ServiceRadar.VulnerabilityService.CheckScheduler
     end
   end
 

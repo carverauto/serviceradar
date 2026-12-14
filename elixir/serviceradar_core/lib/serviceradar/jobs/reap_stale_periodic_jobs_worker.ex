@@ -49,10 +49,8 @@ defmodule ServiceRadar.Jobs.ReapStalePeriodicJobsWorker do
     "ServiceRadar.Credentials.PluginIntegrationReconcileWorker",
     "ServiceRadar.Edge.AgentCommandCleanupWorker",
     "ServiceRadar.Identity.CliAuthCleanupWorker",
-    "ServiceRadar.Inventory.AdvisoryFeeds.StagingCleanupWorker",
     "ServiceRadar.Inventory.DeviceCleanupWorker",
     "ServiceRadar.Inventory.DeviceRiskAssessmentWorker",
-    "ServiceRadar.Inventory.EndpointVulnerabilityMatchWorker",
     "ServiceRadar.Inventory.InterfaceThresholdWorker",
     "ServiceRadar.Jobs.AlertsRetentionWorker",
     "ServiceRadar.Jobs.RefreshTraceSummariesWorker",
@@ -77,6 +75,7 @@ defmodule ServiceRadar.Jobs.ReapStalePeriodicJobsWorker do
     "ServiceRadar.SweepJobs.SweepCoverageRollupWorker",
     "ServiceRadar.SweepJobs.SweepDataCleanupWorker",
     "ServiceRadar.SweepJobs.SweepMonitorWorker",
+    "ServiceRadar.VulnerabilityService.CheckWorker",
     "ServiceRadarWebNG.Plugins.BlobRetentionWorker",
     "ServiceRadarWebNG.Plugins.FirstPartySyncWorker"
   ]

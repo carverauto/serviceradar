@@ -24,7 +24,6 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   alias ServiceRadar.Inventory.Availability.ResolverWorker
   alias ServiceRadar.Inventory.EndpointPackageSetBuildWorker
   alias ServiceRadar.Inventory.ExposureDeviceRefreshWorker
-  alias ServiceRadar.Inventory.ExposureDimensionRefreshWorker
   alias ServiceRadar.Inventory.ExposurePublicationPrepareWorker
   alias ServiceRadar.Inventory.ExposureReconciliationWorker
   alias ServiceRadar.Inventory.WebPropertyDiscoveryWorker
@@ -80,7 +79,6 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {"* * * * *", ExposureSnapshotMaintenanceWorker, queue: :maintenance},
       {"17 5 * * *", ExposureTerminalCompactionWorker, queue: :maintenance},
       {"17 * * * *", ExposurePublicationPrepareWorker, queue: :maintenance},
-      {"7 4 * * *", ExposureDimensionRefreshWorker, queue: :maintenance},
       {"37 4 * * *", ExposureReconciliationWorker, queue: :maintenance},
       {env_or_default(fetch, "SERVICERADAR_OBSERVABILITY_RETENTION_CRON", "17 3 * * *"),
        DataRetentionWorker, queue: :maintenance},

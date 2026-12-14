@@ -29,9 +29,9 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
   alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
   alias ServiceRadar.Inventory.ProxmoxEnrichmentIngestor
   alias ServiceRadar.Inventory.ProxmoxSourceScopeResolver
-  alias ServiceRadar.Inventory.VulnerabilityAdvisoryIngestor
   alias ServiceRadar.NetworkConfig.PluginIngestor
   alias ServiceRadar.Observability.AdvisoryLocks
+  alias ServiceRadar.Observability.DiscardedAdvisoryFeeds
   alias ServiceRadar.Observability.PluginResultHandlerOutcome
   alias ServiceRadar.Observability.PluginResultProvenance
   alias ServiceRadar.Observability.PluginResultReportedMarker
@@ -2381,7 +2381,7 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
       DeviceDiscoveryIngestor,
       HypervisorEnrichmentIngestor,
       ProxmoxEnrichmentIngestor,
-      VulnerabilityAdvisoryIngestor,
+      DiscardedAdvisoryFeeds,
       BatchIngestor,
       ThreatIntelPluginIngestor,
       EventIngestor,

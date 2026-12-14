@@ -2,9 +2,9 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
   @moduledoc """
   The transactional outbox contract of *Assessment Transitions Are Published On
   JetStream*, at the database boundary that owns it: the triggers on
-  `endpoint_vulnerability_assessments`, whichever writer changes a row. The
-  matcher lifecycle (enter, resolve on upgrade, unchanged rerun) is asserted in
-  `EndpointVulnerabilityAssessmentMatcherTest`.
+  `endpoint_vulnerability_assessments`, whichever writer changes a row. Which
+  rows the vulnerability check writes is asserted in
+  `ServiceRadar.VulnerabilityService.CheckRunDbTest`.
   """
 
   use ServiceRadar.DataCase, async: false
@@ -25,7 +25,6 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
   alias ServiceRadar.EventWriter.Processors.ExposureSnapshots
   alias ServiceRadar.EventWriter.Processors.ExposureTransitions
   alias ServiceRadar.Inventory.ExposureDeviceRefreshWorker
-  alias ServiceRadar.Inventory.ExposureDimensionRefreshWorker
   alias ServiceRadar.Inventory.ExposureDimensionRelay
   alias ServiceRadar.Inventory.ExposurePublicationPrepareWorker
   alias ServiceRadar.Inventory.ExposureReadiness
@@ -4490,68 +4489,6 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
                "SELECT count(*) FROM platform.exposure_dimension_state WHERE content->>'package_identity_key' = $1",
                ["pkgkey:examplelib:#{ctx.unique}"]
              )
-  end
-
-  test "daily priority refresh changes and clears EPSS without rewriting assessments", ctx do
-    cve_id = "EXAMPLE-EPSS-#{ctx.unique}"
-    feed = "example-dimension-#{ctx.unique}"
-    package = insert_endpoint_package!(ctx.unique)
-    insert_assessment!(ctx, package, cve_id)
-    original = transitions(ctx.device_uid)
-
-    Repo.insert_all(
-      "vulnerability_feed_definitions",
-      [
-        %{
-          provider: "example",
-          feed_key: feed,
-          display_name: "Synthetic dimension feed",
-          feed_type: "kev",
-          enabled: true
-        }
-      ],
-      prefix: "platform"
-    )
-
-    Repo.insert_all(
-      "vulnerability_advisories",
-      [
-        %{
-          provider: "example",
-          feed_key: feed,
-          source_object_id: cve_id,
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          kev: true,
-          current: true,
-          metadata: %{"priority" => %{"epss_score" => 0.0}}
-        }
-      ],
-      prefix: "platform"
-    )
-
-    assert :ok = ExposureDimensionRefreshWorker.perform(%Oban.Job{})
-    after_refresh = dimension_messages(ctx, cve_id)
-    assert List.last(after_refresh)["epss_score"] == 0.0
-    assert transitions(ctx.device_uid) == original
-    assert :ok = ExposureDimensionRefreshWorker.perform(%Oban.Job{})
-    assert dimension_messages(ctx, cve_id) == after_refresh
-
-    # A later fact transition re-registers identity without losing enrichment.
-    update_assessment!(ctx.device_uid, cve_id, kev: true)
-    assert dimension_messages(ctx, cve_id) == after_refresh
-
-    Repo.update_all(
-      from(f in "vulnerability_feed_definitions", where: f.feed_key == ^feed),
-      [set: [enabled: false]],
-      prefix: "platform"
-    )
-
-    assert :ok = ExposureDimensionRefreshWorker.perform(%Oban.Job{})
-    cleared = List.last(dimension_messages(ctx, cve_id))
-    assert Map.has_key?(cleared, "epss_score") and cleared["epss_score"] == nil
-    assert cleared["transition_seq"] > List.last(after_refresh)["transition_seq"]
-    assert ctx.device_uid |> transitions() |> length() == 2
   end
 
   test "dimension relay retains the exact failed publication until PubAck", ctx do

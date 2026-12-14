@@ -349,7 +349,8 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
           "display" => Enum.map(item.display || [], &display_payload/1),
           "events" => Enum.map(item.events || [], &decode_json(&1.payload_json)),
           "device_discovery" => Enum.map(item.device_discovery || [], &discovery_payload/1),
-          "advisory_feeds" => Enum.map(item.advisory_feeds || [], &advisory_payload/1)
+          # Named, not decoded: `DiscardedAdvisoryFeeds` only has to see that they were sent.
+          "advisory_feeds" => Enum.map(item.advisory_feeds || [], & &1.producer_id)
         },
         "run_overrides_acknowledged",
         item.run_overrides_acknowledged
@@ -434,20 +435,6 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
       end
 
     Map.reject(case_result, fn {_key, value} -> value in [nil, ""] end)
-  end
-
-  defp advisory_payload(batch) do
-    Map.reject(
-      %{
-        "schema_version" => batch.schema_version,
-        "producer_id" => batch.producer_id,
-        "source" => decode_json(batch.source_json),
-        "snapshot" => decode_json(batch.snapshot_json),
-        "advisories" => Enum.map(batch.advisories_json || [], &decode_json/1),
-        "metadata" => decode_json(batch.metadata_json)
-      },
-      fn {_key, value} -> is_nil(value) end
-    )
   end
 
   defp status_label(:PLUGIN_RESULT_STATUS_OK), do: "OK"

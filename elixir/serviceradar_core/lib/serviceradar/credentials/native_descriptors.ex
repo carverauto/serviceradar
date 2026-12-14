@@ -38,7 +38,7 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
 
   @s3_compatible_provider "s3_compatible"
   @snmp_provider "snmp"
-  @vulncheck_provider "vulncheck"
+  @vulnerability_service_provider "vulnerability-service"
 
   @doc "Every native descriptor, keyed by provider."
   @spec all() :: %{String.t() => map()}
@@ -47,7 +47,7 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
       @s3_compatible_provider => s3_compatible(),
       @snmp_provider => snmp(),
       "unifi" => unifi(),
-      @vulncheck_provider => vulncheck(),
+      @vulnerability_service_provider => vulnerability_service(),
       "alienvault-otx-core" => otx()
     }
 
@@ -228,23 +228,19 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
   end
 
   @doc """
-  The VulnCheck API-token descriptor used by core advisory feed ingestion.
-
-  There is no VulnCheck plugin package. Core downloads KEV and nist-nvd2 itself,
-  so the credential lives in the same operator store as package-owned secrets
-  (`/settings/networks/credentials`) rather than on a second form.
+  The key of the vulnerability service, which core itself uses. The settings of
+  the service define its scope, so it has no device rules.
   """
-  @spec vulncheck() :: map()
-  def vulncheck do
+  @spec vulnerability_service() :: map()
+  def vulnerability_service do
     %{
-      "provider" => @vulncheck_provider,
-      "label" => "VulnCheck",
-      "description" =>
-        "API token used by core to download VulnCheck KEV and nist-nvd2 advisory feeds.",
-      "plugin_id" => "vulncheck",
+      "provider" => @vulnerability_service_provider,
+      "label" => "Vulnerability service",
+      "description" => "API key that core uses to check installed software for vulnerabilities.",
+      "plugin_id" => "vulnerability-service",
       "plugin_version" => "native",
       "supports_rules" => false,
-      "purposes" => ["vulnerability_feed_download"],
+      "purposes" => ["vulnerability_check"],
       "scope_types" => [],
       "auth_methods" => [
         %{
@@ -270,7 +266,7 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
 
   @doc "Core OTX feed credential; the singleton feed defines scope, not device-query rules."
   def otx do
-    Map.merge(vulncheck(), %{
+    Map.merge(vulnerability_service(), %{
       "provider" => "alienvault-otx-core",
       "label" => "AlienVault OTX (core)",
       "description" => "API token for the core-hosted OTX subscribed-pulse feed.",
