@@ -1,7 +1,7 @@
 defmodule ServiceRadar.Observability.TelemetryIndexRead do
   @moduledoc """
   Manual read action behind the JSON:API telemetry `index` routes and the
-  `ServiceRadar.Monitoring.OcsfEvent` read.
+  `ServiceRadar.Monitoring.OcsfEvent` and `ServiceRadar.Observability.Log` reads.
 
   Each dataset is read from the backend that is receiving its rows. With
   `analytics.starrocks.enabled` off, the read delegates to the resource's CNPG

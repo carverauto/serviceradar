@@ -29,14 +29,16 @@ flowchart LR
 
   CNPG["CNPG\n(Postgres + Timescale + AGE)"]
 
-  Warehouse["StarRocks\n(flows)"]
+  Warehouse["StarRocks\n(flows; all telemetry when enabled)"]
 
   Syslog -->|"logs.syslog"| NATS
   Trapd -->|"logs.snmp"| NATS
   Netflow -->|"flows.raw.>"| NATS
 
-  NATS -->|"logs.{syslog,snmp,otel}"| Core --> CNPG
-  NATS -->|"flows.raw.>"| Core --> Warehouse
+  NATS -->|"logs.{syslog,snmp,otel}"| Core
+  NATS -->|"flows.raw.>"| Core
+  Core -->|"logs (when StarRocks off)"| CNPG
+  Core -->|"flows; logs (when StarRocks on)"| Warehouse
 ```
 
 `serviceradar_core` is the bulk-ingestion writer for these streams. It runs the
