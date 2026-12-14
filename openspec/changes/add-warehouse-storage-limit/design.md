@@ -106,7 +106,10 @@ Space needed is the sum of the following, divided by 0.9:
 
 - the bytes of tables that cannot be deleted for space;
 - for each dataset with data, its stored bytes plus its growth per day times
-  max(0, setting minus stored days).
+  max(0, its setting minus its stored days).
+
+Here a dataset's stored days are counted from its own oldest stored day to today,
+not from the oldest day of any dataset as in D1.
 
 Datasets without data count as 0. Space needed is unknown, not 0, only when a
 dataset with data has less than 7 full days.

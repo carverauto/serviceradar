@@ -6,7 +6,7 @@ The system SHALL support an optional space limit for the telemetry warehouse. It
 The target is 90% of the limit minus the bytes of tables that cannot be deleted for space. The days that fit SHALL be:
 
 - when the stored dataset bytes are above the target, the number of most recent stored days whose bytes fit the target;
-- otherwise, the stored days plus the target minus the stored bytes, divided by growth per day. With less than 7 full days of data, or no growth, they SHALL be unknown and SHALL NOT limit anything.
+- otherwise, the stored days plus (target minus stored bytes) divided by growth per day, rounded down. With less than 7 full days of data, or no growth, they SHALL be unknown and SHALL NOT limit anything.
 
 The days that fit SHALL never be below 7.
 
@@ -92,7 +92,7 @@ The data retention page, the metrics and the storage usage report SHALL show the
 - **THEN** it SHALL show both numbers and the space that 365 days would need
 
 #### Scenario: New installation
-- **GIVEN** a warehouse with 2 days of telemetry
+- **GIVEN** a warehouse with 2 days of telemetry, whose stored dataset bytes are at or below the target
 - **WHEN** the figures are read
 - **THEN** growth per day, the days that fit and the space needed SHALL be unknown
 
