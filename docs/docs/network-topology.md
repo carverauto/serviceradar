@@ -62,6 +62,17 @@ and returns to the tile map on exit. These bounded map pages reuse the radial
 overview projection, including real attachment fans; older detail payloads
 without that profile retain their layered layout.
 
+Hovering or clicking a link on the tiled overview shows its endpoints (plus
+represented link count when bundled), link type (Physical Link, Internet
+Egress, Logical Link, WireGuard Tunnel, Hosted Link, Endpoint Link, or Inferred
+L2, marked Last known when stale), live measured traffic rate when eligible
+(suppressed for stale, inferred, or partially filtered links), and Horizon
+egress metadata (interface, speed, source, health, and measured RTT/loss) for
+external links. On an unfiltered map, hovering an edge fetches bounded
+authorized link details after a short delay (cancelling on hover-out, camera
+movement, or layer and scene changes) to update the tooltip in place with
+interface pairs and negotiated link speed; filtered maps skip detail fetches.
+
 The overview's "devices" total counts all active nodes in the published world,
 including external upstream autonomous systems when present.
 

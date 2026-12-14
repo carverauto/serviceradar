@@ -1012,6 +1012,246 @@ test("horizon egress overlay renders router -> interface -> upstream ASN with he
   expect(errors).toEqual([])
 })
 
+test("tiled edge hover tooltip and click panel show rich link metadata and update in place", async ({page}, testInfo) => {
+  await page.setViewportSize({width: 1280, height: 720})
+  const version = "00000000-0000-4000-8000-000000000478"
+  const revision = "a".repeat(64)
+  const errors = []
+  let detailRequests = 0
+  let holdDetail = false
+  let releaseDetail = null
+  page.on("pageerror", error => errors.push(error.message))
+  await page.routeWebSocket("**/socket/websocket**", connection => {
+    connection.onMessage(raw => {
+      const [join, ref, topic, event] = JSON.parse(raw)
+      if (event === "phx_join") {
+        connection.send(JSON.stringify([join, ref, topic, "phx_reply", {status: "ok", response: {layout_version: version, generation: 1}}]))
+      } else if (event === "tiles:watch") {
+        connection.send(JSON.stringify([join, ref, topic, "phx_reply", {status: "ok", response: {watch_id: 1}}]))
+      } else if (event === "heartbeat") {
+        connection.send(JSON.stringify([join, ref, topic, "phx_reply", {status: "ok", response: {}}]))
+      }
+    })
+  })
+  await page.route("http://localhost:4774/**", async route => {
+    const url = new URL(route.request().url())
+    const headers = {"x-sr-topology-layout-version": version, "x-sr-topology-generation": "1"}
+    if (url.pathname === "/") return route.fulfill({path: html, contentType: "text/html"})
+    if (url.pathname === "/topology/tiles/manifest") {
+      return route.fulfill({json: {layout_version: version, generation: 1, zmax: 16, extent: 2 ** 24, node_count: 2, relation_count: 1, world_overlay_protocol: 1, bounds: [[192 * 32768, 192 * 32768], [208 * 32768, 216 * 32768]]}})
+    }
+    const tile = url.pathname.match(/\/topology\/tiles\/[^/]+\/(\d+)\/(\d+)\/(\d+)$/)
+    if (tile) {
+      const [, z, x, y] = tile.map(Number)
+      const bytes = transportTile({z, x, y, external: url.searchParams.get("layers") === "external"})
+      return route.fulfill({body: Buffer.from(bytes), contentType: "application/vnd.apache.arrow.file", headers: {...headers, etag: `"${version}:${revision}"`}})
+    }
+    if (url.pathname.startsWith("/topology/overlays/")) {
+      const [z, x, y] = url.pathname.split("/").slice(-3).map(Number)
+      const bytes = transportOverlay({z, x, y}, version, revision)
+      return route.fulfill({body: Buffer.from(bytes), contentType: "application/vnd.serviceradar.world-overlay"})
+    }
+    if (url.pathname === "/topology/details") {
+      detailRequests += 1
+      if (holdDetail) await new Promise(resolve => {releaseDetail = resolve})
+      const id = url.searchParams.get("id")
+      if (id === "invented-link") {
+        return route.fulfill({
+          json: {
+            details: {
+              bundle: {
+                id: "invented-link",
+                relation_count: 1,
+                last_seen: null,
+                relations: [
+                  {
+                    id: "rel:invented-uplink-1",
+                    topology_class: "backbone",
+                    evidence_class: "direct-physical",
+                    source_id: "invented-device-a",
+                    source_label: "Synthetic access",
+                    target_id: "invented-device-b",
+                    target_label: "Synthetic endpoint",
+                    source_if_name: "eth10",
+                    source_if_index: 10,
+                    target_if_name: "0/8",
+                    target_if_index: 8,
+                    speed_bps: 10_000_000_000,
+                    stale: false,
+                    last_seen: null,
+                  },
+                ],
+              },
+              scene: {kind: "bundle_members", id: "invented-link"},
+            },
+          },
+        })
+      }
+      if (id === "invented-egress") {
+        return route.fulfill({
+          json: {
+            details: {
+              bundle: {
+                id: "invented-egress",
+                relation_count: 1,
+                last_seen: null,
+                relations: [
+                  {
+                    id: "rel:invented-egress-1",
+                    topology_class: "external",
+                    evidence_class: "external-egress",
+                    source_id: "invented-device-a",
+                    source_label: "Synthetic access",
+                    target_id: "asn:64512",
+                    target_label: "Example Transit",
+                    source_if_name: "et-0/0/0",
+                    source_if_index: 12,
+                    speed_bps: 10_000_000_000,
+                    stale: false,
+                    last_seen: null,
+                  },
+                ],
+              },
+              scene: {kind: "bundle_members", id: "invented-egress"},
+            },
+          },
+        })
+      }
+      return route.fulfill({status: 404})
+    }
+    return route.fulfill({status: 404})
+  })
+
+  await page.goto("http://localhost:4774/?transport=1")
+  await expect(page.getByRole("status")).toContainText("2 devices", {timeout: 15000})
+
+  // Zoom into tile 2/1/1 so both devices and the backbone link are rendered individually.
+  await page.evaluate(() => window.__SR_WORLD_TRANSPORT__.renderer.setView({target: [200, 204, 0], zoom: 4}))
+  await page.waitForFunction(() => {
+    const renderer = window.__SR_WORLD_TRANSPORT__.renderer
+    return renderer.overlays.entries.size > 0 && renderer.deck.props.layers[0]?.isLoaded &&
+      [...renderer.cache.entries.values()].some(entry => entry.geometry.key.z >= 2 && entry.geometry.edges.some(edge => edge.id === "invented-link"))
+  })
+
+  const projectWorld = world => page.evaluate(world => {
+    const [viewport] = window.__SR_WORLD_TRANSPORT__.renderer.deck.getViewports()
+    const [x, y] = viewport.project(world)
+    return {x, y}
+  }, world)
+
+  const midpoint = await projectWorld([200, 204, 0])
+  await expect.poll(() => page.evaluate(async ({x, y}) =>
+    (await window.__SR_WORLD_TRANSPORT__.renderer.deck.pickObjectAsync({x, y, radius: 6}))?.object?.id ?? null,
+  midpoint)).toBe("invented-link")
+
+  // Hold the detail fetch first to observe immediate hover metadata before enrichment resolves.
+  holdDetail = true
+  await page.mouse.move(midpoint.x, midpoint.y)
+  const tooltip = page.locator(".deck-tooltip")
+  await expect(tooltip).toBeVisible()
+  await expect(tooltip).toContainText("Synthetic access ↔ Synthetic endpoint")
+  await expect(tooltip).toContainText("Physical Link")
+  await expect(tooltip).toContainText("96.0 Kbps · 120 pps")
+  await expect(tooltip).not.toContainText("1 relation")
+  await expect(tooltip).not.toContainText("eth10")
+
+  // Release the debounced /topology/details fetch and verify the active tooltip updates in place.
+  await expect.poll(() => detailRequests).toBe(1)
+  holdDetail = false
+  releaseDetail?.()
+  releaseDetail = null
+  await expect(tooltip).toContainText("10 Gbps")
+  await expect(tooltip).toContainText("eth10 ↔ 0/8")
+  await page.screenshot({path: testInfo.outputPath("atlas-edge-hover-tooltip.png"), fullPage: false})
+
+  // Clicking the edge opens the selection panel with the enriched link summary.
+  await page.mouse.click(midpoint.x, midpoint.y)
+  const panelHeading = page.getByRole("heading", {name: "Synthetic access ↔ Synthetic endpoint"})
+  await expect(panelHeading).toBeVisible()
+  const panel = page.locator("dl").first()
+  await expect(panel).toContainText("Physical Link · Direct physical")
+  await expect(panel).toContainText("10 Gbps")
+  await expect(panel).toContainText("eth10 ↔ 0/8")
+  await expect(panel).toContainText("96.0 Kbps · 120 pps")
+  await expect(page.locator("body")).not.toContainText("Selected topology connection")
+  await page.screenshot({path: testInfo.outputPath("atlas-edge-selection-panel.png"), fullPage: false})
+
+  // Adversarial check: moving the camera while an uncached detail fetch is in flight must not restore a stale tooltip.
+  await page.getByRole("button", {name: "Close map popup", exact: true}).click()
+  await page.evaluate(() => window.__SR_WORLD_TRANSPORT__.renderer.edgeDetailCache.clear())
+  await page.mouse.move(20, 20)
+  await expect(tooltip).toBeHidden()
+  holdDetail = true
+  const beforeAdversarial = detailRequests
+  await page.mouse.move(midpoint.x, midpoint.y)
+  await expect(tooltip).toBeVisible()
+  await expect.poll(() => detailRequests).toBe(beforeAdversarial + 1)
+  await page.evaluate(() => window.__SR_WORLD_TRANSPORT__.renderer.setView({target: [260, 260, 0], zoom: 4}))
+  await page.mouse.move(20, 20)
+  await expect(tooltip).toBeHidden()
+  holdDetail = false
+  releaseDetail?.()
+  releaseDetail = null
+  await page.waitForTimeout(100)
+  await expect(tooltip).toBeHidden()
+
+  // Enable Horizon egress layer and verify external link hover shows Horizon metadata without fabricating 0us/0.0%.
+  await page.evaluate(() => {
+    const {events} = window.__SR_WORLD_TRANSPORT__
+    events.get("god_view:set_topology_layers")({layers: {horizon_egress: true}})
+    events.get("god_view:horizon_egress_data")({
+      max_hops: 1,
+      truncated: false,
+      egress_devices: [
+        {id: "invented-device-a", kind: "Device", label: "Synthetic access", if_name: "et-0/0/0", egress_source: "bmp", port_speed_mbps: 10000},
+      ],
+      external_nodes: [
+        {id: "asn:64512", kind: "ASN", asn: 64512, label: "Example Transit", health: "down", port_speed_mbps: 10000},
+      ],
+      edges: [
+        {
+          src_id: "invented-device-a",
+          dst_id: "asn:64512",
+          kind: "EGRESSES_TO",
+          if_name: "et-0/0/0",
+          egress_source: "bmp",
+          egress_primary: true,
+          port_speed_mbps: 10000,
+          health: "down",
+          avg_rtt_us: null,
+          loss_pct: null,
+        },
+      ],
+    })
+    window.__SR_WORLD_TRANSPORT__.renderer.setView({target: [256, 256, 0], zoom: 0})
+  })
+
+  await expect.poll(() => page.evaluate(async () => {
+    const {deck} = window.__SR_WORLD_TRANSPORT__.renderer
+    const [x, y] = deck.getViewports()[0].project([316, 312, 0])
+    const hit = await deck.pickObjectAsync({x, y, radius: 6})
+    const source = hit?.sourceLayer || hit?.layer
+    return (hit?.object || (hit?.picked && source?.props.data.resolve?.(hit.index)))?.id ?? null
+  })).toBe("invented-egress")
+
+  const egressMidpoint = await projectWorld([316, 312, 0])
+  await page.mouse.move(egressMidpoint.x, egressMidpoint.y)
+  await expect(tooltip).toBeVisible()
+  await expect(tooltip).toContainText("AS64512 · Example Transit")
+  await expect(tooltip).toContainText("Internet Egress")
+  await expect(tooltip).toContainText("10 Gbps")
+  await expect(tooltip).toContainText("et-0/0/0")
+  await expect(tooltip).toContainText("bmp (primary)")
+  await expect(tooltip).toContainText("down")
+  await expect(tooltip).not.toContainText("0us")
+  await expect(tooltip).not.toContainText("0.0%")
+  await page.screenshot({path: testInfo.outputPath("atlas-external-egress-hover-tooltip.png"), fullPage: false})
+
+  await page.evaluate(() => window.__SR_WORLD_TRANSPORT__.renderer.destroy())
+  await page.unrouteAll({behavior: "wait"})
+  expect(errors).toEqual([])
+})
+
 // Half the length, in CSS pixels, of the route sampled around the camera target.
 const FLOW_REACH = 200
 // At zoom 6 a tile is 8 world units and its grid step is that over 65535.
