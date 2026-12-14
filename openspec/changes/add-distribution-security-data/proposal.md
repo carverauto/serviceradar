@@ -1,4 +1,4 @@
-# Change: Confirm vulnerable packages on every major distribution, Windows and macOS
+# Change: Confirm vulnerable packages and application libraries on every major distribution, Windows and macOS
 
 ## Why
 
@@ -12,6 +12,10 @@ is fixed. Ubuntu is the only distribution whose list is loaded, so a Debian,
 RHEL, AlmaLinux, Rocky, SUSE or Alpine host always shows 0 confirmed
 vulnerabilities and a long list of unverified candidates. Windows and macOS
 hosts get no check at all.
+
+Application libraries are not even listed. The scan reads only the package
+databases of the operating system, so a vulnerable Log4j inside a Java
+application is neither in the inventory nor reported.
 
 A feed that never finishes a run is also silent today, and the empty result
 reads as good news.
@@ -28,18 +32,24 @@ affected, and 1,056 are real.
   openSUSE, Azure Linux and Alpine. Ubuntu keeps its present feed.
 - Load Microsoft's monthly security updates, and have the Windows agent report
   the installed Windows build.
-- Have the macOS agent report the macOS version, Homebrew packages and installed
-  applications, and decide them with the NVD data that is already loaded.
+- Load the list of CVEs that each macOS version fixed, and have the macOS agent
+  report the macOS version, Homebrew packages and installed applications.
+  Homebrew packages, applications and third-party Windows programs are checked
+  only when the operator has configured the NVD feed.
+- Have the agent report installed application libraries (Python, Node.js, Java,
+  Go, Rust, Ruby, .NET, PHP, Erlang, Elixir, Haskell, Julia and R), and load the
+  OSV data of their ecosystems.
 - Store one compact record per package and release that holds all its CVEs,
   instead of one row per CVE.
-- Decide each installed package with its own distribution's data and version
-  ordering (dpkg, rpm, apk, Windows build).
+- Decide each installed package with the data of its own distribution or
+  ecosystem, and with that source's version ordering.
 - Show every vulnerable package as confirmed. A distribution's low rating
   changes only the severity.
 - Check the running Linux kernel with the distribution's data, and say when a
-  fixed kernel is installed but the host has not restarted.
+  fixed kernel is installed but the host has not restarted. Load the OSV `Linux`
+  ecosystem for kernels that no package provides.
 - Say on the Software tab, in one sentence, when no usable security data exists
-  for the host's system, instead of "No confirmed vulnerabilities."
+  for something on the host, instead of "No confirmed vulnerabilities."
 - Report a feed that has not completed a run in time as overdue.
 
 Oracle Linux, Amazon Linux and Fedora publish their data in other formats and
@@ -56,4 +66,5 @@ come last. Until then their hosts say that no security data exists.
   chart's default egress allowlist
 - Depends on: the dpkg source identity fix, which treats an omitted `Source`
   version as the installed version
-- Storage: under 100 MB for all Linux feeds together (design D2)
+- Storage: under 100 MB for all Linux distribution feeds together (design D2);
+  the application ecosystems are measured in task 10.1

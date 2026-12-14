@@ -5,8 +5,11 @@
 The endpoint vulnerability matcher SHALL decide a distribution package with
 fresh security data of the same distribution and release, and SHALL compare
 versions with that distribution's ordering. One distribution's data SHALL NOT
-decide for another distribution's packages. A CVE that the source does not list
-for the package SHALL remain unknown.
+decide for another distribution's packages, with two exceptions: Red Hat's data
+SHALL decide for CentOS Linux 6 to 8, and Ubuntu's data SHALL decide for a
+Proxmox VE kernel whose package changelog names the Ubuntu kernel version it is
+built from. A CVE that the source does not list for the package SHALL remain
+unknown.
 
 #### Scenario: Installed version is below the fix
 
@@ -36,7 +39,7 @@ for the package SHALL remain unknown.
 
 #### Scenario: Kernel headers are not a kernel
 
-- **GIVEN** a host with `linux-libc-dev` and a `linux-image` package installed
+- **GIVEN** a host with `linux-libc-dev` installed that runs the kernel of an installed `linux-image` package
 - **AND** Debian data for source `linux`
 - **WHEN** matching runs
 - **THEN** the data SHALL apply to the `linux-image` package
@@ -62,6 +65,18 @@ for the package SHALL remain unknown.
 - **WHEN** matching runs
 - **THEN** that fix SHALL neither confirm nor rule out the installed package
 
+#### Scenario: CentOS Stream has no data
+
+- **GIVEN** a CentOS Stream 9 package and Red Hat data for the same package name
+- **WHEN** matching runs
+- **THEN** the Red Hat data SHALL neither confirm nor rule out the package
+
+#### Scenario: Azure Linux fix has no distribution tag
+
+- **GIVEN** an installed Azure Linux 3 package at `1.2-3.azl3` and a fixed version `1.2-3`
+- **WHEN** matching runs
+- **THEN** the assessment SHALL have disposition `fixed`
+
 #### Scenario: Windows build is below the fixed build
 
 - **GIVEN** a Windows host that reports a build below the fixed build Microsoft lists for its product
@@ -71,9 +86,10 @@ for the package SHALL remain unknown.
 ### Requirement: The Running Linux Kernel Is Checked
 
 The Linux agent SHALL report the running kernel release. The matcher SHALL
-attach kernel vulnerabilities to the kernel image that is running, and SHALL
-decide a distribution kernel with the distribution's data and not with
-kernel.org version ranges.
+report kernel vulnerabilities for the running kernel only, or for the newest
+installed one when the running kernel is not known. It SHALL decide a
+distribution kernel with the distribution's data. It SHALL use the OSV `Linux`
+version ranges only for a kernel release that no installed package provides.
 
 #### Scenario: Running kernel is vulnerable
 
@@ -92,8 +108,39 @@ kernel.org version ranges.
 
 - **GIVEN** a host that runs a fixed kernel and still has a vulnerable kernel image installed
 - **WHEN** matching runs
-- **THEN** the old image SHALL be reported as installed but not running
-- **AND** it SHALL NOT raise the host's risk
+- **THEN** the old image SHALL NOT be reported
+
+#### Scenario: Running kernel is not known
+
+- **GIVEN** a host with two installed kernel images that does not report its running kernel
+- **WHEN** matching runs
+- **THEN** only the newest installed image SHALL be checked
+
+#### Scenario: Kernel file belongs to a package
+
+- **GIVEN** a kernel file in `/boot` whose release an installed package provides
+- **WHEN** matching runs
+- **THEN** the file SHALL NOT be matched with the OSV `Linux` ranges
+
+#### Scenario: Kernel without a package
+
+- **GIVEN** a host that runs a kernel release that no installed package provides
+- **AND** an OSV `Linux` range that contains its version
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected`
+
+#### Scenario: Proxmox VE kernel
+
+- **GIVEN** a Proxmox VE host that runs a kernel whose package changelog names its Ubuntu base version
+- **AND** fresh Ubuntu data with a fixed version above that base version
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected`
+
+#### Scenario: Proxmox VE kernel without a base version
+
+- **GIVEN** a Proxmox VE kernel whose Ubuntu base version is not known
+- **WHEN** matching runs
+- **THEN** Ubuntu data SHALL neither confirm nor rule out the kernel
 
 #### Scenario: Upstream range covers a distribution kernel
 
@@ -105,28 +152,80 @@ kernel.org version ranges.
 ### Requirement: macOS Hosts Are Checked
 
 The macOS agent SHALL report the macOS version, Homebrew packages and installed
-applications. The matcher SHALL decide the macOS version with the NVD version
-range for the installed major version.
+applications. The matcher SHALL decide the macOS version with the SOFA feed, by
+comparing it with the versions that fixed a CVE in the installed major version.
+Homebrew packages and applications SHALL be decided with NVD, and only when the
+scanner's product mapping names their NVD product.
 
 #### Scenario: macOS is behind on updates
 
 - **GIVEN** a host on macOS 26.4
-- **AND** a CVE whose NVD range for macOS is from 26.0 up to but excluding 26.5
+- **AND** a CVE that the SOFA feed lists as fixed in macOS 26.5
 - **WHEN** matching runs
 - **THEN** the assessment SHALL be confirmed with disposition `affected` and fixed version 26.5
 
-#### Scenario: Range belongs to another major version
+#### Scenario: Fix belongs to another major version
 
 - **GIVEN** a host on macOS 26.5
-- **AND** a CVE with the ranges 15.0 to 15.8, 26.0 to 26.5 and 27.0 to 27.1, each excluding its upper bound
+- **AND** a CVE that was fixed in macOS 15.8, 26.5 and 27.1
 - **WHEN** matching runs
 - **THEN** the host SHALL NOT be reported as affected
 
+### Requirement: Application Libraries Are Reported And Checked
+
+The agent SHALL report the application libraries that are installed or deployed
+on a host, with the paths where they were found. Readers for lock files and
+manifests of source checkouts SHALL be off by default, except for ecosystems
+where a deployment has no other record. An operator SHALL be able to add any
+scanner reader by name. The matcher SHALL decide a library with the data of its
+ecosystem and that ecosystem's version ordering.
+
+#### Scenario: Vulnerable library in a nested archive
+
+- **GIVEN** a Java application archive that contains a library archive with a vulnerable version
+- **WHEN** the host is scanned and matching runs
+- **THEN** the library SHALL be listed with its path
+- **AND** the assessment SHALL be confirmed with disposition `affected`
+
+#### Scenario: Source checkout
+
+- **GIVEN** a directory with a `package-lock.json` and no installed modules
+- **WHEN** the host is scanned with the default readers
+- **THEN** the packages named in the lock file SHALL NOT be reported
+
+#### Scenario: Several copies of one library
+
+- **GIVEN** a host with a vulnerable and a fixed version of the same library
+- **WHEN** matching runs
+- **THEN** there SHALL be one confirmed finding for the library and the advisory
+- **AND** it SHALL name the vulnerable version and its paths, and not the fixed copy
+
+#### Scenario: Library installed by the distribution
+
+- **GIVEN** a Python library whose files belong to a Debian package
+- **WHEN** the host is scanned
+- **THEN** the library SHALL NOT be reported as an application library
+- **AND** the Debian package SHALL be decided with Debian's data
+
+#### Scenario: Malicious package
+
+- **GIVEN** an installed npm package version that a MAL advisory names
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed under the MAL identifier with severity critical
+
+#### Scenario: Scan reaches a limit
+
+- **GIVEN** a host with existing findings
+- **WHEN** a scan reaches the package limit or the timeout
+- **THEN** the scan SHALL be reported as partial
+- **AND** no finding SHALL be resolved because of that scan
+
 ### Requirement: Vulnerable Packages Are Confirmed Whatever Their Rating
 
-The system SHALL list every installed package that the distribution's fresh
-security data says is vulnerable as a confirmed vulnerability. A distribution's
-rating SHALL change only the severity.
+The system SHALL list every installed package or library that the fresh security
+data of its distribution or ecosystem says is vulnerable as a confirmed
+vulnerability. Kernel packages SHALL follow the requirement for the running
+kernel. A source's rating SHALL change only the severity.
 
 #### Scenario: Debian rates an issue unimportant
 
@@ -138,8 +237,10 @@ rating SHALL change only the severity.
 ### Requirement: Missing Security Data Is Not Reported As A Clean Host
 
 The Software tab SHALL NOT say that a host has no confirmed vulnerabilities
-when a distribution found on the host has no complete and fresh security data.
-It SHALL state the reason instead.
+when a distribution, operating system or application ecosystem found on the host
+has no complete and fresh security data. It SHALL state the reason for each of
+them instead. A viewer SHALL receive only the name of the system and its state,
+and the read policy of feed definitions SHALL NOT change.
 
 #### Scenario: No security data for the distribution
 
@@ -153,8 +254,22 @@ It SHALL state the reason instead.
 - **WHEN** an operator opens the Software tab
 - **THEN** the confirmed section SHALL say that the security data has not finished loading
 
+#### Scenario: NVD feed is not configured
+
+- **GIVEN** a Mac without confirmed findings that has Homebrew packages
+- **AND** the NVD feed is turned off
+- **WHEN** an operator opens the Software tab
+- **THEN** the confirmed section SHALL say that the security data for Homebrew packages, which comes from the NVD feed, is turned off
+
+#### Scenario: Viewer cannot read feed definitions
+
+- **GIVEN** a user who can view the device but cannot manage integrations
+- **WHEN** the user opens the Software tab
+- **THEN** the confirmed section SHALL show the same text as for an operator
+- **AND** the feed's address, credential reference, options and last error SHALL NOT be disclosed
+
 #### Scenario: Host is clean
 
-- **GIVEN** a host without confirmed findings and fresh security data for every distribution on it
+- **GIVEN** a host without confirmed findings and fresh security data for every distribution, operating system and application ecosystem on it
 - **WHEN** an operator opens the Software tab
 - **THEN** the confirmed section SHALL say that there are no confirmed vulnerabilities

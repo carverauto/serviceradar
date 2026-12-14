@@ -1,17 +1,26 @@
 ## ADDED Requirements
 
-### Requirement: Distribution Security Data Is Loaded By Default
+### Requirement: Security Data Is Loaded By Default
 
-The system SHALL load the security data published for Debian, RHEL, AlmaLinux,
-Rocky Linux, SUSE, openSUSE, Azure Linux, Alpine and Windows with built-in feeds
-that need no credential and are enabled by default. It SHALL store one record
-per feed, namespace, release and package name, holding the status and fixed
-version of each CVE. An entry without a CVE identifier SHALL be skipped and
-counted.
+The system SHALL load the following security data with built-in feeds that need
+no credential and are enabled by default:
+
+- the data published for Debian, RHEL, AlmaLinux, Rocky Linux, SUSE, openSUSE,
+  Azure Linux, Alpine and Windows;
+- the SOFA feed for macOS;
+- the OSV `Linux` ecosystem for kernels that no package provides;
+- the OSV ecosystems PyPI, npm, Maven, Go, crates.io, RubyGems, Packagist, NuGet,
+  Hex, Pub, SwiftURL, Hackage, CRAN, Julia and VSCode.
+
+It SHALL store one record per feed, namespace, release and package name, holding
+one entry per CVE with its status and version information. An application
+ecosystem SHALL be its own namespace without a release. A distribution advisory
+without a CVE identifier SHALL be skipped and counted. An application advisory
+without one SHALL be kept under its own identifier.
 
 #### Scenario: Operator disabled a feed
 
-- **GIVEN** an operator disabled a built-in distribution feed
+- **GIVEN** an operator disabled a built-in feed
 - **WHEN** the platform restarts or is upgraded
 - **THEN** the feed SHALL stay disabled
 
@@ -27,6 +36,31 @@ counted.
 - **WHEN** a later complete export no longer lists that CVE for the package
 - **THEN** the record SHALL no longer contain it
 
+#### Scenario: Release is missing from an export
+
+- **GIVEN** stored records for a release
+- **WHEN** a later complete export does not list that release
+- **THEN** its records SHALL be kept
+- **AND** they SHALL stay in use while the feed completes
+
+#### Scenario: Application advisory has no CVE
+
+- **GIVEN** a PyPI advisory that has a GHSA identifier and no CVE
+- **WHEN** the feed runs
+- **THEN** the package's record SHALL contain an entry with the GHSA identifier
+
+#### Scenario: Two fixes for one CVE
+
+- **GIVEN** a Red Hat export with a general fix and an extended support fix for the same package, major release and CVE
+- **WHEN** the feed runs
+- **THEN** the record SHALL contain one entry for that CVE with both ranges
+
+#### Scenario: Changed record reaches its devices
+
+- **GIVEN** a device with an installed package that does not name a source package
+- **WHEN** a load changes the record that decides for that package
+- **THEN** the device SHALL be queued for matching in the same transaction
+
 #### Scenario: Run is cut off
 
 - **GIVEN** a complete load of an export
@@ -35,10 +69,23 @@ counted.
 
 #### Scenario: Export has an unexpected shape
 
-- **GIVEN** an export that contains an unknown status, lacks a required field, or yields at least 10% fewer records than the last complete load
+- **GIVEN** an export that contains an unknown status or lacks a required field
 - **WHEN** the feed runs
 - **THEN** the run SHALL fail with the reason
 - **AND** the last complete data SHALL stay in use
+
+#### Scenario: Release shrinks
+
+- **GIVEN** a stored release with 5,000 packages
+- **WHEN** an export lists that release with 4,400 packages
+- **THEN** the run SHALL fail, because more than the larger of 100 packages and 10% is missing
+- **AND** the last complete data SHALL stay in use
+
+#### Scenario: Operator accepts a smaller release
+
+- **GIVEN** a run that failed because a release shrank
+- **WHEN** the operator runs the feed with the override for a contracted snapshot
+- **THEN** the smaller release SHALL be loaded
 
 ### Requirement: Overdue Advisory Feeds Are Reported
 
@@ -66,3 +113,54 @@ record one event when a feed becomes overdue and one when it completes again.
 - **GIVEN** an operator disabled a feed
 - **WHEN** feed health is evaluated
 - **THEN** the feed SHALL NOT be reported as overdue
+
+## MODIFIED Requirements
+
+### Requirement: Ubuntu OSV Advisories Retain Distro-Native Package Semantics
+
+The system SHALL acquire the public Ubuntu OSV tree and Ubuntu VEX tree as one
+validator-pinned atomic Canonical publication pair and normalize
+CVE aliases, Ubuntu ecosystem and release, source package identity, binary
+package mappings, architecture/scope, explicit affected versions, ecosystem
+ranges, fixed versions, publication timestamps, references, and provenance into
+provider-neutral package assertions that reference shared immutable normalized
+product sets. The system SHALL emit one OSV assertion per affected entry rather
+than one assertion per binary or affected version.
+
+#### Scenario: Source package expands to affected binaries
+
+- **GIVEN** an Ubuntu OSV affected entry names source package `curl` and lists `curl`, `libcurl3t64-gnutls`, and `libcurl4t64` binaries
+- **WHEN** the record is normalized
+- **THEN** one assertion SHALL retain the scalar OSV affected-version and fixed-range semantics
+- **AND** its referenced global product set SHALL retain the shared source identity and every exact binary name-version pair
+
+#### Scenario: Withdrawn OSV loses affected authority
+
+- **GIVEN** a valid Ubuntu OSV document is marked withdrawn
+- **WHEN** the document is normalized in a complete paired generation
+- **THEN** its advisory source presence and withdrawal provenance SHALL remain queryable
+- **AND** it SHALL produce zero current OSV affected assertions regardless of stale affected or binary fields in the document
+
+#### Scenario: Full Ubuntu version is compared natively
+
+- **GIVEN** an Ubuntu assertion with a fixed dpkg version and an installed Ubuntu package version
+- **WHEN** applicability is evaluated
+- **THEN** comparison SHALL use the full Debian version algorithm including epoch, upstream version, Debian revision, digit runs, and tilde ordering
+- **AND** it SHALL NOT use semantic versioning, lexical ordering, or an upstream-only version
+
+#### Scenario: Same upstream package on another distro is isolated
+
+- **GIVEN** an Ubuntu assertion for a package and release
+- **AND** an installed package has Debian or another namespace/release identity
+- **WHEN** applicability is evaluated
+- **THEN** the Ubuntu assertion SHALL be out of scope
+- **AND** it SHALL neither confirm nor suppress the other distro's package
+- **AND** the only exception SHALL be a Proxmox VE kernel package whose changelog names the Ubuntu kernel version it is built from, which SHALL be evaluated as that Ubuntu kernel version
+
+#### Scenario: Atomic Ubuntu feed runs without credentials
+
+- **GIVEN** the Ubuntu OSV+VEX feed is enabled and its staging volume and egress are available
+- **WHEN** its core schedule or Run now action fires
+- **THEN** core SHALL acquire, validate, parse, and load both public evidence trees without an agent assignment or provider credential
+- **AND** neither evidence tree SHALL become authoritative unless both complete in the same generation
+- **AND** feed status SHALL report generation, per-tree counts and validation, last success, and failure details through the existing feed-management surface
