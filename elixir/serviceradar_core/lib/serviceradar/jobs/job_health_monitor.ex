@@ -23,6 +23,7 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
   alias ServiceRadar.Jobs.JobHealth
   alias ServiceRadar.Jobs.JobSchedule
   alias ServiceRadar.Jobs.ScheduleHealthCheck
+  alias ServiceRadar.Repo
 
   require Logger
 
@@ -163,26 +164,30 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
         entry
       end
 
-    with :ok <- attempt("record completed jobs", fn -> record_completed(completed) end),
-         :ok <-
-           attempt("record interrupted jobs", fn -> record_interrupted(state.interrupted) end) do
-      %{state | interrupted: %{}}
-    else
-      :error ->
-        Enum.each(completed, &:ets.insert_new(state.completed, &1))
-        state
+    if attempt("record completed jobs", fn -> record_completed(completed) end) == :error do
+      Enum.each(completed, &:ets.insert_new(state.completed, &1))
+    end
+
+    case attempt("record interrupted jobs", fn -> record_interrupted(state.interrupted) end) do
+      :ok -> %{state | interrupted: %{}}
+      :error -> state
     end
   end
 
   defp record_completed(completed) when completed == %{}, do: :ok
   defp record_completed(completed), do: JobHealth.completed(completed)
 
-  defp record_interrupted(interrupted) do
-    for {worker, {count, reason}} <- Enum.sort(interrupted) do
-      JobHealth.interrupted(worker, count, reason)
-    end
+  defp record_interrupted(interrupted) when interrupted == %{}, do: :ok
 
-    :ok
+  defp record_interrupted(interrupted) do
+    {:ok, :ok} =
+      Repo.transaction(fn ->
+        for {worker, {count, reason}} <- Enum.sort(interrupted) do
+          JobHealth.interrupted(worker, count, reason)
+        end
+
+        :ok
+      end)
   end
 
   defp check_schedules do

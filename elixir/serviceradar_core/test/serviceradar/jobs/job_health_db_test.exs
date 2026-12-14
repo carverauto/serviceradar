@@ -88,6 +88,15 @@ defmodule ServiceRadar.Jobs.JobHealthDbTest do
     assert events(name) == ["background_job_overdue_start"]
   end
 
+  test "the start of a server without a crontab does not postpone the jobs of others", %{
+    name: name
+  } do
+    :ok = JobHealth.expect(%{name => @every_five_minutes}, @start)
+    :ok = JobHealth.expect(%{}, at(29))
+    :ok = JobHealth.evaluate([name], at(31))
+    assert events(name) == ["background_job_overdue_start"]
+  end
+
   test "a self-scheduling job is expected from the next run it inserted" do
     name = Oban.Worker.to_string(StatefulAlertCleanupWorker)
     Repo.delete_all(from(j in Job, where: j.worker == ^name))
@@ -185,6 +194,33 @@ defmodule ServiceRadar.Jobs.JobHealthDbTest do
     send(JobHealthMonitor, :check)
     :sys.get_state(JobHealthMonitor, 60_000)
     assert List.last(events("job schedule #{key}")) == "background_job_overdue_end"
+  end
+
+  test "interruptions that cannot be recorded are counted once, and completions are kept", %{
+    name: name
+  } do
+    start_supervised!({JobHealthMonitor, oban: [repo: Repo, prefix: "platform", plugins: []]})
+    completed = Oban.Worker.to_string(CronWorker)
+    Repo.insert!(%JobHealth{name: completed, schedule: "self"})
+
+    Repo.insert!(CronWorker.new(%{}))
+    Oban.drain_queue(queue: :job_health_test)
+    JobHealthMonitor.interrupted("#{name}.1", "timed out")
+    # PostgreSQL does not store this character.
+    JobHealthMonitor.interrupted("#{name}.2", "\0")
+    send(JobHealthMonitor, :record)
+    :sys.get_state(JobHealthMonitor, 60_000)
+
+    assert %JobHealth{last_completed_at: %DateTime{} = completed_at} =
+             Repo.get!(JobHealth, completed)
+
+    JobHealthMonitor.interrupted("#{name}.2", "timed out")
+    send(JobHealthMonitor, :record)
+    :sys.get_state(JobHealthMonitor, 60_000)
+
+    assert %JobHealth{interruptions: 1} = Repo.get!(JobHealth, "#{name}.1")
+    assert %JobHealth{interruptions: 2} = Repo.get!(JobHealth, "#{name}.2")
+    assert %JobHealth{last_completed_at: ^completed_at} = Repo.get!(JobHealth, completed)
   end
 
   defp at(minutes), do: DateTime.shift(~U[2031-01-01 00:00:00.000000Z], minute: minutes)

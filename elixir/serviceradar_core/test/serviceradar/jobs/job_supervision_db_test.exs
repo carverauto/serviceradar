@@ -10,6 +10,8 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
 
   alias Oban.Job
   alias ServiceRadar.Inventory.AgentLinkRepairWorker
+  alias ServiceRadar.Inventory.BumblebeeCatalogRefreshWorker
+  alias ServiceRadar.Inventory.BumblebeeCatalogScheduler
   alias ServiceRadar.Jobs.JobHealth
   alias ServiceRadar.Jobs.JobHealthMonitor
   alias ServiceRadar.Jobs.JobSupervisionDbTest
@@ -155,19 +157,36 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
   end
 
   test "a self-scheduling job whose last run was discarded is scheduled again" do
-    worker = Oban.Worker.to_string(StatefulAlertCleanupWorker)
-    jobs = from(j in Job, where: j.worker == ^worker)
-    pending = from(j in jobs, where: j.state in ["available", "scheduled"])
-    Repo.delete_all(jobs)
+    config = Application.get_env(:serviceradar_core, BumblebeeCatalogRefreshWorker, [])
 
-    keeper = start_supervised!(SelfScheduledJobKeeper)
-    assert eventually(fn -> Repo.exists?(pending) end)
+    on_exit(fn ->
+      Application.put_env(:serviceradar_core, BumblebeeCatalogRefreshWorker, config)
+    end)
 
-    Repo.update_all(jobs, set: [state: "discarded", discarded_at: DateTime.utc_now()])
+    Application.put_env(
+      :serviceradar_core,
+      BumblebeeCatalogRefreshWorker,
+      Keyword.put(config, :enabled, true)
+    )
 
-    # The next of its regular checks.
-    send(keeper, :ensure_jobs)
-    assert eventually(fn -> Repo.exists?(pending) end)
+    for {scheduler, worker} <- [
+          {SelfScheduledJobKeeper, StatefulAlertCleanupWorker},
+          {BumblebeeCatalogScheduler, BumblebeeCatalogRefreshWorker}
+        ] do
+      name = Oban.Worker.to_string(worker)
+      jobs = from(j in Job, where: j.worker == ^name)
+      pending = from(j in jobs, where: j.state in ["available", "scheduled"])
+      Repo.delete_all(jobs)
+
+      keeper = start_supervised!(scheduler)
+      assert eventually(fn -> Repo.exists?(pending) end)
+
+      Repo.update_all(jobs, set: [state: "discarded", discarded_at: DateTime.utc_now()])
+
+      # The next of its regular checks.
+      send(keeper, :ensure_jobs)
+      assert eventually(fn -> Repo.exists?(pending) end)
+    end
   end
 
   test "a run inserts its next run while it is itself executing" do

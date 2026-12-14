@@ -240,6 +240,12 @@ defmodule ServiceRadar.Observability.ThreatIntelWorkerIngestorDBTest do
 
     assert :ok = NetflowSecurityRefreshWorker.perform(%Oban.Job{args: %{}})
 
+    assert [["scheduled", %{"self_scheduled_in" => 86_400}]] =
+             query!(
+               "SELECT state::text, meta FROM platform.oban_jobs WHERE worker = $1",
+               [Oban.Worker.to_string(NetflowSecurityRefreshWorker)]
+             ).rows
+
     assert [[true, 1, 5, ["alienvault_otx"]]] =
              query!(
                """

@@ -63,6 +63,7 @@ defmodule ServiceRadar.Jobs.SelfSchedulingWorkerUniquenessTest do
     ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker,
     ServiceRadar.Observability.NetflowOuiDatasetRefreshWorker,
     ServiceRadar.Observability.NetflowProviderDatasetRefreshWorker,
+    ServiceRadar.Observability.NetflowSecurityRefreshWorker,
     ServiceRadar.Observability.StatefulAlertCleanupWorker,
     ServiceRadar.Observability.ThreatIntelFeedRefreshWorker,
     ServiceRadar.Plugins.AddonProfileReconcileWorker,

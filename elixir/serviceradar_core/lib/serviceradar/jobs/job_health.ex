@@ -78,10 +78,15 @@ defmodule ServiceRadar.Jobs.JobHealth do
 
   Called when a server starts. Jobs that are already known get the time of one
   run before they can become overdue, because they may not have run during an
-  outage.
+  outage. A server without a crontab inserts no recurring jobs, so its start
+  changes nothing.
   """
   @spec expect(crontab(), DateTime.t()) :: :ok
-  def expect(crontab, now \\ DateTime.utc_now()) do
+  def expect(crontab, now \\ DateTime.utc_now())
+
+  def expect(crontab, _now) when crontab == %{}, do: :ok
+
+  def expect(crontab, now) do
     rows =
       for {name, cron} <- Enum.sort(crontab), expectation = from_cron(name, cron, now) do
         Map.put(expectation, :name, name)
