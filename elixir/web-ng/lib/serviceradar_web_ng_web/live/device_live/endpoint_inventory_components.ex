@@ -4,19 +4,41 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings
-  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryMatchGroups
 
   @stale_scan_seconds 26 * 60 * 60
 
+  # The lists of the device's vulnerabilities. `column` is what the last column of
+  # each says about a CVE.
+  @vulnerability_views [
+    %{
+      key: :fixable,
+      title: "Fix available",
+      column: "Fixed in",
+      empty: "No confirmed vulnerability that an update fixes."
+    },
+    %{
+      key: :unfixed,
+      title: "No fix yet",
+      column: "Fixed in",
+      empty: "No confirmed vulnerability without a fix."
+    },
+    %{
+      key: :candidates,
+      title: "Unverified",
+      column: "Why it is not confirmed",
+      empty: "No unverified vulnerabilities."
+    },
+    %{key: :history, title: "History", column: "Outcome", empty: "No earlier vulnerabilities."}
+  ]
+
   attr(:scan, :any, default: nil)
-  attr(:scans, :list, default: [])
   attr(:packages, :list, default: [])
   attr(:package_total, :integer, default: 0)
   attr(:package_page, :integer, default: 1)
-  attr(:package_page_size, :integer, default: 100)
+  attr(:package_page_size, :integer, default: 20)
   attr(:stored_package_count, :integer, default: 0)
   attr(:artifacts, :list, default: [])
-  attr(:vulnerability_assessments, :any, default: %{})
+  attr(:vulnerabilities, :map, required: true)
   attr(:cpe_catalog_current, :boolean, default: true)
   attr(:error, :string, default: nil)
   attr(:loading, :boolean, default: false)
@@ -37,7 +59,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
 
   def endpoint_inventory_section(assigns) do
     page_packages = assigns.packages || []
-    page_size = max(assigns.package_page_size || 100, 1)
+    page_size = max(assigns.package_page_size || 20, 1)
     total = assigns.package_total || length(page_packages)
     stored_total = assigns.stored_package_count || total
     page = max(assigns.package_page || 1, 1)
@@ -57,7 +79,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
       |> assign(:total_pages, total_pages)
       |> assign(:first_row, first_row)
       |> assign(:last_row, last_row)
-      |> assign(:scan_count, length(assigns.scans || []))
       |> assign(:risk_score, device_value(assigns.device_row, "risk_score"))
       |> assign(:risk_level, device_value(assigns.device_row, "risk_level"))
       |> assign(
@@ -74,7 +95,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         <div>
           <h2 class="text-sm font-semibold text-sr-ink">Endpoint Software</h2>
           <p class="text-xs text-sr-muted">
-            {@stored_package_count} current package rows | {@scan_count} scans
+            {inventory_count(@scan, @stored_package_count)} packages · last scan
+            <.user_time
+              id={"endpoint-inventory-scan-#{record_dom_id(@scan, "scan")}-last-success-summary"}
+              value={field(@scan, :last_successful_scan_at)}
+              timezone={@timezone}
+              style={:compact}
+              fallback={timestamp_fallback(field(@scan, :last_successful_scan_at))}
+            />
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -106,353 +134,50 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         The latest scan reported {inventory_count(@scan, @stored_package_count)} packages, but only {@stored_package_count} current package rows are stored. Check ingest, row retention, and source diagnostics before treating this inventory as complete.
       </div>
 
-      <div class="grid gap-4 p-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-        <div class="space-y-4">
-          <div class="grid grid-cols-2 gap-3">
-            <.summary_stat label="Packages" value={inventory_count(@scan, @stored_package_count)} />
-            <.summary_stat label="Scans" value={@scan_count} />
-            <.summary_stat label="Risk Score" value={risk_score_display(@risk_score)} />
-            <.summary_stat label="Risk Level" value={risk_level_display(@risk_level)} />
-            <.summary_stat label="Managers" value={map_size(manager_counts(@scan))} />
-            <.summary_stat label="Last Success">
-              <.user_time
-                id={"endpoint-inventory-scan-#{record_dom_id(@scan, "scan")}-last-success-summary"}
-                value={field(@scan, :last_successful_scan_at)}
-                timezone={@timezone}
-                style={:compact}
-                fallback={timestamp_fallback(field(@scan, :last_successful_scan_at))}
+      <div class="space-y-4 p-4">
+        <.vulnerability_list
+          vulnerabilities={@vulnerabilities}
+          loading={@loading}
+          timezone={@timezone}
+        />
+
+        <section class="overflow-hidden rounded border border-sr-line">
+          <div class="flex flex-col gap-2 border-b border-sr-line bg-sr-subtle/30 p-3 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h3 class="text-xs font-semibold uppercase text-sr-muted">Packages</h3>
+              <p class="text-xs text-sr-muted">
+                {package_range_label(@first_row, @last_row, @package_total)}
+                <span :if={package_filters_active?(@package_filter_params)}>
+                  (of {@stored_package_count} total)
+                </span>
+              </p>
+            </div>
+            <.form
+              for={@package_filter_form}
+              id="endpoint-inventory-package-filter"
+              phx-change="endpoint_inventory_package_filter"
+              phx-submit="endpoint_inventory_package_filter"
+              class="w-full md:w-72"
+            >
+              <.input
+                field={@package_filter_form[:q]}
+                type="search"
+                placeholder="Search name, version, PURL or CPE"
+                aria-label="Search packages"
+                phx-debounce="300"
+                wrapper_class="grid"
               />
-            </.summary_stat>
-          </div>
-
-          <div class="sr-ui-table-shell">
-            <table class={ui_table_class(size: "sm")}>
-              <tbody>
-                <.scan_row label="State" value={field(@scan, :state)} />
-                <.scan_row label="Coverage" value={field(@scan, :coverage_state)} />
-                <.scan_row label="Agent" value={field(@scan, :agent_id)} mono />
-                <.scan_row label="Collector" value={collector_label(@scan)} />
-                <.scan_row label="Last Scan" mono>
-                  <.user_time
-                    id={"endpoint-inventory-scan-#{record_dom_id(@scan, "scan")}-last-scan-at"}
-                    value={field(@scan, :last_scan_at)}
-                    timezone={@timezone}
-                    style={:full}
-                    fallback={timestamp_fallback(field(@scan, :last_scan_at))}
-                  />
-                </.scan_row>
-                <.scan_row label="Last Success" mono>
-                  <.user_time
-                    id={"endpoint-inventory-scan-#{record_dom_id(@scan, "scan")}-last-successful-scan-at"}
-                    value={field(@scan, :last_successful_scan_at)}
-                    timezone={@timezone}
-                    style={:full}
-                    fallback={timestamp_fallback(field(@scan, :last_successful_scan_at))}
-                  />
-                </.scan_row>
-                <.scan_row label="Last Changed" mono>
-                  <.user_time
-                    id={"endpoint-inventory-scan-#{record_dom_id(@scan, "scan")}-last-changed-scan-at"}
-                    value={field(@scan, :last_changed_scan_at)}
-                    timezone={@timezone}
-                    style={:full}
-                    fallback={timestamp_fallback(field(@scan, :last_changed_scan_at))}
-                  />
-                </.scan_row>
-                <.scan_row label="Upload Reason" value={field(@scan, :upload_reason)} />
-                <.scan_row
-                  label="Unchanged"
-                  value={field(@scan, :unchanged_scan_count) || 0}
-                />
-                <.scan_row
-                  label="Package Hash"
-                  value={truncate_hash(field(@scan, :package_set_hash))}
-                  mono
-                />
-                <.scan_row
-                  label="Artifact Hash"
-                  value={truncate_hash(field(@scan, :artifact_hash))}
-                  mono
-                />
-                <.scan_row
-                  label="Config Hash"
-                  value={truncate_hash(field(@scan, :config_hash))}
-                  mono
-                />
-                <.scan_row
-                  :if={field(@scan, :package_set_hash_mismatch)}
-                  label="Hash Check"
-                  value="Mismatch"
-                />
-              </tbody>
-            </table>
-          </div>
-
-          <div class="rounded border border-sr-line p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h3 class="text-xs font-semibold uppercase text-sr-muted">Source Diagnostics</h3>
-              <div :if={enabled_sources(@scan) != []} class="flex flex-wrap gap-1">
-                <.ui_badge
-                  :for={source <- enabled_sources(@scan)}
-                  size="xs"
-                  variant="outline"
-                >
-                  {source}
-                </.ui_badge>
-              </div>
-            </div>
-
-            <div
-              :if={source_summaries(@scan) == []}
-              class="mt-3 rounded bg-sr-subtle/40 px-3 py-2 text-xs text-sr-muted"
-            >
-              No source diagnostics were reported with this scan.
-            </div>
-
-            <div
-              :if={source_summaries(@scan) != []}
-              class="mt-3 overflow-hidden rounded border border-sr-line"
-            >
-              <table class={ui_table_class(size: "xs")}>
-                <thead>
-                  <tr>
-                    <th>Source</th>
-                    <th>State</th>
-                    <th>Packages</th>
-                    <th>Reason</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr :for={source <- source_summaries(@scan)}>
-                    <td class="font-mono">{field(source, :source) || field(source, :name) || "-"}</td>
-                    <td>
-                      <.ui_badge size="xs" variant={source_state_class(field(source, :state))}>
-                        {field(source, :state) || "unknown"}
-                      </.ui_badge>
-                    </td>
-                    <td class="font-mono">{field(source, :package_count) || 0}</td>
-                    <td class="max-w-52 truncate text-sr-muted">
-                      {field(source, :reason) || field(source, :error) ||
-                        field(source, :skipped_reason) || "-"}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div :if={manager_counts(@scan) != %{}} class="rounded border border-sr-line p-3">
-            <h3 class="text-xs font-semibold uppercase text-sr-muted">Package Managers</h3>
-            <div class="mt-3 flex flex-wrap gap-2">
-              <.ui_badge
-                :for={{manager, count} <- manager_count_entries(@scan)}
-                size="sm"
-                variant="outline"
-                class="gap-1"
-              >
-                <span class="font-mono">{manager}</span>
-                <span>{count}</span>
-              </.ui_badge>
-            </div>
-          </div>
-
-          <div class="rounded border border-sr-line p-3">
-            <div class="mb-3 flex items-center justify-between gap-2">
-              <h3 class="text-xs font-semibold uppercase text-sr-muted">Live Query</h3>
-              <span :if={@command_notice} class="text-xs text-success">{@command_notice}</span>
-            </div>
-
-            <div
-              :if={@command_error}
-              class="mb-3 rounded border border-error/30 bg-error/10 px-3 py-2 text-xs text-error"
-            >
-              {@command_error}
-            </div>
-
-            <.form for={@query_form} phx-submit="endpoint_inventory_query" class="grid gap-2">
-              <div class="grid gap-2 md:grid-cols-2">
-                <.input field={@query_form[:name]} label="Package" placeholder="nginx" />
-                <.input field={@query_form[:package_manager]} label="Manager" placeholder="dpkg" />
-                <.input field={@query_form[:version]} label="Version" />
-                <.input
-                  field={@query_form[:agent_id]}
-                  label="Agent"
-                  placeholder={field(@scan, :agent_id) || "agent id"}
-                />
-              </div>
-              <.input field={@query_form[:purl_canonical]} label="Canonical PURL" />
-              <.input field={@query_form[:cpe]} label="CPE" />
-              <div class="flex flex-wrap items-center gap-2">
-                <.input
-                  field={@query_form[:mode]}
-                  type="select"
-                  label="Mode"
-                  options={[{"Exists", "exists"}, {"Detail", "detail"}]}
-                />
-                <.ui_button
-                  type="submit"
-                  name="action"
-                  value="query"
-                  disabled={@query_running}
-                  size="sm"
-                  variant="primary"
-                >
-                  <.icon name="hero-magnifying-glass" class="h-4 w-4" /> Check
-                </.ui_button>
-                <.ui_button
-                  type="submit"
-                  name="action"
-                  value="force_refresh"
-                  disabled={@force_refresh_running}
-                  size="sm"
-                  variant="outline"
-                >
-                  <.icon name="hero-arrow-path" class="h-4 w-4" /> Refresh
-                </.ui_button>
-              </div>
             </.form>
-
-            <.live_query_result result={@live_query_result} />
           </div>
 
-          <div class="rounded border border-sr-line p-3">
-            <h3 class="mb-3 text-xs font-semibold uppercase text-sr-muted">Cohort Query</h3>
-            <.form for={@cohort_form} phx-submit="endpoint_inventory_cohort_query" class="grid gap-2">
-              <div class="grid gap-2 md:grid-cols-2">
-                <.input field={@cohort_form[:name]} label="Package" placeholder="nginx" />
-                <.input field={@cohort_form[:package_manager]} label="Manager" placeholder="dpkg" />
-                <.input field={@cohort_form[:version]} label="Version" />
-                <.input
-                  field={@cohort_form[:mode]}
-                  type="select"
-                  label="Mode"
-                  options={[{"Count", "count"}, {"Exists", "exists"}, {"Detail", "detail"}]}
-                />
-              </div>
-              <.input field={@cohort_form[:purl_canonical]} label="Canonical PURL" />
-              <.input field={@cohort_form[:cpe]} label="CPE" />
-              <div class="grid gap-2 md:grid-cols-[0.55fr_1fr_auto] md:items-end">
-                <.input
-                  field={@cohort_form[:cohort]}
-                  type="select"
-                  label="Targets"
-                  options={[{"Connected", "connected"}, {"Custom", "custom"}]}
-                />
-                <.input
-                  field={@cohort_form[:agent_ids]}
-                  label="Agents"
-                  placeholder="agent-a, agent-b"
-                />
-                <.ui_button type="submit" disabled={@cohort_running} size="sm" variant="soft">
-                  <.icon name="hero-users" class="h-4 w-4" /> Query
-                </.ui_button>
-              </div>
-            </.form>
-
-            <.cohort_query_result result={@cohort_query_result} />
-          </div>
-
-          <div :if={@artifacts != []} class="overflow-hidden rounded border border-sr-line">
-            <table class={ui_table_class(size: "sm")}>
-              <thead>
-                <tr>
-                  <th>Artifact</th>
-                  <th>Size</th>
-                  <th>Uploaded</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr :for={artifact <- @artifacts}>
-                  <td class="max-w-64 truncate font-mono text-xs">{field(artifact, :object_key)}</td>
-                  <td class="font-mono text-xs">{format_bytes(field(artifact, :size_bytes))}</td>
-                  <td class="font-mono text-xs">
-                    <.user_time
-                      id={"endpoint-inventory-artifact-#{record_dom_id(artifact, "artifact")}-uploaded-at"}
-                      value={field(artifact, :uploaded_at)}
-                      timezone={@timezone}
-                      style={:full}
-                      fallback={timestamp_fallback(field(artifact, :uploaded_at))}
-                    />
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="space-y-4">
-          <.vulnerability_assessments_sections
-            assessment_pages={@vulnerability_assessments}
-            loading={@loading}
-            timezone={@timezone}
-          />
-
-          <div class="overflow-hidden rounded border border-sr-line">
-            <div class="border-b border-sr-line bg-sr-subtle/30 p-3">
-              <div class="flex flex-col gap-1 md:flex-row md:items-center md:justify-between">
-                <div>
-                  <h3 class="text-xs font-semibold uppercase text-sr-muted">
-                    Current Packages
-                  </h3>
-                  <p class="text-xs text-sr-muted">
-                    {package_range_label(@first_row, @last_row, @package_total)}
-                    <span :if={package_filters_active?(@package_filter_params)}>
-                      (of {@stored_package_count} total)
-                    </span>
-                  </p>
-                </div>
-                <.ui_badge
-                  :if={package_filters_active?(@package_filter_params)}
-                  size="sm"
-                  variant="info"
-                >
-                  Filtered
-                </.ui_badge>
-              </div>
-
-              <.form
-                for={@package_filter_form}
-                id="endpoint-inventory-package-filter"
-                phx-change="endpoint_inventory_package_filter"
-                class="mt-3 grid gap-2 md:grid-cols-5"
-              >
-                <.input
-                  field={@package_filter_form[:q]}
-                  label="Package"
-                  placeholder="name, version, coordinate"
-                  phx-debounce="300"
-                />
-                <.input
-                  field={@package_filter_form[:package_manager]}
-                  label="Manager"
-                  placeholder="dpkg"
-                  phx-debounce="300"
-                />
-                <.input
-                  field={@package_filter_form[:version]}
-                  label="Version"
-                  phx-debounce="300"
-                />
-                <.input
-                  field={@package_filter_form[:purl]}
-                  label="PURL"
-                  phx-debounce="300"
-                />
-                <.input
-                  field={@package_filter_form[:cpe]}
-                  label="CPE"
-                  phx-debounce="300"
-                />
-              </.form>
-            </div>
-
+          <div class="overflow-x-auto">
             <table class={ui_table_class(size: "sm")}>
               <thead>
                 <tr>
                   <th>Package</th>
                   <th>Version</th>
                   <th>Manager</th>
-                  <th>Coordinate</th>
+                  <th class="hidden lg:table-cell">Coordinate</th>
                 </tr>
               </thead>
               <tbody>
@@ -463,7 +188,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
                 </tr>
                 <tr :if={@package_total == 0 and @stored_package_count > 0}>
                   <td colspan="4" class="py-6 text-center text-sm text-sr-muted">
-                    No package rows match the current filters.
+                    No packages match the search.
                   </td>
                 </tr>
                 <tr
@@ -473,53 +198,303 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
                   phx-value-ref={field(package, :id)}
                   title="View package details"
                 >
-                  <td class="font-medium">{field(package, :name)}</td>
-                  <td class="font-mono text-xs">{empty_dash(field(package, :version))}</td>
+                  <td class="font-medium wrap-anywhere">{field(package, :name)}</td>
+                  <td class="font-mono text-xs wrap-anywhere">
+                    {empty_dash(field(package, :version))}
+                  </td>
                   <td>
                     <.ui_badge size="sm" variant="outline">
                       {field(package, :package_manager)}
                     </.ui_badge>
                   </td>
-                  <td class="max-w-80 truncate font-mono text-xs">
+                  <td class="hidden max-w-md truncate font-mono text-xs text-sr-muted lg:table-cell">
                     {field(package, :purl_canonical) || field(package, :purl) ||
                       List.first(field(package, :cpes) || []) || "-"}
                   </td>
                 </tr>
               </tbody>
             </table>
+          </div>
 
-            <div
-              :if={@total_pages > 1}
-              class="flex items-center justify-between gap-2 border-t border-sr-line bg-sr-subtle/30 px-3 py-2"
-            >
-              <span class="text-xs text-sr-muted">
-                Page {@current_page} of {@total_pages}
-              </span>
-              <div class={ui_join_class()}>
-                <.ui_button
-                  type="button"
-                  phx-click="endpoint_inventory_package_page"
-                  phx-value-page={@current_page - 1}
-                  disabled={@current_page <= 1}
-                  size="xs"
-                  variant="neutral"
+          <.page_controls
+            page={@current_page}
+            total_pages={@total_pages}
+            event="endpoint_inventory_package_page"
+          />
+        </section>
+
+        <.disclosure id="endpoint-inventory-scan-details" title="Scan details">
+          <div class="grid gap-4 lg:grid-cols-2">
+            <div class="space-y-4">
+              <div class="sr-ui-table-shell">
+                <table class={ui_table_class(size: "sm")}>
+                  <tbody>
+                    <.scan_row label="State" value={field(@scan, :state)} />
+                    <.scan_row label="Coverage" value={field(@scan, :coverage_state)} />
+                    <.scan_row label="Agent" value={field(@scan, :agent_id)} mono />
+                    <.scan_row label="Collector" value={collector_label(@scan)} />
+                    <.scan_row label="Last Scan" mono>
+                      <.user_time
+                        id={"endpoint-inventory-scan-#{record_dom_id(@scan, "scan")}-last-scan-at"}
+                        value={field(@scan, :last_scan_at)}
+                        timezone={@timezone}
+                        style={:full}
+                        fallback={timestamp_fallback(field(@scan, :last_scan_at))}
+                      />
+                    </.scan_row>
+                    <.scan_row label="Last Success" mono>
+                      <.user_time
+                        id={"endpoint-inventory-scan-#{record_dom_id(@scan, "scan")}-last-successful-scan-at"}
+                        value={field(@scan, :last_successful_scan_at)}
+                        timezone={@timezone}
+                        style={:full}
+                        fallback={timestamp_fallback(field(@scan, :last_successful_scan_at))}
+                      />
+                    </.scan_row>
+                    <.scan_row label="Last Changed" mono>
+                      <.user_time
+                        id={"endpoint-inventory-scan-#{record_dom_id(@scan, "scan")}-last-changed-scan-at"}
+                        value={field(@scan, :last_changed_scan_at)}
+                        timezone={@timezone}
+                        style={:full}
+                        fallback={timestamp_fallback(field(@scan, :last_changed_scan_at))}
+                      />
+                    </.scan_row>
+                    <.scan_row label="Upload Reason" value={field(@scan, :upload_reason)} />
+                    <.scan_row
+                      label="Unchanged"
+                      value={field(@scan, :unchanged_scan_count) || 0}
+                    />
+                    <.scan_row
+                      label="Package Hash"
+                      value={truncate_hash(field(@scan, :package_set_hash))}
+                      mono
+                    />
+                    <.scan_row
+                      label="Artifact Hash"
+                      value={truncate_hash(field(@scan, :artifact_hash))}
+                      mono
+                    />
+                    <.scan_row
+                      label="Config Hash"
+                      value={truncate_hash(field(@scan, :config_hash))}
+                      mono
+                    />
+                    <.scan_row
+                      :if={field(@scan, :package_set_hash_mismatch)}
+                      label="Hash Check"
+                      value="Mismatch"
+                    />
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="space-y-4">
+              <div class="rounded border border-sr-line p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="text-xs font-semibold uppercase text-sr-muted">Source Diagnostics</h3>
+                  <div :if={enabled_sources(@scan) != []} class="flex flex-wrap gap-1">
+                    <.ui_badge
+                      :for={source <- enabled_sources(@scan)}
+                      size="xs"
+                      variant="outline"
+                    >
+                      {source}
+                    </.ui_badge>
+                  </div>
+                </div>
+
+                <div
+                  :if={source_summaries(@scan) == []}
+                  class="mt-3 rounded bg-sr-subtle/40 px-3 py-2 text-xs text-sr-muted"
                 >
-                  <.icon name="hero-chevron-left" class="h-3 w-3" /> Prev
-                </.ui_button>
-                <.ui_button
-                  type="button"
-                  phx-click="endpoint_inventory_package_page"
-                  phx-value-page={@current_page + 1}
-                  disabled={@current_page >= @total_pages}
-                  size="xs"
-                  variant="neutral"
+                  No source diagnostics were reported with this scan.
+                </div>
+
+                <div
+                  :if={source_summaries(@scan) != []}
+                  class="mt-3 overflow-hidden rounded border border-sr-line"
                 >
-                  Next <.icon name="hero-chevron-right" class="h-3 w-3" />
-                </.ui_button>
+                  <table class={ui_table_class(size: "xs")}>
+                    <thead>
+                      <tr>
+                        <th>Source</th>
+                        <th>State</th>
+                        <th>Packages</th>
+                        <th>Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr :for={source <- source_summaries(@scan)}>
+                        <td class="font-mono">
+                          {field(source, :source) || field(source, :name) || "-"}
+                        </td>
+                        <td>
+                          <.ui_badge size="xs" variant={source_state_class(field(source, :state))}>
+                            {field(source, :state) || "unknown"}
+                          </.ui_badge>
+                        </td>
+                        <td class="font-mono">{field(source, :package_count) || 0}</td>
+                        <td class="max-w-52 truncate text-sr-muted">
+                          {field(source, :reason) || field(source, :error) ||
+                            field(source, :skipped_reason) || "-"}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div :if={manager_counts(@scan) != %{}} class="rounded border border-sr-line p-3">
+                <h3 class="text-xs font-semibold uppercase text-sr-muted">Package Managers</h3>
+                <div class="mt-3 flex flex-wrap gap-2">
+                  <.ui_badge
+                    :for={{manager, count} <- manager_count_entries(@scan)}
+                    size="sm"
+                    variant="outline"
+                    class="gap-1"
+                  >
+                    <span class="font-mono">{manager}</span>
+                    <span>{count}</span>
+                  </.ui_badge>
+                </div>
+              </div>
+
+              <div :if={@artifacts != []} class="overflow-hidden rounded border border-sr-line">
+                <table class={ui_table_class(size: "sm")}>
+                  <thead>
+                    <tr>
+                      <th>Artifact</th>
+                      <th>Size</th>
+                      <th>Uploaded</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr :for={artifact <- @artifacts}>
+                      <td class="max-w-64 truncate font-mono text-xs">
+                        {field(artifact, :object_key)}
+                      </td>
+                      <td class="font-mono text-xs">{format_bytes(field(artifact, :size_bytes))}</td>
+                      <td class="font-mono text-xs">
+                        <.user_time
+                          id={"endpoint-inventory-artifact-#{record_dom_id(artifact, "artifact")}-uploaded-at"}
+                          value={field(artifact, :uploaded_at)}
+                          timezone={@timezone}
+                          style={:full}
+                          fallback={timestamp_fallback(field(artifact, :uploaded_at))}
+                        />
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
-        </div>
+        </.disclosure>
+
+        <.disclosure id="endpoint-inventory-agent-queries" title="Ask the agents">
+          <div class="grid gap-4 lg:grid-cols-2">
+            <div class="rounded border border-sr-line p-3">
+              <div class="mb-3 flex items-center justify-between gap-2">
+                <h3 class="text-xs font-semibold uppercase text-sr-muted">Live Query</h3>
+                <span :if={@command_notice} class="text-xs text-success">{@command_notice}</span>
+              </div>
+
+              <div
+                :if={@command_error}
+                class="mb-3 rounded border border-error/30 bg-error/10 px-3 py-2 text-xs text-error"
+              >
+                {@command_error}
+              </div>
+
+              <.form for={@query_form} phx-submit="endpoint_inventory_query" class="grid gap-2">
+                <div class="grid gap-2 md:grid-cols-2">
+                  <.input field={@query_form[:name]} label="Package" placeholder="nginx" />
+                  <.input field={@query_form[:package_manager]} label="Manager" placeholder="dpkg" />
+                  <.input field={@query_form[:version]} label="Version" />
+                  <.input
+                    field={@query_form[:agent_id]}
+                    label="Agent"
+                    placeholder={field(@scan, :agent_id) || "agent id"}
+                  />
+                </div>
+                <.input field={@query_form[:purl_canonical]} label="Canonical PURL" />
+                <.input field={@query_form[:cpe]} label="CPE" />
+                <div class="flex flex-wrap items-center gap-2">
+                  <.input
+                    field={@query_form[:mode]}
+                    type="select"
+                    label="Mode"
+                    options={[{"Exists", "exists"}, {"Detail", "detail"}]}
+                  />
+                  <.ui_button
+                    type="submit"
+                    name="action"
+                    value="query"
+                    disabled={@query_running}
+                    size="sm"
+                    variant="primary"
+                  >
+                    <.icon name="hero-magnifying-glass" class="h-4 w-4" /> Check
+                  </.ui_button>
+                  <.ui_button
+                    type="submit"
+                    name="action"
+                    value="force_refresh"
+                    disabled={@force_refresh_running}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <.icon name="hero-arrow-path" class="h-4 w-4" /> Refresh
+                  </.ui_button>
+                </div>
+              </.form>
+
+              <.live_query_result result={@live_query_result} />
+            </div>
+
+            <div class="rounded border border-sr-line p-3">
+              <h3 class="mb-3 text-xs font-semibold uppercase text-sr-muted">Cohort Query</h3>
+              <.form
+                for={@cohort_form}
+                phx-submit="endpoint_inventory_cohort_query"
+                class="grid gap-2"
+              >
+                <div class="grid gap-2 md:grid-cols-2">
+                  <.input field={@cohort_form[:name]} label="Package" placeholder="nginx" />
+                  <.input field={@cohort_form[:package_manager]} label="Manager" placeholder="dpkg" />
+                  <.input field={@cohort_form[:version]} label="Version" />
+                  <.input
+                    field={@cohort_form[:mode]}
+                    type="select"
+                    label="Mode"
+                    options={[{"Count", "count"}, {"Exists", "exists"}, {"Detail", "detail"}]}
+                  />
+                </div>
+                <.input field={@cohort_form[:purl_canonical]} label="Canonical PURL" />
+                <.input field={@cohort_form[:cpe]} label="CPE" />
+                <div class="grid gap-2 md:grid-cols-[0.55fr_1fr_auto] md:items-end">
+                  <.input
+                    field={@cohort_form[:cohort]}
+                    type="select"
+                    label="Targets"
+                    options={[{"Connected", "connected"}, {"Custom", "custom"}]}
+                  />
+                  <.input
+                    field={@cohort_form[:agent_ids]}
+                    label="Agents"
+                    placeholder="agent-a, agent-b"
+                  />
+                  <.ui_button type="submit" disabled={@cohort_running} size="sm" variant="soft">
+                    <.icon name="hero-users" class="h-4 w-4" /> Query
+                  </.ui_button>
+                </div>
+              </.form>
+
+              <.cohort_query_result result={@cohort_query_result} />
+            </div>
+          </div>
+        </.disclosure>
       </div>
     </section>
     """
@@ -689,28 +664,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   end
 
   attr(:show, :boolean, default: false)
-  attr(:group, :any, default: nil)
-  attr(:match, :any, default: nil)
+  attr(:cve, :any, default: nil)
   attr(:timezone, :string, default: "Etc/UTC")
 
   @doc """
-  Detail modal for a consolidated Vulnerability Matches package row.
-  One unique CVE uses the full advisory layout; several CVEs list cards.
+  Detail modal for one CVE: what it is, and the state of each affected package.
   """
   def endpoint_inventory_match_modal(assigns) do
-    group = assigns.group || EndpointInventoryMatchGroups.wrap_match(assigns.match)
-    advisories = (group && group.advisories) || []
-    single? = length(advisories) == 1
-    primary = if single?, do: hd(advisories).primary
+    primary = assigns.cve && assigns.cve.primary
     advisory = match_advisory(primary)
 
     assigns =
       assign(assigns,
-        group: group,
-        advisories: advisories,
-        single?: single?,
         match: primary,
         advisory: advisory,
+        findings: (assigns.cve && assigns.cve.findings) || [],
         links: advisory_links(primary),
         canonical_links: canonical_advisory_links(primary),
         kev_action: kev_required_action(advisory),
@@ -718,36 +686,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         kev_ransomware: kev_ransomware(advisory),
         kev_product: kev_vendor_product(advisory),
         match_note: assessment_explanation(primary),
-        source_label: source_label(group && group.sources)
+        source_label: source_label(assigns.cve && assigns.cve.sources)
       )
 
     ~H"""
     <.ui_modal
-      :if={@show and @group}
+      :if={@show and @cve}
       id="endpoint-inventory-match-modal"
       size="lg"
       on_cancel="endpoint_inventory_close_match"
       data-testid="endpoint-match-modal"
     >
-      <:title>
-        <%= if @single? do %>
-          {field(@match, :cve_id) || field(@match, :advisory_id) || "Advisory"}
-        <% else %>
-          {@group.package_name || "Package"}
-        <% end %>
-      </:title>
+      <:title>{@cve.cve_id || "Advisory"}</:title>
 
-      <p class="text-xs text-sr-muted">
-        {@group.package_name}
-        <span class="font-mono">{@group.installed_version}</span>
-        <span :if={not @single?}>
-          · {@group.advisory_count} {if @group.advisory_count == 1,
-            do: "advisory",
-            else: "advisories"}
-        </span>
-      </p>
+      <p class="text-xs text-sr-muted">{package_count_label(@findings)}</p>
 
-      <div :if={@single? and @canonical_links != []} class="flex flex-wrap gap-x-3 gap-y-1">
+      <div :if={@canonical_links != []} class="flex flex-wrap gap-x-3 gap-y-1">
         <a
           :for={link <- @canonical_links}
           href={link.url}
@@ -760,7 +714,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         </a>
       </div>
 
-      <div :if={@single?} class="flex flex-wrap items-center gap-1">
+      <div class="flex flex-wrap items-center gap-1">
         <.ui_badge size="sm" variant={vulnerability_severity_class(field(@match, :severity))}>
           {vulnerability_severity(@match)}
         </.ui_badge>
@@ -788,17 +742,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         </a>
       </div>
 
-      <div :if={@single?} class="flex flex-wrap gap-1">
-        <.ui_badge :for={feed <- @group.sources} size="xs" variant="ghost">
+      <div class="flex flex-wrap gap-1">
+        <.ui_badge :for={feed <- @cve.sources} size="xs" variant="ghost">
           {feed.provider}{feed_suffix(feed.feed_key)}
         </.ui_badge>
       </div>
 
-      <p :if={@single? and advisory_title(@advisory)} class="text-sm font-medium text-sr-ink">
+      <p :if={advisory_title(@advisory)} class="text-sm font-medium text-sr-ink">
         {advisory_title(@advisory)}
       </p>
 
-      <.ui_alert :if={@single? and @kev_action} variant="warning">
+      <.ui_alert :if={@kev_action} variant="warning">
         <div>
           <div class="font-semibold">CISA required action</div>
           <p class="mt-1 text-sm">{@kev_action}</p>
@@ -810,22 +764,40 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
       </.ui_alert>
 
       <p
-        :if={@single? and advisory_description(@advisory)}
+        :if={advisory_description(@advisory)}
         class="max-h-48 overflow-y-auto whitespace-pre-wrap text-sm text-sr-muted"
       >
         {advisory_description(@advisory)}
       </p>
 
-      <.ui_alert :if={@single? and @match_note} variant="info">
+      <.ui_alert :if={@match_note} variant="info">
         {@match_note}
       </.ui_alert>
 
-      <div :if={@single?} class="sr-ui-table-shell">
+      <div class="sr-ui-table-shell">
+        <table class={ui_table_class(size: "sm")} data-testid="cve-packages">
+          <thead>
+            <tr>
+              <th>Package</th>
+              <th>Installed</th>
+              <th>Fixed version</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={finding <- @findings}>
+              <td>{vulnerability_package_name(finding)}</td>
+              <td class="font-mono wrap-anywhere">
+                {empty_dash(field(finding, :installed_version))}
+              </td>
+              <td class="font-mono wrap-anywhere">{fix_label(finding)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="sr-ui-table-shell">
         <table class={ui_table_class(size: "sm")}>
           <tbody>
-            <.detail_row label="Package" value={@group.package_name} />
-            <.detail_row label="Installed" value={@group.installed_version} mono />
-            <.detail_row label="Fixed version" value={fixed_versions_display(@group)} mono />
             <.detail_row label="Authority" value={field(@match, :authority)} mono />
             <.detail_row label="Applicability" value={assessment_state_label(@match)} />
             <.detail_row label="Distro / release" value={distro_release(@match)} mono />
@@ -885,7 +857,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         </table>
       </div>
 
-      <div :if={@single? and @links != []} class="flex flex-col gap-1">
+      <div :if={@links != []} class="flex flex-col gap-1">
         <div class="text-[0.65rem] font-semibold uppercase text-sr-muted">References</div>
         <a
           :for={link <- @links}
@@ -898,161 +870,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
           {link.label}
         </a>
       </div>
-
-      <div :if={not @single?} class="space-y-3">
-        <.vulnerability_match_card
-          :for={advisory <- @advisories}
-          match={advisory.primary}
-          feeds={advisory.feeds}
-          timezone={@timezone}
-        />
-      </div>
     </.ui_modal>
-    """
-  end
-
-  attr(:match, :any, required: true)
-  attr(:feeds, :list, default: [])
-  attr(:timezone, :string, required: true)
-
-  defp vulnerability_match_card(assigns) do
-    assigns =
-      assign(assigns,
-        advisory: match_advisory(assigns.match),
-        links: advisory_links(assigns.match),
-        feeds: assigns.feeds || []
-      )
-
-    ~H"""
-    <div class="rounded border border-sr-line p-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-1">
-          <.ui_badge size="sm" variant={vulnerability_severity_class(field(@match, :severity))}>
-            {vulnerability_severity(@match)}
-          </.ui_badge>
-          <.ui_badge :if={field(@match, :kev)} size="sm" variant="error">KEV</.ui_badge>
-          <.ui_badge :if={field(@match, :exploit_available)} size="sm" variant="warning">
-            Exploit
-          </.ui_badge>
-          <.ui_badge size="sm" variant={assessment_state_variant(@match)}>
-            {assessment_state_label(@match)}
-          </.ui_badge>
-          <.ui_badge :for={feed <- @feeds} size="xs" variant="ghost">
-            {feed.provider}{feed_suffix(feed.feed_key)}
-          </.ui_badge>
-        </div>
-        <span class="font-mono text-xs text-sr-muted">
-          CVSS {cvss_display(field(@match, :cvss_score))}
-        </span>
-      </div>
-
-      <div :if={match_cwes(@match) != []} class="mt-2 flex flex-wrap gap-1">
-        <a
-          :for={cwe <- match_cwes(@match)}
-          href={cwe_url(cwe)}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="link link-hover"
-        >
-          <.ui_badge size="xs" variant="outline">{cwe}</.ui_badge>
-        </a>
-      </div>
-
-      <div class="mt-2 font-medium">
-        {field(@match, :cve_id) || field(@match, :advisory_id) || "Advisory"}
-        <span
-          :if={
-            field(@match, :cve_id) && field(@match, :advisory_id) &&
-              field(@match, :cve_id) != field(@match, :advisory_id)
-          }
-          class="ml-1 font-mono text-xs text-sr-muted"
-        >
-          ({field(@match, :advisory_id)})
-        </span>
-      </div>
-
-      <p :if={advisory_title(@advisory)} class="mt-1 text-sm text-sr-ink">
-        {advisory_title(@advisory)}
-      </p>
-
-      <p
-        :if={advisory_description(@advisory)}
-        class="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap text-xs text-sr-muted"
-      >
-        {advisory_description(@advisory)}
-      </p>
-
-      <div class="mt-2 grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
-        <div>
-          <span class="text-sr-muted">Package:</span>
-          <span class="font-medium">{vulnerability_package_name(@match)}</span>
-        </div>
-        <div>
-          <span class="text-sr-muted">Installed:</span>
-          <span class="font-mono">{vulnerability_installed_version(@match)}</span>
-        </div>
-        <div>
-          <span class="text-sr-muted">Fixed version:</span>
-          <span class="font-mono">{empty_dash(authoritative_fixed_version(@match))}</span>
-        </div>
-        <div>
-          <span class="text-sr-muted">Coordinate:</span>
-          <span class="font-mono">{match_coordinate(@match)}</span>
-        </div>
-        <div>
-          <span class="text-sr-muted">Authority:</span>
-          <span class="font-mono">
-            {empty_dash(field(@match, :authority))}
-          </span>
-        </div>
-        <div>
-          <span class="text-sr-muted">Freshness:</span>
-          <span>{freshness_label(@match)}</span>
-        </div>
-        <div class="sm:col-span-2">
-          <span class="text-sr-muted">Decision reason:</span>
-          <span>{assessment_reason(@match)}</span>
-        </div>
-        <div :if={advisory_cvss_vector(@advisory)}>
-          <span class="text-sr-muted">CVSS vector:</span>
-          <span class="font-mono">{advisory_cvss_vector(@advisory)}</span>
-        </div>
-        <div>
-          <span class="text-sr-muted">First seen:</span>
-          <.user_time
-            id={"endpoint-inventory-match-card-#{record_dom_id(@match, "match")}-first-seen-at"}
-            value={field(@match, :first_seen_at)}
-            timezone={@timezone}
-            style={:full}
-            fallback={timestamp_fallback(field(@match, :first_seen_at))}
-          />
-        </div>
-        <div>
-          <span class="text-sr-muted">Last seen:</span>
-          <.user_time
-            id={"endpoint-inventory-match-card-#{record_dom_id(@match, "match")}-last-seen-at"}
-            value={field(@match, :last_seen_at)}
-            timezone={@timezone}
-            style={:full}
-            fallback={timestamp_fallback(field(@match, :last_seen_at))}
-          />
-        </div>
-      </div>
-
-      <div :if={@links != []} class="mt-3 flex flex-col gap-1">
-        <div class="text-[0.65rem] font-semibold uppercase text-sr-muted">References</div>
-        <a
-          :for={link <- @links}
-          href={link.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="inline-flex items-center gap-1 text-xs text-info hover:underline"
-        >
-          <.icon name="hero-arrow-top-right-on-square" class="h-3 w-3" />
-          {link.label}
-        </a>
-      </div>
-    </div>
     """
   end
 
@@ -1076,6 +894,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
           </.ui_badge>
           <.ui_badge size="sm" variant={assessment_state_variant(@finding)}>
             {assessment_state_label(@finding)}
+          </.ui_badge>
+          <.ui_badge
+            :if={
+              actionable_assessment?(@finding) and not EndpointInventoryFindings.fixable?(@finding)
+            }
+            size="sm"
+            variant="outline"
+          >
+            No fix yet
           </.ui_badge>
         </div>
         <span class="font-mono text-xs text-sr-muted">
@@ -1181,187 +1008,215 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
     """
   end
 
-  attr(:label, :string, required: true)
-  attr(:value, :any, default: nil)
-  slot(:inner_block)
-
-  defp summary_stat(assigns) do
-    ~H"""
-    <div class="rounded border border-sr-line bg-sr-subtle/30 px-3 py-2">
-      <div class="text-[0.65rem] font-semibold uppercase text-sr-muted">{@label}</div>
-      <div class="mt-1 truncate text-sm font-semibold">
-        <%= if @inner_block == [] do %>
-          {empty_dash(@value)}
-        <% else %>
-          {render_slot(@inner_block)}
-        <% end %>
-      </div>
-    </div>
-    """
-  end
-
-  attr(:assessment_pages, :any, default: %{})
+  attr(:vulnerabilities, :map, required: true)
   attr(:loading, :boolean, default: false)
   attr(:timezone, :string, default: "Etc/UTC")
 
-  defp vulnerability_assessments_sections(assigns) do
-    sections = assessment_sections(assigns.assessment_pages || %{})
-    confirmed = Enum.find(sections, &(&1.key == :confirmed))
+  defp vulnerability_list(assigns) do
+    %{summary: summary, view: view, total: total, page_size: page_size} = assigns.vulnerabilities
 
     assigns =
-      assigns
-      |> assign(:assessment_sections, sections)
-      |> assign(:confirmed_total, confirmed.total)
+      assign(assigns,
+        view: view,
+        views: Enum.map(@vulnerability_views, &Map.merge(&1, summary[&1.key])),
+        shown: Enum.find(@vulnerability_views, &(&1.key == view)),
+        cves: EndpointInventoryFindings.by_cve(assigns.vulnerabilities.rows),
+        total_pages: max(1, ceil(total / page_size)),
+        search_form: to_form(%{"q" => assigns.vulnerabilities.search || ""}, as: :vulnerabilities)
+      )
 
-    ~H"""
-    <div class="space-y-4" data-testid="vulnerability-assessment-sections">
-      <div class="flex flex-wrap items-center gap-2 px-1 text-xs text-sr-muted">
-        <span>{@confirmed_total} confirmed</span>
-        <span
-          :for={section <- @assessment_sections}
-          :if={section.key != :confirmed and section.total > 0}
-        >
-          · {section.total} {section.short_label}
-        </span>
-      </div>
-
-      <.vulnerability_assessment_section
-        :for={section <- @assessment_sections}
-        :if={section.key == :confirmed or section.total > 0}
-        section={section}
-        loading={@loading}
-        timezone={@timezone}
-      />
-    </div>
-    """
-  end
-
-  attr(:section, :map, required: true)
-  attr(:loading, :boolean, default: false)
-  attr(:timezone, :string, default: "Etc/UTC")
-
-  defp vulnerability_assessment_section(assigns) do
     ~H"""
     <section
       class="overflow-hidden rounded border border-sr-line"
-      data-section={@section.key}
-      data-testid={"vulnerability-section-#{@section.key}"}
+      data-testid="vulnerability-assessment-sections"
     >
-      <div class="border-b border-sr-line bg-sr-subtle/30 p-3">
-        <div class="flex flex-col gap-1 md:flex-row md:items-center md:justify-between">
-          <div>
-            <h3 class="text-xs font-semibold uppercase text-sr-muted">{@section.title}</h3>
-            <p class="text-xs text-sr-muted">
-              {@section.total} {@section.short_label}
-              <span :if={@section.truncated?}>· showing first {length(@section.findings)}</span>
-            </p>
-          </div>
-          <.ui_badge :if={@section.total > 0} size="sm" variant={@section.variant}>
-            {@section.badge}
-          </.ui_badge>
-        </div>
+      <div class="flex flex-col gap-2 border-b border-sr-line bg-sr-subtle/30 p-3 md:flex-row md:items-center md:justify-between">
+        <h3 class="text-xs font-semibold uppercase text-sr-muted">Vulnerabilities</h3>
+        <.form
+          for={@search_form}
+          id="endpoint-inventory-vulnerability-search"
+          phx-change="endpoint_inventory_vulnerability_search"
+          phx-submit="endpoint_inventory_vulnerability_search"
+          class="w-full md:w-72"
+        >
+          <.input
+            field={@search_form[:q]}
+            type="search"
+            placeholder="Search CVE or package"
+            aria-label="Search vulnerabilities"
+            phx-debounce="300"
+            wrapper_class="grid"
+          />
+        </.form>
       </div>
 
-      <div class="overflow-x-auto">
+      <div class="grid grid-cols-2 border-b border-sr-line md:grid-cols-4" role="tablist">
+        <button
+          :for={view <- @views}
+          type="button"
+          role="tab"
+          id={"endpoint-inventory-vulnerabilities-#{view.key}"}
+          aria-selected={to_string(view.key == @view)}
+          phx-click="endpoint_inventory_vulnerability_view"
+          phx-value-view={view.key}
+          class={[
+            "border-b-2 px-4 py-3 text-left transition-colors hover:bg-sr-subtle/40",
+            if(view.key == @view, do: "border-sr-brand bg-sr-subtle/30", else: "border-transparent")
+          ]}
+        >
+          <span class="block text-xs text-sr-muted">{view.title}</span>
+          <span class="flex items-center gap-2">
+            <span class="text-lg font-semibold tabular-nums text-sr-ink">{view.total}</span>
+            <.ui_badge :if={view.exploited > 0 and view.key != :history} size="xs" variant="error">
+              {view.exploited} exploited
+            </.ui_badge>
+          </span>
+        </button>
+      </div>
+
+      <div class="overflow-x-auto" data-view={@view}>
         <table class={ui_table_class(size: "sm")}>
           <thead>
             <tr>
-              <th>Priority</th>
-              <th>Advisory</th>
-              <th>Package</th>
-              <th>Applicability</th>
-              <th>Versions</th>
-              <th>Freshness</th>
+              <th>Severity</th>
+              <th>CVE</th>
+              <th>Packages</th>
+              <th class="hidden md:table-cell">Installed</th>
+              <th>{@shown.column}</th>
             </tr>
           </thead>
           <tbody>
-            <tr :if={@loading and @section.key == :confirmed and @section.total == 0}>
-              <td colspan="6" class="py-6 text-center text-sm text-sr-muted">
-                Loading vulnerability assessments…
-              </td>
-            </tr>
-            <tr :if={not @loading and @section.key == :confirmed and @section.total == 0}>
-              <td colspan="6" class="py-6 text-center text-sm text-sr-muted">
-                No confirmed vulnerabilities.
+            <tr :if={@cves == []}>
+              <td colspan="5" class="py-6 text-center text-sm text-sr-muted">
+                {cond do
+                  @loading -> "Loading vulnerabilities…"
+                  @vulnerabilities.search -> "No CVE or package here matches the search."
+                  true -> @shown.empty
+                end}
               </td>
             </tr>
             <tr
-              :for={finding <- @section.findings}
+              :for={cve <- @cves}
               class="cursor-pointer hover"
               phx-click="endpoint_inventory_open_match"
-              phx-value-id={field(finding, :id)}
+              phx-value-id={cve.id}
               data-testid="cve-finding"
-              data-assessment-id={field(finding, :id)}
-              data-cve={field(finding, :cve_id)}
-              title="View assessment details"
+              data-assessment-id={cve.id}
+              data-cve={cve.cve_id}
+              title="View vulnerability details"
             >
               <td>
-                <div class="flex flex-wrap gap-1">
+                <div class="flex flex-wrap items-center gap-1">
                   <.ui_badge
                     size="xs"
-                    variant={vulnerability_severity_class(field(finding, :severity))}
+                    variant={vulnerability_severity_class(field(cve.primary, :severity))}
                   >
-                    {vulnerability_severity(finding)}
+                    {vulnerability_severity(cve.primary)}
                   </.ui_badge>
-                  <.ui_badge :if={field(finding, :kev)} size="xs" variant="error">KEV</.ui_badge>
-                  <.ui_badge :if={field(finding, :exploit_available)} size="xs" variant="warning">
+                  <span class="font-mono text-xs text-sr-muted">
+                    {cvss_display(field(cve.primary, :cvss_score))}
+                  </span>
+                  <.ui_badge :if={field(cve.primary, :kev)} size="xs" variant="error">KEV</.ui_badge>
+                  <.ui_badge
+                    :if={field(cve.primary, :exploit_available) && !field(cve.primary, :kev)}
+                    size="xs"
+                    variant="warning"
+                  >
                     Exploit
                   </.ui_badge>
                 </div>
-                <div class="mt-1 font-mono text-[0.65rem] text-sr-muted">
-                  CVSS {empty_dash(field(finding, :cvss_score))}
-                </div>
               </td>
-              <td>
-                <div class="font-medium">
-                  {field(finding, :cve_id) || field(finding, :advisory_id)}
-                </div>
-                <.ui_badge size="xs" variant={assessment_state_variant(finding)} class="mt-1">
-                  {assessment_state_label(finding)}
-                </.ui_badge>
-              </td>
-              <td class="max-w-48">
-                <div class="truncate font-medium">{vulnerability_package_name(finding)}</div>
-                <div class="truncate font-mono text-xs text-sr-muted">{distro_release(finding)}</div>
-              </td>
-              <td class="max-w-56 text-xs">
-                <div class="font-mono">{empty_dash(field(finding, :authority))}</div>
-                <div class="mt-1 line-clamp-2 wrap-anywhere text-sr-muted">
-                  {assessment_reason(finding)}
-                </div>
-                <div
-                  :if={unknown_terms_label(finding)}
-                  class="mt-1 line-clamp-2 font-mono wrap-anywhere text-sr-muted"
-                >
-                  Unknown environment: {unknown_terms_label(finding)}
-                </div>
-              </td>
-              <td class="min-w-32 text-xs">
-                <div class="font-mono wrap-anywhere">
-                  {empty_dash(field(finding, :installed_version))}
-                </div>
-                <div
-                  :if={authoritative_fixed_version(finding)}
-                  class="mt-1 font-mono wrap-anywhere text-sr-muted"
-                >
-                  fix {authoritative_fixed_version(finding)}
-                </div>
+              <td class="whitespace-nowrap font-medium">{cve.cve_id}</td>
+              <td class="wrap-anywhere">{package_names(cve.findings)}</td>
+              <td class="hidden font-mono text-xs wrap-anywhere md:table-cell">
+                {empty_dash(field(cve.primary, :installed_version))}
               </td>
               <td class="text-xs">
-                <div>{freshness_label(finding)}</div>
-                <.user_time
-                  id={"endpoint-inventory-assessment-#{record_dom_id(finding, "assessment")}-authority-table"}
-                  value={field(finding, :authority_as_of)}
-                  timezone={@timezone}
-                  style={:compact}
-                  fallback={timestamp_fallback(field(finding, :authority_as_of))}
-                />
+                <span
+                  :if={@view in [:fixable, :unfixed]}
+                  class={[
+                    "wrap-anywhere",
+                    cve.fixable? && "font-mono",
+                    !cve.fixable? && "text-sr-muted"
+                  ]}
+                >
+                  {fix_label(cve.primary)}
+                </span>
+                <span :if={@view == :candidates} class="line-clamp-2 text-sr-muted">
+                  {assessment_explanation(cve.primary)}
+                </span>
+                <div :if={@view == :history}>
+                  {assessment_state_label(cve.primary)}
+                  <div class="text-sr-muted">{assessment_reason(cve.primary)}</div>
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+
+      <.page_controls
+        page={@vulnerabilities.page}
+        total_pages={@total_pages}
+        event="endpoint_inventory_vulnerability_page"
+      />
     </section>
+    """
+  end
+
+  attr(:page, :integer, required: true)
+  attr(:total_pages, :integer, required: true)
+  attr(:event, :string, required: true)
+
+  defp page_controls(assigns) do
+    ~H"""
+    <div
+      :if={@total_pages > 1}
+      class="flex items-center justify-between gap-2 border-t border-sr-line bg-sr-subtle/30 px-3 py-2"
+    >
+      <span class="text-xs text-sr-muted">Page {@page} of {@total_pages}</span>
+      <div class="flex gap-1">
+        <.ui_button
+          type="button"
+          phx-click={@event}
+          phx-value-page={@page - 1}
+          disabled={@page <= 1}
+          size="xs"
+          variant="neutral"
+        >
+          <.icon name="hero-chevron-left" class="h-3 w-3" /> Prev
+        </.ui_button>
+        <.ui_button
+          type="button"
+          phx-click={@event}
+          phx-value-page={@page + 1}
+          disabled={@page >= @total_pages}
+          size="xs"
+          variant="neutral"
+        >
+          Next <.icon name="hero-chevron-right" class="h-3 w-3" />
+        </.ui_button>
+      </div>
+    </div>
+    """
+  end
+
+  attr(:id, :string, required: true)
+  attr(:title, :string, required: true)
+  slot(:inner_block, required: true)
+
+  defp disclosure(assigns) do
+    ~H"""
+    <details id={@id} phx-hook="DetailsState" class="group rounded border border-sr-line">
+      <summary class="flex cursor-pointer items-center gap-2 p-3 text-xs font-semibold uppercase text-sr-muted">
+        <.icon
+          name="hero-chevron-right"
+          class="h-3 w-3 transition-transform group-open:rotate-90"
+        />
+        {@title}
+      </summary>
+      <div class="border-t border-sr-line p-3">{render_slot(@inner_block)}</div>
+    </details>
     """
   end
 
@@ -1521,12 +1376,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   defp form_params(%Phoenix.HTML.Form{params: params}) when is_map(params), do: params
   defp form_params(_form), do: %{}
 
-  defp package_filters_active?(params) when is_map(params) do
-    Enum.any?(["q", "package_manager", "version", "purl", "cpe"], fn key ->
-      not blank?(Map.get(params, key))
-    end)
-  end
-
+  defp package_filters_active?(%{"q" => q}), do: not blank?(q)
   defp package_filters_active?(_params), do: false
 
   defp package_range_label(_first, _last, 0), do: "No packages"
@@ -1784,9 +1634,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   defp freshness_verdict(value) when is_binary(value), do: value
   defp freshness_verdict(_value), do: "unknown"
 
-  defp risk_score_display(nil), do: "-"
-  defp risk_score_display(value), do: to_string(value)
-
   defp risk_level_display(nil), do: "Unknown"
   defp risk_level_display(""), do: "Unknown"
   defp risk_level_display(value), do: to_string(value)
@@ -1802,48 +1649,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   defp risk_class(_level, score) when is_integer(score) and score >= 50, do: "sr-sev-high"
   defp risk_class(_level, _score), do: "sr-sev-unknown"
 
+  @assessment_sections [
+    %{
+      key: :confirmed,
+      title: "Confirmed vulnerabilities",
+      short_label: "confirmed",
+      badge: "Actionable",
+      variant: "error"
+    },
+    %{
+      key: :candidates,
+      title: "Unverified candidates",
+      short_label: "candidates",
+      badge: "Review",
+      variant: "outline"
+    },
+    %{key: :history, title: "History", short_label: "historical", badge: "Resolved", variant: "ghost"}
+  ]
+
+  # One package's findings. Each CVE is there once, so they are the CVEs.
   defp assessment_sections(partitions) do
-    Enum.map(
-      [
-        %{
-          key: :confirmed,
-          title: "Confirmed vulnerabilities",
-          short_label: "confirmed",
-          badge: "Actionable",
-          variant: "error"
-        },
-        %{
-          key: :candidates,
-          title: "Unverified candidates",
-          short_label: "candidates",
-          badge: "Review",
-          variant: "outline"
-        },
-        %{key: :history, title: "History", short_label: "historical", badge: "Resolved", variant: "ghost"}
-      ],
-      fn definition ->
-        page = field(partitions, definition.key) || %{}
-        rows = assessment_page_rows(page)
-
-        findings =
-          if Enum.all?(rows, &(not is_nil(field(&1, :state_label)))),
-            do: rows,
-            else: EndpointInventoryFindings.group(rows)
-
-        total = field(page, :total) || length(findings)
-
-        Map.merge(definition, %{
-          findings: findings,
-          total: total,
-          truncated?: field(page, :truncated?) == true or total > length(findings)
-        })
-      end
-    )
+    Enum.map(@assessment_sections, fn definition ->
+      findings = Map.fetch!(partitions, definition.key)
+      Map.merge(definition, %{findings: findings, total: length(findings)})
+    end)
   end
-
-  defp assessment_page_rows(rows) when is_list(rows), do: rows
-  defp assessment_page_rows(%{} = page), do: field(page, :rows) || []
-  defp assessment_page_rows(_page), do: []
 
   defp assessment_state_label(assessment) do
     field(assessment, :state_label) ||
@@ -1967,14 +1797,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
     |> String.upcase()
   end
 
-  defp fixed_versions_display(%{fixed_versions: versions}) when is_list(versions) do
-    case Enum.reject(versions, &blank?/1) do
-      [] -> "-"
-      list -> Enum.join(list, ", ")
+  defp fix_label(finding) do
+    cond do
+      version = authoritative_fixed_version(finding) -> version
+      actionable_assessment?(finding) -> "No fix yet"
+      true -> "-"
     end
   end
 
-  defp fixed_versions_display(_group), do: "-"
+  defp package_count_label([_one]), do: "1 package"
+  defp package_count_label(findings), do: "#{length(findings)} packages"
+
+  @listed_packages 3
+
+  defp package_names(findings) do
+    {listed, rest} =
+      findings |> Enum.map(&vulnerability_package_name/1) |> Enum.uniq() |> Enum.split(@listed_packages)
+
+    names = Enum.join(listed, ", ")
+    if rest == [], do: names, else: "#{names} and #{length(rest)} more"
+  end
 
   defp source_label(feeds) when is_list(feeds) do
     feeds
@@ -2052,28 +1894,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         |> field(:name)
 
     empty_dash(name)
-  end
-
-  defp vulnerability_installed_version(match) do
-    version =
-      field(match, :installed_version) ||
-        match
-        |> field(:version_evidence)
-        |> field(:installed_version)
-
-    package_manager =
-      field(match, :package_manager) ||
-        match
-        |> vulnerability_package()
-        |> field(:package_manager)
-
-    [package_manager, version]
-    |> Enum.reject(&blank?/1)
-    |> Enum.join(" ")
-    |> case do
-      "" -> "-"
-      value -> value
-    end
   end
 
   defp vulnerability_package(match) do

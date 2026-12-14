@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
 
   alias ServiceRadar.Inventory.AdvisoryFeeds.CvePriority
   alias ServiceRadar.Inventory.AdvisoryFeeds.Cwes
+  alias ServiceRadar.Inventory.DeviceVulnerabilityCves
   alias ServiceRadar.Inventory.EndpointInventoryArtifact
   alias ServiceRadar.Inventory.EndpointInventoryPackage
   alias ServiceRadar.Inventory.EndpointInventoryScan
@@ -14,21 +15,33 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
   require Logger
 
   @scan_limit 8
-  @assessment_limit 50
+  @priority_limit 50
   @match_limit 50
-  @default_page_size 100
+  @default_page_size 20
   @max_page_size 500
+
+  # The read action of each list of vulnerabilities, in the order they are shown.
+  @vulnerability_views [
+    fixable: :actionable_by_device,
+    unfixed: :actionable_by_device,
+    candidates: :candidates_by_device,
+    history: :history_by_device
+  ]
 
   def default_page_size, do: @default_page_size
 
-  def load(scope, device_uid, package_opts \\ [])
+  @doc """
+  Loads the Software tab of a device. `package_opts` are those of
+  `load_packages/3`, `vulnerability_opts` those of `load_vulnerabilities/3`.
+  """
+  def load(scope, device_uid, package_opts \\ [], vulnerability_opts \\ [])
 
-  def load(scope, device_uid, package_opts) when is_binary(device_uid) and device_uid != "" do
+  def load(scope, device_uid, package_opts, vulnerability_opts) when is_binary(device_uid) and device_uid != "" do
     with {:ok, scans} <- read_current_scans(scope, device_uid),
          latest_scan = List.first(scans),
          {:ok, package_page} <- read_current_packages(scope, device_uid, package_opts),
          {:ok, artifacts} <- read_artifacts(scope, latest_scan) do
-      vulnerability_assessments = read_assessment_pages(scope, device_uid)
+      vulnerabilities = load_vulnerabilities(scope, device_uid, vulnerability_opts)
 
       stored_package_count = read_stored_package_count(scope, device_uid)
 
@@ -42,12 +55,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
         package_filters_active: package_page.filters_active,
         stored_package_count: stored_package_count,
         artifacts: artifacts,
-        vulnerability_assessments: vulnerability_assessments,
+        vulnerabilities: vulnerabilities,
+        priority_assessments: read_priority_assessments(scope, device_uid),
         cpe_catalog_current: CvePriority.cpe_catalog_current?(),
         error: nil,
-        has_inventory:
-          scans != [] or package_page.packages != [] or
-            assessment_total(vulnerability_assessments) > 0
+        has_inventory: scans != [] or package_page.packages != [] or has_vulnerabilities?(vulnerabilities)
       }
     else
       {:error, reason} ->
@@ -60,7 +72,60 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
     end
   end
 
-  def load(_scope, _device_uid, _package_opts), do: empty()
+  def load(_scope, _device_uid, _package_opts, _vulnerability_opts), do: empty()
+
+  @doc """
+  Loads one page of the device's CVEs, with the assessment of every package each
+  of them affects.
+
+  Options: `:view` (one of `:fixable`, `:unfixed`, `:candidates`, `:history`; by
+  default the first that has any), `:search` and `:page`. A page after the last
+  one gives the last one.
+  """
+  def load_vulnerabilities(scope, device_uid, opts \\ []) do
+    summary = DeviceVulnerabilityCves.summary(scope, device_uid)
+    view = Keyword.get(opts, :view) || first_view(summary)
+    search = clean(Keyword.get(opts, :search))
+    page = page_number(opts)
+
+    %{cve_ids: cve_ids, total: total} =
+      DeviceVulnerabilityCves.page(scope, device_uid, view,
+        limit: @default_page_size,
+        offset: (page - 1) * @default_page_size,
+        search: search
+      )
+
+    if cve_ids == [] and total > 0 do
+      last_page = ceil(total / @default_page_size)
+      load_vulnerabilities(scope, device_uid, view: view, search: search, page: last_page)
+    else
+      %{
+        summary: summary,
+        view: view,
+        search: search,
+        page: page,
+        page_size: @default_page_size,
+        total: total,
+        rows: read_assessments(scope, device_uid, view, cve_ids)
+      }
+    end
+  end
+
+  @doc "Whether the device has any vulnerability, in whatever state."
+  def has_vulnerabilities?(%{summary: summary}), do: Enum.any?(summary, fn {_view, counts} -> counts.total > 0 end)
+
+  @doc "The vulnerabilities of a device that are not loaded yet."
+  def empty_vulnerabilities do
+    %{
+      summary: Map.new(@vulnerability_views, fn {view, _action} -> {view, %{total: 0, exploited: 0}} end),
+      view: :fixable,
+      search: nil,
+      page: 1,
+      page_size: @default_page_size,
+      total: 0,
+      rows: []
+    }
+  end
 
   @doc """
   Reloads only the paginated/filterable package page for a device, leaving the
@@ -111,28 +176,40 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
 
   def load_package_vulnerabilities(_scope, _device_uid, _endpoint_package_ref), do: empty_package_assessment_details()
 
-  @doc "Loads bounded raw match/advisory enrichment for the supplied assessments."
-  def load_supporting_matches(scope, assessments) when is_list(assessments) do
-    assessments
-    |> Enum.group_by(&field(&1, :endpoint_package_ref))
-    |> Enum.flat_map(fn
-      {package_ref, rows} when not is_nil(package_ref) ->
-        device_uid = rows |> List.first() |> field(:device_uid)
+  @doc """
+  Loads the bounded raw match/advisory enrichment of one CVE, for the packages
+  of a device that `assessments` name. Includes resolved matches, which are the
+  ones a CVE in the history has.
+  """
+  def load_supporting_matches(scope, [%{} = assessment | _] = assessments) do
+    device_uid = field(assessment, :device_uid)
+    cve_id = field(assessment, :cve_id)
 
-        case {device_uid, to_string(package_ref)} do
-          {uid, ref} when is_binary(uid) and uid != "" and ref != "" ->
-            {matches, _total} = read_package_supporting_matches(scope, uid, ref)
-            matches
+    package_refs =
+      assessments
+      |> Enum.map(&field(&1, :endpoint_package_ref))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
 
-          _ ->
-            []
-        end
+    if is_binary(device_uid) and is_binary(cve_id) and package_refs != [] do
+      EndpointVulnerabilityMatch
+      |> Ash.Query.for_read(:read, %{}, scope: scope)
+      |> Ash.Query.filter(device_uid == ^device_uid and cve_id == ^cve_id and endpoint_package_ref in ^package_refs)
+      |> Ash.Query.sort(kev: :desc, exploit_available: :desc, cvss_score: :desc, last_seen_at: :desc)
+      |> Ash.Query.load(:advisory)
+      |> Ash.Query.limit(@match_limit)
+      |> Ash.read(scope: scope)
+      |> case do
+        {:ok, matches} ->
+          enrich_matches(matches, scope)
 
-      _ ->
-        []
-    end)
-    |> Enum.uniq_by(&(&1 |> field(:id) |> to_string()))
-    |> enrich_matches(scope)
+        {:error, reason} ->
+          Logger.warning("Failed to load supporting matches of #{cve_id} for #{device_uid}: #{inspect(reason)}")
+          []
+      end
+    else
+      []
+    end
   end
 
   def load_supporting_matches(_scope, _assessments), do: []
@@ -253,7 +330,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
       package_filters_active: false,
       stored_package_count: 0,
       artifacts: [],
-      vulnerability_assessments: empty_assessment_pages(),
+      vulnerabilities: empty_vulnerabilities(),
+      priority_assessments: [],
       cpe_catalog_current: true,
       error: nil,
       has_inventory: false
@@ -306,7 +384,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
   defp package_filters(package_opts) do
     package_opts
     |> Keyword.get(:filters, %{})
-    |> Map.take([:q, :package_manager, :version, :purl, :cpe])
+    |> Map.take([:q])
     |> Enum.reduce(%{}, fn {key, value}, acc ->
       case clean(value) do
         nil -> acc
@@ -346,15 +424,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
 
   defp clean(_value), do: nil
 
-  @doc false
-  def empty_assessment_pages do
-    %{
-      confirmed: empty_assessment_page(),
-      candidates: empty_assessment_page(),
-      history: empty_assessment_page()
-    }
-  end
-
   defp empty_package_assessment_details do
     %{
       assessments: [],
@@ -364,45 +433,50 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
     }
   end
 
-  defp read_assessment_pages(scope, device_uid) do
-    evaluated_at = EndpointVulnerabilityAssessment.device_evaluated_at(device_uid)
-
-    %{
-      confirmed: read_assessment_page(scope, device_uid, :actionable_by_device, evaluated_at),
-      candidates: read_assessment_page(scope, device_uid, :candidates_by_device, evaluated_at),
-      history: read_assessment_page(scope, device_uid, :history_by_device, evaluated_at)
-    }
+  defp first_view(summary) do
+    Enum.find_value(@vulnerability_views, :fixable, fn {view, _action} ->
+      if summary[view].total > 0, do: view
+    end)
   end
 
-  defp read_assessment_page(scope, device_uid, action, evaluated_at) do
-    query = Ash.Query.for_read(EndpointVulnerabilityAssessment, action, %{device_uid: device_uid}, scope: scope)
+  defp read_assessments(_scope, _device_uid, _view, []), do: []
 
-    with {:ok, total} <- Ash.count(query, scope: scope),
-         {:ok, rows} <- query |> Ash.Query.limit(@assessment_limit) |> Ash.read(scope: scope) do
-      rows = Enum.map(rows, &EndpointVulnerabilityAssessment.apply_effective_last_seen(&1, evaluated_at))
+  defp read_assessments(scope, device_uid, view, cve_ids) do
+    evaluated_at = EndpointVulnerabilityAssessment.device_evaluated_at(device_uid)
 
-      %{
-        rows: rows,
-        total: total,
-        limit: @assessment_limit,
-        truncated?: total > length(rows)
-      }
-    else
+    EndpointVulnerabilityAssessment
+    |> Ash.Query.for_read(@vulnerability_views[view], %{device_uid: device_uid}, scope: scope)
+    |> Ash.Query.filter(cve_id in ^cve_ids)
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, rows} ->
+        position = cve_ids |> Enum.with_index() |> Map.new()
+
+        rows
+        |> Enum.sort_by(&position[&1.cve_id])
+        |> Enum.map(&EndpointVulnerabilityAssessment.apply_effective_last_seen(&1, evaluated_at))
+
       {:error, reason} ->
-        Logger.warning("Failed to load endpoint vulnerability assessment #{action} for #{device_uid}: #{inspect(reason)}")
-
-        empty_assessment_page()
+        Logger.warning("Failed to load #{view} vulnerabilities for #{device_uid}: #{inspect(reason)}")
+        []
     end
   end
 
-  defp empty_assessment_page do
-    %{rows: [], total: 0, limit: @assessment_limit, truncated?: false}
-  end
+  # What the risk score of the Details tab is computed from until the stored
+  # score of the device exists.
+  defp read_priority_assessments(scope, device_uid) do
+    EndpointVulnerabilityAssessment
+    |> Ash.Query.for_read(:actionable_by_device, %{device_uid: device_uid}, scope: scope)
+    |> Ash.Query.limit(@priority_limit)
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, rows} ->
+        rows
 
-  defp assessment_total(pages) do
-    pages
-    |> Map.values()
-    |> Enum.sum_by(&(field(&1, :total) || 0))
+      {:error, reason} ->
+        Logger.warning("Failed to load priority vulnerabilities for #{device_uid}: #{inspect(reason)}")
+        []
+    end
   end
 
   defp read_artifacts(_scope, nil), do: {:ok, []}

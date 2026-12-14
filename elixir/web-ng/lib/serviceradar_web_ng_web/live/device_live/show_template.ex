@@ -196,7 +196,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               <.ocsf_info_section
                 :if={is_map(@device_row)}
                 device_row={@device_row}
-                vulnerability_assessments={@endpoint_inventory_vulnerability_assessments}
+                vulnerability_assessments={@endpoint_inventory_priority_assessments}
               />
 
               <.discovery_sources_section
@@ -381,14 +381,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
           <div :if={@active_tab == "software" and @software_tab_visible}>
             <.endpoint_inventory_section
               scan={@endpoint_inventory_scan}
-              scans={@endpoint_inventory_scans}
               packages={@endpoint_inventory_packages}
               package_total={@endpoint_inventory_package_total}
               package_page={@endpoint_inventory_package_page}
               package_page_size={@endpoint_inventory_package_page_size}
               stored_package_count={@endpoint_inventory_stored_package_count}
               artifacts={@endpoint_inventory_artifacts}
-              vulnerability_assessments={@endpoint_inventory_vulnerability_assessments}
+              vulnerabilities={@endpoint_inventory_vulnerabilities}
               cpe_catalog_current={@endpoint_inventory_cpe_catalog_current}
               error={@endpoint_inventory_error}
               loading={@endpoint_inventory_loading}
@@ -717,7 +716,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
 
       <.endpoint_inventory_match_modal
         show={@show_endpoint_inventory_match_modal}
-        group={@endpoint_inventory_selected_match_group}
+        cve={@endpoint_inventory_selected_cve}
         timezone={@current_scope.user.timezone || "Etc/UTC"}
       />
 

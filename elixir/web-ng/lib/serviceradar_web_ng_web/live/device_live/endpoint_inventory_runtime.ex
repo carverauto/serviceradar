@@ -6,7 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData
-  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryMatchGroups
+  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings
 
   @cache_query_type "endpoint_inventory.cache_query"
   @force_fresh_type "endpoint_inventory.force_fresh_scan"
@@ -40,7 +40,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
     |> assign(:endpoint_inventory_selected_package, nil)
     |> assign(:endpoint_inventory_selected_package_assessment_details, empty_assessment_details())
     |> assign(:show_endpoint_inventory_match_modal, false)
-    |> assign(:endpoint_inventory_selected_match_group, nil)
+    |> assign(:endpoint_inventory_selected_cve, nil)
   end
 
   def query_permitted?(socket) do
@@ -197,15 +197,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
     }
   end
 
-  def default_package_filter_params do
-    %{
-      "q" => "",
-      "package_manager" => "",
-      "version" => "",
-      "purl" => "",
-      "cpe" => ""
-    }
-  end
+  def default_package_filter_params, do: %{"q" => ""}
 
   @doc """
   Applies the package search/filter form. Filtering and pagination are handled
@@ -231,6 +223,67 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
     socket
     |> assign(:endpoint_inventory_package_page, clamp_page(page, total_pages(socket)))
     |> reload_packages()
+  end
+
+  @doc "The package and vulnerability options that keep what the user has selected."
+  def load_opts(assigns) do
+    vulnerabilities = assigns.endpoint_inventory_vulnerabilities
+
+    {package_opts(assigns),
+     [
+       # Before anything is loaded, the first list that has entries is shown.
+       view: if(EndpointInventoryData.has_vulnerabilities?(vulnerabilities), do: vulnerabilities.view),
+       search: vulnerabilities.search,
+       page: vulnerabilities.page
+     ]}
+  end
+
+  @doc """
+  Shows the packages and vulnerabilities of a load that was started with the
+  options `loaded`.
+
+  A list for which the user has since selected something else is kept: that
+  selection loaded its own, newer rows.
+  """
+  def assign_loaded_lists(socket, {loaded_packages, loaded_vulnerabilities}, inventory) do
+    {package_opts, vulnerability_opts} = load_opts(socket.assigns)
+
+    socket = if package_opts == loaded_packages, do: assign_package_page(socket, inventory), else: socket
+
+    if vulnerability_opts == loaded_vulnerabilities,
+      do: assign(socket, :endpoint_inventory_vulnerabilities, inventory.vulnerabilities),
+      else: socket
+  end
+
+  @vulnerability_views Map.new(~w(fixable unfixed candidates history)a, &{to_string(&1), &1})
+
+  @doc "Shows another list of vulnerabilities, from its first page."
+  def change_vulnerability_view(socket, view) when is_map_key(@vulnerability_views, view),
+    do: reload_vulnerabilities(socket, view: @vulnerability_views[view], page: 1)
+
+  def change_vulnerability_view(socket, _view), do: socket
+
+  @doc "Lists the CVEs whose id or package names contain `search`, in the list that is shown."
+  def search_vulnerabilities(socket, search), do: reload_vulnerabilities(socket, search: search, page: 1)
+
+  def change_vulnerability_page(socket, page) do
+    %{total: total, page_size: page_size} = socket.assigns.endpoint_inventory_vulnerabilities
+    reload_vulnerabilities(socket, page: clamp_page(page, max(1, ceil(total / page_size))))
+  end
+
+  defp reload_vulnerabilities(socket, changes) do
+    shown = socket.assigns.endpoint_inventory_vulnerabilities
+    opts = Keyword.merge([view: shown.view, search: shown.search, page: shown.page], changes)
+
+    assign(
+      socket,
+      :endpoint_inventory_vulnerabilities,
+      EndpointInventoryData.load_vulnerabilities(
+        Map.get(socket.assigns, :current_scope),
+        socket.assigns.device_uid,
+        opts
+      )
+    )
   end
 
   @doc """
@@ -273,36 +326,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
   end
 
   @doc """
-  Opens the advisory-detail modal for a Vulnerability Matches row already loaded
-  on the device Software tab. Loads the advisory relationship for description
-  and reference URLs.
+  Opens the detail modal for a CVE row already loaded on the device Software
+  tab. Loads the CVE's advisories for description and reference URLs.
   """
-  def open_match_detail(socket, group_id) when is_binary(group_id) do
-    assessments = assessment_rows(socket.assigns[:endpoint_inventory_vulnerability_assessments])
-    groups = EndpointInventoryMatchGroups.group(assessments)
-
-    case EndpointInventoryMatchGroups.find(groups, group_id) do
-      nil ->
+  def open_match_detail(socket, finding_id) when is_binary(finding_id) do
+    case assessments_of_cve(socket.assigns.endpoint_inventory_vulnerabilities.rows, finding_id) do
+      [] ->
         socket
 
-      group ->
+      assessments ->
         scope = Map.get(socket.assigns, :current_scope)
-
-        supporting_matches =
-          EndpointInventoryData.load_supporting_matches(scope, group.assessments)
-
-        selected_group =
-          group.assessments
-          |> EndpointInventoryMatchGroups.group(supporting_matches)
-          |> List.first()
+        supporting_matches = EndpointInventoryData.load_supporting_matches(scope, assessments)
+        [cve] = EndpointInventoryFindings.by_cve(assessments, supporting_matches)
 
         socket
-        |> assign(:endpoint_inventory_selected_match_group, selected_group)
+        |> assign(:endpoint_inventory_selected_cve, cve)
         |> assign(:show_endpoint_inventory_match_modal, true)
     end
   end
 
-  def open_match_detail(socket, _group_id), do: socket
+  def open_match_detail(socket, _finding_id), do: socket
 
   @doc """
   Closes the advisory-detail modal and clears its selection.
@@ -310,7 +353,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
   def close_match_detail(socket) do
     socket
     |> assign(:show_endpoint_inventory_match_modal, false)
-    |> assign(:endpoint_inventory_selected_match_group, nil)
+    |> assign(:endpoint_inventory_selected_cve, nil)
   end
 
   defp package_id(package) do
@@ -325,21 +368,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
     |> to_string_or_nil()
   end
 
-  defp assessment_rows(%{} = pages) do
-    Enum.flat_map([:confirmed, :candidates, :history], fn key ->
-      pages
-      |> Map.get(key, Map.get(pages, to_string(key), %{}))
-      |> case do
-        %{rows: rows} when is_list(rows) -> rows
-        %{"rows" => rows} when is_list(rows) -> rows
-        rows when is_list(rows) -> rows
-        _ -> []
-      end
-    end)
+  defp assessments_of_cve(rows, finding_id) do
+    case Enum.find(rows, &(to_string_or_nil(field(&1, :id)) == finding_id)) do
+      nil -> []
+      clicked -> Enum.filter(rows, &(field(&1, :cve_id) == field(clicked, :cve_id)))
+    end
   end
-
-  defp assessment_rows(rows) when is_list(rows), do: rows
-  defp assessment_rows(_pages), do: []
 
   defp empty_assessment_details do
     %{
@@ -363,45 +397,41 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime do
     scope = Map.get(socket.assigns, :current_scope)
     device_uid = socket.assigns[:device_uid]
 
-    opts = [
-      filters: package_filter_map(socket),
-      page: socket.assigns[:endpoint_inventory_package_page] || 1,
-      page_size:
-        socket.assigns[:endpoint_inventory_package_page_size] ||
-          EndpointInventoryData.default_page_size()
-    ]
-
-    case EndpointInventoryData.load_packages(scope, device_uid, opts) do
+    case EndpointInventoryData.load_packages(scope, device_uid, package_opts(socket.assigns)) do
       {:ok, page} ->
-        socket
-        |> assign(:endpoint_inventory_packages, page.packages)
-        |> assign(:endpoint_inventory_package_total, page.total)
-        |> assign(:endpoint_inventory_package_page, page.page)
-        |> assign(:endpoint_inventory_package_page_size, page.page_size)
-        |> assign(:endpoint_inventory_stored_package_count, page.stored_package_count)
+        assign_package_page(socket, %{
+          packages: page.packages,
+          package_total: page.total,
+          package_page: page.page,
+          package_page_size: page.page_size,
+          stored_package_count: page.stored_package_count
+        })
 
       :error ->
         socket
     end
   end
 
+  defp assign_package_page(socket, page) do
+    socket
+    |> assign(:endpoint_inventory_packages, page.packages)
+    |> assign(:endpoint_inventory_package_total, page.package_total)
+    |> assign(:endpoint_inventory_package_page, page.package_page)
+    |> assign(:endpoint_inventory_package_page_size, page.package_page_size)
+    |> assign(:endpoint_inventory_stored_package_count, page.stored_package_count)
+  end
+
   defp package_filter_params(params) do
     params
     |> normalize_string_map()
-    |> Map.take(["q", "package_manager", "version", "purl", "cpe"])
+    |> Map.take(["q"])
   end
 
-  defp package_filter_map(socket) do
-    form = socket.assigns[:endpoint_inventory_package_filter_form]
-    params = if is_struct(form, Phoenix.HTML.Form), do: form.params || %{}, else: %{}
-
-    %{
-      q: Map.get(params, "q"),
-      package_manager: Map.get(params, "package_manager"),
-      version: Map.get(params, "version"),
-      purl: Map.get(params, "purl"),
-      cpe: Map.get(params, "cpe")
-    }
+  defp package_opts(assigns) do
+    [
+      filters: %{q: assigns.endpoint_inventory_package_filter_form.params["q"]},
+      page: assigns.endpoint_inventory_package_page
+    ]
   end
 
   defp total_pages(socket) do

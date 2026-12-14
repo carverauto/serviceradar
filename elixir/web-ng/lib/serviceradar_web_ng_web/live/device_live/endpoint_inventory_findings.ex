@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
   @moduledoc """
-  Builds the Software UI's one-row-per-assessment presentation contract.
+  Builds the Software UI's vulnerability presentation: one finding per
+  assessment, and for the device's list one row per CVE.
 
   Persisted assessments own applicability, lifecycle, authority, package
   identity, and fixed-version decisions. Coordinate-level matches are optional
@@ -25,6 +26,84 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
   end
 
   def group(_assessments, _supporting_matches), do: []
+
+  @doc """
+  Build one row per CVE, with a finding for each package it affects.
+
+  The CVEs keep the order in which they first appear in `assessments`. Of each,
+  the packages that an update fixes come first, and `id` is that of the first
+  finding. `primary` is the first finding too, but with what describes the CVE
+  rather than the package taken from all of them.
+  """
+  @spec by_cve(list(), list()) :: [map()]
+  def by_cve(assessments, supporting_matches \\ []) do
+    findings = assessments |> group(supporting_matches) |> Enum.group_by(& &1.cve_id)
+
+    assessments
+    |> Enum.map(&field(&1, :cve_id))
+    |> Enum.uniq()
+    |> Enum.map(fn cve_id ->
+      [first | _] = of_cve = Map.fetch!(findings, cve_id)
+
+      %{
+        id: first.id,
+        cve_id: cve_id,
+        primary: Map.merge(first, describe_cve(cve_id, of_cve)),
+        findings: of_cve,
+        fixable?: Enum.any?(of_cve, &fixable?/1),
+        sources: of_cve |> Enum.flat_map(& &1.sources) |> Enum.uniq()
+      }
+    end)
+  end
+
+  defp describe_cve(cve_id, findings) do
+    %{
+      severity: findings |> Enum.map(& &1.severity) |> Enum.max_by(&severity_rank/1),
+      cvss_score: findings |> Enum.map(& &1.cvss_score) |> Enum.reject(&is_nil/1) |> Enum.max(fn -> nil end),
+      kev: Enum.any?(findings, & &1.kev),
+      exploit_available: Enum.any?(findings, & &1.exploit_available),
+      title: first_present(findings, :title),
+      description: first_present(findings, :description),
+      due_date: first_present(findings, :due_date),
+      epss_score: first_present(findings, :epss_score),
+      ransomware_use: first_present(findings, :ransomware_use),
+      cwes: findings |> Enum.flat_map(& &1.cwes) |> Enum.uniq(),
+      advisory: merge_advisories(cve_id, findings)
+    }
+  end
+
+  defp merge_advisories(cve_id, findings) do
+    advisories =
+      findings
+      |> Enum.flat_map(& &1.supporting_matches)
+      |> Enum.map(&field(&1, :advisory))
+      |> Enum.filter(&is_map/1)
+
+    %{
+      cve_id: cve_id,
+      # NVD has no titles; its advisories carry the CVE id in that field.
+      title: Enum.find_value(advisories, &present(field(&1, :title), cve_id)),
+      description: Enum.find_value(advisories, &present(field(&1, :description))),
+      cvss_vector: Enum.find_value(advisories, &present(field(&1, :cvss_vector))),
+      published_at: first_present(advisories, :published_at),
+      references: advisories |> Enum.flat_map(&List.wrap(field(&1, :references))) |> Enum.uniq(),
+      raw: Enum.reduce(advisories, %{}, &Map.merge(field(&1, :raw) || %{}, &2))
+    }
+  end
+
+  defp present(value, placeholder \\ nil) do
+    if not blank?(value) and value != placeholder, do: value
+  end
+
+  defp severity_rank(severity) do
+    Enum.find_index(~w(informational low medium high critical), &(&1 == normalize(severity))) || -1
+  end
+
+  @doc "Whether an update is available that removes a confirmed vulnerability."
+  @spec fixable?(map()) :: boolean()
+  def fixable?(finding) do
+    EndpointVulnerabilityAssessment.actionable?(finding) and not blank?(field(finding, :fixed_version))
+  end
 
   @doc "Partition assessment findings into actionable, candidate, and historical sections."
   @spec partition(list(), list()) :: %{confirmed: list(), candidates: list(), history: list()}
@@ -230,10 +309,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
   defp priority_flag(priority, key), do: truthy?(priority_value(priority, key))
 
   defp sort_tuple(finding) do
+    fix_rank = if fixable?(finding), do: 0, else: 1
     kev_rank = if finding.kev, do: 0, else: 1
     cvss = finding.cvss_score || 0.0
     cve = finding.cve_id || finding.advisory_id || ""
-    {kev_rank, -cvss, cve}
+    {fix_rank, kev_rank, -cvss, cve, finding.package_name || ""}
   end
 
   defp state_label(assessment) do

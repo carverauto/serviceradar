@@ -216,8 +216,31 @@ other distributions and the Linux kernel).
 
 A vulnerable distribution package is listed as confirmed even when no other feed
 connects the CVE to it. Severity, CVSS score and the KEV mark then come from the
-enabled feeds that describe the CVE. A problem Debian rates `unimportant` is
-confirmed with low severity.
+enabled feeds that describe the CVE.
+
+A problem Debian rates `unimportant` is not listed. Debian uses that rating for
+entries that are not a security problem in its packages, for example because the
+affected part is not built or the report is disputed.
+
+The Software tab lists each CVE once, with the packages it affects, in four
+lists. Each shows how many CVEs it has, and how many of them are known to be
+exploited:
+
+- **Fix available**: confirmed, and an update fixes it for at least one package.
+- **No fix yet**: confirmed, but the distribution has not published a fixed
+  version, so the newest packages are still affected.
+- **Unverified**: possible, with what is missing to confirm it.
+- **History**: resolved.
+
+The tab opens on the first list that has entries. The most urgent CVEs come
+first, 20 on a page, and the search box finds a CVE or a package in the list that
+is shown.
+
+The built-in alert rule for endpoint vulnerabilities covers confirmed findings
+that need action now: those known to be exploited (listed by CISA KEV or VulnCheck
+KEV), and critical ones that have a fix. When a finding starts or stops meeting
+this, for example because it was added to a KEV list, its alert opens or clears.
+Other confirmed vulnerabilities are listed without an alert.
 
 When a distribution's security data decides a finding, only that distribution
 names the fixed version; if it has no fix yet, no fixed version is shown even

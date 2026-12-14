@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntimeTest do
 
   alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.Show
 
@@ -202,6 +203,34 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntimeTest do
     assert socket.assigns.endpoint_inventory_package_page == 1
   end
 
+  test "a load that finishes late leaves a list the user has changed since" do
+    started = EndpointInventoryRuntime.assign_defaults(inventory_socket())
+    selected = EndpointInventoryRuntime.load_opts(started.assigns)
+
+    inventory = %{
+      packages: [%{id: "pkg-loaded"}],
+      package_total: 1,
+      package_page: 1,
+      package_page_size: 20,
+      stored_package_count: 1,
+      vulnerabilities: vulnerabilities(:fixable, "loaded")
+    }
+
+    unchanged = EndpointInventoryRuntime.assign_loaded_lists(started, selected, inventory)
+    assert unchanged.assigns.endpoint_inventory_packages == inventory.packages
+    assert unchanged.assigns.endpoint_inventory_vulnerabilities == inventory.vulnerabilities
+
+    history = vulnerabilities(:history, "selected")
+
+    changed =
+      started
+      |> Phoenix.Component.assign(:endpoint_inventory_vulnerabilities, history)
+      |> EndpointInventoryRuntime.assign_loaded_lists(selected, inventory)
+
+    assert changed.assigns.endpoint_inventory_vulnerabilities == history
+    assert changed.assigns.endpoint_inventory_packages == inventory.packages
+  end
+
   test "opens the package detail modal for a loaded row" do
     package = %{
       id: "pkg-1",
@@ -259,7 +288,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntimeTest do
     assert socket.assigns.endpoint_inventory_selected_package_assessment_details.assessments == []
   end
 
-  test "opens the match detail modal from a loaded assessment row" do
+  test "opens the detail of a CVE with every package it affects" do
     assessment = %{
       id: "assessment-starling",
       cve_id: "CVE-2099-4101",
@@ -284,18 +313,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntimeTest do
       |> EndpointInventoryRuntime.assign_defaults()
       |> Map.update!(
         :assigns,
-        &Map.put(&1, :endpoint_inventory_vulnerability_assessments, %{
-          confirmed: %{rows: [assessment], total: 1},
-          candidates: %{rows: [], total: 0},
-          history: %{rows: [], total: 0}
+        &Map.put(&1, :endpoint_inventory_vulnerabilities, %{
+          rows: [
+            assessment,
+            %{assessment | id: "assessment-cli", package_name: "starling-cli"},
+            %{assessment | id: "assessment-other", cve_id: "CVE-2099-4102"}
+          ]
         })
       )
       |> EndpointInventoryRuntime.open_match_detail("assessment-starling")
 
     assert socket.assigns.show_endpoint_inventory_match_modal == true
-    group = socket.assigns.endpoint_inventory_selected_match_group
-    assert group.package_name == "starling-fetch"
-    assert Enum.map(group.advisories, & &1.cve_id) == ["CVE-2099-4101"]
+    cve = socket.assigns.endpoint_inventory_selected_cve
+    assert cve.cve_id == "CVE-2099-4101"
+    assert Enum.map(cve.findings, & &1.package_name) == ["starling-cli", "starling-fetch"]
   end
 
   test "ignores open request for an unknown assessment id" do
@@ -304,16 +335,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntimeTest do
       |> EndpointInventoryRuntime.assign_defaults()
       |> Map.update!(
         :assigns,
-        &Map.put(&1, :endpoint_inventory_vulnerability_assessments, %{
-          confirmed: %{rows: [%{id: "assessment-quartz", package_name: "quartz"}], total: 1},
-          candidates: %{rows: [], total: 0},
-          history: %{rows: [], total: 0}
+        &Map.put(&1, :endpoint_inventory_vulnerabilities, %{
+          rows: [%{id: "assessment-quartz", package_name: "quartz"}]
         })
       )
       |> EndpointInventoryRuntime.open_match_detail("missing")
 
     assert socket.assigns.show_endpoint_inventory_match_modal == false
-    assert socket.assigns.endpoint_inventory_selected_match_group == nil
+    assert socket.assigns.endpoint_inventory_selected_cve == nil
   end
 
   test "closes the match detail modal and clears the selection" do
@@ -324,12 +353,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntimeTest do
         :assigns,
         &(&1
           |> Map.put(:show_endpoint_inventory_match_modal, true)
-          |> Map.put(:endpoint_inventory_selected_match_group, %{id: "pkg-1"}))
+          |> Map.put(:endpoint_inventory_selected_cve, %{id: "pkg-1"}))
       )
       |> EndpointInventoryRuntime.close_match_detail()
 
     assert socket.assigns.show_endpoint_inventory_match_modal == false
-    assert socket.assigns.endpoint_inventory_selected_match_group == nil
+    assert socket.assigns.endpoint_inventory_selected_cve == nil
   end
 
   test "applies relevant command result with freshness payload" do
@@ -354,6 +383,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntimeTest do
     assert socket.assigns.endpoint_inventory_live_query_result["matched"] == true
     assert socket.assigns.endpoint_inventory_live_query_result["freshness"]["verdict"] == "fresh"
     refute MapSet.member?(socket.assigns.endpoint_inventory_pending_command_ids, "cmd-1")
+  end
+
+  defp inventory_socket do
+    Phoenix.Component.assign(socket(),
+      endpoint_inventory_vulnerabilities: EndpointInventoryData.empty_vulnerabilities(),
+      endpoint_inventory_package_page: 1
+    )
+  end
+
+  defp vulnerabilities(view, id) do
+    empty = EndpointInventoryData.empty_vulnerabilities()
+    Map.merge(put_in(empty.summary[view].total, 1), %{view: view, rows: [%{id: id}]})
   end
 
   defp socket, do: build_socket(:operator)

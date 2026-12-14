@@ -5,6 +5,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
   alias ServiceRadar.Inventory.EndpointVulnerabilityAssessment
   alias ServiceRadar.Inventory.EndpointVulnerabilityMatch
   alias ServiceRadar.Inventory.VulnerabilityAdvisory
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData
 
@@ -12,7 +14,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
 
   setup do
     user = AshTestHelpers.admin_user_fixture()
-    %{scope: ServiceRadarWebNG.Accounts.Scope.for_user(user)}
+    %{scope: Scope.for_user(user)}
   end
 
   test "counts and limits assessment partitions independently and keeps modal evidence separate", %{
@@ -54,28 +56,33 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
       })
       |> Ash.create!(scope: scope)
 
-    raw_match =
+    match_attrs = %{
+      device_uid: device_uid,
+      endpoint_package_ref: endpoint_package.id,
+      advisory_ref: advisory.id,
+      provider: "fixture-nvd",
+      feed_key: "fixture-nvd-feed",
+      advisory_id: "CVE-2099-1001",
+      cve_id: "CVE-2099-1001",
+      coordinate_type: "cpe",
+      coordinate_value: "cpe:2.3:a:example:starling_fetch:*:*:*:*:*:*:*:*",
+      confidence: "medium",
+      status: "active",
+      severity: "high",
+      cvss_score: 7.5,
+      evidence: %{},
+      first_seen_at: now,
+      last_seen_at: now,
+      metadata: %{}
+    }
+
+    create_match! = fn overrides ->
       EndpointVulnerabilityMatch
-      |> Ash.Changeset.for_create(:upsert, %{
-        device_uid: device_uid,
-        endpoint_package_ref: endpoint_package.id,
-        advisory_ref: advisory.id,
-        provider: "fixture-nvd",
-        feed_key: "fixture-nvd-feed",
-        advisory_id: "CVE-2099-1001",
-        cve_id: "CVE-2099-1001",
-        coordinate_type: "cpe",
-        coordinate_value: "cpe:2.3:a:example:starling_fetch:*:*:*:*:*:*:*:*",
-        confidence: "medium",
-        status: "active",
-        severity: "high",
-        cvss_score: 7.5,
-        evidence: %{},
-        first_seen_at: now,
-        last_seen_at: now,
-        metadata: %{}
-      })
+      |> Ash.Changeset.for_create(:upsert, Map.merge(match_attrs, overrides))
       |> Ash.create!(scope: scope)
+    end
+
+    raw_match = create_match!.(%{})
 
     Enum.each(1..55, fn index ->
       create_assessment!(scope, endpoint_package.id, device_uid, now,
@@ -117,21 +124,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
     end)
 
     inventory = EndpointInventoryData.load(scope, device_uid)
-    pages = inventory.vulnerability_assessments
 
-    assert pages.candidates.total == 55
-    assert length(pages.candidates.rows) == 50
-    assert pages.candidates.truncated?
-    assert pages.confirmed.total == 3
-    assert length(pages.confirmed.rows) == 3
-    refute pages.confirmed.truncated?
-    assert pages.history.total == 2
-    assert length(pages.history.rows) == 2
+    assert %{
+             fixable: %{total: 3},
+             unfixed: %{total: 0},
+             candidates: %{total: 55},
+             history: %{total: 2}
+           } = inventory.vulnerabilities.summary
 
-    assert Enum.all?(pages.confirmed.rows, fn row ->
-             row.status == "active" and row.assessment == "confirmed" and
-               row.disposition == "affected"
-           end)
+    assert inventory.vulnerabilities.view == :fixable
+    assert length(inventory.vulnerabilities.rows) == 3
+    assert length(inventory.priority_assessments) == 3
+
+    last = EndpointInventoryData.load_vulnerabilities(scope, device_uid, view: :candidates, page: 3)
+    assert last.total == 55
+    assert length(last.rows) == 15
+    assert Enum.all?(last.rows, &(&1.assessment == "candidate"))
 
     details =
       EndpointInventoryData.load_package_vulnerabilities(
@@ -147,6 +155,123 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
     assert [support] = details.supporting_matches
     assert support.id == raw_match.id
     assert support.advisory.description == "Raw detail enrichment only"
+
+    # A CVE in the history is explained by matches that are resolved as well.
+    resolved_match =
+      create_match!.(%{
+        cve_id: "CVE-2099-3001",
+        coordinate_value: "cpe:2.3:a:example:starling_fetch:3.2.0:*:*:*:*:*:*:*",
+        status: "resolved",
+        resolved_at: now
+      })
+
+    history = EndpointInventoryData.load_vulnerabilities(scope, device_uid, view: :history, search: "CVE-2099-3001")
+    assert [support] = EndpointInventoryData.load_supporting_matches(scope, history.rows)
+    assert support.id == resolved_match.id
+    assert support.advisory.description == "Raw detail enrichment only"
+  end
+
+  test "counts and lists the CVEs of a device only for a user who may read them", %{scope: scope} do
+    unique = System.unique_integer([:positive])
+    device_uid = "sr:cve-access-#{unique}"
+    package = create_package!(scope, "starling-access", unique)
+
+    create_assessment!(scope, package.id, device_uid, DateTime.utc_now(),
+      id_suffix: "access",
+      cve_id: "CVE-2099-7001",
+      assessment: "confirmed",
+      disposition: "affected",
+      freshness: "fresh",
+      applicability_reason: "exact range",
+      kev: true
+    )
+
+    scope_of = fn role ->
+      Scope.for_user(AccountsFixtures.user_fixture(%{role: role}))
+    end
+
+    seen = EndpointInventoryData.load(scope_of.(:viewer), device_uid)
+    assert seen.has_inventory
+    assert seen.vulnerabilities.summary.fixable == %{total: 1, exploited: 1}
+    assert Enum.map(seen.vulnerabilities.rows, & &1.cve_id) == ["CVE-2099-7001"]
+
+    helpdesk = scope_of.(:helpdesk)
+    hidden = EndpointInventoryData.load(helpdesk, device_uid)
+    refute hidden.has_inventory
+    assert hidden.vulnerabilities == EndpointInventoryData.empty_vulnerabilities()
+
+    assert %{total: 0, rows: []} =
+             EndpointInventoryData.load_vulnerabilities(helpdesk, device_uid, view: :fixable, search: "CVE-2099-7001")
+  end
+
+  test "a page counts CVEs, so one with many packages cannot push the others off it", %{scope: scope} do
+    unique = System.unique_integer([:positive])
+    device_uid = "sr:cve-page-#{unique}"
+    now = DateTime.utc_now()
+    packages = Map.new(~w(cli daemon), &{&1, create_package!(scope, "starling-#{&1}", unique)})
+
+    confirmed = fn package, cve, opts ->
+      create_assessment!(
+        scope,
+        packages[package].id,
+        device_uid,
+        now,
+        Keyword.merge(
+          [
+            id_suffix: package,
+            cve_id: cve,
+            assessment: "confirmed",
+            disposition: "affected",
+            freshness: "fresh",
+            applicability_reason: "exact range",
+            fixed_version: nil,
+            package_name: "starling-#{package}"
+          ],
+          opts
+        )
+      )
+    end
+
+    # 21 CVEs without a fix, the first of them in both packages.
+    for index <- 1..21, do: confirmed.("cli", "CVE-2099-#{5000 + index}", cvss_score: 9.0)
+    confirmed.("daemon", "CVE-2099-5001", cvss_score: 9.0, kev: true)
+
+    # A fix for one of its two packages makes a CVE fixable.
+    confirmed.("cli", "CVE-2099-6001", cvss_score: 2.0)
+    confirmed.("daemon", "CVE-2099-6001", cvss_score: 2.0, fixed_version: "3.2.2")
+
+    # That it was exploited is only said by a finding that is history now.
+    confirmed.("cli", "CVE-2099-6001", id_suffix: "cli-before", status: "resolved", resolved_at: now, kev: true)
+
+    shown = EndpointInventoryData.load(scope, device_uid).vulnerabilities
+    assert shown.summary.fixable == %{total: 1, exploited: 0}
+    assert shown.summary.unfixed == %{total: 21, exploited: 1}
+    assert shown.summary.history == %{total: 1, exploited: 1}
+    assert shown.view == :fixable
+    assert Enum.map(shown.rows, & &1.cve_id) == ["CVE-2099-6001", "CVE-2099-6001"]
+
+    list = &EndpointInventoryData.load_vulnerabilities(scope, device_uid, [view: :unfixed] ++ &1)
+
+    first = list.([])
+    assert first.total == 21
+    by_cve = Enum.group_by(first.rows, & &1.cve_id)
+    assert map_size(by_cve) == 20
+    assert length(by_cve["CVE-2099-5001"]) == 2
+
+    # The exploited one first, then by id, as the scores are the same.
+    assert first.rows |> Enum.map(& &1.cve_id) |> Enum.uniq() ==
+             for(index <- 1..20, do: "CVE-2099-#{5000 + index}")
+
+    assert Enum.map(list.(page: 2).rows, & &1.cve_id) == ["CVE-2099-5021"]
+
+    # The list got shorter than the page that was shown.
+    assert %{page: 2, rows: [%{cve_id: "CVE-2099-5021"}]} = list.(page: 7)
+
+    # Found by the name of one of its packages, a CVE still lists the others.
+    found = list.(search: "Starling-Daemon")
+    assert found.total == 1
+    assert Enum.map(found.rows, & &1.cve_id) == ["CVE-2099-5001", "CVE-2099-5001"]
+    assert list.(search: "cve-2099-502").total == 2
   end
 
   test "overlays device evaluation timestamp onto active unmarked assessments while keeping unconfirmed and resolved confirmation times",
@@ -218,8 +343,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
     )
 
     inventory = EndpointInventoryData.load(scope, device_uid)
-    confirmed_by_cve = Map.new(inventory.vulnerability_assessments.confirmed.rows, &{&1.cve_id, &1})
-    [resolved_row] = inventory.vulnerability_assessments.history.rows
+    confirmed_by_cve = Map.new(inventory.vulnerabilities.rows, &{&1.cve_id, &1})
+    [resolved_row] = EndpointInventoryData.load_vulnerabilities(scope, device_uid, view: :history).rows
 
     assert confirmed_by_cve["CVE-2099-#{unique}-0001"].last_seen_at == evaluated_at
     assert confirmed_by_cve["CVE-2099-#{unique}-0002"].last_seen_at == prior_confirmed_at
@@ -236,6 +361,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
     assert details_by_cve["CVE-2099-#{unique}-0001"].last_seen_at == evaluated_at
     assert details_by_cve["CVE-2099-#{unique}-0002"].last_seen_at == prior_confirmed_at
     assert details_by_cve["CVE-2099-#{unique}-0003"].last_seen_at == row_seen_at
+  end
+
+  defp create_package!(scope, name, unique) do
+    purl = "pkg:deb/ubuntu/#{name}@3.2.1-1ubuntu7.#{unique}?distro=noble"
+
+    EndpointPackage
+    |> Ash.Changeset.for_create(:create, %{
+      coordinate_key: purl,
+      purl_canonical: purl,
+      package_manager: "dpkg",
+      name: name,
+      version: "3.2.1-1ubuntu7.#{unique}",
+      architecture: "amd64",
+      ecosystem: "deb",
+      source_scope: "host",
+      metadata: %{}
+    })
+    |> Ash.create!(scope: scope)
   end
 
   defp create_assessment!(scope, endpoint_package_ref, device_uid, now, opts) do
@@ -256,13 +399,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
       package_manager: "dpkg",
       package_namespace: "ubuntu",
       package_release: "noble",
-      package_name: "libstarling-fetch3",
+      package_name: Keyword.get(opts, :package_name, "libstarling-fetch3"),
       package_purl:
         "pkg:deb/ubuntu/libstarling-fetch3@3.2.1-1ubuntu7.4?distro=noble&source=starling-fetch&sourceversion=3.2.1-1ubuntu7.4",
       installed_version: "3.2.1-1ubuntu7.4",
-      fixed_version: "3.2.1-1ubuntu7.6",
+      fixed_version: Keyword.get(opts, :fixed_version, "3.2.1-1ubuntu7.6"),
       severity: "high",
-      cvss_score: 7.5,
+      cvss_score: Keyword.get(opts, :cvss_score, 7.5),
+      kev: Keyword.get(opts, :kev, false),
       supporting_match_ids: Keyword.get(opts, :supporting_match_ids, []),
       evidence: %{},
       metadata: Keyword.get(opts, :metadata, %{}),

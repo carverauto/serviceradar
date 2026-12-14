@@ -68,6 +68,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.RuleMatcherTest do
           "assessment" => "confirmed",
           "disposition" => "affected",
           "finding_status" => "open",
+          "urgent" => true,
           "cve_id" => "CVE-2099-4251",
           "package" => %{"identity_key" => "host:starling-fetch"}
         },
@@ -279,7 +280,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.RuleMatcherTest do
   end
 
   describe "seeded endpoint vulnerability rule template" do
-    test "matches only active confirmed affected assessment findings" do
+    test "matches only urgent, active, confirmed affected assessment findings" do
       rule = seeded_rule("endpoint_inventory_vulnerability")
 
       assert RuleMatcher.rule_matches_event?(vulnerability_assessment_row(), rule)
@@ -289,20 +290,26 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.RuleMatcherTest do
             %{"disposition" => "fixed"},
             %{"disposition" => "not_affected"},
             %{"assessment_status" => "resolved"},
-            %{"finding_status" => "resolved"}
+            %{"finding_status" => "resolved"},
+            %{"urgent" => false}
           ] do
         refute RuleMatcher.rule_matches_event?(vulnerability_assessment_row(override), rule)
       end
     end
 
-    test "recovers on the stable assessment finding's resolved transition" do
+    test "recovers when the finding is resolved or no longer urgent" do
       rule = seeded_rule("endpoint_inventory_vulnerability")
+
+      no_longer_urgent = vulnerability_assessment_row(%{"urgent" => false})
+      assert RuleMatcher.rule_recovers_event?(no_longer_urgent, rule)
+      refute RuleMatcher.rule_recovers_event?(vulnerability_assessment_row(), rule)
 
       resolved =
         vulnerability_assessment_row(%{
           "assessment_status" => "resolved",
           "disposition" => "fixed",
-          "finding_status" => "resolved"
+          "finding_status" => "resolved",
+          "urgent" => false
         })
 
       assert RuleMatcher.rule_recovers_event?(resolved, rule)

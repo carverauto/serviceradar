@@ -511,9 +511,9 @@ defmodule ServiceRadar.Observability.RuleSeeder do
       %{
         name: "endpoint_inventory_vulnerability",
         managed: true,
-        template_version: 2,
+        template_version: 3,
         description:
-          "Raise one active vulnerability incident per endpoint package and CVE only when distro-aware adjudication confirms the installed package is affected, and clear it when that assessment resolves.",
+          "Raise one incident per endpoint package and CVE when the installed package is confirmed affected and the vulnerability is exploited in the wild, or is critical and has a fix. Clear it when that is no longer the case. Other confirmed vulnerabilities are listed without an alert.",
         priority: 45,
         enabled: true,
         signal: :event,
@@ -525,14 +525,15 @@ defmodule ServiceRadar.Observability.RuleSeeder do
             "assessment_status" => "active",
             "assessment" => "confirmed",
             "disposition" => "affected",
-            "finding_status" => "open"
+            "finding_status" => "open",
+            "urgent" => true
           },
           "recovery" => %{
             "subject_prefix" => "signals.analytics.inventory.vulnerability_assessment",
             "attribute_equals" => %{
               "signal_type" => "inventory",
               "event_type" => "vulnerability_assessment",
-              "finding_status" => "resolved"
+              "urgent" => false
             }
           }
         },

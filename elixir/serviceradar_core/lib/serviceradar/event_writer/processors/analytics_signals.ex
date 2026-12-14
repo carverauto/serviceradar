@@ -740,11 +740,14 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
       |> Enum.filter(&inventory_vulnerability_transition?(&1, existing))
       |> MapSet.new(&ocsf_event_conflict_key/1)
 
+    # An open finding that becomes urgent, or stops being so, stays the same
+    # finding: alert rules evaluate it again, nothing else is told.
     aligned_rows =
       Enum.map(aligned_rows, fn row ->
-        if MapSet.member?(transition_keys, ocsf_event_conflict_key(row)),
-          do: row,
-          else: Map.delete(row, @occurrence_key)
+        if MapSet.member?(transition_keys, ocsf_event_conflict_key(row)) or
+             inventory_vulnerability_urgency_changed?(row, existing),
+           do: row,
+           else: Map.delete(row, @occurrence_key)
       end)
 
     {_count, upserted_rows} =
@@ -795,7 +798,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     else
       sql = """
       SELECT DISTINCT ON (events.id) events.id::text, events.time, events.status,
-        events.unmapped ->> 'finding_version',
+        events.unmapped ->> 'finding_version', events.unmapped ->> 'urgent',
         EXISTS (
           SELECT 1 FROM platform.lifecycle_pending_admissions AS pending
           WHERE pending.lane = 'lifecycle' AND pending.event_id = events.id
@@ -807,12 +810,13 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
       %{rows: result_rows} = ServiceRadar.Repo.query!(sql, [ids])
 
-      Map.new(result_rows, fn [id, time, status, version, pending?] ->
+      Map.new(result_rows, fn [id, time, status, version, urgent, pending?] ->
         {uuid_conflict_value(id),
          %{
            time: normalize_existing_time(time),
            status: status,
            version: parse_finding_version(version),
+           urgent: urgent,
            pending?: pending?
          }}
       end)
@@ -825,6 +829,16 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     case Map.get(existing, ocsf_event_id_key(row)) do
       nil -> new_status == :open
       %{status: old_status} -> vulnerability_lifecycle_status(old_status) != new_status
+    end
+  end
+
+  defp inventory_vulnerability_urgency_changed?(row, existing) do
+    with %{status: old_status, urgent: old_urgent} <- Map.get(existing, ocsf_event_id_key(row)),
+         :open <- vulnerability_lifecycle_status(old_status),
+         urgent when is_boolean(urgent) <- row_value(row, "urgent") do
+      to_string(urgent) != old_urgent
+    else
+      _ -> false
     end
   end
 
