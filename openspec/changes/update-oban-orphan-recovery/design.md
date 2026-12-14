@@ -21,7 +21,7 @@ The July 6, 2026 production incident exposed this through `ServiceRadar.Integrat
 - Discard the stale blocking row before the synchronous insert retry; the new insert is the replacement work item, while Lifeline remains the background path that rescues non-exhausted orphans back to `available`.
 - Let subsystem workers pass a shorter conflict threshold only when their workflow has a tighter freshness contract than the global Lifeline threshold.
 
-- Judge a server by its own heartbeat in `platform.oban_server_heartbeats`, on the database clock. A cluster membership view would take a network split for death and run jobs twice. A server without a heartbeat row cannot be judged and stays with Lifeline.
+- Judge a server by its own heartbeat in `platform.oban_server_heartbeats`, on the database clock. A cluster membership view would take a network split for death and run jobs twice. A server without a heartbeat row ran a version from before the heartbeat; its jobs count as lost after an hour, so that an upgrade does not leave jobs stuck until Lifeline acts. An old version that still runs next to a new one can lose a job that takes longer than an hour.
 - Charge the attempt when a server disappears, so a job that takes its server down does not loop. Do not charge it when the server stops normally.
 - Run the rescue, the health check and the repair of pending jobs in processes, not in jobs. A rescuer in a queue waits behind the job it should rescue.
 - Enforce the time limit in one place with a default of 15 minutes, and list the workers that need longer with the reason. Lifeline goes by age only and therefore waits longer than the longest limit, whatever `OBAN_LIFELINE_RESCUE_AFTER_MS` says.

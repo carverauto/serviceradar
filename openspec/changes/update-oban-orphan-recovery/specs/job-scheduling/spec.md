@@ -21,7 +21,7 @@ The system MUST recover Oban jobs that remain in `executing` beyond a configured
 - **AND** the threshold SHALL never be shorter than the longest time limit of a job
 
 ### Requirement: Jobs of a server that is gone are rescued within minutes
-The system MUST return the jobs a server was running to the queue when that server stops or disappears. It MUST decide this from the state of the server and not from the age of the job, and the rescue MUST NOT depend on a free queue slot.
+The system MUST return the jobs a server was running to the queue when that server stops or disappears. It MUST decide this from the state of the server and not from the age of the job, unless the server ran a version that records no state, and the rescue MUST NOT depend on a free queue slot.
 
 #### Scenario: Server stops
 - **GIVEN** a job is still running when its server has used up the shutdown grace period
@@ -32,6 +32,11 @@ The system MUST return the jobs a server was running to the queue when that serv
 - **GIVEN** the heartbeat of a server is older than two minutes, or the server started again after the job was taken
 - **WHEN** another server checks for lost servers
 - **THEN** the job SHALL return to `available` with its attempt used up, or be `discarded` when that was the last one
+
+#### Scenario: Server of an older version
+- **GIVEN** a server that never wrote a heartbeat took a job more than an hour ago
+- **WHEN** another server checks for lost servers
+- **THEN** the job SHALL be rescued like that of a server that disappeared
 
 #### Scenario: Long job of a live server
 - **GIVEN** a job has been running for hours within its time limit and its server writes heartbeats

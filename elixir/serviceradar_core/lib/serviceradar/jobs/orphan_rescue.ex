@@ -19,9 +19,9 @@ defmodule ServiceRadar.Jobs.OrphanRescue do
       The attempt is charged, so a job that takes its server down does not do so
       forever. A job without attempts left is discarded.
 
-  A node without a heartbeat row is one this cannot judge, such as a server of a
-  version from before the heartbeat. Its jobs stay with `Oban.Plugins.Lifeline`,
-  which goes by age.
+  A server writes its heartbeat when it starts to take jobs. A node without a row
+  therefore ran a version from before the heartbeat, and its jobs count as lost
+  after an hour.
 
   Oban matches `attempted_at` when it records the result of a run. A server that
   was cut off and still finishes its run therefore cannot overwrite the next one.
@@ -33,6 +33,7 @@ defmodule ServiceRadar.Jobs.OrphanRescue do
 
   @heartbeats "oban_server_heartbeats"
   @forget_after_seconds 86_400
+  @lost_without_heartbeat_seconds 3_600
 
   @type job_ref :: %{
           id: pos_integer(),
@@ -143,6 +144,9 @@ defmodule ServiceRadar.Jobs.OrphanRescue do
   before it started are not running: a second live server with that name would have
   moved `started_at` back by now (see `beat/4`).
 
+  A node that never wrote a heartbeat cannot be judged that way. Its jobs are taken
+  an hour after they started.
+
   Safe to run on several servers at once: each row goes to the one that locks it.
   """
   @spec rescue_lost(module(), String.t(), pos_integer()) ::
@@ -165,12 +169,13 @@ defmodule ServiceRadar.Jobs.OrphanRescue do
   defp lock_orphans(repo, prefix, lost_after) do
     repo.all(
       from(j in Job,
-        join: h in @heartbeats,
+        left_join: h in @heartbeats,
         on: h.node == fragment("?[1]", j.attempted_by),
         where: j.state == "executing",
         where:
           h.last_seen < ago_seconds(^lost_after) or
-            (h.started_at < ago_seconds(^lost_after) and j.attempted_at < h.started_at),
+            (h.started_at < ago_seconds(^lost_after) and j.attempted_at < h.started_at) or
+            (is_nil(h.node) and j.attempted_at < ago_seconds(^@lost_without_heartbeat_seconds)),
         order_by: j.id,
         lock: fragment("FOR UPDATE OF ? SKIP LOCKED", j),
         select: %{
@@ -179,7 +184,7 @@ defmodule ServiceRadar.Jobs.OrphanRescue do
           queue: j.queue,
           attempt: j.attempt,
           max_attempts: j.max_attempts,
-          node: h.node
+          node: fragment("?[1]", j.attempted_by)
         }
       ),
       prefix: prefix

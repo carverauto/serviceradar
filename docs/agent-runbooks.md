@@ -543,9 +543,10 @@ Every server that runs Oban starts four processes, in this order
   job misses three runs, or is stopped or loses its server three times in six hours.
 - `ServiceRadar.Jobs.ServerHeartbeat` writes a heartbeat every 30 seconds. It returns
   the jobs of its own server when that stops, and rescues those of a server that was
-  not seen for two minutes or came back under the same name. Jobs of a server without
-  a heartbeat row wait for `Oban.Plugins.Lifeline`, which goes by age and never acts
-  before `TimeLimit.rescue_after/0`, whatever `OBAN_LIFELINE_RESCUE_AFTER_MS` says.
+  not seen for two minutes or came back under the same name. Servers of versions before
+  the heartbeat have no row; their jobs count as lost after an hour.
+- `Oban.Plugins.Lifeline` is the last fallback. It goes by age and never acts before
+  `TimeLimit.rescue_after/0`, whatever `OBAN_LIFELINE_RESCUE_AFTER_MS` says.
 - Oban.
 
 None of this needs a free queue slot. To see what is running, and on which server:

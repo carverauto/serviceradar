@@ -44,17 +44,18 @@ defmodule ServiceRadar.Jobs.OrphanRescueDbTest do
     starting = server!("starting-#{id}", started: 30, seen: 10)
     undecided = executing!(starting, attempted: 600)
 
-    # A server of a version that writes no heartbeat.
-    unknown = executing!("unknown-#{id}", attempted: 600)
+    # Servers of a version that writes no heartbeat: only age can tell.
+    maybe_running = executing!("old-version-#{id}", attempted: 3_500)
+    too_old = executing!("old-version-#{id}", attempted: 3_700)
 
     assert {:ok, %{available: available, discarded: discarded}} =
              OrphanRescue.rescue_lost(Repo, @prefix, @lost_after)
 
-    assert Enum.map(available, & &1.id) == [lost_job.id, before_restart.id]
+    assert Enum.map(available, & &1.id) == [lost_job.id, before_restart.id, too_old.id]
     assert Enum.map(discarded, & &1.id) == [last_attempt.id]
 
     # The attempt counts, so a job that takes its server down ends at some point.
-    for job <- [lost_job, before_restart] do
+    for job <- [lost_job, before_restart, too_old] do
       assert %Job{state: "available", attempt: 1, max_attempts: 3, errors: [error]} =
                Repo.reload!(job)
 
@@ -65,7 +66,7 @@ defmodule ServiceRadar.Jobs.OrphanRescueDbTest do
     assert %Job{state: "discarded", discarded_at: %DateTime{}, errors: [_reason]} =
              Repo.reload!(last_attempt)
 
-    for job <- [long_job, after_restart, undecided, unknown] do
+    for job <- [long_job, after_restart, undecided, maybe_running] do
       assert %Job{state: "executing", errors: []} = Repo.reload!(job)
     end
   end
