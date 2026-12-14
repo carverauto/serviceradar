@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Cell, Device, Error, Position, Relation};
+use crate::{BaseEdge, Cell, Device, Error, Position, Relation};
 
 /// Build a deterministic hierarchical placement, or add to a persisted one.
 /// Supply inactive positions too: a returning identity reuses its old location,
@@ -38,19 +38,7 @@ pub fn reconcile(
     let fresh = if fresh_tree.is_empty() {
         None
     } else {
-        // QuickJS permits 8 MiB of stack; BEAM dirty schedulers provide much
-        // less. Keep the runtime's entire lifetime on a stack with headroom.
-        let drawing = std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(16 * 1024 * 1024)
-                .spawn_scoped(scope, || {
-                    let elk = crate::elk::Elk::new()?;
-                    crate::elk_hierarchy::compose(&fresh_tree, &elk)
-                })
-                .map_err(|_| Error::LayoutUnavailable)?
-                .join()
-                .map_err(|_| Error::LayoutUnavailable)?
-        })?;
+        let drawing = compose_elk(&fresh_tree)?;
         let finest = crate::elk_hierarchy::finest_cell(&drawing, fresh_tree.len())?;
         let component = cells.reserve(&devices[fresh_tree[0].0].id, component_depth, finest)?;
         let geometry = crate::elk_hierarchy::project(&drawing, component, fresh_tree.len())?;
@@ -126,10 +114,13 @@ pub fn reconcile(
 /// Deterministically place a secondary topology layer (such as external egress
 /// ASNs/IXPs/SaaS targets or cloud overlays) in quadtree cells strictly
 /// disjoint from `base_positions`. Previously placed layer nodes retain their
-/// coordinates; fresh layer nodes are laid out by ELK in reserved cells outside
-/// all internal components, guaranteeing zero coordinate or Morton-code overlap.
+/// coordinates unless their egress edges are obstructed by internal nodes or
+/// edges and a strictly cleaner perimeter cell exists; fresh layer nodes are
+/// laid out by ELK in reserved cells outside all internal components,
+/// guaranteeing zero coordinate or Morton-code overlap.
 pub fn reconcile_layer(
     base_positions: &[Position],
+    base_edges: &[BaseEdge],
     mut layer_devices: Vec<Device>,
     layer_relations: &[Relation],
     previous_layer: &[Position],
@@ -182,7 +173,7 @@ pub fn reconcile_layer(
     combined_previous.extend(previous_layer.iter().cloned());
     let _ = previous_index(&combined_previous)?;
     let mut cells = ComponentCells::new(&combined_previous)?;
-    let known = previous_index(previous_layer)?;
+    let mut known = previous_index(previous_layer)?;
     let mut slots = ComponentSlots::from_previous(previous_layer);
 
     // Promote directly-anchored layer vertices to root priority during forest construction.
@@ -192,17 +183,92 @@ pub fn reconcile_layer(
             rooted_devices[idx].importance = 0;
         }
     }
-    let forest = forest(&rooted_devices, &edges, &known);
-    let fresh_tree: Vec<_> = forest
-        .iter()
-        .filter(|tree| {
-            !tree
+    let single_gateway = (gateways.len() == 1)
+        .then(|| {
+            base_positions
                 .iter()
-                .any(|(i, _)| known.contains_key(layer_devices[*i].id.as_str()))
+                .find(|p| gateways.contains(p.id.as_str()))
         })
-        .flatten()
-        .copied()
-        .collect();
+        .flatten();
+    let obstacles = single_gateway
+        .map(|gateway| obstacle_segments(&gateway.id, base_positions, base_edges))
+        .unwrap_or_default();
+
+    let mut trees = forest(&rooted_devices, &edges, &known);
+    let mut relocated_fresh = None;
+    if let Some(gateway) = single_gateway
+        && !known.is_empty()
+        && gateway.component.z + 2 <= 12
+    {
+        let current_targets: Vec<(u32, u32)> = anchored
+            .iter()
+            .filter_map(|idx| known.get(layer_devices[*idx].id.as_str()))
+            .map(|p| (p.x, p.y))
+            .collect();
+        if !current_targets.is_empty() {
+            let (current_score, _) =
+                score_egress_targets(gateway, base_positions, &obstacles, &current_targets);
+            if current_score > EgressScore::CLEAR {
+                let active_ids: HashSet<&str> =
+                    layer_devices.iter().map(|d| d.id.as_str()).collect();
+                let retained_previous: Vec<Position> = base_positions
+                    .iter()
+                    .chain(
+                        previous_layer
+                            .iter()
+                            .filter(|p| !active_ids.contains(p.id.as_str())),
+                    )
+                    .cloned()
+                    .collect();
+                let relocate_cells = ComponentCells::new(&retained_previous)?;
+                let fresh_forest = forest(&rooted_devices, &edges, &HashMap::new());
+                let all_tree: Vec<_> = fresh_forest.iter().flatten().copied().collect();
+                let drawing = compose_elk(&all_tree)?;
+                let finest = crate::elk_hierarchy::finest_cell(&drawing, all_tree.len())?;
+                let anchored_indices: Vec<usize> = all_tree
+                    .iter()
+                    .filter(|(i, _)| anchored.contains(i))
+                    .map(|(i, _)| *i)
+                    .collect();
+                let depth_targets = egress_depth_targets(
+                    &drawing,
+                    all_tree.len(),
+                    gateway.component.z,
+                    finest,
+                    &anchored_indices,
+                )?;
+                if let Some((best_cell, best_score)) =
+                    relocate_cells.egress_cell(gateway, base_positions, &obstacles, &depth_targets)
+                    && best_score < current_score
+                {
+                    let geometry =
+                        crate::elk_hierarchy::project(&drawing, best_cell, all_tree.len())?;
+                    known.clear();
+                    trees = fresh_forest;
+                    relocated_fresh = Some((
+                        best_cell,
+                        geometry,
+                        depth_for(all_tree.len().saturating_mul(4)),
+                    ));
+                }
+            }
+        }
+    }
+
+    let fresh_tree: Vec<_> = if relocated_fresh.is_some() {
+        Vec::new()
+    } else {
+        trees
+            .iter()
+            .filter(|tree| {
+                !tree
+                    .iter()
+                    .any(|(i, _)| known.contains_key(layer_devices[*i].id.as_str()))
+            })
+            .flatten()
+            .copied()
+            .collect()
+    };
     let component_depth = combined_previous
         .iter()
         .map(|p| p.component.z)
@@ -211,37 +277,32 @@ pub fn reconcile_layer(
         .max(1);
     let mut positions: Vec<Option<Position>> = vec![None; layer_devices.len()];
 
-    let fresh = if fresh_tree.is_empty() {
+    let fresh = if let Some(relocated) = relocated_fresh {
+        Some(relocated)
+    } else if fresh_tree.is_empty() {
         None
     } else {
-        let drawing = std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(16 * 1024 * 1024)
-                .spawn_scoped(scope, || {
-                    let elk = crate::elk::Elk::new()?;
-                    crate::elk_hierarchy::compose(&fresh_tree, &elk)
-                })
-                .map_err(|_| Error::LayoutUnavailable)?
-                .join()
-                .map_err(|_| Error::LayoutUnavailable)?
-        })?;
+        let drawing = compose_elk(&fresh_tree)?;
         let finest = crate::elk_hierarchy::finest_cell(&drawing, fresh_tree.len())?;
         let seed_id = format!("layer:{}", layer_devices[fresh_tree[0].0].id);
-        let nearby = if gateways.len() == 1
-            && let Some(gateway) = base_positions
-                .iter()
-                .find(|p| gateways.contains(p.id.as_str()))
+        let nearby = if let Some(gateway) = single_gateway
             && gateway.component.z + 2 <= finest
         {
-            let z = gateway.component.z + 2;
-            let offsets =
-                crate::elk_hierarchy::project(&drawing, Cell::new(z, 0, 0)?, fresh_tree.len())?;
-            let targets: Vec<_> = fresh_tree
+            let anchored_indices: Vec<usize> = fresh_tree
                 .iter()
                 .filter(|(i, _)| anchored.contains(i))
-                .map(|(i, _)| offsets[i])
+                .map(|(i, _)| *i)
                 .collect();
-            cells.egress_cell(gateway, base_positions, &targets)
+            let depth_targets = egress_depth_targets(
+                &drawing,
+                fresh_tree.len(),
+                gateway.component.z,
+                finest,
+                &anchored_indices,
+            )?;
+            cells
+                .egress_cell(gateway, base_positions, &obstacles, &depth_targets)
+                .map(|(cell, _)| cell)
         } else {
             None
         };
@@ -257,7 +318,7 @@ pub fn reconcile_layer(
         ))
     };
 
-    for tree in forest {
+    for tree in trees {
         let anchor = tree
             .iter()
             .find_map(|(i, _)| known.get(layer_devices[*i].id.as_str()).copied());
@@ -592,54 +653,55 @@ impl ComponentCells {
         &self,
         gateway: &Position,
         base: &[Position],
-        targets: &[(u32, u32)],
-    ) -> Option<Cell> {
-        if targets.is_empty() {
-            return None;
-        }
-        let z = gateway.component.z + 2;
-        let segments = |cell: Cell| {
-            let (left, top) = cell.origin();
-            targets.iter().map(move |&(x, y)| {
-                let dx = i64::from(left + x) - i64::from(gateway.x);
-                let dy = i64::from(top + y) - i64::from(gateway.y);
-                (dx, dy, dx * dx + dy * dy)
-            })
-        };
-        let x = gateway.component.x * 4;
-        let y = gateway.component.y * 4;
-        let mut choices = Vec::new();
-        for i in 0..4 {
-            for (cx, cy) in [
-                (x + i, y.wrapping_sub(1)),
-                (x + i, y + 4),
-                (x.wrapping_sub(1), y + i),
-                (x + 4, y + i),
-            ] {
-                let Ok(cell) = Cell::new(z, cx, cy) else {
-                    continue;
-                };
-                if self.prefixes.contains(&cell)
-                    || (0..=z).any(|d| self.leaves.contains(&cell.ancestor(d)))
-                {
-                    continue;
+        obstacles: &[ObstacleSegment],
+        depth_targets: &[(u8, Vec<(u32, u32)>)],
+    ) -> Option<(Cell, EgressScore)> {
+        let mut best: Option<(EgressScore, u8, f64, Cell)> = None;
+        for (offset, targets) in depth_targets {
+            if targets.is_empty() {
+                continue;
+            }
+            let z = gateway.component.z + offset;
+            let scale = 1u32 << offset;
+            let x = gateway.component.x * scale;
+            let y = gateway.component.y * scale;
+            for i in 0..scale {
+                for (cx, cy) in [
+                    (x + i, y.wrapping_sub(1)),
+                    (x + i, y + scale),
+                    (x.wrapping_sub(1), y + i),
+                    (x + scale, y + i),
+                ] {
+                    let Ok(cell) = Cell::new(z, cx, cy) else {
+                        continue;
+                    };
+                    if self.prefixes.contains(&cell)
+                        || (0..=z).any(|d| self.leaves.contains(&cell.ancestor(d)))
+                    {
+                        continue;
+                    }
+                    let (left, top) = cell.origin();
+                    let world_targets: Vec<_> = targets
+                        .iter()
+                        .map(|&(ox, oy)| (left + ox, top + oy))
+                        .collect();
+                    let (score, length) =
+                        score_egress_targets(gateway, base, obstacles, &world_targets);
+                    let better = match best {
+                        None => true,
+                        Some((best_score, best_z, best_len, best_cell)) => (score, z)
+                            .cmp(&(best_score, best_z))
+                            .then_with(|| length.total_cmp(&best_len))
+                            .then_with(|| cell.cmp(&best_cell))
+                            .is_lt(),
+                    };
+                    if better {
+                        best = Some((score, z, length, cell));
+                    }
                 }
-                let length: f64 = segments(cell).map(|(_, _, d2)| (d2 as f64).sqrt()).sum();
-                choices.push((length, cell));
             }
         }
-        choices.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        choices.into_iter().map(|(_, cell)| cell).find(|&cell| {
-            segments(cell).all(|(dx, dy, length2)| {
-                let clearance = i64::from(cell.width() / 64) * length2.isqrt();
-                !base.iter().any(|p| {
-                    let x = i64::from(p.x) - i64::from(gateway.x);
-                    let y = i64::from(p.y) - i64::from(gateway.y);
-                    let along = x * dx + y * dy;
-                    along > 0 && along < length2 && (x * dy - y * dx).abs() <= clearance
-                })
-            })
-        })
+        best.map(|(score, _, _, cell)| (cell, score))
     }
 
     fn reserve(&mut self, id: &str, initial_depth: u8, finest: u8) -> Result<Cell, Error> {
@@ -730,4 +792,179 @@ fn point_key(x: u32, y: u32) -> u64 {
 fn hash(id: &str) -> u64 {
     let digest = Sha256::digest(id.as_bytes());
     u64::from_be_bytes(digest[..8].try_into().expect("eight hash bytes"))
+}
+
+fn compose_elk(tree: &[(usize, Option<usize>)]) -> Result<crate::elk_hierarchy::Drawing, Error> {
+    // QuickJS permits 8 MiB of stack; BEAM dirty schedulers provide much
+    // less. Keep the runtime's entire lifetime on a stack with headroom.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let elk = crate::elk::Elk::new()?;
+                crate::elk_hierarchy::compose(tree, &elk)
+            })
+            .map_err(|_| Error::LayoutUnavailable)?
+            .join()
+            .map_err(|_| Error::LayoutUnavailable)?
+    })
+}
+
+fn egress_depth_targets(
+    drawing: &crate::elk_hierarchy::Drawing,
+    tree_len: usize,
+    gateway_z: u8,
+    finest: u8,
+    anchored_indices: &[usize],
+) -> Result<Vec<(u8, Vec<(u32, u32)>)>, Error> {
+    if anchored_indices.is_empty() {
+        return Ok(Vec::new());
+    }
+    let max_depth = finest.min(12);
+    let mut result = Vec::with_capacity(2);
+    for offset in [2u8, 3u8] {
+        let z = gateway_z.saturating_add(offset);
+        if z <= max_depth {
+            let offsets = crate::elk_hierarchy::project(drawing, Cell::new(z, 0, 0)?, tree_len)?;
+            let targets: Vec<_> = anchored_indices.iter().map(|i| offsets[i]).collect();
+            result.push((offset, targets));
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct EgressScore {
+    physical_crossings: usize,
+    total_crossings: usize,
+    blocked_nodes: usize,
+}
+
+impl EgressScore {
+    const CLEAR: Self = Self {
+        physical_crossings: 0,
+        total_crossings: 0,
+        blocked_nodes: 0,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct ObstacleSegment {
+    a: (i64, i64),
+    b: (i64, i64),
+    physical: bool,
+}
+
+fn obstacle_segments(
+    gateway_id: &str,
+    base_positions: &[Position],
+    base_edges: &[BaseEdge],
+) -> Vec<ObstacleSegment> {
+    if base_edges.is_empty() {
+        return Vec::new();
+    }
+    let pos_by_id: HashMap<&str, (i64, i64)> = base_positions
+        .iter()
+        .map(|p| (p.id.as_str(), (i64::from(p.x), i64::from(p.y))))
+        .collect();
+    base_edges
+        .iter()
+        .filter_map(|edge| {
+            if edge.source == gateway_id || edge.target == gateway_id {
+                return None;
+            }
+            let a = *pos_by_id.get(edge.source.as_str())?;
+            let b = *pos_by_id.get(edge.target.as_str())?;
+            if a == b {
+                return None;
+            }
+            Some(ObstacleSegment {
+                a,
+                b,
+                physical: edge.physical,
+            })
+        })
+        .collect()
+}
+
+fn orient(a: (i64, i64), b: (i64, i64), c: (i64, i64)) -> i8 {
+    let cross = i128::from(b.0 - a.0) * i128::from(c.1 - a.1)
+        - i128::from(b.1 - a.1) * i128::from(c.0 - a.0);
+    match cross.cmp(&0) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
+}
+
+fn on_segment(a: (i64, i64), b: (i64, i64), p: (i64, i64)) -> bool {
+    p.0 >= a.0.min(b.0) && p.0 <= a.0.max(b.0) && p.1 >= a.1.min(b.1) && p.1 <= a.1.max(b.1)
+}
+
+fn segments_intersect(a: (i64, i64), b: (i64, i64), c: (i64, i64), d: (i64, i64)) -> bool {
+    if a.0.max(b.0) < c.0.min(d.0)
+        || c.0.max(d.0) < a.0.min(b.0)
+        || a.1.max(b.1) < c.1.min(d.1)
+        || c.1.max(d.1) < a.1.min(b.1)
+    {
+        return false;
+    }
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    (o1 != o2 && o3 != o4)
+        || (o1 == 0 && on_segment(a, b, c))
+        || (o2 == 0 && on_segment(a, b, d))
+        || (o3 == 0 && on_segment(c, d, a))
+        || (o4 == 0 && on_segment(c, d, b))
+}
+
+fn score_egress_targets(
+    gateway: &Position,
+    base: &[Position],
+    obstacles: &[ObstacleSegment],
+    targets: &[(u32, u32)],
+) -> (EgressScore, f64) {
+    let gw = (i64::from(gateway.x), i64::from(gateway.y));
+    let clearance = i128::from((gateway.component.width() / 96).max(1));
+    let clearance2 = clearance * clearance;
+    let mut score = EgressScore::CLEAR;
+    let mut total_length = 0.0_f64;
+
+    for &(tx, ty) in targets {
+        let target = (i64::from(tx), i64::from(ty));
+        let dx = target.0 - gw.0;
+        let dy = target.1 - gw.1;
+        let length2 = i128::from(dx) * i128::from(dx) + i128::from(dy) * i128::from(dy);
+        total_length += (length2 as f64).sqrt();
+        if length2 == 0 {
+            continue;
+        }
+        for seg in obstacles {
+            if segments_intersect(gw, target, seg.a, seg.b) {
+                score.total_crossings += 1;
+                if seg.physical {
+                    score.physical_crossings += 1;
+                }
+            }
+        }
+        let threshold = clearance2 * length2;
+        for p in base {
+            if p.id == gateway.id {
+                continue;
+            }
+            let px = i128::from(i64::from(p.x) - gw.0);
+            let py = i128::from(i64::from(p.y) - gw.1);
+            let along = px * i128::from(dx) + py * i128::from(dy);
+            if along > 0 && along < length2 {
+                let cross = px * i128::from(dy) - py * i128::from(dx);
+                if cross * cross <= threshold {
+                    score.blocked_nodes += 1;
+                }
+            }
+        }
+    }
+
+    (score, total_length)
 }

@@ -311,6 +311,7 @@ fn reconcile_layer_places_external_subgraph_disjoint_from_internal_cells() {
 
     let ext_positions = reconcile_layer(
         &base_positions,
+        &[],
         external_nodes.clone(),
         &external_links,
         &[],
@@ -329,8 +330,14 @@ fn reconcile_layer_places_external_subgraph_disjoint_from_internal_cells() {
     grown_nodes.push(device("saas:example-cdn", 2));
     let mut grown_links = external_links.clone();
     grown_links.push(relation("asn:64501", "saas:example-cdn"));
-    let grown_positions =
-        reconcile_layer(&base_positions, grown_nodes, &grown_links, &ext_positions).unwrap();
+    let grown_positions = reconcile_layer(
+        &base_positions,
+        &[],
+        grown_nodes,
+        &grown_links,
+        &ext_positions,
+    )
+    .unwrap();
     assert_eq!(grown_positions.len(), 5);
     for old in &ext_positions {
         let kept = grown_positions.iter().find(|p| p.id == old.id).unwrap();
@@ -674,7 +681,7 @@ fn reconcile_layer_keeps_the_disjoint_allocator_for_blocked_or_shared_egress() {
         (&blocked_base[..], &blocked[..]),
     ] {
         let place = |links: &[Relation]| {
-            reconcile_layer(base, vec![device(UPSTREAM, 0)], links, &[])
+            reconcile_layer(base, &[], vec![device(UPSTREAM, 0)], links, &[])
                 .unwrap()
                 .remove(0)
         };
@@ -712,6 +719,7 @@ fn assert_clear_egress(ids: &[&str], links: &[Relation], direct: usize) {
         let place = |nodes: &[Position]| {
             reconcile_layer(
                 nodes,
+                &[],
                 ids.iter().map(|id| device(id, 1)).collect(),
                 links,
                 &[],
@@ -744,4 +752,170 @@ fn assert_clear_egress(ids: &[&str], links: &[Relation], direct: usize) {
             }
         }
     }
+}
+
+#[test]
+fn reconcile_layer_avoids_crossing_internal_edges_and_uses_finer_perimeter_gap() {
+    use serviceradar_topology_atlas::{BaseEdge, Position, reconcile_layer};
+
+    let component = Cell::new(1, 0, 0).unwrap();
+    let unit = component.width() / 8;
+    let base = |id: &str, x, y| Position {
+        id: id.into(),
+        label: id.into(),
+        x,
+        y,
+        min_zoom: 0,
+        parent_id: None,
+        component_id: "example".into(),
+        component,
+        placement_depth: 4,
+    };
+
+    // Gateway sits near the right side of (1, 0, 0). Place physical edges across the
+    // entire bottom boundary and across the right boundary above y = 4.25*unit and
+    // below y = 4.65*unit. Every z=3 perimeter cell crosses a physical wall, while
+    // the z=4 perimeter cell (4, 8, 4) threads the horizontal gap at y = 4.5*unit.
+    let router = base(GATEWAY, 6 * unit, 4 * unit + unit / 2);
+    let bottom_left = base("sr:wall-bl.example.test", 1, 7 * unit);
+    let bottom_right = base("sr:wall-br.example.test", 8 * unit - 1, 7 * unit);
+    let upper_top = base("sr:wall-ut.example.test", 7 * unit + unit / 4, 1);
+    let upper_mid = base(
+        "sr:wall-um.example.test",
+        7 * unit + unit / 4,
+        4 * unit + unit / 4,
+    );
+    let lower_mid = base(
+        "sr:wall-lm.example.test",
+        7 * unit + unit / 4,
+        4 * unit + (unit * 13) / 20,
+    );
+    let lower_bot = base("sr:wall-lb.example.test", 7 * unit + unit / 4, 8 * unit - 1);
+    // An inferred edge spans the narrow gap to prove physical crossings outrank
+    // inferred crossings when picking the least-obstructed corridor.
+    let gap_top = base(
+        "sr:gap-top.example.test",
+        7 * unit + unit / 2,
+        4 * unit + unit / 4,
+    );
+    let gap_bot = base(
+        "sr:gap-bot.example.test",
+        7 * unit + unit / 2,
+        4 * unit + (unit * 13) / 20,
+    );
+
+    let nodes = vec![
+        router.clone(),
+        bottom_left,
+        bottom_right,
+        upper_top,
+        upper_mid,
+        lower_mid,
+        lower_bot,
+        gap_top,
+        gap_bot,
+    ];
+    let physical_walls = [
+        ("sr:wall-bl.example.test", "sr:wall-br.example.test"),
+        ("sr:wall-ut.example.test", "sr:wall-um.example.test"),
+        ("sr:wall-lm.example.test", "sr:wall-lb.example.test"),
+    ];
+    let mut base_edges: Vec<BaseEdge> = physical_walls
+        .iter()
+        .map(|&(source, target)| BaseEdge {
+            source: source.into(),
+            target: target.into(),
+            physical: true,
+        })
+        .collect();
+    base_edges.push(BaseEdge {
+        source: "sr:gap-top.example.test".into(),
+        target: "sr:gap-bot.example.test".into(),
+        physical: false,
+    });
+
+    let placed = reconcile_layer(
+        &nodes,
+        &base_edges,
+        vec![device(UPSTREAM, 1)],
+        &[relation(GATEWAY, UPSTREAM)],
+        &[],
+    )
+    .unwrap();
+    let endpoint = &placed[0];
+    assert_eq!(endpoint.component.z, 4);
+    assert_eq!(endpoint.component.x, 8);
+    assert!(
+        endpoint.component.y == 4 || endpoint.component.y == 5,
+        "expected endpoint in the narrow right-side gap, got {:?}",
+        endpoint.component
+    );
+}
+
+#[test]
+fn reconcile_layer_relocates_obstructed_persisted_egress_and_stabilizes() {
+    use serviceradar_topology_atlas::{BaseEdge, Position, reconcile_layer};
+
+    let component = Cell::new(1, 0, 0).unwrap();
+    let unit = component.width() / 8;
+    let base = |id: &str, x, y| Position {
+        id: id.into(),
+        label: id.into(),
+        x,
+        y,
+        min_zoom: 0,
+        parent_id: None,
+        component_id: "example".into(),
+        component,
+        placement_depth: 4,
+    };
+
+    let router = base(GATEWAY, 4 * unit, 6 * unit);
+    let wall_a = base("sr:wall-a.example.test", unit, 7 * unit);
+    let wall_b = base("sr:wall-b.example.test", 7 * unit, 7 * unit);
+    let nodes = vec![router, wall_a, wall_b];
+    let base_edges = vec![BaseEdge {
+        source: "sr:wall-a.example.test".into(),
+        target: "sr:wall-b.example.test".into(),
+        physical: true,
+    }];
+    let links = [relation(GATEWAY, UPSTREAM)];
+
+    // Persisted external node sits below the horizontal physical wall in (3, 1, 4).
+    let obstructed_cell = Cell::new(3, 1, 4).unwrap();
+    let (ox, oy) = obstructed_cell.origin();
+    let persisted = vec![Position {
+        id: UPSTREAM.into(),
+        label: UPSTREAM.into(),
+        x: ox + obstructed_cell.width() / 2,
+        y: oy + obstructed_cell.width() / 2,
+        min_zoom: 4,
+        parent_id: None,
+        component_id: format!("ext:{UPSTREAM}"),
+        component: obstructed_cell,
+        placement_depth: 2,
+    }];
+
+    // Reconcile relocates the obstructed node off the bottom edge to a crossing-free cell.
+    let relocated = reconcile_layer(
+        &nodes,
+        &base_edges,
+        vec![device(UPSTREAM, 1)],
+        &links,
+        &persisted,
+    )
+    .unwrap();
+    assert_ne!(relocated[0].component, obstructed_cell);
+    assert_eq!(relocated[0].component.x, 4);
+
+    // Subsequent reconcile keeps the relocated coordinates strictly stable.
+    let stable = reconcile_layer(
+        &nodes,
+        &base_edges,
+        vec![device(UPSTREAM, 1)],
+        &links,
+        &relocated,
+    )
+    .unwrap();
+    assert_eq!(stable, relocated);
 }

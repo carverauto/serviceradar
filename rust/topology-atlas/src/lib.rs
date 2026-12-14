@@ -45,6 +45,13 @@ pub struct Relation {
     pub target: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BaseEdge {
+    pub source: String,
+    pub target: String,
+    pub physical: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Cell {
     pub z: u8,
