@@ -515,6 +515,11 @@ The system SHALL support an optional object-tier byte budget, unlimited by defau
 The reaper's candidates, the object alerts, the upload check and the Retention tab SHALL use this usage; the usage report's retained and non-reapable bytes SHALL add the uploads still in flight at the end of the day.
 With `reap_oldest`, the system SHALL delete only archive copies, oldest first, each deletion an audited disposition with reason `object_capacity` using the retention credential. A reaped block whose local copy still exists SHALL keep it; the catalog SHALL record the block as local only after archive reaping and the disposition SHALL record that the local copy remained. That local copy SHALL then be kind (a) of the local eviction table: kept until the local budget or the maximum local age requires eviction, oldest first, evictable and not pinned as unarchived, and never re-archived automatically. The recorded `reap_oldest` selection SHALL also authorize that later local eviction, which deletes the last copy, and the settings UI SHALL say so before the selection is recorded and SHALL show which footage exists only on local storage. Time-based archive retention SHALL still apply and whichever limit is reached first SHALL delete the archive copy. Held archive copies SHALL NOT be deleted. The system SHALL compute and show, per policy, the effective object retention from the shared calculation (see "Shared calculated retention and usage report") beside the configured archive retention, with the binding bound and the same what-if projection as the local window.
 
+#### Scenario: Operator sets a space limit in the settings
+- **WHEN** an operator of a self-hosted install enters a space limit in GiB on the Retention tab, chooses what happens when the space is full and saves
+- **THEN** the limit SHALL apply without a deployment change, and the Storage tab SHALL show the space left inside it
+- **AND** saving the form without touching the limit SHALL keep its exact bytes
+
 #### Scenario: Ended binding in the same bucket still counts
 - **GIVEN** binding B's verified archive copies are in a bucket and B ends for a reason that is not compromise-class
 - **WHEN** binding C becomes active with the same endpoint and bucket and a different prefix
@@ -769,6 +774,48 @@ The system SHALL expose, under the `entitlements` purpose, a bounded per-day usa
 #### Scenario: Usage report replay
 - **WHEN** the control plane requests the same closed day twice
 - **THEN** both responses SHALL carry the same report revision and figures
+
+### Requirement: Storage use and cost overview
+The settings UI SHALL show, in one place, the object storage bytes used, the free bytes inside the space limit or that no limit is set, the bytes uploaded and removed on each of the last 30 UTC days and their daily averages over the last seven complete UTC days excluding days before the first upload, the size the archive reaches once every archiving policy has reached its retention (capped by the space limit, or reported as growing without end), and the used and free disk space of each recorder.
+An operator MAY record the storage provider's price per GB per month in US dollars. With a price, the view SHALL apply that rate to the size in GiB and show the estimated monthly storage cost at the current size and at the expected size, or the monthly increase when the archive grows without end, and SHALL state that requests and downloads are not included. The view SHALL NOT show an estimated provider cost under a hosted storage plan.
+
+#### Scenario: Uploads stay in the history after deletion
+- **GIVEN** footage uploaded three days ago is deleted today
+- **WHEN** an operator opens the storage view
+- **THEN** its bytes SHALL count as uploaded three days ago and as removed today
+
+#### Scenario: Space limit caps the expected cost
+- **GIVEN** the configured retention needs more space than the limit allows
+- **WHEN** an operator has recorded a price
+- **THEN** the expected cost SHALL be calculated at the space limit
+
+#### Scenario: Footage kept without any limit
+- **GIVEN** an archiving policy has unlimited retention and no space limit is set
+- **WHEN** an operator opens the storage view
+- **THEN** the view SHALL say that the archive keeps growing and show what each month adds to the cost
+- **AND** the monthly addition SHALL count only the cameras kept without a time limit
+
+#### Scenario: Camera stopped with footage kept forever
+- **GIVEN** a camera with unlimited retention no longer archives and its footage is still stored
+- **WHEN** an operator opens the storage view
+- **THEN** that footage SHALL stay in the expected size and cost
+
+#### Scenario: Camera without a known upload rate
+- **GIVEN** an archiving camera has no known bitrate and less than 24 hours of uploads
+- **WHEN** an operator opens the storage view
+- **THEN** the view SHALL say that the expected size leaves that camera out
+- **AND** it SHALL show no expected size or cost when no other camera uploads
+
+#### Scenario: Hosted plan not applied to recordings
+- **GIVEN** a hosted install whose storage entitlement is not applied or has recordings disabled
+- **WHEN** an operator opens the storage view
+- **THEN** the view SHALL say that the plan sets the space, and SHALL NOT project further uploads
+
+#### Scenario: No working delete credential
+- **GIVEN** the delete credential is unset or unavailable, so expired footage is not deleted
+- **WHEN** an operator opens the storage view
+- **THEN** the expected size SHALL be the space limit, or growing without end when there is none
+- **AND** the view SHALL say that there is no working delete credential and that uploads pause when the space is full
 
 ### Requirement: Cloud-delivered archive credentials in the credential inventory
 The system SHALL accept Cloud-delivered writer, reader and retention credentials for the recordings bucket over a media-purpose route and SHALL store them only in the unified CNPG credential inventory, marked as managed by the control plane, with a credential generation; tenant operators SHALL see them read-only. No NVR-path component SHALL read bucket credentials from a Kubernetes Secret.

@@ -11,6 +11,7 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
   alias ServiceRadar.Camera.ArchiveCredentialResolver
   alias ServiceRadar.Camera.ArchiveDestinations
   alias ServiceRadar.Camera.ArchiveRetention
+  alias ServiceRadar.Camera.ArchiveStorageReport
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.CloudArchiveCredentials
@@ -1038,6 +1039,17 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     assert summary.local_blocks.held_local_pinned_bytes >= 2_500_000
     assert summary.local_projection.pinned_bytes >= 2_500_000
 
+    assert {:ok, report} = ArchiveStorageReport.load(actor: admin, now: now)
+    assert report.stored_bytes == 4_200_000
+    assert report.pinned_bytes == 4_200_000
+    assert %DateTime{} = report.oldest_archived_at
+
+    assert List.last(report.days) == %{
+             date: ~D[2026-11-16],
+             added_bytes: 4_200_000,
+             removed_bytes: 0
+           }
+
     # Release hold and verify AuditHistory surfaces both create (:accept) and update (:release) versions!
     assert {:ok, _released} =
              RecordingHolds.release_hold(
@@ -1046,6 +1058,36 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
                actor: admin,
                now: DateTime.shift(now, second: 30)
              )
+
+    # No camera records here, so only footage kept without a time limit stays.
+    credential_admin =
+      Map.update!(admin, :permissions, &MapSet.put(&1, "settings.credentials.manage"))
+
+    delete_credential = create_s3_secret("Storage Report Delete S3")
+
+    for {mode, days, expected} <- [{:limited, 30, 0}, {:unlimited, nil, 4_200_000}] do
+      assert {:ok, _} =
+               RecordingArchiveSettings.save_settings(
+                 %{
+                   retention_credential_secret_id: delete_credential.id,
+                   archive_retention_mode: mode,
+                   archive_retention_days: days
+                 },
+                 actor: credential_admin
+               )
+
+      assert {:ok, report} = ArchiveStorageReport.load(actor: admin, now: now)
+      assert report.pinned_bytes == 0
+      assert report.expected_bytes == expected
+      assert report.object_retention_enforced?
+    end
+
+    delete_credential
+    |> Ash.Changeset.for_update(:disable_rotation, %{}, system_opts)
+    |> Ash.update!(system_opts)
+
+    assert {:ok, report} = ArchiveStorageReport.load(actor: admin, now: now)
+    refute report.object_retention_enforced?
 
     audit_entries =
       AuditHistory.list_recent(

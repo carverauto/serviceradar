@@ -72,13 +72,13 @@ row has been saved yet.
 Open **Settings -> System -> Camera Recording -> Recording & Storage**
 (`/settings/recording`), or search the Settings command palette (`Ctrl+K` /
 `Cmd+K`) for `camera`, `nvr`, `vms`, `recording`, `archive`, `s3`, `bucket`,
-`retention`, or `playback`. Opening the view requires at least one of
+`storage`, `cost`, `retention`, or `playback`. Opening the view requires at least one of
 `settings.recording.view`, `settings.recording.manage`, or
 `settings.recording.operate`.
 
 The top banner displays four live status indicators: **NVR client installation**,
 **Core recovery gate**, **`core-elx` reachability**, and **Capture supervisor**,
-along with a **Refresh status** action. Below the banner, six tabs organize
+along with a **Refresh status** action. Below the banner, tabs organize
 day-to-day operations.
 
 ### 1. Recorders (`?tab=recorders`)
@@ -184,7 +184,39 @@ with `settings.recording.manage` alone see the bound credential's redacted name
 and a disabled selector explaining the missing permission. Bound credentials are
 protected against deletion by `GuardCredentialDestroy` while referenced.
 
-### 3. Cameras (`?tab=cameras`)
+### 3. Storage (`?tab=storage`)
+
+The **Storage** tab shows disk use and free space on each recorder. With an
+active archive destination, it also shows how much ServiceRadar stores across
+all prefixes in that bucket. **Free** measures room left under the space limit.
+
+- **Going in** averages uploads and removals over the last seven complete UTC
+  days. It skips days before the first upload and counts idle days after it.
+  The 30-day upload chart includes today. Choose **Show as table** to see both
+  uploads and removals. Deleting footage counts as a removal on the deletion
+  date and leaves the original upload total intact.
+- **Heading for** estimates how much space each camera needs at its upload rate
+  and retention period. The total includes footage that cannot be deleted and
+  is capped at the space limit. Without a working delete credential, footage
+  never expires. If uploads continue without a time or space limit, the tab
+  shows **Keeps growing**. A camera with no known bitrate and less than a day of
+  uploads is left out, and the tab says so. If no other camera uploads, the tab
+  shows **Not known yet** and no projected cost.
+- **Estimated object storage cost** appears only on self-hosted installations
+  with an active archive destination. With
+  [`settings.recording.manage`](./rbac-and-roles.md#camera-recording-holds-and-storage-settings),
+  enter your provider's monthly price per GB in US dollars and select
+  **Save price**. Clear the field and save to remove the estimate.
+  The estimate uses GiB, so it can differ from a bill
+  based on decimal GB. It excludes requests, downloads and minimum-duration
+  charges. You see the monthly cost at today's size and at the projected size.
+  For an archive that keeps growing, the second figure shows how much another
+  30 days of uploads kept indefinitely would add to the monthly bill.
+
+To control costs, set a space limit on the **Retention** tab. Shorter retention
+can also reduce storage use when the delete credential works.
+
+### 4. Cameras (`?tab=cameras`)
 
 The **Cameras** tab inspects per-camera NVR block reservations and cataloged
 copy locations in keyset-paginated pages of 25 rows rendered via LiveView
@@ -218,7 +250,7 @@ requires `devices.view`):
   `time re-anchored` badge when receipt clock drift caused a re-anchor without a
   media gap. Quarantined entries display `Not playable (quarantined)`.
 
-### 4. Policy (`?tab=policy`)
+### 5. Policy (`?tab=policy`)
 
 The **Policy** tab configures per-camera, per-profile continuous recording
 intent (`CameraRecordingPolicy`, `platform.camera_recording_policies`,
@@ -278,7 +310,7 @@ provider throughput exceeds measured throughput, the volume block cap binds
 before bytes, or `local_only` is chosen without a confirmed
 `local_only_full_policy`.
 
-### 5. Retention (`?tab=retention`)
+### 6. Retention (`?tab=retention`)
 
 The **Retention** tab manages deployment-wide local and object-tier retention on
 `RecordingArchiveSettings`, displays live CNPG usage and `RetentionCalculator`
@@ -380,12 +412,17 @@ the recorded footage prefix.
     by this job. Nothing is deleted while the deployment recovery gate is closed,
     and a pass that is running when it closes stops before the next delete.
     A deployment without a recovery gate can run retention.
-- **Optional object-tier byte budget (`C3a`):** On self-hosted installs, set
-  `object_budget_mode` to `unlimited` (default) or `limited`
-  (`object_budget_bytes >= 1 GiB` /
-  `1,073,741,824` bytes), with `object_high_water_percent` (default `90%`,
-  `50..95%`), `object_low_water_percent` (default `80%`, `40..(high - 5)%`), and
-  `object_capacity_policy`. On hosted installs, the applied storage entitlement
+- **Optional space limit (`C3a`):** Self-hosted installations default to **No
+  limit**. To set a limit, choose **Limited** under **Space limit**, enter at
+  least 1 GiB, and choose what happens **When space runs out** before saving.
+  The field displays up to two decimal places. The limit is stored in bytes
+  (`object_budget_bytes`) and the mode in `object_budget_mode`. The choices
+  **Overwrite the oldest footage** and **Pause uploads and keep new footage on
+  the recorders** set `object_capacity_policy` to `reap_oldest` and
+  `stop_archiving`, respectively. The watermarks are
+  `object_high_water_percent` (default `90%`,
+  `50..95%`) and `object_low_water_percent` (default `80%`, `40..(high - 5)%`).
+  On hosted installs, the applied storage entitlement
   sets the limit and policy. Until it applies, or if recordings are disabled,
   uploads wait and no footage is deleted for capacity.
   - `stop_archiving` (default behavior when unset): holds archive upload jobs
@@ -462,7 +499,7 @@ the recorded footage prefix.
   reports total `Local only after archive` bytes and the timestamp of the oldest
   such block.
 
-### 6. Health (`?tab=health`)
+### 7. Health (`?tab=health`)
 
 The **Health** tab aggregates live CNPG backlog, capacity, reconciliation,
 disposition, gap, and alert state across NVR storage members:
@@ -799,8 +836,8 @@ through custom role profiles (see [Roles & Permissions](./rbac-and-roles.md)):
 | `devices.view` | `viewer`, `helpdesk`, `operator`, `admin` | Required alongside camera permissions to resolve camera inventory, list camera sources and stream profiles in Settings, and open `/cameras/:camera_source_id/recordings`. |
 | `devices.cameras.recordings.view` | `admin` | Open `/cameras/:camera_source_id/recordings` (Timeline and Published modes), query timeline coverage, issue HLS VOD playlists, fetch clip thumbnails, and stream verified init/fragment bytes (`auto`, `local`, or `archive`). |
 | `devices.cameras.recordings.hold` | `admin` | Place and release `investigation` or `export` holds on the camera Timeline, and authorize **Accept Archive Loss** on `/settings/recording?tab=health` when an entry is covered by an active hold. |
-| `settings.recording.view` | `admin` | Open `/settings/recording` and inspect recorder status, desired/applied storage budgets, archive bindings, redacted credential names, block locations, policies, retention projections, and health summaries. |
-| `settings.recording.manage` | `admin` | Register immutable `operator:<name>` archive destinations, choose the active destination, toggle `archive_enabled`, save per-camera `CameraRecordingPolicy` rows, save deployment `retention` settings, and save per-member `NVRStorageSettings` budgets and reserves. |
+| `settings.recording.view` | `admin` | See [recording settings access](./rbac-and-roles.md#camera-recording-holds-and-storage-settings). |
+| `settings.recording.manage` | `admin` | See [recording settings changes](./rbac-and-roles.md#camera-recording-holds-and-storage-settings). |
 | `settings.credentials.manage` | `admin` | Required *in addition to* `settings.recording.manage` to list and change the writer, reader, or retention `s3_compatible` credentials on `/settings/recording?tab=archive`. |
 | `settings.recording.operate` | `admin` | Run supervised recorder operations (bounded captures, manual archive uploads, connectivity probes, retrieval checks) and execute audited **Health** tab actions (quarantine export/preserve intent, confirmed quarantine delete intent, missing-archive re-archive, and unheld missing-archive loss acceptance). |
 

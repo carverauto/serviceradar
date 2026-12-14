@@ -27,6 +27,7 @@ defmodule ServiceRadar.Camera.RecordingWorkerIntegrationTest do
   alias ServiceRadar.Test.CameraRelayFixtures, as: Fixtures
   alias ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob
   alias ServiceRadarCoreElx.CameraRecording.Capture
+  alias ServiceRadarCoreElx.CameraRecording.ContinuousManager
   alias ServiceRadarCoreElx.CameraRecording.NVRCapture
   alias ServiceRadarCoreElx.CameraRecording.NVRWorker
   alias ServiceRadarCoreElx.CameraRecording.Supervisor, as: RecordingSupervisor
@@ -98,6 +99,9 @@ defmodule ServiceRadar.Camera.RecordingWorkerIntegrationTest do
     end)
 
     start_supervised!(RecordingSupervisor)
+    # No test here uses ContinuousManager; stopping it while idle avoids its
+    # 5 s policy-query tick colliding with teardown and closing the sandbox.
+    :ok = Supervisor.terminate_child(RecordingSupervisor, ContinuousManager)
     start_supervised!(ViewerRegistry)
     start_supervised!(PipelineManager)
     actor = SystemActor.system(:camera_recording_test)

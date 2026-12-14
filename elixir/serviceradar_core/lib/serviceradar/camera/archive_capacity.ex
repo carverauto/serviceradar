@@ -86,11 +86,15 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   """
 
   @receipt_bytes """
-  LEFT JOIN platform.camera_nvr_archive_receipts AS r ON r.id = c.nvr_archive_receipt_id
   LEFT JOIN LATERAL (
     SELECT sum((object->>'length')::bigint)::bigint AS bytes
     FROM unnest(r.objects) AS object
   ) AS receipt ON true
+  """
+
+  @catalog_receipt_bytes """
+  LEFT JOIN platform.camera_nvr_archive_receipts AS r ON r.id = c.nvr_archive_receipt_id
+  #{@receipt_bytes}
   """
 
   # Pinned copies are in the bucket and cannot be overwritten: held footage,
@@ -115,7 +119,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
              0
            ) AS bytes
     FROM platform.camera_recording_catalog AS c
-    #{@receipt_bytes}
+    #{@catalog_receipt_bytes}
     WHERE (c.archive_state IN ('verified', 'deleting', 'pending', 'failed_retryable')
         OR (c.archive_state = 'deleted'
           AND c.archived_at >= $2::timestamptz AT TIME ZONE 'UTC' - interval '7 days'))
@@ -123,12 +127,10 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
                ELSE c.archive_binding_id
           END IN (SELECT id FROM same_bucket)
     UNION ALL
-    SELECT NULL, NULL, r.verified_at AT TIME ZONE 'UTC', true, false, true, receipt.bytes
+    SELECT NULL, NULL, r.verified_at AT TIME ZONE 'UTC', true, false, true,
+           COALESCE(receipt.bytes, 0)
     FROM platform.camera_nvr_archive_receipts AS r
-    CROSS JOIN LATERAL (
-      SELECT COALESCE(sum((object->>'length')::bigint), 0)::bigint AS bytes
-      FROM unnest(r.objects) AS object
-    ) AS receipt
+    #{@receipt_bytes}
     WHERE r.archive_binding_id IN (SELECT id FROM same_bucket)
       AND NOT EXISTS (
         SELECT 1
@@ -160,7 +162,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   already_freeing AS (
     SELECT COALESCE(sum(COALESCE(receipt.bytes, c.media_bytes, 0)), 0) AS bytes
     FROM platform.camera_recording_catalog AS c
-    #{@receipt_bytes}
+    #{@catalog_receipt_bytes}
     WHERE c.id::text = ANY ($3::text[])
       AND c.archive_binding_id IN (SELECT id FROM same_bucket)
   ),
@@ -171,7 +173,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
              OVER (ORDER BY c.timeline_start_us, c.id)
              - COALESCE(receipt.bytes, c.media_bytes, 0) AS freed_before
     FROM platform.camera_recording_catalog AS c
-    #{@receipt_bytes}
+    #{@catalog_receipt_bytes}
     WHERE c.archive_state = 'verified'
       AND c.local_state <> 'quarantined'
       AND c.archive_last_error_class IS DISTINCT FROM '#{@blocked_class}'
@@ -189,6 +191,18 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   @uploads_to_active_bucket_sql """
   SELECT $2::text::uuid IN (#{@same_bucket})
   """
+
+  @doc false
+  @spec same_bucket_sql() :: String.t()
+  def same_bucket_sql, do: @same_bucket
+
+  @doc false
+  @spec receipt_bytes_sql() :: String.t()
+  def receipt_bytes_sql, do: @receipt_bytes
+
+  @doc false
+  @spec catalog_receipt_bytes_sql() :: String.t()
+  def catalog_receipt_bytes_sql, do: @catalog_receipt_bytes
 
   @doc """
   The space limit that applies now, or `nil` when the archive has none.

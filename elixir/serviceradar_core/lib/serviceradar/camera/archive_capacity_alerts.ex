@@ -12,15 +12,12 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveCapacity
-  alias ServiceRadar.Camera.CameraRecordingPolicies
-  alias ServiceRadar.Camera.CameraRecordingPolicy
+  alias ServiceRadar.Camera.ArchiveRates
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadar.Observability.TripwireHealth
   alias ServiceRadar.Repo
   alias ServiceRadar.Storage.StorageEntitlements
-
-  require Ash.Query
 
   @system_actor SystemActor.system(:camera_archive_capacity)
   @prefix "storage.recordings."
@@ -76,12 +73,12 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
            RecordingArchiveSettings.get_settings(actor: @system_actor),
          entitlement = StorageEntitlements.effective_state(),
          {:ok, usage} <- ArchiveCapacity.usage(settings.active_archive_binding_id, now),
-         {:ok, policies} <- archiving_policies(settings),
+         {:ok, rates} <- ArchiveRates.load(settings, entitlement, usage, now),
          {:ok, %{rows: [[missing, held_missing, blocked]]}} <- Repo.query(@counts_sql, [now]) do
       %{
         budget: ArchiveCapacity.budget(settings, entitlement),
         usage: usage,
-        rates: policy_rates(policies, usage, settings, entitlement, now),
+        rates: rates,
         overwrites?: overwrites?(settings, entitlement),
         allocation_bytes: metered_allocation(entitlement),
         missing: missing,
@@ -279,45 +276,6 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
 
   defp days(1), do: "1 day"
   defp days(count), do: "#{count} days"
-
-  defp archiving_policies(%{archive_enabled: true}) do
-    CameraRecordingPolicy
-    |> Ash.Query.filter(mode == :continuous and storage == :local_and_archive)
-    |> Ash.Query.load(:stream_profile)
-    |> Ash.read(actor: @system_actor)
-  end
-
-  defp archiving_policies(_settings), do: {:ok, []}
-
-  defp policy_rates(policies, usage, settings, entitlement, now) do
-    by_stream = Map.new(usage.cameras, &{{&1.camera_source_id, &1.stream_profile_id}, &1})
-
-    Enum.map(policies, fn policy ->
-      stored = Map.get(by_stream, {policy.camera_source_id, policy.stream_profile_id}, %{})
-
-      rate =
-        RetentionCalculator.rate_from_history_or_nominal(%{
-          history_seconds: history_seconds(stored[:measured_since], now),
-          trailing_24h_bytes: stored[:trailing_24h_bytes],
-          trailing_7d_bytes: stored[:trailing_7d_bytes],
-          nominal_bitrate_bps:
-            CameraRecordingPolicies.profile_estimate(policy.stream_profile).bitrate_bps
-        })
-
-      retention =
-        CameraRecordingPolicies.effective_policy_retention_details(policy, settings, entitlement)
-
-      %{
-        id: policy.id,
-        rate_bytes_per_day: rate.bytes_per_day,
-        retention_days: retention.effective_days,
-        configured_days: retention.configured_days
-      }
-    end)
-  end
-
-  defp history_seconds(%DateTime{} = oldest, now), do: max(0, DateTime.diff(now, oldest))
-  defp history_seconds(nil, _now), do: 0
 
   defp overwrites?(settings, entitlement) do
     is_binary(settings.retention_credential_secret_id) and

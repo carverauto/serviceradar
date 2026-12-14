@@ -222,7 +222,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
       |> render_change(%{
         "retention" => %{
           "object_budget_mode" => "limited",
-          "object_budget_bytes" => "1073741824",
+          "object_budget_gib" => "1",
           "object_high_water_percent" => "90",
           "object_low_water_percent" => "80",
           "object_capacity_policy" => "reap_oldest"
@@ -253,7 +253,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
           "archive_retention_mode" => "limited",
           "archive_retention_days" => "30",
           "object_budget_mode" => "limited",
-          "object_budget_bytes" => "1073741824",
+          "object_budget_gib" => "1",
           "object_high_water_percent" => "90",
           "object_low_water_percent" => "80",
           "object_capacity_policy" => "reap_oldest",
@@ -262,7 +262,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
       })
 
     assert saved_html =~ "Confirmed: overwrite_oldest"
-    assert saved_html =~ "Confirmed: reap_oldest"
+    assert saved_html =~ "In effect near the limit: oldest footage is overwritten"
     assert saved_html =~ "configured 30 days, effective about 6.2 days (capacity binds)"
 
     {:ok, persisted} = RecordingArchiveSettings.get_settings(actor: actor)
@@ -281,6 +281,20 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
     assert persisted.object_capacity_policy == :reap_oldest
     assert persisted.object_capacity_policy_confirmed_by_id == to_string(user.id)
     assert %DateTime{} = persisted.object_capacity_policy_confirmed_at
+
+    # The Storage tab reads the same limit and keeps the operator's price.
+    {:ok, storage_view, _html} = live(conn, ~p"/settings/recording?tab=storage")
+    assert has_element?(storage_view, "#storage-free", "of 1 GiB")
+    refute has_element?(storage_view, "#storage-cost-now")
+
+    storage_view
+    |> form("#storage-price-form", %{"storage_price" => %{"price" => "0.023"}})
+    |> render_submit()
+
+    assert has_element?(storage_view, "#storage-cost-now", "a month")
+    {:ok, priced} = RecordingArchiveSettings.get_settings(actor: actor)
+    assert Decimal.equal?(priced.object_price_per_gib_month, "0.023")
+    assert priced.object_budget_bytes == 1_073_741_824
   end
 
   @tag :tmp_dir

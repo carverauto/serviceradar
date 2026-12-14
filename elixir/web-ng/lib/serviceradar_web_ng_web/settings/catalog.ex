@@ -1313,6 +1313,18 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
           ]
         },
         %{
+          id: :storage,
+          tab: "storage",
+          title: "Storage",
+          route: "/settings/recording?tab=storage",
+          keywords: ["storage", "used", "free", "space", "object storage", "s3", "cost", "price", "bill"],
+          permission: [
+            "settings.recording.view",
+            "settings.recording.manage",
+            "settings.recording.operate"
+          ]
+        },
+        %{
           id: :cameras,
           tab: "cameras",
           title: "Cameras",
