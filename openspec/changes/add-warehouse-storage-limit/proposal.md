@@ -32,5 +32,5 @@ Without a limit nothing changes.
 - Changed capability: `warehouse-retention`.
 - Affected code: `Analytics.StarRocks.Retention`, the data retention page,
   `StorageEntitlements`, `StorageUsageReports` and its private API.
-- No new deletion path: the existing retention applier keeps fewer daily
-  partitions.
+- The retention applier keeps applying the settings as today. For space, a job
+  drops the oldest daily partitions by name.

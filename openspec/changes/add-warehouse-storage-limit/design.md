@@ -2,8 +2,7 @@
 
 ## D1. The limit lowers the number of days
 
-Retention already works by keeping the newest N daily partitions of each table.
-The limit uses the same mechanism:
+Telemetry is stored in daily partitions. With a limit:
 
     a dataset keeps min(its retention setting, days to keep)
 
@@ -11,23 +10,25 @@ The limit uses the same mechanism:
 whatever its kind. Days are UTC calendar days, counted back from today.
 
 **Deletion** uses stored sizes only. The target is 90% of the limit. Days to keep
-is the largest N, from 7 to the longest setting, for which this sum is at most the
-target:
+is the largest N, from the lower bound to the longest setting, for which this sum
+is at most the target:
 
     bytes of tables that cannot be deleted for space (D2)
-    + for each dataset, its stored days among the newest min(N, its setting) days
+    + for each dataset, its stored days among the newest N days,
+      or all its stored days when its setting is at most N
 
-When everything stored fits, it is the longest setting. When not even 7 days fit,
-it is 7.
+The lower bound is min(7, longest setting). When everything stored fits, days to
+keep is the longest setting. When not even the lower bound fits, it is the lower
+bound.
 
 Example: the limit is 450 GB, flows, logs and metrics are set to 365 days,
 process attribution to 30. The newest 120 days fit. Flows, logs and metrics keep
 120 days, process attribution keeps 30.
 
 **The forecast** is for display and for one event (D5). It never deletes anything.
-It uses the same sum, but a day before the oldest stored day of a dataset counts
-with the dataset's daily growth. "Days that fit" is the largest N from 7 to the
-longest setting for which that sum is at most the target, or 7 when there is none.
+It uses the same sum, and adds the dataset's daily growth for each of its newest
+min(N, its setting) days that is before its oldest stored day. "Days that fit" is
+found with that sum like days to keep, with the same lower bound.
 "Space needed" is the sum for the longest setting, divided by 0.9.
 
 Daily growth is the bytes of the last 7 full days divided by 7. Days without data
@@ -50,27 +51,33 @@ already reads, for every table and materialized view in the warehouse database.
 | Their hourly summaries | yes, with their dataset | not directly; their daily partitions follow their base tables |
 | Other tables, such as exposure facts | yes | no |
 
-If any size is missing or unreadable, days to keep is not recalculated and the
-last number stays. Nothing is deleted on a guess. After an hour without sizes,
-the page and an event say so.
+If any size is missing or unreadable, days to keep is not recalculated and nothing
+is deleted for space. After an hour without sizes, the page and an event say so.
 
-Object storage can hold more than these sizes say: files of deleted partitions
-and of older versions are removed later. How much and how long is measured before
-the 90% is settled (task 1.1).
+Object storage can hold more than these sizes say. Dropped partitions go through
+the StarRocks recycle bin like any other dropped partition, so their space is
+returned after its normal delay. Files of older versions are removed later too.
+How much and how long is measured before the 90% is settled (task 1.1).
 
 ## D3. How it runs
 
-The retention applier recalculates days to keep every 15 minutes on one core node.
-It applies a changed partition count as it does for a changed setting, with the
-same floors, retries and status.
+The retention applier and `partition_live_number` do not change: they apply each
+dataset's own setting, as today.
 
-StarRocks counts existing partitions, not calendar days, and a day without data
-has no partition. When a dataset has partitions older than the days it keeps, the
-applier sets the number of existing partitions inside those days. Otherwise it
-sets the number of days, so that a new day does not push out an old one.
+A job on one core node calculates days to keep every 15 minutes. When it is less
+than a dataset's setting, the job drops that dataset's daily partitions that lie
+completely before the first day to keep:
+
+- by name, with `ALTER TABLE ... DROP PARTITION`, for each table of the dataset;
+- only after every size was read;
+- only after checking once more that the end of the partition is not after the
+  start of the first day to keep.
+
+Data that arrives in between cannot cause a newer day to be deleted. A failed drop
+is tried again in the next run. Raising the limit needs no change to a table.
 
 - **Lower bound.** At least 7 days of each dataset are kept, or its setting if
-  shorter. If 7 days of stored data do not fit, nothing more is deleted and an
+  shorter. If the lower bound of D1 does not fit, nothing more is deleted and an
   event reports that the limit is exceeded. A limit that is far too small must
   not empty the dashboards.
 - **Telemetry is never refused.** Writing goes on when the limit is exceeded.
@@ -125,13 +132,14 @@ Events:
 - "Fewer days fit than wanted", when it begins and when it ends. It holds while
   days that fit or days to keep is below a setting.
 - "Telemetry deleted for space", once, at the first deletion in such a period.
-- "Space limit exceeded", when 7 days of stored data do not fit.
+- "Space limit exceeded", when the stored data of the lower bound does not fit.
 
 ## Rejected
 
 - **A limit per dataset.** Ten limits to balance by hand. Days per dataset
   already say what matters most.
-- **Deleting partitions directly.** A second deletion path beside the applier,
-  and late data would create the partitions again.
+- **Lowering `partition_live_number`.** It counts existing partitions, not days. A
+  dataset with days without data could lose a day that should be kept as soon as
+  a new day arrives.
 - **Stopping writes when full.** It would lose the newest data to keep the
   oldest.
