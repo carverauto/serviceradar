@@ -307,7 +307,7 @@ The available aggregation functions are `count`, `sum`, `avg`, `min`, and `max`.
   finding devices, inspecting events and logs, NetFlow analysis, BGP routing, and
   building queries that feed alert rules.
 - **[Threat Investigation](./threat-investigation.md)** — CVE, CPE, KEV, and
-  matcher queries for fleet exposure.
+  vulnerability assessment queries for fleet exposure.
 
 Common mistakes to avoid as you start out:
 

@@ -548,7 +548,7 @@ and gRPC serving over the UDS - proven by the `rust-sample` reference add-on; th
 documented contract in `proto/agent/addon/v1/` remains the source of truth for Rust
 interop.
 
-Native add-ons that produce advisory feeds, scan diagnostics, or other scheduled
+Native add-ons that produce scan diagnostics or other scheduled
 datasets should declare package-owned `producer_schedules` in `addon.yaml` instead
 of requiring core code changes. The Go SDK exposes `ProducerScheduleContract`,
 `NewProducerScheduleContract`, and the `CapabilityProducerScheduleV1` constants so

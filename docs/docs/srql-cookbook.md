@@ -83,7 +83,8 @@ in:devices cve:CVE-2024-1234
 in:devices kev:true
 ```
 
-Device grain: one row per host that has an **active** matcher hit. There is
+Device grain: one row per host that has an **active**, confirmed, affected
+vulnerability assessment. There is
 no `in:devices cpe:`; use `in:endpoint_packages` for installed CPEs. See
 [Threat Investigation](./threat-investigation.md).
 
@@ -700,7 +701,7 @@ Open alerts, most recently triggered first.
 
 ## Threat investigation
 
-Fleet queries for CVE, CPE, KEV, and matcher exposure. Full walkthrough:
+Fleet queries for CVE, CPE, KEV, and vulnerability assessment exposure. Full walkthrough:
 [Threat Investigation](./threat-investigation.md).
 
 ### Look up a CVE in the catalog
@@ -759,8 +760,8 @@ occurrence stream, not this table. Do not use `in:cpes` as an entity.
 - [SRQL Tutorial](./srql-tutorial.md) — guided, beginner-friendly introduction.
 - [SRQL Reference](./srql-language-reference.md) — complete grammar, entities, and
   fields.
-- [Threat Investigation](./threat-investigation.md) — CVE, CPE, KEV, and matcher
-  queries.
+- [Threat Investigation](./threat-investigation.md) — CVE, CPE, KEV, and
+  vulnerability assessment queries.
 
 ## Native add-on and WASM fleet health
 

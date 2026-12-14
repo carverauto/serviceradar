@@ -15,7 +15,7 @@ Secret, or a config file. The one remaining exception is the agent's SNMP file
 path, documented under [SNMP](#snmp).
 
 :::note Not everything on this page has shipped yet
-The current release is **1.4.49**. Five mechanisms described below are merged
+The current release is **1.4.49**. Four mechanisms described below are merged
 work that has not appeared in a release yet, and each one is marked in place
 with a `:::caution` box:
 
@@ -25,8 +25,6 @@ with a `:::caution` box:
   ([CA trust material](#ca-trust-material))
 - the `netbox` credential profile and its `inventory_sync` purpose
   ([NetBox](#netbox))
-- removal of the VulnCheck environment-variable fallback
-  ([Vulnerability service](#vulnerability-service))
 - retirement of Services cards for action-only packages that do not ingest
   action results
   ([AWX api_token is required](#awx-configuration-invalid-api_token-is-required-resolved-from-credential-broker-grant))
@@ -215,7 +213,7 @@ descriptor declares the available purposes. Common examples follow.
 | `opentext-nom` | `device_inventory` |
 | `netbox` | `inventory_sync` (from `<first-release>`; see [NetBox](#netbox)) |
 | `awx` | `automation_execution` |
-| `vulncheck` | `vulnerability_feed_download` |
+| `vulnerability-service` | `vulnerability_check` |
 | `s3_compatible` | `camera_archive_write`, `camera_archive_read`, `camera_archive_retention` |
 | `snmp` | `snmp_monitoring` |
 

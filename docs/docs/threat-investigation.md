@@ -114,7 +114,7 @@ Do not mix these up:
    overlap on the package's CPE list, not NVD version matching. `cve:` /
    `kev:` are `EXISTS` checks against active, confirmed, affected assessments.
 4. **OCSF occurrences** - `in:security_findings cve:`. Event-shaped findings,
-   not the advisory catalog and not the matcher table.
+   not the advisory catalog and not the assessment table.
 
 SRQL does **not** re-evaluate `versionStartIncluding` / `versionEndExcluding` or
 distribution version rules. Ask assessments for the persisted decision.
@@ -185,5 +185,5 @@ Copy-paste variants also live in the
 [SRQL Cookbook](./srql-cookbook.md#threat-investigation) and the MCP cookbook
 (`serviceradar://srql/cookbook`). Entity fields are in the
 [SRQL Reference](./srql-language-reference.md#vulnerability_advisories). See
-[Endpoint Software Security](./endpoint-software-security.md) for the matching
-model.
+[Endpoint Software Security](./endpoint-software-security.md) for how packages
+are checked.

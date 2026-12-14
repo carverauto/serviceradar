@@ -1359,7 +1359,7 @@ current results.
 | `feed_key` | | Feed key (`nist-nvd2`, `cisa-kev`, …) |
 | `severity` | | Severity label |
 | `cvss_score` | | Numeric CVSS (supports `>=`, `>`) |
-| `kev` | | Listed in an enabled KEV feed |
+| `kev` | | Listed in a KEV feed (from earlier releases) |
 | `exploit_available` | | Exploit available flag |
 | `current` | | Current generation (default `true`) |
 | `title` | | Advisory title |
@@ -1411,7 +1411,7 @@ installed versions.
 | `cpe` | `coordinate_value` | Correlated raw match evidence, when present |
 | `advisory_ref` | | Advisory UUID resolved through correlated raw-match or normalized assertion evidence |
 | `epss_score` / `due_date` / `ransomware_use` | | Lifted from assessment metadata |
-| `last_seen_at` | `last_seen`, `time` | When the assessment was last confirmed (sort and `time:`). For an active assessment, the later of its last change and its device's latest matcher evaluation; for an assessment the matcher stopped producing (unconfirmed or resolved), its own time or the last confirmation recorded when it stopped being produced |
+| `last_seen_at` | `last_seen`, `time` | When the assessment was last confirmed (sort and `time:`). For an active assessment, the later of its last change and its device's latest vulnerability evaluation; for an assessment the latest check stopped producing (unconfirmed or resolved), its own time or the last confirmation recorded when it stopped being produced |
 | `last_changed_at` | `last_changed` | When the assessment row was last written: created, changed, resolved, or marked unconfirmed (sort only) |
 
 Row browsing returns confirmed, candidate, and resolved assessments unless
@@ -1419,9 +1419,9 @@ explicitly filtered; it has no implicit active-only predicate. An unqualified
 assessment `stats:count()` counts those persisted audit/state rows and is not an
 exposure count. A row or count is actionable only when `status:active`,
 `assessment:confirmed`, and `disposition:affected` all hold. `time:` filters
-`last_seen_at`. The matcher rewrites an assessment only when its content
-changes and records one evaluation time per device per run, so an unchanged
-active assessment still reports the run that last confirmed it. An active
+`last_seen_at`. Core rewrites an assessment only when its content
+changes and records one evaluation time per device per check, so an unchanged
+active assessment still reports the check that last confirmed it. An active
 assessment the latest run did not produce again but could not resolve (for
 example, it is waiting for a complete inventory scan) keeps its own time.
 Default sort puts actionable rows first, then KEV, exploit, CVSS, and last
@@ -1446,8 +1446,8 @@ seen.
 
 - [SRQL Tutorial](./srql-tutorial.md) — step-by-step introduction for new users.
 - [SRQL Cookbook](./srql-cookbook.md) — task-oriented copy-paste recipes.
-- [Threat Investigation](./threat-investigation.md) — CVE, CPE, KEV, and matcher
-  queries.
+- [Threat Investigation](./threat-investigation.md) — CVE, CPE, KEV, and
+  vulnerability assessment queries.
 
 ## Agent extension fleet queries
 

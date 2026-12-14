@@ -15,11 +15,9 @@ Each entry's "language" selects how the per-arch binary is produced:
 """
 
 ADDON_BUNDLES = [
-    # NOTE: the advisory-producer add-on was retired in
-    # refactor-advisory-feeds-into-core. Advisory vulnerability feeds (CISA KEV,
-    # VulnCheck KEV, VulnCheck nist-nvd2, NVD CVE 2.0) are now acquired, parsed,
-    # and bulk-loaded by core-elx on an AshOban schedule (disk-staged on a PVC),
-    # with no agent involvement.
+    # NOTE: the advisory-producer add-on was retired and local advisory feeds
+    # were later replaced by the external vulnerability service client in
+    # core-elx (use-vulnerability-service).
     {
         # netprobe host-network-visibility add-on (migrate-netprobe-to-native-addon).
         # Carved out of the base serviceradar-agent package: the //rust/netprobe
