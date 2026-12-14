@@ -43,6 +43,10 @@ type systemdAddonHost struct {
 	install     installUnitsFn
 	uninstall   func(context.Context, []string) error
 	activeState func(string) (string, error)
+	// requireSigned allows only compiled_in, os_package, or pushed_artifact
+	// assignments with both an artifact and a signature, whatever their
+	// supervision model. It is set on every system other than Linux.
+	requireSigned bool
 }
 
 func (h systemdAddonHost) unitActiveState(unit string) (string, error) {
@@ -74,6 +78,8 @@ func addonCapabilities(statuses []agentaddon.Status) []string {
 // These mirror the control-plane Ash enums.
 const (
 	addonDeliveryPushedArtifact  = "pushed_artifact"
+	addonDeliveryCompiledIn      = "compiled_in"
+	addonDeliveryOSPackage       = "os_package"
 	defaultNetprobeIPCSocketPath = "/run/serviceradar/netprobe/ipc.sock"
 
 	addonSupervisionAgentSidecar    = "agent_sidecar"
@@ -82,6 +88,15 @@ const (
 	addonSupervisionSystemdTimer    = "systemd_timer"
 	addonSupervisionEphemeralHelper = "ephemeral_helper"
 )
+
+// addonAssignmentDelivery returns the assignment's delivery model, defaulting to the
+// only one older control planes omit.
+func addonAssignmentDelivery(a *proto.AddonAssignmentConfig) string {
+	if delivery := a.GetDelivery(); delivery != "" {
+		return delivery
+	}
+	return addonDeliveryPushedArtifact
+}
 
 // addonDispatch classifies how the agent handles an assignment's supervision model.
 type addonDispatch int
@@ -159,10 +174,19 @@ func (p *PushLoop) pruneAddonCache(keep map[string]bool) {
 // stageAndCapability stages a pushed-artifact add-on (fetch + verify + versioned stage +
 // atomic current symlink). File capabilities are applied later, only to the verified
 // root-owned copy, by InstallAddonSystemdUnits. It returns the resolved binary path; for
-// non-pushed delivery it returns the assignment's binary_path unchanged. A non-nil error
-// means the add-on must not be (re)activated this round; the caller decides the fallback
-// for its supervision model.
+// compiled_in and os_package (and any non-pushed delivery when requireSigned is false) it
+// returns the assignment's binary_path unchanged. When requireSigned is true, any other
+// delivery value or a pushed_artifact missing its artifact or signature is refused before
+// download. A non-nil error means the add-on must not be (re)activated this round; the
+// caller decides the fallback for its supervision model.
 func (p *PushLoop) stageAndCapability(ctx context.Context, a *proto.AddonAssignmentConfig, delivery string) (string, error) {
+	if p.addonHost.requireSigned && delivery != addonDeliveryCompiledIn && delivery != addonDeliveryOSPackage &&
+		(delivery != addonDeliveryPushedArtifact ||
+			strings.TrimSpace(a.GetArtifactSignature()) == "" ||
+			strings.TrimSpace(a.GetArtifactObjectKey()) == "") {
+		return "", fmt.Errorf("%w (delivery %q)", errAddonUnsignedRefused, delivery)
+	}
+
 	// compiled_in / os_package rely on binary_path already being present on the host.
 	if delivery != addonDeliveryPushedArtifact || a.GetArtifactObjectKey() == "" {
 		return a.GetBinaryPath(), nil
@@ -420,10 +444,7 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 		}
 
 		// Default to the only delivery/supervision pair older control planes omit.
-		delivery := a.GetDelivery()
-		if delivery == "" {
-			delivery = addonDeliveryPushedArtifact
-		}
+		delivery := addonAssignmentDelivery(a)
 		supervision := a.GetSupervision()
 		if supervision == "" {
 			supervision = addonSupervisionAgentSidecar

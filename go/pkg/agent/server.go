@@ -350,10 +350,11 @@ func (s *Server) initAddonManager() {
 		// endpoint derived from a sidecar otel-collector add-on's delivered
 		// config wins inside the manager.
 		LocalOtlpEndpoint: localOtlpEndpoint,
-		// Delegated cgroup v2 sub-tree for agent-sidecar add-on resource limits;
-		// When omitted by an older persisted config, a delegated systemd
-		// supervisor subgroup supplies the runtime default. Empty after that
-		// disables enforcement (best-effort at launch either way).
+		// Delegated cgroup v2 sub-tree for agent-sidecar add-on resource limits.
+		// When omitted by an older persisted config on Linux, a delegated systemd
+		// supervisor subgroup supplies the runtime default; empty after that
+		// leaves Linux enforcement best-effort, while non-Linux agents refuse
+		// add-ons that declare limits.
 		AddonCgroupRoot: addonCgroupRoot,
 		Logger:          s.logger.WithComponent("agent.addon"),
 	})
