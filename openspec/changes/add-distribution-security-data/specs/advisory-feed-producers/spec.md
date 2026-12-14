@@ -18,6 +18,9 @@ ecosystem SHALL be its own namespace without a release. A distribution advisory
 without a CVE identifier SHALL be skipped and counted. An application advisory
 without one SHALL be kept under its own identifier.
 
+Every OSV feed SHALL leave out an advisory that is marked withdrawn before it
+groups advisories or builds entries.
+
 Application advisories for the same package that are linked by an identifier or
 alias, in either direction and through other advisories, SHALL be one group. The
 group SHALL be stored once for each CVE that any of them names, or once under one
@@ -41,6 +44,19 @@ the whole group and its highest severity.
 - **GIVEN** a loaded record that contains a CVE
 - **WHEN** a later complete export no longer lists that CVE for the package
 - **THEN** the record SHALL no longer contain it
+
+#### Scenario: OSV advisory is marked withdrawn
+
+- **GIVEN** an OSV export of a distribution, of `Linux` or of an application ecosystem
+- **AND** an advisory in it that has a withdrawn time and still lists affected versions
+- **WHEN** the feed runs
+- **THEN** no record SHALL contain an entry from that advisory
+
+#### Scenario: Withdrawn advisory is linked to an active one
+
+- **GIVEN** a withdrawn MAL advisory that shares an alias with an active GHSA advisory for the same package
+- **WHEN** the feed runs
+- **THEN** the entry SHALL have only the ranges, CVEs and severity of the active advisory
 
 #### Scenario: Release is missing from an export
 

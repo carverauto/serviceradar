@@ -15,9 +15,9 @@ NVD SHALL NOT confirm a vulnerability for a package, library, kernel or operatin
 system that has its own source, whatever the state of that source's feed. An NVD
 product guessed from a package name alone SHALL NOT confirm anything.
 
-Every scan report, also one without package changes, SHALL carry the current
-running kernel release, Windows build or macOS version of the host. The system
-SHALL keep it on the current scan and SHALL match the host again when it changes.
+The Windows and macOS agents SHALL report the operating system as one package in
+the package list, with the product as name and the full build or macOS version as
+version. It SHALL be matched like any other package.
 
 #### Scenario: Installed version is below the fix
 
@@ -105,11 +105,18 @@ SHALL keep it on the current scan and SHALL match the host again when it changes
 - **WHEN** matching runs
 - **THEN** the assessment SHALL have disposition `fixed`
 
-#### Scenario: System is updated without a package change
+#### Scenario: Host has no other package
+
+- **GIVEN** a Windows or macOS host on which no other software is found
+- **WHEN** the host is scanned and matching runs
+- **THEN** its inventory SHALL contain the operating system package
+- **AND** that package SHALL be matched
+
+#### Scenario: Operating system is updated
 
 - **GIVEN** a Windows or macOS host with a confirmed finding for the operating system
-- **WHEN** it reports the fixed build or version in a scan report without package changes
-- **THEN** the host SHALL be matched again
+- **WHEN** the next full scan reports the fixed build or version
+- **THEN** the package list SHALL count as changed
 - **AND** the finding SHALL be resolved
 
 #### Scenario: Windows build is below the fixed build
@@ -121,11 +128,12 @@ SHALL keep it on the current scan and SHALL match the host again when it changes
 ### Requirement: The Running Linux Kernel Is Checked
 
 The Linux agent SHALL report the running kernel release with every scan report,
-also one without package changes. The matcher SHALL
-report kernel vulnerabilities for the running kernel only, or for the newest
-installed one when the running kernel is not known. It SHALL decide a
-distribution kernel with the distribution's data. It SHALL use the OSV `Linux`
-version ranges only for a kernel release that no installed package provides.
+also one without package changes. The system SHALL keep it on the current scan
+and SHALL match the host again when it changes. The matcher SHALL report kernel
+vulnerabilities for the running kernel only, or for the newest installed one when
+the running kernel is not known. It SHALL decide a distribution kernel with the
+distribution's data. It SHALL use the OSV `Linux` version ranges only for a kernel
+release that no installed package provides.
 
 #### Scenario: Running kernel is vulnerable
 

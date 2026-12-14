@@ -12,7 +12,7 @@
 
 - [ ] 2.1 Add rpm version ordering, tested with rpm's own published cases
 - [ ] 2.2 Derive the rpm identity: namespace, major release (CentOS Linux 6 to 8 as Red Hat), epoch, and whether it comes from a module
-- [ ] 2.3 Add the OSV archive reader and the AlmaLinux, Rocky Linux, RHEL and Azure Linux feeds
+- [ ] 2.3 Add the OSV archive reader, which leaves out withdrawn advisories, and the AlmaLinux, Rocky Linux, RHEL and Azure Linux feeds
 - [ ] 2.4 Store rpm ranges, with and without a fix, and choose among them by module, stream and minor release (design D5)
 - [ ] 2.5 Add SUSE and openSUSE
 
@@ -23,12 +23,12 @@
 
 ## 4. Windows
 
-- [ ] 4.1 Report the Windows product, edition and build from the agent with every scan report, and match the host again when they change
+- [ ] 4.1 Report Windows as a package with its product and full build (design D3)
 - [ ] 4.2 Add the Microsoft Security Update Guide feed and build matching
 
 ## 5. macOS
 
-- [ ] 5.1 Report Homebrew packages and applications from the agent, and the macOS version and build with every scan report; match the host again when the version changes
+- [ ] 5.1 Report macOS as a package with its version (design D3), and Homebrew packages and applications
 - [ ] 5.2 Add the SOFA feed and decide the macOS version with it
 - [ ] 5.3 Match Homebrew packages and applications with NVD through the scanner's product mapping; a product guessed from the name gives a candidate at most
 - [ ] 5.4 Test on a real Mac that is behind on updates and on one that is current

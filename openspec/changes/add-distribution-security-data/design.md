@@ -31,6 +31,10 @@ come from the public OSV export, one archive per distribution or ecosystem.
 Debian does not use it: OSV drops Debian's "not affected" entries, so it cannot
 rule a candidate out, and the tracker can.
 
+The export keeps withdrawn advisories with their old ranges and aliases. Every
+OSV feed leaves out an advisory with a `withdrawn` time before it does anything
+else with it.
+
 A source that lists only fixes still decides the common case. Below the fixed
 version is affected, at or above it is fixed. A CVE the source does not list
 stays a candidate.
@@ -100,12 +104,27 @@ The finding then stays a candidate. Today only distribution packages have this
 protection; it now also covers Windows, macOS, kernels without a package and
 application libraries.
 
-The running kernel release, the Windows build and the macOS version can change
-without a change in any package. The agent therefore sends their current values
-with every scan report, also when the packages are unchanged and the scan was
-skipped. Core keeps them on the current scan and checks the host again when one
-of them changes. Today a report without package changes carries no system data,
-and core then overwrites what it had.
+**Windows and macOS are packages.** The scanner reports the operating system as
+one package in the normal package list:
+
+| | Windows | macOS |
+| --- | --- | --- |
+| Package type and manager | `windows` | `macos` |
+| Namespace | `microsoft` | `apple` |
+| Release | none | major version |
+| Name | the product, such as `windows-server-2022` | `macos` |
+| Version | full build | macOS version |
+| Example | `pkg:windows/microsoft/windows-server-2022@10.0.20348.5870` | `pkg:macos/apple/macos@26.4` |
+
+Such a host always has at least one package, and inventory updates, matching,
+lookup keys, findings and the messages of design D10 work as for any other
+package. A new build is seen at the next full scan.
+
+**The running Linux kernel is not a package.** It can change without a change in
+any package. The agent therefore sends its release with every scan report, also
+when the packages are unchanged and the scan was skipped. Core keeps it on the
+current scan and checks the host again when it changes. Today a report without
+package changes carries no system data, and core then overwrites what it had.
 
 ### D4. Debian
 
@@ -163,9 +182,9 @@ Names are source (origin) package names and the release is `vX.Y`.
 
 ### D7. Windows
 
-The agent reports the Windows product, edition and full build number, for
-example `10.0.20348.5870`, from the registry. Microsoft's updates name the
-fixed build per product. A build below it is affected.
+The agent reads the Windows product and full build number from the registry and
+reports them as a package (design D3). Microsoft's updates name the fixed build
+per product. A build below it is affected.
 
 Updates without a fixed build, and products other than Windows itself, are not
 decided here. Third-party Windows programs are decided by NVD, which is confirmed
@@ -179,14 +198,13 @@ macOS itself is decided by the SOFA feed
 macOS version the CVEs that this version fixed, from Apple's security notes. It
 needs no credential.
 
-A record has the namespace `apple`, the major version as release, and the
-package `macos`. A host below the version that fixed a CVE in its major version
-is affected. A major version that no longer gets updates is compared with its
-own last releases.
+Records have the same identity as the macOS package (design D3). A host below the
+version that fixed a CVE in its major version is affected. A major version that
+no longer gets updates is compared with its own last releases.
 
 The agent reports three things:
 
-- the macOS version and build;
+- the macOS version, as a package;
 - Homebrew packages with their upstream version, without the `_N` revision that
   Homebrew adds;
 - applications in `/Applications` and the users' application folders, with
@@ -317,13 +335,14 @@ one is confirmed with severity critical. Distribution advisories without a CVE
 are still skipped, because they are bug fix updates.
 
 **Several advisories for one problem.** Advisories for the same package that are
-linked by an id or alias form one group. It is enough that one of them names the
-other, or that both name the same alias, and links are followed from one advisory
-to the next. The group is stored once for each CVE that any of them names. When
-none names a CVE, it is stored once, under the first GHSA id in alphabetical
-order, or else the first id. The ranges and version lists of the group are kept
-side by side, and a version is affected when one of them says so. The entry has
-the highest severity in the group, so a MAL advisory always makes it critical.
+linked by an id or alias form one group. Withdrawn advisories are already left
+out (design D1). It is enough that one of them names the other, or that both name
+the same alias, and links are followed from one advisory to the next. The group
+is stored once for each CVE that any of them names. When none names a CVE, it is
+stored once, under the first GHSA id in alphabetical order, or else the first id.
+The ranges and version lists of the group are kept side by side, and a version is
+affected when one of them says so. The entry has the highest severity in the
+group, so a MAL advisory always makes it critical.
 
 **Libraries from the distribution.** A library that the distribution installed,
 such as `python3-requests` on Debian, is decided only by the distribution, which
