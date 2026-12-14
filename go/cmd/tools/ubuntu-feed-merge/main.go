@@ -1512,8 +1512,9 @@ func (c *frameCreditLimiter) consume() error {
 
 func streamPrepared(dir string, out io.Writer, lim limits) error {
 	// The terminal frame plus a zero process exit is the stream's commit marker.
-	// Callers may receive complete record frames before a late error, but the
-	// loader keeps them inside one transaction and rolls back without a terminal.
+	// Callers may receive complete record frames before a late error; the loader
+	// commits them per chunk as unpromoted rows and does not promote or withdraw
+	// current advisories without a validated terminal frame.
 	return streamPreparedWithCredits(dir, "", out, nil, 0, lim)
 }
 
