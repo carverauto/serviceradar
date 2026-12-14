@@ -37,8 +37,10 @@ Use the [demo rollout procedure](../.agents/skills/demo-local-rollout/SKILL.md)
 for a signed test build. Check the cluster context, the deployed images and
 the current revision of `demo/prod-release` before starting. The
 [signed test build handoff](RELEASE_PUBLISHING.md#signed-test-builds-before-a-release)
-describes which digests to change, the sole exception for raising an existing
-older `core.migrations.expectedVersion` pin, and how to verify the rollout.
+describes which digests to change, the sole exception for advancing an older
+effective `core.migrations.expectedVersion` guard (whether from an existing pin
+or the deployment branch's chart default), running `scripts/preflight-demo-pin.py`,
+and how to verify the rollout.
 
 Keep the `values-demo.yaml` overlay and the existing chart version. The overlay
 inherits defaults from `values.yaml` and carries the gateway's DNS annotation.
