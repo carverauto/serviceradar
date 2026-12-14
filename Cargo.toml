@@ -149,7 +149,7 @@ openssl-sys = "=0.9.118"
 # client certificate. Pure Rust beside ring on purpose; the rationale lives on
 # `EcdsaP521Sha512` in rust/addon-sdk/src/tls.rs.
 p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
-parking_lot = "0.12"
+parking_lot = "0.13"
 pcap = "2.4.0"
 phf = "0.14"
 phf_codegen = "0.11"
