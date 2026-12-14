@@ -27,7 +27,14 @@ commands:
   # Format Elixir on the remote executors before the gate commits its own
   # fixes, so an agent fix can never introduce a Styler diff. Mix and Hex come
   # from Bazel; nothing depends on a local deps/ directory.
-  format: bazel run --config=remote //build/elixir_quality:format
+  # It runs before every push, and Bazel refreshes MODULE.bazel.lock, which the
+  # push step then commits. That one file made docs-only PRs run all of CI, so a
+  # docs-only change is not formatted and drops a refreshed lock file.
+  format: >-
+    if python3 build/ci/detect_docs_only.py --check --base-branch staging;
+    then git checkout HEAD -- MODULE.bazel.lock;
+    else bazel run --config=remote //build/elixir_quality:format;
+    fi
 # The document step also runs the lint pass. Its agent once spent 35 minutes
 # running `mix deps.get` and a cold compile of serviceradar_core's dependency
 # tree on the operator's machine to re-check a two-line format change, because
