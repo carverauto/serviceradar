@@ -11,19 +11,24 @@ The limit uses the same mechanism:
 are not affected until the number drops below it. So the oldest data goes first,
 whatever its kind.
 
-It is a projection, not a count of stored partitions. The target is 90% of the
-limit minus the bytes of tables that cannot be deleted for space (D2).
+It comes from one formula, which also gives the space needed (D5):
 
-- Stored dataset bytes above the target: the number of most recent stored days
-  whose bytes fit the target.
-- At or below the target: the stored days plus (target minus stored bytes)
-  divided by growth per day, rounded down. With less than 7 full days of data, or
-  no growth, the number is unknown and limits nothing.
+    size(N) = bytes of tables that cannot be deleted for space (D2)
+              + for each dataset, the bytes of its newest min(N, its setting) days
 
-It is never below 7. A young or nearly empty warehouse loses nothing.
+A day that is stored counts with its stored size. A day before the dataset's
+oldest stored day counts with the dataset's growth per day, the average size of
+its last 7 full days. A dataset without data counts as 0.
 
-Stored days are counted from the oldest stored day of any dataset to today.
-Growth per day is the average size of the last 7 full days.
+The target is 90% of the limit. Days that fit is the largest N, from 7 to the
+longest setting, for which size(N) is at most the target. It is 7 when not even
+size(7) is. When size(longest setting) is at most the target, everything fits and
+every dataset keeps its setting.
+
+The growth of a dataset with fewer than 7 full days of data is unknown. While a
+day that is not stored needs it, days that fit and space needed are shown as
+unknown, and deletion uses stored sizes only: days that are not stored count as 0.
+So a warehouse whose stored data is within the target loses nothing.
 
 Example: the limit is 450 GB, flows, logs and metrics are set to 365 days,
 process attribution to 30. 120 days fit. Flows, logs and metrics keep 120 days,
@@ -102,17 +107,8 @@ that applies the warehouse part.
 | Retention wanted | per dataset | no | longest |
 | Space needed for the wanted retention | yes | yes | yes |
 
-Space needed is the sum of the following, divided by 0.9:
-
-- the bytes of tables that cannot be deleted for space;
-- for each dataset with data, its stored bytes plus its growth per day times
-  max(0, its setting minus its stored days).
-
-Here a dataset's stored days are counted from its own oldest stored day to today,
-not from the oldest day of any dataset as in D1.
-
-Datasets without data count as 0. Space needed is unknown, not 0, only when a
-dataset with data has less than 7 full days.
+Space needed is size(longest setting) / 0.9, with size from D1. It is at most the
+limit exactly when everything fits. When it is unknown, it is not shown as 0.
 
 The 15 minute job stores these figures in one row per UTC day, so the row ends up
 with the last reading of that day. A run with missing sizes does not write it.

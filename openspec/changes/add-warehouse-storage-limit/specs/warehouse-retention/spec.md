@@ -3,12 +3,11 @@
 ### Requirement: Space limit for the warehouse
 The system SHALL support an optional space limit for the telemetry warehouse. It SHALL keep, for each dataset, the smaller of its retention setting and the days that fit, which is one number for all datasets. The retention settings SHALL NOT be changed by it. Without a limit, retention SHALL work by days alone.
 
-The target is 90% of the limit minus the bytes of tables that cannot be deleted for space. The days that fit SHALL be:
+The size of N days SHALL be the bytes of tables that cannot be deleted for space plus, for each dataset, the bytes of its newest days, as many as the smaller of N and its retention setting. A stored day SHALL count with its stored size. A day before the oldest stored day of the dataset SHALL count with the growth per day of the dataset, which is the average size of its last 7 full days. A dataset without data SHALL count as 0.
 
-- when the stored dataset bytes are above the target, the number of most recent stored days whose bytes fit the target;
-- otherwise, the stored days plus (target minus stored bytes) divided by growth per day, rounded down. With less than 7 full days of data, or no growth, they SHALL be unknown and SHALL NOT limit anything.
+The days that fit SHALL be the largest N, from 7 to the longest retention setting, whose size is at most 90% of the limit, and 7 when there is none. The space needed SHALL be the size of the longest retention setting divided by 0.9.
 
-The days that fit SHALL never be below 7.
+The growth per day of a dataset with fewer than 7 full days of data is unknown. While a day that is not stored needs it, the days that fit and the space needed SHALL be unknown, and deletion SHALL use stored sizes only.
 
 #### Scenario: Oldest data first across datasets
 - **GIVEN** a limit into which 120 days fit, flows and logs set to 365 days and process attribution set to 30 days
@@ -16,10 +15,15 @@ The days that fit SHALL never be below 7.
 - **THEN** flows and logs SHALL keep 120 days and process attribution SHALL keep 30 days
 
 #### Scenario: Everything fits
-- **GIVEN** a warehouse that stores 20 days in 40 GB, a limit of 1000 GB and a setting of 365 days
+- **GIVEN** a warehouse that stores 20 days in 40 GB and grows by 2 GB per day, a limit of 1000 GB and a setting of 365 days for every dataset
 - **WHEN** the limit is applied
-- **THEN** the days that fit SHALL be projected from growth per day and not be the 20 stored days
+- **THEN** the days that fit SHALL be 365 and not the 20 stored days
 - **AND** every dataset SHALL keep its retention setting
+
+#### Scenario: Dataset with a shorter setting
+- **GIVEN** flows set to 365 days with 100 days stored at 1 GB per day, and process attribution set to 30 days with 30 days stored at 4 GB per day
+- **WHEN** a limit of 600 GB is applied
+- **THEN** the space needed SHALL be about 539 GB and every dataset SHALL keep its retention setting
 
 #### Scenario: Limit raised
 - **GIVEN** datasets that keep 120 days because of the limit, with a setting of 365 days
@@ -92,14 +96,14 @@ The data retention page, the metrics and the storage usage report SHALL show the
 - **THEN** it SHALL show both numbers and the space that 365 days would need
 
 #### Scenario: New installation
-- **GIVEN** a warehouse with 2 days of telemetry, whose stored dataset bytes are at or below the target
+- **GIVEN** a warehouse with 2 days of telemetry and settings of 365 days
 - **WHEN** the figures are read
 - **THEN** growth per day, the days that fit and the space needed SHALL be unknown
 
 #### Scenario: Dataset without data
 - **GIVEN** one dataset without data and all others with at least 7 full days
-- **WHEN** the space needed is calculated
-- **THEN** the empty dataset SHALL count as 0 and the result SHALL be known
+- **WHEN** the figures are calculated
+- **THEN** the empty dataset SHALL count as 0, and the days that fit and the space needed SHALL be known
 
 #### Scenario: Day without a reading
 - **GIVEN** a past day for which no figures were stored

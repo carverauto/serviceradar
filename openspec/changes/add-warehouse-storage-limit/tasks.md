@@ -3,8 +3,8 @@
 ## 1. Limit
 
 - [ ] 1.1 Measure on a test warehouse in shared-data mode how fast bucket size follows `partitions_meta` after partitions are dropped, and how far the two differ under normal load. Record the numbers in D2 and confirm or change the 90%.
-- [ ] 1.2 Days that fit as in D1, as a function without side effects over sizes per dataset and day, bytes that cannot be deleted for space, and limit. It returns a number of at least 7, or unknown.
-- [ ] 1.3 Read sizes, calculate every 15 minutes on one node, and apply `min(setting, days that fit)` through the retention applier. Unknown days that fit, lower bound, and missing sizes.
+- [ ] 1.2 The size formula of D1, as a function without side effects over sizes per dataset and day, retention settings, bytes that cannot be deleted for space, and limit. It returns the days that fit and the space needed, or unknown, and the days to keep per dataset.
+- [ ] 1.3 Read sizes, calculate every 15 minutes on one node, and apply `min(setting, days that fit)` through the retention applier. Lower bound, unknown growth, and missing sizes.
 - [ ] 1.4 Readers that use the retention setting as the age of the oldest data use the days kept instead.
 
 ## 2. Where it comes from
@@ -20,5 +20,5 @@
 
 ## 4. Proof
 
-- [ ] 4.1 Tests: several datasets with different settings, exactly at 90%, the 7 day lower bound, a young warehouse, no growth, a missing size, a raised limit, no limit, a dataset without data, a day without a stored row, an entitlement with each policy, metered overage, a pending change and `max_days`, and late data for a deleted day.
+- [ ] 4.1 Tests: several datasets with different settings, exactly at 90%, the 7 day lower bound, a young warehouse below and above the limit, no growth, a missing size, a raised limit, no limit, a dataset without data, a day without a stored row, an entitlement with each policy, metered overage, a pending change and `max_days`, and late data for a deleted day.
 - [ ] 4.2 A test warehouse with a small limit: load 30 days, see the oldest days go, the space come back in the bucket and new telemetry still arrive.
