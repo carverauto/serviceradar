@@ -1,17 +1,23 @@
 defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
   @moduledoc """
-  Which feed decides for which packages.
+  The distribution feeds: where each one is downloaded, which module reads it,
+  and which packages it decides for.
 
   A source's data applies only to packages of its own package type and
   namespace, read from the package manager's database. This table is the only
-  place that says so: the matcher and the adjudicator both ask it.
+  place that says so: the feed registry, the feed worker, the matcher and the
+  adjudicator all ask it.
   """
 
+  alias ServiceRadar.Inventory.DistroSecurity.DebianTracker
   alias ServiceRadar.Inventory.PackageVersions
 
   @enforce_keys [
     :provider,
     :feed_key,
+    :display_name,
+    :url,
+    :reader,
     :authority,
     :package_type,
     :namespace,
@@ -23,6 +29,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
   @type t :: %__MODULE__{
           provider: String.t(),
           feed_key: String.t(),
+          display_name: String.t(),
+          url: String.t(),
+          reader: module(),
           authority: String.t(),
           package_type: String.t(),
           namespace: String.t(),
@@ -37,6 +46,9 @@ defmodule ServiceRadar.Inventory.DistroSecurity.Sources do
       %__MODULE__{
         provider: "debian",
         feed_key: "debian-security-tracker",
+        display_name: "Debian Security Tracker",
+        url: "https://security-tracker.debian.org/tracker/data/json",
+        reader: DebianTracker,
         authority: "Debian Security Tracker",
         package_type: "deb",
         namespace: "debian",

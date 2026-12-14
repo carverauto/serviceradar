@@ -427,6 +427,43 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.AcquisitionTest do
     end
   end
 
+  describe "acquire_export/4" do
+    test "keeps the bytes as downloaded inside the run directory" do
+      http_get = fn _url, opts ->
+        Enum.into(["{", "}"], opts[:into])
+        {:ok, %{status: 200}}
+      end
+
+      assert {:ok, acquired} =
+               Acquisition.acquire_export("fixture-feed", "https://example.invalid/json", "run-1",
+                 http_get: http_get
+               )
+
+      assert File.read!(acquired.path) == "{}"
+      assert Path.dirname(acquired.path) == acquired.run_dir
+    end
+
+    test "stops an export that is too large and leaves nothing behind", %{root: root} do
+      http_get = fn _url, opts ->
+        Enum.into(["12345", "67890"], opts[:into])
+        {:ok, %{status: 200}}
+      end
+
+      assert {:error,
+              {:download_failed,
+               %{
+                 host: "example.invalid",
+                 reason: {:archive_limit_exceeded, :compressed_bytes}
+               }}} =
+               Acquisition.acquire_export("fixture-feed", "https://example.invalid/json", "run-1",
+                 http_get: http_get,
+                 limits: %{compressed_bytes: 8}
+               )
+
+      refute File.exists?(Path.join([root, "fixture-feed", "run-1"]))
+    end
+  end
+
   describe "default HTTP client" do
     @tag :requires_app
     test "streams a successful response through the default egress client" do

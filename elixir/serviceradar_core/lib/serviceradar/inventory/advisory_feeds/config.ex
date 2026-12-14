@@ -19,6 +19,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Config do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.AdvisoryFeeds.CredentialResolver
   alias ServiceRadar.Inventory.AdvisoryFeeds.FeedRegistry
+  alias ServiceRadar.Inventory.DistroSecurity
   alias ServiceRadar.Inventory.VulnerabilityFeedDefinition
 
   require Ash.Query
@@ -120,8 +121,16 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Config do
     case FeedRegistry.fetch(feed) do
       {:ok, entry} ->
         default =
-          if feed == "ubuntu-osv-vex",
-            do: %{url: @ubuntu_osv_url, options: %{"vex_url" => @ubuntu_vex_url}}
+          case {feed, DistroSecurity.Sources.fetch(feed)} do
+            {"ubuntu-osv-vex", _} ->
+              %{url: @ubuntu_osv_url, options: %{"vex_url" => @ubuntu_vex_url}}
+
+            {_feed, {:ok, distro}} ->
+              %{url: distro.url, options: %{}}
+
+            _none ->
+              nil
+          end
 
         source =
           definition_source(entry.provider, entry.feed_key) ||

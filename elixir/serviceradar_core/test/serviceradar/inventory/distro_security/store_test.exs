@@ -1,5 +1,5 @@
 defmodule ServiceRadar.Inventory.DistroSecurity.StoreTest do
-  use ServiceRadar.DataCase, async: false
+  use ServiceRadar.DataCase, async: true
 
   alias ServiceRadar.Inventory.DistroSecurity.Record
   alias ServiceRadar.Inventory.DistroSecurity.Store
@@ -37,7 +37,6 @@ defmodule ServiceRadar.Inventory.DistroSecurity.StoreTest do
 
     [[_, _, first_version], _, _] = rows(feed_key)
 
-    # Ten percent fewer records is the limit, so the removal replaces one.
     assert {:ok, %{records: 3, written: 2, deleted: 1}} =
              Store.replace(feed_key, "deb", [
                record("starforge1", "1.0-1"),
@@ -63,18 +62,30 @@ defmodule ServiceRadar.Inventory.DistroSecurity.StoreTest do
     assert rows(feed_key) == stored
   end
 
-  test "an export with more than ten percent fewer records is refused", %{feed_key: feed_key} do
-    records = for n <- 1..20, do: record("starforge#{n}", "1.0-1")
-    assert {:ok, _result} = Store.replace(feed_key, "deb", records)
+  test "a release that loses many packages at once is refused", %{feed_key: feed_key} do
+    records = for n <- 1..300, do: record("starforge#{n}", "1.0-1")
+    trixie = for n <- 1..300, do: record("starforge#{n}", "1.0-1", "trixie")
+    assert {:ok, _result} = Store.replace(feed_key, "deb", records ++ trixie)
     stored = rows(feed_key)
 
-    assert {:error, {:incomplete_export, %{stored: 20, received: 17, minimum: 18}}} =
-             Store.replace(feed_key, "deb", Enum.take(records, 17))
+    # The total alone would hide it: the other release is complete.
+    assert {:error, {:incomplete_export, %{release: "bookworm", stored: 300, received: 199}}} =
+             Store.replace(feed_key, "deb", Enum.take(records, 199) ++ trixie)
 
     assert {:error, {:incomplete_export, _details}} = Store.replace(feed_key, "deb", [])
     assert rows(feed_key) == stored
 
-    assert {:ok, %{deleted: 2}} = Store.replace(feed_key, "deb", Enum.take(records, 18))
+    assert {:ok, %{deleted: 100}} =
+             Store.replace(feed_key, "deb", Enum.take(records, 200) ++ trixie)
+  end
+
+  test "a release the source no longer lists keeps its last data", %{feed_key: feed_key} do
+    old = record("starforge", "1.0-1", "bullseye")
+    current = record("starforge", "2.0-1", "trixie")
+    assert {:ok, _result} = Store.replace(feed_key, "deb", [old, current])
+
+    assert {:ok, %{written: 0, deleted: 0}} = Store.replace(feed_key, "deb", [current])
+    assert [["starforge", _, _], ["starforge", _, _]] = rows(feed_key)
   end
 
   test "a run leaves other feeds and releases alone", %{feed_key: feed_key} do

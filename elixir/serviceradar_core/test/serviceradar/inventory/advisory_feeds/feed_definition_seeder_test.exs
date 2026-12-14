@@ -86,6 +86,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedDefinitionSeederTest do
 
     assert by_key[{"cisa", "cisa-kev"}].enabled == false
     assert by_key[{"ubuntu", "ubuntu-osv-vex"}].enabled == true
+    assert by_key[{"debian", "debian-security-tracker"}].enabled == true
     assert by_key[{"vulncheck", "vulncheck-kev"}].enabled == false
     assert by_key[{"nvd", "nist-nvd2"}].enabled == false
   end

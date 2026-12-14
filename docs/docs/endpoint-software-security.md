@@ -127,24 +127,48 @@ NVD version matching. There is no `in:devices cpe:` and no `in:cpes` entity.
 
 Vulnerability feeds are normally source-owned. A native add-on or Wasm plugin
 fetches, validates, and normalizes provider data, then submits a
-`serviceradar.advisory_feed.contract.v1` batch. Canonical's paired Ubuntu
-OSV/OpenVEX publication is the deliberate built-in exception: core acquires
-both archives atomically and consumes a bounded normalized projection so distro
-version and not-affected evidence retain their authority.
+`serviceradar.advisory_feed.contract.v1` batch. The data a distribution
+publishes about its own packages is the deliberate built-in exception, because
+only the distribution knows which of its versions contain a fix:
+
+- Ubuntu: core acquires Canonical's paired OSV/OpenVEX archives atomically and
+  consumes a bounded normalized projection so distro version and not-affected
+  evidence retain their authority.
+- Debian: core downloads the Debian Security Tracker export every six hours. It
+  states for every release whether a source package is affected, fixed and in
+  which version, or was never affected.
 
 ### Built-in feed enablement
 
-At boot, core seeds Ubuntu OSV + OpenVEX (`ubuntu-osv-vex`) enabled by
-default. CISA KEV, VulnCheck KEV, and NVD start disabled until an operator
-enables them. On upgrade, core also enables an existing disabled Ubuntu row
-only if it has no attempt, success, or failure timestamps and its creation and
-update timestamps are equal. Previously edited or attempted rows retain their
-settings, including an operator's disablement.
+At boot, core seeds Ubuntu OSV + OpenVEX (`ubuntu-osv-vex`) and the Debian
+Security Tracker (`debian-security-tracker`) enabled by default. CISA KEV,
+VulnCheck KEV, and NVD start disabled until an operator enables them. On
+upgrade, core also enables an existing disabled Ubuntu or Debian row only if it
+has no attempt, success, or failure timestamps and its creation and update
+timestamps are equal. Previously edited or attempted rows retain their settings,
+including an operator's disablement.
 
-If Ubuntu was previously edited or attempted while disabled, enable it in
-**Settings -> Security -> Vulnerability Feeds** when Ubuntu matching is wanted.
+If one of them was previously edited or attempted while disabled, enable it in
+**Settings -> Security -> Vulnerability Feeds** when its matching is wanted.
 Enablement alone does not confirm vulnerable packages: the feed must complete
-a validated OSV/OpenVEX generation and the matcher must run against that evidence.
+a run and the matcher must run against that evidence.
+
+Where outbound traffic is restricted, allow `security-metadata.canonical.com`
+(Ubuntu) and `security-tracker.debian.org` (Debian).
+
+### Distribution security data
+
+A vulnerable distribution package is listed as confirmed even when no other feed
+connects the CVE to it. Severity, CVSS score and the KEV mark then come from the
+enabled feeds that describe the CVE. A problem Debian rates `unimportant` is
+confirmed with low severity.
+
+Problems that the installed version already fixes are not listed. They resolve a
+finding that exists.
+
+When a distribution stops listing a release, usually because support ended, the
+last data for it stays in use, so hosts that still run the release keep their
+findings.
 
 Each source definition tracks:
 

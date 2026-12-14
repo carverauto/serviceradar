@@ -9,6 +9,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
     * `"nist-nvd2"`    — VulnCheck nist-nvd2 backup (full NVD CPE dataset), 6h,
                           gated by both the feature flag and a sub-gate
     * `"ubuntu-osv-vex"` — Canonical's atomic Ubuntu OSV + OpenVEX tree, 6h
+    * every feed in `DistroSecurity.Sources` — a distribution's own security
+                          data, 6h
     * `"nvd-api"`      — NVD CVE 2.0 REST fallback (stub; not wired in this slice
                           and intentionally NOT in `@feeds`, so it is never
                           scheduled — `do_run/2` keeps the stub for future wiring)
@@ -40,12 +42,15 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   alias ServiceRadar.Inventory.AdvisoryFeeds.Staging
   alias ServiceRadar.Inventory.AdvisoryFeeds.StreamReader
   alias ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter
+  alias ServiceRadar.Inventory.DistroSecurity
   alias ServiceRadar.Inventory.VulnerabilityFeedDefinition
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.SweepJobs.ObanSupport
 
   require Ash.Query
   require Logger
+
+  @distro_security_feeds Enum.map(DistroSecurity.Sources.all(), & &1.feed_key)
 
   # Retry spacing, in seconds, for attempts 2..4.
   #
@@ -79,6 +84,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   # to an hour on remote runners. Keep a finite whole-job limit with headroom.
   def timeout(%Oban.Job{args: %{"feed" => "ubuntu-osv-vex"}}), do: 4_500_000
 
+  def timeout(%Oban.Job{args: %{"feed" => feed}}) when feed in @distro_security_feeds,
+    do: 1_200_000
+
   def timeout(_job), do: 180_000
 
   # Must exceed the longest worker timeout. 15 minutes was marking a live
@@ -95,7 +103,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   # NOTE: "nvd-api" is intentionally excluded — `do_run("nvd-api")` is an
   # unimplemented stub, so scheduling it only produces error+reschedule noise.
   # Add it back here once the NVD CVE 2.0 REST fallback is wired.
-  @feeds ~w(cisa-kev vulncheck-kev nist-nvd2 ubuntu-osv-vex)
+  @feeds ~w(cisa-kev vulncheck-kev nist-nvd2 ubuntu-osv-vex) ++ @distro_security_feeds
   @retained_count_feeds ~w(cisa-kev vulncheck-kev nist-nvd2)
   @retained_count_percent 90
 
@@ -610,10 +618,34 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
     end
   end
 
+  defp do_run(feed, _opts) when feed in @distro_security_feeds do
+    {:ok, source} = DistroSecurity.Sources.fetch(feed)
+
+    with %{url: url} <- Config.source(feed),
+         {:ok, acquired} <- Acquisition.acquire_export(feed, url, run_id(), timeout_ms: 600_000) do
+      with_run_cleanup(acquired, fn -> load_distro_security(source, acquired.path) end)
+    end
+  end
+
   defp do_run("nvd-api", _opts) do
     # NVD CVE 2.0 REST fallback is intentionally a stub in this slice (paginated,
     # rate-limited). VulnCheck nist-nvd2 is the primary CPE source.
     {:error, :nvd_api_not_implemented}
+  end
+
+  @doc false
+  def load_distro_security(source, path) do
+    with {:ok, %{records: records, skipped_without_cve: skipped}} <-
+           source.reader.read_file(path),
+         {:ok, stored} <-
+           DistroSecurity.Store.replace(source.feed_key, source.package_type, records) do
+      {:ok,
+       Map.merge(stored, %{
+         skipped_without_cve: skipped,
+         generation: Loader.next_generation(source.provider, source.feed_key),
+         complete_generation_at: DateTime.utc_now()
+       })}
+    end
   end
 
   # Failed nist-nvd2 runs used to keep the 900 MB extract. On demo that piled
@@ -975,6 +1007,24 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
   @doc false
   def result_status_attrs({:error, reason}, now) do
     %{last_status: "error", last_failure_at: now, last_error: inspect(reason)}
+  end
+
+  def result_status_attrs({:ok, %{records: records} = result}, _now) do
+    %{
+      last_status: "success",
+      last_success_at: result.complete_generation_at,
+      last_message: "loaded #{records} packages (#{result.written} changed)",
+      last_error: nil,
+      metadata: %{
+        "packages" => records,
+        "packages_changed" => result.written,
+        "packages_removed" => result.deleted,
+        "devices_queued" => result.devices_queued,
+        "skipped_without_cve" => result.skipped_without_cve,
+        "generation" => result.generation,
+        "complete_generation_at" => DateTime.to_iso8601(result.complete_generation_at)
+      }
+    }
   end
 
   def result_status_attrs({:ok, result}, _now) do
