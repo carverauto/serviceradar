@@ -25,9 +25,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.MtrWarehouseRoutingTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev
-      |> Keyword.put(:enabled, enabled?)
-      |> Keyword.put(:cutover_datasets, [])
+      Keyword.put(prev, :enabled, enabled?)
       |> Keyword.put(:mysql, mysql)
     )
   end

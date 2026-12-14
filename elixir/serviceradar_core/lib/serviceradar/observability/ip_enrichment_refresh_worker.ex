@@ -128,18 +128,16 @@ defmodule ServiceRadar.Observability.IpEnrichmentRefreshWorker do
 
   @impl Oban.Worker
   def perform(job) do
-    # Flows are warehouse-only. Until the dataset is cut over there is nothing
-    # to read, and every helper below degrades an empty read to "no traffic",
+    # Flows are warehouse-only. Without StarRocks there is nothing to read, and
+    # every helper below degrades an empty read to "no traffic",
     # so the refusal is said out loud here rather than looking like an idle
     # network forever -- but at debug, because the scheduler re-arms this job
-    # every minute and a stock install has flows uncut forever. It is a
+    # every minute and an install may never enable StarRocks. It is a
     # configured state, not a job failure, so the pass reports itself
     # inapplicable and does nothing else.
     case Readers.mode_for(:flows) do
       {:error, :starrocks_required} ->
-        Logger.debug(
-          "#{inspect(__MODULE__)}: flows are not cut over to StarRocks; skipping this pass"
-        )
+        Logger.debug("#{inspect(__MODULE__)}: flows require StarRocks; skipping this pass")
 
         {:ok, :not_applicable}
 

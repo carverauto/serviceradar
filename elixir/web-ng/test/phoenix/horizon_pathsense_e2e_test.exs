@@ -205,7 +205,6 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
         StarRocks,
         (prev || [])
         |> Keyword.put(:enabled, true)
-        |> Keyword.put(:cutover_datasets, [])
         |> Keyword.put(:mysql, mysql)
       )
 

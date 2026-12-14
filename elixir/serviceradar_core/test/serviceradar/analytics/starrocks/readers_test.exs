@@ -27,9 +27,9 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
   end
 
   # NetFlow has no CNPG serving path. Routing it to CNPG when the warehouse is
-  # not cut over produces a second, divergent answer to the same question, so
-  # the router refuses instead.
-  test "flows refuse to serve until the dataset is cut over" do
+  # off produces a second, divergent answer to the same question, so the router
+  # refuses instead.
+  test "flows refuse to serve without the warehouse" do
     assert Readers.mode_for(:flows) == {:error, :starrocks_required}
     assert Readers.mode_for("flows") == {:error, :starrocks_required}
     assert Readers.mode_for("attributed_flows") == {:error, :starrocks_required}
@@ -41,14 +41,9 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
            }) == {:error, :starrocks_required}
   end
 
-  test "cutover_datasets selects starrocks mode for the matching entity" do
+  test "flows are served from the warehouse when it is enabled" do
     prev = Application.get_env(:serviceradar_core, StarRocks, [])
-
-    Application.put_env(
-      :serviceradar_core,
-      StarRocks,
-      prev |> Keyword.put(:enabled, false) |> Keyword.put(:cutover_datasets, [:flows])
-    )
+    Application.put_env(:serviceradar_core, StarRocks, Keyword.put(prev, :enabled, true))
 
     try do
       assert Readers.mode_for("flows") == "starrocks"
@@ -60,8 +55,9 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
                starrocks: fn -> :starrocks_branch end
              }) == :starrocks_branch
 
+      # Inventory has no warehouse table; its rows stay in CNPG.
       assert Readers.mode_for("devices") == nil
-      assert Readers.mode_for("timeseries_metrics") == nil
+      assert Readers.backend("devices") == :cnpg
     after
       Application.put_env(:serviceradar_core, StarRocks, prev)
     end
@@ -71,14 +67,11 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
     prev = Application.get_env(:serviceradar_core, StarRocks, [])
 
     try do
-      for {enabled, cutover, expected} <- [
-            {true, [], :starrocks},
-            {false, [:metrics], :cnpg}
-          ] do
+      for {enabled, expected} <- [{true, :starrocks}, {false, :cnpg}] do
         Application.put_env(
           :serviceradar_core,
           StarRocks,
-          prev |> Keyword.put(:enabled, enabled) |> Keyword.put(:cutover_datasets, cutover)
+          Keyword.put(prev, :enabled, enabled)
         )
 
         for entity <-
@@ -103,7 +96,7 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
       Application.put_env(
         :serviceradar_core,
         StarRocks,
-        prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+        Keyword.put(prev, :enabled, true)
       )
 
       for entity <- ["mtr_traces", "mtr_hops", "MTR_HOPS", "mtr_hop_stats"] do
@@ -145,7 +138,7 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
       Application.put_env(
         :serviceradar_core,
         StarRocks,
-        prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+        Keyword.put(prev, :enabled, true)
       )
 
       for entity <- spellings do
@@ -191,7 +184,7 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
       Application.put_env(
         :serviceradar_core,
         StarRocks,
-        prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+        Keyword.put(prev, :enabled, true)
       )
 
       for entity <- spellings do
@@ -217,26 +210,17 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
     end
   end
 
-  test "enabled? is the global backend switch, independent of the cutover list" do
+  test "enabled? is true only for a real boolean" do
     prev = Application.get_env(:serviceradar_core, StarRocks, [])
 
     try do
       Application.put_env(:serviceradar_core, StarRocks, Keyword.put(prev, :enabled, false))
       refute Readers.enabled?()
 
-      # A cutover list without the switch does not make the warehouse the backend.
       Application.put_env(
         :serviceradar_core,
         StarRocks,
-        prev |> Keyword.put(:enabled, false) |> Keyword.put(:cutover_datasets, [:flows])
-      )
-
-      refute Readers.enabled?()
-
-      Application.put_env(
-        :serviceradar_core,
-        StarRocks,
-        prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+        Keyword.put(prev, :enabled, true)
       )
 
       assert Readers.enabled?()
@@ -259,7 +243,7 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
       Application.put_env(
         :serviceradar_core,
         StarRocks,
-        prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+        Keyword.put(prev, :enabled, true)
       )
 
       assert Readers.mode_for("timeseries_metrics") == "starrocks"
@@ -268,12 +252,11 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
       assert Readers.mode_for("netperf") == "starrocks"
       assert Readers.mode_for("netperf_metrics") == "starrocks"
       assert Readers.backend(:metrics) == :starrocks
-      assert Readers.mode_for("flows") == {:error, :starrocks_required}
 
       Application.put_env(
         :serviceradar_core,
         StarRocks,
-        prev |> Keyword.put(:enabled, false) |> Keyword.put(:cutover_datasets, [:metrics])
+        Keyword.put(prev, :enabled, false)
       )
 
       assert Readers.mode_for("timeseries_metrics") == nil
@@ -286,14 +269,9 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
     end
   end
 
-  test "cutover_datasets selects starrocks for logs and events entities" do
+  test "logs and events read StarRocks with the warehouse enabled and CNPG without it" do
     prev = Application.get_env(:serviceradar_core, StarRocks, [])
-
-    Application.put_env(
-      :serviceradar_core,
-      StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:logs, :events])
-    )
+    Application.put_env(:serviceradar_core, StarRocks, Keyword.put(prev, :enabled, true))
 
     try do
       assert Readers.mode_for("logs") == "starrocks"
@@ -318,10 +296,9 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
                "#{spelling} did not route to the warehouse"
       end
 
-      # BMP events have their own warehouse table and route on `enabled?/0`
-      # like MTR and OTel, not on `cutover_datasets`, so a bare events cutover
-      # does not divert them.
-      for spelling <- ~w(bmp_events bmp_event bmp_routing_events) do
+      Application.put_env(:serviceradar_core, StarRocks, Keyword.put(prev, :enabled, false))
+
+      for spelling <- ["logs" | event_aliases] do
         assert Readers.mode_for(spelling) == nil
         assert Readers.backend(spelling) == :cnpg
       end
@@ -337,7 +314,7 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
       Application.put_env(
         :serviceradar_core,
         StarRocks,
-        prev |> Keyword.put(:enabled, false) |> Keyword.put(:cutover_datasets, [])
+        Keyword.put(prev, :enabled, false)
       )
 
       assert Readers.dataset_for_entity("horizon_isp_accountability") ==
@@ -354,7 +331,7 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
       Application.put_env(
         :serviceradar_core,
         StarRocks,
-        prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+        Keyword.put(prev, :enabled, true)
       )
 
       assert Readers.mode_for("horizon_isp_accountability") == "starrocks"

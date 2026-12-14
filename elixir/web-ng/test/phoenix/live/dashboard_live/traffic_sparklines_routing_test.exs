@@ -1,5 +1,5 @@
 defmodule ServiceRadarWebNGWeb.DashboardLive.Data.TrafficSparklinesRoutingTest do
-  # Not async: the cutover list is global application env.
+  # Not async: the StarRocks switch is global application env.
   use ExUnit.Case, async: false
 
   alias ServiceRadar.Analytics.StarRocks
@@ -15,23 +15,23 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.TrafficSparklinesRoutingTest d
     %{prev: prev}
   end
 
-  test "the throughput sparkline refuses CNPG while flows are not cut over", %{prev: prev} do
+  test "the throughput sparkline refuses CNPG without the warehouse", %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:metrics])
+      Keyword.put(prev, :enabled, false)
     )
 
-    # Flows are warehouse-only: before cutover the reader is refused, never
+    # Flows are warehouse-only: without it the reader is refused, never
     # handed CNPG flow aggregates.
     assert {:error, :starrocks_required} = TrafficSparklines.warehouse_traffic_rows(@cutoff, 900)
   end
 
-  test "with flows cut over it asks the warehouse and never falls back to CNPG", %{prev: prev} do
+  test "with the warehouse enabled it asks the warehouse and never falls back to CNPG", %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     # No warehouse is running under this test, so the read fails; what matters

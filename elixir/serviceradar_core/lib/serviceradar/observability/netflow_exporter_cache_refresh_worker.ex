@@ -76,13 +76,13 @@ defmodule ServiceRadar.Observability.NetflowExporterCacheRefreshWorker do
       {:ok, sampler_addresses} ->
         refresh_cache(sampler_addresses, actor, now, reschedule_seconds)
 
-      # Flows are warehouse-only. Until they are cut over there is nothing to
+      # Flows are warehouse-only. Without StarRocks there is nothing to
       # discover, which is a configured state rather than a job failure -- but
       # it stops the cache being refreshed, so it is said out loud instead of
       # looking like an empty warehouse.
       {:error, :starrocks_required} ->
         Logger.info(
-          "NetflowExporterCacheRefreshWorker: flows are not cut over to StarRocks; " <>
+          "NetflowExporterCacheRefreshWorker: flows require StarRocks; " <>
             "exporter cache left unchanged"
         )
 
