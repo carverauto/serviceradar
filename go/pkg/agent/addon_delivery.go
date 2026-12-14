@@ -189,8 +189,8 @@ func gatewayArtifactStatusCode(err error) (int, bool) {
 
 // addonDeliveryAttemptKey identifies a single (addon, artifact, config) delivery target
 // so the backoff only suppresses re-attempts of the SAME broken artifact. Any change to
-// the assigned version, artifact sha256, object key, config, supervision, or declared
-// devices resets the key and the next reconcile retries immediately — the operator
+// the assigned version, artifact sha256, object key, signature, delivery, config,
+// supervision, or declared devices resets the key and the next reconcile retries immediately — the operator
 // re-pushing, re-building, or correcting the add-on must not be throttled.
 func addonDeliveryAttemptKey(a *proto.AddonAssignmentConfig) string {
 	return strings.Join([]string{
@@ -198,6 +198,8 @@ func addonDeliveryAttemptKey(a *proto.AddonAssignmentConfig) string {
 		strings.TrimSpace(a.GetVersion()),
 		strings.ToLower(strings.TrimSpace(a.GetArtifactSha256())),
 		strings.TrimSpace(a.GetArtifactObjectKey()),
+		strings.TrimSpace(a.GetArtifactSignature()),
+		addonAssignmentDelivery(a),
 		addonAssignmentConfigSHA256(a.GetConfigJson()),
 		strings.TrimSpace(a.GetSupervision()),
 		addonDevicesKey(a.GetDevices()),

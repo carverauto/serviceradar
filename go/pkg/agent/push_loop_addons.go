@@ -77,6 +77,8 @@ func addonCapabilities(statuses []agentaddon.Status) []string {
 // These mirror the control-plane Ash enums.
 const (
 	addonDeliveryPushedArtifact  = "pushed_artifact"
+	addonDeliveryCompiledIn      = "compiled_in"
+	addonDeliveryOSPackage       = "os_package"
 	defaultNetprobeIPCSocketPath = "/run/serviceradar/netprobe/ipc.sock"
 
 	addonSupervisionAgentSidecar    = "agent_sidecar"
@@ -85,6 +87,15 @@ const (
 	addonSupervisionSystemdTimer    = "systemd_timer"
 	addonSupervisionEphemeralHelper = "ephemeral_helper"
 )
+
+// addonAssignmentDelivery returns the assignment's delivery model, defaulting to the
+// only one older control planes omit.
+func addonAssignmentDelivery(a *proto.AddonAssignmentConfig) string {
+	if delivery := a.GetDelivery(); delivery != "" {
+		return delivery
+	}
+	return addonDeliveryPushedArtifact
+}
 
 // addonDispatch classifies how the agent handles an assignment's supervision model.
 type addonDispatch int
@@ -166,9 +177,11 @@ func (p *PushLoop) pruneAddonCache(keep map[string]bool) {
 // means the add-on must not be (re)activated this round; the caller decides the fallback
 // for its supervision model.
 func (p *PushLoop) stageAndCapability(ctx context.Context, a *proto.AddonAssignmentConfig, delivery string) (string, error) {
-	if p.addonHost.requireSigned && delivery == addonDeliveryPushedArtifact &&
-		(strings.TrimSpace(a.GetArtifactSignature()) == "" || a.GetArtifactObjectKey() == "") {
-		return "", errAddonUnsignedRefused
+	if p.addonHost.requireSigned && delivery != addonDeliveryCompiledIn && delivery != addonDeliveryOSPackage &&
+		(delivery != addonDeliveryPushedArtifact ||
+			strings.TrimSpace(a.GetArtifactSignature()) == "" ||
+			strings.TrimSpace(a.GetArtifactObjectKey()) == "") {
+		return "", fmt.Errorf("%w (delivery %q)", errAddonUnsignedRefused, delivery)
 	}
 
 	// compiled_in / os_package rely on binary_path already being present on the host.
@@ -428,10 +441,7 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 		}
 
 		// Default to the only delivery/supervision pair older control planes omit.
-		delivery := a.GetDelivery()
-		if delivery == "" {
-			delivery = addonDeliveryPushedArtifact
-		}
+		delivery := addonAssignmentDelivery(a)
 		supervision := a.GetSupervision()
 		if supervision == "" {
 			supervision = addonSupervisionAgentSidecar

@@ -152,11 +152,15 @@ func TestUnsignedAddonIsRefusedWhereSignaturesAreRequired(t *testing.T) {
 		change        func(*proto.AddonAssignmentConfig)
 		refused       bool
 	}{
-		"unsigned":                   {true, func(*proto.AddonAssignmentConfig) {}, true},
-		"unsigned without artifact":  {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey = "" }, true},
-		"signature without artifact": {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey, a.ArtifactSignature = "", "c2ln" }, true},
-		"signed":                     {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactSignature = "c2ln" }, false},
-		"signature not required":     {false, func(*proto.AddonAssignmentConfig) {}, false},
+		"unsigned":                      {true, func(*proto.AddonAssignmentConfig) {}, true},
+		"unsigned without artifact":     {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey = "" }, true},
+		"signature without artifact":    {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey, a.ArtifactSignature = "", "c2ln" }, true},
+		"signature with blank artifact": {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactObjectKey, a.ArtifactSignature = "  ", "c2ln" }, true},
+		"signed, manifest spelling":     {true, func(a *proto.AddonAssignmentConfig) { a.Delivery, a.ArtifactSignature = "pushed-artifact", "c2ln" }, true},
+		"signed, padded delivery":       {true, func(a *proto.AddonAssignmentConfig) { a.Delivery, a.ArtifactSignature = " pushed_artifact ", "c2ln" }, true},
+		"signed, unknown delivery":      {true, func(a *proto.AddonAssignmentConfig) { a.Delivery, a.ArtifactSignature = "sideload", "c2ln" }, true},
+		"signed":                        {true, func(a *proto.AddonAssignmentConfig) { a.ArtifactSignature = "c2ln" }, false},
+		"signature not required":        {false, func(*proto.AddonAssignmentConfig) {}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, hits := statusServer(t, http.StatusNotFound)
@@ -181,6 +185,35 @@ func TestUnsignedAddonIsRefusedWhereSignaturesAreRequired(t *testing.T) {
 			}
 			if got := strings.Contains(statuses[0].GetLastError(), errAddonUnsignedRefused.Error()); got != tc.refused {
 				t.Fatalf("last_error %q, want refusal reported = %v", statuses[0].GetLastError(), tc.refused)
+			}
+		})
+	}
+}
+
+// Correcting what made an unsigned add-on refused takes effect at once instead of
+// waiting out the delivery backoff.
+func TestCorrectedUnsignedAddonIsRetriedWithoutBackoff(t *testing.T) {
+	for name, tc := range map[string]struct {
+		correct func(*proto.AddonAssignmentConfig)
+		want    error
+	}{
+		"signature added":      {func(a *proto.AddonAssignmentConfig) { a.ArtifactSignature = "c2ln" }, ErrAddonArtifactDownloadFailed},
+		"os_package delivery":  {func(a *proto.AddonAssignmentConfig) { a.Delivery = "os_package" }, nil},
+		"compiled_in delivery": {func(a *proto.AddonAssignmentConfig) { a.Delivery = "compiled_in" }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := statusServer(t, http.StatusNotFound)
+			pl := newDeliveryTestPushLoop(t)
+			pl.addonHost.requireSigned = true
+			assignment := sidecar404Assignment("ref", srv.URL)
+			now := time.Now()
+
+			if _, _, err := pl.deliverAddonArtifact(context.Background(), assignment, assignment.GetDelivery(), now); !errors.Is(err, errAddonUnsignedRefused) {
+				t.Fatalf("unsigned delivery err = %v, want %v", err, errAddonUnsignedRefused)
+			}
+			tc.correct(assignment)
+			if _, _, err := pl.deliverAddonArtifact(context.Background(), assignment, assignment.GetDelivery(), now); !errors.Is(err, tc.want) {
+				t.Fatalf("corrected delivery err = %v, want %v", err, tc.want)
 			}
 		})
 	}
