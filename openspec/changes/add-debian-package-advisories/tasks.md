@@ -4,7 +4,7 @@
 - [ ] 1.2 Add the Debian authority and the dispositions in design D3
 - [ ] 1.3 Discover affected packages from scalar assertions of any trusted authority, not only Ubuntu
 - [ ] 1.4 Apply the kernel rules in design D5
-- [ ] 1.5 Carry the vendor rating to the assessment; leave `unimportant` out of the count, the risk score and alerts
+- [ ] 1.5 Use severity low for findings Debian rates `unimportant`
 
 ## 2. Feed
 
@@ -14,14 +14,12 @@
 - [ ] 2.4 Normalize entries to scalar assertions and reject unknown shapes
 - [ ] 2.5 Test that a second run over the same export writes no advisory, assertion or history row
 
-## 3. Coverage
+## 3. Software tab and feeds page
 
-- [ ] 3.1 Compute the coverage state per distribution and release on a host
-- [ ] 3.2 Show coverage on the Software tab and replace the empty-state text and the "Unknown" risk level
-- [ ] 3.3 Add the section for findings the vendor rates unimportant
-- [ ] 3.4 Mark overdue feeds on the feeds page and record the overdue and recovered events
-- [ ] 3.5 Replace reason codes such as `missing_fresh_distro_assertion` with plain sentences
-- [ ] 3.6 Report how many packages each scanner source found; the page shows 0 for all of them today
+- [ ] 3.1 Replace the empty-state text when a distribution has no usable data (design D7)
+- [ ] 3.2 Mark overdue feeds on the feeds page and record the overdue and recovered events
+- [ ] 3.3 Replace reason codes such as `missing_fresh_distro_assertion` with plain sentences
+- [ ] 3.4 Report how many packages each scanner source found; the page shows 0 for all of them today
 
 ## 4. Validation
 

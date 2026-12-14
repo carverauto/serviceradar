@@ -1,4 +1,4 @@
-# Change: Check Debian packages against Debian's own security data, and say when a host was not checked
+# Change: Confirm vulnerable Debian packages with Debian's own security data
 
 ## Why
 
@@ -13,10 +13,14 @@ The archived change `add-distro-aware-vulnerability-matching` left Debian, Red
 Hat and Alpine out of its first slice and kept the assertion schema
 provider-neutral so they could follow.
 
-The page also hides the gap. "0 confirmed" and "No confirmed vulnerabilities."
-read as good news whether the host was checked and is clean, the security data
-has not loaded, or no data exists for its distribution. A feed that never
-finishes a run is equally silent.
+The rule an operator expects is simple: a package that is installed and
+vulnerable appears under confirmed vulnerabilities. NVD, VulnCheck and CISA KEV
+cannot decide that for a distribution package, because they list upstream
+versions and distributions add fixes without changing the upstream version.
+Only the distribution's own list says which of its versions is fixed.
+
+A feed that never finishes a run is also silent today, and the empty result
+reads as good news.
 
 On 2026-12-14 the demo deployment had 2,743 active Debian candidates on 11
 hosts and 0 decisions. Comparing the same packages with that day's Debian
@@ -43,16 +47,16 @@ Security Tracker export gives:
 - Let the matcher accept assertions from more than one distribution. Each
   source decides only for its own namespace and release.
 - Match kernel CVEs only to installed kernel images, not to header packages.
-- Keep findings that Debian rates unimportant out of the confirmed count, the
-  risk score and alerts, and show them in their own section.
-- Show on the Software tab which security data a host was checked against, how
-  old it is, and when a host was not checked and why.
+- Show every vulnerable package as confirmed. Findings that Debian rates
+  unimportant are confirmed with severity low.
+- Say on the Software tab, in one sentence, when no usable security data exists
+  for the host's distribution, instead of "No confirmed vulnerabilities."
 - Report a feed that has not completed a run in time as overdue, on the feeds
   page and as an event.
 
 Not in this change: Red Hat family and Alpine data. Both need their own version
-comparison. Hosts running them will say that no security data exists for their
-distribution.
+comparison. The Software tab of such a host will say that no security data
+exists for its distribution.
 
 ## Impact
 

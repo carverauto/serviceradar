@@ -42,46 +42,39 @@ that Debian does not list for the package SHALL remain unknown.
 - **THEN** the assertion SHALL apply to the `linux-image` package
 - **AND** it SHALL NOT apply to `linux-libc-dev`
 
-### Requirement: Findings The Vendor Rates Unimportant Are Kept Apart
+### Requirement: Vulnerable Packages Are Confirmed Whatever Their Rating
 
-The system SHALL keep the distribution's own rating with each confirmed
-finding. A finding that the distribution rates unimportant SHALL be shown in
-its own section and SHALL NOT count toward the confirmed total, the risk score
-or alerts.
+The system SHALL list every installed package that the distribution's fresh
+security data says is vulnerable as a confirmed vulnerability. A distribution's
+rating SHALL change only the severity.
 
 #### Scenario: Debian rates an issue unimportant
 
-- **GIVEN** a confirmed affected package whose Debian urgency is `unimportant`
-- **WHEN** the Software tab and the risk score are produced
-- **THEN** the finding SHALL appear in the section for unimportant findings
-- **AND** the confirmed total and the risk score SHALL be unchanged by it
+- **GIVEN** an installed package that is affected according to Debian, with urgency `unimportant`
+- **WHEN** matching runs
+- **THEN** the assessment SHALL be confirmed with disposition `affected`
+- **AND** its severity SHALL be low
 
-### Requirement: Vulnerability Coverage Is Stated Per Host
+### Requirement: Missing Security Data Is Not Reported As A Clean Host
 
-The Software tab SHALL state, for each distribution and release found on a
-host, whether its packages were checked against that distribution's security
-data and when that data was last complete. The states SHALL be checked, out of
-date, not loaded yet, turned off, and no source. The page SHALL NOT say that no
-vulnerabilities were found, or show a risk level, for a host with a
-distribution that was not checked.
-
-#### Scenario: Host is checked and clean
-
-- **GIVEN** every distribution on a host is checked and no finding is confirmed
-- **WHEN** an operator opens the Software tab
-- **THEN** the page SHALL say that no confirmed vulnerabilities were found
-- **AND** it SHALL name the security data used and its age
+The Software tab SHALL NOT say that a host has no confirmed vulnerabilities
+when a distribution found on the host has no complete and fresh security data.
+It SHALL state the reason instead.
 
 #### Scenario: No security data for the distribution
 
-- **GIVEN** a host whose packages belong to a distribution without a feed
+- **GIVEN** a host without confirmed findings whose packages belong to a distribution without a feed
 - **WHEN** an operator opens the Software tab
-- **THEN** the page SHALL say that the packages were not checked because no security data exists for that distribution
-- **AND** the risk level SHALL read as not assessed
+- **THEN** the confirmed section SHALL say that ServiceRadar has no security data for that distribution
 
 #### Scenario: Feed has never completed
 
-- **GIVEN** a host whose distribution has an enabled feed that has never completed
+- **GIVEN** a host without confirmed findings whose distribution has an enabled feed that has never completed
 - **WHEN** an operator opens the Software tab
-- **THEN** the page SHALL say that the security data has not loaded yet
-- **AND** it SHALL link to the feeds page for a user allowed to open it
+- **THEN** the confirmed section SHALL say that the security data has not finished loading
+
+#### Scenario: Host is clean
+
+- **GIVEN** a host without confirmed findings and fresh security data for every distribution on it
+- **WHEN** an operator opens the Software tab
+- **THEN** the confirmed section SHALL say that there are no confirmed vulnerabilities

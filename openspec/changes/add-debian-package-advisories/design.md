@@ -52,12 +52,10 @@ A missing entry stays unknown, as the existing freshness requirement demands.
 
 ### D4. Debian's "unimportant" rating
 
-Debian uses `unimportant` for problems that do not affect the binary packages
-or are not security issues in practice. The finding stays confirmed affected,
-because that is what Debian says, and carries the vendor rating. It is left out
-of the confirmed headline count, the risk score and alerts, and appears in its
-own section. Ruling it out would misstate the source; counting it would bring
-the noise back.
+Debian uses `unimportant` for problems that are not security issues in practice
+or do not affect the binary packages. A vulnerable package is confirmed
+whatever its rating, so these are confirmed too. Their severity is low,
+because the distribution's rating replaces the generic NVD severity.
 
 ### D5. Kernel packages
 
@@ -81,23 +79,20 @@ scheme and projection version. An assertion counts only when it and the package
 agree with the same row. The Ubuntu row keeps its present behaviour, and a
 Debian assertion can never decide for an Ubuntu package or the reverse.
 
-### D7. Coverage
+### D7. Missing security data
 
-For each distribution and release found on a host, the coverage state is one
-of:
+The empty state of the confirmed section depends on whether the host's
+distribution has usable data:
 
-| State | Meaning |
+| Situation | Text |
 | --- | --- |
-| checked | The feed completed within its freshness limit |
-| out of date | The last complete run is older than the limit |
-| not loaded yet | The feed is on and has never completed |
-| turned off | An operator turned the feed off |
-| no source | No feed exists for this distribution |
+| The feed is complete and fresh | No confirmed vulnerabilities. |
+| The feed is on but not complete, or is out of date | Security data for Debian has not finished loading. |
+| The feed is turned off | Security data for Debian is turned off. |
+| No feed exists | ServiceRadar has no security data for Fedora. |
 
-Coverage is computed from the host's packages and the feed definitions, so it
-cannot drift from them. "No confirmed vulnerabilities." appears only when every
-distribution on the host is checked. Otherwise the page states the gap, and the
-risk level reads "Not assessed".
+The text is computed from the host's packages and the feed definitions. There
+is no new status field.
 
 ### D8. Overdue feeds
 
@@ -124,8 +119,3 @@ overdue and one when it recovers.
 - **Several installed kernels.** An old kernel image that is installed but not
   running is reported. The finding names the image, and removing it clears the
   finding.
-
-## Open question
-
-D4 is a product choice. The recommendation is a separate section that does not
-count. The alternative is to count these findings as low severity.
