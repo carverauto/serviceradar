@@ -196,6 +196,12 @@ If one of them was previously edited or attempted while disabled, enable it in
 Enablement alone does not confirm vulnerable packages: the feed must complete
 a run and the matcher must run against that evidence.
 
+A feed that is turned on is **overdue** when it has not completed a run for three
+refresh intervals, counted from when it was turned on if it has not completed
+since. The feeds page marks it, and core's health check for the feed
+(`advisory_feed:<feed key>`) raises an alert that clears when a run completes or
+the feed is turned off.
+
 Where outbound traffic is restricted, allow `security-metadata.canonical.com`
 (Ubuntu), `security-tracker.debian.org` (Debian), `api.msrc.microsoft.com`
 (Windows), `sofafeed.macadmins.io` (macOS) and `storage.googleapis.com` (the

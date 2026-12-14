@@ -332,6 +332,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/integrations/composite_northbound_values_test.exs": 1,
     "test/serviceradar/inventory/advisory_feeds/acquisition_test.exs": 1,
     "test/serviceradar/inventory/advisory_feeds/feed_definition_seeder_test.exs": 1,
+    "test/serviceradar/inventory/advisory_feeds/feed_health_test.exs": 1,
     "test/serviceradar/inventory/advisory_feeds/feed_worker_scheduling_test.exs": 1,
     "test/serviceradar/inventory/availability_capture_integration_test.exs": 1,
     "test/serviceradar/inventory/availability_convergence_integration_test.exs": 1,

@@ -45,7 +45,7 @@
 
 - [ ] 7.1 Add the viewer-safe function in core that returns each system's name and state (design D10)
 - [ ] 7.2 Replace the empty-state text when a system has no usable data
-- [ ] 7.3 Mark overdue feeds and record the overdue and recovered events
+- [x] 7.3 Mark overdue feeds and record the overdue and recovered events
 
 ## 8. Application libraries
 
