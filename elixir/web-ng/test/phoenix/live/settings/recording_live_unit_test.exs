@@ -4040,6 +4040,38 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       refute LazyHTML.text(arch_doc) =~ cloud_binding.bucket
 
+      # A delivered bucket is not offered while the operator's own one is active.
+      operator_binding = %{
+        cloud_binding
+        | id: "00000000-0000-4000-8000-000000000093",
+          provisioning_ref: "operator:primary",
+          bucket: "synthetic-operator-bucket"
+      }
+
+      operator_doc =
+        arch_socket
+        |> assign(:bindings, [cloud_binding, operator_binding])
+        |> assign(:active_binding_id, operator_binding.id)
+        |> assign(:active_binding_managed_by_cloud?, false)
+        |> assign(
+          :settings_form,
+          Map.put(overview.form, "active_archive_binding_id", operator_binding.id)
+        )
+        |> render_mounted()
+        |> LazyHTML.from_fragment()
+
+      assert operator_doc
+             |> LazyHTML.query("#active-archive-binding-select option")
+             |> LazyHTML.attribute("value") == ["", operator_binding.id]
+
+      assert operator_doc
+             |> LazyHTML.query("#active-archive-binding-select option[selected]")
+             |> LazyHTML.attribute("value") == [operator_binding.id]
+
+      assert operator_doc
+             |> LazyHTML.query("#archive-destinations-list tbody tr")
+             |> LazyHTML.attribute("id") == ["archive-binding-#{operator_binding.id}"]
+
       {:noreply, ret_socket} =
         RecordingLive.handle_params(
           %{"tab" => "retention"},

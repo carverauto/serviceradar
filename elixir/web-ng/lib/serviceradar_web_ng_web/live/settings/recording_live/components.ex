@@ -317,12 +317,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
 
   def archive_panel(assigns) do
     # Which buckets ServiceRadar Cloud stores the video in is its own business.
-    listed_bindings =
-      if assigns.active_binding_managed_by_cloud?,
-        do: Enum.reject(assigns.bindings, &ArchiveBinding.control_plane?/1),
-        else: assigns.bindings
-
-    assigns = assign(assigns, :listed_bindings, listed_bindings)
+    operator_bindings = Enum.reject(assigns.bindings, &ArchiveBinding.control_plane?/1)
+    assigns = assign(assigns, :operator_bindings, operator_bindings)
 
     ~H"""
     <div id="recording-tab-panel-archive" class="space-y-6">
@@ -371,7 +367,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       </section>
 
       <.archive_settings_card
-        bindings={@bindings}
+        bindings={@operator_bindings}
         credentials={@credentials}
         can_manage?={@can_manage?}
         can_manage_credentials?={@can_manage_credentials?}
@@ -403,11 +399,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
 
       <.archive_bindings_card
         :if={
-          @listed_bindings != [] or
+          @operator_bindings != [] or
             (@runtime.core_elx.nvr_installation != :not_installed and
                not @active_binding_managed_by_cloud?)
         }
-        bindings={@listed_bindings}
+        bindings={@operator_bindings}
         active_binding_id={@active_binding_id}
       />
     </div>
@@ -999,14 +995,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
                     variant="success"
                   >
                     Active
-                  </.ui_badge>
-                  <.ui_badge
-                    :if={ArchiveBinding.control_plane?(binding)}
-                    id={"archive-binding-cloud-badge-#{binding.id}"}
-                    size="xs"
-                    variant="info"
-                  >
-                    Managed by ServiceRadar Cloud
                   </.ui_badge>
                 </div>
               </td>

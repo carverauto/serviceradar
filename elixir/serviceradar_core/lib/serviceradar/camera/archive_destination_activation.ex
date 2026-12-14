@@ -109,7 +109,7 @@ defmodule ServiceRadar.Camera.ArchiveDestinationActivation do
 
   defp plan_applied do
     case StorageEntitlements.effective_state() do
-      %{hosted?: true, applied?: true} -> :ok
+      %{hosted?: true, applied?: true, recordings: %{enabled: true}} -> :ok
       _state -> {:error, :storage_plan_missing}
     end
   end

@@ -393,7 +393,16 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRecordingConfigurationDBTest do
     deliver_credential(installation, "retention")
     refused.(first, 409, "storage_plan_missing")
 
-    plan = Jason.encode!(valid_entitlement_document(installation.deployment_ref, 1))
+    without_recordings =
+      installation.deployment_ref
+      |> valid_entitlement_document(1)
+      |> put_in(["consumers", "recordings", "enabled"], false)
+      |> Jason.encode!()
+
+    assert storage_request(:put, "/v1/storage/entitlement", installation, without_recordings).status == 200
+    refused.(first, 409, "storage_plan_missing")
+
+    plan = Jason.encode!(valid_entitlement_document(installation.deployment_ref, 2))
     assert storage_request(:put, "/v1/storage/entitlement", installation, plan).status == 200
 
     refused.(operator, 409, "archive_destination_operator_managed")
