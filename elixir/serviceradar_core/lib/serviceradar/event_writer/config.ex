@@ -1007,6 +1007,27 @@ defmodule ServiceRadar.EventWriter.Config do
   end
 
   @doc """
+  The ANALYTICS_INVENTORY consumer: the signals core publishes about a device's
+  inventory, such as a vulnerability finding opening or closing.
+
+  A second subject on the `analytics_predictions` stream, which already holds
+  core's other analytics signals for 24 hours, so it reserves no further
+  JetStream storage. The shape comes from `analytics_predictions_stream/0`
+  because each consumer reconciles the stream it shares.
+
+  Every worker consumes it: `AnalyticsSignals` takes a lock per finding and
+  orders its transitions by version, so replicas cannot lose or reorder one.
+  """
+  @spec analytics_inventory_stream() :: stream_config()
+  def analytics_inventory_stream do
+    %{
+      analytics_predictions_stream()
+      | name: "ANALYTICS_INVENTORY",
+        subject: "signals.analytics.inventory.>"
+    }
+  end
+
+  @doc """
   The `EDGE_RECORD` stream/consumer definition (task 0.12's one real durable
   route -- minimum slice only).
 
@@ -1477,6 +1498,7 @@ defmodule ServiceRadar.EventWriter.Config do
         batch_timeout: 1_000
       },
       analytics_predictions_stream(),
+      analytics_inventory_stream(),
       edge_record_stream(),
       edge_record_audit_stream(),
       edge_record_security_quarantine_stream(),
