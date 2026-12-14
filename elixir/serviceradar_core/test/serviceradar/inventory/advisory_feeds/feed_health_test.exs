@@ -98,8 +98,12 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedHealthTest do
   end
 
   test "turning a feed off ends the report, and turning it on starts the time again", context do
-    feed = feed!(context.actor, %{last_success_at: DateTime.shift(context.now, day: -90)})
-    # It was turned on just now, long after it last completed.
+    # A feed that was created and last completed long ago, and is turned on now.
+    long_ago = DateTime.shift(context.now, day: -90)
+    feed = feed!(context.actor, %{enabled: false, last_success_at: long_ago})
+    Repo.query!("UPDATE platform.vulnerability_feed_definitions SET inserted_at = $1", [long_ago])
+    feed = update!(feed, :update, %{enabled: true}, context.actor)
+
     check_after!(context.now, 1)
     assert states() == []
 
