@@ -12,8 +12,11 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   It reads a per-second rate for each configured counter from the store
   `Readers.mode_for(:metrics)` selects. The rate is the shared counter rule in
   `MetricConsumers.counter_rate_sql/1` over the two newest samples: a plausible
-  wrap counts, and a reset is skipped. Percentage thresholds compare that
-  rate with link speed (`rate * 8 / ifSpeed`).
+  wrap counts, and a reset is skipped. A counter stored under its 32-bit and
+  64-bit IF-MIB names is read from the 64-bit one when both have a rate, and
+  the event and state keep the configured name. Percentage thresholds compare that
+  rate with link speed (`rate * 8 / ifSpeed`), so they apply to octet counters
+  only and are skipped on any other counter.
 
   ## Threshold Configuration
 
@@ -53,6 +56,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Events.OcsfEventPublisher
   alias ServiceRadar.EventWriter.OCSF
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Repo
@@ -71,17 +75,6 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   @state_prefix "platform"
   @state_write_batch 1_000
   @idle_state %{violation_started_at: nil, last_alert_at: nil}
-
-  @severity_map %{
-    "emergency" => OCSF.severity_fatal(),
-    "critical" => OCSF.severity_critical(),
-    "high" => OCSF.severity_high(),
-    "warning" => OCSF.severity_medium(),
-    "warn" => OCSF.severity_medium(),
-    "info" => OCSF.severity_informational(),
-    "informational" => OCSF.severity_informational(),
-    "low" => OCSF.severity_low()
-  }
 
   @doc """
   Schedules threshold evaluation if not already scheduled.
@@ -201,16 +194,15 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   end
 
   defp threshold_checks(setting) do
-    selected_metrics = normalize_metrics(setting.metrics_selected)
+    checks =
+      Enum.concat(
+        normalize_metric_thresholds(setting.metric_thresholds),
+        legacy_threshold_checks(setting)
+      )
 
-    metric_checks =
-      setting.metric_thresholds
-      |> normalize_metric_thresholds()
-      |> Enum.filter(fn {metric_name, config} ->
-        metric_selected?(metric_name, selected_metrics) and config_enabled?(config)
-      end)
-
-    metric_checks ++ legacy_threshold_checks(setting, selected_metrics)
+    Enum.filter(checks, fn {metric_name, config} ->
+      InterfaceMetrics.evaluated_threshold?(setting.metrics_selected, metric_name, config)
+    end)
   end
 
   defp in_cooldown?(%{last_alert_at: %DateTime{} = last_alert_at}, now),
@@ -275,7 +267,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
     metric_value = coerce_number(metric_value)
     comparison = config_value(config, :comparison)
     threshold_type = config_value(config, :threshold_type, "absolute")
-    raw_threshold = parse_number(config_value(config, :value))
+    raw_threshold = InterfaceMetrics.threshold_number(config_value(config, :value))
 
     # Resolve effective threshold based on type
     {effective_threshold, if_speed_bps, utilization_pct} =
@@ -333,7 +325,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
         {nil, nil, nil}
 
       {:error, reason} ->
-        Logger.warning("Failed to get interface speed for percentage threshold",
+        Logger.warning("Skipping percentage threshold",
           device_id: setting.device_id,
           interface_uid: setting.interface_uid,
           metric: metric_name,
@@ -368,25 +360,12 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
       case Repo.one(query) do
         nil -> {:ok, nil}
-        row -> {:ok, positive_speed(row)}
+        row -> {:ok, InterfaceMetrics.link_speed_bps(row)}
       end
     end
   rescue
     error -> {:error, error}
   end
-
-  defp positive_speed(%{speed_bps: speed_bps, if_speed: if_speed}) do
-    first_positive_speed([speed_bps, if_speed])
-  end
-
-  defp first_positive_speed([candidate | rest]) do
-    case coerce_number(candidate) do
-      speed when is_number(speed) and speed > 0 -> speed
-      _ -> first_positive_speed(rest)
-    end
-  end
-
-  defp first_positive_speed([]), do: nil
 
   # `extract(epoch)` makes the CNPG rate numeric, which Postgrex returns as a
   # Decimal. Term ordering would treat that struct as greater than any threshold.
@@ -395,7 +374,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp handle_violation(setting, metric_name, config, metric_value, state, now) do
     violation_started_at = state.violation_started_at || now
-    duration_seconds = parse_int(config_value(config, :duration_seconds, 0)) || 0
+    duration_seconds = InterfaceMetrics.duration_seconds(config_value(config, :duration_seconds))
     duration_ms = duration_seconds * 1000
     violation_duration = DateTime.diff(now, violation_started_at, :millisecond)
 
@@ -570,7 +549,9 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   end
 
   defp metric_key_unless_cooldown(device_id, if_index, metric_name, state, now) do
-    if in_cooldown?(state, now), do: [], else: [{device_id, if_index, metric_name}]
+    if in_cooldown?(state, now),
+      do: [],
+      else: Enum.map(InterfaceMetrics.counter_names(metric_name), &{device_id, if_index, &1})
   end
 
   defp cnpg_latest_metric_values(keys) do
@@ -583,7 +564,8 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
     sql = """
     WITH samples AS (
-      SELECT m.device_id, m.if_index, m.metric_name, m.value, m.counter_width,
+      SELECT m.gateway_id, m.agent_id, m.series_key,
+        m.device_id, m.if_index, m.metric_name, m.value, m.counter_width,
         CAST(NULL AS double precision) AS max_rate_per_second,
         m.timestamp,
         lead(m.value) OVER w AS previous_value,
@@ -594,15 +576,17 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
         ON m.device_id = k.device_id
        AND m.if_index = k.if_index
        AND m.metric_name = k.metric_name
-      WHERE m.timestamp > now() - interval '5 minutes'
+      WHERE m.metric_type = 'snmp'
+        AND m.timestamp > now() - interval '5 minutes'
       WINDOW w AS (
-        PARTITION BY m.device_id, m.if_index, m.metric_name
+        PARTITION BY m.gateway_id, m.agent_id, m.series_key, m.device_id, m.if_index, m.metric_name
         ORDER BY m.timestamp DESC
       )
     )
-    SELECT device_id, if_index, metric_name, rate_value
+    SELECT DISTINCT ON (device_id, if_index, metric_name)
+      device_id, if_index, metric_name, rate_value
     FROM (
-      SELECT device_id, if_index, metric_name, #{rate} AS rate_value
+      SELECT *, #{rate} AS rate_value
       FROM samples
       WHERE sample_rank = 1
         AND timestamp > previous_timestamp
@@ -610,6 +594,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
         AND value >= 0
     ) rated
     WHERE rate_value IS NOT NULL
+    ORDER BY device_id, if_index, metric_name, timestamp DESC, gateway_id, agent_id, series_key
     """
 
     case Repo.query(sql, [device_ids, if_indexes, metric_names]) do
@@ -624,8 +609,12 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp lookup_metric_value(values, setting, metric_name) do
     case get_if_index(setting) do
-      nil -> {:error, :missing_if_index}
-      if_index -> {:ok, Map.get(values, {setting.device_id, if_index, metric_name})}
+      nil ->
+        {:error, :missing_if_index}
+
+      if_index ->
+        names = InterfaceMetrics.counter_names(metric_name)
+        {:ok, Enum.find_value(names, &Map.get(values, {setting.device_id, if_index, &1}))}
     end
   end
 
@@ -663,7 +652,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp generate_metric_event(setting, metric_name, config, metric_value, violation_duration_ms) do
     comparison = normalize_comparison(config_value(config, :comparison))
-    threshold = parse_number(config_value(config, :value))
+    threshold = InterfaceMetrics.threshold_number(config_value(config, :value))
     duration_seconds = div(violation_duration_ms, 1000)
 
     Logger.info("Recording metric threshold event",
@@ -696,8 +685,8 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   end
 
   defp build_metric_event(setting, metric_name, config, metric_value, duration_seconds) do
-    event_config = config_value(config, :event, %{})
-    severity_id = event_severity_id(event_config, config)
+    event_config = event_config(config)
+    severity_id = InterfaceMetrics.event_severity_id(config)
     severity = OCSF.severity_name(severity_id)
     {activity_id, class_uid, category_uid, type_uid} = event_uids(event_config)
     status_id = override_int(config_value(event_config, :status_id)) || OCSF.status_success()
@@ -733,7 +722,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp build_metric_metadata(setting, metric_name, config, metric_value, duration_seconds) do
     comparison = normalize_comparison(config_value(config, :comparison))
-    threshold = parse_number(config_value(config, :value))
+    threshold = InterfaceMetrics.threshold_number(config_value(config, :value))
     threshold_type = config_value(config, :threshold_type, "absolute")
 
     # Include utilization-related fields if available
@@ -784,11 +773,11 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
       "interface_uid" => setting.interface_uid,
       "metric" => metric_name,
       "comparison" => to_string(normalize_comparison(config_value(config, :comparison))),
-      "threshold_value" => parse_number(config_value(config, :value)),
+      "threshold_value" => InterfaceMetrics.threshold_number(config_value(config, :value)),
       "threshold_type" => threshold_type,
       "metric_value" => metric_value,
       "duration_seconds" => duration_seconds,
-      "event_config" => config_value(config, :event, %{})
+      "event_config" => event_config(config)
     }
 
     # Add utilization fields if percentage threshold
@@ -803,27 +792,11 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
     end
   end
 
-  defp event_severity_id(event_config, config) do
-    cond do
-      is_number(event_config["severity_id"]) ->
-        event_config["severity_id"]
-
-      is_number(event_config[:severity_id]) ->
-        event_config[:severity_id]
-
-      is_binary(event_config["severity"]) ->
-        severity_from_text(event_config["severity"])
-
-      is_atom(event_config[:severity]) ->
-        severity_from_text(to_string(event_config[:severity]))
-
-      true ->
-        severity_from_text(to_string(config_value(config, :severity, "warning")))
+  defp event_config(config) do
+    case config_value(config, :event) do
+      %{} = event -> event
+      _ -> %{}
     end
-  end
-
-  defp severity_from_text(text) when is_binary(text) do
-    Map.get(@severity_map, String.downcase(text), OCSF.severity_unknown())
   end
 
   defp event_uids(event_config) do
@@ -903,12 +876,6 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp override_int(_), do: nil
 
-  defp normalize_metrics(metrics) when is_list(metrics) do
-    Enum.map(metrics, &normalize_metric_name/1)
-  end
-
-  defp normalize_metrics(_), do: []
-
   defp normalize_metric_thresholds(metrics) when is_map(metrics) do
     Map.new(metrics, fn {metric, config} -> {normalize_metric_name(metric), config} end)
   end
@@ -919,37 +886,17 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   defp normalize_metric_name(metric) when is_binary(metric), do: metric
   defp normalize_metric_name(metric), do: to_string(metric)
 
-  defp metric_selected?(metric_name, selected_metrics) do
-    metric_name in selected_metrics
-  end
+  defp legacy_threshold_checks(setting) do
+    if setting.threshold_enabled && setting.threshold_metric do
+      config = %{
+        "enabled" => true,
+        "comparison" => setting.threshold_comparison,
+        "value" => setting.threshold_value,
+        "duration_seconds" => setting.threshold_duration_seconds,
+        "severity" => setting.threshold_severity
+      }
 
-  defp config_enabled?(config) when is_map(config) do
-    enabled = config_value(config, :enabled, true)
-    comparison = blank_to_nil(config_value(config, :comparison))
-    value = config_value(config, :value)
-    enabled && not is_nil(comparison) && not is_nil(value)
-  end
-
-  defp config_enabled?(_), do: false
-
-  defp legacy_threshold_checks(setting, selected_metrics) do
-    if setting.threshold_enabled && setting.threshold_metric && setting.threshold_comparison &&
-         not is_nil(setting.threshold_value) do
-      metric_name = legacy_metric_name_for(setting.threshold_metric)
-
-      if metric_selected?(metric_name, selected_metrics) do
-        config = %{
-          "enabled" => true,
-          "comparison" => setting.threshold_comparison,
-          "value" => setting.threshold_value,
-          "duration_seconds" => setting.threshold_duration_seconds,
-          "severity" => setting.threshold_severity
-        }
-
-        [{metric_name, config}]
-      else
-        []
-      end
+      [{legacy_metric_name_for(setting.threshold_metric), config}]
     else
       []
     end
@@ -975,18 +922,6 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   defp normalize_comparison(comparison) when is_atom(comparison), do: comparison
   defp normalize_comparison(_), do: nil
 
-  defp parse_number(value) when is_integer(value), do: value
-  defp parse_number(value) when is_float(value), do: value
-
-  defp parse_number(value) when is_binary(value) do
-    case Float.parse(value) do
-      {float, _} -> float
-      :error -> nil
-    end
-  end
-
-  defp parse_number(_), do: nil
-
   defp parse_int(value) when is_integer(value), do: value
 
   defp parse_int(value) when is_binary(value) do
@@ -999,10 +934,10 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   defp parse_int(_), do: nil
 
   defp config_value(config, key, default \\ nil) when is_map(config) do
-    Map.get(config, key) || Map.get(config, Atom.to_string(key)) || default
+    Enum.find(
+      [Map.get(config, key), Map.get(config, Atom.to_string(key))],
+      default,
+      &(not is_nil(&1))
+    )
   end
-
-  defp blank_to_nil(nil), do: nil
-  defp blank_to_nil(""), do: nil
-  defp blank_to_nil(value), do: value
 end

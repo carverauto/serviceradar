@@ -20,7 +20,6 @@ defmodule ServiceRadar.SNMPProfiles.MissingOIDs do
   away, and the report above is needed either way.
   """
 
-  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
 
   @doc """
@@ -31,23 +30,6 @@ defmodule ServiceRadar.SNMPProfiles.MissingOIDs do
   def missing?(profile, oids) when is_list(oids) do
     Map.get(profile, :enabled) == true and oids == [] and
       SNMPCompiler.target_query(profile) != nil
-  end
-
-  @doc """
-  The ids of the `profiles` in this state, with templates read as the compiler
-  reads them. A profile whose templates cannot be read is not reported: an
-  unreadable template is not known to be empty.
-  """
-  @spec profile_ids([map()]) :: MapSet.t()
-  def profile_ids(profiles) when is_list(profiles) do
-    actor = SystemActor.system(:snmp_missing_oids)
-
-    for profile <- profiles,
-        Map.get(profile, :enabled) == true,
-        {:ok, oids} <- [SNMPCompiler.load_template_oids(profile.oid_template_ids, actor)],
-        missing?(profile, oids),
-        into: MapSet.new(),
-        do: profile.id
   end
 
   @doc "What an operator is told about a profile in this state, and what to do about it."

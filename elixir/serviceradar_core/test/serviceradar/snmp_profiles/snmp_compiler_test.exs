@@ -7,6 +7,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
   use ServiceRadar.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.AgentConfig.ConfigInvalidator
@@ -21,6 +23,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Repo
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates
   alias ServiceRadar.SNMPProfiles.CredentialResolver
@@ -2301,7 +2304,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
-    test "explicit targets count toward the limit", %{
+    test "explicit targets count toward the limit only while they have a counter", %{
       actor: actor,
       agent_id: agent_id,
       gateway_id: gateway_id
@@ -2309,27 +2312,197 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       for _index <- 1..2, do: create_gateway_device(actor, gateway_id)
       profile = create_gateway_profile(gateway_id, actor, %{agent_ids: [agent_id]})
 
-      for index <- 1..2 do
-        SNMPTarget
+      [first, second] =
+        for index <- 1..2 do
+          host = ServiceRadar.TestSupport.unique_device_ip()
+          name = "Explicit #{index} #{gateway_id}"
+          explicit_target(profile, name, host, %{community: "public"}, actor)
+        end
+
+      compiled_ids = fn ->
+        assert {:ok, %{"targets" => targets}} =
+                 SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+        Enum.map(targets, & &1["id"])
+      end
+
+      save = fn ->
+        profile |> Ash.Changeset.for_update(:update, %{retries: 2}) |> Ash.update(actor: actor)
+      end
+
+      assert compiled_ids.() == []
+      assert_received {:target_limit_exceeded, %{targets: 4, limit: 3}, _metadata}
+      assert {:error, _over_limit} = save.()
+
+      for {disabled, polled} <- [{first, second}, {second, first}] do
+        SNMPOIDConfig
+        |> Ash.Query.filter(snmp_target_id == ^disabled.id)
+        |> Ash.read!(actor: actor)
+        |> Enum.each(&Ash.destroy!(&1, actor: actor))
+
+        if !Enum.any?(Ash.load!(polled, :oid_configs, actor: actor).oid_configs),
+          do: poll_uptime(polled, actor)
+
+        ids = compiled_ids.()
+        assert length(ids) == 3
+        assert polled.id in ids
+        refute disabled.id in ids
+        assert {:ok, _saved} = save.()
+        assert Ash.get!(SNMPTarget, disabled.id, actor: actor).name == disabled.name
+      end
+
+      refute_received {:target_limit_exceeded, _measurements, _metadata}
+    end
+  end
+
+  describe "more than one definition of an OID" do
+    @tag :integration
+    setup do
+      ServiceRadar.TestSupport.start_core!()
+      unique = System.unique_integer([:positive])
+      handler = "snmp-ambiguous-oid-#{unique}"
+      test_pid = self()
+
+      :telemetry.attach(
+        handler,
+        [:serviceradar, :snmp, :ambiguous_oid],
+        fn _event, measurements, metadata, _config ->
+          send(test_pid, {:ambiguous_oid, measurements, metadata})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      {:ok, actor: SystemActor.system(:test), gateway_id: "gw-ambiguous-#{unique}"}
+    end
+
+    @tag :integration
+    test "conflicting definitions refuse only the target or templates that hold them", %{
+      actor: actor,
+      gateway_id: gateway_id
+    } do
+      device = create_gateway_device(actor, gateway_id)
+      profile = create_gateway_profile(gateway_id, actor)
+      agent_id = "agent-#{gateway_id}"
+
+      [same, tuned] =
+        for {name, scale} <- [{"Same", 1.0}, {"Tuned", 8.0}] do
+          host = ServiceRadar.TestSupport.unique_device_ip()
+          own = %{community: "public"}
+          target = explicit_target(profile, "#{name} #{gateway_id}", host, own, actor)
+
+          SNMPOIDConfig
+          |> Ash.Changeset.for_create(
+            :create,
+            %{
+              snmp_target_id: target.id,
+              oid: "1.3.6.1.2.1.1.3.0",
+              name: "sysUpTime",
+              scale: scale
+            },
+            actor: actor
+          )
+          |> Ash.create!(actor: actor)
+
+          target
+        end
+
+      compile = fn profile ->
+        assert {:ok, %{"targets" => targets}} =
+                 SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+        Map.new(targets, &{&1["id"], Enum.map(&1["oids"], fn oid -> oid["oid"] end)})
+      end
+
+      targets = compile.(profile)
+      assert Enum.sort(Map.keys(targets)) == Enum.sort([device.uid, same.id])
+      assert targets[same.id] == [".1.3.6.1.2.1.1.3.0"]
+
+      {profile_id, tuned_id} = {profile.id, tuned.id}
+
+      assert_received {:ambiguous_oid, %{count: 1},
+                       %{profile_id: ^profile_id, target_id: ^tuned_id, agent_id: ^agent_id}}
+
+      refute_received {:ambiguous_oid, _measurements, _metadata}
+
+      stored = Ash.load!(tuned, :oid_configs, actor: actor).oid_configs
+
+      assert stored |> Enum.map(&{&1.oid, &1.scale}) |> Enum.sort() ==
+               [{".1.3.6.1.2.1.1.3.0", 1.0}, {"1.3.6.1.2.1.1.3.0", 8.0}]
+
+      with_template = fn scale ->
+        template =
+          SNMPOIDTemplate
+          |> Ash.Changeset.for_create(:create, %{
+            name: "Octets #{scale} #{gateway_id}",
+            vendor: "custom",
+            oids: [
+              %{
+                oid: "1.3.6.1.2.1.2.2.1.10.1",
+                name: "ifInOctets",
+                data_type: "counter",
+                scale: scale,
+                delta: true
+              }
+            ]
+          })
+          |> Ash.create!(actor: actor)
+
+        profile
+        |> Ash.Changeset.for_update(:update, %{
+          oid_template_ids: profile.oid_template_ids ++ [template.id]
+        })
+        |> Ash.update!(actor: actor)
+      end
+
+      assert compile.(with_template.(1.0))[device.uid] == [".1.3.6.1.2.1.2.2.1.10.1"]
+      assert Map.keys(compile.(with_template.(8.0))) == [same.id]
+      assert_received {:ambiguous_oid, _, %{profile_id: ^profile_id, target_id: nil}}
+    end
+
+    @tag :integration
+    test "a target's conflict is logged once, and again when it returns after its OIDs were removed",
+         %{actor: actor, gateway_id: gateway_id} do
+      profile = create_gateway_profile(gateway_id, actor)
+      host = ServiceRadar.TestSupport.unique_device_ip()
+      name = "Tuned #{gateway_id}"
+      target = explicit_target(profile, name, host, %{community: "public"}, actor)
+
+      add_conflict = fn ->
+        SNMPOIDConfig
         |> Ash.Changeset.for_create(
           :create,
-          %{
-            snmp_profile_id: profile.id,
-            name: "Explicit #{index} #{gateway_id}",
-            host: ServiceRadar.TestSupport.unique_device_ip(),
-            port: 161,
-            version: :v2c,
-            community: "public"
-          },
+          %{snmp_target_id: target.id, oid: "1.3.6.1.2.1.1.3.0", name: "sysUpTime", scale: 8.0},
           actor: actor
         )
         |> Ash.create!(actor: actor)
       end
 
-      assert {:ok, %{"targets" => []}} =
-               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+      logged? = fn ->
+        log =
+          capture_log(fn ->
+            assert {:ok, _config} =
+                     SNMPCompiler.compile_profile(profile, actor, agent_id: "agent-#{gateway_id}")
+          end)
 
-      assert_received {:target_limit_exceeded, %{targets: 4, limit: 3}, _metadata}
+        log =~ name
+      end
+
+      add_conflict.()
+      assert logged?.()
+      refute logged?.()
+
+      target
+      |> Ash.load!(:oid_configs, actor: actor)
+      |> Map.fetch!(:oid_configs)
+      |> Enum.each(&Ash.destroy!(&1, actor: actor))
+
+      refute logged?.()
+
+      poll_uptime(target, actor)
+      add_conflict.()
+      assert logged?.()
     end
   end
 
@@ -2574,6 +2747,328 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
                unbound_host => "profile-community"
              }
     end
+
+    @tag :integration
+    test "interface selections change a target's OIDs and never its name or credential",
+         %{actor: actor, agent_id: agent_id, unique: unique} do
+      profile_secret = create_snmp_secret("Profile #{unique}", "profile-community", actor)
+
+      own = create_snmp_secret("Own #{unique}", "own-community", actor)
+
+      legacy = %{
+        version: :v3,
+        username: "synthetic-user",
+        security_level: :auth_no_priv,
+        auth_protocol: :sha256,
+        auth_password: "synthetic-auth-password"
+      }
+
+      [legacy_host, reusable_host, new_host] =
+        hosts = for _ <- 1..3, do: ServiceRadar.TestSupport.unique_device_ip()
+
+      devices =
+        for {host, index} <- Enum.with_index(hosts, 5) do
+          errors = %{
+            "name" => "ifInErrors",
+            "oid" => ".1.3.6.1.2.1.2.2.1.14",
+            "data_type" => "counter"
+          }
+
+          discovered_port(host, "host0#{index}-#{unique}.example.com", [errors], actor)
+        end
+
+      profile = interface_selection_profile(devices, agent_id, unique, actor)
+
+      for device <- devices do
+        assert {:ok, %{profile: %{id: id}}} =
+                 CredentialResolver.describe_for_device(device.uid, actor)
+
+        assert id == profile.id
+      end
+
+      before =
+        for {host, attrs} <- [
+              {legacy_host, legacy},
+              {reusable_host, %{credential_secret_id: own.id}}
+            ] do
+          explicit_target(profile, "Core Router #{host}", host, attrs, actor)
+        end
+
+      select = fn metrics ->
+        for device <- devices do
+          attrs = %{metrics_enabled: metrics != [], metrics_selected: metrics}
+
+          {:ok, _} =
+            InterfaceSettings.upsert(device.uid, "ifindex:7", attrs,
+              actor: actor,
+              context: %{metric_source: :snmp}
+            )
+        end
+      end
+
+      stored = fn ->
+        SNMPTarget
+        |> Ash.Query.filter(snmp_profile_id == ^profile.id)
+        |> Ash.read!(actor: actor)
+        |> Map.new(&{&1.host, &1})
+      end
+
+      fields = [
+        :id,
+        :name,
+        :version,
+        :username,
+        :security_level,
+        :auth_protocol,
+        :priv_protocol,
+        :community_encrypted,
+        :auth_password_encrypted,
+        :priv_password_encrypted,
+        :credential_secret_id
+      ]
+
+      kept? = fn ->
+        targets = stored.()
+        Enum.all?(before, &(Map.take(targets[&1.host], fields) == Map.take(&1, fields)))
+      end
+
+      select.(["ifInErrors"])
+      assert kept?.()
+      refute is_map_key(stored.(), new_host)
+
+      profile =
+        profile
+        |> Ash.Changeset.for_update(
+          :bind_reusable_credential,
+          %{credential_secret_id: profile_secret.id},
+          actor: actor
+        )
+        |> Ash.update!(actor: actor)
+
+      select.(["ifInErrors"])
+      assert kept?.()
+
+      assert %SNMPTarget{} = created = stored.()[new_host]
+      refute CredentialResolver.record_has_credential?(created)
+      assert created.name == "snmp_" <> String.replace(new_host, ".", "_")
+
+      assert {:ok, %{"targets" => targets}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+      by_host = Map.new(targets, &{&1["host"], &1})
+      assert by_host[legacy_host]["version"] == "v3"
+      assert by_host[legacy_host]["v3_auth"]["username"] == "synthetic-user"
+      assert by_host[legacy_host]["v3_auth"]["auth_password"] == "synthetic-auth-password"
+      assert by_host[reusable_host]["community"] == "own-community"
+      assert by_host[new_host]["community"] == "profile-community"
+
+      for host <- hosts do
+        assert Enum.any?(by_host[host]["oids"], &(&1["oid"] == ".1.3.6.1.2.1.2.2.1.14.7"))
+      end
+
+      for target <- before do
+        SNMPOIDConfig
+        |> Ash.Query.filter(snmp_target_id == ^target.id and name == "sysUpTime")
+        |> Ash.read!(actor: actor)
+        |> Enum.each(&Ash.destroy!(&1, actor: actor))
+      end
+
+      select.([])
+      assert kept?.()
+      assert stored.()[new_host].id == created.id
+
+      assert {:ok, %{"enabled" => false, "targets" => []}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+      select_one = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+
+      {:ok, _} =
+        InterfaceSettings.upsert(hd(devices).uid, "ifindex:7", select_one,
+          actor: actor,
+          context: %{metric_source: :snmp}
+        )
+
+      assert {:ok, %{"enabled" => true, "targets" => [%{"host" => ^legacy_host}]}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+    end
+
+    test "packet counters added for octets never repeat a configured name or OID",
+         %{actor: actor, agent_id: agent_id, unique: unique} do
+      secret = create_snmp_secret("Packets #{unique}", "packet-community", actor)
+      low = ".1.3.6.1.2.1.2.2.1"
+      high = ".1.3.6.1.2.1.31.1.1.1"
+
+      catalog = fn wide ->
+        for {name, low_column, high_column} <- [
+              {"ifInOctets", 10, 6},
+              {"ifInUcastPkts", 11, 7},
+              {"ifOutOctets", 16, 10},
+              {"ifOutUcastPkts", 17, 11}
+            ] do
+          %{
+            "name" => name,
+            "oid" => "#{low}.#{low_column}",
+            "data_type" => "counter",
+            "supports_64bit" => name in wide,
+            "oid_64bit" => if(name in wide, do: "#{high}.#{high_column}", else: "")
+          }
+        end
+      end
+
+      discovered = [
+        {catalog.(["ifInOctets", "ifOutUcastPkts"]),
+         %{
+           "ifInOctets::ifindex:7" => "#{high}.6.7",
+           "ifInUcastPkts::ifindex:7" => "#{low}.11.7",
+           "ifOutOctets::ifindex:7" => "#{low}.16.7",
+           "ifOutUcastPkts::ifindex:7" => "#{high}.11.7"
+         }},
+        {catalog.(["ifInUcastPkts", "ifOutOctets"]),
+         %{
+           "ifInOctets::ifindex:7" => "#{low}.10.7",
+           "ifInUcastPkts::ifindex:7" => "#{high}.7.7",
+           "ifOutOctets::ifindex:7" => "#{high}.10.7",
+           "ifOutUcastPkts::ifindex:7" => "#{low}.17.7"
+         }}
+      ]
+
+      bare = &String.trim_leading(&1, ".")
+      [{dotted_catalog, dotted_oids} | _] = discovered
+
+      bare_catalog =
+        Enum.map(
+          dotted_catalog,
+          &%{&1 | "oid" => bare.(&1["oid"]), "oid_64bit" => bare.(&1["oid_64bit"])}
+        )
+
+      discovered = [{bare_catalog, dotted_oids} | discovered]
+
+      configured = [
+        {%{
+           "ifInOctets::ifindex:7" => bare.("#{low}.10.7"),
+           "ifOutOctets::ifindex:7" => bare.("#{high}.10.7"),
+           "Uplink packets" => bare.("#{low}.11.7")
+         },
+         %{
+           "ifInOctets::ifindex:7" => "#{low}.10.7",
+           "ifOutOctets::ifindex:7" => "#{high}.10.7",
+           "Uplink packets" => "#{low}.11.7",
+           "ifOutUcastPkts::ifindex:7" => "#{high}.11.7"
+         }},
+        {%{"ifInOctets::ifindex:7" => "#{low}.10.7", "ifOutOctets::ifindex:7" => "#{high}.10.7"},
+         %{
+           "ifInUcastPkts::ifindex:7" => "#{low}.11.7",
+           "ifOutUcastPkts::ifindex:7" => "#{high}.11.7"
+         }},
+        {%{"ifInOctets::ifindex:7" => "#{high}.6.7", "Uplink packets" => "#{high}.7.7"}, %{}},
+        {%{"ifOutOctets" => "#{low}.16.7", "ifOutUcastPkts" => "#{high}.11.9"}, %{}},
+        {%{
+           "ifInOctets::ifindex:7" => "#{low}.10.7",
+           "ifHCInOctets::ifindex:7" => "#{high}.6.7"
+         },
+         %{
+           "ifInUcastPkts::ifindex:7" => "#{low}.11.7",
+           "ifHCInUcastPkts::ifindex:7" => "#{high}.7.7"
+         }}
+      ]
+
+      ports =
+        for {{metrics, expected}, index} <- Enum.with_index(discovered, 5) do
+          host = ServiceRadar.TestSupport.unique_device_ip()
+          hostname = "host0#{index}-#{unique}.example.com"
+          {host, discovered_port(host, hostname, metrics, actor), expected}
+        end
+
+      devices = for {_host, device, _expected} <- ports, do: device
+      profile = interface_selection_profile(devices, agent_id, unique, actor)
+      own = %{credential_secret_id: secret.id}
+
+      selected =
+        for {host, device, expected} <- ports do
+          explicit_target(profile, "Discovered #{host}", host, own, actor)
+
+          {:ok, _} =
+            InterfaceSettings.upsert(
+              device.uid,
+              "ifindex:7",
+              %{metrics_enabled: true, metrics_selected: ["ifInOctets", "ifOutOctets"]},
+              actor: actor,
+              context: %{metric_source: :snmp}
+            )
+
+          {host, expected}
+        end
+
+      stored =
+        for {rows, added} <- configured do
+          host = ServiceRadar.TestSupport.unique_device_ip()
+          target = explicit_target(profile, "Configured #{host}", host, own, actor)
+
+          for {name, oid} <- rows do
+            SNMPOIDConfig
+            |> Ash.Changeset.for_create(
+              :create,
+              %{snmp_target_id: target.id, oid: oid, name: name, data_type: :counter, scale: 8.0},
+              actor: actor
+            )
+            |> Ash.create!(actor: actor)
+          end
+
+          {host, Map.merge(rows, added)}
+        end
+
+      assert {:ok, %{"targets" => targets}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+      by_host = Map.new(targets, &{&1["host"], &1["oids"]})
+
+      for {host, expected} <- selected ++ stored do
+        expected = Map.put(expected, "sysUpTime", ".1.3.6.1.2.1.1.3.0")
+        compiled = Enum.map(by_host[host], &{&1["name"], &1["oid"]})
+        assert Enum.sort(compiled) == Enum.sort(expected)
+      end
+
+      for {{rows, _added}, {host, _expected}} <- Enum.zip(configured, stored),
+          oid <- by_host[host],
+          is_map_key(rows, oid["name"]) do
+        assert oid["scale"] == 8.0
+      end
+    end
+  end
+
+  defp discovered_port(host, hostname, metrics, actor) do
+    device = explicit_device(host, hostname, actor)
+
+    Interface
+    |> Ash.Changeset.for_create(:create, %{
+      timestamp: DateTime.truncate(DateTime.utc_now(), :second),
+      device_id: device.uid,
+      interface_uid: "ifindex:7",
+      if_index: 7,
+      device_ip: host,
+      available_metrics: metrics
+    })
+    |> Ash.create!(actor: actor)
+
+    device
+  end
+
+  # Targeted above every other profile, so which one is the default does not matter.
+  defp interface_selection_profile(devices, agent_id, unique, actor) do
+    uids = Enum.map_join(devices, ",", &inspect(&1.uid))
+
+    SNMPProfile
+    |> Ash.Changeset.for_create(
+      :create,
+      %{
+        name: "Synthetic interface selections #{unique}",
+        agent_ids: [agent_id],
+        priority: 1_000_000,
+        target_query: "in:devices uid:(#{uids})"
+      },
+      actor: actor
+    )
+    |> Ash.create!(actor: actor)
   end
 
   defp explicit_device(host, hostname, actor) do
@@ -2599,6 +3094,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
+    poll_uptime(target, actor)
+    target
+  end
+
+  defp poll_uptime(target, actor) do
     SNMPOIDConfig
     |> Ash.Changeset.for_create(
       :create,
@@ -2606,8 +3106,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       actor: actor
     )
     |> Ash.create!(actor: actor)
-
-    target
   end
 
   defp create_gateway_profile(gateway_id, actor, attrs \\ %{}) do

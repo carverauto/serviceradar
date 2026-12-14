@@ -3,7 +3,7 @@ defmodule ServiceRadar.SNMPProfiles.TargetLimit do
   The ceiling on how many targets one SNMP profile may give one agent.
 
   A profile's targets are the devices its target query selects plus its
-  explicit targets. A profile over the limit is refused, never cut down to the
+  explicit targets that have a counter to poll. A profile over the limit is refused, never cut down to the
   limit: which devices would be dropped is not a decision the platform can
   make for an operator.
 
@@ -134,7 +134,7 @@ defmodule ServiceRadar.SNMPProfiles.TargetLimit do
 
   defp count_explicit_targets(profile_id, actor) do
     SNMPTarget
-    |> Ash.Query.filter(snmp_profile_id == ^profile_id)
+    |> Ash.Query.filter(snmp_profile_id == ^profile_id and exists(oid_configs, true))
     |> Ash.count(actor: actor)
   end
 end

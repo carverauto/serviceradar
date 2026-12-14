@@ -38,6 +38,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData
@@ -726,6 +727,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
         form={@interfaces_bulk_edit_form}
         selected_count={MapSet.size(@selected_interfaces)}
         interface_metrics_busy={@interface_metrics_busy}
+        can_enable_metrics={
+          not MapSet.disjoint?(
+            @selected_interfaces,
+            InterfaceData.metrics_editable_uids(@network_interfaces, true)
+          )
+        }
+        can_disable_metrics={
+          not MapSet.disjoint?(
+            @selected_interfaces,
+            InterfaceData.metrics_editable_uids(@network_interfaces, false)
+          )
+        }
       />
 
       <.northbound_action_modal

@@ -37,7 +37,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsPanels do
                   chart_mode: Keyword.get(opts, :chart_mode, :combined),
                   rate_mode: :rate,
                   max_speed_bytes_per_sec: Keyword.get(opts, :max_speed_bytes_per_sec),
-                  reference_lines: Keyword.get(opts, :reference_lines, [])
+                  reference_lines: reference_lines(series_points, Keyword.get(opts, :reference_lines, []))
                 },
                 :interface_label,
                 Keyword.get(opts, :interface_label)
@@ -48,6 +48,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsPanels do
       _ ->
         []
     end
+  end
+
+  defp reference_lines(series_points, lines) do
+    for {name, _points} <- series_points,
+        line <- lines,
+        SnmpMetricNames.selected?(name, [line.series]),
+        uniq: true,
+        do: %{line | series: name}
   end
 
   defp timeseries_spec(srql_response, results) do

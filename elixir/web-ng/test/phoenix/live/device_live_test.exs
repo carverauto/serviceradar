@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
   alias ServiceRadar.Inventory.EndpointVulnerabilityMatch
   alias ServiceRadar.Inventory.Identity.Deduplication
   alias ServiceRadar.Inventory.IntegrationIdentity
+  alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Inventory.VirtualizationDatastore
   alias ServiceRadar.Inventory.VirtualizationGuest
   alias ServiceRadar.Inventory.VirtualizationHost
@@ -1987,6 +1988,87 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     refute Enum.any?(capacity_queries, &String.contains?(&1, ~s|resource_id:"#{agent_id}"|))
     refute Enum.any?(capacity_queries, &String.contains?(&1, "host_id:"))
     refute Enum.any?(capacity_queries, &String.contains?(&1, "resource_key:"))
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "an interface finding charts the counters selected for its own metric source", %{conn: conn, scope: scope} do
+    unique = System.unique_integer([:positive])
+    uid = "sr:test-device-interface-finding-#{unique}"
+    previous_srql_module = Application.get_env(:serviceradar_web_ng, :srql_module)
+    previous_responder = Application.get_env(:serviceradar_web_ng, :device_live_srql_responder)
+    previous_test_pid = Application.get_env(:serviceradar_web_ng, :device_live_srql_test_pid)
+
+    insert_anomaly_episode!(%{
+      episode_uid: "episode-interface-#{unique}",
+      finding_uid: "finding-interface-#{unique}",
+      device_uid: uid,
+      series_key: "sysmon:#{uid}:network.packets_recv",
+      metric_name: "network.packets_recv",
+      metric_class: "network",
+      if_index: 7,
+      last_payload: %{"finding_title" => "Interface packet anomaly", "reason" => "synthetic breach"}
+    })
+
+    sysmon_port = %{
+      "device_id" => uid,
+      "interface_uid" => "ifindex:7",
+      "if_index" => 7,
+      "metadata" => %{"source" => "sysmon"},
+      "available_metrics" => nil
+    }
+
+    respond_with = fn port ->
+      Application.put_env(:serviceradar_web_ng, :device_live_srql_responder, fn query, _opts ->
+        cond do
+          String.starts_with?(query, "in:devices") ->
+            {:ok, %{"results" => [%{"uid" => uid, "hostname" => "host01.example.test", "is_available" => true}]}}
+
+          String.starts_with?(query, "in:interfaces") and String.contains?(query, "if_index:7") ->
+            port
+
+          true ->
+            {:ok, %{"results" => [], "pagination" => %{}}}
+        end
+      end)
+    end
+
+    Application.put_env(:serviceradar_web_ng, :srql_module, __MODULE__.RecordingSRQLStub)
+    Application.put_env(:serviceradar_web_ng, :device_live_srql_test_pid, self())
+    respond_with.({:ok, %{"results" => [sysmon_port]}})
+
+    on_exit(fn ->
+      restore_env(:srql_module, previous_srql_module)
+      restore_env(:device_live_srql_responder, previous_responder)
+      restore_env(:device_live_srql_test_pid, previous_test_pid)
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
+    assert render_until(view, "Interface packet anomaly", 10_000) =~ "Interface packet anomaly"
+
+    chart_queries = fn ->
+      drain_srql_queries()
+      render_click(view, "open_anomaly_capacity_detail", %{"kind" => "anomaly", "index" => "0"})
+      Enum.filter(drain_srql_queries(), &(&1 =~ "if_index:7" and &1 =~ "agg:rate"))
+    end
+
+    select = fn names ->
+      attrs = %{sysmon_metrics_selected: names}
+      assert {:ok, _} = InterfaceSettings.upsert(uid, "ifindex:7", attrs, scope: scope)
+    end
+
+    select.(["network.packets_recv"])
+    assert [query] = chart_queries.()
+    assert query =~ "metric_type:sysmon.network"
+    assert query =~ "network.packets_recv"
+
+    select.([])
+    assert chart_queries.() == []
+
+    respond_with.({:error, :synthetic_failure})
+    assert chart_queries.() == []
+
+    respond_with.({:ok, %{"results" => []}})
+    assert ["in:snmp_metrics" <> _rest] = chart_queries.()
   end
 
   @tag :web_ng_shared_fixture_db

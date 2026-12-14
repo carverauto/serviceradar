@@ -50,6 +50,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View do
               profile_target_counts={@profile_target_counts}
               profile_target_refusals={@profile_target_refusals}
               profiles_missing_oids={@profiles_missing_oids}
+              profile_oid_conflicts={@profile_oid_conflicts}
               profile_package_names={@profile_package_names}
             />
           <% end %>

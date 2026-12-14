@@ -412,7 +412,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
           network_interfaces: network_interfaces,
           interfaces_error: interfaces_error,
           favorited_interfaces: interface_settings.favorited,
-          metrics_enabled_interfaces: interface_settings.metrics_enabled
+          metrics_enabled_interfaces: InterfaceData.metrics_enabled_uids(network_interfaces)
         }
       end)
     else

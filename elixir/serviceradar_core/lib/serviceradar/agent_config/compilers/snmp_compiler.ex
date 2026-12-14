@@ -370,8 +370,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     with {:ok, profile_targets} <- load_profile_targets(profile, actor, opts),
          {:ok, oids} <- load_template_oids(profile.oid_template_ids, actor),
          :ok <- report_missing_oids(profile, oids, Keyword.get(opts, :agent_id)),
+         compiled_oids = compile_template_oids(profile, oids, Keyword.get(opts, :agent_id)),
          {:ok, query_targets} <-
-           compile_query_targets(target_query(profile), profile, oids, actor, opts) do
+           compile_query_targets(target_query(profile), profile, compiled_oids, actor, opts) do
       compiled_targets =
         profile_targets
         |> merge_targets(query_targets)
@@ -434,6 +435,60 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
 
     :ok
+  end
+
+  defp compile_template_oids(profile, oids, agent_id) do
+    subject = {:snmp_profile_ambiguous_oid, profile.id, agent_id}
+
+    case compile_oids(oids) do
+      {:ok, compiled} ->
+        WarningLedger.forget(subject)
+        compiled
+
+      {:error, conflict} ->
+        report_ambiguous_oid(subject, conflict, template_owner(profile), profile, nil)
+        []
+    end
+  end
+
+  defp report_ambiguous_oid({_kind, _id, agent_id} = subject, conflict, owner, profile, target_id) do
+    :telemetry.execute(
+      [:serviceradar, :snmp, :ambiguous_oid],
+      %{count: 1},
+      %{
+        profile_id: profile.id,
+        profile_name: profile.name,
+        target_id: target_id,
+        agent_id: agent_id
+      }
+    )
+
+    message = ambiguous_oid_message(conflict, owner)
+    if WarningLedger.changed?(subject, message), do: Logger.warning("SNMPCompiler: " <> message)
+  end
+
+  @doc """
+  What an operator is told when `oids`, which the templates of `profile` resolve
+  to, define one OID in conflicting ways, or `nil`. Such a profile polls none of
+  its query's devices.
+  """
+  @spec template_oid_conflict(map(), [map()]) :: String.t() | nil
+  def template_oid_conflict(profile, oids) do
+    case compile_oids(oids) do
+      {:ok, _compiled} -> nil
+      {:error, conflict} -> ambiguous_oid_message(conflict, template_owner(profile))
+    end
+  end
+
+  defp template_owner(profile), do: "the OID templates of SNMP profile \"#{profile.name}\""
+
+  @doc "What an operator is told about an OID that `compile_oids/1` refused."
+  @spec ambiguous_oid_message({String.t(), [String.t()]}, String.t()) :: String.t()
+  def ambiguous_oid_message({oid, names}, owner) do
+    counters = Enum.map_join(names, " and ", &"\"#{&1}\"")
+
+    "OID #{oid} has conflicting definitions in #{owner} (#{counters}), so they are not polled. " <>
+      "Keep one definition of it."
   end
 
   @doc """
@@ -526,9 +581,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # report_missing_oids/3). The first page is still read, so a failed device
   # read fails the compile, and the reduction stops there instead of walking
   # the inventory for nothing.
-  defp compile_query_targets(target_query, profile, oids, actor, opts) do
-    compiled_oids = compile_oids(oids)
-
+  defp compile_query_targets(target_query, profile, compiled_oids, actor, opts) do
     # The pages of one compile are one resolution pass: a brokered credential
     # is audited once for the pass, not once per device.
     opts
@@ -537,7 +590,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       opts = Keyword.put(opts, :bulk_audit, bulk_audit)
 
       reduce_target_pages(target_query, actor, {:ok, []}, fn devices, {:ok, targets} ->
-        if oids == [] do
+        if compiled_oids == [] do
           {:halt, {:ok, targets}}
         else
           case compile_page_targets(devices, profile, compiled_oids, actor, opts) do
@@ -817,12 +870,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     case Page.unwrap(Ash.read(query, actor: actor)) do
       {:ok, templates} ->
         # Flatten all OIDs from all templates
-        oids =
-          templates
-          |> Enum.flat_map(fn template -> template.oids || [] end)
-          |> Enum.uniq_by(fn oid -> Map.get(oid, "oid") end)
-
-        {:ok, oids}
+        {:ok, Enum.flat_map(templates, fn template -> template.oids || [] end)}
 
       {:error, reason} ->
         Logger.error("SNMPCompiler: failed to load OID templates - #{inspect(reason)}")
@@ -1095,17 +1143,35 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
   defp missing_host?(host), do: is_nil(host) or host == ""
 
-  # Compile OIDs to the expected format
-  defp compile_oids(oids) do
-    oids
-    |> Enum.map(&compile_oid/1)
-    |> Enum.reject(&is_nil/1)
-    |> sort_oids()
+  @doc """
+  Compiles OID definitions to the agent's format, each OID once.
+
+  Definitions that compile alike are one. An OID whose definitions differ in
+  name or settings is refused with `{:error, {oid, counter_names}}`, whichever
+  spelling each of them uses.
+  """
+  @spec compile_oids([map()]) :: {:ok, [map()]} | {:error, {String.t(), [String.t()]}}
+  def compile_oids(oids) do
+    compiled =
+      oids
+      |> Enum.map(&compile_oid/1)
+      |> Enum.reject(&is_nil/1)
+      |> sort_oids()
+
+    conflict =
+      compiled
+      |> Enum.group_by(& &1["oid"])
+      |> Enum.find(fn {_oid, [first | rest]} -> Enum.any?(rest, &(&1 != first)) end)
+
+    case conflict do
+      nil -> {:ok, Enum.uniq_by(compiled, & &1["oid"])}
+      {oid, definitions} -> {:error, {oid, definitions |> Enum.map(& &1["name"]) |> Enum.uniq()}}
+    end
   end
 
   defp compile_oid(oid) when is_map(oid) do
     compiled = %{
-      "oid" => oid_field(oid, "oid"),
+      "oid" => SNMPOIDConfig.canonical_oid(oid_field(oid, "oid")),
       "name" => oid_field(oid, "name"),
       "data_type" => to_string(oid_field(oid, "data_type", "gauge")),
       "scale" => oid_field(oid, "scale", 1.0),
@@ -1187,60 +1253,71 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   end
 
   defp compile_profile_target(%SNMPTarget{} = target, profile, actor, opts) do
-    oids =
-      target.oid_configs
-      |> Enum.map(&oid_config_to_map/1)
-      |> Enum.reject(&is_nil/1)
-      |> ensure_packet_counter_oids()
+    agent_id = Keyword.get(opts, :agent_id)
+    subject = {:snmp_target_ambiguous_oid, target.id, agent_id}
 
-    if oids == [] do
-      {:ok, nil}
-    else
-      case profile_target_credential(target, profile, actor, opts) do
-        {:error, reason} ->
-          if CredentialResolver.credential_read_failure?(reason) do
-            Logger.error(
-              "SNMPCompiler: target #{target.id} credential read failed - #{inspect(reason)}"
-            )
+    case compile_oids(target.oid_configs) do
+      {:ok, []} ->
+        WarningLedger.forget(subject)
+        {:ok, nil}
 
-            {:error, {:credential_resolution_failed, reason}}
-          else
-            log_credential_refusal("target", target.id, reason)
-            {:ok, nil}
-          end
+      {:ok, oids} ->
+        WarningLedger.forget(subject)
+        oids = ensure_packet_counter_oids(oids)
+        compile_polled_target(target, oids, profile, actor, opts)
 
-        credential ->
-          version =
-            if is_map(credential),
-              do: Map.get(credential, :version, target.version),
-              else: target.version
-
-          base_target = %{
-            "id" => target.id,
-            "name" => target.name,
-            "host" => target.host,
-            "port" => target.port,
-            "version" => ProtocolFormatter.version(version),
-            "poll_interval_seconds" => profile.poll_interval,
-            "timeout_seconds" => profile.timeout,
-            "retries" => profile.retries,
-            "oids" => compile_oids(oids)
-          }
-
-          agent_id = Keyword.get(opts, :agent_id)
-
-          if is_map(credential) and valid_credentials?(credential) do
-            WarningLedger.forget({:snmp_target_without_credential, target.id, agent_id})
-            {:ok, apply_snmp_auth(base_target, version, credential)}
-          else
-            report_target_without_credential(target, profile, agent_id)
-            {:ok, nil}
-          end
-      end
+      {:error, conflict} ->
+        owner = "SNMP target \"#{target.name}\" in profile \"#{profile.name}\""
+        report_ambiguous_oid(subject, conflict, owner, profile, target.id)
+        {:ok, nil}
     end
   end
 
   defp compile_profile_target(_, _, _, _), do: {:ok, nil}
+
+  defp compile_polled_target(target, oids, profile, actor, opts) do
+    case profile_target_credential(target, profile, actor, opts) do
+      {:error, reason} ->
+        if CredentialResolver.credential_read_failure?(reason) do
+          Logger.error(
+            "SNMPCompiler: target #{target.id} credential read failed - #{inspect(reason)}"
+          )
+
+          {:error, {:credential_resolution_failed, reason}}
+        else
+          log_credential_refusal("target", target.id, reason)
+          {:ok, nil}
+        end
+
+      credential ->
+        version =
+          if is_map(credential),
+            do: Map.get(credential, :version, target.version),
+            else: target.version
+
+        base_target = %{
+          "id" => target.id,
+          "name" => target.name,
+          "host" => target.host,
+          "port" => target.port,
+          "version" => ProtocolFormatter.version(version),
+          "poll_interval_seconds" => profile.poll_interval,
+          "timeout_seconds" => profile.timeout,
+          "retries" => profile.retries,
+          "oids" => oids
+        }
+
+        agent_id = Keyword.get(opts, :agent_id)
+
+        if is_map(credential) and valid_credentials?(credential) do
+          WarningLedger.forget({:snmp_target_without_credential, target.id, agent_id})
+          {:ok, apply_snmp_auth(base_target, version, credential)}
+        else
+          report_target_without_credential(target, profile, agent_id)
+          {:ok, nil}
+        end
+    end
+  end
 
   # An explicit target without a usable credential is not polled. As with a
   # profile whose templates name no OID, the counter fires on every such
@@ -1280,36 +1357,20 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     end
   end
 
-  defp oid_config_to_map(%SNMPOIDConfig{} = oid) do
-    %{
-      "oid" => oid.oid,
-      "name" => oid.name,
-      "data_type" => to_string(oid.data_type),
-      "scale" => oid.scale || 1.0,
-      "delta" => oid.delta || false,
-      "mode" => oid.mode,
-      "max_rows" => oid.max_rows,
-      "walk_timeout_seconds" => oid.walk_timeout_seconds
-    }
-  end
-
-  defp oid_config_to_map(_), do: nil
-
   # Backfill packet counter OIDs at compile time so existing interface selections that
   # only persisted octet counters begin emitting packet metrics without manual edits.
   defp ensure_packet_counter_oids(oids) when is_list(oids) do
+    names = MapSet.new(oids, &Map.get(&1, "name"))
+    configured = MapSet.new(oids, &Map.get(&1, "oid"))
+
     additions =
       oids
+      |> sort_oids()
       |> Enum.map(&derive_packet_oid/1)
-      |> Enum.reject(&is_nil/1)
+      |> Enum.reject(&(is_nil(&1) or &1["name"] in names or &1["oid"] in configured))
+      |> Enum.uniq_by(& &1["name"])
 
-    (oids ++ additions)
-    |> Enum.reduce(%{}, fn oid, acc ->
-      key = "#{Map.get(oid, "name")}::#{Map.get(oid, "oid")}"
-      Map.put_new(acc, key, oid)
-    end)
-    |> Map.values()
-    |> sort_oids()
+    sort_oids(oids ++ additions)
   end
 
   defp derive_packet_oid(%{"name" => name, "oid" => oid})
@@ -1332,8 +1393,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   defp derive_packet_oid(_), do: nil
 
   defp split_oid_index(oid) when is_binary(oid) do
-    oid = String.trim(oid)
-
     case Regex.run(~r/^(.*)\.(\d+)$/, oid) do
       [_, base, idx] ->
         case Integer.parse(idx) do

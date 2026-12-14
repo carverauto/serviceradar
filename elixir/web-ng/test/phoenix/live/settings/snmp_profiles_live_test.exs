@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLiveTest do
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Edge.PipelineSetting
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates
+  alias ServiceRadar.SNMPProfiles.SNMPOIDConfig
   alias ServiceRadar.SNMPProfiles.SNMPOIDTemplate
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadarWebNG.Accounts.Scope
@@ -134,7 +135,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLiveTest do
     refute has_element?(lv, "#snmp-profile-#{within.id}-target-limit")
   end
 
-  test "the target limit badge follows explicit targets added and deleted in the same view", %{
+  test "the target limit badge follows explicit targets with a counter in the same view", %{
     conn: conn,
     scope: scope
   } do
@@ -182,6 +183,18 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLiveTest do
 
     [target] = Data.load_profile_targets(scope, profile.id)
 
+    render_patch(lv, ~p"/settings/snmp")
+    refute has_element?(lv, badge)
+
+    SNMPOIDConfig
+    |> Ash.Changeset.for_create(:create, %{
+      snmp_target_id: target.id,
+      oid: ".1.3.6.1.2.1.1.3.0",
+      name: "sysUpTime"
+    })
+    |> Ash.create!(scope: scope)
+
+    render_patch(lv, ~p"/settings/snmp/#{profile.id}/edit")
     render_patch(lv, ~p"/settings/snmp")
     assert lv |> element(badge) |> render() =~ "more than 1 targets for agent #{agent_id}"
 
@@ -234,6 +247,63 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLiveTest do
            |> render() =~ "none of those devices is polled"
 
     refute has_element?(lv, "#snmp-profile-#{polled.id}-no-oids")
+  end
+
+  test "the profile list reads templates once to mark a profile that defines one OID differently", %{
+    conn: conn,
+    scope: scope
+  } do
+    unique = System.unique_integer([:positive])
+
+    [dotted, same, tuned] =
+      for {oid, scale} <- [{".1.3.6.1.2.1.1.3.0", 1.0}, {"1.3.6.1.2.1.1.3.0", 1.0}, {"1.3.6.1.2.1.1.3.0", 0.01}] do
+        SNMPOIDTemplate
+        |> Ash.Changeset.for_create(:create, %{
+          name: "Uptime #{System.unique_integer([:positive])}",
+          vendor: "custom",
+          oids: [%{oid: oid, name: "sysUpTime", data_type: "gauge", scale: scale}]
+        })
+        |> Ash.create!(scope: scope)
+      end
+
+    [equivalent, conflicting] =
+      for other <- [same, tuned] do
+        SNMPProfile
+        |> Ash.Changeset.for_create(:create, %{
+          name: "Templates #{unique} #{other.id}",
+          community: "secret",
+          target_query: ~s(in:devices vendor_name:"Conflict Vendor #{unique}"),
+          oid_template_ids: [dotted.id, other.id]
+        })
+        |> Ash.create!(scope: scope)
+      end
+
+    test_pid = self()
+    handler = "snmp-profile-template-reads-#{unique}"
+    tuned_ids = [tuned.id, Ecto.UUID.dump!(tuned.id)]
+
+    :telemetry.attach(
+      handler,
+      [:service_radar, :repo, :query],
+      fn _event, _measurements, metadata, _config ->
+        if metadata.source == "snmp_oid_templates" and Enum.any?(List.flatten(metadata.params), &(&1 in tuned_ids)),
+          do: send(test_pid, :template_read)
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/snmp")
+
+    assert_received :template_read
+    refute_received :template_read
+
+    assert lv
+           |> element("#snmp-profile-#{conflicting.id}-oid-conflict")
+           |> render() =~ "OID .1.3.6.1.2.1.1.3.0 has conflicting definitions"
+
+    refute has_element?(lv, "#snmp-profile-#{equivalent.id}-oid-conflict")
   end
 
   test "the profile form attaches a built-in template by its id", %{conn: conn, scope: scope} do

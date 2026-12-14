@@ -106,6 +106,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:northbound_device_history_error, nil)
     |> assign(:northbound_launch_notice, nil)
     |> assign(:show_interfaces_bulk_edit, false)
+    |> assign(:interfaces_bulk_edit_sources, %{})
     |> assign(:interfaces_bulk_edit_form, to_form(%{"action" => "favorite"}, as: :bulk))
     |> assign(:interface_metrics, nil)
     |> assign(:interface_metrics_loading, false)

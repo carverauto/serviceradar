@@ -441,6 +441,33 @@ defmodule ServiceRadarWebNGWeb.Components.TimeseriesComponentTest do
     refute html =~ "lg:grid-cols-2 xl:grid-cols-3"
   end
 
+  test "combined rates keep a separate chart and hook id per unit" do
+    points = [{~U[2025-01-01 00:00:00Z], 10.0}, {~U[2025-01-01 00:05:00Z], 20.0}]
+    names = ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
+
+    for compact <- [true, false] do
+      html =
+        render_component(Timeseries, %{
+          id: "ts-interface",
+          title: "Rates",
+          panel_assigns: %{compact: compact, rate_mode: :rate, combine_all_series: true, combined_title: "Rates"},
+          series_points: Enum.map(names, &{&1, points})
+        })
+
+      charts = html |> LazyHTML.from_fragment() |> LazyHTML.query("[phx-hook=TimeseriesCombinedChart]")
+      ids = LazyHTML.attribute(charts, "id")
+      assert length(Enum.uniq(ids)) == 2
+
+      units =
+        charts
+        |> LazyHTML.attribute("data-series")
+        |> Enum.map(fn data -> data |> Jason.decode!() |> Enum.map(& &1["unit"]) end)
+        |> Enum.sort()
+
+      assert units == [["bytes_per_sec", "bytes_per_sec"], ["count_per_sec", "count_per_sec"]]
+    end
+  end
+
   test "renders a compact title above individual series grids" do
     points = [
       {~U[2025-01-01 00:00:00Z], 10.0},

@@ -264,8 +264,16 @@ defmodule ServiceRadar.Analytics.StarRocks.MetricConsumersTest do
     assert sql =~
              "(device_id = 'sr:host-alpha' AND if_index = 7 AND metric_name = 'ifInOctets')"
 
-    assert sql =~
-             "ROW_NUMBER() OVER (PARTITION BY device_id, if_index, metric_name ORDER BY `timestamp` DESC)"
+    windows = Regex.scan(~r/(\w+\([^()]*\)) OVER \(PARTITION BY (.+?) ORDER BY (.+?)\)/, sql)
+    producer = ~w(agent_id device_id gateway_id if_index metric_name series_key)
+
+    assert Enum.sort(for [_, call, _, _] <- windows, do: call) ==
+             ["LEAD(`timestamp`)", "LEAD(value)", "ROW_NUMBER()"]
+
+    for [_, call, partition, order] <- windows do
+      assert {call, partition |> String.split(", ") |> Enum.sort(), order} ==
+               {call, producer, "`timestamp` DESC"}
+    end
 
     assert sql =~ "sample_rank = 1"
     assert sql =~ "previous_value"

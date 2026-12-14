@@ -7,18 +7,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.SnmpMetricNames do
   queried only the selected 32-bit names. Those two paths then disagreed.
   """
 
-  @hc_aliases %{
-    "ifInOctets" => "ifHCInOctets",
-    "ifOutOctets" => "ifHCOutOctets",
-    "ifInUcastPkts" => "ifHCInUcastPkts",
-    "ifOutUcastPkts" => "ifHCOutUcastPkts",
-    "ifInMulticastPkts" => "ifHCInMulticastPkts",
-    "ifOutMulticastPkts" => "ifHCOutMulticastPkts",
-    "ifInBroadcastPkts" => "ifHCInBroadcastPkts",
-    "ifOutBroadcastPkts" => "ifHCOutBroadcastPkts"
-  }
-
-  @hc_to_legacy Map.new(@hc_aliases, fn {legacy, hc} -> {hc, legacy} end)
+  alias ServiceRadar.Inventory.InterfaceMetrics
 
   def base_name(name) when is_binary(name) do
     case String.split(name, "::", parts: 2) do
@@ -46,8 +35,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.SnmpMetricNames do
 
     Enum.reject(series_points, fn {name, _points} ->
       base = base_name(name)
-      hc = Map.get(@hc_aliases, base)
-      is_binary(hc) and hc != base and MapSet.member?(present, hc)
+      hc = hd(InterfaceMetrics.counter_names(base))
+      hc != base and MapSet.member?(present, hc)
     end)
   end
 
@@ -68,21 +57,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.SnmpMetricNames do
   def selected?(_name, _selected_names), do: false
 
   defp expand_one(name) do
-    base = base_name(name)
-
-    cond do
-      base == "" ->
-        []
-
-      Map.has_key?(@hc_aliases, base) ->
-        [base, Map.fetch!(@hc_aliases, base)]
-
-      Map.has_key?(@hc_to_legacy, base) ->
-        [Map.fetch!(@hc_to_legacy, base), base]
-
-      true ->
-        [base]
-    end
+    name |> base_name() |> InterfaceMetrics.counter_names()
   end
 
   defp rewrite_result_row(row) when is_map(row) do
