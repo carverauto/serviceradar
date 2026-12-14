@@ -23,20 +23,17 @@ defmodule ServiceRadar.Cluster.ClusterRPCTest do
         :ok
     end
 
-    log =
-      capture_log(fn ->
-        assert :ok =
-                 ClusterRPC.call_unwrap(
-                   [:core_old@host, :core_new@host],
-                   AgentGatewaySync,
-                   :start_sweep_lease_refresh,
-                   ["agent-1", self(), 0],
-                   rpc_call: rpc_call,
-                   undef_wait_ms: 0
-                 )
-      end)
-
-    assert log == ""
+    assert own_log(fn ->
+             assert :ok =
+                      ClusterRPC.call_unwrap(
+                        [:core_old@host, :core_new@host],
+                        AgentGatewaySync,
+                        :start_sweep_lease_refresh,
+                        ["agent-1", self(), 0],
+                        rpc_call: rpc_call,
+                        undef_wait_ms: 0
+                      )
+           end) == []
   end
 
   test "waits boundedly when only an old peer exists and succeeds once a capable peer joins" do
@@ -55,21 +52,18 @@ defmodule ServiceRadar.Cluster.ClusterRPCTest do
         {:ok, :from_capable_peer}
     end
 
-    log =
-      capture_log(fn ->
-        assert {:ok, {:ok, :from_capable_peer}} =
-                 ClusterRPC.call(
-                   fn -> Agent.get(state, & &1) end,
-                   Mod,
-                   :new_fun,
-                   [:arg],
-                   rpc_call: rpc_call,
-                   undef_wait_ms: 500,
-                   undef_poll_ms: 15
-                 )
-      end)
-
-    assert log == ""
+    assert own_log(fn ->
+             assert {:ok, {:ok, :from_capable_peer}} =
+                      ClusterRPC.call(
+                        fn -> Agent.get(state, & &1) end,
+                        Mod,
+                        :new_fun,
+                        [:arg],
+                        rpc_call: rpc_call,
+                        undef_wait_ms: 500,
+                        undef_poll_ms: 15
+                      )
+           end) == []
   end
 
   test "returns {:error, :peer_too_old} without crashing or logging when bound expires" do
@@ -77,21 +71,18 @@ defmodule ServiceRadar.Cluster.ClusterRPCTest do
       {:badrpc, {:EXIT, {:undef, [{Mod, :new_fun, 1, []}]}}}
     end
 
-    log =
-      capture_log(fn ->
-        assert {:error, :peer_too_old} =
-                 ClusterRPC.call_unwrap(
-                   [:core_old@host],
-                   Mod,
-                   :new_fun,
-                   [:arg],
-                   rpc_call: rpc_call,
-                   undef_wait_ms: 30,
-                   undef_poll_ms: 10
-                 )
-      end)
-
-    assert log == ""
+    assert own_log(fn ->
+             assert {:error, :peer_too_old} =
+                      ClusterRPC.call_unwrap(
+                        [:core_old@host],
+                        Mod,
+                        :new_fun,
+                        [:arg],
+                        rpc_call: rpc_call,
+                        undef_wait_ms: 30,
+                        undef_poll_ms: 10
+                      )
+           end) == []
   end
 
   test "does not mistake an internal :undef inside the remote function for :peer_too_old" do
@@ -158,5 +149,17 @@ defmodule ServiceRadar.Cluster.ClusterRPCTest do
 
     assert {:error, :peer_too_old} =
              ClusterRPC.await_capable_peer(fn -> :peer_too_old end, undef_wait_ms: 20)
+  end
+
+  # capture_log/2 records the whole VM. Only events logged by the calling process
+  # say anything about ClusterRPC, which runs in it.
+  defp own_log(fun) do
+    marker = "cluster-rpc-test-#{System.unique_integer([:positive])}"
+    Logger.metadata(cluster_rpc_test: marker)
+
+    [metadata: [:cluster_rpc_test], format: "$metadata$message\n"]
+    |> capture_log(fun)
+    |> String.split("\n")
+    |> Enum.filter(&String.contains?(&1, marker))
   end
 end
