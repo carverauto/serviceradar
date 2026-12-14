@@ -66,7 +66,21 @@ decision for each host.
 
 Core SHALL remove package sets, library paths and verdicts that no retained scan
 refers to. Storage SHALL NOT grow with repeated scans of unchanged hosts, and
-resolved matching evidence SHALL NOT be kept without limit.
+resolved matching evidence SHALL NOT be kept without limit. Every table of this
+capability SHALL have a retention rule that a scheduled job applies in bounded
+batches.
+
+#### Scenario: Resolved vulnerability
+
+- **GIVEN** an assessment was resolved longer ago than the scan retention
+- **WHEN** the retention job has run
+- **THEN** the assessment SHALL be removed
+
+#### Scenario: Deleted host
+
+- **WHEN** a host is deleted
+- **THEN** its active assessments SHALL be resolved
+- **AND** it SHALL no longer count as vulnerable
 
 #### Scenario: Host is upgraded and retention has passed
 
@@ -79,6 +93,36 @@ resolved matching evidence SHALL NOT be kept without limit.
 - **GIVEN** 10,000 hosts with 2,000 installed packages each
 - **WHEN** their inventories are stored
 - **THEN** the package sets and their index SHALL take less than 1 GB
+
+### Requirement: Inventory Processing Is Durable
+
+Agents SHALL deliver inventories only as edge records through JetStream. Core
+SHALL confirm a record only after its scan is committed, and SHALL write all work
+that follows from a scan, an advisory change or a verdict in the transaction that
+creates it. Repeating a step SHALL NOT create a second result.
+
+#### Scenario: Core stops after a scan was stored
+
+- **GIVEN** core committed a changed scan and stopped before anything that follows from it ran
+- **WHEN** core starts again
+- **THEN** the package change events SHALL be published
+- **AND** the new packages and the host SHALL be checked
+
+#### Scenario: Record is delivered twice
+
+- **WHEN** JetStream delivers a scan that is already stored
+- **THEN** core SHALL confirm it without a second scan, event or finding
+
+#### Scenario: Job stops between hosts
+
+- **GIVEN** a verdict is being applied to 10,000 hosts
+- **WHEN** core stops after some of them
+- **THEN** the job SHALL continue with the remaining hosts after the restart
+
+#### Scenario: Core is unreachable
+
+- **WHEN** an agent finishes a scan while the gateway, NATS or core is down
+- **THEN** the scan SHALL stay in the agent's durable spool and SHALL be delivered later
 
 ### Requirement: Application Library Readers Need A Passed Load Test
 

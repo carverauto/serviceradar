@@ -28,6 +28,13 @@ packages per host by up to ten.
   verdicts. A new advisory is matched with the fleet in one statement.
 - Only a vulnerability that was confirmed on a host keeps a row for that host.
   Possible matches are read from the verdicts when somebody looks at them.
+- Every step from the scan to the finding is durable: edge records on JetStream,
+  then outbox and queue rows written in the transaction that creates the work.
+  This closes one gap: package change events are lost today when core stops right
+  after a scan was stored.
+- Every table gets a retention rule, and a test fails for a table without one.
+- The history of package changes and counts is stored in StarRocks when it is
+  enabled. Current sets and verdicts stay in PostgreSQL; design D10 explains why.
 - **BREAKING** (database): `endpoint_inventory_packages` and
   `endpoint_vulnerability_matches` are removed after their readers have moved.
   The SRQL entities, the Software tab and the findings stay as they are.

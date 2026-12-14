@@ -138,11 +138,90 @@ matches from the verdicts when the query asks for them.
 
 Package counts per fleet keep their maintained table.
 
-### D8. Removing old data
+### D8. Retention
 
-The retention job deletes sets, paths and verdicts that no scan refers to, then
-catalog rows that no set refers to and that are older than the retention time.
-The two large tables are dropped, so their disk space is returned at once.
+Every table has a rule, and the daily retention job applies it in bounded
+batches. "Scan retention" is the present setting "Historical scan retention"
+(default 30 days).
+
+| Data | Kept |
+| --- | --- |
+| Current scan of a host, its set and its paths | as long as the host exists |
+| Older scans | scan retention |
+| Sets and paths | until no scan refers to them |
+| Catalog packages | until no set refers to them, then scan retention |
+| Package verdicts | as long as the catalog package |
+| Resolved assessments | scan retention after they were resolved |
+| Assessments of a deleted host | resolved when the host is deleted, then as above |
+| Queue and outbox rows | until they are confirmed |
+| History of package changes and counts | 395 days, as today |
+
+The job reports the deleted rows per table. A table of this capability without a
+rule fails a test, so a new table cannot be forgotten again.
+
+Two rules are missing today: resolved matches and resolved assessments are never
+deleted, and assessments of deleted hosts stay active. A separate fix adds them to
+the present tables and does not wait for this change.
+
+The two large tables are dropped at the end, so their disk space is returned at
+once.
+
+### D9. Durable path
+
+Every step keeps its work in a durable store until the next step has confirmed
+it. A restart of the agent, the gateway, NATS or core repeats work and loses
+none.
+
+| Step | Where the work is kept | Confirmed when |
+| --- | --- | --- |
+| Scan waits on the host | the agent's edge record spool | NATS has stored the record |
+| Scan waits for core | JetStream edge record stream | the database transaction of D3 has committed |
+| Package change events | outbox row, written in that transaction | JetStream has stored the events |
+| Check of new packages and of the host | work queue row, written in that transaction | its verdicts and assessments have committed |
+| Changed advisory data | work queue row, written with the data | the affected verdicts and assessments have committed |
+| Verdict that changes many hosts | Oban job with a cursor | the last batch has committed |
+| Vulnerability findings | marker on the assessment, set in its transaction | JetStream has stored the finding |
+
+Agents send inventories only as signed edge records. There is no second path, and
+core accepts no other.
+
+Each step can run twice with the same result. A scan is identified by agent and
+scan id, a set by its hash, a verdict by package and advisory, an assessment by
+its identity.
+
+Two things do not meet this today and change:
+
+- **Package change events** are published after the scan has committed. If core
+  stops in between, the repeated record is recognized as already stored, and the
+  events are lost. The transaction now writes one outbox row that names the
+  previous and the new set. A job derives the events from the two sets, so a
+  first scan of 5,000 packages needs one row and not 5,000.
+- **`EndpointInventoryIngestorQueue`** is an in-memory queue from the time before
+  edge records. Only its direct call is still used. It is removed.
+
+### D10. What belongs in StarRocks
+
+StarRocks has a bitmap type, and the platform already uses it: confirmed
+vulnerabilities are published as exposure facts, and materialized views keep one
+bitmap of hosts per CVE. That stays, and it gets smaller input from this change.
+
+The current sets and verdicts stay in PostgreSQL:
+
+- The inventory, the work queue and the outbox must commit together (D9). A
+  StarRocks transaction cannot include PostgreSQL, has no read of its own
+  changes, and does not detect conflicting writers.
+- Finding the hosts of a package needs an index into the sets. StarRocks
+  documents no index on the elements of a bitmap or array column, so each lookup
+  would read every host, or need a second table with one row per host and package.
+- Scans arrive one host at a time. The StarRocks documentation advises against
+  frequent small inserts.
+- Installations without StarRocks need vulnerability results too.
+- The data is small: 120 MB for 10,000 hosts.
+
+The history of package changes and counts only grows and is read over time, so it
+fits StarRocks. When StarRocks is enabled, EventWriter stores it there from the
+package change events on JetStream; otherwise it stays in the present hypertables.
+Never both.
 
 ## Alternatives
 
