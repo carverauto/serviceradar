@@ -671,7 +671,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
     {expected_minimum, retained_count_floor} =
       snapshot_minimum(
         feed_key,
-        Loader.comparison_state_size(existing_state),
+        Loader.live_count(existing_state),
         absolute_minimum,
         accept_snapshot_contraction: Keyword.get(opts, :accept_snapshot_contraction) == true
       )

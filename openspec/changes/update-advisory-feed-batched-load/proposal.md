@@ -27,6 +27,14 @@ produced hundreds of thousands of rows of WAL to record that nothing changed.
   count validate. It promotes the run's new advisories and withdraws the feed's
   current advisories whose ordinal was not observed, each in 1,000-row batches
   that commit separately. A failed or incomplete run withdraws nothing.
+- A run compares records with every stored advisory, not only the current ones,
+  and promotes each advisory it observed. An advisory that a timed-out run
+  committed is therefore not written again. Before this, a feed whose first
+  load takes longer than the job timeout started over on every attempt, never
+  completed, and so never had a current advisory.
+- `advisory_package_assertion_history` receives a row only when an assertion's
+  content is replaced or the assertion is removed, through a trigger. Copying
+  every assertion a run wrote stored one identical copy per generation.
 - The loader stops writing and reading `advisory_feed_source_presence`. The
   table is left in place; dropping it is a follow-up.
 - SRQL advisory rows omit `ordinal`, which is a loader-internal surrogate.
@@ -36,7 +44,7 @@ produced hundreds of thousands of rows of WAL to record that nothing changed.
 - Affected specs: `advisory-feed-producers`
 - Affected code: `AdvisoryFeeds.Loader`, new `AdvisoryFeeds.OrdinalSet`,
   new `AdvisoryFeeds.OrdinalBackfillWorker`, `AdvisoryFeeds.FeedWorker`, SRQL
-  `vulnerability_advisories`, one migration.
+  `vulnerability_advisories`, two migrations.
 - `ordinal` is added without rewriting or long-locking the table. The
   migration is metadata only: a sequence, a nullable column, and a default
   for new rows. It enqueues `OrdinalBackfillWorker`, an idempotent Oban job

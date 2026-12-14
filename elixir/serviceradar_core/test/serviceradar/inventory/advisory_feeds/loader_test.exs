@@ -345,12 +345,14 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderTest do
         "CVE-2026-0001" => %{
           modified_at: ~U[2026-01-15 12:34:56Z],
           content_hash: nil,
-          normalization_version: 2
+          normalization_version: 2,
+          current: true
         },
         "CVE-2026-0002" => %{
           modified_at: ~U[2026-01-16 12:34:56Z],
           content_hash: nil,
-          normalization_version: 3
+          normalization_version: 3,
+          current: true
         }
       }
 
@@ -393,7 +395,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.LoaderTest do
           content_hash: String.duplicate("a", 64),
           normalization_version: 3,
           projection_digest: String.duplicate("b", 64),
-          ordinal: 7
+          ordinal: 7,
+          current: true
         }
       }
 

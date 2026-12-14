@@ -69,8 +69,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   alias ServiceRadar.Inventory.AdvisoryFeeds.OrdinalSet
   alias ServiceRadar.Repo
 
-  require Logger
-
   @default_chunk_size 2_000
   # Each coordinate row is 17 bind params. The binding limit is NOT the
   # constraint that matters: 2_000 rows is ~34k params, which fits Postgrex's
@@ -338,7 +336,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
 
   # Splits a chunk into `{record, ordinal}` pairs that are skipped and records
   # that are written. A skipped record still has to be observed, so it needs the
-  # ordinal of its current row. State read by `existing_comparison_state/2` or
+  # ordinal of its stored row, current or not: finalization promotes an observed
+  # row that is not current. State read by `existing_comparison_state/2` or
   # `existing_comparison_table/2` carries it; for state that does not (a
   # caller-supplied map, or a row not yet numbered by the backfill), the ordinal is
   # read from the current row. A record that matches the comparison state but
@@ -463,7 +462,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
             content_hash: String.t() | nil,
             normalization_version: integer() | nil,
             projection_digest: String.t() | nil,
-            ordinal: pos_integer() | nil
+            ordinal: pos_integer() | nil,
+            current: boolean()
           }
         }
   def existing_comparison_state(provider, feed_key) do
@@ -502,10 +502,13 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
     ArgumentError -> :ok
   end
 
-  @doc "Number of entries in comparison state, whether a map or a table."
-  @spec comparison_state_size(map() | :ets.tid()) :: non_neg_integer()
-  def comparison_state_size(state) when is_map(state), do: map_size(state)
-  def comparison_state_size(table), do: :ets.info(table, :size)
+  @doc "Number of current advisories in comparison state, whether a map or a table."
+  @spec live_count(map() | :ets.tid()) :: non_neg_integer()
+  def live_count(state) do
+    fold_stored_states(state, 0, fn entry, count ->
+      if entry.current, do: count + 1, else: count
+    end)
+  end
 
   defp comparison_rows(provider, feed_key) do
     # `modified_at` is a `timestamp without time zone` column and this is a
@@ -515,24 +518,30 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
     # topology_graph/canonical_rebuild.ex:139-147. Without this cast the guard
     # compares a NaiveDateTime to a DateTime, silently returns false for every
     # record, and the whole corpus is rewritten every run.
+    #
+    # Rows that are not current are included. A chunk commits an advisory with
+    # all its children, so a row left by a run that never finished is complete
+    # and the next run continues from it. Reading only current rows made a feed
+    # whose first load outlasts the job timeout start over on every attempt.
     query =
       from(a in "vulnerability_advisories",
-        where: a.provider == ^provider and a.feed_key == ^feed_key and a.current == true,
+        where: a.provider == ^provider and a.feed_key == ^feed_key,
         select:
           {a.source_object_id, type(a.modified_at, :utc_datetime_usec), a.content_hash,
-           a.metadata, a.ordinal}
+           a.metadata, a.ordinal, a.current}
       )
 
     query
     |> Repo.all(prefix: @schema)
-    |> Enum.map(fn {source_object_id, modified_at, content_hash, metadata, ordinal} ->
+    |> Enum.map(fn {source_object_id, modified_at, content_hash, metadata, ordinal, current} ->
       {source_object_id,
        %{
          modified_at: modified_at,
          content_hash: content_hash,
          normalization_version: metadata_normalization_version(metadata),
          projection_digest: metadata_projection_digest(metadata),
-         ordinal: ordinal
+         ordinal: ordinal,
+         current: current
        }}
     end)
   end
@@ -544,7 +553,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
             content_hash: String.t() | nil,
             normalization_version: integer() | nil,
             projection_digest: String.t() | nil,
-            ordinal: pos_integer() | nil
+            ordinal: pos_integer() | nil,
+            current: boolean()
           }
         }
   def existing_advisory_state(provider, feed_key),
@@ -557,6 +567,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   def existing_modified_at(provider, feed_key) do
     provider
     |> existing_comparison_state(feed_key)
+    |> Enum.filter(fn {_source_object_id, state} -> state.current end)
     |> Map.new(fn {source_object_id, state} -> {source_object_id, state.modified_at} end)
   end
 
@@ -618,7 +629,9 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
     comparison = comparison_for_feed(feed_key)
 
     fold_stored_states(existing_state, 0, fn state, count ->
-      if comparable_state?(comparison, state, normalization_version), do: count + 1, else: count
+      if state.current and comparable_state?(comparison, state, normalization_version),
+        do: count + 1,
+        else: count
     end)
   end
 
@@ -723,7 +736,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
       content_hash: get(value, :content_hash),
       normalization_version: get(value, :normalization_version),
       projection_digest: get(value, :projection_digest),
-      ordinal: get(value, :ordinal)
+      ordinal: get(value, :ordinal),
+      current: get(value, :current) != false
     }
   end
 
@@ -735,7 +749,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
       content_hash: nil,
       normalization_version: nil,
       projection_digest: nil,
-      ordinal: nil
+      ordinal: nil,
+      current: true
     }
   end
 
@@ -831,45 +846,39 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
     feed_key = Keyword.fetch!(opts, :feed_key)
     timeout_ms = Keyword.get(opts, :timeout_ms, @default_finalize_timeout_ms)
 
-    promote_generation(provider, feed_key, generation, timeout_ms)
+    provider
+    |> ordinals_where(feed_key, false, &OrdinalSet.member?(seen, &1))
+    |> Enum.chunk_every(@finalize_batch_size)
+    |> Enum.each(&promote_batch(&1, provider, feed_key, timeout_ms))
+
     withdraw_unnumbered(provider, feed_key, generation, timeout_ms)
 
     provider
-    |> unobserved_current_ordinals(feed_key, seen)
+    |> ordinals_where(feed_key, true, &(not OrdinalSet.member?(seen, &1)))
     |> Enum.chunk_every(@finalize_batch_size)
     |> Enum.each(&withdraw_batch(&1, provider, feed_key, generation, timeout_ms))
   end
 
-  defp promote_generation(provider, feed_key, generation, timeout_ms) do
-    %{num_rows: promoted} =
-      bounded_statement(
-        """
-        UPDATE platform.vulnerability_advisories
-        SET current = TRUE
-        WHERE id IN (
-          SELECT id
-          FROM platform.vulnerability_advisories
-          WHERE provider = $1
-            AND feed_key = $2
-            AND generation = $3
-            AND current = FALSE
-          LIMIT $4
-        )
-        """,
-        [provider, feed_key, generation, @finalize_batch_size],
-        timeout_ms
-      )
-
-    if promoted > 0 do
-      promote_generation(provider, feed_key, generation, timeout_ms)
-    else
-      :ok
-    end
+  # Promotes every observed row: the ones this run wrote and the unchanged ones
+  # that an unfinished run left, or an earlier run withdrew.
+  defp promote_batch(ordinals, provider, feed_key, timeout_ms) do
+    bounded_statement(
+      """
+      UPDATE platform.vulnerability_advisories
+      SET current = TRUE
+      WHERE provider = $1
+        AND feed_key = $2
+        AND ordinal = ANY($3::bigint[])
+        AND current = FALSE
+      """,
+      [provider, feed_key, ordinals],
+      timeout_ms
+    )
   end
 
-  # The withdrawal set is computed in full before any of it is applied. Current
-  # ordinals are read in keyset pages so neither side holds the corpus as rows.
-  defp unobserved_current_ordinals(provider, feed_key, seen) do
+  # Each set is computed in full before any of it is applied. Ordinals are read
+  # in keyset pages so neither side holds the corpus as rows.
+  defp ordinals_where(provider, feed_key, current?, keep?) do
     0
     |> Stream.unfold(fn
       :done ->
@@ -880,8 +889,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
           Repo.all(
             from(a in "vulnerability_advisories",
               where:
-                a.provider == ^provider and a.feed_key == ^feed_key and a.current == true and
-                  a.ordinal > ^after_ordinal,
+                a.provider == ^provider and a.feed_key == ^feed_key and
+                  a.current == ^current? and a.ordinal > ^after_ordinal,
               order_by: a.ordinal,
               limit: ^@current_ordinal_page_size,
               select: a.ordinal
@@ -890,7 +899,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
           )
 
         next = if length(page) < @current_ordinal_page_size, do: :done, else: List.last(page)
-        {Enum.reject(page, &OrdinalSet.member?(seen, &1)), next}
+        {Enum.filter(page, keep?), next}
     end)
     |> Enum.concat()
   end
@@ -958,80 +967,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
       )
 
     result
-  end
-
-  @doc "Delete advisories (cascade coordinates) older than the kept generation."
-  @spec reap_old_generations(String.t(), String.t(), integer()) :: :ok
-  def reap_old_generations(provider, feed_key, current_generation) do
-    keep = current_generation - 1
-
-    # Bind archive and delete to one locked set in one statement. Re-evaluating
-    # the dynamic `current = FALSE` predicate in a later DELETE can otherwise
-    # include an advisory demoted after the history copy and cascade-delete its
-    # assertions without provenance.
-    %{rows: [[count]]} =
-      Repo.query!(
-        """
-        WITH reaped AS MATERIALIZED (
-          SELECT advisory.id
-          FROM platform.vulnerability_advisories AS advisory
-          WHERE advisory.provider = $1
-            AND advisory.feed_key = $2
-            AND advisory.generation < $3
-            AND advisory.current = FALSE
-          ORDER BY advisory.id
-          FOR UPDATE
-        ), archived AS (
-          INSERT INTO platform.advisory_package_assertion_history (
-            assertion_key,
-            advisory_ref,
-            provider,
-            feed_key,
-            generation,
-            cve_id,
-            authority,
-            source_kind,
-            source_timestamp,
-            disposition,
-            statement_fingerprint,
-            snapshot,
-            recorded_at
-          )
-          SELECT
-            assertion.assertion_key,
-            assertion.advisory_ref,
-            assertion.provider,
-            assertion.feed_key,
-            assertion.generation,
-            assertion.cve_id,
-            assertion.authority,
-            assertion.source_kind,
-            assertion.source_timestamp,
-            assertion.disposition,
-            assertion.statement_fingerprint,
-            #{assertion_snapshot_sql()},
-            assertion.updated_at
-          FROM platform.advisory_package_assertions AS assertion
-          INNER JOIN reaped ON reaped.id = assertion.advisory_ref
-          ON CONFLICT (assertion_key, generation, content_sha256) DO NOTHING
-          RETURNING 1
-        ), archive_barrier AS (
-          SELECT count(*) AS archived_count FROM archived
-        ), deleted AS (
-          DELETE FROM platform.vulnerability_advisories AS advisory
-          USING reaped, archive_barrier
-          WHERE advisory.id = reaped.id
-          RETURNING advisory.id
-        )
-        SELECT count(*)::bigint FROM deleted
-        """,
-        [provider, feed_key, keep]
-      )
-
-    if count > 0,
-      do: Logger.warning("advisory_feeds: reaping #{count} demoted #{feed_key} advisories")
-
-    :ok
   end
 
   # One transaction per chunk, never one per run: an advisory row commits with
@@ -1159,8 +1094,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
         end
       end)
 
-    archive_stored_assertions(advisory_refs)
-    archive_assertions(assertion_rows)
+    # A trigger on the assertions table copies each version that this replaces
+    # or removes into advisory_package_assertion_history.
     assertions_upserted = insert_assertions(assertion_rows)
 
     reap_stale_assertions(advisory_refs, generation)
@@ -1198,162 +1133,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
 
     Enum.map(numbered, & &1.ordinal) ++ assigned
   end
-
-  # History is deliberately append-only and separate from the authoritative
-  # current assertion table. This preserves superseded distro statements for
-  # provenance without allowing them to participate in matcher reads.
-  defp archive_assertions(rows) do
-    rows
-    |> Enum.map(&assertion_history_row/1)
-    |> Enum.chunk_every(@max_assertion_insert)
-    |> Enum.each(fn batch ->
-      Repo.insert_all("advisory_package_assertion_history", batch,
-        prefix: @schema,
-        on_conflict: :nothing,
-        conflict_target: [:assertion_key, :generation, :content_sha256],
-        returning: false
-      )
-    end)
-
-    :ok
-  end
-
-  defp archive_stored_assertions([]), do: :ok
-
-  defp archive_stored_assertions(advisory_refs) do
-    # A changed advisory may shrink from a historically enormous product set to
-    # one small incoming row. Archive the old side in Postgres so loader memory
-    # remains bounded by the incoming chunk, not by prior corpus size.
-    Repo.query!(
-      """
-      INSERT INTO platform.advisory_package_assertion_history (
-        assertion_key,
-        advisory_ref,
-        provider,
-        feed_key,
-        generation,
-        cve_id,
-        authority,
-        source_kind,
-        source_timestamp,
-        disposition,
-        statement_fingerprint,
-        snapshot,
-        recorded_at
-      )
-      SELECT
-        assertion.assertion_key,
-        assertion.advisory_ref,
-        assertion.provider,
-        assertion.feed_key,
-        assertion.generation,
-        assertion.cve_id,
-        assertion.authority,
-        assertion.source_kind,
-        assertion.source_timestamp,
-        assertion.disposition,
-        assertion.statement_fingerprint,
-        #{assertion_snapshot_sql()},
-        assertion.updated_at
-      FROM platform.advisory_package_assertions AS assertion
-      WHERE assertion.advisory_ref = ANY($1::uuid[])
-      ON CONFLICT (assertion_key, generation, content_sha256) DO NOTHING
-      """,
-      [advisory_refs]
-    )
-
-    :ok
-  end
-
-  defp assertion_snapshot_sql do
-    """
-    jsonb_build_object(
-      'assertion_key', assertion.assertion_key,
-      'advisory_ref', assertion.advisory_ref,
-      'provider', assertion.provider,
-      'feed_key', assertion.feed_key,
-      'generation', assertion.generation,
-      'cve_id', assertion.cve_id,
-      'authority', assertion.authority,
-      'source_kind', assertion.source_kind,
-      'source_timestamp', CASE
-        WHEN assertion.source_timestamp IS NULL THEN NULL
-        ELSE to_char(assertion.source_timestamp, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-      END,
-      'assertion_shape', assertion.assertion_shape,
-      'product_set_ref', assertion.product_set_ref,
-      'statement_fingerprint', assertion.statement_fingerprint,
-      'package_type', assertion.package_type,
-      'namespace', assertion.namespace,
-      'release', assertion.release,
-      'release_channel', assertion.release_channel,
-      'product_scope', assertion.product_scope,
-      'source_package', assertion.source_package,
-      'binary_package', assertion.binary_package,
-      'architecture', assertion.architecture,
-      'version_scheme', assertion.version_scheme,
-      'disposition', assertion.disposition,
-      'introduced_version', assertion.introduced_version,
-      'fixed_version', assertion.fixed_version,
-      'affected_versions', assertion.affected_versions,
-      'package_purl', assertion.package_purl,
-      'justification', assertion.justification,
-      'status_text', assertion.status_text,
-      'action_text', assertion.action_text,
-      'validation', assertion.validation,
-      'raw', assertion.raw,
-      'metadata', assertion.metadata,
-      'inserted_at', to_char(assertion.inserted_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-      'updated_at', to_char(assertion.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-    )
-    """
-  end
-
-  defp assertion_history_row(row) do
-    snapshot =
-      row
-      |> Map.update!(:advisory_ref, &json_safe_uuid/1)
-      |> Map.update!(:product_set_ref, &json_safe_uuid/1)
-      |> json_safe_assertion_snapshot()
-
-    %{
-      assertion_key: row.assertion_key,
-      advisory_ref: row.advisory_ref,
-      provider: row.provider,
-      feed_key: row.feed_key,
-      generation: row.generation,
-      cve_id: row.cve_id,
-      authority: row.authority,
-      source_kind: row.source_kind,
-      source_timestamp: row.source_timestamp,
-      disposition: row.disposition,
-      statement_fingerprint: row.statement_fingerprint,
-      snapshot: snapshot,
-      recorded_at: row.updated_at
-    }
-  end
-
-  defp json_safe_assertion_snapshot(%DateTime{} = datetime) do
-    datetime
-    |> DateTime.shift_zone!("Etc/UTC")
-    |> Map.update!(:microsecond, fn {microsecond, _precision} -> {microsecond, 6} end)
-    |> DateTime.to_iso8601()
-  end
-
-  defp json_safe_assertion_snapshot(%NaiveDateTime{} = datetime),
-    do: datetime |> DateTime.from_naive!("Etc/UTC") |> json_safe_assertion_snapshot()
-
-  defp json_safe_assertion_snapshot(value) when is_map(value) do
-    Map.new(value, fn {key, item} -> {key, json_safe_assertion_snapshot(item)} end)
-  end
-
-  defp json_safe_assertion_snapshot(value) when is_list(value),
-    do: Enum.map(value, &json_safe_assertion_snapshot/1)
-
-  defp json_safe_assertion_snapshot(value), do: value
-
-  defp json_safe_uuid(<<_::128>> = uuid), do: load_uuid!(uuid)
-  defp json_safe_uuid(uuid), do: uuid
 
   defp insert_product_definitions(records, now) do
     product_rows =
