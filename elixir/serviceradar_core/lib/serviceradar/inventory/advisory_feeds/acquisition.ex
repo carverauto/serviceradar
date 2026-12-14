@@ -12,7 +12,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
     verified.
   * **CISA** is a single public JSON streamed to disk.
 
-  Every download (CISA, presigned VulnCheck, and the Ubuntu OSV/VEX pair) uses
+  Every download (CISA, presigned VulnCheck, the Ubuntu OSV/VEX pair, and
+  distribution security exports) uses
   `ServiceRadar.HTTP.EgressClient`; see its module documentation for the
   streaming and CONNECT-proxy contract.
   All downloads stream to a file - the archive is never held whole in memory.

@@ -306,7 +306,7 @@ writes one stable device/package/CVE assessment with:
 
 Matching is incremental. A run every five minutes evaluates only the devices
 whose current packages changed and the devices that changed advisories can
-reach (by package URL, name, CPE vendor and product, or distro source package,
+reach (by package URL, name, CPE vendor and product, or distro package,
 or because the device already has a finding for the CVE). A full pass over
 every device runs daily and whenever the feed configuration or a feed's
 freshness changes. A device's latest matcher evaluation, and so the `last_seen_at`

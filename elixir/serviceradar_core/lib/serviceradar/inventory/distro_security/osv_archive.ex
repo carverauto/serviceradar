@@ -106,7 +106,8 @@ defmodule ServiceRadar.Inventory.DistroSecurity.OsvArchive do
   end
 
   defp listed(%{"package" => %{"ecosystem" => ecosystem}}, namespace, _id)
-       when is_binary(ecosystem), do: Releases.listed(namespace, ecosystem)
+       when is_binary(ecosystem),
+       do: Releases.listed(namespace, ecosystem)
 
   defp listed(%{}, _namespace, _id), do: nil
   defp listed(_affected, _namespace, id), do: throw({:invalid_export, {:affected, id}})

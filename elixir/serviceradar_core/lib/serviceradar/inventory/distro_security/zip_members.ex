@@ -72,8 +72,7 @@ defmodule ServiceRadar.Inventory.DistroSecurity.ZipMembers do
     end
   end
 
-  defp checksum(flags, crc, _file, _offset) when (flags &&& @data_descriptor) == 0,
-    do: {:ok, crc}
+  defp checksum(flags, crc, _file, _offset) when (flags &&& @data_descriptor) == 0, do: {:ok, crc}
 
   defp checksum(_flags, _crc, file, offset) do
     case :file.pread(file, offset, 8) do
