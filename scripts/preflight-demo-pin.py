@@ -6,7 +6,8 @@ Validates a candidate pin PR against:
 2. Agreement between the reviewed commit's chart default (`values.yaml`) and its
    newest Ecto migration (`elixir/serviceradar_core/priv/repo/migrations/`).
 3. Unmodified `Chart.yaml`, `values.yaml`, `global.imageTag`, and unrelated
-   Argo parameters compared to the deployment branch.
+   Argo parameters compared to the deployment branch, with no Argo source keys
+   outside `helm.parameters`.
 4. The deployment branch's effective `core.migrations.expectedVersion` guard
    (existing `.argocd-source-serviceradar-demo-prod.yaml` parameter if present,
    otherwise the deployment branch's chart default).
@@ -14,7 +15,8 @@ Validates a candidate pin PR against:
      must add or raise `core.migrations.expectedVersion` (with
      `forcestring: true`) to match, and pin `image.digests.core` to the
      promoted digest.
-   - If the effective guard matches, it must remain unchanged.
+   - If the effective guard matches, it must remain unchanged (neither adding
+     a redundant pin nor clearing an existing pin).
    - Downgrades (effective guard newer than the reviewed schema version, or
      lowering/clearing the guard) are always rejected.
 5. Protected digest parity between every changed or required `image.digests.*`
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Sequence
 import json
 import os
 from pathlib import Path
@@ -432,7 +435,7 @@ def run_preflight(
     base_source: TreeSource,
     pr_source: TreeSource,
     expected_commit: str | None = None,
-    require_services: list[str] = (),
+    require_services: Sequence[str] = (),
     helm_binary: str | None = None,
 ) -> dict[str, Any]:
     receipt_sha, receipt_digests = parse_promotion_receipt(
