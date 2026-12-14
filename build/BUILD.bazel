@@ -152,6 +152,7 @@ exports_files([
     "alert_evaluation_schema.exs",
     "world_snapshots.exs",
     "format_generated_elixir.exs",
+    "stable_snapshot_hash.exs",
     "benchmark_runner.py",
     "elixir_test_config_loader.exs",
     "integration_shards.bzl",
