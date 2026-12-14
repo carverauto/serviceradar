@@ -1026,6 +1026,8 @@ const flowRoutes = [
   // Rises 0.4 grid steps per tile: flat left of the seam once rounded, not right of it.
   {name: "shallow diagonal", zoom: 6, route: throughSeam(256, 32 * 0.4 * gridStep)},
   {name: "45 degree", zoom: 6, route: throughSeam(200, 200)},
+  {name: "38 degree", zoom: 6, route: throughSeam(200, 156)},
+  {name: "steep diagonal", zoom: 6, route: throughSeam(120, 240)},
   {name: "16-pixel", zoom: 2, route: throughSeam(2, 0), short: true},
 ]
 
@@ -1086,9 +1088,9 @@ async function stopFlow(page, route, reverse) {
   return quiet
 }
 
-// Light-weighted centers of the separate packets in a background-free profile.
-function packetCenters(profile) {
-  const centers = []
+// The separate packets in a background-free profile, by light-weighted center.
+function packetsIn(profile) {
+  const packets = []
   let light = 0, moment = 0, gap = 0
   for (let index = 0; index <= profile.length; index += 1) {
     const value = index < profile.length && profile[index] > 30 ? profile[index] : 0
@@ -1096,11 +1098,63 @@ function packetCenters(profile) {
     moment += value * (index - FLOW_REACH)
     gap = value > 0 ? 0 : gap + 1
     if (light > 0 && (gap > 2 || index === profile.length)) {
-      centers.push(moment / light)
+      packets.push({center: moment / light, light})
       light = moment = 0
     }
   }
-  return centers
+  return packets
+}
+
+const withoutBackground = (samples, quiet) =>
+  samples.map(profile => profile.map((value, index) => Math.max(0, value - quiet[index])))
+
+// Every packet must continue downstream in the next sample, at one shared
+// speed, and packets must cross the camera target.
+function expectPacketsCrossTarget(samples) {
+  const frames = samples.map(profile => packetsIn(profile).map(({center}) => center))
+  const steps = []
+  let crossings = 0
+  for (let index = 1; index < frames.length; index += 1) {
+    for (const center of frames[index - 1].filter(center => Math.abs(center) < FLOW_REACH - 40)) {
+      // Packets are tens of pixels apart and travel only a few between
+      // samples, so the same packet is the next one just downstream.
+      const next = frames[index].find(candidate => candidate > center + 2 && candidate < center + 25)
+      expect(next, `packet at ${center} continues after sample ${index}`).toBeDefined()
+      steps.push(next - center)
+      if (center < 0 && next >= 0) crossings += 1
+    }
+  }
+  expect(crossings).toBeGreaterThanOrEqual(2)
+  expect(Math.max(...steps) - Math.min(...steps)).toBeLessThan(4)
+}
+
+// Packets overlap on a link this short, so they cannot be followed one by one.
+// Both tiles stay lit, and brightness changes just upstream of the seam repeat
+// downstream once packets arrive: the harness lane covers 0.078 of its route per
+// second, so 5 of these 16 pixels take 4 one-second samples.
+function expectShortLinkFlows(samples) {
+  const light = values => values.reduce((sum, value) => sum + value, 0)
+  for (const profile of samples) {
+    expect(light(profile.slice(FLOW_REACH - 8, FLOW_REACH))).toBeGreaterThan(100)
+    expect(light(profile.slice(FLOW_REACH + 1, FLOW_REACH + 9))).toBeGreaterThan(100)
+  }
+  const distance = 5, delay = 4
+  const changesAt = position => {
+    const series = samples.map(profile => profile[FLOW_REACH + position])
+    const mean = light(series) / series.length
+    return series.map(value => value - mean)
+  }
+  let downstream = 0, upstream = 0, power = 0
+  for (let position = -distance; position < 0; position += 1) {
+    const before = changesAt(position), after = changesAt(position + distance)
+    for (let index = delay; index < samples.length; index += 1) {
+      downstream += before[index - delay] * after[index]
+      upstream += after[index - delay] * before[index]
+      power += (before[index] ** 2 + after[index] ** 2) / 2
+    }
+  }
+  expect(downstream / power).toBeGreaterThan(0.6)
+  expect(upstream / power).toBeLessThan(0.3)
 }
 
 // Real rendering/picking contract. RBE uses WebGPU on SwiftShader; the same
@@ -1114,43 +1168,39 @@ for (const deviceScaleFactor of [1, 2]) {
         test(`measured packets cross a tile seam on a ${name} route, ${reverse ? "reverse" : "forward"}`, async ({page}) => {
           await openFlowRoute(page, {...route, reverse}, SEAM, zoom)
           const samples = []
-          for (let step = 0; step < 12; step += 1) samples.push(await flowProfile(page, route, reverse, 5 + step * 0.2))
-          const quiet = await stopFlow(page, route, reverse)
-          const lit = samples.map(profile => profile.map((value, index) => Math.max(0, value - quiet[index])))
-          if (short) {
-            for (const profile of lit) {
-              const light = values => values.reduce((sum, value) => sum + value, 0)
-              expect(light(profile.slice(FLOW_REACH - 8, FLOW_REACH))).toBeGreaterThan(100)
-              expect(light(profile.slice(FLOW_REACH + 1, FLOW_REACH + 9))).toBeGreaterThan(100)
-            }
-            return
+          for (let step = 0; step < (short ? 40 : 12); step += 1) {
+            samples.push(await flowProfile(page, route, reverse, 5 + step * (short ? 1 : 0.2)))
           }
-          const frames = lit.map(packetCenters)
-          const steps = []
-          let crossings = 0
-          for (let index = 1; index < frames.length; index += 1) {
-            for (const center of frames[index - 1].filter(center => Math.abs(center) < FLOW_REACH - 40)) {
-              // Packets are tens of pixels apart and travel only a few between
-              // samples, so the same packet is the next one just downstream.
-              const next = frames[index].find(candidate => candidate > center + 2 && candidate < center + 25)
-              expect(next, `packet at ${center} continues after sample ${index}`).toBeDefined()
-              steps.push(next - center)
-              if (center < 0 && next >= 0) crossings += 1
-            }
-          }
-          expect(crossings).toBeGreaterThanOrEqual(2)
-          expect(Math.max(...steps) - Math.min(...steps)).toBeLessThan(4)
+          const lit = withoutBackground(samples, await stopFlow(page, route, reverse))
+          if (short) expectShortLinkFlows(lit)
+          else expectPacketsCrossTarget(lit)
         })
       }
     }
 
     test("measured packets leave a true route endpoint at deep zoom", async ({page}) => {
       const route = {from: [0, 256.03125], to: [512, 256.03125]}
+      const sample = async (count, interval) => {
+        const samples = []
+        for (let step = 0; step < count; step += 1) samples.push(await flowProfile(page, route, false, 5 + step * interval))
+        return withoutBackground(samples, await stopFlow(page, route, false))
+      }
       await openFlowRoute(page, route, [2 ** -3, 256.03125], 12)
-      const first = await flowProfile(page, route, false, 5)
-      const second = await flowProfile(page, route, false, 5.2)
-      expect(second).not.toEqual(first)
-      await stopFlow(page, route, false)
+      expectPacketsCrossTarget(await sample(12, 0.2))
+
+      await openFlowRoute(page, route, [0, 256.03125], 12)
+      const frames = (await sample(40, 0.03)).map(packetsIn)
+      let departures = 0
+      for (let index = 10; index < frames.length; index += 1) {
+        for (const packet of frames[index - 10].filter(({center}) => center < 6)) {
+          expect(packet.center).toBeGreaterThan(-3)
+          const later = frames[index].find(({center}) => center > packet.center + 15 && center < packet.center + 35)
+          expect(later, `packet at ${packet.center} leaves the endpoint after sample ${index}`).toBeDefined()
+          expect(packet.light).toBeLessThan(later.light / 2)
+          departures += 1
+        }
+      }
+      expect(departures).toBeGreaterThan(0)
     })
 
     test("retains label buffers until queued GPU work is submitted", async ({page}) => {

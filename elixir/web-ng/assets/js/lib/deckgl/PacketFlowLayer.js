@@ -109,6 +109,10 @@ const MAGENTA_BIAS_MIN: f32 = ${wgslFloat(PACKET_FLOW_STYLE.magentaBiasMin)};
 const MAGENTA_BIAS_MAX: f32 = ${wgslFloat(PACKET_FLOW_STYLE.magentaBiasMax)};
 const MIN_ALPHA: f32 = ${wgslFloat(PACKET_FLOW_STYLE.minAlpha)};
 const REVERSE_LANE_EDGE_OFFSET: i32 = ${REVERSE_LANE_EDGE_OFFSET};
+// Each tile tests its own quantized span, so both cutoffs avoid ratios that real
+// routes share: a 45 degree slope, and power-of-two tile lengths.
+const LONG_ROUTE_PERIODS: f32 = 0.9;
+const STEEP_SLOPE_SQUARED: f32 = 1.5;
 
 struct Attributes {
   @builtin(vertex_index) vertexIndex: u32,
@@ -191,21 +195,13 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   var progress = fract(seed + packetFlow.time * speed);
   var localProgress = (progress - interval.x) / (interval.y - interval.x);
   var fadeWidth = 0.18;
-  var visibility = 1.0;
   if (packetFlow.periodsPerUnit > 0.0 && (interval.x > 0.0 || interval.y < 1.0)) {
-    // Neighboring tiles see slightly different quantized spans. Each particle
-    // picks its placement at its own threshold and is transparent there, so a
-    // rounding difference never moves a visible packet at a shared portal.
-    let threshold = fract(f32(j) * 0.618034);
     let routePeriods = length(span) * packetFlow.periodsPerUnit / (interval.y - interval.x);
-    let routeMargin = routePeriods - mix(0.5, 1.0, threshold);
-    visibility = smoothstep(0.0, 0.02, abs(routeMargin));
-    if (routeMargin > 0.0) {
-      // Long routes repeat along one absolute world axis. One period spans two
-      // tile widths, so any clipped segment fits within it.
-      let axisMargin = span.x * span.x / dot(span, span) - mix(0.35, 0.65, threshold);
-      visibility *= smoothstep(0.0, 0.02, abs(axisMargin));
-      let axis = select(vec2<f32>(0.0, sign(span.y)), vec2<f32>(sign(span.x), 0.0), axisMargin > 0.0);
+    if (routePeriods > LONG_ROUTE_PERIODS) {
+      // Long routes repeat along one absolute world axis, the same for the whole
+      // lane. One period spans two tile widths, so any clipped segment fits within it.
+      let steep = span.y * span.y > STEEP_SLOPE_SQUARED * span.x * span.x;
+      let axis = select(vec2<f32>(sign(span.x), 0.0), vec2<f32>(0.0, sign(span.y)), steep);
       let periodStart = fract(dot(fromPosition * packetFlow.periodsPerUnit, axis));
       let periodLength = dot(span * packetFlow.periodsPerUnit, axis);
       let laneCount = select(abCount, baCount, reverse);
@@ -213,8 +209,8 @@ fn vertexMain(attributes: Attributes) -> Varyings {
       let phase = (f32(j) + offset) / laneCount + fract(packetFlow.time * laneSpeed);
       localProgress = fract(phase - periodStart) / periodLength;
       progress = mix(interval.x, interval.y, localProgress);
-      // Cap the fade in tile pixels, and fade only at true route endpoints.
-      fadeWidth = min(fadeWidth, (14.0 / 1024.0) / routePeriods);
+      // Fade over a fixed number of tile pixels, and only at true route endpoints.
+      fadeWidth = (14.0 / 1024.0) / routePeriods;
     }
   }
   if (localProgress < 0.0 || localProgress >= 1.0) {
@@ -239,7 +235,7 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   varyings.corner = corner;
   // Fade out near both endpoints so node areas stay clean.
   let fade = smoothstep(0.0, fadeWidth, progress) * smoothstep(0.0, fadeWidth, 1.0 - progress);
-  varyings.color = vec4<f32>(tint, baseAlpha * fade * visibility);
+  varyings.color = vec4<f32>(tint, baseAlpha * fade);
   return varyings;
 }
 
