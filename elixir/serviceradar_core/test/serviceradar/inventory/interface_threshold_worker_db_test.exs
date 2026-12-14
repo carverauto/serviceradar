@@ -117,6 +117,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     )
 
     port = "#{device_id}:#{@if_index}"
+    insert_device!(device_id)
 
     Interface
     |> Ash.Changeset.for_create(
@@ -170,6 +171,8 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
           "ifInErrors" => %{"comparison" => %{"op" => "gt"}, "value" => 500}
         }
       }
+
+      insert_device!(key.device_id)
 
       Interface
       |> Ash.Changeset.for_create(
@@ -698,19 +701,19 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     )
   end
 
-  defp insert_speed!(device_id, speed_bps) do
-    now = NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
-    octet = :erlang.phash2(device_id, 254) + 1
-
+  defp insert_device!(device_id) do
     Repo.query!(
       """
-      INSERT INTO platform.ocsf_devices
-        (uid, ip, type_id, first_seen_time, last_seen_time)
-      VALUES ($1, $2, 0, $3, $3)
+      INSERT INTO platform.ocsf_devices (uid)
+      VALUES ($1)
       ON CONFLICT (uid) DO NOTHING
       """,
-      [device_id, "203.0.113.#{octet}", now]
+      [device_id]
     )
+  end
+
+  defp insert_speed!(device_id, speed_bps) do
+    insert_device!(device_id)
 
     Repo.query!(
       """

@@ -38956,6 +38956,21 @@
                             ],
                             "description": "Selected interface metrics to collect"
                           },
+                          "sysmon_metrics_selected": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "description": "Sysmon counters charted for an agent-reported port. Unset inherits the stored\nmetrics selection; an empty list hides the charts. Never changes SNMP polling.\n",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Sysmon counters charted for an agent-reported port. Unset inherits the stored\nmetrics selection; an empty list hides the charts. Never changes SNMP polling.\n"
+                          },
                           "tags": {
                             "anyOf": [
                               {
@@ -46084,6 +46099,21 @@
                               }
                             ],
                             "description": "Selected interface metrics to collect"
+                          },
+                          "sysmon_metrics_selected": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "description": "Sysmon counters charted for an agent-reported port. Unset inherits the stored\nmetrics selection; an empty list hides the charts. Never changes SNMP polling.\n",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Sysmon counters charted for an agent-reported port. Unset inherits the stored\nmetrics selection; an empty list hides the charts. Never changes SNMP polling.\n"
                           },
                           "tags": {
                             "anyOf": [
