@@ -141,7 +141,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         end
       end
 
-    with {:ok, %{agent_id: agent_id}} <- with_result, do: store_running_kernel(payload, agent_id)
+    case with_result do
+      {:ok, %{duplicate_scan?: true}} -> :ok
+      {:ok, %{agent_id: agent_id}} -> store_running_kernel(payload, agent_id)
+      _not_ingested -> :ok
+    end
 
     normalize_short_circuit_result(with_result)
   end
@@ -153,32 +157,21 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   defp store_running_kernel(payload, agent_id) do
     case payload |> Payload.metadata() |> Payload.value(:running_kernel) do
       release when is_binary(release) ->
-        reported_at = payload |> scan_time(DateTime.utc_now()) |> DateTime.to_naive()
-
         Repo.query!(
           """
           UPDATE platform.endpoint_inventory_scans
           SET metadata =
-                COALESCE(metadata, '{}'::jsonb) ||
-                jsonb_build_object('running_kernel', $2::text, 'running_kernel_at', $3::timestamp),
+                COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('running_kernel', $2::text),
               updated_at = now() AT TIME ZONE 'utc'
           WHERE agent_id = $1 AND current
             AND (metadata ->> 'running_kernel') IS DISTINCT FROM $2::text
-            AND ($3::timestamp <
-                  GREATEST(last_scan_at, (metadata ->> 'running_kernel_at')::timestamp)) IS NOT TRUE
           """,
-          [agent_id, release, reported_at]
+          [agent_id, release]
         )
 
       _not_reported ->
         :ok
     end
-  end
-
-  defp scan_time(payload, now) do
-    Payload.datetime_value(payload, :last_scan_at) ||
-      Payload.datetime_value(payload, :scanned_at) ||
-      now
   end
 
   defp maybe_short_circuit_hash_noop(context) do
@@ -428,7 +421,12 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   defp maybe_short_circuit_noop(payload, agent_id, scan_id) do
     cond do
       scan = existing_short_circuit_scan(payload, agent_id, scan_id) ->
-        {:ok, emit_short_circuit_result(scan, agent_id, scan_id, short_circuit_reason(payload))}
+        duplicate? = EndpointInventoryPackageSet.scan_state(payload) != "unchanged"
+
+        {:ok,
+         scan
+         |> emit_short_circuit_result(agent_id, scan_id, short_circuit_reason(payload))
+         |> Map.put(:duplicate_scan?, duplicate?)}
 
       upload_already_acknowledged?(payload) ->
         short_circuit_acknowledged_unchanged(payload, agent_id, scan_id)
@@ -499,7 +497,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp normalize_short_circuit_result({:ok, %{short_circuited?: true} = result}) do
-    {:ok, Map.delete(result, :short_circuited?)}
+    {:ok, Map.drop(result, [:short_circuited?, :duplicate_scan?])}
   end
 
   defp normalize_short_circuit_result(other), do: other
@@ -636,7 +634,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
        reconcile_floor_max_age_days:
          Keyword.get(opts, :reconcile_floor_max_age_days, @default_reconcile_floor_max_age_days),
        before_hash_freshness_touch: Keyword.get(opts, :before_hash_freshness_touch),
-       last_scan_at: scan_time(payload, now),
+       last_scan_at:
+         Payload.datetime_value(payload, :last_scan_at) ||
+           Payload.datetime_value(payload, :scanned_at) ||
+           now,
        last_successful_scan_at: EndpointInventoryPackageSet.successful_scan_time(payload, now),
        ingested_at: now,
        now: now,

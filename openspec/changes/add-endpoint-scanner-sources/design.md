@@ -44,8 +44,10 @@ not installed by a package only when all file lists could be read.
 The running kernel is not a package: it changes on a restart without a change of
 any package. It is the field `running_kernel` in the metadata of every report, also
 of one that says nothing changed. Core writes it into the metadata of the current
-scan, unless a later report has already done so: a report can be delivered again.
-An empty text means that the host is a container.
+scan, but not from a full scan that is already stored and is delivered again. An
+unchanged report that is delivered twice may bring back the earlier kernel until
+the next regular report of the agent corrects it. An empty text means that the host
+is a container.
 
 ## macOS and Windows
 

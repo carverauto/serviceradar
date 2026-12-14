@@ -91,10 +91,10 @@ running kernel, and core SHALL store it with the current scan of the host.
 - **WHEN** the host is restarted with another installed kernel and reports again
 - **THEN** the current scan of the host SHALL have the new running kernel
 
-#### Scenario: Earlier report is delivered again
+#### Scenario: Stored full scan is delivered again
 
 - **GIVEN** a host that reported a new running kernel
-- **WHEN** a report from before the restart is delivered again
+- **WHEN** a stored full scan from before the restart is delivered again
 - **THEN** the current scan of the host SHALL keep the new running kernel
 
 #### Scenario: Two versions of one kernel package
