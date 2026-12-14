@@ -103,9 +103,16 @@ func (p *PushLoop) fetchAndApplyConfig(ctx context.Context) {
 	p.server.mu.RLock()
 	agentID := p.server.config.AgentID
 	p.server.mu.RUnlock()
+	version := p.getConfigVersion()
+	if attempted := p.getLastAttemptedConfigVersion(); attempted != "" && attempted != version {
+		// A deferred apply left its own sections active. Only a full configuration
+		// shows which version is current: the gateway also answers NotModified when
+		// core is unavailable.
+		version = ""
+	}
 	configReq := &proto.AgentConfigRequest{
 		AgentId:       agentID,
-		ConfigVersion: p.getConfigVersion(),
+		ConfigVersion: version,
 	}
 
 	configResp, err := p.gateway.GetConfig(ctx, configReq)
@@ -196,14 +203,17 @@ func (p *PushLoop) applyConfigResponseWithSequence(
 	// sysmon, plugin assignments, netprobe re-attach) to avoid a control-stream apply
 	// storm. The caller still ACKs on a true return. getConfigVersion() is only set after a
 	// fully-successful apply, so a deferred/partial apply (which leaves the old version)
-	// will not be short-circuited and is still retried.
+	// will not be short-circuited and is still retried. Such an attempt also leaves its own
+	// sections active, so the committed version is applied again after one.
 	//
 	// A transient or escalated failure is the exception once a version is committed,
 	// including a NotModified poll after a later hash of the same payload. Re-apply
 	// each such section from the retained full response, in apply order. Ack when
 	// their status changes; an unchanged failure is not acked again.
 	v := configResp.GetConfigVersion()
-	sameVersion := v != "" && v == p.getConfigVersion()
+	lastAttempted := p.getLastAttemptedConfigVersion()
+	sameVersion := v != "" && v == p.getConfigVersion() &&
+		(lastAttempted == "" || lastAttempted == v)
 	if configResp.NotModified || sameVersion {
 		p.reconcileNetperfResponder(ctx)
 		if p.hasRetryableConfigSectionFailure() {
@@ -238,19 +248,20 @@ func (p *PushLoop) applyConfigResponseWithSequence(
 	// The control plane re-streams the SAME deterministic config version on every dependency
 	// write (not_modified:false), and a genuinely-transient section keeps that version
 	// uncommitted, so the gateway re-streams it on every poll. Re-running the full idempotent
-	// pipeline (sweep clear, mapper, sysmon, SNMP, plugins, checks) on every resend is an
+	// pipeline (sweep clear, sysmon, SNMP, plugins, checks) on every resend is an
 	// apply storm. Because the version is a deterministic hash of the whole config, an equal
 	// version means identical inputs for those sections, so run them only on the FIRST attempt
 	// of a version — lastAttemptedConfigVersion is recorded once an attempt reaches the end of
 	// the heavy pipeline below (see comment there). The deferrable sections (Bumblebee,
 	// endpoint inventory, add-ons, visibility) always run so a transient failure still retries.
-	firstAttempt := configResp.ConfigVersion == "" ||
-		configResp.ConfigVersion != p.getLastAttemptedConfigVersion()
+	firstAttempt := v == "" || v != lastAttempted
 
 	if firstAttempt {
 		p.applySweepConfig(ctx, configResp.ConfigJson)
-		p.applyMapperConfig(configResp.ConfigJson)
 	}
+	// The committed mapper section can replace a deferred one between two attempts. An
+	// unchanged section is a no-op.
+	p.applyMapperConfig(configResp.ConfigJson)
 
 	// Apply every config section independently. A section that cannot apply yet only DEFERS
 	// the config-version update so the gateway resends it — it must NOT short-circuit and
@@ -485,6 +496,21 @@ func (p *PushLoop) retryFailedFromRetained(ctx context.Context) bool {
 	}
 
 	return p.retryFailedConfigSections(ctx, cloned)
+}
+
+// restoreCommittedMapper activates the committed mapper section when it is the one a
+// run was resolved with. A deferred apply can leave another section active, and the
+// gateway does not resend the version that the agent reports.
+func (p *PushLoop) restoreCommittedMapper(hash string) {
+	p.configApplyMu.Lock()
+	defer p.configApplyMu.Unlock()
+
+	configJSON := p.lastFullConfig.GetConfigJson()
+	committed, err := parseGatewayMapperConfig(configJSON)
+	if err != nil || committed == nil || committed.ConfigHash != hash {
+		return
+	}
+	p.applyMapperConfig(configJSON)
 }
 
 func bumblebeeSectionPayloadHash(configResp *proto.AgentConfigResponse) string {

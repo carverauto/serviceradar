@@ -3,21 +3,54 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
 
   import ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data, only: [load_mapper_job: 2]
 
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperSeed
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
 
   def save_mapper_job(job, job_params, seeds, unifi_params, mikrotik_params, scope) do
-    with :ok <- validate_unifi_credential(job, unifi_params, scope),
-         {:ok, job} <- upsert_mapper_job(job, job_params, scope),
-         :ok <- replace_mapper_seeds(job, seeds, scope),
-         :ok <- upsert_unifi_controller(job, unifi_params, scope),
-         :ok <- upsert_mikrotik_controller(job, mikrotik_params, scope) do
-      {:ok, job}
+    {query, attrs} = Map.pop(job_params, "seed_query", MapperTargets.query(job))
+    options = if(job, do: job.options) || %{}
+    options = options |> Map.put("seed_query", query) |> MapperTargets.put_seed_order(seeds)
+
+    with {:ok, changeset} <- job_changeset(job, Map.put(attrs, "options", options), seeds, scope),
+         :ok <- validate_unifi_credential(job, unifi_params, scope) do
+      # Publish the config change only when the job, seeds and controller
+      # bindings can be read together. A failed edit keeps the prior inputs.
+      NotificationQueue.transact(
+        [MapperJob, MapperSeed, MapperUnifiController, MapperMikrotikController],
+        fn ->
+          with {:ok, saved} <- upsert_job(job, changeset, scope),
+               :ok <- reconcile_mapper_seeds(saved, seeds, scope),
+               :ok <- upsert_unifi_controller(saved, unifi_params, scope),
+               :ok <- upsert_mikrotik_controller(saved, mikrotik_params, scope) do
+            saved
+          end
+        end
+      )
     end
   end
+
+  # Building the changeset validates the submission, including the targets it
+  # selects, before any stored row changes.
+  defp job_changeset(job, params, seeds, scope) do
+    opts = [scope: scope, context: %{mapper_seeds: seeds}]
+
+    changeset =
+      if job,
+        do: Ash.Changeset.for_update(job, :update, params, opts),
+        else: Ash.Changeset.for_create(MapperJob, :create, params, opts)
+
+    if changeset.valid?,
+      do: {:ok, changeset},
+      else: {:error, Ash.Error.to_error_class(changeset.errors, changeset: changeset)}
+  end
+
+  defp upsert_job(nil, changeset, scope), do: Ash.create(changeset, scope: scope)
+  defp upsert_job(_job, changeset, scope), do: Ash.update(changeset, scope: scope)
 
   defp validate_unifi_credential(
          %{unifi_controllers: [%{credential_secret_id: id} | _]},
@@ -34,30 +67,24 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
 
   defp validate_unifi_credential(_, _, _), do: :ok
 
-  def upsert_mapper_job(nil, params, scope) do
-    MapperJob
-    |> Ash.Changeset.for_create(:create, params)
-    |> Ash.create(scope: scope)
+  def reconcile_mapper_seeds(job, seeds, scope) do
+    with {:ok, loaded} <- Ash.load(job, :seeds, scope: scope, reuse_values?: false),
+         removed = Enum.reject(loaded.seeds, &(&1.seed in seeds)),
+         :ok <- delete_seeds(removed, scope) do
+      create_seeds(job, seeds -- Enum.map(loaded.seeds, & &1.seed), scope)
+    end
   end
 
-  def upsert_mapper_job(job, params, scope) do
-    job
-    |> Ash.Changeset.for_update(:update, params)
-    |> Ash.update(scope: scope)
-  end
-
-  def replace_mapper_seeds(job, seeds, scope) do
-    # Load the seeds relationship if not already loaded
-    existing =
-      case Ash.load(job, [:seeds], scope: scope) do
-        {:ok, loaded} -> loaded.seeds || []
-        {:error, _} -> []
+  defp delete_seeds(existing, scope) do
+    Enum.reduce_while(existing, :ok, fn seed, _ ->
+      case Ash.destroy(seed, scope: scope) do
+        :ok -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
       end
-
-    Enum.each(existing, fn seed ->
-      _ = Ash.destroy(seed, scope: scope)
     end)
+  end
 
+  defp create_seeds(job, seeds, scope) do
     Enum.reduce_while(seeds, :ok, fn seed, _acc ->
       case MapperSeed
            |> Ash.Changeset.for_create(:create, %{seed: seed, mapper_job_id: job.id})

@@ -73,6 +73,15 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
     end
   end
 
+  @doc "Compiles one collector's configuration for a resolved discovery run without caching it."
+  def compile_mapper_run(partition, agent_id, selection, opts) do
+    opts = Keyword.put(opts, :mapper_selection, selection)
+
+    with {:ok, compiled} <- compile(:mapper, partition, agent_id, opts) do
+      {:ok, build_cache_entry(compiled)}
+    end
+  end
+
   @doc """
   Gets a compiled config only if it has changed from the given hash.
 

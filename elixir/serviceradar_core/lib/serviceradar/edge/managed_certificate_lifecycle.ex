@@ -308,7 +308,8 @@ defmodule ServiceRadar.Edge.ManagedCertificateLifecycle do
       {:ok, bundles} ->
         record_issued(operation, bundles)
 
-      {:error, reason} when reason in [:gateway_unavailable, :ca_not_available] ->
+      {:error, reason}
+      when reason in [:gateway_unavailable, :ca_not_available, :registry_unavailable] ->
         {:snooze, 30}
 
       {:error, {:agent_offline, _}} ->

@@ -6,12 +6,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperParams do
     |> normalize_boolean("enabled")
     |> normalize_integer("concurrency")
     |> normalize_integer("retries")
-    |> drop_blank(~w(agent_id))
+    |> blank_to_nil("agent_id")
     |> blank_to_nil("snmp_credential_secret_id")
   end
 
-  # The select's empty option means "no SNMP credential". The attribute is a
-  # UUID, which does not cast "" to nil, so send nil explicitly.
+  # A select's empty option clears the attribute. An omitted field keeps it.
   def blank_to_nil(params, key) do
     case Map.get(params, key) do
       value when is_binary(value) ->

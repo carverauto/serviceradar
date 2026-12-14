@@ -143,7 +143,8 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
 
   A row whose resolutions each targeted a device has `target_kind`
   `device_set` and the digest as `target_id`. `context` gives `:agent_id` and
-  `:partition`; the agent is recorded in the row's `agent_id`.
+  `:partition`; the agent is recorded in the row's `agent_id`. An optional
+  `:audit_sink` receives each row instead of having it written.
   """
   @spec with_bulk_audit(keyword(), (term() -> result)) :: result when result: term()
   def with_bulk_audit(context, fun) when is_list(context) and is_function(fun, 1) do
@@ -156,9 +157,12 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
       bulk_audit
       |> Process.delete()
       |> bulk_audit_rows(context)
-      |> SecretBroker.write_audits()
+      |> commit_bulk_audits(context[:audit_sink])
     end
   end
+
+  defp commit_bulk_audits(rows, nil), do: SecretBroker.write_audits(rows)
+  defp commit_bulk_audits(rows, sink), do: Enum.each(rows, sink)
 
   @bulk_audit_group_fields [
     :secret_id,

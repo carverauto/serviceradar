@@ -711,9 +711,9 @@ installation, identity bootstrap, configuration, and recovery workflow.
 
 ## Mapper Discovery Settings
 
-Mapper discovery is embedded in `serviceradar-agent` and configured via Settings → Networks → Discovery. Discovery jobs, seeds, and credentials are stored in CNPG and delivered to agents through the GetConfig pipeline.
-
-Configure discovery through Settings or its supported admin API, then trigger an agent config refresh. Do not seed CNPG directly. The current Terraform provider does not manage mapper discovery resources.
+Configure mapper jobs through [Discovery settings](./discovery.md#select-discovery-targets)
+or the supported admin API. Do not seed CNPG directly. The current Terraform
+provider does not manage mapper discovery resources.
 
 ## Device Enrichment Rule Overrides
 

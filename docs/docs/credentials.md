@@ -1057,14 +1057,16 @@ the rule's.
 
 #### Mapper target credentials
 
-Mapper uses the shared SNMP resolver for known inventory devices named by job
-seeds (IP, hostname, or device UID) and known devices matching enabled SNMP rules
-in the compiling agent's agent or partition scope. For an explicit seed IP,
-Mapper resolves one live device in its partition, preferring a current
-confirmed or updated alias holder over the primary-IP match. It applies the
-resolved credential to the seed IP. An identity read failure stops config
-compilation. The resolver also covers known neighbors that discovery may
-encounter later. Every other address, including seeds and
+Mapper uses the shared SNMP resolver for known inventory devices named by
+manual seeds (IP, hostname, or device UID), devices selected by the job's
+SRQL query, and known devices matching enabled SNMP rules in the compiling
+agent's agent or partition scope. Query-driven runs resolve credentials for
+the devices selected for that run. For a manual seed IP, Mapper looks up a
+live device in its partition, preferring a current confirmed or updated alias
+holder for the exact spelling. A lookup by equivalent IP spelling requires
+one unambiguous holder. An identity read failure stops config compilation.
+The resolver also covers known neighbors that discovery may encounter later.
+Every other address, including seeds and
 newly found neighbours without a device credential, uses the job's own **SNMP
 Credential**, a reusable SNMP credential selected on the discovery job form. A
 job can therefore keep a v2c credential while matching switches use scoped v3

@@ -131,9 +131,10 @@ var (
 )
 
 type mapperRunPayload struct {
-	JobID   string   `json:"job_id"`
-	JobName string   `json:"job_name"`
-	Seeds   []string `json:"seeds,omitempty"`
+	JobID      string   `json:"job_id"`
+	JobName    string   `json:"job_name"`
+	Seeds      []string `json:"seeds,omitempty"`
+	ConfigHash string   `json:"config_hash,omitempty"`
 }
 
 type sweepRunPayload struct {
@@ -693,12 +694,17 @@ func (p *PushLoop) handleCommand(ctx context.Context, cmd *proto.CommandRequest,
 		return
 	}
 
+	// The stream delivers the configuration for a run just before its command.
+	// Starting the run here keeps the next configuration on the stream behind it.
+	if cmd.CommandType == commandTypeMapperRun {
+		p.handleMapperRun(ctx, cmd, sender)
+		return
+	}
+
 	go func() {
 		switch cmd.CommandType {
 		case commandTypeCertificatePrepare, commandTypeCertificateInstall:
 			p.handleManagedCertificateCommand(ctx, cmd, sender)
-		case commandTypeMapperRun:
-			p.handleMapperRun(ctx, cmd, sender)
 		case commandTypeSweepRun:
 			p.handleSweepRun(ctx, cmd, sender)
 		case commandTypeSweepCancel:
@@ -1475,11 +1481,15 @@ func (p *PushLoop) handleMapperRun(ctx context.Context, cmd *proto.CommandReques
 		return
 	}
 
+	if payload.ConfigHash != "" && payload.ConfigHash != mapperSvc.GetConfigHash() {
+		p.restoreCommittedMapper(payload.ConfigHash)
+	}
+
 	var discoveryID string
 
 	var err error
 	if len(payload.Seeds) > 0 {
-		discoveryID, err = mapperSvc.RunScheduledJobWithSeeds(ctx, payload.JobName, payload.Seeds)
+		discoveryID, err = mapperSvc.RunScheduledJobWithSeeds(ctx, payload.JobName, payload.Seeds, payload.ConfigHash)
 	} else {
 		discoveryID, err = mapperSvc.RunScheduledJob(ctx, payload.JobName)
 	}

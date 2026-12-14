@@ -3,10 +3,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperForms do
   import Phoenix.Component, only: [to_form: 2]
   import ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperParams
 
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
+
   def mapper_job_to_form(job) do
     %{
       "name" => job.name,
       "description" => job.description || "",
+      "seed_query" => MapperTargets.query(job) || "",
       "enabled" => job.enabled,
       "interval" => job.interval,
       "partition" => job.partition,
@@ -132,8 +135,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperForms do
     })
   end
 
-  def seeds_to_text(seeds) do
-    Enum.map_join(seeds, "\n", & &1.seed)
+  def seeds_to_text(job) do
+    job |> MapperTargets.manual_seeds() |> Enum.join("\n")
   end
 
   def parse_seeds_text(text) do

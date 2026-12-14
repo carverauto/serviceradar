@@ -9,7 +9,9 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
+  alias ServiceRadar.Identity.DeviceLookup
   alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
 
@@ -51,9 +53,18 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
       |> Ash.read!(actor: actor)
 
     snmp_jobs = Enum.filter(jobs, &(&1.discovery_mode in [:snmp, :snmp_api]))
-    seed_jobs = Enum.filter(jobs, &Enum.any?(&1.seeds, fn seed -> seed.seed == address end))
+    address_key = DeviceLookup.canonical_ip(address) || address
 
-    # Seeds are pooled across the jobs visible to a compiler invocation.
+    seed_jobs =
+      Enum.filter(jobs, fn job ->
+        (job.discovery_mode in [:snmp, :snmp_api] and MapperTargets.dynamic?(job)) or
+          Enum.any?(job.seeds, fn %{seed: seed} ->
+            (DeviceLookup.canonical_ip(seed) || seed) == address_key
+          end)
+      end)
+
+    # An alias can make a queried device's address ambiguous. Seeds are pooled
+    # across the jobs visible to a compiler invocation.
     seed_assignments =
       for seed_job <- seed_jobs,
           snmp_job <- snmp_jobs,

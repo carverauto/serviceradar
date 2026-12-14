@@ -601,8 +601,9 @@ defmodule ServiceRadar.Edge.AgentReleaseManager do
   defp mark_dispatch_failure(target, {:agent_offline, _agent_id} = reason, revert_attrs, actor),
     do: mark_target_waiting_for_control_stream(target, reason, revert_attrs, actor)
 
-  defp mark_dispatch_failure(target, :agent_offline, revert_attrs, actor),
-    do: mark_target_waiting_for_control_stream(target, :agent_offline, revert_attrs, actor)
+  defp mark_dispatch_failure(target, reason, revert_attrs, actor)
+       when reason in [:agent_offline, :registry_unavailable],
+       do: mark_target_waiting_for_control_stream(target, reason, revert_attrs, actor)
 
   # The artifact mirror is not ready to serve yet. Keep the target pending so
   # dispatch retries once the mirror settles rather than terminally failing an
@@ -1352,6 +1353,7 @@ defmodule ServiceRadar.Edge.AgentReleaseManager do
     do: "agent control stream is offline for #{agent_id}"
 
   defp normalize_reason(:agent_offline), do: "agent control stream is offline"
+  defp normalize_reason(:registry_unavailable), do: "agent registry is unavailable"
 
   defp normalize_reason(:release_result_lost),
     do: "release command result was lost before it reached the rollout target"

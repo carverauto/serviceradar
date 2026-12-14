@@ -3,9 +3,16 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/carverauto/serviceradar/go/pkg/agentgateway"
+	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/mapper"
+	"github.com/carverauto/serviceradar/proto"
 )
 
 const networkOpsContact = "Network Operations"
@@ -220,5 +227,302 @@ func TestBuildMapperTopologyPayloadSkipsCandidateOnlyLinks(t *testing.T) {
 
 	if got[0]["local_device_ip"] != "192.168.10.1" {
 		t.Fatalf("expected non-candidate topology link to remain, got %v", got[0]["local_device_ip"])
+	}
+}
+
+func mapperServiceConfig(t *testing.T, seed, community string) *mapper.Config {
+	t.Helper()
+
+	raw := fmt.Sprintf(`{"mapper":{"workers":1,"scheduled_jobs":[
+		{"name":"manual","enabled":true,"interval":"1h","type":"basic","discovery_mode":"api","seeds":[%q],
+			"credentials":{"target_specific":{"192.0.2.62":{"version":"v2c","community":%q}}}}
+	]}}`, seed, community)
+	parsed, err := parseGatewayMapperConfig([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := buildMapperEngineConfig(parsed, &ServerConfig{AgentID: "agent-example"}, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestMapperServiceKeepsRunsAcrossTargetCredentialChanges(t *testing.T) {
+	service, err := NewMapperService(mapperServiceConfig(t, "192.0.2.61", "example-one"), logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Stop(context.Background()) })
+
+	apply := func(hash, seed, community string) {
+		t.Helper()
+		if err := service.ApplyMapperConfig(mapperServiceConfig(t, seed, community), hash); err != nil {
+			t.Fatal(err)
+		}
+		if got := service.GetConfigHash(); got != hash {
+			t.Fatalf("hash = %q, want %q", got, hash)
+		}
+	}
+	apply("one", "192.0.2.61", "example-one")
+
+	id, err := service.RunScheduledJob(t.Context(), "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	apply("two", "192.0.2.61", "example-two")
+	if _, err := service.engine.GetDiscoveryStatus(t.Context(), id); err != nil {
+		t.Fatalf("a target credential change discarded an existing run: %v", err)
+	}
+
+	apply("three", "192.0.2.63", "example-two")
+	if _, err := service.engine.GetDiscoveryStatus(t.Context(), id); err == nil {
+		t.Fatal("a seed change must replace the running schedule")
+	}
+}
+
+func TestMapperServiceRecoversAfterRejectedConfig(t *testing.T) {
+	valid := mapperServiceConfig(t, "192.0.2.61", "example-one")
+	service, err := NewMapperService(valid, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Stop(context.Background()) })
+	if err := service.ApplyMapperConfig(valid, "valid"); err != nil {
+		t.Fatal(err)
+	}
+
+	invalid := mapperServiceConfig(t, "192.0.2.61", "example-one")
+	invalid.ScheduledJobs[0].Seeds = nil
+	if err := service.ApplyMapperConfig(invalid, "invalid"); err == nil {
+		t.Fatal("an enabled job without seeds must be rejected")
+	}
+
+	if err := service.ApplyMapperConfig(mapperServiceConfig(t, "192.0.2.61", "example-one"), "valid"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RunScheduledJob(t.Context(), "manual"); err != nil {
+		t.Fatalf("the service did not recover: %v", err)
+	}
+}
+
+func mapperGatewayConfig(t *testing.T, hash, community string) []byte {
+	t.Helper()
+
+	return []byte(fmt.Sprintf(`{"mapper":{"workers":1,"config_hash":%q,"scheduled_jobs":[
+		{"name":"query","enabled":false,"interval":"1h","type":"basic","discovery_mode":"api","seeds":[],
+			"credentials":{"target_specific":{"192.0.2.62":{"version":"v2c","community":%q}}}},
+		{"name":"manual","enabled":false,"interval":"1h","type":"basic","discovery_mode":"api","seeds":["192.0.2.61"]}
+	]}}`, hash, community))
+}
+
+func TestMapperCommandRunsOnlyWithItsConfiguration(t *testing.T) {
+	stream := &fakeControlStreamClient{}
+	sender := newControlStreamSender(stream)
+	loop := &PushLoop{
+		logger: logger.NewTestLogger(),
+		server: &Server{config: &ServerConfig{AgentID: "agent-example"}},
+	}
+	t.Cleanup(func() {
+		if loop.server.mapperService != nil {
+			_ = loop.server.mapperService.Stop(context.Background())
+		}
+	})
+
+	run := func(id, payload string) *proto.CommandResult {
+		t.Helper()
+		loop.handleCommand(t.Context(), &proto.CommandRequest{
+			CommandId: id, CommandType: commandTypeMapperRun, PayloadJson: []byte(payload),
+		}, sender)
+
+		return waitForCommandResult(t, stream, id)
+	}
+	const first = `{"job_name":"query","seeds":["192.0.2.62"],"config_hash":"first"}`
+
+	loop.applyMapperConfig(mapperGatewayConfig(t, "first", "example-one"))
+	if result := run("paired", first); !result.GetSuccess() {
+		t.Fatalf("paired run was refused: %s", result.GetMessage())
+	}
+
+	loop.applyMapperConfig(mapperGatewayConfig(t, "second", "example-two"))
+	if result := run("overtaken", first); result.GetSuccess() || result.GetMessage() != errMapperConfigChanged.Error() {
+		t.Fatalf("a run started with another configuration: %v", result)
+	}
+
+	for id, payload := range map[string]string{
+		"current":  `{"job_name":"query","seeds":["192.0.2.62"],"config_hash":"second"}`,
+		"unpinned": `{"job_name":"query","seeds":["192.0.2.62"]}`,
+		"manual":   `{"job_name":"manual"}`,
+	} {
+		if result := run(id, payload); !result.GetSuccess() {
+			t.Fatalf("%s run was refused: %s", id, result.GetMessage())
+		}
+	}
+}
+
+// newDeferredMapperLoop returns a loop, a configuration that it can commit, and one
+// whose mapper section applies while its Bumblebee section defers the commit.
+func newDeferredMapperLoop(t *testing.T) (*PushLoop, *proto.AgentConfigResponse, *proto.AgentConfigResponse) {
+	t.Helper()
+	dir := t.TempDir()
+	loop := newTestPushLoop(t, &Server{config: &ServerConfig{
+		AgentID: "agent-example",
+		Bumblebee: &BumblebeeStatusConfig{
+			CatalogPath: filepath.Join(dir, "catalog", "current"),
+			ProfilePath: filepath.Join(dir, "profile", "runtime.json"),
+			TmpDir:      filepath.Join(dir, "tmp"),
+		},
+	}}, nil, 30*time.Second, logger.NewTestLogger())
+	t.Cleanup(func() {
+		if loop.server.mapperService != nil {
+			_ = loop.server.mapperService.Stop(context.Background())
+		}
+	})
+
+	committed := &proto.AgentConfigResponse{
+		ConfigVersion: "config-b", ConfigJson: mapperGatewayConfig(t, "hash-b", "example-b"),
+	}
+	deferred := &proto.AgentConfigResponse{
+		ConfigVersion: "config-a", ConfigJson: mapperGatewayConfig(t, "hash-a", "example-a"),
+		BumblebeeConfig: &proto.BumblebeeConfig{
+			Enabled: true,
+			Catalog: &proto.BumblebeeCatalogAssignment{
+				SnapshotRef: "snapshot-1",
+				ObjectKey:   "bumblebee/catalogs/snapshot-1/catalog.json",
+				Sha256:      strings.Repeat("0", 64),
+			},
+		},
+	}
+
+	return loop, committed, deferred
+}
+
+func TestConfigPollRestoresTheCommittedMapperOnlyFromAFullConfig(t *testing.T) {
+	loop, committed, deferred := newDeferredMapperLoop(t)
+	notModified := &proto.AgentConfigResponse{NotModified: true}
+	requests := make(chan string, 1)
+	responses := make(chan *proto.AgentConfigResponse, 1)
+	attachPollGateway(t, loop, func(req *proto.AgentConfigRequest) *proto.AgentConfigResponse {
+		requests <- req.GetConfigVersion()
+		return cloneConfig(<-responses)
+	})
+	connected := loop.gateway
+
+	// A nil answer is a failed fetch.
+	for i, step := range []struct {
+		answer    *proto.AgentConfigResponse
+		requested string
+		active    string
+	}{
+		{committed, "", "hash-b"},
+		{notModified, "config-b", "hash-b"},
+		{deferred, "config-b", "hash-a"},
+		{notModified, "", "hash-a"},
+		{nil, "", "hash-a"},
+		{deferred, "", "hash-a"},
+		{committed, "", "hash-b"},
+		{notModified, "config-b", "hash-b"},
+	} {
+		if step.answer == nil {
+			loop.gateway = agentgateway.NewGatewayClient("127.0.0.1:0", nil, logger.NewTestLogger())
+			loop.fetchAndApplyConfig(t.Context())
+			loop.gateway = connected
+		} else {
+			responses <- step.answer
+			loop.fetchAndApplyConfig(t.Context())
+			if got := <-requests; got != step.requested {
+				t.Fatalf("step %d requested %q, want %q", i, got, step.requested)
+			}
+		}
+		if got := loop.server.mapperService.GetConfigHash(); got != step.active {
+			t.Fatalf("step %d runs %q, want %q", i, got, step.active)
+		}
+		if got := loop.getConfigVersion(); got != "config-b" {
+			t.Fatalf("step %d committed %q, want config-b", i, got)
+		}
+	}
+}
+
+func TestMapperRunsFollowTheCommittedConfigAfterADeferredApply(t *testing.T) {
+	loop, committed, deferred := newDeferredMapperLoop(t)
+	stream := &fakeControlStreamClient{}
+	sender := newControlStreamSender(stream)
+	commands := 0
+	run := func(hash string) *proto.CommandResult {
+		t.Helper()
+		commands++
+		id := fmt.Sprintf("run-%d", commands)
+		loop.handleCommand(t.Context(), &proto.CommandRequest{
+			CommandId: id, CommandType: commandTypeMapperRun,
+			PayloadJson: []byte(fmt.Sprintf(`{"job_name":"query","seeds":["192.0.2.62"],"config_hash":%q}`, hash)),
+		}, sender)
+
+		return waitForCommandResult(t, stream, id)
+	}
+
+	if !loop.applyConfigResponse(t.Context(), committed, "poll") {
+		t.Fatal("the first configuration was not committed")
+	}
+	engine := loop.server.mapperService.engine
+
+	// A nil configuration is a push that the gateway suppressed.
+	for i, step := range []struct {
+		config *proto.AgentConfigResponse
+		active string
+		run    string
+	}{
+		{deferred, "hash-a", "hash-a"},
+		{nil, "hash-a", "hash-b"},
+		{deferred, "hash-a", "hash-a"},
+		{&proto.AgentConfigResponse{NotModified: true}, "hash-a", "hash-b"},
+		{deferred, "hash-a", "hash-a"},
+		{committed, "hash-b", "hash-b"},
+		{committed, "hash-b", "hash-b"},
+	} {
+		if step.config != nil {
+			loop.applyConfigResponse(t.Context(), step.config, "poll")
+		}
+		if got := loop.getConfigVersion(); got != "config-b" {
+			t.Fatalf("step %d committed %q, want config-b", i, got)
+		}
+		if got := loop.server.mapperService.GetConfigHash(); got != step.active {
+			t.Fatalf("step %d runs %q, want %q", i, got, step.active)
+		}
+		if result := run(step.run); !result.GetSuccess() {
+			t.Fatalf("step %d refused the run for %s: %s", i, step.run, result.GetMessage())
+		}
+	}
+
+	if result := run("hash-c"); result.GetSuccess() || result.GetMessage() != errMapperConfigChanged.Error() {
+		t.Fatalf("a run started with a configuration the agent does not hold: %v", result)
+	}
+	if loop.server.mapperService.engine != engine {
+		t.Fatal("a credential change restarted the mapper engine")
+	}
+}
+
+func TestMapperCommandStartsBeforeTheNextStreamMessage(t *testing.T) {
+	stream := &fakeControlStreamClient{}
+	sender := newControlStreamSender(stream)
+	loop := &PushLoop{
+		logger: logger.NewTestLogger(),
+		server: &Server{config: &ServerConfig{AgentID: "agent-example"}},
+	}
+	t.Cleanup(func() { _ = loop.server.mapperService.Stop(context.Background()) })
+
+	for i := range 20 {
+		hash := fmt.Sprintf("hash-%d", i)
+		loop.applyMapperConfig(mapperGatewayConfig(t, hash, "example-"+hash))
+		loop.handleCommand(t.Context(), &proto.CommandRequest{
+			CommandId: hash, CommandType: commandTypeMapperRun,
+			PayloadJson: []byte(fmt.Sprintf(`{"job_name":"query","seeds":["192.0.2.62"],"config_hash":%q}`, hash)),
+		}, sender)
+	}
+
+	for i := range 20 {
+		if result := waitForCommandResult(t, stream, fmt.Sprintf("hash-%d", i)); !result.GetSuccess() {
+			t.Fatalf("run %d was overtaken by a later configuration: %s", i, result.GetMessage())
+		}
 	}
 }

@@ -10,6 +10,7 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.SweepGroup
   alias ServiceRadar.SweepJobs.SweepMonitorWorker
@@ -268,12 +269,11 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
     end
   end
 
-  defp job_interval_cooldown_at(%MapperJob{
-         last_run_at: %DateTime{} = last_run_at,
-         interval: interval
-       })
+  defp job_interval_cooldown_at(
+         %MapperJob{last_run_at: %DateTime{} = last_run_at, interval: interval} = job
+       )
        when is_binary(interval) do
-    interval_seconds = SweepMonitorWorker.parse_interval_to_seconds(interval)
+    interval_seconds = interval_seconds(job)
 
     if interval_seconds > 0 do
       DateTime.shift(last_run_at, second: interval_seconds)
@@ -281,6 +281,15 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
   end
 
   defp job_interval_cooldown_at(_job), do: nil
+
+  defp interval_seconds(%MapperJob{interval: interval} = job) do
+    with true <- MapperTargets.dynamic?(job),
+         {:ok, seconds} <- MapperTargets.interval_seconds(interval) do
+      seconds
+    else
+      _ -> SweepMonitorWorker.parse_interval_to_seconds(interval)
+    end
+  end
 
   defp maybe_defer_promotions([], _dispatcher, _actor, _devices, _now, _cooldown_seconds), do: []
 

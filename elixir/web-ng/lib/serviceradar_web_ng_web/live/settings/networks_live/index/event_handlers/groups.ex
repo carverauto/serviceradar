@@ -176,8 +176,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Groups 
       {:error, :not_found} ->
         {:noreply, put_flash(socket, :error, "Discovery job not found")}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Failed to update discovery job")}
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Failed to update discovery job: #{format_mapper_save_error(reason)}")}
     end
   end
 

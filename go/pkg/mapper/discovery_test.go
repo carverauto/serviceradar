@@ -294,6 +294,37 @@ func TestRunScheduledJobWithSeedsOverridesSeeds(t *testing.T) {
 	assert.Equal(t, []string{"192.168.6.98", "192.168.6.167"}, job.Params.Seeds)
 }
 
+func TestMapperCommandOnlyJobRequiresFreshSeeds(t *testing.T) {
+	t.Parallel()
+
+	template := &ScheduledJob{
+		Name: "inventory-query", Type: "interfaces", Enabled: false,
+		Interval: "10m", DiscoveryMode: "snmp",
+	}
+	engine, err := NewDiscoveryEngine(&Config{
+		Workers: 1, MaxActiveJobs: 2, Timeout: 30 * time.Second,
+		ScheduledJobs: []*ScheduledJob{template},
+	}, new(MockPublisher), logger.NewTestLogger())
+	require.NoError(t, err)
+	discovery := engine.(*DiscoveryEngine)
+	ctx := context.Background()
+
+	for _, ip := range []string{"192.0.2.18", "198.51.100.72"} {
+		id, err := discovery.RunScheduledJobWithSeeds(ctx, template.Name, []string{ip})
+		require.NoError(t, err)
+		job := discovery.activeJobs[id]
+		require.NotNil(t, job)
+		require.Equal(t, []string{ip}, job.Params.Seeds)
+		require.Equal(t, DiscoveryTypeInterfaces, job.Params.Type)
+		require.Equal(t, "snmp", job.Params.Mode)
+		require.Empty(t, template.Seeds)
+		require.NoError(t, discovery.CancelDiscovery(ctx, id))
+	}
+
+	_, err = discovery.RunScheduledJobWithSeeds(ctx, template.Name, nil)
+	require.ErrorIs(t, err, ErrNoSeedsProvided)
+}
+
 func TestDiscoveryModeHelpers(t *testing.T) {
 	t.Parallel()
 

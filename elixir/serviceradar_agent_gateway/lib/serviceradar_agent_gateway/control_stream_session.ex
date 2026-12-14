@@ -48,9 +48,9 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
           commands: %{optional(String.t()) => map()},
           registry_key: term() | nil,
           gateway_node: String.t(),
-          last_pushed_config_version: String.t() | nil,
           last_synced_config_version: String.t() | nil,
           pending_config_version: String.t() | nil,
+          pending_config_base: String.t() | nil,
           pending_config_acknowledged: boolean(),
           pending_config_persisted: boolean(),
           config_push_sync: map() | nil
@@ -109,11 +109,11 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
        commands: %{},
        registry_key: nil,
        gateway_node: Atom.to_string(node()),
-       last_pushed_config_version: nil,
        last_synced_config_version: nil,
        last_synced_section_statuses: [],
-       section_status_sync: nil,
+       config_state_write: nil,
        pending_config_version: nil,
+       pending_config_base: nil,
        pending_config_acknowledged: false,
        pending_config_persisted: false,
        config_push_sync: nil,
@@ -191,14 +191,28 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     end
   end
 
-  def handle_call({:push_config, config}, _from, state) do
-    if already_pushed_on_stream?(state, config) do
+  def handle_call({:push_config, config}, from, state) do
+    if repeats_pending_push?(state, config) do
       # Core skips a push only when the agent has acknowledged that version, so
       # an agent that has not acknowledged a pushed version is sent the same
       # full config again on every dependency write. Resending it on the same
       # stream gives the agent nothing new; a reconnected agent opens a new
       # session, and its config poll still fetches the version it lacks.
       {:reply, :ok, state}
+    else
+      case handle_call({:push_config, config, :report_delivery}, from, state) do
+        {:reply, {:ok, _delivery}, state} -> {:reply, :ok, state}
+        refused -> refused
+      end
+    end
+  end
+
+  # Core sends this request only to sessions that register with
+  # `reports_config_delivery`. A run depends on this configuration, so a push
+  # that the agent has not acknowledged is sent again.
+  def handle_call({:push_config, config, :report_delivery}, _from, state) do
+    if runs_config?(state, config) do
+      {:reply, {:ok, :held}, state}
     else
       deliver_config_push(config, state)
     end
@@ -229,12 +243,26 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     end
   end
 
-  defp already_pushed_on_stream?(state, %Monitoring.AgentConfigResponse{not_modified: false} = config) do
-    version = normalize_config_version(config.config_version)
-    version != nil and version == state.last_pushed_config_version
+  # The agent can replace a push through its config poll. An unacknowledged push
+  # counts only while the agent still reports the version it had at the push.
+  defp repeats_pending_push?(state, config) do
+    pushed_version(config) == state.pending_config_version and unacknowledged_push?(state) and
+      state.config_version == state.pending_config_base
   end
 
-  defp already_pushed_on_stream?(_state, _config), do: false
+  defp runs_config?(state, config) do
+    version = pushed_version(config)
+    version != nil and version == state.config_version and not unacknowledged_push?(state)
+  end
+
+  defp unacknowledged_push?(state) do
+    state.pending_config_version != nil and not state.pending_config_acknowledged
+  end
+
+  defp pushed_version(%Monitoring.AgentConfigResponse{not_modified: false} = config),
+    do: normalize_config_version(config.config_version)
+
+  defp pushed_version(_config), do: nil
 
   defp deliver_config_push(config, state) do
     with :ok <- validate_config_push(config),
@@ -245,9 +273,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
 
       case send_stream_replies(state.stream, responses) do
         {:ok, stream} ->
-          state = forward_config_push(%{state | stream: stream}, config)
-          {:noreply, state} = refresh_control_registration(state)
-          {:reply, :ok, state}
+          {:reply, {:ok, :sent}, forward_config_push(%{state | stream: stream}, config)}
 
         {:error, reason} ->
           state = restore_pending_config_state(state, previous_pending)
@@ -365,17 +391,16 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
   end
 
   @impl true
-  def handle_info({:retry_config_push_sync, version, attempt}, state) do
-    case state.config_push_sync do
-      %{version: ^version, attempt: ^attempt} ->
-        state = persist_config_push(state, version, attempt)
-        {:noreply, state} = refresh_control_registration(state)
-        {:noreply, state}
+  def handle_info({:retry_config_push_sync, ref}, %{config_push_sync: %{ref: ref}} = state),
+    do: {:noreply, persist_config_push(state)}
 
-      _stale_or_completed ->
-        {:noreply, state}
-    end
-  end
+  def handle_info({:retry_config_push_sync, _ref}, state), do: {:noreply, state}
+
+  @impl true
+  def handle_info({:config_push_sync_result, ref, result}, %{config_push_sync: %{ref: ref}} = state),
+    do: state |> config_push_persisted(result) |> refresh_control_registration()
+
+  def handle_info({:config_push_sync_result, _ref, _result}, state), do: {:noreply, state}
 
   @impl true
   def terminate(reason, state) do
@@ -519,6 +544,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
       capabilities: state.capabilities,
       config_version: state.config_version,
       pending_config_version: state.pending_config_version,
+      reports_config_delivery: true,
       applied_plugin_assignments: state.applied_plugin_assignments,
       connected_at: DateTime.utc_now(),
       gateway_node: state.gateway_node
@@ -1043,7 +1069,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
       agent_id = state.agent_id
 
       state
-      |> enqueue_section_status_write(fn -> ConfigSyncForwarder.record_config_ack(agent_id, ack) end)
+      |> enqueue_config_state_write(fn -> ConfigSyncForwarder.record_config_ack(agent_id, ack) end)
       |> Map.put(:last_synced_config_version, ack.config_version)
       |> put_synced_section_statuses(ack.section_statuses)
     else
@@ -1051,19 +1077,19 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     end
   end
 
-  defp enqueue_section_status_write(state, fun) when is_function(fun, 0) do
-    previous = state.section_status_sync
+  defp enqueue_config_state_write(state, fun) when is_function(fun, 0) do
+    previous = state.config_state_write
 
     {:ok, pid} =
       Task.start(fn ->
-        await_section_status_write(previous)
+        await_config_state_write(previous)
         fun.()
       end)
 
-    %{state | section_status_sync: pid}
+    %{state | config_state_write: pid}
   end
 
-  defp await_section_status_write(pid) when is_pid(pid) do
+  defp await_config_state_write(pid) when is_pid(pid) do
     ref = Process.monitor(pid)
 
     receive do
@@ -1071,7 +1097,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     end
   end
 
-  defp await_section_status_write(_previous), do: :ok
+  defp await_config_state_write(_previous), do: :ok
 
   defp put_synced_section_statuses(state, [_ | _] = statuses), do: %{state | last_synced_section_statuses: statuses}
 
@@ -1108,10 +1134,9 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     if registered_agent?(state) and version != "" and version != state.last_synced_config_version do
       agent_id = state.agent_id
 
-      {:ok, _pid} =
-        Task.start(fn -> ConfigSyncForwarder.record_reported_version(agent_id, version) end)
-
-      %{state | last_synced_config_version: version}
+      state
+      |> enqueue_config_state_write(fn -> ConfigSyncForwarder.record_reported_version(agent_id, version) end)
+      |> Map.put(:last_synced_config_version, version)
     else
       state
     end
@@ -1132,7 +1157,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
       agent_id = state.agent_id
 
       state
-      |> enqueue_section_status_write(fn ->
+      |> enqueue_config_state_write(fn ->
         ConfigSyncForwarder.record_section_statuses(agent_id, hello)
       end)
       |> put_synced_section_statuses(statuses)
@@ -1146,21 +1171,15 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
   # Record the pushed config version on core
   # (`ConfigSyncForwarder.record_config_push/2`). Core keeps the no-ack anchor
   # on the oldest outstanding push.
-  # Unlike a detached fire-and-forget task, the live session owns retry state and
+  # The write runs outside the session, so a slow core delays neither the delivery
+  # report nor the next command. The live session still owns retry state and
   # keeps the registry marked pending until both persistence and an exact agent
   # acknowledgement have completed.
   defp forward_config_push(state, %Monitoring.AgentConfigResponse{} = config) do
     version = normalize_config_version(config.config_version)
 
-    if registered_agent?(state) and version != nil and not config.not_modified and
-         version != state.last_pushed_config_version do
-      state = %{
-        state
-        | last_pushed_config_version: version,
-          config_push_sync: %{version: version, attempt: 0}
-      }
-
-      persist_config_push(state, version, 0)
+    if registered_agent?(state) and version != nil and not config.not_modified do
+      persist_config_push(%{state | config_push_sync: %{ref: make_ref(), version: version, attempt: 0}})
     else
       state
     end
@@ -1244,19 +1263,30 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     end)
   end
 
-  defp persist_config_push(state, version, attempt) do
-    case ConfigSyncForwarder.record_config_push(state.agent_id, version) do
-      :ok ->
-        state
-        |> Map.put(:config_push_sync, nil)
-        |> mark_pending_config_persisted(version)
+  defp persist_config_push(%{agent_id: agent_id, config_push_sync: %{ref: ref, version: version}} = state) do
+    session = self()
 
-      {:error, _reason} ->
-        next_attempt = attempt + 1
-        delay = config_push_retry_delay(next_attempt)
-        Process.send_after(self(), {:retry_config_push_sync, version, next_attempt}, delay)
-        %{state | config_push_sync: %{version: version, attempt: next_attempt}}
-    end
+    enqueue_config_state_write(state, fn ->
+      send(session, {:config_push_sync_result, ref, record_config_push(agent_id, version)})
+    end)
+  end
+
+  defp record_config_push(agent_id, version) do
+    ConfigSyncForwarder.record_config_push(agent_id, version)
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  defp config_push_persisted(%{config_push_sync: %{version: version}} = state, :ok) do
+    state
+    |> Map.put(:config_push_sync, nil)
+    |> mark_pending_config_persisted(version)
+  end
+
+  defp config_push_persisted(%{config_push_sync: sync} = state, {:error, _reason}) do
+    attempt = sync.attempt + 1
+    Process.send_after(self(), {:retry_config_push_sync, sync.ref}, config_push_retry_delay(attempt))
+    %{state | config_push_sync: %{sync | attempt: attempt}}
   end
 
   defp config_push_retry_delay(attempt) do
@@ -1267,20 +1297,16 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
   defp mark_config_push_pending(state, %Monitoring.AgentConfigResponse{} = config) do
     version = normalize_config_version(config.config_version)
 
-    cond do
-      config.not_modified or version == nil ->
+    if config.not_modified or version == nil do
+      state
+    else
+      %{
         state
-
-      state.pending_config_version == version ->
-        state
-
-      true ->
-        %{
-          state
-          | pending_config_version: version,
-            pending_config_acknowledged: false,
-            pending_config_persisted: false
-        }
+        | pending_config_version: version,
+          pending_config_base: state.config_version,
+          pending_config_acknowledged: false,
+          pending_config_persisted: false
+      }
     end
   end
 
@@ -1310,6 +1336,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     %{
       state
       | pending_config_version: nil,
+        pending_config_base: nil,
         pending_config_acknowledged: false,
         pending_config_persisted: false
     }
@@ -1320,6 +1347,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
   defp pending_config_state(state) do
     Map.take(state, [
       :pending_config_version,
+      :pending_config_base,
       :pending_config_acknowledged,
       :pending_config_persisted,
       :config_push_sync

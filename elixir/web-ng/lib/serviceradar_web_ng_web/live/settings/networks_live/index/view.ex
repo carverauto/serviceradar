@@ -40,6 +40,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View do
             show_form={@show_mapper_form}
             form={@mapper_form}
             seeds_text={@mapper_seeds_text}
+            seed_preview={@mapper_seed_preview}
             mapper_agents={@mapper_agents}
             unifi_credential_options={@mapper_unifi_credential_options}
             unifi_form={@mapper_unifi_form}
