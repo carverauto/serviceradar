@@ -173,17 +173,17 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   `selected` are entries this pass is already deleting; those in the same storage
   count as freed.
   """
-  @spec overwritable_entries(map(), map() | nil, DateTime.t(), [map()], pos_integer()) ::
+  @spec overwritable_entries(map(), map() | nil, [map()], pos_integer()) ::
           {:ok, [RecordingCatalogEntry.t()]} | {:error, term()}
-  def overwritable_entries(settings, entitlement, now, selected, limit)
+  def overwritable_entries(settings, entitlement, selected, limit)
       when is_list(selected) and is_integer(limit) and limit > 0 do
     binding_id = settings.active_archive_binding_id
 
     with %{policy: :reap_oldest} = budget when is_binary(binding_id) <-
            budget(settings, entitlement),
-         {:ok, usage} <- usage(binding_id, now),
-         true <- usage.stored_bytes >= budget.high_water_bytes,
-         to_free = usage.stored_bytes - budget.low_water_bytes,
+         {:ok, stored_bytes} <- RecordingUsage.stored_bytes(binding_id),
+         true <- stored_bytes >= budget.high_water_bytes,
+         to_free = stored_bytes - budget.low_water_bytes,
          ids = Enum.map(selected, & &1.id),
          {:ok, %{rows: rows}} <-
            Repo.query(@overwritable_sql, [binding_id, to_free, ids, limit]) do
@@ -205,8 +205,12 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
 
   A hosted plan always has a limit, so a hosted install without one waits.
 
-  `read_usage` gets the active binding's id, the budget and `next_bytes`, and
-  returns what the active storage holds.
+  Footage that cannot be overwritten is part of what is stored, so it only
+  matters between high water and the limit. There `read_usage` gets the active
+  binding's id, the budget and `next_bytes`, and returns what the active
+  storage holds.
+  Outside it the stored total decides, and uploads do not wait for the search for
+  that footage.
   """
   @spec upload_held?(map(), map() | nil, String.t(), non_neg_integer(), read_usage()) ::
           {:ok, boolean()} | {:error, term()}
@@ -217,8 +221,18 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
     with %{} = budget <- budget(settings, entitlement),
          {:ok, %{rows: [[true]]}} <-
            Repo.query(@uploads_to_active_storage_sql, [active_id, binding_id]),
-         {:ok, usage} <- read_usage.(active_id, budget, next_bytes) do
-      {:ok, paused?(budget, usage, next_bytes)}
+         {:ok, stored_bytes} <- RecordingUsage.stored_bytes(active_id) do
+      cond do
+        stored_bytes + max(next_bytes, 1) > budget.limit_bytes ->
+          {:ok, true}
+
+        stored_bytes < budget.high_water_bytes ->
+          {:ok, false}
+
+        true ->
+          with {:ok, usage} <- read_usage.(active_id, budget, next_bytes),
+               do: {:ok, paused?(budget, usage, next_bytes)}
+      end
     else
       nil -> {:ok, match?(%{hosted?: true}, entitlement)}
       {:ok, %{rows: [[false]]}} -> {:ok, false}

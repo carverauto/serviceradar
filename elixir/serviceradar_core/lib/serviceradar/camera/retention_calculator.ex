@@ -1064,7 +1064,8 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
   `settings.recording.view | manage | operate` authorization.
 
   Totals cover every retained binding in the active storage
-  (`ArchiveBinding.same_storage?/2`); other destinations are reported separately. The figures come from
+  (`ArchiveBinding.same_storage?/2`); other destinations are reported
+  separately. The figures come from
   `RecordingUsage.load/1`, or from `:usage` or `loaders.usage_loader` in its shape.
   """
   @spec usage_summary(keyword()) :: {:ok, map()} | {:error, term()}

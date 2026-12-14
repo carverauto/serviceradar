@@ -2940,7 +2940,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     overwritable = fn settings, entitlement, selected ->
       assert {:ok, entries} =
-               ArchiveCapacity.overwritable_entries(settings, entitlement, now, selected, 10)
+               ArchiveCapacity.overwritable_entries(settings, entitlement, selected, 10)
 
       Enum.map(entries, & &1.id)
     end
@@ -3093,7 +3093,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
         object_capacity_policy: :reap_oldest
     }
 
-    assert {:ok, [entry]} = ArchiveCapacity.overwritable_entries(full, nil, now, [], 10)
+    assert {:ok, [entry]} = ArchiveCapacity.overwritable_entries(full, nil, [], 10)
     assert entry.id == oldest.id
 
     # An upload still owed to the earlier bucket takes space from the same limit.
@@ -3104,7 +3104,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert {:ok, %{stored_bytes: ^size}} = ArchiveCapacity.usage(moved_to.id, now)
 
     operator = %{full | active_archive_binding_id: moved_to.id, object_budget_bytes: size}
-    assert {:ok, [entry]} = ArchiveCapacity.overwritable_entries(operator, nil, now, [], 10)
+    assert {:ok, [entry]} = ArchiveCapacity.overwritable_entries(operator, nil, [], 10)
     assert entry.archive_binding_id == moved_to.id
 
     assert {:ok, false} =

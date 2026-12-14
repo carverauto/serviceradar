@@ -2297,7 +2297,7 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     entitlement = StorageEntitlements.effective_state(now: now)
 
     assert {:ok, [overwritable]} =
-             ArchiveCapacity.overwritable_entries(settings, entitlement, now, [], 500)
+             ArchiveCapacity.overwritable_entries(settings, entitlement, [], 500)
 
     assert overwritable.id == e1_ver.id
 

@@ -220,7 +220,15 @@ defmodule ServiceRadar.Camera.RecordingUsage do
   GROUP BY archive_binding_id, camera_source_id, stream_profile_id
   """
 
+  @stored_bytes_sql """
+  SELECT COALESCE(sum(bytes), 0)::bigint
+  FROM platform.camera_archive_totals
+  WHERE archive_binding_id IN (#{@same_storage})
+  """
+
   # The copies that are not simply stored. Each is found through its own index.
+  # The destinations are an array, so that PostgreSQL filters by them. With IN it
+  # looked every copy up again for each destination.
   @exceptions_sql """
   WITH #{@destinations}, #{@held},
   marked AS (
@@ -251,7 +259,7 @@ defmodule ServiceRadar.Camera.RecordingUsage do
     FROM marked
     JOIN platform.camera_recording_catalog AS c ON c.id = marked.id
     CROSS JOIN LATERAL platform.camera_archive_copy(c) AS copy
-    WHERE copy.archive_binding_id IN (SELECT id FROM destinations)
+    WHERE copy.archive_binding_id = ANY (ARRAY(SELECT id FROM destinations))
   ),
   pinned AS (
     SELECT *, stored AND (quarantined OR blocked OR held) AS pinned FROM copies
@@ -424,6 +432,13 @@ defmodule ServiceRadar.Camera.RecordingUsage do
          {:ok, exceptions} <- query(@exceptions_sql, [binding_id, as_of, week]) do
       {:ok, sum_by(stored ++ exceptions, &Map.take(&1, [:archive_binding_id | stream_keys()]))}
     end
+  end
+
+  @doc "How many bytes the storage of `binding_id` holds now. Only reads the kept totals."
+  @spec stored_bytes(String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def stored_bytes(binding_id) do
+    with {:ok, %{rows: [[bytes]]}} <- Repo.query(@stored_bytes_sql, [binding_id]),
+         do: {:ok, bytes}
   end
 
   @doc "Archive rows by `{camera_source_id, stream_profile_id}`, over all their destinations."
