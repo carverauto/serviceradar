@@ -986,8 +986,8 @@ defmodule ServiceRadar.EventWriter.Config do
   until the operator releases `signals.analytics.>` there (see the change
   runbook); fresh installs converge automatically.
 
-  Shared by `default_streams/0` and both runtime.exs stream lists so the
-  retention stanza cannot drift.
+  Shared by `analytics_inventory_stream/0`, `default_streams/0`, and both
+  runtime.exs stream lists so the retention stanza cannot drift.
   """
   @spec analytics_predictions_stream() :: stream_config()
   def analytics_predictions_stream do
