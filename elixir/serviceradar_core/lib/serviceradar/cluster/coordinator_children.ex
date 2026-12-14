@@ -72,6 +72,7 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
         mtr_consensus_worker_child(),
         topology_state_scheduler_child(),
         identity_maintenance_scheduler_child(),
+        self_scheduled_job_keeper_child(),
         ansible_lifecycle_scheduler_child(),
         ansible_callback_command_recovery_scheduler_child(),
         ansible_secure_execution_recovery_scheduler_child(),
@@ -426,6 +427,8 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
       ServiceRadar.Inventory.IdentityMaintenanceScheduler
     end
   end
+
+  defp self_scheduled_job_keeper_child, do: ServiceRadar.Jobs.SelfScheduledJobKeeper
 
   defp ansible_lifecycle_scheduler_child do
     if enabled?("ANSIBLE_LIFECYCLE_SCHEDULER_ENABLED", :ansible_lifecycle_scheduler_enabled, true) do

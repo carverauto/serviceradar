@@ -17,12 +17,12 @@ defmodule ServiceRadar.Analytics.StarRocks.MetricConsumersTest do
     %{prev: prev}
   end
 
-  test "metrics_alive queries StarRocks timeseries_metrics when metrics are cut over",
+  test "metrics_alive queries StarRocks timeseries_metrics when it is enabled",
        %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn sql ->
@@ -43,7 +43,7 @@ defmodule ServiceRadar.Analytics.StarRocks.MetricConsumersTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn sql ->
@@ -237,7 +237,7 @@ defmodule ServiceRadar.Analytics.StarRocks.MetricConsumersTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+      Keyword.put(prev, :enabled, true)
     )
 
     parent = self()
@@ -294,7 +294,7 @@ defmodule ServiceRadar.Analytics.StarRocks.MetricConsumersTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn sql ->

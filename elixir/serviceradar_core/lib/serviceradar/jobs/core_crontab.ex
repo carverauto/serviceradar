@@ -29,7 +29,6 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   alias ServiceRadar.Inventory.WebPropertyDiscoveryWorker
   alias ServiceRadar.Jobs.AlertsRetentionWorker
   alias ServiceRadar.Jobs.PruneStaleAgentsWorker
-  alias ServiceRadar.Jobs.ReapStalePeriodicJobsWorker
   alias ServiceRadar.Jobs.RefreshLogsSeverityStatsWorker
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
   alias ServiceRadar.Jobs.RootSpanRatioWorker
@@ -71,7 +70,6 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {env_or_default(fetch, "TRACE_SUMMARIES_REFRESH_CRON", "*/2 * * * *"),
        RefreshTraceSummariesWorker, queue: :maintenance},
       {"*/5 * * * *", RootSpanRatioWorker, queue: :maintenance},
-      {"*/2 * * * *", ReapStalePeriodicJobsWorker, queue: :maintenance},
       {"17 * * * *", PruneStaleAgentsWorker, queue: :maintenance},
       {"27 * * * *", EndpointPackageSetBuildWorker, queue: :maintenance},
       {"*/2 * * * *", RefreshLogsSeverityStatsWorker, queue: :maintenance},

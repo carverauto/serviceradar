@@ -2,20 +2,9 @@ defmodule ServiceRadar.Analytics.StarRocks.Env do
   @moduledoc """
   Runtime environment for the opt-in StarRocks destination and JDBC catalog.
 
-  Dataset names are mapped from a closed list so operator env cannot mint atoms.
+  `SERVICERADAR_STARROCKS_ENABLED` alone selects the telemetry store; there is
+  no per-dataset list (`ServiceRadar.Analytics.StarRocks.Readers`).
   """
-
-  # These name the datasets the cutover list may carry. MTR is deliberately
-  # absent: its traces and hops go to the warehouse whenever StarRocks is
-  # enabled and to CNPG otherwise, with no cutover stage, so naming it in the
-  # list would mean nothing.
-  @datasets %{
-    "flows" => :flows,
-    "flow_attribution" => :flow_attribution,
-    "metrics" => :metrics,
-    "logs" => :logs,
-    "events" => :events
-  }
 
   # Daily partitions, so retention is a partition count. Every dataset the
   # warehouse holds defaults to one year: the warehouse is what makes long
@@ -67,12 +56,9 @@ defmodule ServiceRadar.Analytics.StarRocks.Env do
 
   @spec config() :: keyword()
   def config do
-    enabled = truthy?("SERVICERADAR_STARROCKS_ENABLED")
-
     [
-      enabled: enabled,
+      enabled: truthy?("SERVICERADAR_STARROCKS_ENABLED"),
       catalog_enabled: truthy?("SERVICERADAR_STARROCKS_CATALOG_ENABLED"),
-      cutover_datasets: cutover_datasets(enabled),
       fe_http: fe_http(),
       fe_mysql_host: fe_mysql_host(),
       fe_mysql_port: fe_mysql_port(),
@@ -162,21 +148,6 @@ defmodule ServiceRadar.Analytics.StarRocks.Env do
     end
   end
 
-  # Helm always renders this variable, so blank must behave like unset.
-  # The user-facing flow routing contract lives in
-  # docs/docs/netflow.md#flow-cutover-and-delivery.
-  defp cutover_datasets(enabled) do
-    if blank?(System.get_env("SERVICERADAR_STARROCKS_CUTOVER_DATASETS")) do
-      if(enabled, do: [:flows], else: [])
-    else
-      csv_datasets("SERVICERADAR_STARROCKS_CUTOVER_DATASETS")
-    end
-  end
-
-  defp blank?(nil), do: true
-
-  defp blank?(value) when is_binary(value), do: String.trim(value) == ""
-
   defp fe_http do
     case System.get_env("SERVICERADAR_STARROCKS_FE_HTTP") do
       url when is_binary(url) and url != "" ->
@@ -215,18 +186,6 @@ defmodule ServiceRadar.Analytics.StarRocks.Env do
       {port, _} when port > 0 and port < 65_536 -> port
       _ -> default
     end
-  end
-
-  defp csv_datasets(name) do
-    name
-    |> System.get_env("")
-    |> String.split(",", trim: true)
-    |> Enum.flat_map(fn raw ->
-      case Map.fetch(@datasets, String.trim(raw)) do
-        {:ok, dataset} -> [dataset]
-        :error -> []
-      end
-    end)
   end
 
   defp truthy?(name), do: System.get_env(name, "") in ~w(true 1 yes)

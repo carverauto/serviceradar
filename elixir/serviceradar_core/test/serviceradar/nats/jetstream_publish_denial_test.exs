@@ -6,7 +6,8 @@ defmodule ServiceRadar.NATS.JetStreamPublishDenialTest do
   The broker never answers a denied publish; it sends the connection an asynchronous
   Permissions Violation. Without classification the publish waits out its PubAck timeout and
   a retrying caller repeats that for every message. A slow broker is not a denial: a publish
-  nothing answers, with no violation, stays a timeout.
+  nothing answers, with no violation, stays a timeout. A publish no stream captures fails at
+  once, so a producer cannot spend its whole run waiting for acknowledgements.
   """
   use ExUnit.Case, async: false
 
@@ -14,6 +15,7 @@ defmodule ServiceRadar.NATS.JetStreamPublishDenialTest do
   alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.NATS.PublishDenials
   alias ServiceRadar.NATS.PublishDeniedError
+  alias ServiceRadar.NATS.Supervisor, as: NATSSupervisor
   alias ServiceRadar.TestSupport.ExposureBroker
 
   @moduletag :db_free
@@ -50,7 +52,7 @@ defmodule ServiceRadar.NATS.JetStreamPublishDenialTest do
     on_exit(fn -> :logger.remove_primary_filter(:serviceradar_nats_broker_errors) end)
   end
 
-  test "a denied publish fails as a denial and later ones fail unsent; a silent one times out",
+  test "a denied, a silent and an uncaptured publish each fail with their own reason",
        ctx do
     ExposureBroker.with_broker(
       ctx.tmp_dir,
@@ -79,12 +81,25 @@ defmodule ServiceRadar.NATS.JetStreamPublishDenialTest do
         # The hold is per subject: an allowed subject still publishes.
         assert :ok = JetStreamPublish.publish("metrics.allowed.memory", "{}")
 
-        # Permitted, but no stream captures it, so nothing answers and no violation arrives.
-        assert {:error, :timeout} =
-                 JetStreamPublish.publish("unclaimed.subject", "{}", timeout: 300)
+        # Received, but never answered, and no violation arrives.
+        {:ok, _sid} = Gnat.sub(conn, self(), "silent.subject")
+        assert {:error, :timeout} = JetStreamPublish.publish("silent.subject", "{}", timeout: 300)
+
+        # Permitted, but no stream captures it.
+        assert {elapsed_us, {:error, :no_responders}} =
+                 :timer.tc(fn ->
+                   JetStreamPublish.publish("unclaimed.subject", "{}", timeout: 30_000)
+                 end)
+
+        assert elapsed_us < 5_000_000
       end,
       config: @config,
-      connection: %{username: @user, password: @password, auth_required: true}
+      connection:
+        NATSSupervisor.shared_settings(%{
+          username: @user,
+          password: @password,
+          auth_required: true
+        })
     )
   end
 end

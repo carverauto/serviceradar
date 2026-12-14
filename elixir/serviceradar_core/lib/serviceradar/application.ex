@@ -123,7 +123,7 @@ defmodule ServiceRadar.Application do
         prefix_tags_registry_child(),
 
         # Oban job processor (can be disabled for standalone tests)
-        oban_child(),
+        oban_children(oban_config()),
         oban_failure_event_reporter_child(),
 
         # AshOban schedulers for Ash resource triggers
@@ -332,14 +332,29 @@ defmodule ServiceRadar.Application do
     end
   end
 
-  defp oban_child do
-    oban_enabled = Application.get_env(:serviceradar_core, :oban_enabled, true)
+  @doc false
+  # Oban comes last. Its jobs are then watched from the first one on, and the
+  # heartbeat stops after it and can return the jobs it left unfinished.
+  def oban_children(nil), do: []
 
-    if oban_enabled do
+  def oban_children(config) do
+    if repo_enabled?() and Keyword.get(config, :testing, :disabled) == :disabled do
+      [
+        {ServiceRadar.Jobs.TimeLimit, oban_name: Keyword.get(config, :name, Oban)},
+        {ServiceRadar.Jobs.JobHealthMonitor, oban: config},
+        {ServiceRadar.Jobs.ServerHeartbeat, oban: config},
+        {Oban, config}
+      ]
+    else
+      [{Oban, config}]
+    end
+  end
+
+  defp oban_config do
+    if Application.get_env(:serviceradar_core, :oban_enabled, true) do
       case Application.get_env(:serviceradar_core, Oban) do
-        false -> nil
-        nil -> nil
-        oban_config when is_list(oban_config) -> {Oban, oban_config}
+        config when is_list(config) -> config
+        disabled when disabled in [nil, false] -> nil
       end
     end
   end

@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Jobs.RefreshLogsSeverityStatsWorkerTest do
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Jobs.RefreshLogsSeverityStatsWorker
 
   setup do
@@ -13,6 +14,17 @@ defmodule ServiceRadar.Jobs.RefreshLogsSeverityStatsWorkerTest do
         Application.put_env(:serviceradar_core, RefreshLogsSeverityStatsWorker, original_config)
       end
     end)
+  end
+
+  # With the warehouse enabled the aggregate's source table receives no rows and
+  # nothing reads the aggregate. The refresh would open a CNPG connection, which
+  # this test does not have.
+  test "does nothing when logs live in the warehouse" do
+    previous = Application.get_env(:serviceradar_core, StarRocks, [])
+    on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, previous) end)
+    Application.put_env(:serviceradar_core, StarRocks, Keyword.put(previous, :enabled, true))
+
+    assert RefreshLogsSeverityStatsWorker.perform(%Oban.Job{}) == {:ok, :not_applicable}
   end
 
   test "bootstraps the card's 24-hour window before recurring refreshes" do

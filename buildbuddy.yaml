@@ -517,9 +517,14 @@ actions:
           # The three networks_live shards run concurrently at 15 slots each; plugin_config_cli
           # (15) and the scale variant (24) each run alone.
           OBSERVER_POOL_SLOTS=45
+          # Compile the observer (and, in scale mode, the suites) before START_NS with
+          # the same run id so compiling the binary cannot consume wait_for_observer_ready's
+          # 30s readiness window.
           if [[ -n "$SCALE_VARIANT" ]]; then
-            bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //elixir/web-ng:networks_live_db_test //elixir/web-ng:plugin_config_cli_db_test //elixir/web-ng:topology_bitmap_scale_${SCALE_VARIANT}_acceptance
+            bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //elixir/web-ng:networks_live_db_test //elixir/web-ng:plugin_config_cli_db_test //elixir/web-ng:topology_bitmap_scale_${SCALE_VARIANT}_acceptance //rust/integration-db:observe_connections
             OBSERVER_MAX_SECONDS=3300
+          else
+            bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //rust/integration-db:observe_connections
           fi
           START_NS="$(date +%s%N)"
           if [[ -n "$SCALE_VARIANT" ]]; then limit_scale_observer || exit 1; fi
@@ -999,17 +1004,20 @@ actions:
           validate_ready_json "$GENERATION_DIGEST" "$GENERATION_DATABASE" <<<"$READY_JSON"
           echo "SERVICERADAR_SCHEMA_GENERATION_PREFLIGHT status=ready digest=$GENERATION_DIGEST migrator_started=$GENERATION_MIGRATOR_STARTED"
 
-          # Compile integration tests before cloning a database, and before the
-          # measured clock. The same --//build:run_id keeps this analysis cache
-          # for the suite below. --build_tests_only and the tag filter select
-          # tests and leave packages and images out. requires_shared_fixture()
-          # targets stay incompatible unless --//build:enable_integration_tests
-          # is set, so a wildcard skips them and a compile error survives until
-          # the suite selects the target after a fixture is provisioned. That is
-          # how //integration_tests/srql failed with `no external crate
-          # serviceradar_integration_db`. Leave $FLAGS off this command: those
-          # options are test-only and bazel build rejects them.
+          # Compile integration tests and the connection observer before cloning a
+          # database, and before the measured clock. The same --//build:run_id keeps
+          # this analysis cache for the suite and observer below. --build_tests_only
+          # and the tag filter select tests and leave packages and images out, which
+          # also skips the manual observe_connections binary; building it right after
+          # keeps its compilation out of wait_for_observer_ready's 30s readiness
+          # window. requires_shared_fixture() targets stay incompatible unless
+          # --//build:enable_integration_tests is set, so a wildcard skips them and a
+          # compile error survives until the suite selects the target after a fixture
+          # is provisioned. That is how //integration_tests/srql failed with `no
+          # external crate serviceradar_integration_db`. Leave $FLAGS off these
+          # commands: those options are test-only and bazel build rejects them.
           bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID --build_tests_only --build_tag_filters=integration_test,-large_ingestion_test,-acceptance_test //...
+          bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //rust/integration-db:observe_connections
 
           # The observer samples until cleanup touches $STOP_FILE, after teardown_db and
           # release_generation, so its window spans provisioning, every suite below and
@@ -1313,9 +1321,11 @@ actions:
           validate_ready_json "$GENERATION_DIGEST" "$GENERATION_DATABASE" <<<"$READY_JSON"
           echo "SERVICERADAR_SCHEMA_GENERATION_PREFLIGHT status=ready digest=$GENERATION_DIGEST migrator_started=$GENERATION_MIGRATOR_STARTED"
 
-          # Compile the suites before cloning a database, and before the measured clock, with
-          # the run id the suite uses. Leave $FLAGS off: those options are test-only.
-          bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //elixir/web-ng:networks_live_db_test //elixir/web-ng:topology_atlas_db_test //elixir/web-ng:plugin_config_cli_db_test //rust/dgraph-topology:schema_lifecycle_test
+          # Compile the suites and the connection observer before cloning a database, and
+          # before the measured clock, with the run id they use. Building the observer here
+          # keeps its compilation out of wait_for_observer_ready's 30s readiness window.
+          # Leave $FLAGS off: those options are test-only.
+          bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //elixir/web-ng:networks_live_db_test //elixir/web-ng:topology_atlas_db_test //elixir/web-ng:plugin_config_cli_db_test //rust/dgraph-topology:schema_lifecycle_test //rust/integration-db:observe_connections
 
           # The observer samples until cleanup touches $STOP_FILE, after teardown_db and
           # release_generation, so its window spans provisioning, every suite below and
@@ -1622,6 +1632,10 @@ actions:
           validate_ready_json "$GENERATION_DIGEST" "$GENERATION_DATABASE" <<<"$READY_JSON"
           echo "SERVICERADAR_SCHEMA_GENERATION_PREFLIGHT status=ready digest=$GENERATION_DIGEST migrator_started=$GENERATION_MIGRATOR_STARTED"
 
+          # Compile the manual connection observer before the measured clock, with the same
+          # run id it uses, so building it cannot consume wait_for_observer_ready's 30s window.
+          bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //rust/integration-db:observe_connections
+
           START_NS="$(date +%s%N)"
           bazel run -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //rust/integration-db:observe_connections -- --ready-file "$READY_FILE" --suite-complete-file "$SUITE_COMPLETE_FILE" --quiescent-file "$QUIESCENT_FILE" --stop-file "$STOP_FILE" --max-seconds 1800 --required-pool-slots 15 &
           OBSERVER_PID=$!
@@ -1884,8 +1898,10 @@ actions:
           validate_ready_json "$GENERATION_DIGEST" "$GENERATION_DATABASE" <<<"$READY_JSON"
           echo "SERVICERADAR_SCHEMA_GENERATION_PREFLIGHT status=ready digest=$GENERATION_DIGEST migrator_started=$GENERATION_MIGRATOR_STARTED"
 
-          # Compile before the clone and the measured clock, with the same run id the test uses.
-          bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //rust/dgraph-topology:world_worker_test
+          # Compile the test and the connection observer before the clone and the measured
+          # clock, with the same run id they use, so building the observer cannot consume
+          # wait_for_observer_ready's 30s readiness window.
+          bazel build -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //rust/dgraph-topology:world_worker_test //rust/integration-db:observe_connections
 
           START_NS="$(date +%s%N)"
           bazel run -c opt --config=ci --//build:enable_integration_tests --//build:run_id=$RUN_ID //rust/integration-db:observe_connections -- --ready-file "$READY_FILE" --suite-complete-file "$SUITE_COMPLETE_FILE" --quiescent-file "$QUIESCENT_FILE" --stop-file "$STOP_FILE" --max-seconds 1800 --required-pool-slots 15 &

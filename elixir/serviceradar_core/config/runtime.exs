@@ -1478,7 +1478,6 @@ if config_env() == :prod do
 
   config :serviceradar_core, RefreshTraceSummariesWorker,
     retention_days: trace_summary_retention_days,
-    orphan_grace_seconds: "TRACE_SUMMARIES_ORPHAN_GRACE_SECONDS" |> parse_int_env.(60) |> max(1),
     cleanup_batch_size: "TRACE_SUMMARIES_CLEANUP_BATCH_SIZE" |> parse_int_env.(5_000) |> max(1),
     cleanup_time_budget_ms:
       "TRACE_SUMMARIES_CLEANUP_TIME_BUDGET_MS" |> parse_int_env.(10_000) |> max(1),
@@ -1706,14 +1705,18 @@ if config_env() == :prod do
     |> String.downcase()
     |> Kernel.in(["1", "true", "yes", "on"])
 
+  # Lifeline rescues by age alone. It is the last resort, for jobs whose server has
+  # no heartbeat (ServiceRadar.Jobs.OrphanRescue), and must never take a live job
+  # away, so it waits longer than any job may run.
   oban_lifeline_rescue_after_ms =
     "OBAN_LIFELINE_RESCUE_AFTER_MS"
-    |> System.get_env(Integer.to_string(to_timeout(hour: 4)))
+    |> System.get_env("0")
     |> String.to_integer()
+    |> max(ServiceRadar.Jobs.TimeLimit.rescue_after())
 
   # How long a stopping node waits for executing jobs before killing them. A job
-  # killed here is left `executing` for a rescuer to find, so this is what keeps
-  # a routine rollout from orphaning in-flight jobs. The pod's
+  # killed here starts over on another node (ServiceRadar.Jobs.ServerHeartbeat),
+  # so this is what keeps a routine rollout from throwing work away. The pod's
   # terminationGracePeriodSeconds must exceed it (the chart sets both); keep in
   # step with serviceradar_core_elx's runtime.exs.
   oban_shutdown_grace_period_ms =

@@ -2,8 +2,9 @@ defmodule ServiceRadar.TestSupport.InlineEventWriterPublisher do
   @moduledoc """
   Test stand-in for `ServiceRadar.NATS.JetStreamPublish`.
 
-  Hands each published message to the EventWriter processor that consumes its
-  subject, as the pipeline would after the JetStream hop, so a test observes
+  Hands each published message to the EventWriter processor whose configured
+  stream captures its subject, as the pipeline would after the JetStream hop, and
+  fails as the broker does when no stream does, so a test observes
   the stored rows the production path produces. The message carries the same
   `Nats-Msg-Id` header, so processors derive the same stable ids.
 
@@ -13,11 +14,7 @@ defmodule ServiceRadar.TestSupport.InlineEventWriterPublisher do
   `max_deliver`, exactly as JetStream redelivers it.
   """
 
-  alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
-  alias ServiceRadar.EventWriter.Processors.AvailabilityTransitions
-  alias ServiceRadar.EventWriter.Processors.Events
-  alias ServiceRadar.EventWriter.Processors.Logs
-  alias ServiceRadar.EventWriter.Processors.Metrics
+  alias ServiceRadar.EventWriter.Config
 
   require Logger
 
@@ -58,12 +55,23 @@ defmodule ServiceRadar.TestSupport.InlineEventWriterPublisher do
     end
   end
 
-  defp processor_for("events." <> _), do: {:ok, Events}
-  defp processor_for("availability.transitions." <> _), do: {:ok, AvailabilityTransitions}
-  defp processor_for("logs." <> _), do: {:ok, Logs}
-  defp processor_for("metrics." <> _), do: {:ok, Metrics}
-  defp processor_for("signals.analytics." <> _), do: {:ok, AnalyticsSignals}
-  defp processor_for(subject), do: {:error, {:no_consumer, subject}}
+  @doc "The processor of the configured EventWriter stream that captures `subject`."
+  @spec processor_for(String.t()) :: {:ok, module()} | {:error, :no_responders}
+  def processor_for(subject) do
+    tokens = String.split(subject, ".")
+
+    (Config.load().streams ++ Config.load_flow().streams)
+    |> Enum.find(&captures?(String.split(&1.subject, "."), tokens))
+    |> case do
+      nil -> {:error, :no_responders}
+      stream -> {:ok, stream.processor}
+    end
+  end
+
+  defp captures?([">"], [_ | _]), do: true
+  defp captures?(["*" | filter], [_ | tokens]), do: captures?(filter, tokens)
+  defp captures?([token | filter], [token | tokens]), do: captures?(filter, tokens)
+  defp captures?(filter, tokens), do: filter == [] and tokens == []
 
   defp headers(opts) do
     case Keyword.get(opts, :msg_id) do

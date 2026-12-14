@@ -12,10 +12,6 @@
       "kind": "accepted",
       "reason": "The CNPG events builder accepts only `count() as total` and returns the column unaliased, as `count`; the StarRocks dialect honours the alias. The values are compared after renaming the CNPG column."
     },
-    "logs_list_ignores_cnpg_only_columns": {
-      "kind": "accepted",
-      "reason": "The CNPG logs table carries columns the warehouse table does not (service_instance, scope_name, scope_version, scope_attributes, attributes, resource_attributes, created_at, trace_flags). A raw list comparison ignores those so the shared columns, including the window/ordering column timestamp, are compared exactly."
-    },
     "flows_warehouse_only": {
       "kind": "reference_gap",
       "reason": "in:flows and in:attributed_flows are warehouse-only datasets (platform.ocsf_network_activity and its continuous aggregates were dropped from CNPG in #5747), so the CNPG dialect refuses them and the harness executes the StarRocks query."
@@ -778,18 +774,51 @@
     },
     {
       "id": "logs.skew.order",
-      "query": "in:logs {window_skew} sort:timestamp:asc limit:10",
-      "deviation": "logs_list_ignores_cnpg_only_columns",
-      "ignore_columns": [
-        "attributes",
-        "created_at",
-        "resource_attributes",
-        "scope_attributes",
-        "scope_name",
-        "scope_version",
-        "service_instance",
-        "trace_flags"
-      ]
+      "query": "in:logs {window_skew} sort:timestamp:asc limit:10"
+    },
+    {
+      "id": "logs.list.default_order",
+      "query": "in:logs {window_main} limit:50"
+    },
+    {
+      "id": "logs.list.severity_order",
+      "query": "in:logs {window_main} sort:severity_number:desc sort:timestamp:desc limit:50"
+    },
+    {
+      "id": "logs.filter.scope_name",
+      "query": "in:logs {window_main} scope_name:parity.http sort:timestamp:asc limit:20"
+    },
+    {
+      "id": "logs.filter.not_scope_version",
+      "query": "in:logs {window_main} !scope_version:1.2.3 sort:timestamp:asc limit:20"
+    },
+    {
+      "id": "logs.filter.service_instance",
+      "query": "in:logs {window_main} service_instance:svc-beta-1 sort:timestamp:asc limit:20"
+    },
+    {
+      "id": "logs.filter.gateway_id",
+      "query": "in:logs {window_main} gateway_id:gateway-parity-01 sort:timestamp:asc limit:20"
+    },
+    {
+      "id": "logs.filter.not_gateway_id",
+      "query": "in:logs {window_main} !gateway_id:gateway-parity-01 sort:timestamp:asc limit:20"
+    },
+    {
+      "id": "logs.filter.agent_id",
+      "query": "in:logs {window_main} agent_id:agent-parity-01 sort:timestamp:asc limit:20"
+    },
+    {
+      "id": "logs.filter.source_device_uid",
+      "query": "in:logs {window_main} source_device_uid:\"sr:parity-dev-12\" sort:timestamp:asc limit:20"
+    },
+    {
+      "id": "logs.count.by_service_alias",
+      "query": "in:logs {window_main} service:(svc-alpha,svc-beta) stats:\"count() as total by service\" sort:total:desc limit:5"
+    },
+    {
+      "id": "logs.count.by_scope",
+      "query": "in:logs {window_main} stats:\"count() as total by scope_name\" sort:total:desc limit:5"
     },
     {
       "id": "events.rollup_anomaly_findings",

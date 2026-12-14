@@ -61,25 +61,6 @@ analytics:
   starrocks:
     enabled: true
     profile: sharedData
-    # Demo charts read the warehouse, not CNPG. A dataset belongs here once the
-    # StarRocks SRQL dialect answers every query the UI sends for it the way
-    # CNPG does. The dialect answers `logs` and `events` (the parity run is
-    # recorded in k8s/starrocks/README.md). `events` is listed now that every
-    # event reaches the warehouse through EventWriter -- core no longer writes
-    # events straight to CNPG -- and Trivy rescans replace their row there as
-    # they do in CNPG instead of adding one. Events core wrote directly before
-    # that release exist only in CNPG; demo does not backfill them. `logs` is
-    # still a separate, deliberate change.
-    # A listed dataset is written to the warehouse only, so CNPG holds none of
-    # its rows from then on. Removing `events` (or `logs` once listed) moves its
-    # writes and reads back to CNPG, which lacks everything written while it
-    # was listed. `flows` is warehouse-only, written and read nowhere else:
-    # removing it does not fall back, it refuses every flow read and blanks
-    # the NetFlow pages.
-    cutoverDatasets:
-      - flows
-      - metrics
-      - events
     # Seed for the stored retention setting (Settings -> System -> Data
     # retention wins once core has stored it). Demo keeps one day of process
     # attribution observations; the applier still keeps two daily partitions.

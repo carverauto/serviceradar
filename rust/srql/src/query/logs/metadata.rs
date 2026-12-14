@@ -7,7 +7,7 @@ use diesel::dsl::sql;
 use diesel::prelude::*;
 use diesel::sql_types::Bool;
 
-pub(super) const LOG_DEVICE_IDENTITY_KEYS: &[&str] = &[
+pub(in crate::query) const LOG_DEVICE_IDENTITY_KEYS: &[&str] = &[
     "service_radar.device_uid",
     "service_radar.device.uid",
     "service_radar.device_id",
@@ -20,6 +20,10 @@ pub(super) const LOG_DEVICE_IDENTITY_KEYS: &[&str] = &[
     "uid",
     "id",
 ];
+pub(in crate::query) const LOG_GATEWAY_IDENTITY_KEYS: &[&str] =
+    &["serviceradar.gateway_id", "gateway_id"];
+pub(in crate::query) const LOG_AGENT_IDENTITY_KEYS: &[&str] =
+    &["serviceradar.agent_id", "agent_id"];
 
 pub(super) fn apply_metadata_identity_filter<'a>(
     query: LogsQuery<'a>,
@@ -158,7 +162,8 @@ fn device_inventory_identity_clause(value: &str) -> String {
     )
 }
 
-fn escape_like_fragment(value: &str) -> String {
+/// Escapes every LIKE wildcard, so the value matches as literal text.
+pub(in crate::query) fn escape_like_fragment(value: &str) -> String {
     value
         .replace('\\', r"\\")
         .replace('%', r"\%")

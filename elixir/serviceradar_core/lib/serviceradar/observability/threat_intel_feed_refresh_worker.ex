@@ -9,14 +9,13 @@ defmodule ServiceRadar.Observability.ThreatIntelFeedRefreshWorker do
   use Oban.Worker,
     queue: :maintenance,
     max_attempts: 3,
-    # Exclude :executing so the self-reschedule in perform/1 isn't deduped
-    # against the still-running job (double-seed guarded by check_existing_job).
     unique: [period: :infinity, states: :incomplete]
 
   import Ecto.Query, only: [from: 2]
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.HTTP.EgressClient
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.NetflowSettings
   alias ServiceRadar.Observability.OutboundFeedPolicy
   alias ServiceRadar.Observability.ThreatIntelIndicator
@@ -93,7 +92,7 @@ defmodule ServiceRadar.Observability.ThreatIntelFeedRefreshWorker do
       end
 
     if urls == [] do
-      ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 3_600)))
+      SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 3_600))
       :ok
     else
       Enum.each(urls, fn url ->
@@ -103,7 +102,7 @@ defmodule ServiceRadar.Observability.ThreatIntelFeedRefreshWorker do
       # One trie rebuild per refresh cycle, not once per feed URL.
       _ = maybe_reload_ti_trie()
 
-      ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 3_600)))
+      SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 3_600))
       :ok
     end
   end

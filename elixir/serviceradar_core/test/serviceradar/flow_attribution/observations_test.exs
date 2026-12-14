@@ -336,7 +336,7 @@ defmodule ServiceRadar.FlowAttribution.ObservationsTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev |> Keyword.put(:enabled, false) |> Keyword.put(:cutover_datasets, [])
+      Keyword.put(prev, :enabled, false)
     )
 
     assert :ok =
@@ -352,7 +352,7 @@ defmodule ServiceRadar.FlowAttribution.ObservationsTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev |> Keyword.put(:enabled, true) |> Keyword.put(:cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     assert FlowAttribution.health() == %{enabled: true}

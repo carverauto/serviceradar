@@ -18,7 +18,7 @@ defmodule ServiceRadar.Observability.InterfaceRatesDbTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(previous, :cutover_datasets, [])
+      Keyword.put(previous, :enabled, false)
     )
 
     on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, previous) end)

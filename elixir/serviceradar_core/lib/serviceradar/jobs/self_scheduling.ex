@@ -34,6 +34,7 @@ defmodule ServiceRadar.Jobs.SelfScheduling do
   alias ServiceRadar.SweepJobs.ObanSupport
 
   @successor_unique [states: :scheduled]
+  @interval_key "self_scheduled_in"
 
   @doc """
   Uniqueness options for a successor insert. See the module docs for why it is not the
@@ -41,6 +42,14 @@ defmodule ServiceRadar.Jobs.SelfScheduling do
   """
   @spec successor_unique() :: keyword()
   def successor_unique, do: @successor_unique
+
+  @doc """
+  The job meta key that marks a successor, with its interval in seconds.
+
+  `ServiceRadar.Jobs.JobHealth` finds from it how often a worker should complete.
+  """
+  @spec interval_key() :: String.t()
+  def interval_key, do: @interval_key
 
   @doc """
   The changeset `worker` would insert as its own successor.
@@ -52,7 +61,11 @@ defmodule ServiceRadar.Jobs.SelfScheduling do
   @spec successor_changeset(module(), map(), pos_integer()) :: Ecto.Changeset.t()
   def successor_changeset(worker, args, schedule_in)
       when is_atom(worker) and is_map(args) and is_integer(schedule_in) and schedule_in > 0 do
-    worker.new(args, schedule_in: schedule_in, unique: @successor_unique)
+    worker.new(args,
+      schedule_in: schedule_in,
+      unique: @successor_unique,
+      meta: %{@interval_key => schedule_in}
+    )
   end
 
   @doc """

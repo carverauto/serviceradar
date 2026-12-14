@@ -165,9 +165,8 @@ defmodule ServiceRadarWebNG.SRQL do
     )
   end
 
-  # NetFlow is warehouse-only: an installation that has not cut flows over is
-  # told so, rather than being handed CNPG rows that answer the same question
-  # differently.
+  # NetFlow is warehouse-only: an installation without StarRocks is told so,
+  # rather than being handed CNPG rows that answer the same question differently.
   defp resolve_backend_mode(query) do
     case query |> EntityAccess.extract_entity() |> Readers.mode_for() do
       {:error, _reason} = error -> error
@@ -691,7 +690,7 @@ defmodule ServiceRadarWebNG.SRQL do
   def decode_param(_), do: {:error, :invalid_srql_param}
 
   # Backend routing is a server-side decision: a request-supplied "mode" is
-  # ignored so a caller cannot read a cut-over dataset from CNPG or skip the
+  # ignored so a caller cannot read a warehouse dataset from CNPG or skip the
   # rollup-freshness gate.
   defp normalize_request(%{"query" => query} = request) when is_binary(query) do
     limit = parse_limit(Map.get(request, "limit"))

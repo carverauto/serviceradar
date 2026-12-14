@@ -17,7 +17,7 @@ defmodule ServiceRadar.Credo.Check.Warning.DirectTelemetryWrite do
 
       OcsfEventPublisher.publish(attrs, family: :inventory)
       InternalLogPublisher.publish("sync", payload)
-      SignalPublisher.publish("signals.analytics.vulnerability", payload)
+      SignalPublisher.publish("signals.analytics.inventory.vulnerability_match", payload)
 
   ## What Is Flagged
 

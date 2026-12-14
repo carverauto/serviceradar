@@ -3,8 +3,8 @@ defmodule ServiceRadar.Monitoring.OcsfEvent do
   OCSF Event Log Activity records stored in the `ocsf_events` hypertable.
 
   Read-only here. The read is served from the store events are written to:
-  the warehouse `events` table when events are cut over to StarRocks, CNPG
-  otherwise (`ServiceRadar.Observability.TelemetryIndexRead`). The warehouse
+  the warehouse `events` table when StarRocks is enabled, CNPG otherwise
+  (`ServiceRadar.Observability.TelemetryIndexRead`). The warehouse
   table carries every attribute here (`priv/starrocks/0036`); a row loaded
   before 0036 has nil for the fields that file added.
 

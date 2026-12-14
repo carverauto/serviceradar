@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Events.OcsfEventPublisher
   alias ServiceRadar.EventWriter.OCSF
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.OutboundFeedPolicy
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Repo
@@ -29,7 +30,6 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
   @default_reschedule_seconds 3_600
   @retry_backoff_seconds {120, 600, 1_800}
   @bootstrap_unique [period: :infinity, states: :incomplete]
-  @successor_unique [period: :infinity, states: [:available, :scheduled, :retryable]]
   @bootstrap_states ["available", "scheduled", "executing", "retryable", "suspended"]
   @manual_unique [period: :infinity, states: :incomplete, keys: [:force]]
 
@@ -144,6 +144,10 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
   end
 
   def terminal_attempt?(_job, _result), do: false
+
+  # Downloads and verifies one package after the other.
+  @impl Oban.Worker
+  def timeout(_job), do: to_timeout(hour: 1)
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args} = job) do
@@ -489,7 +493,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
 
   defp schedule_next do
     if auto_sync_enabled?() and ObanSupport.available?() do
-      case ObanSupport.safe_insert(successor_job(%{}, schedule_in: reschedule_seconds())) do
+      case SelfScheduling.insert_successor(__MODULE__, %{}, reschedule_seconds()) do
         {:ok, %Oban.Job{}} ->
           :ok
 
@@ -565,7 +569,6 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   defp bootstrap_job(args, opts), do: new(args, Keyword.put(opts, :unique, @bootstrap_unique))
-  defp successor_job(args, opts), do: new(args, Keyword.put(opts, :unique, @successor_unique))
   defp manual_job(args), do: new(args, unique: @manual_unique)
 
   defp log_import_failures(failures) do

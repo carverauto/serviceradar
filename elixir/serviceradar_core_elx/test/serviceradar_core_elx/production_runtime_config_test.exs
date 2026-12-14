@@ -7,6 +7,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
   use ExUnit.Case, async: false
 
   alias Oban.Plugins.Cron
+  alias Oban.Plugins.Lifeline
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
   alias ServiceRadar.Edge.AgentCommandCleanupWorker
@@ -14,6 +15,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
   alias ServiceRadar.Jobs.RootSpanRatioWorker
   alias ServiceRadar.Jobs.SecurityEventsRetentionWorker
   alias ServiceRadar.Jobs.SettingsBackupDestination.ExportScheduler
+  alias ServiceRadar.Jobs.TimeLimit
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.Observability.ApiEventsRetentionWorker
   alias ServiceRadar.Observability.CapacityForecasting.Worker
@@ -665,10 +667,6 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     assert starrocks[:enabled] == true
     assert starrocks[:catalog_enabled] == true
 
-    # Hard cutover (captain decision 2026-09-28): with the warehouse enabled
-    # and no explicit cutover list, flows are cut over by default.
-    assert starrocks[:cutover_datasets] == [:flows]
-
     assert starrocks[:fe_http] == "http://lab-fe-service.starrocks.svc:8030"
     assert starrocks[:fe_mysql_host] == "lab-fe-service.starrocks.svc"
     assert starrocks[:fe_mysql_port] == 9030
@@ -1200,6 +1198,16 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     with_env("OBAN_QUEUE_NVR_ARCHIVE", "4")
     queues_override = read_prod_config()[:serviceradar_core][Oban][:queues]
     assert queues_override[:nvr_archive] == 4
+  end
+
+  # It goes by age alone: below the longest time limit it would start a second run of
+  # a job that still runs.
+  test "prod Oban rescues by age only what no time limit allows, whatever is configured" do
+    with_env("OBAN_LIFELINE_RESCUE_AFTER_MS", "60000")
+    plugins = read_prod_config()[:serviceradar_core][Oban][:plugins]
+
+    assert {Lifeline, opts} = List.keyfind(plugins, Lifeline, 0)
+    assert opts[:rescue_after] > TimeLimit.longest()
   end
 
   test "prod Oban crontab schedules the NVR member jobs on maintenance" do

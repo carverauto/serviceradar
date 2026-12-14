@@ -71,7 +71,7 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     consumer consumer_name contract_id controller_id controller_index count count_per_minute
     credential_secret_id cutoff cve_id database_bytes dataset deleted delivery_count delivery_id
     demoted_manifest_rows desktop_session_id dest device_count device_id device_ids device_uid
-    diagnostics dir discarded_count discarded_jobs discovered_stream dispatched dlq_sequence drop_point
+    diagnostics dir discarded_count discovered_stream dispatched dlq_sequence drop_point
     dropped_chunks dropped_total durable endpoint_key endpoint_role ensure_reason episode_uid error
     error_count errors event_id event_type exception execution_id expected_agent_id
     expected_command_type expected_gateway_node expired_inflight expired_sequences failed
@@ -84,21 +84,21 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     media_session_id message_count message_size message_type metadata method metric
     min_canonical_edges missing missing_objects msg_id new_state node oban_job_id object_key
     observed occurrences oldest_age_seconds oldest_pending_ms ongoing_failure operation
-    orphan_grace_seconds outcome overdue_seconds owner_pid pack_id pack_slug package_id partition partition_id parts
+    outcome overdue_seconds owner_pid pack_id pack_slug package_id partition partition_id parts
     pass payload_field_count payload_kind pending_count phase pipeline plugin_assignment_id plugin_id
     plugin_package_id policy_id port producer_id producer_type profile_id profile_name
-    progress_percent promoted_starved_jobs protocols provider_id provider_key pull_subjects
+    progress_percent protocols provider_id provider_key pull_subjects
     query queue reason reason_class reasons received_agent_id received_gateway_node recorded recovered
     recovery_errors registry_epoch relay_session_id release_tag released_stream remote_ip
     repo_url reported_command_type repository_id request_id requested_stream rescued_count
-    rescued_jobs resource resource_key response result results retention_days retried retry_in_ms
+    resource resource_key response result results retention_days retried retry_in_ms
     retrying rollout_id root_span_ratio root_spans route_id route_ids row_count rows rule_id
     rule_name run_id running sample sampler_address scan_id schedule_id schema scoped_series
     section_count series_key service_name services session_agent_id session_id
     session_partition_id session_started_at severity shard signal signing_key_id silence_id
     since snapshot_id source source_id sqlstate stale stale_conflict_cutoff_seconds
     stale_executing_minutes stale_job_count stale_oban_job_id stale_run_cutoff_seconds
-    stale_threshold_minutes starvation_threshold_minutes state stats status step step_number
+    starvation_threshold_minutes state stats status step step_number
     storage_id stream subject subject_partition success sweep_group_execution_id sweep_group_id
     sweep_group_name table tables target_count target_id target_key threshold
     threshold_per_minute timeout_ms token_type topic total_spans transition_class trigger_mode

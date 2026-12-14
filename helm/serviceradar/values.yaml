@@ -574,11 +574,10 @@ core:
   strategy: {}
   # Graceful shutdown for the core-elx pod, which runs every core Oban queue.
   # On SIGTERM Oban stops fetching and waits obanShutdownGracePeriodSeconds for
-  # executing jobs; one still running then is killed and left `executing` for a
-  # rescuer (a unique worker such as the trace-summary refresh is blocked until
-  # it is found). The pod must outlive that wait with room for the rest of the
-  # release to stop, so the chart refuses a terminationGracePeriodSeconds less
-  # than 15s above it.
+  # executing jobs; one still running then is killed and returned to `available`
+  # by ServiceRadar.Jobs.ServerHeartbeat when Oban stops. The pod must outlive
+  # that wait with room for the hand-back and the rest of the release to stop,
+  # so the chart refuses a terminationGracePeriodSeconds less than 15s above it.
   obanShutdownGracePeriodSeconds: 60
   terminationGracePeriodSeconds: 90
   # KV watch/reload is no longer supported for service configuration.
@@ -3215,11 +3214,12 @@ sweep:
       maxBatch: 64
 
 # Optional telemetry warehouse for flows, scalar metrics, logs and events.
-# Disabled, metrics, logs and events are written to and read from CNPG.
-# NetFlow requires it: flows are written only to the warehouse, and
-# flowCollector.enabled refuses to render without it. Each dataset is written
-# only to the store it is read from: nothing is shadowed into CNPG.
-# For flow routing and delivery, see docs/docs/netflow.md#flow-cutover-and-delivery.
+# `enabled` is the only switch. Enabled, every telemetry dataset, logs and
+# events included, is written to and read from the warehouse only; disabled,
+# from CNPG only. Nothing is written to both. NetFlow requires it: flows are
+# written only to the warehouse, and flowCollector.enabled refuses to render
+# without it. The former cutoverDatasets list is ignored; delete it.
+# For flow routing and delivery, see docs/docs/netflow.md#flow-storage-and-delivery.
 # k8s/starrocks/README.md is the supported StarRocks operator install, with
 # shared-nothing (values-cluster.yaml) and shared-data (values-cluster-shared-data.yaml) profiles.
 analytics:
@@ -3340,14 +3340,6 @@ analytics:
       maxBytes: 33554432
       maxAgeMs: 10000
       maxInFlight: 4
-    # Logs and events listed here are written to and read from the warehouse
-    # only; unlisted, they are written to and read from CNPG only. Metrics,
-    # MTR, OTel and BMP follow `enabled` and ignore this list. A blank
-    # cutoverDatasets on an enabled warehouse cuts flows over by default (hard
-    # cutover); naming datasets replaces the default, so an explicit list
-    # without flows refuses flow reads again. Current alert state is never
-    # listed here.
-    cutoverDatasets: []
     # JDBC catalog onto CNPG current-state tables for attribution/enrichment
     # joins. Default chart stays off; values-demo.yaml enables it.
     catalog:

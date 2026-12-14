@@ -23,22 +23,6 @@ admit a duplicate tick nor block later ticks on an `executing` row.
 - **THEN** new ticks SHALL still enqueue because uniqueness covers only
   pending states.
 
-### Requirement: LeasePassWorker proves its own orphans
-
-`LeasePassWorker` MUST implement the `OrphanRescue` behaviour so the stale-job
-reaper rescues provable orphans without waiting for the age threshold. The
-proof MUST hold a session advisory lock on a dedicated connection for the
-whole run and MUST never report a live run (including a netsplit-partitioned
-one) as orphaned. The age-based sweep SHALL remain the fallback.
-
-#### Scenario: Dead pod's lease pass row is rescued promptly
-
-- **GIVEN** a `LeasePassWorker` row `executing` whose node is gone and whose
-  advisory lock is free
-- **WHEN** the reaper pass runs `rescue_orphaned/1`
-- **THEN** the row SHALL return to `available` before the age threshold
-  elapses.
-
 ### Requirement: Long maintenance workers have a bounded execution timeout
 
 A worker that can hold a whole maintenance queue slot for minutes MUST declare
@@ -54,10 +38,3 @@ the next scheduled tick picks the work up.
 - **THEN** the row SHALL NOT remain `executing`
 - **AND** partial delivery state SHALL resume cleanly on the next tick
   (evidence replay idempotency, unacknowledged pushes replaced).
-
-#### Scenario: Live run is never rescued
-
-- **GIVEN** a `LeasePassWorker` row `executing` whose process holds the
-  advisory lock
-- **WHEN** the reaper pass runs `rescue_orphaned/1`
-- **THEN** the row SHALL be left alone.

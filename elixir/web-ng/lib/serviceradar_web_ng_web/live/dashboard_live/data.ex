@@ -30,8 +30,8 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data do
   end
 
   # The dashboard NetFlow map reads flows through SRQL or not at all: there is
-  # no CNPG serving path for this dataset, so an installation that has not cut
-  # flows over gets no module and the loader returns an unconfigured map. An
+  # no CNPG serving path for this dataset, so an installation without StarRocks
+  # gets no module and the loader returns an unconfigured map. An
   # explicit :srql_module opt always wins.
   defp default_srql_module_for_flows do
     if Readers.backend(:flows) == :starrocks do

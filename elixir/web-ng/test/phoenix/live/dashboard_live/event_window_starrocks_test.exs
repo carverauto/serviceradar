@@ -18,11 +18,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.EventWindowStarRocksTest do
     %{prev: prev}
   end
 
-  test "event window queries StarRocks hourly events when events are cut over", %{prev: prev} do
+  test "event window queries StarRocks hourly events when it is enabled", %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:events])
+      Keyword.put(prev, :enabled, true)
     )
 
     window = Window.resolve("last_90d", "events", ~U[1999-06-16 00:00:00Z])
@@ -74,7 +74,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.EventWindowStarRocksTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:events])
+      Keyword.put(prev, :enabled, true)
     )
 
     window = Window.resolve("last_90d", "events", ~U[1999-06-16 00:00:00Z])
@@ -99,7 +99,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.EventWindowStarRocksTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:events])
+      Keyword.put(prev, :enabled, true)
     )
 
     window = Window.resolve("last_1h", "events", ~U[1999-06-16 00:00:00Z])
@@ -121,11 +121,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.EventWindowStarRocksTest do
     assert_received {:raw_window_sql, _sql}
   end
 
-  test "logs rollup status uses StarRocks raw bounds when logs are cut over", %{prev: prev} do
+  test "logs rollup status uses StarRocks raw bounds when it is enabled", %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:logs])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn sql ->

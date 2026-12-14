@@ -427,16 +427,18 @@ exits nonzero if any of these checks stays at zero: span count and distinct trac
 ## Storage model
 
 All tables live in CNPG (TimescaleDB hypertables), except `otel_metrics`,
-`otel_metric_points`, `otel_traces` and `otel_trace_summaries`: with the optional
-StarRocks warehouse enabled, EventWriter writes spans and metrics to the warehouse
-only, and the summary worker derives trace summaries there. SRQL
+`otel_metric_points`, `otel_traces`, `otel_trace_summaries` and `logs`: with the
+optional StarRocks warehouse enabled, EventWriter writes spans, metrics and logs
+to the warehouse only, and the summary worker derives trace summaries there. SRQL
 and the `/api/v2` JSON:API indexes read them from there, retained by the `otel`
-(metrics) and `traces` (spans and summaries) datasets in Settings -> System ->
-Data retention, seeded from `STARROCKS_RETENTION_DAYS_OTEL` and
-`STARROCKS_RETENTION_DAYS_TRACES` (see `README-Docker.md`), instead
-of the defaults below. Retention for tables that stay on CNPG is enforced by the daily
-`DataRetentionWorker` (03:17); defaults below are per-deployment configurable through
-`core.observabilityRetention` (see "CNPG telemetry retention" in the Helm chart README).
+(metrics), `traces` (spans and summaries) and `logs` datasets in Settings ->
+System -> Data retention, seeded from `STARROCKS_RETENTION_DAYS_OTEL`,
+`STARROCKS_RETENTION_DAYS_TRACES` and `STARROCKS_RETENTION_DAYS_LOGS` (see
+`README-Docker.md`), instead of the defaults below. Only `otel_service_catalog`
+stays on CNPG when StarRocks is enabled; retention for tables that stay on CNPG
+is enforced by the daily `DataRetentionWorker` (03:17); defaults below are
+per-deployment configurable through `core.observabilityRetention` (see "CNPG
+telemetry retention" in the Helm chart README).
 
 | Table | Contents | Default retention |
 |---|---|---|

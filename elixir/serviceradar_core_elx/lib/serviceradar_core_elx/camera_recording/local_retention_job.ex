@@ -87,6 +87,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
   @spec max_blocks_per_pass() :: pos_integer()
   def max_blocks_per_pass, do: @max_blocks_per_pass
 
+  # Deletes one recording file after the other on the member.
+  @impl Oban.Worker
+  def timeout(_job), do: to_timeout(hour: 1)
+
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"member" => member}}) when is_binary(member) do
     case run_member(member) do

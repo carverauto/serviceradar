@@ -48,7 +48,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.NetflowMapGeoTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev_starrocks, :cutover_datasets, [:flows])
+      Keyword.put(prev_starrocks, :enabled, true)
     )
 
     Application.put_env(:serviceradar_web_ng, :srql_module, MapSliceStub)

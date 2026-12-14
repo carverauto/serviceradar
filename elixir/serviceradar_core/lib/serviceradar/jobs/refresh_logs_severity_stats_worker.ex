@@ -14,6 +14,9 @@ defmodule ServiceRadar.Jobs.RefreshLogsSeverityStatsWorker do
       older than the 3-hour policy window otherwise stay forever)
 
   The 24-hour CALL is expensive, so coverage refills are rate-limited.
+
+  With StarRocks enabled logs are written to and counted from the warehouse, the
+  aggregate has no source rows and no reader, and the worker does nothing.
   """
 
   use Oban.Worker,
@@ -22,6 +25,7 @@ defmodule ServiceRadar.Jobs.RefreshLogsSeverityStatsWorker do
     unique: [period: :infinity, states: :incomplete]
 
   alias Ecto.Adapters.SQL
+  alias ServiceRadar.Analytics.StarRocks.Readers
 
   require Logger
 
@@ -146,6 +150,13 @@ defmodule ServiceRadar.Jobs.RefreshLogsSeverityStatsWorker do
 
   @impl Oban.Worker
   def perform(_job) do
+    case Readers.backend(:logs) do
+      :starrocks -> {:ok, :not_applicable}
+      :cnpg -> refresh()
+    end
+  end
+
+  defp refresh do
     with {:ok, true} <- cagg_exists?(),
          :ok <- maybe_refresh_24h(),
          {:ok, _result} <-

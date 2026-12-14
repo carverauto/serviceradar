@@ -65,13 +65,13 @@ config :serviceradar_core, Oban,
   ],
   plugins: [
     Oban.Plugins.Pruner,
-    {Oban.Plugins.Lifeline, rescue_after: to_timeout(hour: 4)},
+    # ServiceRadar.Jobs.TimeLimit.rescue_after/0, which cannot be called here.
+    {Oban.Plugins.Lifeline, rescue_after: to_timeout(hour: 7)},
     {Oban.Plugins.Cron,
      crontab: [
        {System.get_env("TRACE_SUMMARIES_REFRESH_CRON") || "*/2 * * * *",
         ServiceRadar.Jobs.RefreshTraceSummariesWorker, queue: :maintenance},
        {"*/5 * * * *", ServiceRadar.Jobs.RootSpanRatioWorker, queue: :maintenance},
-       {"*/15 * * * *", ServiceRadar.Jobs.ReapStalePeriodicJobsWorker, queue: :maintenance},
        {"17 * * * *", ServiceRadar.Jobs.PruneStaleAgentsWorker, queue: :maintenance},
        {"* * * * *", ServiceRadar.Inventory.ExposureDeviceRefreshWorker, queue: :maintenance},
        {"* * * * *", ServiceRadar.EventWriter.ExposureSnapshotMaintenanceWorker,
@@ -118,8 +118,7 @@ config :serviceradar_core, Oban,
 
 config :serviceradar_core, ServiceRadar.Analytics.StarRocks,
   enabled: false,
-  catalog_enabled: false,
-  cutover_datasets: []
+  catalog_enabled: false
 
 # Edge agent certificate expiry alerting (see AgentCertExpiryMonitor)
 config :serviceradar_core, ServiceRadar.Infrastructure.AgentCertExpiryMonitor,
@@ -150,9 +149,6 @@ config :serviceradar_core, ServiceRadar.Inventory.DeviceIdentifierGcWorker,
 # is hourly; this pass re-scores KEV/CVSS/CWE without waiting for a rematch.
 config :serviceradar_core, ServiceRadar.Inventory.DeviceRiskAssessmentWorker,
   reschedule_seconds: 900
-
-# ng_job_schedules staleness alerting (see ScheduleHealthWorker)
-config :serviceradar_core, ServiceRadar.Jobs.ScheduleHealthWorker, reschedule_seconds: 900
 
 # Mailer configuration
 config :serviceradar_core, ServiceRadar.Mailer, adapter: Swoosh.Adapters.Local

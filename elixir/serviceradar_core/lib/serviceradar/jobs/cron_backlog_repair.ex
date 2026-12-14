@@ -33,7 +33,7 @@ defmodule ServiceRadar.Jobs.CronBacklogRepair do
 
   Both repairs only ever touch pending (`available`/`scheduled`) rows of periodic
   jobs, are bounded per pass, and are no-ops on a healthy queue, so
-  `ServiceRadar.Jobs.ReapStalePeriodicJobsWorker` runs them on every pass. An
+  `ServiceRadar.Jobs.JobHealthMonitor` runs them every minute. An
   install that upgrades with either state already present therefore recovers
   without operator action.
   """
@@ -42,6 +42,8 @@ defmodule ServiceRadar.Jobs.CronBacklogRepair do
 
   alias Oban.Job
   alias ServiceRadar.Repo
+
+  require Logger
 
   @default_starvation_threshold_minutes 15
   @default_batch_limit 5_000
@@ -63,13 +65,11 @@ defmodule ServiceRadar.Jobs.CronBacklogRepair do
   end
 
   @doc """
-  Run both repairs once.
-
-  `periodic_workers` names the non-cron-stamped workers (AshOban and
-  self-scheduled) that count as periodic, in `oban_jobs.worker` form.
+  Run both repairs once, and log what they changed.
   """
-  @spec run([String.t()], keyword()) :: result()
-  def run(periodic_workers, opts \\ []) do
+  @spec run(keyword()) :: result()
+  def run(opts \\ []) do
+    periodic_workers = ash_oban_worker_names()
     now = Keyword.get(opts, :now, DateTime.utc_now())
     limit = Keyword.get(opts, :limit, @default_batch_limit)
 
@@ -81,7 +81,24 @@ defmodule ServiceRadar.Jobs.CronBacklogRepair do
         }
       end)
 
+    log_cancelled_ticks(result.cancelled_ticks)
+    log_promoted_jobs(result.promoted_jobs)
     result
+  end
+
+  # Cron stamps the jobs it inserts. An AshOban trigger inserts through modules of
+  # its own with empty meta, so those are known by name, taken from the trigger
+  # declarations, in the form of `oban_jobs.worker`.
+  defp ash_oban_worker_names do
+    :serviceradar_core
+    |> Application.get_env(:ash_domains, [])
+    |> Enum.flat_map(&Ash.Domain.Info.resources/1)
+    |> Enum.uniq()
+    |> Enum.flat_map(&AshOban.Info.oban_triggers_and_scheduled_actions/1)
+    |> Enum.flat_map(&[Map.get(&1, :scheduler_module_name), Map.get(&1, :worker_module_name)])
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&Oban.Worker.to_string/1)
+    |> Enum.uniq()
   end
 
   # Only cron-stamped rows: an AshOban or self-scheduled worker may legitimately
@@ -180,5 +197,25 @@ defmodule ServiceRadar.Jobs.CronBacklogRepair do
       )
 
     Enum.sort_by(promoted, & &1.id)
+  end
+
+  # A cancelled tick lost nothing: a newer pending tick of the same worker does the
+  # same work. It means only that a tick waited in its queue past the next one.
+  defp log_cancelled_ticks(0), do: :ok
+
+  defp log_cancelled_ticks(cancelled) do
+    Logger.info(
+      "Cancelled redundant pending cron ticks count=#{cancelled}; " <>
+        "a newer pending tick of each worker remains"
+    )
+  end
+
+  # A promoted job had stopped running: it sat past the starvation threshold behind
+  # higher-priority work and would have stayed there.
+  defp log_promoted_jobs([]), do: :ok
+
+  defp log_promoted_jobs(promoted) do
+    refs = Enum.map_join(promoted, ", ", &"#{&1.worker}##{&1.id}")
+    Logger.warning("Promoted starved periodic Oban jobs promoted_starved=[#{refs}]")
   end
 end

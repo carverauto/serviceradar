@@ -132,7 +132,8 @@ fn sanitize_alias(raw: String) -> Result<String> {
     Ok(alias)
 }
 
-pub(super) fn resolve_group_field(field: &str) -> Result<&'static str> {
+/// The column a log stats group or sort field names, whatever spelling it uses.
+pub(in crate::query) fn resolve_group_field(field: &str) -> Result<&'static str> {
     match field.trim().to_lowercase().as_str() {
         "service_name" | "service" | "name" => Ok("service_name"),
         "service_version" | "version" => Ok("service_version"),
