@@ -4864,6 +4864,87 @@ fn physical_lldp_colon_hex_alias_coalesces_only_when_corroborated_on_same_anchor
     assert_eq!(index_conflict.relations.len(), 2);
     assert_eq!(index_conflict.interface_degrees, vec![[2, 1], [2, 1]]);
 
+    // One agreeing plain report cannot outvote another report or inventory that
+    // places the same remote label on a different index.
+    let plain_8_stale = [false, true].map(|stale| {
+        (
+            vec![
+                ("hex", 0, port1_hex, false),
+                ("plain-7", 7, port1_plain, false),
+                ("plain-8", 8, port1_plain, stale),
+            ],
+            true,
+        )
+    });
+    let hex_disagreement = (
+        vec![
+            ("hex-7", 7, port1_hex, false),
+            ("hex-8", 8, port1_hex, false),
+            ("plain", 0, port1_plain, false),
+        ],
+        false,
+    );
+    let inventory_disagreement = (
+        vec![
+            ("hex", 0, port1_hex, false),
+            ("plain-8", 8, port1_plain, false),
+        ],
+        true,
+    );
+    for (reports, inventory_names_port_7) in plain_8_stale
+        .into_iter()
+        .chain([hex_disagreement, inventory_disagreement])
+    {
+        for reversed in [false, true] {
+            let mut edges: Vec<_> = reports
+                .iter()
+                .map(|&(id, index, label, stale)| cable(id, (a, 5, "p5"), (b, index, label), stale))
+                .collect();
+            if reversed {
+                edges.reverse();
+            }
+            let inventory = inventory_names_port_7
+                .then(|| Binding::Physical(b.into(), 7, port1_plain.into(), None));
+            let (_, cold) = build(edges, inventory.into_iter().collect());
+            let published: Vec<_> = cold
+                .relations
+                .iter()
+                .map(|row| {
+                    (
+                        row.relation_id.as_str(),
+                        row.target_if_index.unwrap_or(0),
+                        row.target_if_name.as_deref().unwrap(),
+                        row.stale,
+                    )
+                })
+                .collect();
+            assert_eq!(published, reports);
+        }
+    }
+
+    // Inventory that gives one port both the label and the matching address
+    // indexes only the hex report, which still coalesces with the plain one.
+    for ids in [["a-hex", "b-plain"], ["z-hex", "a-plain"]] {
+        let (_, same_port) = build(
+            vec![
+                cable(ids[0], (a, 5, "p5"), (b, 0, port1_hex), false),
+                cable(ids[1], (a, 5, "p5"), (b, 0, port1_plain), false),
+            ],
+            vec![Binding::Physical(
+                b.into(),
+                7,
+                port1_plain.into(),
+                Some(port1_hex.into()),
+            )],
+        );
+        assert_eq!(same_port.relations.len(), 1);
+        let row = &same_port.relations[0];
+        assert_eq!(row.relation_id, ids[1]);
+        assert_eq!(row.target_if_index, Some(7));
+        assert_eq!(row.target_if_name.as_deref(), Some(port1_plain));
+        assert_eq!(same_port.interface_degrees, vec![[1, 1]]);
+    }
+
     // Inventory MAC claim on a real NIC blocks treating the hex string as an alias.
     let (_, mac_claim) = build(
         vec![

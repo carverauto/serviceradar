@@ -1197,8 +1197,8 @@ fn normalize(
 // Legacy LLDP reports formatted 6-byte printable port IDs as colon-hex. Only
 // coalesce an exact reversible alias during inventory-backed reconciliation
 // when an active, non-stale physical cable on the same positive anchor index
-// carries that exact plain label and inventory has no conflicting or ambiguous
-// MAC/name claim for either label. Cold reload (`bindings: None`) must preserve
+// carries that exact plain label, every index claimed for that remote port agrees,
+// and inventory has no conflicting or ambiguous MAC/name claim for either label. Cold reload (`bindings: None`) must preserve
 // the published relations exactly so inventory-rejected pairs never collapse.
 fn canonicalize_colon_hex_aliases(
     rows: &[RelationRow],
@@ -1239,31 +1239,21 @@ fn canonicalize_colon_hex_aliases(
                     let name_port = inventory.name_port(remote_dev, &plain);
                     match inventory.mac_port(remote_dev, hex_label) {
                         Some(None) => continue,
-                        Some(Some(mac_idx))
-                            if name_port != Some(Some(mac_idx))
-                                || remote_idx.is_some_and(|idx| idx != mac_idx) =>
-                        {
-                            continue;
-                        }
+                        Some(Some(mac_idx)) if name_port != Some(Some(mac_idx)) => continue,
                         _ => {}
                     }
-                    match name_port {
-                        Some(None) => continue,
-                        Some(Some(name_idx)) if remote_idx.is_some_and(|idx| idx != name_idx) => {
-                            continue;
-                        }
-                        _ => {}
+                    if name_port == Some(None) {
+                        continue;
                     }
-                    let mut corroborators = 0usize;
-                    let mut remote_indices = HashSet::new();
+                    let mut corroborated = false;
+                    let mut remote_indices: HashSet<i32> =
+                        remote_idx.into_iter().chain(name_port.flatten()).collect();
                     for &other_index in members {
                         if other_index == index {
                             continue;
                         }
                         let other = &rows[other_index];
                         if !other.is_cable()
-                            || !other.active
-                            || other.stale
                             || other.kind != original.kind
                             || other.evidence_class != original.evidence_class
                             || other.role != original.role
@@ -1274,25 +1264,20 @@ fn canonicalize_colon_hex_aliases(
                             continue;
                         }
                         let (other_remote_idx, other_remote_label) = port(other, remote_dev);
-                        if other_remote_label != Some(plain.as_str()) {
+                        let Some(other_label) = other_remote_label else {
+                            continue;
+                        };
+                        let same_label = other_label == plain;
+                        if !same_label
+                            && decode_colon_hex_ascii(other_label).as_deref()
+                                != Some(plain.as_str())
+                        {
                             continue;
                         }
-                        if remote_idx.is_some() && other_remote_idx != remote_idx {
-                            continue;
-                        }
-                        if let Some(other_idx) = other_remote_idx {
-                            if let Some(Some(name_idx)) = inventory.name_port(remote_dev, &plain) {
-                                if name_idx != other_idx {
-                                    continue;
-                                }
-                            }
-                        }
-                        corroborators += 1;
-                        if let Some(other_idx) = other_remote_idx {
-                            remote_indices.insert(other_idx);
-                        }
+                        remote_indices.extend(other_remote_idx);
+                        corroborated |= same_label && other.active && !other.stale;
                     }
-                    if corroborators > 0 && remote_indices.len() <= 1 {
+                    if corroborated && remote_indices.len() <= 1 {
                         if remote_is_source {
                             row.source_if_name = Some(plain);
                         } else {
