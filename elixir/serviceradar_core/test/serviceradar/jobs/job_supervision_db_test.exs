@@ -191,12 +191,15 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
 
   test "a run inserts its next run while it is itself executing" do
     for worker <- [AgentLinkRepairWorker, IpEnrichmentCleanupWorker] do
+      queue = worker.__opts__()[:queue]
+      queue_name = to_string(queue)
       name = Oban.Worker.to_string(worker)
       jobs = from(j in Job, where: j.worker == ^name)
-      Repo.delete_all(jobs)
+      # Drain only this test's job: the sandbox rolls these deletes back.
+      Repo.delete_all(from(j in Job, where: j.queue == ^queue_name))
 
       Oban.insert!(worker.new(%{}))
-      Oban.drain_queue(queue: worker.__opts__()[:queue], with_safety: false)
+      Oban.drain_queue(queue: queue, with_safety: false)
 
       assert [%Job{meta: %{"self_scheduled_in" => seconds}}] =
                Repo.all(from(j in jobs, where: j.state == "scheduled"))
