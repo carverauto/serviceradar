@@ -46,8 +46,12 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
 )
 
-// crashEnvironment makes the process of an application scan crash.
-const crashEnvironment = "SCALIBRINVENTORY_TEST_CRASH"
+const (
+	// crashEnvironment makes the process of an application scan crash.
+	crashEnvironment = "SCALIBRINVENTORY_TEST_CRASH"
+	// scanTimeoutThatExpires ends an application scan before it can finish.
+	scanTimeoutThatExpires = "1ns"
+)
 
 // TestMain lets the scanner start this program for an application scan, as it
 // starts itself.
@@ -264,7 +268,7 @@ func TestRunKeepsKnownLibrariesWhenTheApplicationScanDoesNotFinish(t *testing.T)
 		limit func(*Config)
 		want  error
 	}{
-		"time":     {func(cfg *Config) { cfg.ApplicationScanTimeout = "1ns" }, errApplicationTimeLimit},
+		"time":     {func(cfg *Config) { cfg.ApplicationScanTimeout = scanTimeoutThatExpires }, errApplicationTimeLimit},
 		"memory":   {func(cfg *Config) { cfg.ApplicationMaxMemory = 1 }, errApplicationMemoryLimit},
 		"output":   {func(cfg *Config) { cfg.MaxOutputBytes = 8 << 10 }, errApplicationOutputLimit},
 		"packages": {func(cfg *Config) { cfg.MaxPackages = 3 }, errPackageLimitExceeded},
@@ -328,7 +332,7 @@ func TestKnownLibrariesLoseUserNamesWhenPathsAreNoLongerCollected(t *testing.T) 
 	require.Contains(t, found["npm example-home 1.0.0"], "home/casey-example/app/node_modules/example-home/package.json")
 
 	cfg.CollectPaths = false
-	cfg.ApplicationScanTimeout = "1ns"
+	cfg.ApplicationScanTimeout = scanTimeoutThatExpires
 	for range 2 {
 		cfg.ForceFreshScan = true
 		payload, found := scanHost(t, cfg)
@@ -492,7 +496,7 @@ func TestKnownLibrariesNeverTakeTheRoomOfSystemPackages(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := applicationScanConfig(t, t.TempDir())
 			cfg.MaxPackages = test.maxPackages
-			cfg.ApplicationScanTimeout = "1ns"
+			cfg.ApplicationScanTimeout = scanTimeoutThatExpires
 			system := incompressiblePackages("dpkg", test.system)
 			previous := slices.Concat(system, incompressiblePackages("npm", test.libraries))
 
