@@ -71,7 +71,8 @@ defmodule ServiceRadarWebNG.HorizonIspAccountabilityModeTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :enabled, true)
+      prev
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -236,7 +237,8 @@ defmodule ServiceRadarWebNG.HorizonIspAccountabilityModeTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :enabled, true)
+      prev
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
 
