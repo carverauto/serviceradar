@@ -489,6 +489,14 @@ the recorded footage prefix.
   overwritten first whichever bucket holds it. Bytes retained outside that
   active storage are displayed separately and excluded from the active budget.
   Uploads still in flight are shown beside usage and do not count toward it.
+- **How usage is kept:** ServiceRadar keeps a running total for each archive
+  destination and camera stream, changed together with the recordings it counts,
+  and uploads and deletions per hour for 40 days. Upload rates over 24 hours and
+  7 days therefore start on the hour. `ArchiveTotalsRecountJob` counts every
+  stream again once a day. If a total is wrong, the job corrects it, logs it and
+  publishes an OCSF event (`camera_archive_totals_corrected`). Receipts without a
+  catalog entry are counted by this job only, so a new one is included within a
+  day.
 
 #### Hold pin rules (`PD5`) and `local_only_after_archive` semantics
 
@@ -533,15 +541,16 @@ disposition, gap, and alert state across NVR storage members:
    disk/ledger status (`unknown until NVR /v1/status reports` until the member
    status endpoint answers).
 3. **Core Reservation Resolution Breakdown:** Counts `RecordingBlock` rows by
-   `reconciliation_state` (`unresolved`, `adopted`, `block_absent`, and
-   `unrecoverable_journal`), plus 24-hour `RecordingDisposition` step and
-   failure totals.
+   `reconciliation_state` for reservations without a recording (`unresolved`,
+   `block_absent`, and `unrecoverable_journal`), plus 24-hour
+   `RecordingDisposition` step and failure totals.
 4. **Unattributable / Quarantined Blocks (`local_state = quarantined`):** Blocks
    whose journal could not be recovered (`unrecoverable_journal`), that lacked
    Core reservation/PD1 continuation authority (`unattributable`), or whose
    unverified archive binding lacked history or was ended as compromised
    (`binding_without_history`, `binding_compromised`) are isolated in `row (q)`
-   (`P5`) and excluded from playback and automatic eviction. Operators with
+   (`P5`) and excluded from playback and automatic eviction. The list shows the
+   latest 100, with the full count beside it. Operators with
    `settings.recording.operate` have two audited actions:
    - **Export / Preserve Intent** -- records an audited preservation/export
      operation for inspection.
@@ -550,7 +559,8 @@ disposition, gap, and alert state across NVR storage members:
      `operator_quarantine` `RecordingDisposition` delete intent.
 5. **Missing Archive Copies (`archive_state = missing`):** Lists catalog entries
    whose archive object was found absent or altered (raising `archive_missing`,
-   plus critical `held_archive_missing` if covered by an accepted hold).
+   plus critical `held_archive_missing` if covered by an accepted hold). The
+   list shows the latest 100, with the full count beside it.
    Operators with `settings.recording.operate` can:
    - **Re-archive** *(offered when `local_state` is `present` or `quarantined`)*
      -- queues a transition-8 re-archive under the entry's recorded binding. A

@@ -208,9 +208,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   Footage that cannot be overwritten is part of what is stored, so it only
   matters between high water and the limit. There `read_usage` gets the active
   binding's id, the budget and `next_bytes`, and returns what the active
-  storage holds.
-  Outside it the stored total decides, and uploads do not wait for the search for
-  that footage.
+  storage holds. Outside it the stored total decides, and uploads do not wait for
+  the search for that footage.
   """
   @spec upload_held?(map(), map() | nil, String.t(), non_neg_integer(), read_usage()) ::
           {:ok, boolean()} | {:error, term()}

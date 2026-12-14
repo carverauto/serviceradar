@@ -22,11 +22,11 @@
 
 ## 5. Storage checks at scale (separate stage)
 
-- [ ] 5.1 Totals and hours tables, the trigger that changes them, and generated size columns on receipts. Tests for every way a recording enters or leaves storage.
-- [ ] 5.2 `ArchiveCapacity`, the storage report and the overwrite selection read the totals and bounded index ranges.
-- [ ] 5.3 `RetentionCalculator`, `RecordingHealth`, `StorageUsageReports` and `CameraRecordingPolicies` no longer load the catalog or receipts.
-- [ ] 5.4 Daily recount per stream, with an event for a difference, and removal of hours older than 40 days.
-- [ ] 5.5 Measure the upload check, settings page, metrics and overwrite selection with 50 million synthetic rows before and after.
+- [x] 5.1 Totals and hours tables, the trigger that changes them, and generated size columns on receipts. Tests for every way a recording enters or leaves storage.
+- [x] 5.2 `ArchiveCapacity`, the storage report and the overwrite selection read the totals and bounded index ranges.
+- [x] 5.3 `RetentionCalculator`, `RecordingHealth`, `StorageUsageReports` and `CameraRecordingPolicies` no longer load the catalog or receipts.
+- [x] 5.4 Daily recount per stream, with an event for a difference, and removal of hours older than 40 days.
+- [x] 5.5 Measure the upload check, settings page, metrics and overwrite selection with 50 million synthetic rows before and after. Before the change only the upload check was measured at 50 million; the other readers were measured at 5 million or 100,000. Design D4 has the numbers.
 
 ## 6. Documentation
 
