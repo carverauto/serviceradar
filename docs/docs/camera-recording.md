@@ -540,10 +540,10 @@ disposition, gap, and alert state across NVR storage members:
    pinned-growth `time_to_full`, assigned continuous camera count, and live
    disk/ledger status (`unknown until NVR /v1/status reports` until the member
    status endpoint answers).
-3. **Core Reservation Resolution Breakdown:** Counts `RecordingBlock` rows by
-   `reconciliation_state` for reservations without a recording (`unresolved`,
-   `block_absent`, and `unrecoverable_journal`), plus 24-hour
-   `RecordingDisposition` step and failure totals.
+3. **Core Reservations Without a Recording:** Counts `RecordingBlock` rows by
+   `reconciliation_state` (`unresolved`, `block_absent`, and
+   `unrecoverable_journal`), plus 24-hour `RecordingDisposition` step and
+   failure totals.
 4. **Unattributable / Quarantined Blocks (`local_state = quarantined`):** Blocks
    whose journal could not be recovered (`unrecoverable_journal`), that lacked
    Core reservation/PD1 continuation authority (`unattributable`), or whose
