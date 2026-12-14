@@ -36,7 +36,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
     SELECT i.device_id, i.usable_index AS if_index, COALESCE(i.if_name, '') AS if_name, i.if_phys_address,
            i.interface_kind, i.if_oper_status, i.timestamp,
            i.interface_kind = 'physical' AND i.if_oper_status = 1
-             AND COALESCE(i.if_name, '') !~* '^(br|vmbr)[0-9]+$|[.][0-9]+$|^wg' AS physical,
+             AND COALESCE(i.if_name, '') !~* '^(br|vmbr)([0-9]+|[-_].+)$|[.][0-9]+$|^wg' AS physical,
            i.if_oper_status = 1 AND i.if_name LIKE 'wg%' AS tunnel,
            count(*) OVER (PARTITION BY i.device_id, i.usable_index) AS owners
     FROM observed i

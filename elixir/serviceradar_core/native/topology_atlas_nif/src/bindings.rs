@@ -48,6 +48,29 @@ pub(crate) fn is_mac(value: &str) -> bool {
     mac(value).is_some()
 }
 
+/// Decodes a legacy 6-byte colon-hex string (`xx:xx:xx:xx:xx:xx`) into 6
+/// printable ASCII characters (`0x20..=0x7e`).
+pub(crate) fn decode_colon_hex_ascii(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 17 {
+        return None;
+    }
+    let mut decoded = [0_u8; 6];
+    for (i, slot) in decoded.iter_mut().enumerate() {
+        if i > 0 && bytes[i * 3 - 1] != b':' {
+            return None;
+        }
+        let hi = char::from(bytes[i * 3]).to_digit(16)?;
+        let lo = char::from(bytes[i * 3 + 1]).to_digit(16)?;
+        let byte = u8::try_from((hi << 4) | lo).ok()?;
+        if !(0x20..=0x7e).contains(&byte) {
+            return None;
+        }
+        *slot = byte;
+    }
+    String::from_utf8(decoded.to_vec()).ok()
+}
+
 fn mac(value: &str) -> Option<u64> {
     let (width, separator) = match value.len() {
         12 => (12, None),
@@ -77,6 +100,15 @@ fn mac(value: &str) -> Option<u64> {
 }
 
 type BoundPorts = [(i32, String); 2];
+
+enum ForwardingMatch {
+    Both(BoundPorts),
+    PeerOnly {
+        peer_is_source: bool,
+        index: i32,
+        name: String,
+    },
+}
 type Pair<'a> = (&'a str, &'a str);
 type SwitchPort<'a> = (&'a str, i32);
 
@@ -245,11 +277,45 @@ impl<'a> Forwarding<'a> {
         (*address == Some(peer_mac)).then(|| [(local, switch_port.clone()), (remote, nic.clone())])
     }
 
+    // When a direct physical cable omits the switch label, carries the peer's
+    // MAC, and a single-sided switch forwarding report corroborates that exact
+    // MAC, bind only the peer's unique active physical NIC. Leave the switch
+    // port unbound so a multi-occupant trunk is never attributed to one peer.
+    fn resolve_peer_nic(
+        &self,
+        inventory: &Bindings,
+        switch: &str,
+        peer: &str,
+        switch_label: Option<&str>,
+        peer_label: Option<&str>,
+    ) -> Option<(i32, String)> {
+        if switch_label.is_some() || self.reports.contains_key(&(peer, switch)) {
+            return None;
+        }
+        let cable_mac = mac(peer_label?)?;
+        let (local, Some(learned_mac)) = (*self.reports.get(&(switch, peer))?)? else {
+            return None;
+        };
+        if learned_mac != cable_mac || self.neighbors.get(&(switch, local)) != Some(&Some(peer)) {
+            return None;
+        }
+        let remote = (*inventory.0.get(peer)?.by_mac.get(&cable_mac)?)?;
+        if self
+            .neighbors
+            .get(&(peer, remote))
+            .is_some_and(|other| *other != Some(switch))
+        {
+            return None;
+        }
+        let (nic, address) = inventory.port(peer, remote)?;
+        (*address == Some(cable_mac)).then(|| (remote, nic.clone()))
+    }
+
     fn matches(
         &self,
         rows: &[RelationRow],
         inventory: &Bindings,
-    ) -> HashMap<usize, Option<BoundPorts>> {
+    ) -> HashMap<usize, Option<ForwardingMatch>> {
         let mut matches = HashMap::new();
         for (i, row) in rows.iter().enumerate() {
             if !row.is_cable()
@@ -272,10 +338,29 @@ impl<'a> Forwarding<'a> {
                         (row.source_if_name.as_deref(), row.target_if_name.as_deref());
                     source
                         .and_then(|chassis| self.resolve(inventory, a, b, chassis, target))
+                        .map(ForwardingMatch::Both)
                         .or_else(|| {
                             let mut ports = self.resolve(inventory, b, a, target?, source)?;
                             ports.reverse();
-                            Some(ports)
+                            Some(ForwardingMatch::Both(ports))
+                        })
+                        .or_else(|| {
+                            let (index, name) =
+                                self.resolve_peer_nic(inventory, a, b, source, target)?;
+                            Some(ForwardingMatch::PeerOnly {
+                                peer_is_source: false,
+                                index,
+                                name,
+                            })
+                        })
+                        .or_else(|| {
+                            let (index, name) =
+                                self.resolve_peer_nic(inventory, b, a, target, source)?;
+                            Some(ForwardingMatch::PeerOnly {
+                                peer_is_source: true,
+                                index,
+                                name,
+                            })
                         })
                 }
                 _ => None,
@@ -385,6 +470,15 @@ impl Bindings {
         }
     }
 
+    pub(crate) fn mac_port(&self, id: &str, label: &str) -> Option<Option<i32>> {
+        let key = mac(label)?;
+        self.0.get(id)?.by_mac.get(&key).copied()
+    }
+
+    pub(crate) fn name_port(&self, id: &str, label: &str) -> Option<Option<i32>> {
+        self.0.get(id)?.by_name.get(label).copied()
+    }
+
     fn contradicts(&self, id: &str, index: Option<i32>, label: Option<&str>) -> bool {
         let named = label.and_then(|label| self.named_port(id, label));
         matches!((index, named), (Some(index), Some(named)) if index != named)
@@ -436,12 +530,33 @@ impl Bindings {
         let mut conflicts = HashSet::new();
         for (i, row) in rows.iter_mut().enumerate() {
             match matches.remove(&i) {
-                Some(Some([(source, source_name), (target, target_name)])) => {
+                Some(Some(ForwardingMatch::Both(
+                    [(source, source_name), (target, target_name)],
+                ))) => {
                     row.source_if_index = Some(source);
                     row.source_if_name = Some(source_name);
                     row.target_if_index = Some(target);
                     row.target_if_name = Some(target_name);
                     row.telemetry_eligible = true;
+                }
+                Some(Some(ForwardingMatch::PeerOnly {
+                    peer_is_source,
+                    index,
+                    name,
+                })) => {
+                    if contested.contains(&i) {
+                        row.telemetry_eligible = false;
+                        conflicts.insert(row.relation_id.clone());
+                    } else {
+                        if peer_is_source {
+                            row.source_if_index = Some(index);
+                            row.source_if_name = Some(name);
+                        } else {
+                            row.target_if_index = Some(index);
+                            row.target_if_name = Some(name);
+                        }
+                        row.telemetry_eligible = true;
+                    }
                 }
                 Some(None) => row.telemetry_eligible = false,
                 None => {

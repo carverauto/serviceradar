@@ -23,6 +23,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
        %{id: id} do
     port(id, 6, "en1", "physical")
     port(id, 7, "br0", "physical")
+    port(id, 15, "br-lan", "physical")
     port(id, 8, "down", "physical", %{if_oper_status: 2})
     port(id, 9, "old", "physical", %{timestamp: DateTime.shift(@now, day: -2)})
     port(id, 10, "later", "physical", %{timestamp: DateTime.shift(@now, second: 1)})

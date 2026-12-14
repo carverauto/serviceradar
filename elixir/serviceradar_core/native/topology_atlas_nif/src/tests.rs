@@ -2456,10 +2456,23 @@ fn unindexed_cable_conflicts_never_fall_back_to_a_chassis_address() {
         ("south", vec![forward()]),
         ("02:00:00:00:81:99", vec![forward(), reverse()]),
         ("south", vec![reverse()]),
-        ("", vec![reverse()]),
+        (
+            "",
+            vec![learned_edge(
+                "INFERRED_TO",
+                "wrong-mac",
+                b,
+                41,
+                a,
+                "02:00:00:00:81:99",
+            )],
+        ),
     ] {
         assert_eq!(build(label, learned), (false, None, None), "{label}");
     }
+    // Single-sided switch forwarding corroborating the cable's peer MAC binds
+    // only the peer's unique dedicated NIC and leaves the unlabelled switch unbound.
+    assert_eq!(build("", vec![reverse()]), (true, Some(31), None));
     assert_eq!(build("south", vec![]), (true, Some(31), None));
 }
 
@@ -4706,5 +4719,617 @@ fn a_link_naming_a_tunnel_without_its_index_withholds_a_cable_on_that_index() {
             assert!(!build(flipped, None, Some(("wg-red", drawn))), "{drawn}");
             assert!(build(flipped, None, Some(("wg-blue", drawn))), "{drawn}");
         }
+    }
+}
+
+#[test]
+fn physical_lldp_colon_hex_alias_coalesces_only_when_corroborated_on_same_anchor() {
+    let [a, b] = ["anchor.example.test", "remote.example.test"];
+    // "Port 1" -> 50:6f:72:74:20:31 (even first byte, looks like a unicast MAC)
+    // "eth0.1" -> 65:74:68:30:2e:31 (odd first byte, multicast bit set)
+    let port1_plain = "Port 1";
+    let port1_hex = "50:6f:72:74:20:31";
+    let eth_plain = "eth0.1";
+    let eth_hex = "65:74:68:30:2e:31";
+    let cable = |id: &str, from: (&str, i32, &str), to: (&str, i32, &str), stale: bool| {
+        let mut edge = view_edge("CANONICAL_TOPOLOGY", id, from, to, "direct-physical", true);
+        if stale {
+            edge = edge.with_stale(true);
+        }
+        edge
+    };
+    let build = |edges: Vec<NeighbourhoodEdge>, inventory: Vec<Binding>| {
+        let view = TopologyView::new([a, b].map(|id| canonical_device(id, id)).into(), edges);
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder.add_bindings(inventory).unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view(view).unwrap())
+            .unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        assert_eq!(cold.interface_degrees, published.world.interface_degrees);
+        (published, cold)
+    };
+
+    // Coalesces both even-byte and odd-byte 6-char printable ASCII aliases regardless
+    // of report order, relation ID order, orientation, or stale old hex report.
+    for (plain, hex) in [(port1_plain, port1_hex), (eth_plain, eth_hex)] {
+        for ids in [["a-hex", "b-plain"], ["z-hex", "a-plain"]] {
+            for swap_hex in [false, true] {
+                for hex_stale in [false, true] {
+                    let hex_ends = if swap_hex {
+                        ((b, 0, hex), (a, 5, "p5"))
+                    } else {
+                        ((a, 5, "p5"), (b, 0, hex))
+                    };
+                    let mut edges = vec![
+                        cable(ids[0], hex_ends.0, hex_ends.1, hex_stale),
+                        cable(ids[1], (a, 5, "p5"), (b, 0, plain), false),
+                    ];
+                    for reverse_order in [false, true] {
+                        if reverse_order {
+                            edges.reverse();
+                        }
+                        let (published, cold) = build(edges.clone(), vec![]);
+                        assert_eq!(
+                            cold.relations.len(),
+                            1,
+                            "{plain} {ids:?} {swap_hex} {hex_stale}"
+                        );
+                        let row = &cold.relations[0];
+                        assert!(row.telemetry_eligible);
+                        assert!(!row.stale);
+                        assert_eq!(row.relation_id, ids[1]);
+                        assert_eq!(row.target_if_name.as_deref(), Some(plain));
+                        assert_eq!(cold.interface_degrees, vec![[1, 0]]);
+                        assert_eq!(published.world.interface_degrees, vec![[1, 0]]);
+                    }
+                }
+            }
+        }
+    }
+
+    // Incremental reconcile from a persisted world that previously held only the
+    // legacy hex edge coalesces cleanly once the plain report arrives, without
+    // invalidating the layout, and matches cold reload exactly.
+    let (initial, _) = build(
+        vec![cable("a-old-hex", (a, 5, "p5"), (b, 0, port1_hex), false)],
+        vec![],
+    );
+    let next_view = TopologyView::new(
+        [a, b].map(|id| canonical_device(id, id)).into(),
+        vec![
+            cable("a-old-hex", (a, 5, "p5"), (b, 0, port1_hex), false),
+            cable("z-new-plain", (a, 5, "p5"), (b, 0, port1_plain), false),
+        ],
+    );
+    let incremental = imported(&initial)
+        .reconcile(SourceGraph::from_view(next_view).unwrap())
+        .unwrap();
+    assert_eq!(incremental.relations.len(), 1);
+    assert_eq!(incremental.relations[0].relation_id, "z-new-plain");
+    assert_eq!(
+        incremental.relations[0].target_if_name.as_deref(),
+        Some(port1_plain)
+    );
+    assert_eq!(incremental.world.interface_degrees, vec![[1, 0]]);
+    assert_eq!(incremental.positions, initial.positions);
+    let incremental_cold = imported(&incremental).finish().unwrap();
+    assert_eq!(incremental_cold.relations, incremental.world.relations);
+    assert_eq!(
+        incremental_cold.interface_degrees,
+        incremental.world.interface_degrees
+    );
+
+    // Stale plain report must NEVER corroborate an active hex report.
+    let (_, stale_plain) = build(
+        vec![
+            cable("live-hex", (a, 5, "p5"), (b, 0, port1_hex), false),
+            cable("stale-plain", (a, 5, "p5"), (b, 0, port1_plain), true),
+        ],
+        vec![],
+    );
+    assert_eq!(stale_plain.relations.len(), 2);
+    assert_eq!(stale_plain.interface_degrees, vec![[2, 0], [2, 0]]);
+
+    // Parallel links on distinct anchor indices never coalesce.
+    let (_, parallel) = build(
+        vec![
+            cable("link-5", (a, 5, "p5"), (b, 0, port1_hex), false),
+            cable("link-6", (a, 6, "p6"), (b, 0, port1_plain), false),
+        ],
+        vec![],
+    );
+    assert_eq!(parallel.relations.len(), 2);
+    assert_eq!(parallel.interface_degrees, vec![[1, 0], [1, 0]]);
+
+    // Separate unindexed controller observation never coalesces or creates a false attachment,
+    // even when an indexed pair between the same devices coalesces.
+    let (_, unindexed) = build(
+        vec![
+            cable("unindexed-hex", (a, 0, ""), (b, 0, port1_hex), false),
+            cable("unindexed-plain", (a, 0, ""), (b, 0, port1_plain), false),
+        ],
+        vec![],
+    );
+    assert_eq!(unindexed.relations.len(), 2);
+
+    let (_, mixed_unindexed) = build(
+        vec![
+            cable("controller-hex", (a, 0, ""), (b, 0, port1_hex), false),
+            cable("indexed-hex", (a, 5, "p5"), (b, 0, port1_hex), false),
+            cable("indexed-plain", (a, 5, "p5"), (b, 0, port1_plain), false),
+        ],
+        vec![],
+    );
+    assert_eq!(mixed_unindexed.relations.len(), 2);
+    assert_eq!(
+        mixed_unindexed
+            .relations
+            .iter()
+            .map(|row| (row.relation_id.as_str(), row.target_if_name.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("controller-hex", Some(port1_hex)),
+            ("indexed-plain", Some(port1_plain)),
+        ]
+    );
+    assert_eq!(mixed_unindexed.interface_degrees, vec![[0, 0], [1, 0]]);
+
+    // Hyphenated or non-printable 6-byte hex labels are not printable colon-hex aliases.
+    for non_alias in ["50-6f-72-74-20-31", "00:6f:72:74:20:31"] {
+        let (_, rejected) = build(
+            vec![
+                cable("hex-bad", (a, 5, "p5"), (b, 0, non_alias), false),
+                cable("plain", (a, 5, "p5"), (b, 0, port1_plain), false),
+            ],
+            vec![],
+        );
+        assert_eq!(rejected.relations.len(), 2, "{non_alias}");
+    }
+
+    // Remote index conflict must not coalesce.
+    let (_, index_conflict) = build(
+        vec![
+            cable("hex-7", (a, 5, "p5"), (b, 7, port1_hex), false),
+            cable("plain-8", (a, 5, "p5"), (b, 8, port1_plain), false),
+        ],
+        vec![],
+    );
+    assert_eq!(index_conflict.relations.len(), 2);
+    assert_eq!(index_conflict.interface_degrees, vec![[2, 1], [2, 1]]);
+
+    // One agreeing plain report cannot outvote another report or inventory that
+    // places the same remote label on a different index.
+    let plain_8_stale = [false, true].map(|stale| {
+        (
+            vec![
+                ("hex", 0, port1_hex, false),
+                ("plain-7", 7, port1_plain, false),
+                ("plain-8", 8, port1_plain, stale),
+            ],
+            true,
+        )
+    });
+    let hex_disagreement = (
+        vec![
+            ("hex-7", 7, port1_hex, false),
+            ("hex-8", 8, port1_hex, false),
+            ("plain", 0, port1_plain, false),
+        ],
+        false,
+    );
+    let inventory_disagreement = (
+        vec![
+            ("hex", 0, port1_hex, false),
+            ("plain-8", 8, port1_plain, false),
+        ],
+        true,
+    );
+    for (reports, inventory_names_port_7) in plain_8_stale
+        .into_iter()
+        .chain([hex_disagreement, inventory_disagreement])
+    {
+        for reversed in [false, true] {
+            let mut edges: Vec<_> = reports
+                .iter()
+                .map(|&(id, index, label, stale)| cable(id, (a, 5, "p5"), (b, index, label), stale))
+                .collect();
+            if reversed {
+                edges.reverse();
+            }
+            let inventory = inventory_names_port_7
+                .then(|| Binding::Physical(b.into(), 7, port1_plain.into(), None));
+            let (_, cold) = build(edges, inventory.into_iter().collect());
+            let published: Vec<_> = cold
+                .relations
+                .iter()
+                .map(|row| {
+                    (
+                        row.relation_id.as_str(),
+                        row.target_if_index.unwrap_or(0),
+                        row.target_if_name.as_deref().unwrap(),
+                        row.stale,
+                    )
+                })
+                .collect();
+            assert_eq!(published, reports);
+        }
+    }
+
+    // A report that names the anchor without indexing it still disagrees about
+    // the remote index, and must not take its anchor index from the hex report.
+    for swapped in [false, true] {
+        for stale in [false, true] {
+            for reversed in [false, true] {
+                let mut ends = ((a, 0, "p5"), (b, 8, port1_plain));
+                if swapped {
+                    ends = (ends.1, ends.0);
+                }
+                let mut edges = vec![
+                    cable("hex", (a, 5, "p5"), (b, 0, port1_hex), false),
+                    cable("plain-7", (a, 5, "p5"), (b, 7, port1_plain), false),
+                    cable("reciprocal-8", ends.0, ends.1, stale),
+                ];
+                if reversed {
+                    edges.reverse();
+                }
+                let (_, cold) = build(edges, vec![]);
+                let published: Vec<_> = cold
+                    .relations
+                    .iter()
+                    .map(|row| {
+                        let source = (row.source_if_index, row.source_if_name.as_deref());
+                        let target = (row.target_if_index, row.target_if_name.as_deref());
+                        let (near, far) = if row.source_id == a {
+                            (source, target)
+                        } else {
+                            (target, source)
+                        };
+                        (row.relation_id.as_str(), near, far)
+                    })
+                    .collect();
+                assert_eq!(
+                    published,
+                    [
+                        ("hex", (Some(5), Some("p5")), (None, Some(port1_hex))),
+                        (
+                            "plain-7",
+                            (Some(5), Some("p5")),
+                            (Some(7), Some(port1_plain))
+                        ),
+                        (
+                            "reciprocal-8",
+                            (None, Some("p5")),
+                            (Some(8), Some(port1_plain))
+                        ),
+                    ],
+                    "swapped={swapped} stale={stale} reversed={reversed}"
+                );
+            }
+        }
+    }
+
+    // Inventory that gives one port both the label and the matching address
+    // indexes only the hex report, which still coalesces with the plain one.
+    for ids in [["a-hex", "b-plain"], ["z-hex", "a-plain"]] {
+        let (_, same_port) = build(
+            vec![
+                cable(ids[0], (a, 5, "p5"), (b, 0, port1_hex), false),
+                cable(ids[1], (a, 5, "p5"), (b, 0, port1_plain), false),
+            ],
+            vec![Binding::Physical(
+                b.into(),
+                7,
+                port1_plain.into(),
+                Some(port1_hex.into()),
+            )],
+        );
+        assert_eq!(same_port.relations.len(), 1);
+        let row = &same_port.relations[0];
+        assert_eq!(row.relation_id, ids[1]);
+        assert_eq!(row.target_if_index, Some(7));
+        assert_eq!(row.target_if_name.as_deref(), Some(port1_plain));
+        assert_eq!(same_port.interface_degrees, vec![[1, 1]]);
+    }
+
+    // Inventory MAC claim on a real NIC blocks treating the hex string as an alias.
+    let (_, mac_claim) = build(
+        vec![
+            cable("hex", (a, 5, "p5"), (b, 0, port1_hex), false),
+            cable("plain", (a, 5, "p5"), (b, 0, port1_plain), false),
+        ],
+        vec![
+            Binding::Physical(b.into(), 9, "nic9".into(), Some(port1_hex.into())),
+            Binding::Physical(b.into(), 7, port1_plain.into(), None),
+        ],
+    );
+    assert_eq!(mac_claim.relations.len(), 2);
+
+    // Ambiguous inventory MAC or name claim blocks alias coalescing.
+    for ambiguous in [
+        Binding::Ambiguous(b.into(), None, "other".into(), Some(port1_hex.into())),
+        Binding::Ambiguous(b.into(), None, port1_plain.into(), None),
+    ] {
+        let (_, blocked) = build(
+            vec![
+                cable("hex", (a, 5, "p5"), (b, 0, port1_hex), false),
+                cable("plain", (a, 5, "p5"), (b, 0, port1_plain), false),
+            ],
+            vec![ambiguous],
+        );
+        assert_eq!(blocked.relations.len(), 2);
+    }
+}
+
+#[test]
+fn corroborated_peer_nic_binds_only_peer_side_without_mapping_multi_occupant_trunk() {
+    let [sw, ap, client_a, client_b] = [
+        "switch.example.test",
+        "ap.example.test",
+        "client-a.example.test",
+        "client-b.example.test",
+    ];
+    let [ap_mac, radio_mac, client_a_mac, client_b_mac, wrong_mac] = [
+        "02:00:00:00:99:10",
+        "02:00:00:00:99:11",
+        "02:00:00:00:99:21",
+        "02:00:00:00:99:22",
+        "02:00:00:00:99:99",
+    ];
+    let build = |edges: Vec<NeighbourhoodEdge>, inventory: Vec<Binding>| {
+        let view = TopologyView::new(
+            [sw, ap, client_a, client_b]
+                .map(|id| canonical_device(id, id))
+                .into(),
+            edges,
+        );
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder.add_bindings(inventory).unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view(view).unwrap())
+            .unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        assert_eq!(cold.interface_degrees, published.world.interface_degrees);
+        cold
+    };
+    let ap_inventory = || {
+        vec![
+            Binding::Physical(
+                sw.into(),
+                12,
+                "Port 12".into(),
+                Some("02:00:00:00:99:01".into()),
+            ),
+            Binding::Physical(ap.into(), 2, "eth0".into(), Some(ap_mac.into())),
+            Binding::Physical(ap.into(), 5, "ath0".into(), Some(radio_mac.into())),
+        ]
+    };
+
+    // Direct physical cable missing switch label + peer MAC + switch forwarding report
+    // sharing the switch port with wireless clients binds ONLY ap:eth0, never sw:12.
+    for reversed in [false, true] {
+        let ends = if reversed {
+            ((ap, 0, ap_mac), (sw, 0, ""))
+        } else {
+            ((sw, 0, ""), (ap, 0, ap_mac))
+        };
+        let cold = build(
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    ends.0,
+                    ends.1,
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+                learned_edge("ATTACHED_TO", "fdb-c1", sw, 12, client_a, client_a_mac),
+                learned_edge("ATTACHED_TO", "fdb-c2", sw, 12, client_b, client_b_mac),
+            ],
+            ap_inventory(),
+        );
+        let cable = cold
+            .relations
+            .iter()
+            .find(|r| r.relation_id == "ap-cable")
+            .unwrap();
+        assert!(cable.telemetry_eligible, "reversed={reversed}");
+        if reversed {
+            assert_eq!(
+                (cable.source_if_index, cable.target_if_index),
+                (Some(2), None)
+            );
+            assert_eq!(cable.source_if_name.as_deref(), Some("eth0"));
+        } else {
+            assert_eq!(
+                (cable.source_if_index, cable.target_if_index),
+                (None, Some(2))
+            );
+            assert_eq!(cable.target_if_name.as_deref(), Some("eth0"));
+        }
+        // Learned edges remain ineligible.
+        for row in cold
+            .relations
+            .iter()
+            .filter(|r| r.relation_id != "ap-cable")
+        {
+            assert!(!row.telemetry_eligible, "{}", row.relation_id);
+        }
+    }
+
+    // Learned-only without direct physical cable must never animate.
+    let learned_only = build(
+        vec![learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac)],
+        ap_inventory(),
+    );
+    assert!(learned_only.relations.iter().all(|r| !r.telemetry_eligible));
+
+    // Shared MAC across two physical ports on peer (e.g. switch chassis MAC) is withheld.
+    let mut shared_mac_inv = ap_inventory();
+    shared_mac_inv.push(Binding::Physical(
+        ap.into(),
+        3,
+        "eth1".into(),
+        Some(ap_mac.into()),
+    ));
+    let shared_mac = build(
+        vec![
+            view_edge(
+                "CANONICAL_TOPOLOGY",
+                "ap-cable",
+                (sw, 0, ""),
+                (ap, 0, ap_mac),
+                "direct-physical",
+                false,
+            ),
+            learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+        ],
+        shared_mac_inv,
+    );
+    assert!(shared_mac.relations.iter().all(|r| !r.telemetry_eligible));
+
+    // Conflicting switch forwarding MAC, multiple switch ports, stale cables,
+    // competing cables, second cabled neighbors on the switch port, or conflicting
+    // peer reciprocal reports are all withheld.
+    let mut multi_peer_inv = ap_inventory();
+    multi_peer_inv.push(Binding::Physical(
+        client_a.into(),
+        2,
+        "eth0".into(),
+        Some(client_a_mac.into()),
+    ));
+    for (bad_edges, inv) in [
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-wrong", sw, 12, ap, wrong_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-12", sw, 12, ap, ap_mac),
+                learned_edge("ATTACHED_TO", "fdb-13", sw, 13, ap, ap_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                )
+                .with_stale(true),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable-1",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable-2",
+                    (sw, 0, ""),
+                    (ap, 0, radio_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "competing-peer-cable",
+                    (client_a, 4, "p4"),
+                    (ap, 2, "eth0"),
+                    "direct-physical",
+                    true,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+            ],
+            ap_inventory(),
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "c1-cable",
+                    (sw, 0, ""),
+                    (client_a, 0, client_a_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+                learned_edge("ATTACHED_TO", "fdb-c1", sw, 12, client_a, client_a_mac),
+            ],
+            multi_peer_inv,
+        ),
+        (
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "ap-cable",
+                    (sw, 0, ""),
+                    (ap, 0, ap_mac),
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("ATTACHED_TO", "fdb-ap", sw, 12, ap, ap_mac),
+                learned_edge("ATTACHED_TO", "fdb-peer-conflict", ap, 2, sw, wrong_mac),
+            ],
+            ap_inventory(),
+        ),
+    ] {
+        let rejected = build(bad_edges, inv);
+        assert!(rejected.relations.iter().all(|r| !r.telemetry_eligible));
     }
 }
