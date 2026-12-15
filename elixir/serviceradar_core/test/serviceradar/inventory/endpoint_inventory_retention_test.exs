@@ -189,8 +189,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetentionTest do
     recent = insert_assessment!(device_uid, "resolved", -5)
     active = insert_assessment!(device_uid, "active", nil, supporting_match_ids: [cited_match])
 
-    unpublished =
-      insert_assessment!(device_uid, "resolved", -45, metadata: %{"finding_sync_pending" => true})
+    unpublished = insert_assessment!(device_uid, "resolved", -45, queued: true)
 
     assert {:ok, %{assessments: _, matches: _}} =
              EndpointInventoryRetention.prune_resolved_vulnerabilities(retention_days: 30)
@@ -248,7 +247,10 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetentionTest do
     id
   end
 
+  # Writing an assessment queues its finding; unless `queued:` is set, the
+  # finding counts as sent.
   defp insert_assessment!(device_uid, status, resolved_days, attrs \\ []) do
+    {queued?, attrs} = Keyword.pop(attrs, :queued, false)
     id = Ecto.UUID.bingenerate()
     seen_at = DateTime.shift(DateTime.utc_now(), day: -60)
 
@@ -280,6 +282,13 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetentionTest do
       ],
       prefix: "platform"
     )
+
+    if !queued? do
+      Repo.query!(
+        "DELETE FROM platform.endpoint_vulnerability_finding_sync_queue WHERE assessment_id = $1",
+        [id]
+      )
+    end
 
     id
   end
