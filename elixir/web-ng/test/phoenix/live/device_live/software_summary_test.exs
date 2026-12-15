@@ -40,7 +40,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummaryTest do
   end
 
   test "names the installed packages when the headline counts only those to update" do
-    summary = summarize(%{package_count: 2, scan: %{package_count: 2}, counts: %{updates: %{packages: 2, exploited: 0}}})
+    summary =
+      summarize(%{
+        package_count: 2,
+        scan: %{package_count: 2},
+        counts: %{updates: %{packages: 2, exploited: 0}}
+      })
 
     assert summary.text == "2 packages need an update"
     assert "2 packages installed" in summary.facts
