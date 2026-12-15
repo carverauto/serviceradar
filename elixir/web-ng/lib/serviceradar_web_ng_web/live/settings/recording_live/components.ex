@@ -361,8 +361,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         <h2 class="text-base font-semibold text-sr-ink">NVR is not installed</h2>
         <p class="text-sm text-sr-muted">
           No NVR client configuration is installed on <code class="font-mono">core-elx</code>. See
-          <code class="font-mono">docs/nvr-runtime.md</code>
-          for installation instructions.
+          <code class="font-mono">docs/nvr-runtime.md</code> for installation instructions.
         </p>
       </section>
 
@@ -1139,8 +1138,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               timeline basis with unmeasured uncertainty. Uncataloged
               <code class="font-mono">open_local</code>
               rows represent Core block reservations, with local copy state shown as
-              <strong>unknown</strong>
-              when NVR lookup is unavailable.
+              <strong>unknown</strong> when NVR lookup is unavailable.
             </p>
             <p id="camera-recording-holds-timeline-note" class="text-xs text-sr-muted">
               Investigation and export holds pin one verified copy (the archive copy once verified so
@@ -1372,8 +1370,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         <h2 class="text-base font-semibold text-sr-ink">NVR is not installed</h2>
         <p class="text-sm text-sr-muted">
           No NVR client configuration is installed on <code class="font-mono">core-elx</code>. See
-          <code class="font-mono">docs/nvr-runtime.md</code>
-          for installation instructions.
+          <code class="font-mono">docs/nvr-runtime.md</code> for installation instructions.
         </p>
       </section>
 
@@ -1760,8 +1757,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               <%= if @same_bucket_count > 1 do %>
                 Counts all <strong class="text-sr-ink">{@same_bucket_count} retained bindings</strong>
                 on <span class="font-mono text-sr-ink">{@active_bucket.endpoint}</span>
-                / <span class="font-mono text-sr-ink">{@active_bucket.bucket}</span>
-                (any prefix)
+                / <span class="font-mono text-sr-ink">{@active_bucket.bucket}</span> (any prefix)
               <% else %>
                 Active bucket <span class="font-mono">{@active_bucket.endpoint}</span>
                 / <span class="font-mono">{@active_bucket.bucket}</span>
@@ -2042,8 +2038,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
           Space eviction starts at high water (<code class="font-mono">50..95%</code>) and stops at
           low water (<code class="font-mono">40..high-5%</code>). Maximum local age is an upper
           ceiling (<code class="font-mono">1h..10y</code>, default
-          <code class="font-mono">86,400</code>
-          s)
+          <code class="font-mono">86,400</code> s)
           or unlimited; unarchived and unreconciled blocks are never evicted.
         </p>
       </div>
@@ -2948,8 +2943,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         <h2 class="text-base font-semibold text-sr-ink">NVR is not installed</h2>
         <p class="text-sm text-sr-muted">
           No NVR client configuration is installed on <code class="font-mono">core-elx</code>. See
-          <code class="font-mono">docs/nvr-runtime.md</code>
-          for installation instructions.
+          <code class="font-mono">docs/nvr-runtime.md</code> for installation instructions.
         </p>
       </section>
 

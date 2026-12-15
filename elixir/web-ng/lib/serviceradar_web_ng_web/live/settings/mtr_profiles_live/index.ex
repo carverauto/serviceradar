@@ -912,8 +912,7 @@ defmodule ServiceRadarWebNGWeb.Settings.MtrProfilesLive.Index do
           is the in-cluster agent. Helm typically drops NET_RAW and does not use host
           networking, so ICMP MTR from this vantage produces no traces and the
           dashboard stays at "No MTR". Pick a host agent on the farm LAN, or enable
-          <code>agent.allowNetRaw</code>
-          and a LAN-routable vantage.
+          <code>agent.allowNetRaw</code> and a LAN-routable vantage.
         </div>
 
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4">

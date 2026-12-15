@@ -362,8 +362,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
             Live CNPG <code class="font-mono">RecordingCatalogEntry</code>
             archive states
             (<code class="font-mono">awaiting_binding</code>, <code class="font-mono">pending</code>, <code class="font-mono">failed_retryable</code>, and <code class="font-mono">failed_terminal</code>). Unarchived local copies stay pinned in
-            <code class="font-mono">P1</code>
-            and are never evicted.
+            <code class="font-mono">P1</code> and are never evicted.
           </p>
         </div>
         <.ui_badge
@@ -964,8 +963,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
                             />
                             <span>
                               Confirm permanent NVR reclaim and audited
-                              <code class="font-mono">operator_quarantine</code>
-                              disposition
+                              <code class="font-mono">operator_quarantine</code> disposition
                             </span>
                           </label>
                           <input
@@ -1219,8 +1217,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
           class="text-xs text-sr-muted"
         >
           No active <code class="font-mono">storage.recordings.*</code>
-          or <code class="font-mono">nvr.*</code>
-          health alerts in CNPG.
+          or <code class="font-mono">nvr.*</code> health alerts in CNPG.
         </p>
 
         <ul :if={@alerts != []} id="health-active-alerts-list" class="space-y-2">
