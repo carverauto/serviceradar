@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.AnomalyLive.Index do
 
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents, as: Display
+  alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.SRQL.Page
 
@@ -43,21 +44,7 @@ defmodule ServiceRadarWebNGWeb.AnomalyLive.Index do
 
   defp load_names(socket) do
     ids = socket.assigns.rows |> Enum.map(& &1["device_uid"]) |> Enum.filter(&is_binary/1) |> Enum.uniq()
-    assign(socket, :names, device_names(ids, socket.assigns.current_scope))
-  end
-
-  defp device_names([], _scope), do: %{}
-
-  defp device_names(ids, scope) do
-    module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
-    values = Enum.map_join(ids, ",", fn id -> ~s|"#{QueryData.escape_value(id)}"| end)
-    query = "in:devices uid:(#{values}) limit:#{length(ids)}"
-    {devices, _, _} = QueryData.execute(module, query, scope)
-
-    Map.new(devices, fn device ->
-      name = Enum.find([device["name"], device["hostname"], device["ip"]], &(&1 not in [nil, "", device["uid"]]))
-      {device["uid"], name}
-    end)
+    assign(socket, :names, AnomalyCapacityData.device_names(ids, socket.assigns.current_scope))
   end
 
   @impl true

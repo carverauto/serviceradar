@@ -11,8 +11,20 @@ defmodule ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries do
   # Keep room for multi-series interface rates across ±2h at 1–5m buckets.
   @snmp_metrics_limit 3_600
 
+  @network_counters ~w(network.bytes_sent network.bytes_recv network.packets_sent network.packets_recv)
+
   @doc "Every query variant for one time range, most preferred first; `[]` without a device."
   @spec variants(String.t() | nil, integer() | nil, String.t() | nil, boolean(), String.t() | nil) :: [String.t()]
+  def variants("sr:" <> _ = uid, index, metric, _, "[" <> _ = range)
+      when metric in @network_counters and is_integer(index) and index > 0 do
+    [
+      ~s|in:timeseries_metrics metric_type:"sysmon.network" metric_name:"#{metric}" | <>
+        ~s|device_id:"#{escape_value(uid)}" if_index:#{index} time:#{range} bucket:1m agg:rate series:metric_name limit:500|
+    ]
+  end
+
+  def variants(_, _, metric, _, _) when metric in @network_counters, do: []
+
   def variants(device_uid, if_index, metric_name, snmp?, time_range)
       when is_binary(device_uid) and device_uid != "" and is_binary(time_range) do
     escaped_uid = escape_value(device_uid)

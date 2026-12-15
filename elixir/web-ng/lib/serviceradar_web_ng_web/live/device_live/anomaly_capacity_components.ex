@@ -551,12 +551,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   attr :metric_sections, :list, default: []
   attr :timezone, :string, required: true
 
-  defp anomaly_capacity_detail_modal(%{detail: nil} = assigns) do
+  slot :actions
+
+  def anomaly_capacity_detail_modal(%{detail: nil} = assigns) do
     ~H"""
     """
   end
 
-  defp anomaly_capacity_detail_modal(assigns) do
+  def anomaly_capacity_detail_modal(assigns) do
     assigns =
       assigns
       |> assign(:detail_chart_sections, detail_chart_sections(assigns.detail, assigns.metric_sections))
@@ -793,6 +795,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           </summary>
           <.timeline detail={@detail} timezone={@timezone} />
         </details>
+        {render_slot(@actions)}
         <details class="mt-4 text-sm">
           <summary class="cursor-pointer font-semibold">Technical details</summary>
           <div class="mt-2 grid gap-2 sm:grid-cols-2">
@@ -887,7 +890,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
         </span>
       </p>
       <p :if={already_crossed?(@row)} class="font-medium text-warning">
-        The latest observation already reached the threshold.
+        Usage has already reached the {format_metric_value(@row["exhaustion_threshold"], @row)} warning level.
       </p>
       <p class="text-sr-muted">
         {@row["sample_count"] || 0} observations

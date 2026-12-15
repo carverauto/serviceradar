@@ -18,6 +18,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
   @query_timeout_ms 5_000
   @episode_cursor_prefix "offset:"
 
+  def device_names([], _scope), do: %{}
+
+  def device_names(ids, scope) do
+    module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
+    values = Enum.map_join(ids, ",", fn id -> ~s|"#{QueryData.escape_value(id)}"| end)
+    query = "in:devices uid:(#{values}) limit:#{length(ids)}"
+    {devices, _, _} = QueryData.execute(module, query, scope)
+
+    Map.new(devices, fn device ->
+      name = Enum.find([device["name"], device["hostname"], device["ip"]], &(&1 not in [nil, "", device["uid"]]))
+      {device["uid"], name}
+    end)
+  end
+
   def disk_history(srql, row, scope) do
     with id when is_binary(id) and id != "" <- row["resource_id"],
          prefix = "disk_usage:" <> id <> ":",

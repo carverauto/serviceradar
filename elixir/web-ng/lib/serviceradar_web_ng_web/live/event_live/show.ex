@@ -12,6 +12,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   alias ServiceRadarWebNGWeb.AnomalySeriesKey
   alias ServiceRadarWebNGWeb.Dashboard.Engine
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
+  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
+  alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
   alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
   alias ServiceRadarWebNGWeb.Observability.EventDeviceReference
@@ -74,7 +76,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
     signal_display = build_signal_display(event, device_lookup_scope)
     device_ref = build_device_ref(event, socket.assigns.current_scope)
-    anomaly_context = build_anomaly_context(event, device_ref)
+    anomaly_context = event |> build_anomaly_context(device_ref) |> resolve_network_host(device_lookup_scope)
 
     socket =
       socket
@@ -1280,6 +1282,25 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp build_anomaly_context(_event, _device_ref), do: nil
 
+  defp resolve_network_host(%{metric_name: "network." <> _, device_uid: host} = ctx, scope)
+       when is_binary(host) and host != "" and not is_nil(scope) do
+    if String.starts_with?(host, "sr:") do
+      ctx
+    else
+      query = ~s|in:devices hostname:"#{escape_value(host)}" limit:2|
+
+      case srql_module().query(query, %{scope: scope}) do
+        {:ok, %{"results" => [%{"uid" => "sr:" <> _ = uid}]}} ->
+          %{ctx | device_uid: uid, device_href: ~p"/devices/#{uid}", interfaces_href: ~p"/devices/#{uid}?tab=interfaces"}
+
+        _ ->
+          %{ctx | device_uid: nil, device_href: nil}
+      end
+    end
+  end
+
+  defp resolve_network_host(ctx, _scope), do: ctx
+
   defp anomaly_dimensions(event, finding) when is_map(event) do
     event
     |> nested_map(["metadata", "finding_info", "dimensions"])
@@ -1344,6 +1365,32 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     end
   end
 
+  defp query_anomaly_metric_panels(query, scope, %{metric_name: "network." <> _ = metric}) do
+    with {:ok, %{"results" => rows}} <- srql_module().query(query, %{scope: scope, limit: 500}) do
+      points =
+        for %{"timestamp" => stamp, "value" => value} <- rows,
+            is_binary(stamp),
+            is_number(value),
+            %DateTime{} = time <- [parse_datetime(stamp)],
+            do: {time, value * 1.0}
+
+      if length(points) >= 2 do
+        unit = if String.starts_with?(metric, "network.bytes"), do: :bytes_per_sec, else: :count_per_sec
+        label = network_label(metric)
+
+        assigns = %{
+          series_points: [{label, Enum.sort_by(points, &elem(&1, 0), DateTime)}],
+          spec: %{series_units: %{label => unit}},
+          chart_mode: :single
+        }
+
+        {:ok, [%{title: label, plugin: Timeseries, assigns: assigns}]}
+      else
+        {:ok, []}
+      end
+    end
+  end
+
   defp query_anomaly_metric_panels(query, scope, ctx) when is_binary(query) do
     case srql_module().query(query, %{scope: scope}) do
       {:ok, %{"results" => results} = response} when is_list(results) and results != [] ->
@@ -1376,6 +1423,12 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         {:error, "Unexpected metric response: #{inspect(other)}"}
     end
   end
+
+  defp network_label("network.bytes_sent"), do: "Outbound traffic"
+  defp network_label("network.bytes_recv"), do: "Inbound traffic"
+  defp network_label("network.packets_sent"), do: "Outbound packets"
+  defp network_label("network.packets_recv"), do: "Inbound packets"
+  defp network_label(metric), do: metric
 
   defp decorate_anomaly_metric_panel(panel, ctx) when is_map(panel) do
     title =
@@ -1459,14 +1512,14 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     end
   end
 
-  defp anomaly_chart_focus(event, finding, series_key, metric_name, event_time) do
+  defp anomaly_chart_focus(event, _finding, series_key, metric_name, event_time) do
     case event_time do
       %DateTime{} = dt ->
         %{
           timestamp: dt,
-          label: metric_name || map_value(finding, "state") || "Anomaly event",
+          label: "Event recorded",
           severity: Map.get(event, "severity") || Map.get(event, "severity_id"),
-          series: metric_name || series_key,
+          series: network_label(metric_name) || series_key,
           series_key: series_key,
           metric_name: metric_name,
           before_seconds: @anomaly_chart_side_seconds,
@@ -1477,6 +1530,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         nil
     end
   end
+
+  defp snmp_like_anomaly?(_, "network." <> _, _, _, _), do: false
 
   defp snmp_like_anomaly?(metric_class, metric_name, if_index, series_key, interface_label) do
     text =
@@ -1595,30 +1650,35 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
             Anomaly detection finding
           </span>
           <h2 class="text-base font-semibold leading-tight text-sr-ink sm:text-lg">
-            {map_value(@finding_info, "title") || Map.get(@event, "message") ||
-              "Anomalous metric behavior detected"}
+            {AnomalyCapacityComponents.plain_reason(
+              map_value(@finding_info, "title") || event_message(@event)
+            )}
           </h2>
         </div>
         <.severity_badge value={Map.get(@event, "severity")} />
       </div>
 
-      <div class="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 sm:p-5">
-        <.finding_fact label="Series" value={@series_display} title={@series_key} />
-        <.finding_fact
-          label="Metric"
-          value={Map.get(@ctx, :metric_name) || map_value(@finding, "metric_name")}
-          mono
-        />
-        <.finding_fact
-          label="Metric class"
-          value={map_value(@finding, "metric_class") || Map.get(@ctx, :metric_class)}
-        />
-        <.finding_fact label="Interface" value={Map.get(@ctx, :interface_label)} mono />
-        <.finding_fact label="State" value={map_value(@finding, "state")} />
-        <.finding_fact label="Score" value={map_value(@finding, "score")} mono />
-        <.finding_fact label="Reason" value={map_value(@finding, "reason")} />
-        <.finding_fact label="Finding UID" value={map_value(@finding_info, "uid")} mono />
-      </div>
+      <p class="px-5 py-2 text-sm">{network_label(@ctx[:metric_name])} · {@ctx[:interface_label]}</p>
+      <details class="px-5 py-2 text-sm">
+        <summary class="cursor-pointer">Technical details</summary>
+        <div class="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 sm:p-5">
+          <.finding_fact label="Series" value={@series_display} title={@series_key} />
+          <.finding_fact
+            label="Metric"
+            value={Map.get(@ctx, :metric_name) || map_value(@finding, "metric_name")}
+            mono
+          />
+          <.finding_fact
+            label="Metric class"
+            value={map_value(@finding, "metric_class") || Map.get(@ctx, :metric_class)}
+          />
+          <.finding_fact label="Interface" value={Map.get(@ctx, :interface_label)} mono />
+          <.finding_fact label="State" value={map_value(@finding, "state")} />
+          <.finding_fact label="Score" value={map_value(@finding, "score")} mono />
+          <.finding_fact label="Reason" value={map_value(@finding, "reason")} />
+          <.finding_fact label="Finding UID" value={map_value(@finding_info, "uid")} mono />
+        </div>
+      </details>
 
       <div
         :if={
@@ -1660,7 +1720,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
               Metric context
             </div>
             <p class="mt-0.5 text-xs text-sr-muted">
-              Vertical marker is this event time. Chart is scoped to the series (±2h).
+              The dashed line marks when ServiceRadar recorded this event.
             </p>
           </div>
           <span :if={@metrics_loading} class="text-xs text-sr-muted">Loading metrics…</span>
@@ -1677,7 +1737,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
           :if={not @metrics_loading and @metric_panels == [] and is_nil(@metrics_error)}
           class="rounded-lg border border-sr-line/70 bg-sr-surface/50 p-4 text-sm text-sr-muted"
         >
-          No metric series loaded for this finding yet.
+          No matching measurements are available for this event.
           <span :if={Map.get(@ctx, :snmp_metrics_href)}>
             Use the SNMP metrics link above to open the full series.
           </span>
@@ -2239,7 +2299,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp event_message(event) when is_map(event) do
     case Map.get(event, "short_message") || Map.get(event, "message") do
-      v when is_binary(v) -> v
+      v when is_binary(v) -> AnomalyCapacityComponents.plain_reason(v)
       _ -> ""
     end
   end

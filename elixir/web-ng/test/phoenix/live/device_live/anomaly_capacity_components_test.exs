@@ -59,8 +59,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
 
     assert query =~ "time:[2025-05-01T02:00:00Z,2025-05-01T03:00:01Z]"
 
-    assert [%{panels: [%{assigns: %{series_points: [{_, [{_, 51.0}, {_, 52.0}]}], reference_lines: [%{value: 75.0}]}}]}] =
-             sections
+    assert [%{panels: [%{assigns: chart}]}] = sections
+    assert [{_, [{_, 51.0}, {_, 52.0}]}] = chart.series_points
+    assert [%{value: 75.0}] = chart.reference_lines
 
     assert [] == AnomalyCapacityData.disk_history(DiskQuery, Map.delete(row, "resource_key"), :reader)
     refute_received {:disk_query, _}
