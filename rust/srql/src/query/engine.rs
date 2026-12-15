@@ -1,16 +1,15 @@
 use super::{
     KeysetPlan, PaginationMeta, QueryPlan, QueryRequest, QueryResponse, TranslateRequest,
-    TranslateResponse, addon_statuses, advisory_coordinates, agents, alerts, bmp_events,
-    build_query_plan, camera_sources, capacity_forecasts, composite_results,
-    dashboard_service_views, dashboards, declarative_check_results, device_availability_history,
-    device_graph, device_sweep_overlap, devices, downsample, endpoint_inventory_scans,
-    endpoint_package_catalog, endpoint_packages, endpoint_vulnerability_matches, events,
-    field_survey, gateways, graph_dql, identity, interfaces, is_exhaustive_profile_query, logs,
-    mtr_hops, mtr_traces, otel_metric_points, otel_metrics, otel_services, public_endpoints,
-    rum_beacons, security_events, services, source_fact_disagreements, sweep_coverage,
-    sweep_executions, sweep_groups, sweep_profiles, sweep_results, threat_intel_matches,
-    timeseries_metrics, trace_summaries, traces, translate_request, virtualization,
-    vulnerability_advisories, websites, wifi_map,
+    TranslateResponse, addon_statuses, agents, alerts, bmp_events, build_query_plan,
+    camera_sources, capacity_forecasts, composite_results, dashboard_service_views, dashboards,
+    declarative_check_results, device_availability_history, device_graph, device_sweep_overlap,
+    devices, downsample, endpoint_inventory_scans, endpoint_package_catalog, endpoint_packages,
+    endpoint_vulnerability_matches, events, field_survey, gateways, graph_dql, identity,
+    interfaces, is_exhaustive_profile_query, logs, mtr_hops, mtr_traces, otel_metric_points,
+    otel_metrics, otel_services, public_endpoints, rum_beacons, security_events, services,
+    source_fact_disagreements, sweep_coverage, sweep_executions, sweep_groups, sweep_profiles,
+    sweep_results, threat_intel_matches, timeseries_metrics, trace_summaries, traces,
+    translate_request, virtualization, websites, wifi_map,
 };
 use crate::{
     config::AppConfig,
@@ -235,12 +234,6 @@ impl QueryEngine {
                 Entity::SweepCoverage => sweep_coverage::execute(&mut conn, &plan).await?,
                 Entity::DeviceSweepOverlap => {
                     device_sweep_overlap::execute(&mut conn, &plan).await?
-                }
-                Entity::VulnerabilityAdvisories => {
-                    vulnerability_advisories::execute(&mut conn, &plan).await?
-                }
-                Entity::AdvisoryCoordinates => {
-                    advisory_coordinates::execute(&mut conn, &plan).await?
                 }
                 Entity::EndpointVulnerabilityAssessments => {
                     endpoint_vulnerability_matches::execute(&mut conn, &plan).await?

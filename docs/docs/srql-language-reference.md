@@ -433,8 +433,6 @@ fields; using a field that the entity does not support returns an
 | `otel_services` | — | Catalog of OTel `service.name` values that reported logs, traces or metrics (not monitored service checks; see `services`). Requires at least one of `observability.logs.view`, `observability.traces.view`, `observability.metrics.view`. |
 | `composite_results` | `composite_check_results`, `composite_verdicts` | Composite-check evaluations. Row queries return per-device verdicts; `stats:count()` groups by check / verdict / vantage (`input_*`). |
 | `endpoint_packages` | `endpoint_package`, `packages`, `endpoint_inventory` | Current and historical endpoint software inventory (installed packages, CPE arrays) |
-| `vulnerability_advisories` | `advisories`, `cves`, `vulnerability_advisory` | Advisory catalog of earlier releases. It is no longer updated. Default `current:true`. |
-| `advisory_coordinates` | `advisory_cpes`, `cpe_coordinates` | Per-advisory CPE/PURL rows with version bounds, from earlier releases. They are no longer updated. Not an alias of `cpes`. |
 | `endpoint_vulnerability_assessments` | `endpoint_vulnerability_assessment`, `package_vulnerabilities`, `endpoint_vulnerability_matches`, `vulnerability_matches`, `cve_matches`, `advisory_matches` | Stable device/package/CVE assessments, including candidates and resolved history. |
 
 > The engine also exposes specialized entities — device graph (`device_graph`),
@@ -1369,49 +1367,6 @@ in:rum time:last_24h stats:"p75(lcp_ms) as p75_lcp by metric_path"
 `rollup_stats:current_counts` and `rollup_stats:current_cpe_counts` read
 maintained count tables, not ad hoc `GROUP BY`.
 
-### vulnerability_advisories
-
-This catalog was filled by earlier releases and is no longer updated. New
-installations have no rows in it. Use `endpoint_vulnerability_assessments` for
-current results.
-
-| Field | Aliases | Description |
-|-------|---------|-------------|
-| `cve` | `cve_id` | CVE identifier (uppercased on equality) |
-| `advisory_id` | | Source advisory id |
-| `provider` | | Feed provider |
-| `feed_key` | | Feed key (`nist-nvd2`, `cisa-kev`, …) |
-| `severity` | | Severity label |
-| `cvss_score` | | Numeric CVSS (supports `>=`, `>`) |
-| `kev` | | Listed in a KEV feed (from earlier releases) |
-| `exploit_available` | | Exploit available flag |
-| `current` | | Current generation (default `true`) |
-| `title` | | Advisory title |
-| `cpe` / `cpe_vendor` / `cpe_product` | | EXISTS against `advisory_coordinates` |
-
-`time:` filters `published_at`. Projection omits `raw`,
-`affected_coordinates`, and `nvd_configurations`. `stats:count()` groups by `severity`, `kev`,
-`provider`, `feed_key`, `cve_id`. No `downsample` / `rollup_stats`.
-Positive CPE component filters must match the same coordinate row. Negated CPE
-component filters exclude an advisory when any of its coordinates matches that
-component.
-
-### advisory_coordinates
-
-| Field | Aliases | Description |
-|-------|---------|-------------|
-| `cve` | `cve_id` | Joined advisory CVE |
-| `coordinate_type` | | `cpe`, `purl`, or `vendor_product` |
-| `value` | `cpe`, `cpes` | Coordinate string (`ILIKE` with `%`) |
-| `cpe_vendor` / `cpe_product` / `cpe_part` / `cpe_version` | | Parsed CPE 2.3 components |
-| `advisory_ref` | | Parent advisory UUID |
-| `kev` | | Joined advisory KEV flag |
-| `current` | | Joined advisory is current (default `true`) |
-
-`stats:count()` requires a selective filter (CVE, vendor+product, or CPE
-value). Version-bound columns are returned; they are not evaluated against
-installed versions.
-
 ### endpoint_vulnerability_assessments
 
 | Field | Aliases | Description |
@@ -1433,7 +1388,6 @@ installed versions.
 | `exploit_available` | | Exploit flag |
 | `cvss_score` / `severity` | | Aggregated advisory priority |
 | `cpe` | `coordinate_value` | Correlated raw match evidence, when present |
-| `advisory_ref` | | Advisory UUID resolved through correlated raw-match or normalized assertion evidence |
 | `epss_score` / `due_date` / `ransomware_use` | | Lifted from assessment metadata |
 | `last_seen_at` | `last_seen`, `time` | When the assessment was last confirmed (sort and `time:`). For an active assessment, the later of its last change and its device's latest vulnerability evaluation; for an assessment the latest check stopped producing (unconfirmed or resolved), its own time or the last confirmation recorded when it stopped being produced |
 | `last_changed_at` | `last_changed` | When the assessment row was last written: created, changed, resolved, or marked unconfirmed (sort only) |
@@ -1464,7 +1418,6 @@ seen.
 | `invalid limit` / `limit must be a positive integer` | `limit:` requires a positive integer. |
 | `expected scalar value` / `expected list value` | Operator/value mismatch — e.g. a list value where a scalar is expected. |
 | `InvalidRequest` on `in:composite_results stats:` | Unsupported aggregation (only `count()`) or group field. See [Composite-result stats](#composite-result-stats). |
-| `advisory_coordinates stats require a selective filter` | Add `cve:`, `cpe_vendor`+`cpe_product`, or a CPE `value` before `stats:count()`. |
 
 ## See also
 

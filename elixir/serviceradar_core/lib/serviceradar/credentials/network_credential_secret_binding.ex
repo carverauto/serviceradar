@@ -47,7 +47,6 @@ defmodule ServiceRadar.Credentials.NetworkCredentialSecretBinding do
       public? true
 
       constraints one_of: [
-                    :vulnerability_feed_definition,
                     :notification_channel,
                     :producer_schedule,
                     :plugin_assignment,

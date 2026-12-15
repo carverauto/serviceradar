@@ -192,12 +192,6 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         | "deduplication_task"
         | "dedup_tasks"
         | "identity_deduplication_tasks" => Ok(Entity::DeduplicationTasks),
-        "vulnerability_advisories" | "vulnerability_advisory" | "advisories" | "cves" => {
-            Ok(Entity::VulnerabilityAdvisories)
-        }
-        "advisory_coordinates" | "advisory_cpes" | "cpe_coordinates" => {
-            Ok(Entity::AdvisoryCoordinates)
-        }
         "endpoint_vulnerability_assessments"
         | "endpoint_vulnerability_assessment"
         | "package_vulnerabilities"

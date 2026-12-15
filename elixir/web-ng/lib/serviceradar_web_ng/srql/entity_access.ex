@@ -40,8 +40,6 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       endpoint_packages endpoint_package endpoint_inventory_packages endpoint_inventory packages
       endpoint_package_catalog endpoint_package_catalogs endpoint_software_packages
       endpoint_software_package package_catalog package_catalogs
-      vulnerability_advisories vulnerability_advisory advisories cves
-      advisory_coordinates advisory_cpes cpe_coordinates
       endpoint_vulnerability_assessments endpoint_vulnerability_assessment
       package_vulnerabilities endpoint_vulnerability_matches vulnerability_matches
       cve_matches advisory_matches

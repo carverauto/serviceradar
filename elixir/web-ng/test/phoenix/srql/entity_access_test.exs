@@ -257,15 +257,6 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
     assert EntityAccess.permission_for_entity("flow") ==
              EntityAccess.permission_for_entity("flows")
 
-    assert EntityAccess.permission_for_entity("cves") ==
-             EntityAccess.permission_for_entity("vulnerability_advisories")
-
-    assert EntityAccess.permission_for_entity("advisories") ==
-             EntityAccess.permission_for_entity("vulnerability_advisories")
-
-    assert EntityAccess.permission_for_entity("advisory_cpes") ==
-             EntityAccess.permission_for_entity("advisory_coordinates")
-
     assert EntityAccess.permission_for_entity("cve_matches") ==
              EntityAccess.permission_for_entity("endpoint_vulnerability_assessments")
 
@@ -275,8 +266,6 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
     assert EntityAccess.permission_for_entity("package_vulnerabilities") ==
              EntityAccess.permission_for_entity("endpoint_vulnerability_assessments")
 
-    assert {:ok, "devices.view"} = EntityAccess.permission_for_entity("cves")
-    assert {:ok, "devices.view"} = EntityAccess.permission_for_entity("advisory_cpes")
     assert {:ok, "devices.view"} = EntityAccess.permission_for_entity("cve_matches")
 
     assert EntityAccess.permission_for_entity("ioc_matches") ==

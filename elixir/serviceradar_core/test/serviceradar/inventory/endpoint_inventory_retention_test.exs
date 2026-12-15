@@ -228,7 +228,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetentionTest do
           id: id,
           device_uid: device_uid,
           endpoint_package_ref: insert_catalog_package!(id),
-          advisory_ref: insert_advisory!(id),
+          advisory_ref: Ecto.UUID.bingenerate(),
           provider: "nvd",
           feed_key: "retention-fixture",
           advisory_id: "CVE-2099-0001",
@@ -306,28 +306,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetentionTest do
           name: "fixture",
           source_scope: "host",
           metadata: %{},
-          inserted_at: now,
-          updated_at: now
-        }
-      ],
-      prefix: "platform"
-    )
-
-    id
-  end
-
-  defp insert_advisory!(id) do
-    now = DateTime.utc_now()
-
-    Repo.insert_all(
-      "vulnerability_advisories",
-      [
-        %{
-          id: id,
-          provider: "nvd",
-          feed_key: "retention-fixture",
-          source_object_id: Ecto.UUID.load!(id),
-          advisory_id: Ecto.UUID.load!(id),
           inserted_at: now,
           updated_at: now
         }

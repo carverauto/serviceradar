@@ -700,12 +700,6 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
     end)
   end
 
-  # Nothing reads these feeds any more. `RetiredFeedCleanupWorker` releases their
-  # credentials after an update.
-  defp load_owner_kind(:vulnerability_feed_definition, owner_ids) do
-    {:ok, Map.new(owner_ids, &{&1, "Removed advisory feed"})}
-  end
-
   defp load_owner_kind(:notification_channel, owner_ids) do
     load_owner_labels(NotificationChannel, owner_ids, [:id, :name], & &1.name)
   end
@@ -762,9 +756,6 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       end
     end)
   end
-
-  defp binding_slot(:vulnerability_feed_definition, "$.credential_ref"),
-    do: {:ok, :credential_ref}
 
   defp binding_slot(:notification_channel, path),
     do: path_slot(path, "$.secret_refs", :secret_refs)

@@ -1,11 +1,9 @@
 -- Canonical SRQL device fixture rows (OCSF v1.7.0 aligned).
--- Assessments, matches, and inventory packages reference endpoint_packages;
--- assertions, matches, and coordinates reference vulnerability_advisories.
+-- Assessments, matches, and inventory packages reference endpoint_packages.
 -- Postgres requires every referencing table in the same TRUNCATE statement,
 -- even when a referencing table is already empty. ocsf_devices is referenced
 -- by device_agent_availability and the virtualization_* tables, so CASCADE.
 TRUNCATE endpoint_vulnerability_assessments, endpoint_vulnerability_matches,
-    advisory_package_assertions, advisory_coordinates, vulnerability_advisories,
     endpoint_inventory_packages, endpoint_packages;
 TRUNCATE endpoint_inventory_scans;
 TRUNCATE endpoint_vulnerability_device_evaluations;
@@ -514,168 +512,6 @@ FROM base;
 WITH base AS (
     SELECT NOW() AS now_ts
 )
-INSERT INTO vulnerability_advisories (
-    id,
-    provider,
-    feed_key,
-    source_object_id,
-    advisory_id,
-    cve_id,
-    title,
-    description,
-    severity,
-    cvss_score,
-    cvss_vector,
-    published_at,
-    modified_at,
-    kev,
-    exploit_available,
-    affected_coordinates,
-    "references",
-    metadata,
-    raw,
-    generation,
-    current
-)
-SELECT
-    'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'nginx HTTP/2 memory corruption',
-    'A memory corruption issue in nginx 1.24.',
-    'critical',
-    9.8,
-    'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
-    base.now_ts - INTERVAL '10 days',
-    base.now_ts - INTERVAL '2 days',
-    TRUE,
-    TRUE,
-    ARRAY[]::jsonb[],
-    ARRAY['https://nvd.nist.gov/vuln/detail/CVE-2026-0001'],
-    '{"due_date":"2026-02-01","epss_score":0.84,"ransomware_use":"unknown"}'::jsonb,
-    '{"nvd":"omitted-from-srql"}'::jsonb,
-    1,
-    TRUE
-FROM base
-UNION ALL
-SELECT
-    'bbbbbbbb-2222-4222-8222-222222222222'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001-stale',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'stale generation',
-    'Should be hidden by current:true default.',
-    'critical',
-    9.8,
-    NULL,
-    base.now_ts - INTERVAL '40 days',
-    base.now_ts - INTERVAL '40 days',
-    FALSE,
-    FALSE,
-    ARRAY[]::jsonb[],
-    ARRAY[]::text[],
-    '{}'::jsonb,
-    '{"stale":true}'::jsonb,
-    0,
-    FALSE
-FROM base;
-
-INSERT INTO advisory_package_assertions (
-    id,
-    assertion_key,
-    advisory_ref,
-    provider,
-    feed_key,
-    generation,
-    cve_id,
-    authority,
-    source_kind,
-    package_type,
-    namespace,
-    release,
-    source_package,
-    disposition,
-    fixed_version
-)
-VALUES (
-    'ffffffff-1111-4111-8111-111111111111'::uuid,
-    'ubuntu:noble:openssl:CVE-2026-0001',
-    'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-    'ubuntu',
-    'ubuntu-osv-vex',
-    7,
-    'CVE-2026-0001',
-    'Ubuntu',
-    'osv',
-    'deb',
-    'ubuntu',
-    'noble',
-    'openssl',
-    'affected',
-    '3.0.13-0ubuntu3.6'
-);
-
-INSERT INTO advisory_coordinates (
-    id,
-    advisory_ref,
-    provider,
-    feed_key,
-    generation,
-    coordinate_type,
-    value,
-    cpe_part,
-    cpe_vendor,
-    cpe_product,
-    cpe_version,
-    version_start,
-    version_start_inclusive,
-    version_end,
-    version_end_inclusive
-)
-VALUES
-    (
-        'cccccccc-1111-4111-8111-111111111111'::uuid,
-        'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-        'vulncheck',
-        'nist-nvd2',
-        1,
-        'cpe',
-        'cpe:2.3:a:nginx:nginx:*:*:*:*:*:*:*:*',
-        'a',
-        'nginx',
-        'nginx',
-        '*',
-        '1.24.0',
-        TRUE,
-        '1.25.0',
-        FALSE
-    ),
-    (
-        'cccccccc-2222-4222-8222-222222222222'::uuid,
-        'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-        'vulncheck',
-        'nist-nvd2',
-        1,
-        'cpe',
-        'cpe:2.3:a:nginx:nginx:1.24.0:*:*:*:*:*:*:*',
-        'a',
-        'nginx',
-        'nginx',
-        '1.24.0',
-        NULL,
-        NULL,
-        NULL,
-        NULL
-    );
-
-WITH base AS (
-    SELECT NOW() AS now_ts
-)
 INSERT INTO endpoint_vulnerability_matches (
     id,
     device_uid,
@@ -921,7 +757,7 @@ SELECT
         'dddddddd-2222-4222-8222-222222222222'::uuid,
         'dddddddd-3333-4333-8333-333333333333'::uuid
     ],
-    ARRAY['ffffffff-1111-4111-8111-111111111111'::uuid],
+    ARRAY[]::uuid[],
     '{}'::jsonb,
     'assessment_created',
     '{"epss_score":0.72}'::jsonb,

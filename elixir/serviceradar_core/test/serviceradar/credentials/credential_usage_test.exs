@@ -197,7 +197,7 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
     end
   end
 
-  test "all five binding owner kinds and supported field roots resolve and nested paths dedupe" do
+  test "all four binding owner kinds and supported field roots resolve and nested paths dedupe" do
     secret = secret_fixture("bindings")
     owners = insert_binding_owners(secret.id)
 
@@ -210,9 +210,7 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
                {:plugin_assignment, owners.plugin_assignment, :params},
                {:plugin_target_policy, owners.plugin_target_policy, :params_template},
                {:producer_schedule, owners.producer_schedule, :credential_refs},
-               {:producer_schedule, owners.producer_schedule, :params},
-               {:vulnerability_feed_definition, owners.vulnerability_feed_definition,
-                :credential_ref}
+               {:producer_schedule, owners.producer_schedule, :params}
              ])
   end
 
@@ -414,17 +412,11 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
     provider_id = uuid()
 
     owners = %{
-      vulnerability_feed_definition: uuid(),
       notification_channel: uuid(),
       producer_schedule: uuid(),
       plugin_assignment: uuid(),
       plugin_target_policy: uuid()
     }
-
-    sql!(
-      "INSERT INTO platform.vulnerability_feed_definitions (id, provider, feed_key, display_name, feed_type, credential_ref) VALUES ($1, 'usage', $2, 'Usage vulnerability feed', 'test', $3)",
-      [dump(owners.vulnerability_feed_definition), unique("feed"), ref]
-    )
 
     sql!(
       "INSERT INTO platform.notification_providers (id, provider_key, provider_type, display_name) VALUES ($1, $2, 'builtin', 'Usage provider')",

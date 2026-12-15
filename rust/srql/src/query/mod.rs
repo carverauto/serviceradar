@@ -14,7 +14,6 @@ mod types;
 
 mod addon_statuses;
 mod advisory;
-mod advisory_coordinates;
 mod agents;
 mod alerts;
 mod anomalies;
@@ -65,7 +64,6 @@ mod trace_summaries;
 mod traces;
 mod virtualization;
 mod viz;
-mod vulnerability_advisories;
 mod websites;
 mod wifi_map;
 
