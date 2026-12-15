@@ -306,6 +306,10 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
             forecast.diagnostics
             |> Map.put("threshold_already_crossed", true)
             |> Map.put("projected_exhaustion_source", "current_value")
+            |> Map.put(
+              "raw_projected_exhaustion_at",
+              iso8601_or_nil(forecast.raw_projected_exhaustion_at)
+            )
         )
 
       match?(%DateTime{}, forecast.projected_exhaustion_at) and
@@ -640,6 +644,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
   end
 
   defp iso8601_or_nil(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
+  defp iso8601_or_nil(nil), do: nil
 
   defp no_projected_exhaustion?(forecast, threshold)
        when is_number(threshold) and threshold > 0 do

@@ -115,9 +115,25 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         ELSE '{}'::jsonb
       END AS previous_payload
   ),
+  -- This producer's reports on every episode of the finding, so a replay
+  -- addressed to an older episode is still ordered against its newest report.
+  -- Rows last touched before this report cannot hold a newer one.
+  history AS (
+    SELECT e.episode_uid, e.status, e.cleared_at,
+      e.last_payload #> ARRAY['episode_registry', 'producer_states', $22::text] AS state
+    FROM platform.anomaly_episodes e, resolved
+    WHERE e.detector = $8::text
+      AND (e.episode_uid IN ($1::text, resolved.episode_uid) OR e.finding_uid = $2::text)
+      AND (e.last_seen_at >= $15::timestamp(6) OR e.cleared_at >= $15::timestamp(6))
+  ),
   incoming AS (
     SELECT resolved.*,
-      previous_payload #> ARRAY['episode_registry', 'producer_states', $22::text] AS prior
+      (SELECT state FROM history
+       WHERE jsonb_typeof(state) = 'object'
+       ORDER BY NULLIF(state ->> 'last_seen_at', '')::timestamp(6) DESC NULLS LAST,
+         state ->> 'status' = 'open',
+         COALESCE((state ->> 'severity_id')::bigint, -1) DESC
+       LIMIT 1) AS prior
     FROM resolved
   ),
   producer_state AS (
@@ -137,18 +153,26 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
           $22::text,
           jsonb_build_object(
             'status', CASE WHEN $9::text = 'open' THEN 'open' ELSE 'cleared' END,
-            'last_seen_at', $15::timestamp(6)
+            'last_seen_at', $15::timestamp(6),
+            'severity_id', $10::bigint
           )
         ) AS producer_states
     FROM incoming
-    -- Order each producer independently. A clear wins a tie with an open.
+    -- Order each producer independently. At the same sample time a clear wins
+    -- over an open, an escalation is kept, and a repeated report is dropped.
     WHERE (
       prior IS NULL
       OR (prior ->> 'last_seen_at')::timestamp(6) < $15
       OR ((prior ->> 'last_seen_at')::timestamp(6) = $15
-          AND prior ->> 'status' = 'open' AND $9 <> 'open')
+          AND prior ->> 'status' = 'open'
+          AND ($9 <> 'open' OR $10::bigint > COALESCE((prior ->> 'severity_id')::bigint, $10::bigint)))
     )
-    AND (previous_status <> 'stale_closed' OR $15 > (SELECT cleared_at FROM existing))
+    AND NOT EXISTS (
+      SELECT 1 FROM history
+      WHERE history.status = 'stale_closed'
+        AND history.cleared_at >= $15
+        AND (history.episode_uid = incoming.episode_uid OR history.state IS NOT NULL)
+    )
     AND NOT EXISTS (
       SELECT 1 FROM existing
       WHERE last_seen_at > $15::timestamp(6) + make_interval(secs => $24::integer)
@@ -726,7 +750,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
   defp emit_transition?(%{last_transition: "clear"}, %{
          previous_status: "open",
          current_status: "cleared"
-       }), do: true
+       }),
+       do: true
 
   defp emit_transition?(%{status: "open"}, %{
          previous_status: previous_status,
