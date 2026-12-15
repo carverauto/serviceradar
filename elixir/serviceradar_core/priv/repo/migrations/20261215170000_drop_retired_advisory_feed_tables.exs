@@ -56,11 +56,6 @@ defmodule ServiceRadar.Repo.Migrations.DropRetiredAdvisoryFeedTables do
     execute("SET LOCAL lock_timeout = '5s'")
 
     execute("""
-    DELETE FROM platform.network_credential_secret_bindings
-    WHERE owner_kind = 'vulnerability_feed_definition'
-    """)
-
-    execute("""
     ALTER TABLE platform.endpoint_vulnerability_matches
       DROP CONSTRAINT IF EXISTS endpoint_vulnerability_matches_advisory_ref_fkey
     """)
@@ -68,6 +63,11 @@ defmodule ServiceRadar.Repo.Migrations.DropRetiredAdvisoryFeedTables do
     for table <- @tables do
       execute("DROP TABLE IF EXISTS platform.#{table}")
     end
+
+    execute("""
+    DELETE FROM platform.network_credential_secret_bindings
+    WHERE owner_kind = 'vulnerability_feed_definition'
+    """)
 
     for function <- @functions do
       execute("DROP FUNCTION IF EXISTS platform.#{function}")
