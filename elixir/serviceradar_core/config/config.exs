@@ -394,13 +394,6 @@ if System.get_env("SERVICERADAR_SKIP_NIF_COMPILATION") == "1" do
   config :serviceradar_srql, ServiceRadarSRQL.Native, skip_compilation?: true
 end
 
-# The Ed25519 public keys of the vulnerability service that sign the index of its
-# data, as {key_id, base64url}. They are part of the release, never read from the
-# environment; an index signed by no configured key is refused.
-config :serviceradar_core, ServiceRadar.VulnerabilityData.TrustedKeys,
-  active: {"vs-2026-1", "7iaEBQyMXGfW2RNX96dR52qf4su8A2BUk5CF5KHe6As"},
-  recovery: {"vs-2026-r1", "drIr5HyCrFchqm10v8K4_zfEecYmBqZUpxN-9s9GZsM"}
-
 config :serviceradar_core, :config_invalidation_debounce_ms, 1_000
 config :serviceradar_core, :config_invalidation_max_heap_words, 134_217_728
 
