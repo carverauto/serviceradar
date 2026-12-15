@@ -18,12 +18,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
 
   @spec summarize(map(), boolean(), DateTime.t()) :: summary()
   def summarize(software, agent?, now \\ DateTime.utc_now()) do
-    {tone, text} = headline(software, agent?, now)
+    {tone, text, said} =
+      case headline(software, agent?, now) do
+        {tone, text} -> {tone, text, []}
+        said -> said
+      end
 
     %{
       tone: tone,
       text: text,
-      facts: facts(software, text, now),
+      facts: facts(software, said, now),
       notes: notes(software, now),
       settings: settings(software)
     }
@@ -73,14 +77,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
 
     cond do
       checked <= 0 ->
-        {:neutral, "None of the #{packages(software.package_count)} could be checked"}
+        {:neutral, "None of the #{packages(software.package_count)} could be checked", [:installed]}
 
       checked < software.package_count ->
-        {:neutral, "No known vulnerabilities in #{delimited(checked)} of #{packages(software.package_count)}, #{age}"}
+        {:neutral, "No known vulnerabilities in #{delimited(checked)} of #{packages(software.package_count)}, #{age}",
+         [:installed, :checked_at]}
 
       true ->
         tone = if check_notes(software, now) == [] and scan_notes(software, now) == [], do: :good, else: :neutral
-        {tone, "No known vulnerabilities in #{packages(checked)}, #{age}"}
+        {tone, "No known vulnerabilities in #{packages(checked)}, #{age}", [:installed, :checked_at]}
     end
   end
 
@@ -93,18 +98,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
   defp update_reason(updates, updates), do: " for actively exploited vulnerabilities"
   defp update_reason(_updates, exploited), do: ", #{exploited} of them for actively exploited vulnerabilities"
 
-  defp facts(%{scan: nil}, _headline, _now), do: []
-  defp facts(%{error: error}, _headline, _now) when is_binary(error), do: []
+  # `said` is what the headline already says: the number of installed packages,
+  # the time of the last check, or both.
+  defp facts(%{scan: nil}, _said, _now), do: []
+  defp facts(%{error: error}, _said, _now) when is_binary(error), do: []
 
-  defp facts(software, headline, now) do
-    count = packages(software.package_count)
+  defp facts(software, said, now) do
     checked_at = software.check && software.check.checked_at
 
     Enum.reject(
       [
-        if(software.package_count > 0 and not String.contains?(headline, count), do: "#{count} installed"),
+        if(software.package_count > 0 and :installed not in said, do: "#{packages(software.package_count)} installed"),
         if(scanned_at(software.scan), do: "Last scan #{ago(scanned_at(software.scan), now)}"),
-        if(checked_at && not String.contains?(headline, ", checked "),
+        if(checked_at && :checked_at not in said,
           do: "Last vulnerability check #{ago(checked_at, now)}"
         )
       ],

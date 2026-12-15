@@ -294,7 +294,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTechnicalComponents do
 
   defp hosts_answer(assigns) do
     %{coverage: coverage, hosts: hosts} = assigns.answer
-    installed = Enum.filter(hosts, &(value(&1, :matched) == true))
+    installed = Enum.filter(hosts, & &1.matched)
 
     assigns =
       assign(assigns,
@@ -310,16 +310,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTechnicalComponents do
       Installed on {@installed} of {@answered} hosts that answered. {@asked} were asked.
     </p>
     <ul class="text-sr-ink">
-      <li :for={host <- @shown}>
-        <.link
-          :if={value(host, :device_uid)}
-          navigate={~p"/devices/#{value(host, :device_uid)}?tab=software"}
-          class="text-sr-brand underline"
-        >
-          {value(host, :agent_id)}
-        </.link>
-        <span :if={is_nil(value(host, :device_uid))}>{value(host, :agent_id)}</span>
-      </li>
+      <li :for={host <- @shown}>{host.agent_id}</li>
     </ul>
     <p :if={@installed > length(@shown)} class="text-sr-muted">
       The first {length(@shown)} hosts are shown.

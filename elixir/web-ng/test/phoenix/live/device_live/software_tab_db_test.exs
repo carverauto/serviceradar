@@ -18,10 +18,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     def dispatch_endpoint_inventory_cache_query(agent_id, query, _opts), do: answer({:ask, agent_id, query.predicate})
 
     def dispatch_endpoint_inventory_cohort_cache_query(query, opts) do
-      answer({:ask_hosts, opts[:agent_ids], query.predicate})
+      answer({:ask_hosts, opts[:agent_ids], query.predicate, opts})
 
-      hosts = for number <- 1..25, do: %{"agent_id" => "agent-#{number}", "matched" => true}
-      {:ok, %{coverage: %{targeted: 30, answered: 26}, results: [%{"agent_id" => "agent-0", "matched" => false} | hosts]}}
+      hosts = for number <- 1..25, do: result(opts, "agent-#{number}", true, %{"matched" => true, "count" => 1})
+      failed = result(opts, "agent-failed", false, nil)
+
+      {:ok,
+       %{
+         coverage: %{targeted: 30, answered: 27},
+         results: [result(opts, "agent-0", true, %{"matched" => false, "count" => 0}), failed | hosts]
+       }}
+    end
+
+    # What the gateway returns for each agent: the context of the request, the
+    # agent, and the answer of the agent as payload.
+    defp result(opts, agent_id, success, payload) do
+      Map.merge(opts[:context], %{
+        agent_id: agent_id,
+        command_type: "endpoint_inventory.cache_query",
+        success: success,
+        payload: payload
+      })
     end
 
     defp answer(call) do
@@ -303,13 +320,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     })
     |> render_submit()
 
-    assert_receive {:ask_hosts, ["agent-1", "agent-2"], %{name: "quartz"}}
+    assert_receive {:ask_hosts, ["agent-1", "agent-2"], %{name: "quartz"}, opts}
+    assert opts[:timeout_ms] == 5_000
+    refute Map.has_key?(opts[:context], :device_uid)
     render_async(view)
 
     html = view |> element("#software-hosts-answer") |> render()
-    assert html =~ "Installed on 25 of 26 hosts that answered. 30 were asked."
+    assert html =~ "Installed on 25 of 27 hosts that answered. 30 were asked."
     assert html =~ "agent-20"
     refute html =~ "agent-21"
+    refute html =~ "agent-failed"
+    refute has_element?(view, ~s(#software-hosts-answer a[href*="#{ctx.host}"]))
   end
 
   test "a viewer reads the tab but cannot ask or scan", ctx do
@@ -325,7 +346,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     render_submit(view, "software_ask_hosts", %{"software_ask_hosts" => %{"name" => "quartz"}})
     refute_received {:scan, _agent_id}
     refute_received {:ask, _agent_id, _predicate}
-    refute_received {:ask_hosts, _agent_ids, _predicate}
+    refute_received {:ask_hosts, _agent_ids, _predicate, _opts}
   end
 
   defp open_tab(%{conn: conn, host: host}) do

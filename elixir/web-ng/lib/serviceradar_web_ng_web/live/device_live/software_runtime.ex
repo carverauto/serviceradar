@@ -234,11 +234,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
       bus = command_bus()
 
       opts =
-        Keyword.merge(command_opts(socket, @ask_ttl_seconds),
+        socket
+        |> command_opts(@ask_ttl_seconds)
+        |> Keyword.update!(:context, &Map.delete(&1, :device_uid))
+        |> Keyword.merge(
           partition_id: partition_id(socket),
           agent_ids: agent_ids,
           cohort_cap: @max_asked_hosts,
-          cohort_timeout_ms: @answer_timeout_ms
+          timeout_ms: @answer_timeout_ms
         )
 
       socket
@@ -249,12 +252,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
     end
   end
 
-  @doc "Takes the answers of the other hosts."
+  @doc """
+  Takes the answers of the other hosts. Each is the result of a command to one
+  agent, with the answer of the agent as its payload.
+  """
   def handle_hosts_answer(socket, {:ok, {:ok, answer}}) do
-    put_question(socket, :hosts,
-      command: nil,
-      answer: %{coverage: value(answer, :coverage) || %{}, hosts: value(answer, :results) || []}
-    )
+    hosts =
+      for result <- value(answer, :results) || [], value(result, :success) == true do
+        %{agent_id: value(result, :agent_id), matched: value(value(result, :payload), :matched) == true}
+      end
+
+    put_question(socket, :hosts, command: nil, answer: %{coverage: value(answer, :coverage) || %{}, hosts: hosts})
   end
 
   def handle_hosts_answer(socket, {:ok, {:error, reason}}),
