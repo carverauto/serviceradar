@@ -30,6 +30,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
   # About three ticks. Unanswered checks keep a frame no longer than this after
   # its binding was last confirmed.
   @unconfirmed_limit 15_000
+  @replaceable [:world_epoch, :assignment, :index_epoch, :index_revision]
 
   def init(socket), do: assign(socket, :bitmap_stream, empty())
 
@@ -116,16 +117,22 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
         assign(socket, :bitmap_stream, confirmed(state))
 
       {:ok, fresh} ->
-        # Only the revision moved: the frame is old, its binding is not in doubt.
-        state = if same_binding?(fresh, stored), do: confirmed(state), else: state
-        launch(assign(socket, :bitmap_stream, state), deadline)
+        cond do
+          # Only the revision moved: the frame is old, its binding is not in doubt.
+          same_binding?(fresh, stored) -> launch(assign(socket, :bitmap_stream, confirmed(state)), deadline)
+          replaceable?(fresh, stored) -> launch(assign(socket, :bitmap_stream, %{state | confirmed_at: nil}), deadline)
+          true -> reset(socket)
+        end
 
       # Nothing answered for the binding, and a rebuild would repeat the same reads.
       {:error, reason} when reason in @unanswered_check ->
         retain(socket, state, keep_unconfirmed(state))
 
-      _ ->
+      :recompute ->
         launch(socket, deadline)
+
+      {:error, _reason} ->
+        reset(socket)
     end
   end
 
@@ -175,8 +182,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
     with :ok <- within(deadline),
          checker = Task.async(fn -> bounded_identity(scope, prefix_sources) end),
          remaining = max(deadline - now(), 0),
-         {:ok, result} <- Task.yield(checker, remaining) || Task.ignore(checker),
-         :ok <- within(deadline) do
+         {:ok, result} <- Task.yield(checker, remaining) || Task.ignore(checker) do
       result
     else
       {:error, _} = error -> error
@@ -193,6 +199,10 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
   defp within(deadline), do: if(now() < deadline, do: :ok, else: {:error, :query_timeout})
 
   defp same_binding?(fresh, stored), do: Map.delete(fresh, :index_revision) == Map.delete(stored, :index_revision)
+
+  # A frame bound to another assignment or index epoch can still be replaced by
+  # a rebuild of the same view; any other change is refused at delivery.
+  defp replaceable?(fresh, stored), do: Map.drop(fresh, @replaceable) == Map.drop(stored, @replaceable)
 
   defp deliver(result, state, socket) do
     if state.metadata && stable_binding(state.metadata) != stable_binding(result.metadata) do
@@ -328,9 +338,11 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
 
   defp keep_frame(_socket, _state, _reason), do: :error
 
-  defp keep_unconfirmed(state) do
-    if now() - state.confirmed_at < @unconfirmed_limit, do: {:ok, state}, else: :error
+  defp keep_unconfirmed(%{confirmed_at: confirmed_at} = state) when is_integer(confirmed_at) do
+    if now() - confirmed_at < @unconfirmed_limit, do: {:ok, state}, else: :error
   end
+
+  defp keep_unconfirmed(_state), do: :error
 
   defp delivered_identity(%{identity: identity}) when is_map(identity), do: {:ok, identity}
   defp delivered_identity(_result), do: :stale
