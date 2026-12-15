@@ -5,46 +5,120 @@ Both backend dispatch paths in Web-NG SRQL currently send read models to
 FleetQuery. Adding another producer of that shape without separating the
 routes could run the wrong executor or lose the caller's scope.
 
+Rust also owns SRQL cursors today. It resolves relative and default time
+windows against the current clock on every call, and decodes or mints
+offset and keyset cursors in plan and translate. Existing pagination
+callers resend the unchanged query text with the cursor. Rust has no
+caller scope and no provider snapshot, so it cannot bind a provider cursor
+to either.
+
 ## Decisions
 
 ### 1. Closed plans and one parser
 
 Reserve two canonical plural entity names. Compile a distinct versioned
-provider plan in rust/srql. Include the entity, typed predicates, resolved
-UTC interval, ordering, page size and optional aggregate. Reject unsupported
+provider plan in rust/srql. Include the entity, read mode, typed
+predicates, the canonical time specification as written (relative token,
+absolute bounds or the entity default), the interval resolved for this
+call, ordering, page size and optional aggregate. Reject unsupported
 operators and combinations during translation. Keep SQL and fleet plans
 unchanged. Reject ambiguous or unknown plans before execution. Native
 callers without a scoped adapter return an unsupported execution error.
 
 Use a closed host field catalog. Treat IDs as opaque bounded ASCII strings
-so numeric IDs retain precision across JSON and Arrow. Start with these
-fields where supplied by the provider.
+so numeric IDs retain precision across JSON and Arrow.
 
-| Entity | Scalar fields |
+| Entity | Fields |
 | --- | --- |
-| Both | id, case_id, revision, updated_at, status, priority, source_kind, source_id, device_uid |
-| Cases | title, summary, coverage |
-| Recommendations | action, disposition, confidence, rationale, follow_up, verdict, shadow |
+| Both, mandatory | id, case_id, revision, updated_at |
+| Both, optional | status, priority, coverage, sources, device_uid |
+| Cases | title, summary |
+| Recommendations | action, disposition, confidence, basis, follow_up, verdict, reasons, shadow, model_version |
+
+A provider declares each entity it enables and the optional fields it
+supplies from this list. Every enabled entity must declare the four
+mandatory fields, because identity, latest-revision selection, the history
+key, time windows and cursor ordering depend on them. The host rejects a
+capability declaration that omits one, names an unknown field or enables
+an unknown entity, and then treats the provider as unavailable.
 
 Use positive integer revisions, UTC timestamps, boolean shadow and optional
-numeric confidence in [0,1]. Other fields are bounded text. Missing values
-stay null. A provider must declare supported entities and fields from the
-host list. Reject filters on unsupported fields. Allow exact identity,
-source, device, status, priority and action filters, confidence comparisons,
-and time windows on updated_at. Reject free text, arbitrary expressions,
-joins and writes. A source kind and ID supplied together must match the
-same contributing source. Keep a single row per record even with many
-sources. Never infer an event class or confidence from a recommendation.
+numeric confidence in [0,1]. `sources` is a bounded list of at most 32
+entries of `{source_kind, source_id, source_revision}`. It is the record's
+evidence. `reasons` is a bounded list of at most 16 text values explaining
+the policy verdict. `model_version` is bounded text. All other fields are
+bounded text. Missing values stay null. Reject filters on unsupported
+fields. Allow exact id, case_id, revision, source, device, status, priority
+and action filters, confidence comparisons, and time windows on updated_at.
+Reject free text, arbitrary expressions, joins and writes. A source kind
+and ID supplied together must match the same entry in `sources`. Keep a
+single row per record revision even with many sources. Never infer an
+event class or confidence from a recommendation.
 
-Return latest revisions by default. Require one exact case ID for bounded
-history. Use a default of 20 and maximum of 100 rows, a default 24-hour
-window for lists and a maximum 30-day interval. Exact current ID lookups
-may omit time. Sort by updated_at descending, then id and revision descending.
-Bind signed, expiring cursors to a stable provider snapshot, scope, entity,
-filters, resolved time and ordering. Reject incompatible or stale cursors.
-Support bounded counts by status and by recommendation action only.
+### 2. Latest and history read modes
 
-### 2. Trusted execution boundary
+The default mode is latest. For each record id, latest is the highest
+revision in the provider snapshot. A record is returned only if that
+revision passes authorization. The host never substitutes an older
+revision when the latest one is withheld. `revision:` is rejected in
+latest mode.
+
+`history:true` is a control token, not a field. Only `in:cases` and
+`in:recommendations` accept it, and other entities keep their current
+handling of a `history` key. History mode requires exactly one exact
+`case_id:` value on both entities. It returns every retained revision of
+that case, or of the recommendations attached to it, whose updated_at lies
+in the window. An optional exact `revision:` narrows the result to one
+revision. History rejects aggregates, `id:` lists, multiple case IDs and
+any other value for the token.
+
+```
+in:cases case_id:"case-0001"
+in:recommendations status:open time:last_7d limit:20
+in:cases history:true case_id:"case-0001" time:last_30d
+in:recommendations history:true case_id:"case-0001" revision:3
+in:recommendations action:review stats:"count() by action"
+```
+
+Both modes use a default of 20 and maximum of 100 rows. Lists and history
+default to a 24-hour window and allow at most 30 days. An exact id or
+case_id lookup in latest mode may omit time and then has no window. Sort by
+updated_at descending, then id and revision descending. Support bounded
+counts by status and by recommendation action, in latest mode only.
+
+Outcomes stay distinct and are identical in JSON, Arrow and MCP:
+
+- Absent: an unknown, invisible or retention-expired case or revision
+  returns a successful empty result. The three are indistinguishable.
+- Unsupported: a disabled entity, an undeclared field or a provider that
+  does not declare history support returns an unsupported error before the
+  adapter is called.
+- Expired cursor: a cursor past its expiry returns a cursor-expired error.
+  The client restarts from the first page.
+- Revoked: a missing scope or a lost entity grant returns forbidden, even
+  with a cursor that was valid on the previous page.
+
+### 3. Cursors and frozen time
+
+Provider cursors belong to the Web-NG scoped executor, not to rust/srql.
+For provider plans Rust neither decodes an incoming cursor with its
+offset or keyset decoder nor mints offset cursors. It passes the request
+cursor through unchanged and returns no next or previous cursor.
+
+On the first page the executor resolves the interval once and asks the
+adapter for a snapshot. It signs a forward-only cursor that carries the
+snapshot reference, the last row's ordering key (updated_at, id, revision),
+the resolved UTC interval, the principal and scope, an expiry, and a digest
+of entity, read mode, canonical filters, canonical time specification,
+ordering and page size. On a continuation page the executor recomputes
+the digest from the newly translated plan and compares it with the
+cursor. It compares the canonical time specification, never the interval
+Rust just re-resolved. It then executes with the frozen interval from the
+cursor. A changed query, scope, entity or read mode, a tampered or
+foreign cursor, or a snapshot the provider no longer holds is rejected as
+an incompatible cursor. Authorization is rechecked on every page.
+
+### 4. Trusted execution boundary
 
 Configure a fixed adapter in deployment configuration. It accepts a typed
 plan and current authenticated scope. It exposes capabilities and read
@@ -53,33 +127,36 @@ the current deployment and principal. Do not forward user credentials,
 raw SRQL, client-controlled endpoints or SQL. A remote transport requires
 bounded timeouts, response bytes and row counts. Do not retry automatically.
 Validate the response against the negotiated version, field list, scalar
-types and bounds before shaping JSON or Arrow. Reject extra fields, raw
-source payloads and arbitrary nested results. Keep unavailable, unsupported,
-disabled, forbidden and valid empty results distinct. Never fall back to SQL.
+types, list bounds and other bounds before shaping JSON or Arrow. Reject
+extra fields, raw source payloads and arbitrary nested results. Keep
+unavailable, unsupported, disabled, forbidden and valid empty results
+distinct. Never fall back to SQL.
 
 Add explicit read permissions for cases and recommendations in the RBAC
 catalog. Preserve existing API and MCP grants. Require current_scope even
 for internal callers that otherwise permit nil scope. Check entity rights
 before disclosing provider availability. Check provider entitlement at
 discovery and every execution. Require the provider to enforce access to
-every contributing source using current host authorization before filtering,
-paging or aggregating. If it cannot establish this, withhold the whole
-record. Recheck on every page. Never include hidden records in totals,
-has-more indicators, source links or case detail. Reject a revoked scope.
-Use the same adapter from both Web-NG dispatch paths. No alternate endpoint
-or user-selected module.
+every contributing source of each revision using current host
+authorization before filtering, paging or aggregating. If it cannot
+establish this, withhold that revision. In history mode each revision is
+judged on its own sources. Revision numbers are provider-assigned, and
+gaps left by withheld revisions carry no meaning. Recheck on every page.
+Never include hidden records or revisions in totals, has-more indicators,
+source links or case detail. Use the same adapter from both Web-NG
+dispatch paths. No alternate endpoint or user-selected module.
 
-### 3. Discovery and clients
+### 5. Discovery and clients
 
-Expose only supported, enabled and permitted capabilities in scoped
-discovery. Keep the builder and MCP grammar aligned with the Rust field
-catalog. Mark optional entities as conditional in static documentation.
-Route execute_srql and the typed case lookup through the same scoped
-execution boundary. Bind the case ID with Mcp.SrqlBind, extending the
-bounded identifier type only if required. A missing or invisible case has
-the same empty result. A case read grants no recommendation access.
-Render returned prose as untrusted data. The contract confers no authority
-to run an action.
+Expose only supported, enabled and permitted entities, fields and the
+history mode in scoped discovery. Keep the builder and MCP grammar aligned
+with the Rust field catalog. Mark optional entities as conditional in
+static documentation. MCP reads both entities only through the existing
+`execute_srql` tool and scoped discovery, so it inherits the scoped
+executor and its outcomes. No case-specific MCP tool is added, and the
+static MCP tool list does not change when a provider is enabled. A case
+read grants no recommendation access. Render returned prose as untrusted
+data. The contract confers no authority to run an action.
 
 ## Rollout
 

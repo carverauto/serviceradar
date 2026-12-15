@@ -5,7 +5,7 @@ SRQL SHALL compile cases and recommendations through its existing parser into bo
 
 #### Scenario: A supported read is translated
 - **WHEN** a caller requests `in:recommendations action:review time:last_24h limit:10` with those capabilities enabled
-- **THEN** the plan contains typed filters, a resolved interval and bounded ordering
+- **THEN** the plan contains typed filters, the canonical time specification, a resolved interval and bounded ordering
 - **AND** neither JSON nor Arrow execution sends SQL or raw query text to the adapter
 
 #### Scenario: An invalid plan cannot reach an executor
@@ -17,12 +17,48 @@ SRQL SHALL compile cases and recommendations through its existing parser into bo
 - **THEN** the host distinguishes disabled and unavailable from a successful empty result
 - **AND** no local SQL or fleet fallback occurs
 
+#### Scenario: A capability declaration omits a mandatory field
+- **WHEN** a provider enables an entity without declaring id, case_id, revision and updated_at
+- **THEN** the host rejects the declaration and reports the provider as unavailable
+- **AND** discovery offers neither entity from that provider
+
+#### Scenario: Recommendation evidence is requested
+- **WHEN** an authorized caller reads a recommendation whose provider supplies basis, follow-up, sources, coverage, verdict, reasons, shadow and model version
+- **THEN** each field is returned as bounded typed data, with sources as at most 32 entries of source kind, source ID and source revision
+- **AND** a response exceeding a list or text bound fails as invalid
+
+### Requirement: Latest and history read modes
+SRQL SHALL return the latest revision of each provider record by default and SHALL return retained revisions only when `history:true` is supplied with exactly one exact `case_id` on `in:cases` or `in:recommendations`.
+
+#### Scenario: Latest is requested
+- **WHEN** a caller requests `in:cases case_id:"case-0001"`
+- **THEN** at most the highest revision of each matching record is returned
+- **AND** if that revision is withheld the record is absent rather than replaced by an older revision
+
+#### Scenario: History is requested
+- **WHEN** a caller requests `in:recommendations history:true case_id:"case-0001" time:last_7d`
+- **THEN** every retained, authorized revision updated in that window is returned in page order
+- **AND** each revision is authorized against all of its own sources on every page
+
+#### Scenario: One revision is requested
+- **WHEN** a caller adds `revision:3` to a history query
+- **THEN** only that revision is returned when it is retained and visible
+
+#### Scenario: History is malformed or unsupported
+- **WHEN** `history:true` lacks exactly one exact `case_id`, includes an aggregate, uses another token value, or targets a provider without history support
+- **THEN** the host rejects it before contacting the adapter
+- **AND** `revision:` without `history:true` is rejected
+
+#### Scenario: A case is absent or expired
+- **WHEN** the requested case or revision is unknown, invisible or past provider retention
+- **THEN** the result is the same successful empty result in each case
+
 ### Requirement: Scoped visibility of provider results
 The host and adapter SHALL require an authenticated current scope, entity rights, enabled capability and current access to every contributing source before returning any provider data.
 
 #### Scenario: A mixed-source record is partially visible
 - **WHEN** one contributing source is inaccessible or its authorization is unknown
-- **THEN** the entire record is absent from rows, details, counts, links and pagination metadata
+- **THEN** the entire record revision is absent from rows, details, counts, links and pagination metadata
 
 #### Scenario: A scope is missing or revoked
 - **WHEN** a caller lacks the required scope or loses the entity grant between pages
@@ -33,13 +69,26 @@ The host and adapter SHALL require an authenticated current scope, entity rights
 - **THEN** both JSON and Arrow fail without returning partial data or provider diagnostics
 
 ### Requirement: Stable provider pagination and discovery
-SRQL SHALL expose only permitted capabilities in scoped discovery and provide deterministic bounded pages of latest records by default.
+SRQL SHALL expose only permitted capabilities in scoped discovery and provide deterministic bounded pages using host-signed cursors that freeze the first page's resolved interval, while rust/srql neither decodes nor mints offset or keyset cursors for provider plans.
 
 #### Scenario: Records share an update time
 - **WHEN** a caller follows a valid cursor across equal timestamps in a stable snapshot
 - **THEN** record identity and revision break ties without omissions or duplicates
-- **AND** changing the scope, query or snapshot invalidates the cursor
+
+#### Scenario: A relative window is paged after the clock advances
+- **WHEN** a caller resends `in:cases status:open time:last_24h` or a query using the default window with the page 1 cursor after time has passed
+- **THEN** the cursor is accepted because the canonical time specification is unchanged
+- **AND** page 2 uses the interval frozen in the cursor, not a newly resolved one
+
+#### Scenario: A cursor no longer matches
+- **WHEN** the scope, entity, read mode, filters, time specification, ordering or snapshot changes, or the cursor is tampered with
+- **THEN** the cursor is rejected as incompatible
+- **AND** a cursor past its expiry is rejected as expired
+
+#### Scenario: Existing cursors are unaffected
+- **WHEN** a caller pages any existing SQL, graph or fleet entity
+- **THEN** rust/srql decodes and mints its cursors exactly as before
 
 #### Scenario: A provider supports a subset
-- **WHEN** only one entity and some fields are enabled and authorized
-- **THEN** the catalog and builder offer only that subset and reject unsupported filters
+- **WHEN** only one entity and some optional fields or modes are enabled and authorized
+- **THEN** the catalog and builder offer only that subset and reject unsupported filters and history requests
