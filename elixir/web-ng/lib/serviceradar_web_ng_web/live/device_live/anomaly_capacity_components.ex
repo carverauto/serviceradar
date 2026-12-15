@@ -153,7 +153,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
                       value="cleared"
                       selected={filter_value(@anomaly_filters, "status") == "cleared"}
                     >
-                      Cleared
+                      Closed
                     </option>
                   </select>
                 </label>
@@ -487,7 +487,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           size="sm"
           variant={if @status.count == 0, do: "ghost", else: anomaly_badge_variant(@status.status)}
         >
-          {if @status.count == 0, do: "No findings", else: @status.status}
+          {if @status.count == 0, do: "No findings", else: anomaly_status_label(@status.status)}
         </.ui_badge>
         <span class="text-xs text-sr-muted">{@status.count}</span>
       </div>
@@ -566,6 +566,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
       assigns
       |> assign(:detail_chart_sections, detail_chart_sections(assigns.detail, assigns.metric_sections))
       |> assign(:detail_chart_focus, detail_chart_focus(assigns.detail))
+      |> assign(:timed_out, assigns.detail.row["status"] == "stale_closed")
       |> assign(:lifecycle_notice, detail_lifecycle_notice(assigns.detail))
       |> assign(:seasonal_context, value(assigns.detail.row, "seasonal_disposition"))
 
@@ -619,6 +620,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
             timezone={@timezone}
           />
           <.detail_time_item
+            :if={@timed_out && @detail.row["window_ended_at"]}
+            id="anomaly-capacity-detail-timeout"
+            label="Closed automatically"
+            value={@detail.row["window_ended_at"]}
+            timezone={@timezone}
+          />
+          <.detail_time_item
             :if={detail_projected_crossing(@detail) && !already_crossed?(@detail.row)}
             id="anomaly-capacity-detail-projected-crossing"
             label="Projected crossing"
@@ -643,10 +651,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
         <div
           :if={@lifecycle_notice}
-          class="mt-4 rounded-xl border border-success/30 bg-success/10 p-4"
+          class={[
+            "mt-4 rounded-xl border p-4",
+            if(@timed_out,
+              do: "border-warning/30 bg-warning/10",
+              else: "border-success/30 bg-success/10"
+            )
+          ]}
         >
           <div class="flex items-start gap-3">
-            <.icon name="hero-check-circle" class="mt-0.5 size-5 shrink-0 text-success" />
+            <.icon :if={@timed_out} name="hero-clock" class="mt-0.5 size-5 shrink-0 text-warning" />
+            <.icon
+              :if={!@timed_out}
+              name="hero-check-circle"
+              class="mt-0.5 size-5 shrink-0 text-success"
+            />
             <div class="min-w-0">
               <p class="text-sm font-semibold">{@lifecycle_notice.title}</p>
               <p class="mt-1 text-sm text-sr-ink/75">{@lifecycle_notice.body}</p>
@@ -1086,7 +1105,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   attr :row, :map, required: true
 
   defp signal_evidence(assigns) do
-    signals = Enum.filter(List.wrap(assigns.evidence["signals"]), &is_map/1)
+    signals = Enum.filter(List.wrap(assigns.evidence["signals"]), &(is_map(&1) and &1["enabled"] != false))
     assigns = assign(assigns, :signals, signals)
 
     ~H"""
@@ -1102,7 +1121,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
         class="flex flex-wrap items-baseline justify-between gap-x-3 text-xs"
       >
         <span>{comparison_name(signal["name"])}</span>
-        <%= if signal["ready"] && signal["enabled"] != false && is_number(signal["mean"]) do %>
+        <%= if signal["ready"] && is_number(signal["mean"]) do %>
           <span class="tabular-nums">{format_metric_value(signal["mean"], @row)} · {comparison_result(
             signal
           )}</span>
@@ -1130,7 +1149,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
         </p>
         <div
           :for={signal <- @signals}
-          :if={signal["enabled"] != false}
           class="border-t border-sr-line pt-2"
         >
           <div class="flex flex-wrap items-baseline justify-between gap-2">
@@ -1742,6 +1760,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp measurement_label(row), do: traffic_name(row["metric_name"])
 
+  defp finding_title(%{"status" => "stale_closed"} = row) do
+    "Timed out · #{measurement_label(row) || finding_metric_name(row) || metric_class_label(row)}"
+  end
+
   defp finding_title(%{"episode_uid" => _, "metric_name" => metric, "detector" => detector} = row) do
     state = if resolved_anomaly?(row), do: "Resolved", else: "Open"
 
@@ -2214,7 +2236,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   end
 
   defp detail_title(%{kind: "anomaly", row: %{"status" => "stale_closed"} = row}, _, _) do
-    "Updates stopped · #{measurement_label(row) || finding_metric_name(row)}"
+    finding_title(row)
   end
 
   defp detail_title(%{kind: "anomaly", row: row}, _device_uid, _device_display_name) do
@@ -2346,6 +2368,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp detail_time_label(%{kind: "capacity_notice"}), do: "Event time"
   defp detail_time_label(%{kind: "anomaly", row: %{"seasonal_disposition" => %{}}}), do: "Evaluated"
 
+  defp detail_time_label(%{kind: "anomaly", row: %{"status" => "stale_closed"}}), do: "Last alert report"
+
   defp detail_time_label(%{kind: "anomaly", row: row}) do
     if resolved_anomaly?(row), do: "Last report", else: "Observed"
   end
@@ -2367,6 +2391,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp detail_time(%{kind: "anomaly", row: %{"seasonal_disposition" => %{}} = row}) do
     parse_timestamp(value(row, "time"))
   end
+
+  defp detail_time(%{kind: "anomaly", row: %{"status" => "stale_closed"} = row}), do: parse_timestamp(row["time"])
 
   defp detail_time(%{kind: "anomaly", row: row}) do
     timestamp =
@@ -2424,7 +2450,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp detail_marker_label(%{kind: "capacity"}), do: "Capacity forecast"
   defp detail_marker_label(%{kind: "anomaly", row: %{"metric_context_time" => _}}), do: "Middle of the hour checked"
   defp detail_marker_label(%{row: %{"chart_opening" => true}}), do: "Alert opened"
-  defp detail_marker_label(%{row: %{"status" => "stale_closed"}}), do: "Last report"
+  defp detail_marker_label(%{row: %{"status" => "stale_closed"}}), do: "Last alert report"
   defp detail_marker_label(%{row: %{"status" => "cleared"}}), do: "Closure reported"
   defp detail_marker_label(%{row: %{"last_transition" => "open"}}), do: "Alert opened"
   defp detail_marker_label(%{row: %{"episode_uid" => _}}), do: "Last alert update"
@@ -2444,6 +2470,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp detail_marker_description(%{kind: "anomaly", row: %{"metric_context_time" => _}}) do
     "Shading marks the hour we checked. The dot shows the average for the entire hour. We checked it after the hour ended."
+  end
+
+  defp detail_marker_description(%{kind: "anomaly", row: %{"status" => "stale_closed"}}) do
+    "The markers show alert reports. Measurements can continue after the last report. The automatic closure does not establish when the unusual activity ended."
   end
 
   defp detail_marker_description(%{kind: "anomaly", transitions: []}) do
@@ -2518,7 +2548,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp detail_opening_reason(_), do: nil
 
   defp detail_lifecycle_notice(%{kind: "anomaly", row: %{"status" => "stale_closed"}}) do
-    %{title: "Updates stopped", body: "We closed the alert automatically. We cannot confirm recovery."}
+    %{
+      title: "Recovery unconfirmed",
+      body:
+        "ServiceRadar closed this alert after receiving no further alert reports. Check the latest measurements to see whether the issue continues."
+    }
   end
 
   defp detail_lifecycle_notice(%{kind: "anomaly", row: row}) do
@@ -2570,6 +2604,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp recent_average?(%{"name" => "rolling", "ready" => true} = check), do: check["enabled"] != false
   defp recent_average?(_), do: false
 
+  defp resolution_reason_copy(%{"status" => "stale_closed"}),
+    do: "No further alert reports arrived. Recovery is unconfirmed."
+
   defp resolution_reason_copy(row) do
     reason = resolution_reason(row)
 
@@ -2584,7 +2621,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
         "Resolved after the sustained new level was adopted as the baseline."
 
       normalize_text(reason) in ["stale", "stale_closed", "anomaly cleared: stale"] ->
-        "Updates stopped. The alert closed automatically, so we cannot confirm recovery."
+        "No further alert reports arrived. Recovery is unconfirmed."
 
       present?(reason) ->
         to_string(reason)
@@ -2623,6 +2660,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     end
   end
 
+  defp anomaly_status_label("stale_closed"), do: "Timed out"
+  defp anomaly_status_label(status), do: status
+
+  defp anomaly_badge_variant("stale_closed"), do: "warning"
   defp anomaly_badge_variant("active"), do: "warning"
   defp anomaly_badge_variant("confirmed"), do: "error"
   defp anomaly_badge_variant("pending"), do: "warning"
