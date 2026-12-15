@@ -103,6 +103,28 @@ defmodule ServiceRadarWebNGWeb.Components.TimeseriesComponentTest do
            ]
   end
 
+  test "a busy chart keeps all markers behind one collapsed summary" do
+    start = ~U[2025-04-01 00:00:00Z]
+    points = for i <- 0..12, do: {DateTime.shift(start, minute: i), i * 1.0}
+
+    annotations = for {dt, _} <- points, do: %{dt: dt, label: "Unusual activity", severity: "warning"}
+
+    html =
+      render_component(Timeseries, %{
+        id: "busy-chart",
+        title: "Activity",
+        panel_assigns: %{chart_mode: :single, rate_mode: :none, annotations: annotations},
+        series_points: [{"activity", points}]
+      })
+
+    doc = LazyHTML.from_fragment(html)
+    assert Enum.count(LazyHTML.query(doc, ~s([data-testid="timeseries-annotation"]))) == 13
+    summary = LazyHTML.query(doc, "details:not([open]) > summary")
+    assert Enum.count(summary) == 1
+    assert LazyHTML.text(summary) =~ "13 markers"
+    assert Enum.count(LazyHTML.query(doc, "details li")) == 13
+  end
+
   test "renders timestamp annotations as SVG markers" do
     points = [
       {~U[2025-01-01 00:00:00Z], 10.0},

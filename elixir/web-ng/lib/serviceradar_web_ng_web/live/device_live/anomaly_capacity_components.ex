@@ -2046,10 +2046,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     ])
   end
 
+  @doc false
+  def series_tag(row, key), do: source_identity_tag(row, key) || decoded_series_tag(row, key)
+
   defp series_resource_label(row) do
-    mount_point = source_identity_tag(row, "mount_point") || decoded_series_tag(row, "mount_point")
-    core_id = source_identity_tag(row, "core_id") || decoded_series_tag(row, "core_id")
-    label = source_identity_tag(row, "label") || decoded_series_tag(row, "label")
+    mount_point = series_tag(row, "mount_point")
+    core_id = series_tag(row, "core_id")
+    label = series_tag(row, "label")
 
     cond do
       present?(mount_point) ->
