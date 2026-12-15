@@ -63,6 +63,21 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
     assert html =~ "3 series skipped in last 24h (top: no_projected_exhaustion 2, trend_not_significant 1)"
   end
 
+  test "simultaneous CPU readings share one disclosure without hiding events on other hosts or recoveries", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/observability/health")
+    render_async(view, 5000)
+    assert has_element?(view, "details summary", "2 reports on this page")
+    assert has_element?(view, "details summary", "Highest severity · High")
+    assert has_element?(view, "details a[href='/events/host-reading']", "Host average")
+    assert has_element?(view, "details a[href='/events/core-reading']", "Core 7")
+    assert has_element?(view, "a[href='/events/closed-reading']", "Alert closed")
+    refute has_element?(view, "details a[href='/events/closed-reading']")
+    refute has_element?(view, "details a[href='/events/another-host']")
+    assert has_element?(view, "a[href='/events/another-host']", "Core 4")
+    view |> element("#findings-next") |> render_click()
+    refute has_element?(view, "details[id^=cpu-reports-]")
+  end
+
   test "the default runway shows the newest forecast per resource, nearest exhaustion first", %{conn: conn} do
     Application.put_env(:serviceradar_web_ng, :srql_module, __MODULE__.SRQLStubHourlyRuns)
 
@@ -114,6 +129,24 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
   defmodule SRQLStub do
     @moduledoc false
 
+    defp cpu_event(id, host, transition, tags) do
+      %{
+        "severity" => if(tags == %{}, do: "High", else: "Medium"),
+        "time" => "2025-03-10T18:30:00Z",
+        "id" => id,
+        "device" => %{"uid" => host},
+        "unmapped" => %{
+          "transition" => transition,
+          "source_identity" => %{
+            "host_id" => host,
+            "agent_id" => "collector-example",
+            "metric_name" => "cpu.usage_percent",
+            "tags" => tags
+          }
+        }
+      }
+    end
+
     def query("in:events event_type:(anomaly,anomaly_detection) time:last_24h sort:time:desc,id:desc limit:25", %{
           cursor: "older"
         }) do
@@ -124,6 +157,10 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
       {:ok,
        %{
          "results" => [
+           cpu_event("core-reading", "alpha.example", "open", %{"core_id" => "7"}),
+           cpu_event("another-host", "beta.example", "open", %{"core_id" => "4"}),
+           cpu_event("host-reading", "alpha.example", "open", %{}),
+           cpu_event("closed-reading", "alpha.example", "clear", %{"core_id" => "6"}),
            %{
              "time" => "2026-06-13T10:00:00Z",
              "severity" => "High",
