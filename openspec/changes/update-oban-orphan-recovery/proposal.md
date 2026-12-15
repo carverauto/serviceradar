@@ -12,6 +12,7 @@ An Armis northbound run in production remained in Oban's `executing` state after
 - Give every job a time limit.
 - Schedule self-scheduling jobs again on a running system when their chain broke.
 - Raise an alert when a recurring job stops completing or keeps being interrupted.
+- Run the recurring jobs of web-ng (dashboard report scanner, dashboard package retention, plugin blob retention). They were in a crontab that never took effect, because only the Oban leader inserts cron jobs and web-ng never leads.
 - Fail a publish that no JetStream stream captures at once instead of after a timeout.
 
 ## Impact

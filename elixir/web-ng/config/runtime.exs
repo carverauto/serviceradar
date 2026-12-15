@@ -4,6 +4,7 @@ alias Geolix.Adapter.MMDB2
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
 alias ServiceRadar.Edge.RemoteAccessSSHCACommandSigner
+alias ServiceRadar.Jobs.CronChain
 alias ServiceRadar.NATS.StateBucketSizing
 alias ServiceRadarWebNG.RemoteDesktopWebRTCConfig
 alias ServiceRadarWebNG.Topology.BitmapSource
@@ -1049,14 +1050,13 @@ end
 object_store_retention_defaults =
   Application.get_env(:serviceradar_web_ng, :object_store_retention, [])
 
-object_store_retention_enabled =
-  to_bool.(System.get_env("OBJECT_STORE_RETENTION_ENABLED")) || false
-
-object_store_retention_cron =
-  System.get_env("OBJECT_STORE_RETENTION_CRON", "0 3 * * *")
-
 object_store_retention_overrides =
   []
+  |> maybe_put_env.(
+    :cron,
+    System.get_env("OBJECT_STORE_RETENTION_CRON"),
+    &CronChain.validate!("OBJECT_STORE_RETENTION_CRON", &1)
+  )
   |> maybe_put_env.(
     :enabled?,
     System.get_env("OBJECT_STORE_RETENTION_ENABLED"),
@@ -1088,14 +1088,13 @@ if object_store_retention_overrides != [] do
          Keyword.merge(object_store_retention_defaults, object_store_retention_overrides)
 end
 
-dashboard_pkg_retention_enabled =
-  to_bool.(System.get_env("DASHBOARD_PACKAGE_RETENTION_ENABLED")) || false
-
-dashboard_pkg_retention_cron =
-  System.get_env("DASHBOARD_PACKAGE_RETENTION_CRON", "0 4 * * *")
-
 dashboard_pkg_retention_overrides =
   []
+  |> maybe_put_env.(
+    :cron,
+    System.get_env("DASHBOARD_PACKAGE_RETENTION_CRON"),
+    &CronChain.validate!("DASHBOARD_PACKAGE_RETENTION_CRON", &1)
+  )
   |> maybe_put_env.(
     :enabled?,
     System.get_env("DASHBOARD_PACKAGE_RETENTION_ENABLED"),
@@ -1503,57 +1502,14 @@ if config_env() != :test do
     |> Kernel.in(["1", "true", "yes", "on"])
 
   dashboard_report_scanner_cron =
-    System.get_env("SERVICERADAR_DASHBOARD_REPORT_SCANNER_CRON", "* * * * *")
+    CronChain.validate!(
+      "SERVICERADAR_DASHBOARD_REPORT_SCANNER_CRON",
+      System.get_env("SERVICERADAR_DASHBOARD_REPORT_SCANNER_CRON", "* * * * *")
+    )
 
   dashboard_report_scanner_limit =
     parse_queue_limit.("SERVICERADAR_DASHBOARD_REPORT_SCANNER_LIMIT", 100)
 
-  web_crontab = []
-
-  web_crontab =
-    if object_store_retention_enabled do
-      web_crontab ++
-        [
-          {object_store_retention_cron, ServiceRadarWebNG.Plugins.BlobRetentionWorker, args: %{"enabled" => true},
-           queue: :web_maintenance}
-        ]
-    else
-      web_crontab
-    end
-
-  web_crontab =
-    if dashboard_pkg_retention_enabled do
-      web_crontab ++
-        [
-          {dashboard_pkg_retention_cron, ServiceRadarWebNG.Dashboards.PackageRetentionWorker, args: %{"enabled" => true},
-           queue: :web_maintenance}
-        ]
-    else
-      web_crontab
-    end
-
-  web_crontab =
-    if dashboard_reports_enabled do
-      web_crontab ++
-        [
-          {dashboard_report_scanner_cron, ServiceRadarWebNG.Dashboards.ReportScannerWorker,
-           args: %{"enabled" => true, "limit" => dashboard_report_scanner_limit}, queue: :web_maintenance}
-        ]
-    else
-      web_crontab
-    end
-
-  oban_plugins = [{Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7}]
-
-  oban_plugins =
-    if web_crontab == [] do
-      oban_plugins
-    else
-      oban_plugins ++ [{Oban.Plugins.Cron, crontab: web_crontab}]
-    end
-
-  # web-ng does not run the global core-elx job schedules. It only schedules
-  # web-owned cleanup work when explicitly enabled.
   queues =
     []
     |> maybe_queue.(
@@ -1585,7 +1541,9 @@ if config_env() != :test do
     # Kubernetes' default 30 s termination grace.
     shutdown_grace_period: to_timeout(second: 10),
     notifier: oban_notifier,
-    plugins: oban_plugins,
+    # No Oban.Plugins.Cron: without the peer lock it never inserts a job. web-ng's
+    # own scheduled jobs are in ServiceRadarWebNG.Jobs.CronScheduler.
+    plugins: [{Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7}],
     # Avoid acquiring the Oban peer lock so core-elx remains the scheduler leader.
     peer: false
   ]

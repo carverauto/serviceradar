@@ -97,6 +97,21 @@ defmodule ServiceRadar.Jobs.JobHealthDbTest do
     assert events(name) == ["background_job_overdue_start"]
   end
 
+  test "a job that is registered later does not postpone the jobs of others", %{name: name} do
+    added = "#{name}.added"
+    yesterday = DateTime.shift(DateTime.utc_now(), day: -1)
+    :ok = JobHealth.expect(Map.new([name, added], &{&1, @every_five_minutes}), yesterday)
+    %JobHealth{overdue_at: overdue_at} = Repo.get!(JobHealth, name)
+
+    start_supervised!({JobHealthMonitor, oban: [repo: Repo, prefix: "platform", plugins: []]})
+    :ok = JobHealthMonitor.expect(%{added => @every_five_minutes})
+    :sys.get_state(JobHealthMonitor, 60_000)
+
+    # The added job may not have run during an outage, so it does get more time.
+    assert DateTime.after?(Repo.get!(JobHealth, added).overdue_at, DateTime.utc_now())
+    assert Repo.get!(JobHealth, name).overdue_at == overdue_at
+  end
+
   test "a self-scheduling job is expected from the next run it inserted" do
     name = Oban.Worker.to_string(StatefulAlertCleanupWorker)
     Repo.delete_all(from(j in Job, where: j.worker == ^name))
@@ -194,6 +209,22 @@ defmodule ServiceRadar.Jobs.JobHealthDbTest do
     send(JobHealthMonitor, :check)
     :sys.get_state(JobHealthMonitor, 60_000)
     assert List.last(events("job schedule #{key}")) == "background_job_overdue_end"
+  end
+
+  test "a run on demand counts as completed for a job that is registered later" do
+    worker = Oban.Worker.to_string(CronWorker)
+    start_supervised!({JobHealthMonitor, oban: [repo: Repo, prefix: "platform", plugins: []]})
+    :ok = JobHealthMonitor.expect(%{worker => @every_five_minutes})
+    :sys.get_state(JobHealthMonitor, 60_000)
+    assert %JobHealth{last_completed_at: nil} = Repo.get!(JobHealth, worker)
+
+    Repo.insert!(CronWorker.new(%{}))
+    Oban.drain_queue(queue: :job_health_test)
+    send(JobHealthMonitor, :record)
+    :sys.get_state(JobHealthMonitor, 60_000)
+
+    assert %JobHealth{schedule: "cron", last_completed_at: %DateTime{}} =
+             Repo.get!(JobHealth, worker)
   end
 
   test "interruptions that cannot be recorded are counted once, and completions are kept", %{

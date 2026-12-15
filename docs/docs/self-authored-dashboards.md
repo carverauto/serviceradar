@@ -160,6 +160,10 @@ shows up in Settings -> Audit -> History.
 Report delivery is asynchronous. A scheduled dashboard report should not block
 interactive dashboard viewing or editing.
 
+A report that could not be sent at its time, for example during an outage, is sent
+once when ServiceRadar runs again. If more than six hours have passed, it is left out
+and the next report follows at the next regular time.
+
 ## Operational notes
 
 - Keep SRQL source queries focused. Prefer multiple clear source queries over
