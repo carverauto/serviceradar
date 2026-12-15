@@ -592,7 +592,8 @@ func apkWorldTags(root *scalibrfs.ScanRoot) (map[string]string, error) {
 
 // apkTagRepositories returns, for every repository tag that the repositories file
 // and the lists of repositories.d define, as in "@tag https://host/alpine/edge/testing",
-// the last path segment of its repositories, distinct, sorted and one per line.
+// the last segment of the path of its repositories, distinct, sorted and one per
+// line. A repository without a path names none.
 func apkTagRepositories(root *scalibrfs.ScanRoot) (map[string]string, error) {
 	files := []string{apkRepositoriesFile}
 	entries, err := fs.ReadDir(root.FS, apkRepositoriesDir)
@@ -615,12 +616,17 @@ func apkTagRepositories(root *scalibrfs.ScanRoot) (map[string]string, error) {
 			return nil, err
 		}
 		for line := range strings.Lines(string(content)) {
+			line, _, _ = strings.Cut(line, "#")
 			fields := strings.Fields(line)
 			if len(fields) < 2 || !strings.HasPrefix(fields[0], "@") || len(fields[0]) == 1 {
 				continue
 			}
-			repository := strings.TrimRight(fields[1], "/")
-			if segment := repository[strings.LastIndex(repository, "/")+1:]; segment != "" {
+			repository, err := url.Parse(fields[1])
+			if err != nil {
+				continue
+			}
+			repositoryPath := strings.TrimRight(repository.Path, "/")
+			if segment := repositoryPath[strings.LastIndex(repositoryPath, "/")+1:]; segment != "" {
 				segments[fields[0][1:]] = append(segments[fields[0][1:]], segment)
 			}
 		}

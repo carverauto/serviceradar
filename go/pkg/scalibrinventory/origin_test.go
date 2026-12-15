@@ -125,12 +125,26 @@ func TestScanReportsTheRepositoryTagOfAPKPackages(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "lib/apk/db/installed"), strings.Join([]string{
 		"P:synth-agent", "V:3.1.0-r0", "A:x86_64", "",
-		"P:synth-base", "V:1.0-r4", "A:x86_64", "", "",
+		"P:synth-base", "V:1.0-r4", "A:x86_64", "",
+		"P:synth-extra", "V:2.0-r1", "A:x86_64", "",
+		"P:synth-mirror", "V:1.1-r0", "A:x86_64", "",
+		"P:synth-noted", "V:1.2-r0", "A:x86_64", "",
+		"P:synth-hostonly", "V:1.3-r0", "A:x86_64", "",
+		"P:synth-local", "V:1.4-r0", "A:x86_64", "", "",
 	}, "\n"))
-	writeTestFile(t, filepath.Join(root, "etc/apk/world"),
-		"synth-base\nsynth-agent@vendor>=3.0\nsynth-extra@unknown\n!synth-conflict@other\n")
-	writeTestFile(t, filepath.Join(root, "etc/apk/repositories"),
-		"# synthetic\nhttps://dl.example.org/alpine/v3.99/main\n@other https://dl.example.org/alpine/edge/community\n")
+	writeTestFile(t, filepath.Join(root, "etc/apk/world"), strings.Join([]string{
+		"synth-base", "synth-agent@vendor>=3.0", "synth-extra@unknown", "!synth-conflict@other",
+		"synth-mirror@mirror", "synth-noted@noted", "synth-hostonly@hostonly", "synth-local@local", "",
+	}, "\n"))
+	writeTestFile(t, filepath.Join(root, "etc/apk/repositories"), strings.Join([]string{
+		"# synthetic", "https://dl.example.org/alpine/v3.99/main",
+		"@other https://dl.example.org/alpine/edge/community",
+		"@mirror https://mirror.example.com/alpine/edge/community?token=synthetic",
+		"@noted https://dl.example.org/alpine/edge/main#synthetic note",
+		"@hostonly https://user:synthetic@repo.example.com/",
+		"@local /var/cache/apk/extras/",
+		"",
+	}, "\n"))
 	// The tag is an alias: the repository is the last segment of the address it names.
 	writeTestFile(t, filepath.Join(root, "etc/apk/repositories.d/vendor.list"),
 		"@vendor https://dl.example.org/alpine/edge/testing/\n")
@@ -138,8 +152,13 @@ func TestScanReportsTheRepositoryTagOfAPKPackages(t *testing.T) {
 	got := scannedOrigins(t, root)
 
 	requireOrigins(t, got, map[string]map[string]string{
-		"synth-agent": {"evidence_version": "1", "apk_repository_tag": "testing"},
-		"synth-base":  {"evidence_version": "1"},
+		"synth-agent":    {"evidence_version": "1", "apk_repository_tag": "testing"},
+		"synth-base":     {"evidence_version": "1"},
+		"synth-extra":    {"evidence_version": "1"},
+		"synth-mirror":   {"evidence_version": "1", "apk_repository_tag": "community"},
+		"synth-noted":    {"evidence_version": "1", "apk_repository_tag": "main"},
+		"synth-hostonly": {"evidence_version": "1"},
+		"synth-local":    {"evidence_version": "1", "apk_repository_tag": "extras"},
 	})
 }
 
