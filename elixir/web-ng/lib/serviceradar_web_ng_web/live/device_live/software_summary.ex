@@ -90,7 +90,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
   end
 
   defp headline(%{check: %{state: :failed}}, _agent?, _now),
-    do: {:attention, "Not checked: the vulnerability service could not answer"}
+    do: {:attention, "Not checked: the last vulnerability check failed"}
 
   defp headline(_software, _agent?, _now), do: {:neutral, "Not checked for vulnerabilities yet"}
 
