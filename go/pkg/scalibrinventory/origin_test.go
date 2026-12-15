@@ -198,6 +198,7 @@ func TestScanReportsNoOriginWhenItCannotBeRead(t *testing.T) {
 func TestScanReportsNoOriginWhenAptListsCannotBeRead(t *testing.T) {
 	for name, prepare := range map[string]func(t *testing.T, lists string){
 		"unreadable lists folder": func(t *testing.T, lists string) {
+			t.Helper()
 			if err := os.MkdirAll(filepath.Dir(lists), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -206,6 +207,7 @@ func TestScanReportsNoOriginWhenAptListsCannotBeRead(t *testing.T) {
 			}
 		},
 		"list in an unreadable compression": func(t *testing.T, lists string) {
+			t.Helper()
 			writeTestFile(t, filepath.Join(lists, "deb.example.org_debian_dists_stable_main_binary-amd64_Packages.zst"),
 				"not decompressed")
 		},
