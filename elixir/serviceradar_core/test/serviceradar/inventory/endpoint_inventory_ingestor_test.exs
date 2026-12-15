@@ -1243,7 +1243,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
   end
 
   # The agent sends every unchanged report of one package set with the same scan id
-  # and without times. The first one is stored when core has no scan of the agent.
+  # and without times.
   test "stabilized unchanged reports store a new kernel", %{actor: actor} do
     unique = System.unique_integer([:positive])
     device = create_device!(actor, "endpoint-inventory-stabilized-device-#{unique}")
