@@ -1262,8 +1262,7 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
                   />
                   <p class="mt-1 text-xs text-sr-muted">
                     Must start from <span class="font-mono">in:agents</span>.
-                    <span class="font-mono">in:devices</span>
-                    cannot assign add-ons.
+                    <span class="font-mono">in:devices</span> cannot assign add-ons.
                   </p>
                 </div>
                 <.update_policy_fields prefix="profile" form={@profile_form} />

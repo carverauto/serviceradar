@@ -43,8 +43,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
             <h2 class="text-lg font-semibold text-sr-ink">Catalog & GitOps Repositories</h2>
             <p class="text-xs text-sr-muted">
               Manage signed <code class="font-mono">:release_catalog</code>
-              sources and two-way HTTPS <code class="font-mono">:gitops_tree</code>
-              repositories.
+              sources and two-way HTTPS <code class="font-mono">:gitops_tree</code> repositories.
             </p>
           </div>
           <.ui_button type="button" size="sm" variant="ghost" phx-click="close_repositories_modal">

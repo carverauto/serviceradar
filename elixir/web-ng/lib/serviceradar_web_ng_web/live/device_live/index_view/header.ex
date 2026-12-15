@@ -72,7 +72,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Header do
     </div>
 
     <!-- Device Stats Cards -->
-
     """
   end
 end

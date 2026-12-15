@@ -94,7 +94,9 @@ defmodule ServiceRadarCore.MixProject do
       # EEF-CVE-2026-101028: Ash.count/exists/aggregate skipping related
       # resources' read policies in filters and sorts; fixed in 3.34.6.
       # CVE-2026-124283: fixed in 3.38.0.
-      {:ash, "~> 3.40.1"},
+      # EEF-CVE-2026-141257, -149518, -137158, -137151: authorization bypasses;
+      # fixed in 3.42.1.
+      {:ash, "~> 3.42.1"},
       # The floors below are the first releases carrying the fixes for the Hex
       # advisories open against the previously locked versions
       # (`mix hex.audit`); do not lower them. The ash_postgres floor covers
@@ -106,7 +108,9 @@ defmodule ServiceRadarCore.MixProject do
       {:ash_paper_trail, "~> 0.7.0"},
       {:ash_events, "~> 0.7.0"},
       {:open_api_spex, "~> 3.16"},
-      {:ash_admin, "~> 1.3 and >= 1.3.1"},
+      # EEF-CVE-2026-133564: the table parameter could point a resource at any
+      # database table; fixed in 1.5.2.
+      {:ash_admin, "~> 1.5 and >= 1.5.2"},
       {:ash_cloak, "~> 0.4"},
       {:cloak, "~> 1.1"},
 
