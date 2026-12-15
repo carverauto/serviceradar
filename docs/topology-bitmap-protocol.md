@@ -44,6 +44,11 @@ Older sequences and evicted views are ignored. A missing or mismatched receipt,
 invalid state or changed authority clears membership and requests a baseline;
 new tiles stay hidden until their entire admitted view validates. A sequence
 jump is safe because every frame is a complete replacement.
+A server refresh that fails transiently sends nothing and is retried on the next
+tick. That includes a recheck of the retained binding that the server could not
+finish, but such a frame is reset once its binding has gone 15 seconds without a
+completed recheck. A recheck that finds a changed binding resets it at once.
+Frames for queries with a named Prefix Tag are never retained this way.
 Automatic retries cover transient warmup, source, and query failures. They use
 a one-second exponential backoff capped at ten seconds. Malformed frames and
 resets follow that backoff. A successful watch reply alone leaves the retry

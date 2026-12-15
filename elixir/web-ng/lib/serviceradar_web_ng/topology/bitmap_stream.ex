@@ -24,6 +24,12 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
     :membership_not_ready,
     :prefix_source_unavailable
   ]
+  # Reasons an identity check did not finish, as opposed to an answer that the
+  # retained binding no longer holds.
+  @unanswered_check [:query_timeout, :query_unavailable, :index_unavailable]
+  # About three ticks. Unanswered checks keep a frame no longer than this after
+  # its binding was last confirmed.
+  @unconfirmed_limit 15_000
 
   def init(socket), do: assign(socket, :bitmap_stream, empty())
 
@@ -93,16 +99,37 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
 
   def tick(socket) do
     state = socket.assigns.bitmap_stream
-    deadline = now() + @build_budget
 
     cond do
       !BitmapQueries.enabled?() -> reset(socket)
       state.awaiting && now() - state.awaiting >= @ack_timeout -> reset(socket)
       state.awaiting || state.task || is_nil(state.request) -> socket
-      unchanged?(socket, state, deadline) -> socket
-      true -> launch(socket, deadline)
+      true -> refresh(socket, state, now() + @build_budget)
     end
   end
+
+  defp refresh(socket, %{identity: {:ok, stored}, metadata: metadata} = state, deadline) when not is_nil(metadata) do
+    check = if named_prefix_query?(metadata), do: :recompute, else: checked_identity(socket, metadata, deadline)
+
+    case check do
+      {:ok, ^stored} ->
+        assign(socket, :bitmap_stream, confirmed(state))
+
+      {:ok, fresh} ->
+        # Only the revision moved: the frame is old, its binding is not in doubt.
+        state = if same_binding?(fresh, stored), do: confirmed(state), else: state
+        launch(assign(socket, :bitmap_stream, state), deadline)
+
+      # Nothing answered for the binding, and a rebuild would repeat the same reads.
+      {:error, reason} when reason in @unanswered_check ->
+        retain(socket, state, keep_unconfirmed(state))
+
+      _ ->
+        launch(socket, deadline)
+    end
+  end
+
+  defp refresh(socket, _state, deadline), do: launch(socket, deadline)
 
   def completed(token, result, socket) do
     state = socket.assigns.bitmap_stream
@@ -137,6 +164,10 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
     end
   end
 
+  # The budget bounds how long the channel waits, not the check. Killing it would
+  # close the database connection its query is using, so a slow database would
+  # also have to serve a reconnect for every late check. The query has its own
+  # timeout, and each tick repeats the same authority reads before another check.
   defp checked_identity(socket, metadata, deadline) do
     scope = socket.assigns.current_scope
     prefix_sources = metadata.prefix_sources || %{}
@@ -144,7 +175,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
     with :ok <- within(deadline),
          checker = Task.async(fn -> bounded_identity(scope, prefix_sources) end),
          remaining = max(deadline - now(), 0),
-         {:ok, result} <- Task.yield(checker, remaining) || Task.shutdown(checker, :brutal_kill),
+         {:ok, result} <- Task.yield(checker, remaining) || Task.ignore(checker),
          :ok <- within(deadline) do
       result
     else
@@ -169,13 +200,14 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
     else
       reply_to = state.reply
 
-      state = %{
-        state
-        | reply: nil,
-          metadata: result.metadata,
-          awaiting: now(),
-          identity: delivered_identity(result)
-      }
+      state =
+        confirmed(%{
+          state
+          | reply: nil,
+            metadata: result.metadata,
+            awaiting: now(),
+            identity: delivered_identity(result)
+        })
 
       socket = assign(socket, :bitmap_stream, state)
       if reply_to, do: reply(reply_to, {:ok, result.binding})
@@ -255,37 +287,50 @@ defmodule ServiceRadarWebNG.Topology.BitmapStream do
     if state.reply, do: reply(state.reply, {:error, error(reason)})
     state = %{state | reply: nil}
 
-    if keep_frame?(socket, state, reason) do
-      assign(socket, :bitmap_stream, state)
-    else
-      reset(assign(socket, :bitmap_stream, state))
-    end
+    retain(socket, state, keep_frame(socket, state, reason))
   end
 
-  defp empty, do: %{sequence: 0, request: nil, reply: nil, task: nil, metadata: nil, awaiting: nil, identity: :stale}
+  defp retain(socket, _state, {:ok, kept}), do: assign(socket, :bitmap_stream, kept)
+  defp retain(socket, state, :error), do: reset(assign(socket, :bitmap_stream, state))
 
-  defp unchanged?(socket, %{identity: {:ok, identity}, metadata: metadata}, deadline) when not is_nil(metadata) do
-    not named_prefix_query?(metadata) and checked_identity(socket, metadata, deadline) == {:ok, identity}
+  defp empty do
+    %{
+      sequence: 0,
+      request: nil,
+      reply: nil,
+      task: nil,
+      metadata: nil,
+      awaiting: nil,
+      identity: :stale,
+      confirmed_at: nil
+    }
   end
 
-  defp unchanged?(_socket, _state, _deadline), do: false
+  defp confirmed(state), do: %{state | confirmed_at: now()}
 
   # A timeout or expired admission has already spent the build deadline, so the
   # retained binding gets its own bounded check. Reusing that deadline would
-  # reset every timed-out refresh and force a fresh watch.
-  defp keep_frame?(socket, %{metadata: metadata, identity: {:ok, stored}}, reason)
+  # reset every timed-out refresh and force a fresh watch. A check that does not
+  # finish is the same kind of failure: it disproves nothing, so the next tick
+  # retries it until the binding has gone unconfirmed for too long.
+  defp keep_frame(socket, %{metadata: metadata, identity: {:ok, stored}} = state, reason)
        when not is_nil(metadata) and reason in @transient_tick do
     if named_prefix_query?(metadata) do
-      false
+      :error
     else
       case checked_identity(socket, metadata, now() + @build_budget) do
-        {:ok, fresh} -> same_binding?(fresh, stored)
-        _ -> false
+        {:ok, fresh} -> if same_binding?(fresh, stored), do: {:ok, confirmed(state)}, else: :error
+        {:error, reason} when reason in @unanswered_check -> keep_unconfirmed(state)
+        _ -> :error
       end
     end
   end
 
-  defp keep_frame?(_socket, _state, _reason), do: false
+  defp keep_frame(_socket, _state, _reason), do: :error
+
+  defp keep_unconfirmed(state) do
+    if now() - state.confirmed_at < @unconfirmed_limit, do: {:ok, state}, else: :error
+  end
 
   defp delivered_identity(%{identity: identity}) when is_map(identity), do: {:ok, identity}
   defp delivered_identity(_result), do: :stale
