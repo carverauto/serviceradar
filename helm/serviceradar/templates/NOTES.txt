@@ -1,1 +1,6 @@
-{{- /* Post-install notes placeholder. */ -}}
+{{- $sr := default (dict) (default (dict) .Values.analytics).starrocks -}}
+{{- if hasKey $sr "cutoverDatasets" }}
+analytics.starrocks.cutoverDatasets no longer has any effect. With
+analytics.starrocks.enabled every telemetry dataset, logs and events included,
+is written to and read from StarRocks only. Delete the key from your values.
+{{- end }}

@@ -654,10 +654,11 @@ render silently and leave the operator believing CNPG keeps a copy.
 A digest of every StarRocks analytics setting, for a pod annotation. It hashes
 the values rather than the rendered ConfigMap so a template that is rendered on
 its own, as the chart tests do, does not need the ConfigMap template loaded.
+cutoverDatasets is ignored by the chart, so it does not roll pods either.
 */}}
 {{- define "serviceradar.starrocksAnalyticsChecksum" -}}
 {{- $sr := default (dict) (default (dict) .Values.analytics).starrocks -}}
-{{- toJson $sr | sha256sum -}}
+{{- omit $sr "cutoverDatasets" | toJson | sha256sum -}}
 {{- end -}}
 
 {{/*
@@ -683,11 +684,6 @@ the built-in 90-day default; the releases reject anything outside 7..365 at boot
     configMapKeyRef:
       name: {{ include "serviceradar.fullname" . }}-starrocks-analytics
       key: catalogEnabled
-- name: SERVICERADAR_STARROCKS_CUTOVER_DATASETS
-  valueFrom:
-    configMapKeyRef:
-      name: {{ include "serviceradar.fullname" . }}-starrocks-analytics
-      key: cutoverDatasets
 - name: SERVICERADAR_STARROCKS_DATABASE
   valueFrom:
     configMapKeyRef:
