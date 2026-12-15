@@ -52,8 +52,12 @@
     "rum": "rum",
     "rum_beacons": "rum",
     "rum_beacon": "rum",
-    "timeseries_metric_interface_hourly": null,
-    "timeseries_metric_disk_hourly": null
+    "interface_metrics_hourly": "timeseries_metric_interface_hourly",
+    "interface_timeseries_metrics_hourly": "timeseries_metric_interface_hourly",
+    "timeseries_metrics_interface_hourly": "timeseries_metric_interface_hourly",
+    "timeseries_metric_interface_hourly": "timeseries_metric_interface_hourly",
+    "timeseries_metrics_disk_hourly": "timeseries_metric_disk_hourly",
+    "timeseries_metric_disk_hourly": "timeseries_metric_disk_hourly"
   },
   "shapes": [
     {

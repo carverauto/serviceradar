@@ -1171,7 +1171,7 @@
     "path": "lib/serviceradar_web_ng_web/live/device_live/show.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
-    "fingerprint": "7b87c0fe85416bc123cc2b38eeeedd3145c0c5f51853c8530c530e9787a7655e",
+    "fingerprint": "f696920561b4828e7a4ef0bb5615e7f059779ad79de6dec04f3b2217090ef032",
     "classification": "canonical_machine",
     "reason": null
   },
@@ -1179,7 +1179,15 @@
     "path": "lib/serviceradar_web_ng_web/live/device_live/show.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 2,
-    "fingerprint": "d12792c6a1dcf302ef8d7133fe04d866ff171009eaa92fd5c8fc9e26dfa2a69c",
+    "fingerprint": "845ab5c24b6e7bedf709c56ddad3f491fd4b6139516a265bc03402f90b872405",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/device_live/show.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 3,
+    "fingerprint": "c85fc58213571541bf53a554ce4c21fe08e353786c2161253caf1410c8dc9d68",
     "classification": "canonical_machine",
     "reason": null
   },
