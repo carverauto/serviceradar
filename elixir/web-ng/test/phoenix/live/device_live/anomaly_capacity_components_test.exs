@@ -9,6 +9,77 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
 
   @moduletag :db_free
 
+  defmodule DiskQuery do
+    @moduledoc false
+    def query(query, %{scope: :reader, limit: 5000}) do
+      send(self(), {:disk_query, query})
+
+      row = %{
+        "device_id" => "example",
+        "mount_point" => "/archive:a",
+        "avg_value" => 52.0,
+        "bucket" => "2025-05-01T03:00:00Z"
+      }
+
+      {:ok,
+       %{
+         "results" => [
+           row,
+           %{row | "mount_point" => "/", "avg_value" => 11.0},
+           %{row | "device_id" => "other"},
+           %{row | "bucket" => "2025-05-01T02:00:00Z", "avg_value" => 51.0}
+         ]
+       }}
+    end
+  end
+
+  test "disk forecast uses the selected mount and the full hourly window without a device fallback" do
+    row = %{
+      "resource_id" => "example",
+      "resource_key" => "disk_usage:example:/archive:a",
+      "resource_label" => "example / /archive:a",
+      "metric_class" => "disk",
+      "status" => "projected",
+      "value_unit" => "%",
+      "current_value" => 52.0,
+      "exhaustion_threshold" => 75.0,
+      "lower_bound" => 100.0,
+      "upper_bound" => 100.0,
+      "forecasted_at" => "2025-05-01T03:10:00Z",
+      "projected_exhaustion_at" => "2025-05-09T03:10:00Z",
+      "window_started_at" => "2025-05-01T02:00:00Z",
+      "window_ended_at" => "2025-05-01T03:00:00Z"
+    }
+
+    sections = AnomalyCapacityData.disk_history(DiskQuery, row, :reader)
+    assert_received {:disk_query, query}
+
+    assert query =~
+             ~s|in:timeseries_metric_disk_hourly metric_type:"sysmon.disk" metric_name:"disk.used_percent" device_id:"example" mount_point:"/archive:a"|
+
+    assert query =~ "time:[2025-05-01T02:00:00Z,2025-05-01T03:00:01Z]"
+
+    assert [%{panels: [%{assigns: %{series_points: [{_, [{_, 51.0}, {_, 52.0}]}], reference_lines: [%{value: 75.0}]}}]}] =
+             sections
+
+    assert [] == AnomalyCapacityData.disk_history(DiskQuery, Map.delete(row, "resource_key"), :reader)
+    refute_received {:disk_query, _}
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1,
+        overview: %{AnomalyCapacityData.empty() | capacity_rows: [row]},
+        metric_sections: sections,
+        detail: %{kind: "capacity", row: row},
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "Hourly disk usage"
+    assert html =~ "52.0%"
+    assert html =~ "Warning at 75.00%"
+    assert html =~ "in about 8 days"
+    refute html =~ "100.00% to 100.00%"
+  end
+
   test "shows the mount and memory without an empty forecast table or a device identifier" do
     row = %{
       "status" => "skipped",

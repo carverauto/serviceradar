@@ -299,7 +299,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
                       <th>Resource</th>
                       <th>Metric</th>
                       <th>Status</th>
-                      <th>Projected</th>
+                      <th>Usage at forecast</th>
                       <th>Threshold crossing</th>
                     </tr>
                   </thead>
@@ -337,10 +337,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
                       </td>
                       <td>
                         <div class="whitespace-nowrap">
-                          {format_metric_value(value(row, "projected_value"), row)}
-                        </div>
-                        <div class="text-xs text-sr-muted">
-                          now {format_metric_value(value(row, "current_value"), row)}
+                          {format_metric_value(value(row, "current_value"), row)}
                         </div>
                         <div :if={capacity_headroom_label(row)} class="text-xs text-sr-muted">
                           headroom {capacity_headroom_label(row)}
@@ -355,12 +352,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
                           style={:compact}
                           fallback="n/a"
                         />
-                        <div :if={capacity_horizon_label(row)} class="text-xs text-sr-muted">
-                          horizon {capacity_horizon_label(row)}
-                        </div>
-                        <div :if={value(row, "confidence")} class="text-xs text-sr-muted">
-                          confidence {format_percent(value(row, "confidence"))}
-                        </div>
                       </td>
                     </tr>
                   </tbody>
@@ -629,11 +620,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
             value={detail_projected_crossing(@detail)}
             timezone={@timezone}
           />
-          <.detail_item
-            :if={detail_confidence(@detail)}
-            label="Confidence"
-            value={detail_confidence(@detail)}
-          />
           <.detail_time_item
             :if={@seasonal_context}
             id="anomaly-capacity-detail-bucket-start"
@@ -731,6 +717,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           </p>
         </div>
 
+        <p
+          :if={
+            @detail.kind == "capacity" && @detail.row["metric_class"] == "disk" &&
+              @detail_chart_sections == []
+          }
+          class="mt-4 text-sm text-sr-muted"
+        >
+          Hourly usage history is unavailable for this filesystem.
+        </p>
         <div :if={@detail_chart_sections != []} class="mt-5 space-y-3">
           <div>
             <div class="text-xs font-semibold uppercase tracking-normal text-sr-muted">
@@ -749,6 +744,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           >
             <div class="mb-2 flex flex-wrap items-center gap-2">
               <span class="text-sm font-semibold">{section.title}</span>
+              <span :if={is_number(section[:warning])} class="inline-flex items-center gap-2 text-xs">
+                <span class="w-6 border-t-2 border-dashed border-warning" aria-hidden="true"></span>
+                Warning at {format_metric_value(section.warning, @detail.row)}
+              </span>
               <span :if={@detail_chart_focus} class="inline-flex items-center gap-2 text-xs">
                 <span class="h-4 border-l-2 border-dashed border-current" aria-hidden="true"></span>
                 {detail_marker_label(section[:opening_detail] || @detail)}
@@ -797,7 +796,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
         <details class="mt-4 text-sm">
           <summary class="cursor-pointer font-semibold">Technical details</summary>
           <div class="mt-2 grid gap-2 sm:grid-cols-2">
-            <.detail_item label="Finding UID" value={detail_finding_uid(@detail)} />
+            <.detail_item
+              :if={detail_confidence(@detail)}
+              label="Confidence level for the estimated range"
+              value={detail_confidence(@detail)}
+            />
+            <.detail_item
+              :if={detail_finding_uid(@detail)}
+              label="Finding UID"
+              value={detail_finding_uid(@detail)}
+            />
             <.detail_item label="Metric" value={detail_metric(@detail)} />
             <.detail_item label="Value / Score" value={detail_value_score(@detail)} />
             <.detail_item
@@ -868,7 +876,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   def runway(assigns) do
     ~H"""
     <div class="mt-4 space-y-2 rounded-lg border border-sr-line p-3 text-sm">
-      <h4 class="font-semibold">Forecast evidence</h4>
+      <h4 class="font-semibold">What to plan for</h4>
+      <p :if={is_number(@row["current_value"]) && is_number(@row["exhaustion_threshold"])}>
+        Usage was <strong>{format_metric_value(@row["current_value"], @row)}</strong>
+        when this forecast was made.
+        <span :if={!already_crossed?(@row) && @row["projected_exhaustion_at"]}>
+          If the trend continues, usage could reach the
+          <strong>{format_metric_value(@row["exhaustion_threshold"], @row)}</strong>
+          warning level{crossing_delay(@row)}.
+        </span>
+      </p>
       <p :if={already_crossed?(@row)} class="font-medium text-warning">
         The latest observation already reached the threshold.
       </p>
@@ -896,8 +913,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           "model"
         ]}
       </p>
-      <p :if={@row["lower_bound"] && @row["upper_bound"]}>
-        Estimated range at the forecast horizon
+      <p :if={
+        is_number(@row["lower_bound"]) && is_number(@row["upper_bound"]) &&
+          @row["lower_bound"] < @row["upper_bound"]
+      }>
+        Estimated range at the forecast horizon {capacity_horizon_label(@row)}
         <strong>{format_metric_value(@row["lower_bound"], @row)} to {format_metric_value(
           @row["upper_bound"],
           @row
@@ -905,6 +925,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
       </p>
     </div>
     """
+  end
+
+  defp crossing_delay(row) do
+    with %DateTime{} = issued <- parse_timestamp(row["forecasted_at"]),
+         %DateTime{} = crossing <- parse_timestamp(row["projected_exhaustion_at"]),
+         days when days >= 2 <- round(DateTime.diff(crossing, issued) / 86_400) do
+      " in about #{days} days"
+    else
+      _ -> ""
+    end
   end
 
   defp already_crossed?(%{"current_value" => current, "exhaustion_threshold" => threshold})
@@ -1249,6 +1279,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
       focus -> if drift_context(detail.row), do: Map.drop(focus, [:reference_lines, :chart_overlays]), else: focus
     end
   end
+
+  defp detail_chart_focus(%{kind: "capacity", row: %{"metric_class" => "disk"}}), do: nil
 
   defp detail_chart_focus(%{kind: kind, row: row}) when is_map(row) do
     timestamp =
@@ -2056,15 +2088,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     end
   end
 
-  defp resource_title(row, device_uid, device_display_name) do
-    [
-      value(row, "resource_label"),
-      friendly_device_title(value(row, "resource_id"), device_uid, device_display_name),
-      value(row, "resource_key")
-    ]
-    |> Enum.reject(&blank?/1)
-    |> Enum.join(" | ")
-  end
+  defp resource_title(row, device_uid, device_display_name), do: resource_label(row, device_uid, device_display_name)
+
+  defp capacity_metric_label(%{"metric_class" => "disk"}), do: "Disk usage"
 
   defp capacity_metric_label(row) do
     value(row, "metric_name") || value(row, "metric_class") || "metric"
@@ -2117,6 +2143,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
       true -> "#{formatted} #{unit}"
     end
   end
+
+  defp capacity_unit(%{"value_unit" => unit}) when unit in ["%", "percent", "percentage"], do: "%"
 
   defp capacity_unit(row) do
     explicit =

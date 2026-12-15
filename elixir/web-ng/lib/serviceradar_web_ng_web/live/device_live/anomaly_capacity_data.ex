@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
   alias Ash.Query, as: AshQuery
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.Observability.AnomalyEpisode
+  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
 
   require AshQuery
@@ -16,6 +17,66 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
   @capacity_limit 100
   @query_timeout_ms 5_000
   @episode_cursor_prefix "offset:"
+
+  def disk_history(srql, row, scope) do
+    with id when is_binary(id) and id != "" <- row["resource_id"],
+         prefix = "disk_usage:" <> id <> ":",
+         key when is_binary(key) <- row["resource_key"],
+         true <- String.starts_with?(key, prefix),
+         mount when mount != "" <- String.replace_prefix(key, prefix, ""),
+         %DateTime{} = first <- datetime_value(row["window_started_at"]),
+         %DateTime{} = last <- datetime_value(row["window_ended_at"]),
+         query = disk_query(id, mount, first, last),
+         {:ok, %{"results" => rows}} when is_list(rows) <- srql.query(query, %{scope: scope, limit: 5000}),
+         [_, _ | _] = points <- disk_points(rows, id, mount, first, last) do
+      [disk_section(mount, points, row["exhaustion_threshold"])]
+    else
+      _ -> []
+    end
+  end
+
+  defp disk_query(id, mount, first, last) do
+    stop = DateTime.shift(last, second: 1)
+
+    Enum.join(
+      [
+        ~s|in:timeseries_metric_disk_hourly metric_type:"sysmon.disk" metric_name:"disk.used_percent"|,
+        ~s|device_id:"#{QueryData.escape_value(id)}" mount_point:"#{QueryData.escape_value(mount)}"|,
+        "time:[#{iso8601(first)},#{iso8601(stop)}] sort:bucket:desc limit:5000"
+      ],
+      " "
+    )
+  end
+
+  defp disk_points(rows, id, mount, first, last) do
+    points =
+      for %{"device_id" => ^id, "mount_point" => ^mount, "bucket" => bucket, "avg_value" => avg} <- rows,
+          is_number(avg),
+          %DateTime{} = time <- [datetime_value(bucket)],
+          DateTime.compare(time, first) != :lt,
+          DateTime.compare(time, last) != :gt do
+        {time, avg * 1.0}
+      end
+
+    Enum.sort_by(points, &elem(&1, 0), DateTime)
+  end
+
+  defp disk_section(mount, points, threshold) do
+    lines = if is_number(threshold), do: [%{value: threshold, label: "Warning level", severity: "warning"}], else: []
+
+    panel = %{
+      id: "usage",
+      plugin: Timeseries,
+      assigns: %{
+        chart_mode: :single,
+        series_points: [{"Hourly disk usage", points}],
+        spec: %{series_units: %{"Hourly disk usage" => :percent}},
+        reference_lines: lines
+      }
+    }
+
+    %{key: "disk", title: "Disk usage · #{mount}", panels: [panel], warning: threshold}
+  end
 
   def empty(status \\ :ok) do
     %{
