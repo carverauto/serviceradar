@@ -433,7 +433,10 @@ impl Index {
     pub fn status(&self) -> Result<Status, Error> {
         let pins = self.reap()?;
         let pending = section(&self.pending)?.status();
-        let revision = section(&self.revision)?.clone();
+        // Read in place instead of sharing the revision. A sampler that still
+        // owned it when a publication swaps it would keep the old one charged,
+        // and near the cap that refuses a page which needs no extra memory.
+        let revision = section(&self.revision)?;
         Ok(Status {
             revision: revision.number,
             source: revision.source.clone(),
@@ -2255,6 +2258,49 @@ mod tests {
             assert_eq!(sampler.join().unwrap(), None);
         });
         assert_eq!(index.status().unwrap().pins, 0);
+    }
+
+    #[test]
+    fn status_samplers_do_not_consume_publication_headroom() {
+        let index = index();
+        // One container per ordinal, so a sample spends its time in the revision.
+        let rows: Vec<_> = (0..500)
+            .map(|n| row((n << 16) | 1, "A", "healthy"))
+            .collect();
+        index.publish(0, b"seed", rows.clone(), true).unwrap();
+        // Retain everything else the cap allows. The remaining headroom is below
+        // one revision's fixed directory, so each replacement of identical rows
+        // fits only because its predecessor retires in the same admission.
+        let headroom = 4096;
+        let retained = index.budget.retained.load(Ordering::Acquire);
+        let filler = index
+            .budget
+            .reserve(MAX_BYTES - retained - headroom)
+            .unwrap();
+        index
+            .budget
+            .admit(std::iter::once(&filler), std::iter::empty())
+            .unwrap();
+        let sampling = AtomicBool::new(true);
+        let start = Barrier::new(5);
+        let refused = thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    while sampling.load(Ordering::Acquire) {
+                        index.status().unwrap();
+                    }
+                });
+            }
+            start.wait();
+            let refused = (1..=100)
+                .map(|revision| index.publish(revision, b"replay", rows.clone(), true))
+                .find_map(Result::err);
+            sampling.store(false, Ordering::Release);
+            refused
+        });
+        assert_eq!(refused, None);
+        assert_eq!(index.status().unwrap().revision, 101);
     }
 
     #[test]
