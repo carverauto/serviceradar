@@ -7,8 +7,8 @@ defmodule ServiceRadar.Jobs.JobHealth do
 
   Nothing has to be registered by hand:
 
-    * a job of the Oban crontab, AshOban schedulers included, is expected from its
-      cron expression;
+    * a job of the Oban crontab (AshOban schedulers included) or
+      `ServiceRadar.Jobs.CronChain` is expected from its cron expression;
     * a job that schedules its own next run is expected from that next run, which
       `ServiceRadar.Jobs.SelfScheduling` marks with the interval. When a run
       completes without a next one, the chain was ended on purpose and nothing is
@@ -87,15 +87,32 @@ defmodule ServiceRadar.Jobs.JobHealth do
   def expect(crontab, _now) when crontab == %{}, do: :ok
 
   def expect(crontab, now) do
+    register(crontab, now)
+    postpone(__MODULE__, now)
+  end
+
+  @doc """
+  Like `expect/2`, for jobs that a running server adds later. Only the jobs of
+  `crontab` get the time of one run; the others keep theirs.
+  """
+  @spec also_expect(crontab(), DateTime.t()) :: :ok
+  def also_expect(crontab, now \\ DateTime.utc_now()) do
+    register(crontab, now)
+    postpone(from(h in __MODULE__, where: h.name in ^Map.keys(crontab)), now)
+  end
+
+  defp register(crontab, now) do
     rows =
       for {name, cron} <- Enum.sort(crontab), expectation = from_cron(name, cron, now) do
         Map.put(expectation, :name, name)
       end
 
     Repo.insert_all(__MODULE__, rows, on_conflict: :nothing)
+  end
 
+  defp postpone(jobs, now) do
     grace =
-      from(h in __MODULE__,
+      from(h in jobs,
         where: not is_nil(h.overdue_at) and is_nil(h.overdue_alert),
         update: [
           set: [
@@ -235,9 +252,10 @@ defmodule ServiceRadar.Jobs.JobHealth do
   @doc """
   Reports new episodes and ends those that are over.
 
-  `cron_workers` are the workers in the crontab of this server. A cron job is
-  reported only by a server that schedules it, so a job that a release removed
-  from the crontab is not reported as missing.
+  `cron_workers` are the cron workers scheduled by this server, from Oban's
+  crontab or `ServiceRadar.Jobs.CronChain`. A cron job is reported only by a
+  server that schedules it, so a job that a release removed from its schedule
+  is not reported as missing.
   """
   @spec evaluate([String.t()], DateTime.t()) :: :ok
   def evaluate(cron_workers, now \\ DateTime.utc_now()) do

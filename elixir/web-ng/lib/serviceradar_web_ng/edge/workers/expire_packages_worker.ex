@@ -1,25 +1,11 @@
 defmodule ServiceRadarWebNG.Edge.Workers.ExpirePackagesWorker do
   @moduledoc """
-  Oban cron worker that expires stale edge onboarding packages.
+  Oban worker that expires stale edge onboarding packages.
 
-  Runs periodically to find packages where both join_token and download_token
+  Finds packages where both join_token and download_token
   have expired, and marks them as "expired" status.
 
   Uses Ash resources from serviceradar_core for all operations.
-
-  ## Configuration
-
-  Add to your Oban config in config/config.exs:
-
-      config :serviceradar_web_ng, Oban,
-        queues: [default: 10, events: 5, web_maintenance: 1],
-        plugins: [
-          {Oban.Plugins.Cron,
-           crontab: [
-             {"0 * * * *", ServiceRadarWebNG.Edge.Workers.ExpirePackagesWorker}
-           ]}
-        ]
-
   """
 
   use Oban.Worker,

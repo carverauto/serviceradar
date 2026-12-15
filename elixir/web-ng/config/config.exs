@@ -69,8 +69,7 @@ config :phoenix_template, :format_encoders, "json-api": Jason
 config :rustler, :tmp_dir, System.get_env("RUSTLER_TMPDIR") || System.tmp_dir!()
 
 # Oban job processing configuration
-# web-ng only processes jobs, it does NOT schedule them
-# core-elx is the Oban coordinator and handles all scheduled/cron jobs
+# core-elx is the Oban coordinator and inserts all cron jobs
 config :serviceradar_core, Oban,
   engine: Oban.Engines.Basic,
   repo: ServiceRadar.Repo,
@@ -83,7 +82,8 @@ config :serviceradar_core, Oban,
   plugins: [
     # Keep jobs for 7 days
     {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7}
-    # No Cron plugin - core-elx handles all scheduled jobs
+    # No Oban.Plugins.Cron: it works only on the Oban leader, which web-ng never is.
+    # Its own scheduled jobs are in ServiceRadarWebNG.Jobs.CronScheduler.
   ],
   peer: {Oban.Peers.Database, []}
 

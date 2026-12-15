@@ -8,8 +8,8 @@ defmodule ServiceRadarWebNG.Dashboards.PackageRetentionWorker do
   always protected.
 
   Configured via `:serviceradar_web_ng, :dashboard_package_retention`.
-  Triggered daily by `Oban.Plugins.Cron` when
-  `DASHBOARD_PACKAGE_RETENTION_ENABLED=true`.
+  Runs by `DASHBOARD_PACKAGE_RETENTION_CRON` when
+  `DASHBOARD_PACKAGE_RETENTION_ENABLED=true`. See `ServiceRadar.Jobs.CronChain`.
   """
 
   use Oban.Worker,
@@ -17,10 +17,20 @@ defmodule ServiceRadarWebNG.Dashboards.PackageRetentionWorker do
     max_attempts: 3,
     unique: [period: :infinity, states: :incomplete]
 
+  alias ServiceRadar.Jobs.CronChain
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadarWebNG.Dashboards.PackageRetention
 
   require Logger
+
+  @doc "The cron expression this job runs by, or `nil` while it is disabled."
+  @spec schedule() :: String.t() | nil
+  def schedule, do: if(config(:enabled?, false), do: config(:cron, "0 4 * * *"))
+
+  @doc "Inserts the next scheduled run unless one is pending. Does nothing while disabled."
+  @spec ensure_scheduled() ::
+          {:ok, Oban.Job.t() | :already_scheduled | :disabled} | {:error, term()}
+  def ensure_scheduled, do: CronChain.ensure_scheduled(__MODULE__, schedule())
 
   @doc """
   Enqueue a manual dashboard package retention run.
@@ -42,7 +52,11 @@ defmodule ServiceRadarWebNG.Dashboards.PackageRetentionWorker do
   def timeout(_job), do: to_timeout(hour: 1)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: args}) do
+  def perform(%Oban.Job{args: args} = job) do
+    CronChain.run(job, schedule(), fn -> run(args) end)
+  end
+
+  defp run(args) do
     if enabled?(args) do
       keep_versions = int_arg(args, "keep_versions", config(:keep_versions, 2))
       dry_run? = bool_arg(args, "dry_run", config(:dry_run?, false))

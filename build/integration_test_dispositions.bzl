@@ -377,6 +377,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/inventory/sync_ingestor_vendor_type_test.exs": 1,
     "test/serviceradar/inventory/virtualization_v3_identity_db_test.exs": 1,
     "test/serviceradar/jobs/cron_backlog_repair_db_test.exs": 1,
+    "test/serviceradar/jobs/cron_chain_db_test.exs": 1,
     "test/serviceradar/jobs/job_health_db_test.exs": 1,
     "test/serviceradar/jobs/job_schedule_db_test.exs": 1,
     "test/serviceradar/jobs/job_supervision_db_test.exs": 1,

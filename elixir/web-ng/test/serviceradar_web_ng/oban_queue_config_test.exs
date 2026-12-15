@@ -1,6 +1,11 @@
 defmodule ServiceRadarWebNG.ObanQueueConfigTest do
   use ExUnit.Case, async: false
 
+  alias ServiceRadarWebNG.Dashboards.PackageRetentionWorker
+  alias ServiceRadarWebNG.Dashboards.ReportScannerWorker
+  alias ServiceRadarWebNG.Jobs.CronScheduler
+  alias ServiceRadarWebNG.Plugins.BlobRetentionWorker
+
   @moduletag :db_free
 
   @config_path Path.expand("../../config/config.exs", __DIR__)
@@ -44,6 +49,86 @@ defmodule ServiceRadarWebNG.ObanQueueConfigTest do
       assert core[:alert_evaluation_replay_days] == 8
       assert core[:alert_evaluation_receipt_days] == 9
     end
+  end
+
+  describe "jobs that web-ng runs by a cron expression" do
+    @names ~w(OBJECT_STORE_RETENTION_ENABLED OBJECT_STORE_RETENTION_CRON
+              DASHBOARD_PACKAGE_RETENTION_ENABLED DASHBOARD_PACKAGE_RETENTION_CRON
+              SERVICERADAR_DASHBOARD_REPORTS_ENABLED SERVICERADAR_DASHBOARD_REPORT_SCANNER_CRON)
+
+    setup do
+      previous = Map.new(@names, &{&1, System.get_env(&1)})
+      keys = [:object_store_retention, :dashboard_package_retention, :dashboard_reports]
+      previous_config = Map.new(keys, &{&1, Application.fetch_env(:serviceradar_web_ng, &1)})
+      Enum.each(@names, &System.delete_env/1)
+
+      on_exit(fn ->
+        Enum.each(previous, fn
+          {name, nil} -> System.delete_env(name)
+          {name, value} -> System.put_env(name, value)
+        end)
+
+        Enum.each(previous_config, fn
+          {key, :error} -> Application.delete_env(:serviceradar_web_ng, key)
+          {key, {:ok, value}} -> Application.put_env(:serviceradar_web_ng, key, value)
+        end)
+      end)
+    end
+
+    test "the settings enable each job and set its time" do
+      assert schedules(%{}) == %{
+               ReportScannerWorker => "* * * * *",
+               PackageRetentionWorker => nil,
+               BlobRetentionWorker => nil
+             }
+
+      assert schedules(%{
+               "SERVICERADAR_DASHBOARD_REPORTS_ENABLED" => "false",
+               "DASHBOARD_PACKAGE_RETENTION_ENABLED" => "true",
+               "OBJECT_STORE_RETENTION_ENABLED" => "true",
+               "OBJECT_STORE_RETENTION_CRON" => "15 2 * * 0"
+             }) == %{
+               ReportScannerWorker => nil,
+               PackageRetentionWorker => "0 4 * * *",
+               BlobRetentionWorker => "15 2 * * 0"
+             }
+    end
+
+    test "an unusable cron expression stops the start and names its setting" do
+      for name <- Enum.filter(@names, &String.ends_with?(&1, "_CRON")), cron <- ["61 * * * *", "@reboot"] do
+        assert_raise ArgumentError, ~r/#{name}=.*not a usable cron expression/, fn ->
+          schedules(%{name => cron})
+        end
+      end
+    end
+
+    # Oban inserts cron jobs only on its leader.
+    test "web-ng has no crontab, because it never leads" do
+      System.put_env("OBJECT_STORE_RETENTION_ENABLED", "true")
+      System.put_env("DASHBOARD_PACKAGE_RETENTION_ENABLED", "true")
+      oban = runtime_config()[:serviceradar_core][Oban]
+
+      assert oban[:peer] == false
+      refute List.keymember?(oban[:plugins], Oban.Plugins.Cron, 0)
+    end
+  end
+
+  defp schedules(env) do
+    Enum.each(env, fn {name, value} -> System.put_env(name, value) end)
+    web = runtime_config()[:serviceradar_web_ng]
+
+    for key <- [:object_store_retention, :dashboard_package_retention, :dashboard_reports] do
+      Application.put_env(:serviceradar_web_ng, key, web[key] || [])
+    end
+
+    Map.new(CronScheduler.workers(), &{&1, &1.schedule()})
+  after
+    Enum.each(env, fn {name, _value} -> System.delete_env(name) end)
+  end
+
+  # The job configuration of a release is the same in every environment but :test.
+  defp runtime_config do
+    Config.Reader.read!(Path.expand("../../config/runtime.exs", __DIR__), env: :dev, target: :host)
   end
 
   defp oban_queues(config) do

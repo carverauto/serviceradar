@@ -38,6 +38,15 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
   @spec interrupted(String.t(), String.t()) :: :ok
   def interrupted(worker, reason), do: GenServer.cast(__MODULE__, {:interrupted, worker, reason})
 
+  @doc """
+  Also expects the jobs of `crontab`, which Oban's configuration does not list.
+
+  For `ServiceRadar.Jobs.CronChain`, which repeats it every minute: a schedule that
+  is known already costs nothing, and one that could not be stored is tried again.
+  """
+  @spec expect(JobHealth.crontab()) :: :ok
+  def expect(crontab), do: GenServer.cast(__MODULE__, {:expect, crontab})
+
   @impl GenServer
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -50,7 +59,7 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
       @handler_id,
       [[:oban, :job, :stop], [:oban, :job, :exception]],
       &__MODULE__.handle_job/4,
-      %{completed: completed, crontab: crontab}
+      %{completed: completed}
     )
 
     Process.send_after(self(), :record, @record_interval_ms)
@@ -101,6 +110,18 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
     {:noreply, %{state | interrupted: interrupted}}
   end
 
+  def handle_cast({:expect, crontab}, state) do
+    new = Map.reject(crontab, fn {worker, cron} -> state.crontab[worker] == cron end)
+
+    with false <- new == %{},
+         :ok <-
+           attempt("register recurring background jobs", fn -> JobHealth.also_expect(new) end) do
+      {:noreply, %{state | crontab: Map.merge(state.crontab, new)}}
+    else
+      _known_or_failed -> {:noreply, state}
+    end
+  end
+
   @impl GenServer
   def terminate(_reason, state) do
     :telemetry.detach(@handler_id)
@@ -117,10 +138,10 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
     cron =
       case job.meta do
         %{"cron_expr" => expression, "cron_tz" => timezone} -> {expression, timezone}
-        _on_demand -> Map.get(config.crontab, job.worker)
+        _on_demand -> nil
       end
 
-    :ets.insert(config.completed, {job.worker, cron})
+    remember(config.completed, {job.worker, cron})
   end
 
   def handle_job([:oban, :job, :exception], _measurements, metadata, _config) do
@@ -160,12 +181,12 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
   defp record(state) do
     completed =
       for [worker] <- :ets.match(state.completed, {:"$1", :_}), into: %{} do
-        [entry] = :ets.take(state.completed, worker)
-        entry
+        [{worker, cron}] = :ets.take(state.completed, worker)
+        {worker, cron || state.crontab[worker]}
       end
 
     if attempt("record completed jobs", fn -> record_completed(completed) end) == :error do
-      Enum.each(completed, &:ets.insert_new(state.completed, &1))
+      Enum.each(completed, &remember(state.completed, &1))
     end
 
     case attempt("record interrupted jobs", fn -> record_interrupted(state.interrupted) end) do
@@ -173,6 +194,9 @@ defmodule ServiceRadar.Jobs.JobHealthMonitor do
       :error -> state
     end
   end
+
+  defp remember(table, {_worker, nil} = entry), do: :ets.insert_new(table, entry)
+  defp remember(table, entry), do: :ets.insert(table, entry)
 
   defp record_completed(completed) when completed == %{}, do: :ok
   defp record_completed(completed), do: JobHealth.completed(completed)

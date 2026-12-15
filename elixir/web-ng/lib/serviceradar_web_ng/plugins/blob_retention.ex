@@ -24,9 +24,10 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetention do
     actor = SystemActor.system(:plugin_blob_retention)
 
     with {:ok, packages} <- read_packages(actor),
-         {:ok, referenced_ids} <- referenced_package_ids(actor),
+         {:ok, assignments} <- read_assignments(actor),
+         {:ok, policies} <- read_policies(actor),
          {:ok, blobs} <- Storage.list_blobs("plugins/") do
-      plan = plan(packages, referenced_ids, blobs, grace_seconds)
+      plan = plan(packages, assignments ++ policies, blobs, grace_seconds)
       summary = execute_plan(plan, dry_run?)
 
       Logger.info("PluginBlobRetention: cleanup completed",
@@ -42,9 +43,20 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetention do
     end
   end
 
-  @spec plan([PluginPackage.t()], MapSet.t(), [map()], non_neg_integer()) :: map()
-  def plan(packages, referenced_ids, blobs, grace_seconds) do
+  @doc """
+  Decides for each blob whether it is deleted or kept, and why.
+
+  `references` are the enabled assignments and target policies.
+  """
+  @spec plan(
+          [PluginPackage.t()],
+          [PluginAssignment.t() | PluginTargetPolicy.t()],
+          [map()],
+          non_neg_integer()
+        ) :: map()
+  def plan(packages, references, blobs, grace_seconds) do
     now = DateTime.utc_now()
+    referenced_ids = references |> Enum.flat_map(&package_ids/1) |> MapSet.new()
 
     packages_by_key =
       packages
@@ -107,18 +119,13 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetention do
     |> Ash.read(actor: actor)
   end
 
-  defp referenced_package_ids(actor) do
-    with {:ok, assignments} <- read_assignments(actor),
-         {:ok, policies} <- read_policies(actor) do
-      ids =
-        assignments
-        |> Enum.map(& &1.plugin_package_id)
-        |> Enum.concat(Enum.map(policies, & &1.plugin_package_id))
-        |> MapSet.new()
-
-      {:ok, ids}
-    end
+  # During a rollout the agent runs the candidate and returns to the stable package
+  # if it fails, so both are in use.
+  defp package_ids(%PluginAssignment{} = assignment) do
+    Enum.reject([assignment.plugin_package_id, assignment.rollout_plugin_package_id], &is_nil/1)
   end
+
+  defp package_ids(%PluginTargetPolicy{} = policy), do: [policy.plugin_package_id]
 
   defp read_assignments(actor) do
     PluginAssignment
