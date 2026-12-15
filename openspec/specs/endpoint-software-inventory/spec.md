@@ -208,4 +208,3 @@ where a stored key is sent.
 - **WHEN** an operator deletes that credential
 - **THEN** the deletion SHALL be refused
 - **AND** the usage of the credential SHALL name the vulnerability service
-

@@ -91,7 +91,7 @@ Fleet rollups:
 - Exact current counts are served from maintained current-count tables updated from server-computed package diffs, not from ad hoc `GROUP BY` scans over current package rows.
 - TimescaleDB continuous aggregates serve counts-over-time and trend questions from changed-scan/package-event history.
 - Operator-defined standing-question result counts can feed their own aggregates once the standing-query evaluator lands.
-- Current membership and cohort resolution ("which devices run coordinate X") are served by bounded GIN-indexed current-state `SELECT`s (the roaring inverted index is deferred — see Fleet Membership And The Deferred Inverted Index).
+- Current membership and cohort resolution ("which devices run coordinate X") are served by bounded GIN-indexed current-state `SELECT`s (see Fleet Membership And The Deferred Inverted Index; the roaring inverted index is now built by `add-vulnerability-data-download` D15).
 
 Object storage (datasvc):
 - The raw SBOM component payload is stored through datasvc only when content changes or a guarded force-refresh occurs. Objects are content-addressed by `artifact_hash` so identical component payloads across a homogeneous/golden-image fleet are stored once and referenced by many scans. Per-scan provenance stays outside the content-addressed bytes.

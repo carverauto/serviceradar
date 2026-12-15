@@ -1021,4 +1021,3 @@ vulnerabilities only when every package was checked against complete data.
 - **GIVEN** the service could not judge some packages of the device
 - **WHEN** an operator opens the Software tab
 - **THEN** the page SHALL show how many packages were not checked and why
-

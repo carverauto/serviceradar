@@ -1,8 +1,10 @@
 # advisory-feed-producers Specification
 
 ## Purpose
-Ingest, validate, and normalize upstream security advisory feeds (including NVD CVEs, Ubuntu OSV, and OpenVEX) into structured provider-neutral package assertions and compact product sets for vulnerability matching.
+Handle retired advisory feed batch submissions from plugins and add-ons by dropping the batches with a logged reason while processing the rest of the result.
+
 ## Requirements
+
 ### Requirement: Submitted Advisory Batches Are Dropped With A Reason
 
 Core SHALL accept results of plugins and add-ons that contain advisory batches,
@@ -14,4 +16,3 @@ processed.
 - **WHEN** a plugin result contains an advisory batch
 - **THEN** core SHALL log that the batch was dropped and why
 - **AND** it SHALL NOT repeat the delivery because of the batch
-
