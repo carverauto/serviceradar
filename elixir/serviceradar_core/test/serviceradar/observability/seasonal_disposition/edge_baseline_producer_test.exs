@@ -2,10 +2,16 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
   use ExUnit.Case, async: false
 
   alias ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer
+  alias ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTest
   alias ServiceRadar.Observability.SeasonalDisposition.Source
   alias ServiceRadar.Plugins.ConfigSchema
 
   @moduletag :requires_app
+
+  @bucket ~U[2026-06-22 09:00:00Z]
+  @evaluated_at ~U[2026-06-22 10:00:00Z]
+
+  def bucket, do: @bucket
 
   # A fake SRQL runner that returns hour-of-week profile rows shaped exactly as the
   # `stats:profile_hour_of_week` SQL emits them (string keys, device_id AS series),
@@ -36,7 +42,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
         "dow" => dow,
         "hod" => hod,
         "sample_value" => center,
-        "bucket" => DateTime.utc_now(),
+        "bucket" => EdgeBaselineProducerTest.bucket(),
         "bucket_count" => 8,
         "robust_bucket_count" => if(dow == 1 and hod == 9, do: 7, else: 8),
         "center" => center,
@@ -58,7 +64,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
              EdgeBaselineProducer.build(
                sources: sources(),
                runner: ProfileRunner,
-               evaluated_at: DateTime.shift(DateTime.utc_now(), day: 10)
+               evaluated_at: DateTime.shift(@bucket, day: 10)
              )
 
     assert baselines == %{}
@@ -66,7 +72,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
 
   test "build keys each baseline by <device_uid>|<metric_name> with no cpu/memory collision" do
     assert {:ok, baselines} =
-             EdgeBaselineProducer.build(sources: sources(), runner: ProfileRunner)
+             EdgeBaselineProducer.build(
+               sources: sources(),
+               runner: ProfileRunner,
+               evaluated_at: @evaluated_at
+             )
 
     device = ProfileRunner.device()
     cpu_key = "#{device}|cpu.usage_percent"
@@ -113,7 +123,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
         "dow" => dow,
         "hod" => hod,
         "sample_value" => center,
-        "bucket" => DateTime.utc_now(),
+        "bucket" => EdgeBaselineProducerTest.bucket(),
         "bucket_count" => 8,
         "center" => center,
         "mad" => 5.0
@@ -127,7 +137,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
     source = Enum.find(Source.defaults(), &(&1.name == "interface_if_in_octets_seasonal"))
 
     assert {:ok, baselines} =
-             EdgeBaselineProducer.build(sources: [source], runner: InterfaceProfileRunner)
+             EdgeBaselineProducer.build(
+               sources: [source],
+               runner: InterfaceProfileRunner,
+               evaluated_at: @evaluated_at
+             )
 
     if7_key = "192.0.2.10|ifInOctets|7"
     if8_key = "192.0.2.10|ifInOctets|8"
@@ -184,7 +198,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
         "dow" => dow,
         "hod" => hod,
         "sample_value" => center,
-        "bucket" => DateTime.utc_now(),
+        "bucket" => EdgeBaselineProducerTest.bucket(),
         "bucket_count" => count,
         "center" => center,
         "mad" => 5.0
@@ -213,6 +227,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
              EdgeBaselineProducer.build_scoped(
                sources: [source],
                runner: GovernedInterfaceRunner,
+               evaluated_at: @evaluated_at,
                interface_top_k_per_device: 2,
                max_baselines_per_agent: 1
              )
@@ -268,6 +283,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
              EdgeBaselineProducer.reconcile(
                sources: [source],
                runner: GovernedInterfaceRunner,
+               evaluated_at: @evaluated_at,
                profiles_loader: fn _actor -> {:ok, profiles} end,
                profile_updater: profile_updater,
                assignments_loader: fn _profiles, _actor -> {:ok, assignments} end,
@@ -322,7 +338,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
           "dow" => div(slot, 24),
           "hod" => rem(slot, 24),
           "sample_value" => center,
-          "bucket" => DateTime.utc_now(),
+          "bucket" => EdgeBaselineProducerTest.bucket(),
           "bucket_count" => 8,
           "center" => center,
           "mad" => 5.0
@@ -345,6 +361,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
              EdgeBaselineProducer.reconcile(
                sources: [source],
                runner: DuplicateIpInterfaceRunner,
+               evaluated_at: @evaluated_at,
                profiles_loader: fn _actor -> {:ok, profiles} end,
                assignments_loader: fn _profiles, _actor -> {:ok, assignments} end,
                polling_agents_resolver: fn
@@ -370,7 +387,12 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
   end
 
   test "the built payload validates against the add-on config schema" do
-    {:ok, baselines} = EdgeBaselineProducer.build(sources: sources(), runner: ProfileRunner)
+    {:ok, baselines} =
+      EdgeBaselineProducer.build(
+        sources: sources(),
+        runner: ProfileRunner,
+        evaluated_at: @evaluated_at
+      )
 
     schema = load_addon_schema()
     assert :ok = ConfigSchema.validate_params(schema, %{"seasonal_baselines" => baselines})
@@ -398,6 +420,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
              EdgeBaselineProducer.reconcile(
                sources: sources(),
                runner: ProfileRunner,
+               evaluated_at: @evaluated_at,
                profiles_loader: fn _actor -> {:ok, profiles} end,
                profile_updater: updater,
                heartbeat_recorder: fn _metadata -> :ok end
@@ -428,6 +451,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
              EdgeBaselineProducer.reconcile(
                sources: [source],
                runner: GovernedInterfaceRunner,
+               evaluated_at: @evaluated_at,
                profiles_loader: fn _actor -> {:ok, profiles} end,
                profile_updater: fn profile, params, _actor ->
                  send(test_pid, {:profile_updated, params})
@@ -535,6 +559,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
                  EdgeBaselineProducer.reconcile(
                    sources: sources(),
                    runner: CpuSourceFailsRunner,
+                   evaluated_at: @evaluated_at,
                    profiles_loader: fn _actor -> {:ok, [%{id: "profile-1", params: %{}}]} end,
                    profile_updater: fn profile, params, _actor ->
                      send(test_pid, {:profile_updated, params})
@@ -591,6 +616,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
                  EdgeBaselineProducer.reconcile(
                    sources: sources(),
                    runner: ProfileRunner,
+                   evaluated_at: @evaluated_at,
                    profiles_loader: fn _actor -> {:ok, [%{id: "profile-1", params: %{}}]} end,
                    profile_updater: fn profile, params, _actor ->
                      {:ok, Map.put(profile, :params, params)}
@@ -606,10 +632,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
     test_pid = self()
     source = Enum.find(Source.defaults(), &(&1.name == "interface_if_in_octets_seasonal"))
 
-    run = fn profiles, assignments, tag ->
+    run = fn profiles, assignments, tag, evaluated_at ->
       EdgeBaselineProducer.reconcile(
         sources: [source],
         runner: GovernedInterfaceRunner,
+        evaluated_at: evaluated_at,
         profiles_loader: fn _actor -> {:ok, profiles} end,
         profile_updater: fn profile, params, _actor ->
           send(test_pid, {tag, :profile_updated, params})
@@ -634,7 +661,8 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
              run.(
                [%{id: profile_id, params: %{}}],
                [%{agent_uid: "agent-a", params: %{}}],
-               :first
+               :first,
+               @evaluated_at
              )
 
     assert first.profiles_updated == 1
@@ -644,13 +672,15 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
     assert_received {:first, :heartbeat}
 
     # Re-running against params that already carry the identical payload must
-    # not write (no hourly no-op churn, no agent config redelivery) — but the
-    # run is still successful, so the heartbeat still fires.
+    # not write (no hourly no-op churn, no agent config redelivery) — even when
+    # evaluated_at advances by an hour against unchanged source buckets — but
+    # the run is still successful, so the heartbeat still fires.
     assert {:ok, second} =
              run.(
                [%{id: profile_id, params: profile_params}],
                [%{agent_uid: "agent-a", params: assignment_params}],
-               :second
+               :second,
+               DateTime.shift(@evaluated_at, hour: 1)
              )
 
     assert second.profiles_updated == 0
