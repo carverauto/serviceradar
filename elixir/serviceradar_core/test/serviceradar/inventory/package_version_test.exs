@@ -64,9 +64,23 @@ defmodule ServiceRadar.Inventory.PackageVersionTest do
     assert PackageVersion.fixed_versions("rpm", ["1.0^20240101-1", "1.0.1-1"]) == ["1.0.1-1"]
   end
 
+  # rpmverCmp of lib/rpmver.c compares the releases only when both versions
+  # have one, so a version without a release equals every release of it.
+  test "an rpm version without a release is not named over its releases" do
+    assert PackageVersion.compare("rpm", "1.0", "1.0-2") == 0
+    assert PackageVersion.compare("rpm", "1.0-1", "1.0-2") == -1
+
+    assert PackageVersion.fixed_versions("rpm", ["1.0-1", "1.0-2", "1.0"]) ==
+             ["1.0", "1.0-1", "1.0-2"]
+
+    assert PackageVersion.fixed_versions("rpm", ["1.0-1", "1.1"]) == ["1.1"]
+  end
+
   test "names every fixed version when they cannot be compared" do
     assert PackageVersion.fixed_versions("apk", ["1.2-r1", "1.10-r0"]) == ["1.10-r0", "1.2-r1"]
     assert PackageVersion.fixed_versions("dpkg", ["1.0-1", "1.0 beta"]) == ["1.0 beta", "1.0-1"]
     assert PackageVersion.fixed_versions("dpkg", []) == []
+    assert PackageVersion.fixed_versions("dpkg", ["1.0-", "1.1-1"]) == ["1.0-", "1.1-1"]
+    assert PackageVersion.fixed_versions("dpkg", ["0:1.1-1", "1.1-1"]) == ["0:1.1-1", "1.1-1"]
   end
 end

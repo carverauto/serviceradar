@@ -7,8 +7,8 @@ defmodule ServiceRadar.Inventory.PackageVersion do
 
   @doc """
   The fixed versions to name for a package. Updating to the highest fixed
-  version fixes all of them, so that one alone is named when the versions can
-  be compared. Otherwise every fixed version is named.
+  version fixes all of them, so that one alone is named when it is higher than
+  every other. Otherwise every fixed version is named.
   """
   @spec fixed_versions(String.t() | nil, [String.t()]) :: [String.t()]
   def fixed_versions(package_manager, versions) do
@@ -20,27 +20,29 @@ defmodule ServiceRadar.Inventory.PackageVersion do
     end
   end
 
-  @doc "The highest of the versions, or `:error` when they cannot be compared."
+  @doc """
+  The version that is higher than every other, or `:error` when there is none:
+  a version cannot be compared, or two versions compare as equal.
+  """
   @spec highest(String.t() | nil, [String.t()]) :: {:ok, String.t()} | :error
-  def highest(_package_manager, []), do: :error
-
   def highest(package_manager, versions) do
     parsed = Enum.map(versions, &parse(package_manager, &1))
 
-    if Enum.all?(parsed, &match?({:ok, _evr}, &1)) do
-      {_evr, version} =
-        parsed
-        |> Enum.map(&elem(&1, 1))
-        |> Enum.zip(versions)
-        |> Enum.reduce(fn {evr, version}, {best, best_version} ->
-          if compare_evr(package_manager, evr, best) > 0,
-            do: {evr, version},
-            else: {best, best_version}
-        end)
-
+    with true <- Enum.all?(parsed, &match?({:ok, _evr}, &1)),
+         evrs = Enum.map(parsed, &elem(&1, 1)),
+         {_evr, version} <-
+           evrs
+           |> Enum.zip(versions)
+           |> Enum.find(fn {evr, version} ->
+             evrs
+             |> Enum.zip(versions)
+             |> Enum.all?(fn {other, other_version} ->
+               other_version == version or compare_evr(package_manager, evr, other) > 0
+             end)
+           end) do
       {:ok, version}
     else
-      :error
+      _none -> :error
     end
   end
 
@@ -67,7 +69,7 @@ defmodule ServiceRadar.Inventory.PackageVersion do
         parts -> {parts |> Enum.drop(-1) |> Enum.join("-"), List.last(parts)}
       end
 
-    if valid?(package_manager, epoch, upstream, revision),
+    if valid?(package_manager, epoch, upstream, revision) and not String.ends_with?(rest, "-"),
       do: {:ok, {String.to_integer(epoch), upstream, revision}},
       else: :error
   end
@@ -94,7 +96,8 @@ defmodule ServiceRadar.Inventory.PackageVersion do
     ])
   end
 
-  # rpm compares the releases only when both versions have one.
+  # rpmverCmp of rpm compares the releases only when both versions have one,
+  # so "1.0" is equal to "1.0-1" and to "1.0-2".
   defp compare_evr("rpm", {epoch, version, release}, {other_epoch, other_version, other_release}) do
     first_difference([
       fn -> sign(epoch - other_epoch) end,

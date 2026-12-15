@@ -110,7 +110,7 @@ evidence.
 
 #### Scenario: Fixed versions that cannot be compared
 
-- **GIVEN** a package of another package manager, or a fixed version the package manager cannot parse
+- **GIVEN** a package of another package manager, a fixed version the package manager cannot parse, or no fixed version higher than every other
 - **WHEN** the Software tab names the version to update to
 - **THEN** it SHALL name every fixed version instead of choosing one
 
