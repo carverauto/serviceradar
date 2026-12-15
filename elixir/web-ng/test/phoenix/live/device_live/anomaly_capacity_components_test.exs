@@ -378,6 +378,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     assert length(String.split(html, "Measured 91.00 packets/s")) == 2
     assert html =~ "Measured 85.00 packets/s"
     assert html =~ "No reopening was recorded"
+    doc = LazyHTML.from_fragment(html)
+    assert LazyHTML.text(LazyHTML.query(doc, "details:not([open]) > summary")) =~ "Episode history"
+    assert LazyHTML.text(LazyHTML.query(doc, "details")) =~ "Measured 85.00 packets/s"
     assert html =~ "Recent average (rolling)"
     assert html =~ "Same hour in previous weeks (seasonal)"
     assert html =~ "No comparison available"
@@ -791,7 +794,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
              "data-overlay-label"
            ) == ["Drift episode"]
 
-    assert html =~ "shaded band is the drift episode"
+    assert html =~ "Shading marks the time the change lasted"
 
     legacy =
       Map.merge(anomaly, %{
@@ -990,7 +993,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
              "data-overlay-label"
            ) == ["Drift episode"]
 
-    assert html =~ "shaded band is the drift episode"
+    assert html =~ "Shading marks the time the change lasted"
   end
 
   test "renders an explicit note when the detail marker is outside the metric context window" do

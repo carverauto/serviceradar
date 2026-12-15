@@ -600,13 +600,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           </.ui_button>
         </div>
 
-        <div class="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        <div class="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-3">
           <.detail_item
             :if={detail_severity(@detail)}
             label="Severity"
             value={detail_severity(@detail)}
           />
-          <.detail_item label="Status" value={detail_lifecycle(@detail)} />
+          <.detail_item
+            :if={!@detail.row["episode_uid"]}
+            label="Status"
+            value={detail_lifecycle(@detail)}
+          />
           <.detail_item
             :if={detail_interface(@detail)}
             label="Interface"
@@ -711,7 +715,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
         </div>
 
         <div :if={@detail.kind == "anomaly"} class="mt-4 space-y-3">
-          <.timeline detail={@detail} timezone={@timezone} />
+          <p
+            :if={@detail.row["episode_uid"] && Map.get(@detail, :transitions, []) == []}
+            class="rounded-lg bg-sr-subtle p-3 text-sm"
+          >
+            No alert history is available. We can’t verify the original trigger from this update.
+          </p>
           <.signal_evidence
             :if={!recorded_reading?(@detail)}
             evidence={@detail.row}
@@ -774,6 +783,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
             <% end %>
           </div>
         </div>
+        <details
+          :if={@detail.kind == "anomaly" && Map.get(@detail, :transitions, []) != []}
+          class="mt-4 border-t border-sr-line pt-3 text-sm"
+        >
+          <summary class="cursor-pointer font-semibold">
+            Episode history · {length(@detail.transitions)} {if length(@detail.transitions) == 1,
+              do: "report",
+              else: "reports"}
+          </summary>
+          <.timeline detail={@detail} timezone={@timezone} />
+        </details>
         <details class="mt-4 text-sm">
           <summary class="cursor-pointer font-semibold">Technical details</summary>
           <div class="mt-2 grid gap-2 sm:grid-cols-2">
@@ -928,7 +948,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     ~H"""
     <section :if={@detail.row["episode_uid"]}>
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h4 class="text-sm font-semibold">Episode history</h4>
+        <h4 class="text-sm font-semibold">Readings and comparisons</h4>
         <.ui_button
           :if={@transitions != []}
           navigate={
@@ -942,9 +962,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           View reports
         </.ui_button>
       </div>
-      <p :if={@transitions == []} class="rounded-lg bg-sr-subtle p-3 text-sm">
-        No alert history is available. We can’t verify the original trigger from this update.
-      </p>
+
       <p :if={@detail.row["episode_peak_value"]} class="mt-2 text-sm">
         Peak <strong>{format_metric_value(@detail.row["episode_peak_value"], @detail.row)}</strong>
         <.user_time
@@ -1016,7 +1034,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
        when is_number(score) and is_number(threshold) and abs(score) >= threshold,
        do: "Outside the range, but ignored by this check"
 
-  defp comparison_result(%{"breached" => false}), do: "Within the expected range"
+  defp comparison_result(%{"breached" => false, "score" => score, "threshold" => threshold})
+       when is_number(score) and is_number(threshold) and abs(score) < threshold, do: "Within the expected range"
+
+  defp comparison_result(%{"breached" => false}), do: "No spike flagged"
   defp comparison_result(_), do: "No result recorded"
 
   attr :evidence, :map, required: true
@@ -2133,6 +2154,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     finding_title(row)
   end
 
+  defp detail_title(%{kind: "anomaly", row: %{"status" => "stale_closed"} = row}, _, _) do
+    "Updates stopped · #{traffic_name(row["metric_name"]) || finding_metric_name(row)}"
+  end
+
   defp detail_title(%{kind: "anomaly", row: row}, _device_uid, _device_display_name) do
     if resolved_anomaly?(row) do
       "Resolved: #{traffic_name(row["metric_name"]) || finding_metric_name(row) || metric_class_label(row) || "anomaly episode"}"
@@ -2168,18 +2193,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp detail_severity(_), do: nil
 
-  defp detail_lifecycle(%{row: %{"episode_uid" => _, "status" => "open"}}), do: "Open"
-  defp detail_lifecycle(%{row: %{"episode_uid" => _, "status" => "cleared"}}), do: "Closed"
-  defp detail_lifecycle(%{row: %{"episode_uid" => _, "status" => "stale_closed"}}), do: "Updates stopped"
   defp detail_lifecycle(%{kind: "capacity", row: row}), do: value(row, "status")
 
   defp detail_lifecycle(%{row: row}) do
     finding_state_label(row) || value(row, "status") || value(row, "disposition")
   end
 
-  defp detail_lifecycle(_), do: nil
+  defp detail_interface(%{row: row}) do
+    case interface_label(row) do
+      "ifIndex " <> index -> index
+      label -> label
+    end
+  end
 
-  defp detail_interface(%{row: row}), do: interface_label(row)
   defp detail_interface(_), do: nil
 
   defp detail_value_score(%{kind: "capacity", row: row}) do
@@ -2365,7 +2391,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp detail_marker_description(%{kind: "anomaly", row: row}) when is_map(row) do
     if drift_context(row) do
-      "The vertical line marks the time shown above each chart. The shaded band is the drift episode within this window. The horizontal lines compare the expected level with the level over several readings."
+      "Shading marks the time the change lasted. Horizontal lines compare the expected level with the level over several readings."
     else
       generic_marker_description()
     end
