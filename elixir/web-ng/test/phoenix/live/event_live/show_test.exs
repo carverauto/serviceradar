@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   alias ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher
   alias ServiceRadar.Observability.StatefulAlertRule
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
 
   @device_uid "sr:5bf1b6f6-0e7c-43ac-b883-a13447199d85"
   @event_id "00000000-0000-0000-0000-0000000009a1"
@@ -212,7 +213,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     assert html =~ "ifIndex 4"
     assert html =~ "ifHCInOctets"
     assert html =~ "Metric context"
-    assert html =~ "The dashed line marks when ServiceRadar recorded this event."
 
     assert has_element?(lv, "a[href='#{~p"/devices/#{@device_uid}"}']", "View device")
     assert has_element?(lv, "a[href='#{~p"/devices/#{@device_uid}?tab=interfaces"}']", "Interfaces")
@@ -223,6 +223,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     # metric_panels became non-empty.
     html_after = render_async(lv, 5_000)
     assert html_after =~ "Metric context"
+    assert html_after =~ "The dashed line marks when ServiceRadar recorded this event."
     refute html_after =~ "Failed to load metric context"
     assert html_after =~ "event-anomaly-metric-0"
     assert html_after =~ ~s(data-timezone="America/Chicago")
@@ -236,6 +237,60 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     assert html =~ "Outbound traffic"
     assert html =~ "B/s"
     refute html =~ "SNMP metrics for interface"
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "CPU event shows the individual core and the reading even when metadata omits the value", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/events/core-test")
+    html = render_async(view, 5000)
+    assert html =~ "event-anomaly-metric-0"
+    assert html =~ "CPU usage · Core 2"
+    assert html =~ "At this check 94.00%"
+    assert html =~ "Recent average 17.00%"
+    refute html =~ "SNMP metrics for interface"
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "environmental gauges retain sensor identity and units without rate conversion", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/events/sensor-test")
+    html = render_async(view, 5000)
+    assert html =~ "event-anomaly-metric-0"
+    assert html =~ "Temperature · inlet (°C)"
+    refute html =~ "average rate"
+  end
+
+  test "usage charts keep the selected mount and distinguish host and core measurements" do
+    base = %{
+      device_uid: "sr:example",
+      metric_class: "sysmon.disk",
+      if_index: nil,
+      snmp?: false,
+      metric_name: "disk.used_percent",
+      tags: %{}
+    }
+
+    assert [] == AnomalyMetricQueries.queries(base, "last_1h")
+    [disk] = AnomalyMetricQueries.queries(%{base | tags: %{"mount_point" => "/data"}}, "last_1h")
+    assert disk =~ ~s|tags.mount_point:"/data"|
+    refute disk =~ "agg:"
+
+    [memory] =
+      AnomalyMetricQueries.queries(%{base | metric_name: "memory.used_percent", metric_class: "sysmon.memory"}, "last_1h")
+
+    assert memory =~ ~s|metric_type:"sysmon.memory"|
+    refute memory =~ "agg:"
+    [host] = AnomalyMetricQueries.variants("sr:example", nil, "cpu.usage_percent", false, "last_1h")
+    assert host =~ "bucket:30s agg:avg"
+  end
+
+  test "interface counters require a specific interface and never retry as raw totals" do
+    for metric <- ~w(ifHCInOctets ifOutUcastPkts ifInErrors ifOutDiscards network.packets_recv network.bytes_sent) do
+      snmp = not String.starts_with?(metric, "network.")
+      assert [] == AnomalyMetricQueries.variants("sr:example", nil, metric, snmp, "last_1h")
+      assert [query] = AnomalyMetricQueries.variants("sr:example", 3, metric, snmp, "last_1h")
+      assert query =~ "agg:rate"
+      assert query =~ "if_index:3"
+    end
   end
 
   describe "Create alert rule from event details" do
@@ -568,6 +623,69 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     @impl true
     def query(query, _opts) when is_binary(query) do
       cond do
+        String.contains?(query, "in:events") and String.contains?(query, "sensor-test") ->
+          finding = %{
+            "type" => "anomaly",
+            "device_id" => "sr:example-sensor",
+            "metric_class" => "snmp",
+            "metric_name" => "temperature"
+          }
+
+          row = %{
+            "id" => "sensor-test",
+            "time" => "2025-01-01T03:27:00Z",
+            "message" => "Temperature change",
+            "metadata" => %{"detection_finding" => finding},
+            "unmapped" => %{"source_identity" => %{"tags" => %{"sensor" => "inlet"}}}
+          }
+
+          {:ok, %{"results" => [row]}}
+
+        String.contains?(query, ~s|metric_type:"snmp" metric_name:"temperature" tags.sensor:"inlet"|) and
+            not String.contains?(query, "agg:") ->
+          {:ok,
+           %{
+             "results" => [
+               %{"timestamp" => "2025-01-01T03:26:30Z", "value" => 19.0, "unit" => "°C"},
+               %{"timestamp" => "2025-01-01T03:27:00Z", "value" => 28.0, "unit" => "°C"}
+             ]
+           }}
+
+        String.contains?(query, "in:events") and String.contains?(query, "core-test") ->
+          finding = %{
+            "type" => "anomaly",
+            "device_id" => "node.example",
+            "metric_name" => "cpu.usage_percent",
+            "metric_class" => "sysmon.cpu",
+            "signals" => [%{"name" => "rolling", "mean" => 17.0, "ready" => true}]
+          }
+
+          row = %{
+            "id" => "core-test",
+            "time" => "2025-01-01T03:27:00Z",
+            "message" => "CPU change",
+            "metadata" => %{"detection_finding" => finding},
+            "unmapped" => %{
+              "anomaly" => %{"sample_value" => 94.0},
+              "source_identity" => %{"agent_id" => "collector-example", "tags" => %{"core_id" => "2"}}
+            }
+          }
+
+          {:ok, %{"results" => [row]}}
+
+        String.contains?(
+          query,
+          ~s|device_id:"sr:example-network" metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" tags.core_id:"2" time:[|
+        ) and
+            not String.contains?(query, "agg:") ->
+          {:ok,
+           %{
+             "results" => [
+               %{"timestamp" => "2025-01-01T03:26:30Z", "value" => 92.0},
+               %{"timestamp" => "2025-01-01T03:27:00Z", "value" => 94.0}
+             ]
+           }}
+
         String.contains?(query, "in:events") and String.contains?(query, "network-test") ->
           finding = %{
             "type" => "anomaly",
@@ -593,7 +711,10 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
         String.starts_with?(query, ~s|in:devices hostname:"node.example"|) ->
           {:ok, %{"results" => [%{"uid" => "sr:other"}, %{"uid" => "sr:example-network"}]}}
 
-        String.contains?(query, ~s|device_id:"sr:example-network" if_index:8 time:[|) and
+        String.contains?(
+          query,
+          ~s|device_id:"sr:example-network" metric_type:"sysmon.network" metric_name:"network.bytes_sent" if_index:8 time:[|
+        ) and
             String.contains?(query, "bucket:1m agg:rate") ->
           {:ok,
            %{
