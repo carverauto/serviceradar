@@ -2,9 +2,7 @@
 
 ## Purpose
 Track installed endpoint software packages, canonical package identities, and distro-aware native versions to evaluate applicability and surface verified vulnerability assessments.
-
 ## Requirements
-
 ### Requirement: Endpoint Distro Identity Is Evidence Based
 
 The system SHALL derive structured package provider and release identity from
@@ -40,80 +38,6 @@ name/version, architecture, and native version scheme as matcher evidence.
 - **WHEN** ServiceRadar parses and canonicalizes it
 - **THEN** the decoded identity SHALL equal the original package identity
 - **AND** canonicalization SHALL encode each component exactly once
-
-### Requirement: Vulnerability Applicability Uses Deterministic Authority Precedence
-
-The endpoint vulnerability matcher SHALL adjudicate all evidence for a
-device/package/CVE using deterministic scope and authority precedence. Trusted
-exact VEX evidence SHALL outrank exact distro package evidence, which SHALL
-outrank applicable NVD configuration/CPE evidence, which SHALL outrank generic
-CPE, vendor/product, or name evidence. Ubuntu candidate retrieval SHALL use the
-versioned exact product lookup key and indexed global product-set membership, then
-exact-check version, release/channel, architecture, source/binary scope, and
-parent correlation. Neither the lookup key nor advisory raw JSON SHALL establish
-applicability.
-
-#### Scenario: Fresh Ubuntu affected assertion confirms candidate
-
-- **GIVEN** a distro-managed package has a generic NVD candidate
-- **AND** a fresh trusted Ubuntu assertion matches its CVE, provider, release, source/binary package, and affected version
-- **WHEN** matching runs
-- **THEN** the endpoint assessment SHALL be confirmed with disposition `affected`
-- **AND** the Ubuntu assertion SHALL be recorded as the winning authority while NVD severity and reference evidence remains available
-
-#### Scenario: Exact Ubuntu assertion discovers an affected package
-
-- **GIVEN** a current distro-managed package has no generic coordinate match or existing vulnerability assessment
-- **AND** a fresh trusted Ubuntu assertion references an exact product-set member matching its CVE, release, source/binary package, version, architecture, and parent context
-- **WHEN** matching runs
-- **THEN** the indexed product and product-set lookup SHALL seed a package/CVE assessment
-- **AND** the assessment SHALL be confirmed with disposition `affected` using the Ubuntu assertion as its authority
-- **AND** the absence of generic coordinate evidence SHALL NOT prevent the assessment from being created
-
-#### Scenario: Fixed assertion overrides generic CPE
-
-- **GIVEN** a distro-managed package has a generic NVD candidate
-- **AND** fresh trusted Ubuntu evidence proves its full dpkg version is at or above the applicable fixed version
-- **WHEN** matching runs
-- **THEN** the generic candidate SHALL NOT remain a confirmed active vulnerability
-- **AND** the assessment SHALL retain the fixed disposition, fixed version, authority, and comparison evidence
-
-#### Scenario: Not-affected assertion overrides generic CPE
-
-- **GIVEN** a distro-managed package has a generic NVD candidate
-- **AND** a fresh trusted exact in-scope VEX statement says `not_affected`
-- **WHEN** matching runs
-- **THEN** the generic candidate SHALL NOT remain a confirmed active vulnerability
-- **AND** the VEX justification and product scope SHALL be retained
-
-#### Scenario: Product-set prefilter cannot manufacture an exact match
-
-- **GIVEN** an endpoint package lookup key finds a product set but the normalized product has another release, architecture, source/binary scope, version, or parent context
-- **WHEN** matching adjudicates that VEX statement
-- **THEN** the prefilter hit SHALL NOT be treated as an exact in-scope assertion
-- **AND** missing scope required for a negative decision SHALL remain candidate or unknown rather than suppressing the package
-
-#### Scenario: Generic evidence without distro assertion remains candidate
-
-- **GIVEN** a distro-managed package matches generic CPE or vendor/product evidence
-- **AND** no fresh trusted exact distro assertion applies
-- **WHEN** matching runs
-- **THEN** the package/CVE SHALL remain an unverified candidate
-- **AND** it SHALL NOT be presented as vendor-confirmed affected
-
-#### Scenario: Equal-authority assertions conflict
-
-- **GIVEN** two fresh equally specific trusted assertions produce contradictory dispositions for the same package/CVE scope
-- **WHEN** matching runs
-- **THEN** the assessment SHALL remain candidate with a conflict reason
-- **AND** the matcher SHALL NOT choose a winner by load order or provider name
-
-#### Scenario: KEV enriches but does not establish applicability
-
-- **GIVEN** a CVE is in KEV or has EPSS, exploit, CVSS, or priority metadata
-- **WHEN** its package applicability is candidate, fixed, not affected, or unknown
-- **THEN** that metadata SHALL NOT promote the assessment to confirmed affected
-- **AND** KEV priority SHALL apply only after independent applicability confirmation
 
 ### Requirement: Endpoint Vulnerability Assessment Separates Disposition From Lifecycle
 
@@ -173,43 +97,114 @@ SHALL remain mutable and SHALL NOT define lifecycle identity.
 
 ### Requirement: Completed Reconciliation Drives Match Lifecycle
 
-The matcher SHALL reconcile assessment transitions only after a complete match
-run against complete current feed generations. Stable logical identity and
-first-seen history SHALL survive candidate, confirmed, resolved, and reactivated
-transitions.
+Core SHALL change assessments only from a complete answer of the vulnerability
+service or from a newer scan. Stable logical identity and first-seen history SHALL
+survive candidate, confirmed, resolved, and reactivated transitions. An assessment
+SHALL NOT resolve because the service did not answer or could not judge the
+package.
 
 #### Scenario: Candidate becomes confirmed
 
 - **GIVEN** an active candidate exists for a current package/CVE
-- **AND** a fresh exact affected assertion becomes current
-- **WHEN** matching completes
+- **WHEN** a newer answer reports the package as affected
 - **THEN** the assessment SHALL transition to active confirmed affected
-- **AND** it SHALL retain its first-seen history and record the transition authority and generation
+- **AND** it SHALL retain its first-seen history
 
 #### Scenario: Package removal or fixed upgrade resolves
 
 - **GIVEN** an active assessment exists
-- **WHEN** a complete newer inventory removes the package or changes it outside the affected native-version scope
+- **WHEN** a complete newer scan no longer contains the package, or the service judged the new version and reports no finding
 - **THEN** the assessment SHALL resolve
 - **AND** findings and risk SHALL converge without an agent-side vulnerability scan
 
-#### Scenario: Environmental mismatch resolves generic match
+#### Scenario: Service does not answer
 
-- **GIVEN** an existing active generic match relied on an NVD configuration whose required environment is now known to be false
-- **WHEN** a complete matcher run evaluates that evidence
-- **THEN** the match SHALL cease to be active confirmed affected
-- **AND** the environmental mismatch SHALL be recorded as the transition reason
+- **GIVEN** active assessments exist
+- **WHEN** the service is not reachable, refuses the key, or the subscription ended
+- **THEN** the assessments of package versions that are still installed SHALL stay
 
-#### Scenario: Failed feed run cannot resolve by omission
+#### Scenario: Version replaced while no answer can be expected
 
-- **GIVEN** active assessments exist and a feed run fails or loads only a partial generation
-- **WHEN** the matcher or feed finalizer handles the failure
-- **THEN** no assessment SHALL resolve solely because evidence was absent from that run
-- **AND** the last complete generation SHALL remain available with its freshness state
+- **GIVEN** an active assessment exists for an installed package version
+- **AND** no vulnerability service is configured, or the subscription ended
+- **WHEN** a newer scan reports another version of the package in place of the assessed one
+- **THEN** the assessment SHALL resolve with the reason `package_version_replaced`
+- **AND** pages that show vulnerabilities SHALL still say that the packages are not checked or that the results are no longer updated
+
+#### Scenario: Package could not be judged
+
+- **GIVEN** an active assessment exists
+- **WHEN** the service answers that it could not judge the package, or that its data for this kind of package is incomplete
+- **THEN** the assessment SHALL stay active and be marked as unconfirmed
 
 #### Scenario: Reactivation preserves logical history
 
-- **GIVEN** a resolved package/CVE assessment becomes applicable again after package downgrade, reinstall, or new authoritative evidence
-- **WHEN** matching completes
+- **GIVEN** a resolved package/CVE assessment
+- **WHEN** the service reports the finding again
 - **THEN** the same logical assessment SHALL reactivate without duplicating an active finding
-- **AND** first-seen history and the new transition evidence SHALL be retained
+- **AND** first-seen history SHALL be retained
+
+### Requirement: Installed Packages Are Checked By A Vulnerability Service
+
+Core SHALL ask the configured vulnerability service about every distinct
+combination of package set and platform of the current scans, and SHALL store the
+answer. It SHALL ask again when the service reports a newer data version. It SHALL
+NOT ask about the same combination twice for the same data version. Requests SHALL
+have deadlines and a bounded number of retries, and a failed check SHALL be
+repeated without operator action and SHALL NOT hold up other checks.
+
+#### Scenario: Hosts with the same packages
+
+- **GIVEN** two hosts have the same packages and platform
+- **WHEN** the checks run
+- **THEN** the service SHALL be asked once
+- **AND** both hosts SHALL get the assessments of the answer
+
+#### Scenario: New data
+
+- **GIVEN** a package set was checked
+- **WHEN** the service reports another data version
+- **THEN** the package set SHALL be checked again
+- **AND** assessments that the service no longer reports SHALL resolve
+
+#### Scenario: One question fails
+
+- **GIVEN** the service refuses the question about one package set
+- **WHEN** the checks run
+- **THEN** the other package sets SHALL be checked
+- **AND** the refused question SHALL be repeated later
+
+### Requirement: Vulnerability Checks Send No Identifying Data
+
+A request to the vulnerability service SHALL contain only the platform and the
+kind, name, version, architecture, source package and package URL of packages. It
+SHALL NOT contain host names, addresses, device or agent ids, users or file paths.
+
+#### Scenario: Package URL with a local qualifier
+
+- **GIVEN** a package URL has a qualifier that names a local path or download address
+- **WHEN** the request is built
+- **THEN** the request SHALL NOT contain that qualifier
+
+### Requirement: The Vulnerability Service Key Is A Stored Credential
+
+The settings of the vulnerability service SHALL refer to a credential in
+`platform.network_credential_secrets`. The credential SHALL list the settings as
+its user and SHALL NOT be deletable while they refer to it. Reading the settings
+SHALL require `settings.integrations.manage`. Changing the address or the key
+SHALL require `settings.credentials.manage` in addition, because both decide
+where a stored key is sent.
+
+#### Scenario: Change without the permission to manage credentials
+
+- **GIVEN** a user has `settings.integrations.manage` and not `settings.credentials.manage`
+- **WHEN** the user tries to change the address or the key
+- **THEN** the change SHALL be refused and the settings SHALL stay as they are
+- **AND** the settings page SHALL show the address, whether a key is set and the state of the service, without a form
+
+#### Scenario: Delete the key in use
+
+- **GIVEN** the settings refer to a credential
+- **WHEN** an operator deletes that credential
+- **THEN** the deletion SHALL be refused
+- **AND** the usage of the credential SHALL name the vulnerability service

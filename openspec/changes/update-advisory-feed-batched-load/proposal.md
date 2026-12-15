@@ -1,5 +1,10 @@
 # Change: Commit advisory feed loads in bounded batches
 
+> **Superseded:** Tasks 1.1-2.9 were implemented on staging and later retired
+> when core moved to the vulnerability service (`use-vulnerability-service`,
+> PR #7434). Its `MODIFIED` delta against the removed `Ubuntu Normalization Is
+> Content Addressed And Capacity Bounded` requirement has been dropped.
+
 ## Why
 
 `Loader.load_and_finalize/2` ran a whole feed run in one transaction. A first

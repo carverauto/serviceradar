@@ -105,7 +105,13 @@ Verdicts are computed for a package when
   through the hosts.
 
 The rules that decide are those of the present adjudicator and of
-`add-distribution-security-data`.
+`add-distribution-security-data`. With `add-vulnerability-data-download` the
+verdicts come from its downloaded catalog, matched once per distinct package
+version in its NIF.
+
+Note on D2: the sets stay in CNPG with GIN as the source of truth. The in-memory
+roaring index of `add-endpoint-sbom-inventory` section 8 is built on top of them by
+`add-vulnerability-data-download`; it is not a database table.
 
 ### D5. What still depends on the host
 
