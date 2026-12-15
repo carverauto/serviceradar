@@ -245,6 +245,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
     ]
 
     assignments = [
+      %{
+        agent_uid: "legacy",
+        addon_package: %{config_schema: %{}},
+        params: %{"seasonal_baselines" => %{"obsolete" => %{}}}
+      },
       %{agent_uid: "agent-a", params: %{"metric_feed" => %{"sources" => ["snmp"]}}},
       %{agent_uid: "agent-z", params: %{"metric_feed" => %{"sources" => ["snmp"]}}}
     ]
@@ -268,14 +273,16 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
                assignments_loader: fn _profiles, _actor -> {:ok, assignments} end,
                assignment_updater: assignment_updater,
                polling_agents_resolver: fn device_uid, _agent_uids, _actor ->
-                 if device_uid == "sr:router-1", do: ["agent-a"], else: []
+                 if device_uid == "sr:router-1", do: ["agent-a", "legacy"], else: []
                end,
                heartbeat_recorder: fn _metadata -> :ok end
              )
 
     assert summary.global_series == 0
-    assert summary.scoped_agents == 1
-    assert summary.assignments_updated == 2
+    assert summary.scoped_agents == 2
+    assert summary.assignments_updated == 3
+    assert_received {:assignment_updated, "legacy", legacy}
+    assert legacy["seasonal_baselines"] == %{}
 
     assert_received {:profile_updated, %{"seasonal_baselines" => %{}}}
 
