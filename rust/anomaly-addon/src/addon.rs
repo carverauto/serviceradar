@@ -7,7 +7,7 @@
 //! (`metric-feed:v1`), runs the shared detector per series, and emits anomaly
 //! verdicts upstream over the native telemetry stream (`native-telemetry:v1`).
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 
 use addon_sdk::pb::{MetricFeedAck, TelemetryBatch};
 use addon_sdk::{
@@ -40,6 +40,7 @@ pub struct AnomalyAddon {
     pub(crate) verdict_tx: broadcast::Sender<TelemetryBatch>,
     pub(crate) telemetry_drops: Arc<NativeTelemetryDropCounters>,
     pub(crate) scoring_health: Arc<Mutex<ScoringHealth>>,
+    initial_restore: Once,
     /// Resolved at `configure`; read when a feed stream opens.
     checkpoint: Arc<Mutex<CheckpointSettings>>,
     /// The metric feed is single-owner: reconnecting replaces the prior scorer.
@@ -60,6 +61,7 @@ impl AnomalyAddon {
             verdict_tx,
             telemetry_drops: Arc::new(NativeTelemetryDropCounters::default()),
             scoring_health: Arc::new(Mutex::new(ScoringHealth::default())),
+            initial_restore: Once::new(),
             checkpoint: Arc::new(Mutex::new(CheckpointSettings::default())),
             feed_task: Mutex::new(None),
         }
@@ -192,11 +194,13 @@ impl Addon for AnomalyAddon {
         }
         lock_scoring_health(&self.scoring_health).set_stale_after_ns(scoring_stale_after_ns);
 
-        // Re-warm from the on-disk checkpoint before scoring resumes, so a
-        // restart does not storm false positives while windows refill.
-        if let Some(path) = settings.path.clone() {
-            load_checkpoint(&self.engine, &path, settings.max_age_ns);
-        }
+        // A live configuration change must not rewind the feed. The file may
+        // still contain an open episode that has already cleared in memory.
+        self.initial_restore.call_once(|| {
+            if let Some(path) = settings.path.as_ref() {
+                load_checkpoint(&self.engine, path, settings.max_age_ns);
+            }
+        });
         *lock_checkpoint_settings(&self.checkpoint) = settings;
 
         Ok(ConfigureResult {
