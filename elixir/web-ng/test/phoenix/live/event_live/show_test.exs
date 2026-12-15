@@ -212,7 +212,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     assert html =~ "ifIndex 4"
     assert html =~ "ifHCInOctets"
     assert html =~ "Metric context"
-    assert html =~ "Vertical marker is this event time"
+    assert html =~ "The dashed line marks when ServiceRadar recorded this event."
 
     assert has_element?(lv, "a[href='#{~p"/devices/#{@device_uid}"}']", "View device")
     assert has_element?(lv, "a[href='#{~p"/devices/#{@device_uid}?tab=interfaces"}']", "Interfaces")
@@ -226,6 +226,16 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     refute html_after =~ "Failed to load metric context"
     assert html_after =~ "event-anomaly-metric-0"
     assert html_after =~ ~s(data-timezone="America/Chicago")
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a host network event charts only the identified interface rate", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/events/network-test")
+    html = render_async(view, 5000)
+    assert html =~ "event-anomaly-metric-0"
+    assert html =~ "Outbound traffic"
+    assert html =~ "B/s"
+    refute html =~ "SNMP metrics for interface"
   end
 
   describe "Create alert rule from event details" do
@@ -558,6 +568,37 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     @impl true
     def query(query, _opts) when is_binary(query) do
       cond do
+        String.contains?(query, "in:events") and String.contains?(query, "network-test") ->
+          finding = %{
+            "type" => "anomaly",
+            "device_id" => "node.example",
+            "if_index" => 8,
+            "metric_name" => "network.bytes_sent",
+            "metric_class" => "sysmon.network"
+          }
+
+          row = %{
+            "id" => "network-test",
+            "message" => "Network change",
+            "time" => "2025-01-01T03:27:00Z",
+            "metadata" => %{"detection_finding" => finding}
+          }
+
+          {:ok, %{"results" => [row]}}
+
+        String.starts_with?(query, ~s|in:devices hostname:"node.example"|) ->
+          {:ok, %{"results" => [%{"uid" => "sr:example-network"}]}}
+
+        String.contains?(query, ~s|device_id:"sr:example-network" if_index:8 time:[|) and
+            String.contains?(query, "bucket:1m agg:rate") ->
+          {:ok,
+           %{
+             "results" => [
+               %{"timestamp" => "2025-01-01T03:26:00Z", "value" => 820.0},
+               %{"timestamp" => "2025-01-01T03:27:00Z", "value" => 155.0}
+             ]
+           }}
+
         String.contains?(query, "in:logs") ->
           {:ok, %{"results" => [], "pagination" => %{}, "error" => nil}}
 

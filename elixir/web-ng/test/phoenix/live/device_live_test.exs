@@ -1969,18 +1969,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
     assert html =~ "Anomaly &amp; Capacity"
     assert html =~ "Open · cpu.usage_percent · spike"
-    assert html =~ "breach confirmed after 5/5 consecutive anomalous slots"
+    assert html =~ "5 readings in a row were outside the expected range."
     assert html =~ "cpu.usage_percent"
     assert html =~ "eth0 / ifIndex 2"
     assert html =~ "value 97.40"
-    assert html =~ "peak score 4.80"
+    refute html =~ "peak score 4.80"
     refute html =~ "Agent-only synthetic breach"
     assert html =~ "Filesystem /"
     assert html =~ "threshold 95.00%"
     assert html =~ "headroom 22.50%"
     assert html =~ "open_anomaly_capacity_detail"
-    assert html =~ "device service_radar_device_uid=#{uid}"
-    assert html =~ "device resource_id=#{uid}"
+    refute html =~ "device service_radar_device_uid=#{uid}"
+    refute html =~ "device resource_id=#{uid}"
     capacity_queries = Enum.filter(queries, &String.starts_with?(&1, "in:capacity_forecasts"))
     assert Enum.any?(capacity_queries, &String.contains?(&1, ~s|resource_id:"#{uid}"|))
     refute Enum.any?(capacity_queries, &String.contains?(&1, ~s|resource_id:"#{agent_id}"|))

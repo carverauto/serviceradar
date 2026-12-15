@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
 
   alias ServiceRadar.Observability.AnomalyEpisode
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
+  alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
@@ -31,6 +32,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
      |> assign(:loading?, connected?(socket))
      |> assign(:overview, empty_overview(:loading))
      |> assign(:capacity_query, @capacity_query)
+     |> assign(:sections, [])
      |> assign(:selected_capacity, nil)
      |> assign(:limit, @srql_default_limit)
      |> SRQLPage.init("capacity_forecasts", default_limit: @srql_default_limit)}
@@ -73,13 +75,34 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
 
   @impl true
   def handle_event("open_capacity_row", %{"index" => index}, socket) do
-    row = Enum.at(socket.assigns.overview.capacity_rows, parse_index(index))
+    overview = socket.assigns.overview
 
-    {:noreply, assign(socket, :selected_capacity, row)}
+    with i when i >= 0 <- parse_index(index), %{} = row <- Enum.at(overview.capacity_rows, i) do
+      sections = AnomalyCapacityData.forecast_history(srql_module(), row, socket.assigns.current_scope)
+
+      {:noreply, assign(socket, selected_capacity: row, sections: sections)}
+    else
+      _ -> {:noreply, socket}
+    end
   end
 
-  def handle_event("close_capacity_row", _params, socket) do
-    {:noreply, assign(socket, :selected_capacity, nil)}
+  def handle_event("close_anomaly_capacity_detail", _params, socket) do
+    {:noreply, assign(socket, selected_capacity: nil, sections: [])}
+  end
+
+  def handle_event("findings_page", %{"direction" => direction}, socket) do
+    page = socket.assigns.overview.findings
+
+    case page_cursors(page, direction) do
+      [cursor | _] = cursors ->
+        case findings_page(socket.assigns.current_scope, cursor, cursors) do
+          {:ok, updated} -> {:noreply, update(socket, :overview, &%{&1 | findings: updated})}
+          _ -> {:noreply, put_flash(socket, :error, "Could not load this page of findings.")}
+        end
+
+      _ ->
+        {:noreply, socket}
+    end
   end
 
   def handle_event("srql_change", params, socket) do
@@ -154,7 +177,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
           <.health_stat
             label="At-risk capacity"
             value={@overview.capacity_count}
-            detail="Projected capacity rows"
+            detail="Resources at or approaching a warning level"
             href={~p"/observability/health?#{%{q: @overview.capacity_query}}"}
             tone="error"
           />
@@ -173,13 +196,13 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
           timezone={@current_scope.user.timezone || "Etc/UTC"}
         />
 
-        <section class="grid gap-5 xl:grid-cols-[1.2fr_0.8fr]">
+        <section class="grid gap-5 min-w-0 grid-cols-1">
           <div class="rounded-lg border border-sr-line bg-sr-surface">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-sr-line px-5 py-4">
               <div>
                 <h2 class="text-base font-semibold">Capacity Runway</h2>
                 <p class="text-xs text-sr-muted">
-                  Latest decisions ordered by estimated threshold crossing.
+                  Select a resource to see how usage has changed and when it could reach the warning level.
                 </p>
               </div>
               <.ui_button
@@ -191,63 +214,44 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
               </.ui_button>
             </div>
 
-            <div class="border-b border-sr-line bg-sr-subtle/20 px-5 py-2">
-              <code class="block truncate font-mono text-[11px] text-sr-muted" title={@capacity_query}>
-                {@capacity_query}
-              </code>
-            </div>
-
-            <div class="sr-ui-table-shell">
-              <table class={ui_table_class(size: "sm")}>
-                <thead>
-                  <tr>
-                    <th>Resource</th>
-                    <th>Metric</th>
-                    <th>Status</th>
-                    <th>Current</th>
-                    <th>Projected</th>
-                    <th>Threshold crossing</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr :if={@overview.capacity_rows == []}>
-                    <td colspan="6" class="py-8 text-center text-sr-muted">
-                      No projected capacity risks found.
-                    </td>
-                  </tr>
-                  <tr
-                    :for={{row, index} <- Enum.with_index(@overview.capacity_rows)}
-                    id={"capacity-row-#{index}"}
-                    phx-click="open_capacity_row"
-                    phx-value-index={index}
-                    class="cursor-pointer transition-colors hover:bg-sr-subtle/60"
-                  >
-                    <td class="max-w-64 truncate font-medium text-sr-ink" title={resource_label(row)}>
-                      {resource_label(row)}
-                    </td>
-                    <td class="font-mono text-xs">{value(row, "metric_name") || "unknown"}</td>
-                    <td>
-                      <.ui_badge size="sm" variant={status_badge_variant(value(row, "status"))}>
-                        {capacity_status(row)}
-                      </.ui_badge>
-                    </td>
-                    <td class="font-mono text-xs tabular-nums">
-                      {format_number(value(row, "current_value"))}
-                    </td>
-                    <td class="font-mono text-xs tabular-nums">
-                      {format_number(value(row, "projected_value"))}
-                    </td>
-                    <td class="whitespace-nowrap font-mono text-xs">
-                      <.user_time
-                        id={"observability-capacity-#{capacity_time_key(row, index)}-projected-exhaustion-at"}
-                        value={value(row, "projected_exhaustion_at")}
-                        timezone={@current_scope.user.timezone || "Etc/UTC"}
-                        style={:compact}
-                      />
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+            <div class="divide-y divide-sr-line">
+              <p :if={@overview.capacity_rows == []} class="p-5 text-sm text-sr-muted">
+                No projected capacity risks found.
+              </p>
+              <button
+                :for={{row, index} <- Enum.with_index(@overview.capacity_rows)}
+                id={"capacity-row-#{index}"}
+                type="button"
+                phx-click="open_capacity_row"
+                phx-value-index={index}
+                class="grid w-full min-w-0 grid-cols-2 items-center gap-3 px-5 py-4 text-left text-sm hover:bg-sr-subtle/60 md:grid-cols-5"
+              >
+                <span class="col-span-2 min-w-0 [overflow-wrap:anywhere]">
+                  <strong class="block">{resource_label(row)}</strong>
+                  <span class="text-xs text-sr-muted">{metric_label(row)}</span>
+                </span>
+                <span><span class="block text-xs text-sr-muted">Usage</span>{AnomalyCapacityComponents.format_metric_value(
+                  row["current_value"],
+                  row
+                )}</span>
+                <span><span class="block text-xs text-sr-muted">Warning level</span>{AnomalyCapacityComponents.format_metric_value(
+                  row["exhaustion_threshold"],
+                  row
+                )}</span>
+                <span class="col-span-2 md:col-span-1">
+                  <%= if capacity_status(row) == "Threshold reached" do %>
+                    <.ui_badge size="sm" variant="warning">Threshold reached</.ui_badge>
+                  <% else %>
+                    <span class="block text-xs text-sr-muted">Projected warning date</span>
+                    <.user_time
+                      id={"observability-capacity-#{capacity_time_key(row, index)}-projected-exhaustion-at"}
+                      value={value(row, "projected_exhaustion_at")}
+                      timezone={@current_scope.user.timezone || "Etc/UTC"}
+                      style={:compact}
+                    />
+                  <% end %>
+                </span>
+              </button>
             </div>
 
             <div
@@ -255,28 +259,6 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
               class="border-t border-sr-line px-5 py-3 text-xs text-sr-muted"
             >
               {capacity_skipped_summary(@overview.capacity_skipped)}
-            </div>
-          </div>
-
-          <div class="space-y-3">
-            <div class="rounded-lg border border-sr-line bg-sr-surface px-5 py-4">
-              <h2 class="text-base font-semibold">Worst Forecasts</h2>
-              <p class="text-xs text-sr-muted">
-                Current to projected movement for the nearest-risk resources.
-              </p>
-            </div>
-
-            <.forecast_card
-              :for={{row, index} <- Enum.with_index(Enum.take(@overview.capacity_rows, 4))}
-              row={row}
-              index={index}
-              timezone={@current_scope.user.timezone || "Etc/UTC"}
-            />
-            <div
-              :if={@overview.capacity_rows == []}
-              class="rounded-lg border border-sr-line bg-sr-surface p-5 text-sm text-sr-muted"
-            >
-              No forecast rows to visualize yet.
             </div>
           </div>
         </section>
@@ -306,18 +288,18 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
           </div>
 
           <div class="divide-y divide-sr-line">
-            <div :if={@overview.anomaly_rows == []} class="p-6 text-sm text-sr-muted">
+            <div :if={@overview.findings.rows == []} class="p-6 text-sm text-sr-muted">
               No anomaly findings found in the last 24 hours.
             </div>
             <.link
-              :for={{row, index} <- Enum.with_index(@overview.anomaly_rows)}
+              :for={{row, index} <- Enum.with_index(@overview.findings.rows)}
               navigate={anomaly_event_href(row)}
               class="block px-5 py-4 transition-colors hover:bg-sr-subtle/50"
             >
               <div class="flex flex-wrap items-start justify-between gap-3">
                 <div class="min-w-0">
                   <div class="truncate text-sm font-semibold text-sr-ink">
-                    {finding_title(row)}
+                    {AnomalyCapacityComponents.plain_reason(finding_title(row))}
                   </div>
                   <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-sr-muted">
                     <span>
@@ -338,14 +320,50 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
               </div>
             </.link>
           </div>
+          <div class="flex flex-wrap items-center justify-end gap-3 border-t border-sr-line px-5 py-3 text-sm">
+            <.ui_button
+              id="findings-prev"
+              size="sm"
+              variant="outline"
+              disabled={length(@overview.findings.cursors) == 1}
+              phx-click="findings_page"
+              phx-value-direction="prev"
+            >Previous</.ui_button>
+            Page {length(@overview.findings.cursors)}
+            <.ui_button
+              id="findings-next"
+              size="sm"
+              variant="outline"
+              disabled={!@overview.findings.next}
+              phx-click="findings_page"
+              phx-value-direction="next"
+            >Next</.ui_button>
+          </div>
         </section>
       </div>
 
-      <.capacity_detail_modal
+      <AnomalyCapacityComponents.anomaly_capacity_detail_modal
         :if={is_map(@selected_capacity)}
-        row={@selected_capacity}
+        detail={%{kind: "capacity", row: @selected_capacity}}
+        metric_sections={@sections}
         timezone={@current_scope.user.timezone || "Etc/UTC"}
-      />
+      >
+        <:actions>
+          <div class="mt-4 flex flex-wrap gap-2">
+            <.ui_button
+              :if={capacity_device_uid(@selected_capacity)}
+              navigate={~p"/devices/#{capacity_device_uid(@selected_capacity)}"}
+              size="sm"
+              variant="outline"
+            >View device</.ui_button>
+            <.ui_button
+              navigate={~p"/observability/health?#{%{q: capacity_row_query(@selected_capacity)}}"}
+              size="sm"
+              variant="outline"
+            >Filter runway</.ui_button>
+          </div>
+        </:actions>
+      </AnomalyCapacityComponents.anomaly_capacity_detail_modal>
     </Layouts.app>
     """
   end
@@ -366,220 +384,6 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
       <div class={["mt-2 text-3xl font-semibold", stat_tone_class(@tone)]}>{@value}</div>
       <div class="mt-1 text-xs text-sr-muted">{@detail}</div>
     </.link>
-    """
-  end
-
-  attr :row, :map, required: true
-  attr :index, :integer, default: 0
-  attr :timezone, :string, required: true
-
-  defp forecast_card(assigns) do
-    current = number_value(assigns.row, "current_value")
-    projected = number_value(assigns.row, "projected_value")
-    threshold = number_value(assigns.row, "exhaustion_threshold")
-    scale = Enum.max([current || 0.0, projected || 0.0, threshold || 0.0, 1.0])
-
-    assigns =
-      assigns
-      |> assign(:current, current)
-      |> assign(:projected, projected)
-      |> assign(:threshold, threshold)
-      |> assign(:current_width, percent_width(current, scale))
-      |> assign(:projected_width, percent_width(projected, scale))
-      |> assign(:threshold_width, percent_width(threshold, scale))
-
-    ~H"""
-    <button
-      type="button"
-      phx-click="open_capacity_row"
-      phx-value-index={@index}
-      class="w-full rounded-lg border border-sr-line bg-sr-surface p-4 text-left transition-colors hover:border-sr-brand/40 hover:bg-sr-subtle/30"
-    >
-      <div class="flex items-start justify-between gap-3">
-        <div class="min-w-0">
-          <div class="truncate text-sm font-semibold text-sr-ink">{resource_label(@row)}</div>
-          <div class="mt-1 text-xs text-sr-muted">
-            {value(@row, "metric_name") || "metric"}
-          </div>
-        </div>
-        <.ui_badge size="sm" variant={status_badge_variant(value(@row, "status"))}>
-          {capacity_status(@row)}
-        </.ui_badge>
-      </div>
-
-      <div class="mt-4 space-y-2">
-        <.forecast_bar label="Current" value={@current} width={@current_width} class="bg-sky-400" />
-        <.forecast_bar
-          label="Projected"
-          value={@projected}
-          width={@projected_width}
-          class="bg-amber-400"
-        />
-        <.forecast_bar
-          label="Threshold"
-          value={@threshold}
-          width={@threshold_width}
-          class="bg-rose-400"
-        />
-      </div>
-
-      <div class="mt-3 text-xs text-sr-muted">
-        Threshold crossing
-        <.user_time
-          id={"observability-forecast-#{capacity_time_key(@row, @index)}-projected-exhaustion-at"}
-          value={value(@row, "projected_exhaustion_at")}
-          timezone={@timezone}
-          style={:compact}
-        />
-      </div>
-    </button>
-    """
-  end
-
-  attr :row, :map, required: true
-  attr :timezone, :string, required: true
-
-  defp capacity_detail_modal(assigns) do
-    device_uid = capacity_device_uid(assigns.row)
-
-    assigns =
-      assigns
-      |> assign(:device_uid, device_uid)
-      |> assign(:resource, resource_label(assigns.row))
-
-    ~H"""
-    <dialog
-      id="capacity-forecast-detail-modal"
-      class="sr-ui-modal sr-ui-modal-open"
-      phx-hook="DialogTopLayer"
-      data-cancel="close_capacity_row"
-    >
-      <div class="sr-ui-modal-box sr-ui-modal-box-lg">
-        <div class="flex items-start justify-between gap-4 border-b border-sr-line pb-4">
-          <div class="min-w-0">
-            <h2 class="text-lg font-semibold tracking-tight text-sr-ink">Capacity forecast</h2>
-            <div class="mt-1 truncate text-sm text-sr-muted" title={@resource}>{@resource}</div>
-          </div>
-          <.ui_icon_button
-            type="button"
-            phx-click="close_capacity_row"
-            aria-label="Close"
-            size="sm"
-            variant="ghost"
-          >
-            <.icon name="hero-x-mark" class="size-5" />
-          </.ui_icon_button>
-        </div>
-
-        <AnomalyCapacityComponents.runway
-          row={@row}
-          timezone={@timezone}
-        />
-
-        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <.capacity_fact label="Resource" value={@resource} mono />
-          <.capacity_fact label="Metric" value={value(@row, "metric_name")} mono />
-          <.capacity_fact label="Status" value={capacity_status(@row)} />
-          <.capacity_fact label="Current" value={format_number(value(@row, "current_value"))} mono />
-          <.capacity_fact
-            label="Projected"
-            value={format_number(value(@row, "projected_value"))}
-            mono
-          />
-          <.capacity_fact
-            label="Threshold"
-            value={format_number(value(@row, "exhaustion_threshold"))}
-            mono
-          />
-          <.capacity_fact label="Threshold crossing" mono>
-            <.user_time
-              id={"observability-capacity-detail-#{capacity_time_key(@row, 0)}-projected-exhaustion-at"}
-              value={value(@row, "projected_exhaustion_at")}
-              timezone={@timezone}
-              style={:compact}
-            />
-          </.capacity_fact>
-          <.capacity_fact label="Unit" value={capacity_value_unit(@row)} mono />
-          <.capacity_fact label="Resource key" value={value(@row, "resource_key")} mono />
-          <.capacity_fact label="Resource ID" value={value(@row, "resource_id")} mono />
-          <.capacity_fact label="Skip reason" value={value(@row, "skip_reason")} />
-          <.capacity_fact label="Forecasted at" mono>
-            <.user_time
-              id={"observability-capacity-detail-#{capacity_time_key(@row, 0)}-forecasted-at"}
-              value={value(@row, "forecasted_at")}
-              timezone={@timezone}
-              style={:compact}
-            />
-          </.capacity_fact>
-        </div>
-
-        <div class="sr-ui-modal-action">
-          <.ui_button
-            :if={is_binary(@device_uid)}
-            navigate={~p"/devices/#{@device_uid}"}
-            size="sm"
-            variant="outline"
-          >
-            View device
-          </.ui_button>
-          <.ui_button
-            navigate={~p"/observability/health?#{%{q: capacity_row_query(@row)}}"}
-            size="sm"
-            variant="outline"
-          >
-            Filter runway
-          </.ui_button>
-          <.ui_button type="button" phx-click="close_capacity_row" size="sm" variant="ghost">
-            Close
-          </.ui_button>
-        </div>
-      </div>
-    </dialog>
-    """
-  end
-
-  attr :label, :string, required: true
-  attr :value, :any, default: nil
-  attr :mono, :boolean, default: false
-  slot :inner_block
-
-  defp capacity_fact(assigns) do
-    ~H"""
-    <div
-      :if={@inner_block != [] or not blank_capacity?(@value)}
-      class="min-w-0 rounded-lg border border-sr-line bg-sr-subtle/30 p-3"
-    >
-      <div class="text-[10px] font-medium uppercase tracking-wider text-sr-muted">{@label}</div>
-      <div class={[
-        "mt-1 break-all text-sm text-sr-ink",
-        @mono && "font-mono text-[13px]"
-      ]}>
-        <%= if @inner_block != [] do %>
-          {render_slot(@inner_block)}
-        <% else %>
-          {@value}
-        <% end %>
-      </div>
-    </div>
-    """
-  end
-
-  attr :label, :string, required: true
-  attr :value, :float, default: nil
-  attr :width, :string, required: true
-  attr :class, :string, required: true
-
-  defp forecast_bar(assigns) do
-    ~H"""
-    <div>
-      <div class="mb-1 flex items-center justify-between gap-3 text-xs">
-        <span class="text-sr-muted">{@label}</span>
-        <span class="font-mono">{format_number(@value)}</span>
-      </div>
-      <div class="h-2 rounded-full bg-sr-subtle">
-        <div class={["h-2 rounded-full", @class]} style={"width: #{@width};"} />
-      </div>
-    </div>
     """
   end
 
@@ -671,14 +475,14 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
     capacity_rows = if capacity_query == @capacity_query, do: Enum.take(valid, @capacity_visible_rows), else: valid
     capacity_skipped = summarize_skipped_series(skipped)
 
-    anomaly_result =
-      if summary.anomaly_count > 0 do
-        query_rows(@anomaly_query, scope)
-      else
-        {:ok, []}
+    anomaly_result = if summary.anomaly_count > 0, do: findings_page(scope, nil, [nil]), else: {:ok, empty_findings()}
+
+    findings =
+      case anomaly_result do
+        {:ok, page} -> page
+        _ -> empty_findings()
       end
 
-    anomaly_rows = result_rows(anomaly_result)
     status = overview_status([summary_result, capacity_result, anomaly_result])
 
     %{
@@ -686,9 +490,9 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
       anomaly_query: @anomaly_query,
       health_query: @health_query,
       capacity_query: capacity_query,
-      anomaly_rows: anomaly_rows,
+      findings: findings,
       health_rows: [],
-      capacity_rows: capacity_rows,
+      capacity_rows: named_resources(capacity_rows, scope),
       capacity_skipped: capacity_skipped,
       anomaly_count: summary.anomaly_count,
       health_count: summary.health_count,
@@ -696,6 +500,44 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
       capacity_count: length(valid)
     }
   end
+
+  defp empty_findings, do: %{rows: [], next: nil, cursors: [nil]}
+
+  defp page_cursors(%{cursors: [_, previous | rest]}, "prev"), do: [previous | rest]
+  defp page_cursors(%{next: next, cursors: cursors}, "next") when is_binary(next) and next != "", do: [next | cursors]
+  defp page_cursors(_, _), do: []
+
+  defp findings_page(scope, cursor, cursors) do
+    with {:ok, response} <- srql_module().query(@anomaly_query, %{scope: scope, cursor: cursor, limit: 25}) do
+      {:ok, %{rows: rows(response), next: get_in(response, ["pagination", "next_cursor"]), cursors: cursors}}
+    end
+  end
+
+  defp named_resources(rows, scope) do
+    names =
+      rows
+      |> Enum.map(&capacity_device_uid/1)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> Enum.chunk_every(100)
+      |> Enum.reduce(%{}, fn ids, acc -> Map.merge(acc, AnomalyCapacityData.device_names(ids, scope)) end)
+
+    Enum.map(rows, fn row ->
+      case capacity_device_uid(row) do
+        nil ->
+          row
+
+        id ->
+          name = names[id] || "Device"
+          label = String.replace_prefix(resource_label(row), id, name)
+          Map.put(row, "resource_label", label)
+      end
+    end)
+  end
+
+  defp metric_label(%{"metric_class" => "disk"}), do: "Disk usage"
+  defp metric_label(%{"metric_class" => "memory"}), do: "Memory usage"
+  defp metric_label(row), do: value(row, "metric_name") || "Usage"
 
   defp query_rows(query, scope) do
     case srql_module().query(query, %{scope: scope}) do
@@ -756,7 +598,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
       anomaly_query: @anomaly_query,
       health_query: @health_query,
       capacity_query: @capacity_query,
-      anomaly_rows: [],
+      findings: empty_findings(),
       health_rows: [],
       capacity_rows: [],
       capacity_skipped: %{count: 0, top_reasons: []},
@@ -978,7 +820,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
   end
 
   defp capacity_device_uid(row) do
-    id = value(row, "resource_id") || value(row, "resource_key")
+    id = value(row, "resource_id")
 
     if is_binary(id) and String.starts_with?(id, "sr:"), do: id
   end
@@ -1009,11 +851,6 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
   end
 
   defp escape_srql(other), do: escape_srql(to_string(other))
-
-  defp blank_capacity?(nil), do: true
-  defp blank_capacity?(""), do: true
-  defp blank_capacity?("-"), do: true
-  defp blank_capacity?(_), do: false
 
   defp finding_title(row) do
     value(row, "finding_title") ||
@@ -1049,25 +886,6 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
     end
   end
 
-  defp percent_width(nil, _scale), do: "0%"
-  defp percent_width(_value, scale) when scale <= 0, do: "0%"
-
-  defp percent_width(value, scale) do
-    percent = value / scale * 100.0
-    "#{min(max(percent, 0.0), 100.0)}%"
-  end
-
-  defp format_number(nil), do: "-"
-
-  defp format_number(value) when is_integer(value), do: Integer.to_string(value)
-
-  defp format_number(value) when is_float(value) do
-    :erlang.float_to_binary(value, decimals: 2)
-  end
-
-  defp format_number(value) when is_binary(value), do: value
-  defp format_number(_value), do: "-"
-
   defp capacity_time_key(row, index) do
     stable_time_key(
       [
@@ -1102,11 +920,6 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
   defp stat_tone_class("error"), do: "text-error"
   defp stat_tone_class("info"), do: "text-info"
   defp stat_tone_class(_tone), do: "text-sr-ink"
-
-  defp status_badge_variant(status) when status in ["at_risk", "exhaustion_projected"], do: "error"
-  defp status_badge_variant("projected"), do: "warning"
-  defp status_badge_variant("skipped"), do: "ghost"
-  defp status_badge_variant(_status), do: "outline"
 
   defp severity_badge_variant(severity) when severity in ["Critical", "critical", "Fatal", "fatal"], do: "error"
 

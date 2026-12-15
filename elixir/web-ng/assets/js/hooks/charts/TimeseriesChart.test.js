@@ -83,6 +83,26 @@ function chartElement(dataset) {
 }
 
 describe("TimeseriesChart hook", () => {
+  it("explains the alert time independently of the nearest measurement", () => {
+    const el = chartElement({points: JSON.stringify([{dt: "2025-04-01T10:00:00Z", v: 123}]), timezone: "Etc/UTC"})
+    const ctx = {el, ...TimeseriesChart}
+    ctx.mounted()
+    const target = {
+      dataset: {markerLabel: "Alert opened", markerTime: "2025-04-01T10:02:00Z"},
+      getBoundingClientRect: () => ({left: 50}),
+    }
+    for (const event of ["mousemove", "focusin", "click"]) {
+      el.svgContainer.listeners[event]({target})
+      expect(el.tooltip.innerHTML).toContain("Alert opened")
+      expect(el.tooltip.innerHTML).toContain("10:02:00")
+      expect(el.tooltip.innerHTML).not.toContain("123")
+      el.svgContainer.listeners.focusout()
+      expect(el.tooltip.classList.contains("hidden")).toBe(true)
+    }
+    ctx.destroyed()
+    expect(el.svgContainer.listeners.focusin).toBeUndefined()
+  })
+
   it("binds hover after LiveView updates an initially empty chart", () => {
     const el = chartElement({ points: "[]", unit: "percent", timezone: "America/Chicago" })
     const ctx = { el, ...TimeseriesChart }

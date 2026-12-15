@@ -2111,6 +2111,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
         latest
 
       opening ->
+        opening = put_in(opening, [:row, "chart_opening"], true)
+
         first =
           socket
           |> detail_sections(opening)
@@ -2136,6 +2138,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   end
 
   defp opening_detail(_), do: nil
+
+  defp detail_sections(socket, %{kind: "capacity", row: %{"metric_class" => class} = row})
+       when class in ["disk", "cpu", "memory"] do
+    AnomalyCapacityData.forecast_history(srql_module(), row, socket.assigns.current_scope)
+  end
 
   defp detail_sections(socket, %{row: %{} = row} = detail) do
     if interface_or_snmp_finding?(row) do
