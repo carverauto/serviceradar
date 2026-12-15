@@ -1424,3 +1424,31 @@ fn sweep_entities_never_expose_compiled_config_or_credentials() {
         }
     }
 }
+
+#[test]
+fn event_episode_uid_restricts_rows_and_counts() {
+    for suffix in ["", " stats:count() as total"] {
+        let plan = plan_for(&format!("in:events episode_uid:example-episode{suffix}"));
+        let (sql, _) = events::to_sql_and_params(&plan).unwrap();
+        assert!(
+            sql.contains("metadata #>> '{service_radar,episode_uid}' = 'example-episode'"),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn alert_event_id_binds_the_trigger_uuid_for_rows_and_groups() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    for suffix in ["", " stats:count() as n by severity"] {
+        let plan = plan_for(&format!("in:alerts event_id:{id}{suffix}"));
+        let (sql, params) = alerts::to_sql_and_params(&plan).unwrap();
+        assert!(sql.contains(r#""alerts"."event_id" = $"#), "{sql}");
+        assert!(
+            params
+                .iter()
+                .any(|p| matches!(p, BindParam::Uuid(v) if v.to_string() == id))
+        );
+    }
+    assert!(alerts::to_sql_and_params(&plan_for("in:alerts event_id:invalid")).is_err());
+}

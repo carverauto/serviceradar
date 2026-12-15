@@ -773,6 +773,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "device_id",
         "source_device_uid",
         "service_radar_device_uid",
+        "episode_uid",
         "host",
         "message",
         "short_message"

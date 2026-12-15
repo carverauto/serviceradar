@@ -1391,6 +1391,11 @@ fn dataset_filter_sql(dataset: Dataset, filter: &Filter) -> Result<Option<String
         ("events", "device_uid_exact") => {
             event_exact_filter_sql(filter, EVENT_DEVICE_UID_EXACT_PATHS, field)?
         }
+        ("events", "episode_uid") => event_exact_filter_sql(
+            filter,
+            &[("metadata", &["service_radar", "episode_uid"])],
+            field,
+        )?,
         ("events", "service_radar_device_uid") => {
             event_exact_filter_sql(filter, EVENT_SERVICE_RADAR_DEVICE_UID_PATHS, field)?
         }
@@ -6985,6 +6990,17 @@ AND milliseconds_diff({home}, start_time) > 0)"
             assert!(!sql.contains("unnest"), "{entity}: {sql}");
             assert!(!sql.contains("LIKE"), "{entity}: {sql}");
         }
+    }
+
+    #[test]
+    fn event_episode_uid_uses_only_the_service_radar_path() {
+        let compiled = translate(
+            &plan("in:events episode_uid:example-episode time:last_1h"),
+            "serviceradar",
+            None,
+        )
+        .unwrap();
+        assert!(compiled.sql.contains("get_json_string(metadata, '$.\"service_radar\".\"episode_uid\"') = 'example-episode'"), "{}", compiled.sql);
     }
 
     #[test]

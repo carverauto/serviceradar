@@ -10,12 +10,17 @@ There is no cross-field `OR`. Do not write `(src_ip:x OR dst_ip:x)`.
 ```
 in:anomaly_episodes status:open detector:drift time:last_7d sort:last_seen_at:desc limit:25
 in:anomaly_transitions episode_uid:"example-episode" sort:observed_at:asc limit:50
+in:events episode_uid:"example-episode" time:last_7d limit:50
+in:alerts event_id:"00000000-0000-4000-8000-000000000001" time:last_7d limit:50
 ```
 
-Use an episode UID from the first query for the second. Compare opening and
+Use the same episode UID for transitions and events. Compare opening and
 clearing evidence. A heartbeat reports continuing state. Missing transition
-history means the original trigger is unknown. Both queries require
-`observability.events.view`.
+history means the original trigger is unknown. Episode and transition queries require
+`observability.events.view`. For each returned event, use its `id` as the
+alert `event_id` with alert read access. Allow for alert delivery delay in the
+time window. This finds direct triggers. A grouped alert may reference only
+one contributing event, so an empty result cannot rule out related alerts.
 
 ## Devices
 

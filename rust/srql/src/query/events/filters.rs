@@ -180,6 +180,14 @@ pub(super) fn apply_filter<'a>(
         "device_uid_exact" => {
             query = apply_device_uid_exact_filter(query, filter)?;
         }
+        "episode_uid" => {
+            query = apply_metadata_exact_filter(
+                query,
+                filter,
+                &["metadata #>> '{service_radar,episode_uid}'"],
+                "episode_uid",
+            )?;
+        }
         "service_radar_device_uid" => {
             query = apply_service_radar_device_uid_filter(query, filter)?;
         }
@@ -863,6 +871,7 @@ pub(super) fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter
         | "uid"
         | "source_device_uid"
         | "device_uid_exact"
+        | "episode_uid"
         | "service_radar_device_uid"
         | "agent_id"
         | "host_id"
