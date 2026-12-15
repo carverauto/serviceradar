@@ -37,6 +37,13 @@ pub(super) fn translate(
             .format("%Y-%m-%d %H:%M:%S")
             .to_string();
         before.push(format!("{time} >= '{start}' AND {time} < '{end}'"));
+        // The view is partitioned by day, not by bucket. Give the planner a
+        // direct range on the partition column even for a one-hour export.
+        if rollup {
+            let first_day = range.start.format("%Y-%m-%d");
+            let last_day = range.end.format("%Y-%m-%d");
+            before.push(format!("day BETWEEN '{first_day}' AND '{last_day}'"));
+        }
         params.extend([
             BindParam::timestamptz(range.start),
             BindParam::timestamptz(range.end),

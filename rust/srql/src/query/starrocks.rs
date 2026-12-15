@@ -3608,6 +3608,7 @@ mod tests {
             let view_sql = translate(&p, "serviceradar", None).unwrap().sql;
             let raw_sql = translate_raw(&p, "serviceradar", None).unwrap().sql;
             assert!(view_sql.contains(&format!("FROM serviceradar.{view}")));
+            assert!(view_sql.contains("day BETWEEN"));
             assert!(!raw_sql.contains(view));
             assert!(raw_sql.contains("FROM serviceradar.timeseries_metrics "));
             for sql in [&view_sql, &raw_sql] {
