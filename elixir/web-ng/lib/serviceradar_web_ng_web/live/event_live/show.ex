@@ -1250,6 +1250,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       event_time = event_time_from_event(event)
 
       base = %{
+        reporting_agent: nested_value(event, ["unmapped", "source_identity", "agent_id"]),
         device_uid: device_uid,
         if_index: if_index,
         metric_name: metric_name,
@@ -1287,7 +1288,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     if String.starts_with?(host, "sr:") do
       ctx
     else
-      query = ~s|in:devices hostname:"#{escape_value(host)}" limit:2|
+      query = ~s|in:devices hostname:"#{escape_value(host)}"#{agent_filter(ctx.reporting_agent)} limit:2|
 
       case srql_module().query(query, %{scope: scope}) do
         {:ok, %{"results" => [%{"uid" => "sr:" <> _ = uid}]}} ->
@@ -1300,6 +1301,9 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   end
 
   defp resolve_network_host(ctx, _scope), do: ctx
+
+  defp agent_filter(agent) when is_binary(agent) and agent != "", do: ~s| agent_id:"#{escape_value(agent)}"|
+  defp agent_filter(_), do: ""
 
   defp anomaly_dimensions(event, finding) when is_map(event) do
     event

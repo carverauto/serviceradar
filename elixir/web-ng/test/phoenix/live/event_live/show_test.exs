@@ -229,7 +229,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
-  test "a host network event charts only the identified interface rate", %{conn: conn} do
+  test "a shared hostname requires the reporting agent to chart the right interface", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/events/network-test")
     html = render_async(view, 5000)
     assert html =~ "event-anomaly-metric-0"
@@ -579,6 +579,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
 
           row = %{
             "id" => "network-test",
+            "unmapped" => %{"source_identity" => %{"agent_id" => "collector-example"}},
             "message" => "Network change",
             "time" => "2025-01-01T03:27:00Z",
             "metadata" => %{"detection_finding" => finding}
@@ -586,8 +587,11 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
 
           {:ok, %{"results" => [row]}}
 
-        String.starts_with?(query, ~s|in:devices hostname:"node.example"|) ->
+        query == ~s|in:devices hostname:"node.example" agent_id:"collector-example" limit:2| ->
           {:ok, %{"results" => [%{"uid" => "sr:example-network"}]}}
+
+        String.starts_with?(query, ~s|in:devices hostname:"node.example"|) ->
+          {:ok, %{"results" => [%{"uid" => "sr:other"}, %{"uid" => "sr:example-network"}]}}
 
         String.contains?(query, ~s|device_id:"sr:example-network" if_index:8 time:[|) and
             String.contains?(query, "bucket:1m agg:rate") ->
