@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
   require Logger
 
   @page_size 20
+  @vulncheck_cvss 2
   @scored_vulnerabilities 50
   @counted_lists [:updates, :no_fix, :possible]
   @lists [:updates, :vulnerabilities, :packages]
@@ -151,7 +152,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
 
         found =
           if vulnerabilities_readable?(scope),
-            do: device_uid |> DeviceSoftware.vulnerabilities(ref, page, @page_size) |> with_epss(),
+            do: device_uid |> DeviceSoftware.vulnerabilities(ref, page, @page_size) |> with_scoring(),
             else: @empty_page
 
         Map.merge(%{list: list, key: key}, found)
@@ -252,13 +253,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
   defp vulnerabilities_page(device_uid, _counts, view) do
     device_uid
     |> DeviceSoftware.device_vulnerabilities(view.pages.vulnerabilities, @page_size)
-    |> with_epss()
+    |> with_scoring()
   end
 
-  # EPSS is not stored with a finding; it is read from the held data when shown.
-  defp with_epss(%{rows: rows} = page) do
-    scores = rows |> Enum.map(& &1.id) |> VulnerabilityService.epss()
-    %{page | rows: Enum.map(rows, &Map.put(&1, :epss_score, Map.get(scores, &1.id)))}
+  # EPSS and the source of the CVSS score are not stored with a finding; they are
+  # read from the held data when shown. A score from VulnCheck NVD++ is attributed
+  # to VulnCheck.
+  defp with_scoring(%{rows: rows} = page) do
+    scoring = rows |> Enum.map(& &1.id) |> VulnerabilityService.scoring()
+    %{page | rows: Enum.map(rows, &put_scoring(&1, Map.get(scoring, &1.id, %{})))}
+  end
+
+  defp put_scoring(row, scoring) do
+    sources =
+      if scoring[:cvss_source] == @vulncheck_cvss,
+        do: Enum.uniq(row.sources ++ ["vulncheck-nvd"]),
+        else: row.sources
+
+    Map.merge(row, %{sources: sources, epss_score: scoring[:epss]})
   end
 
   defp vulnerable_page(device_uid, list, counts, view) do

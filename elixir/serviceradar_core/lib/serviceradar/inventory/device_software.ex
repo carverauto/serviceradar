@@ -351,8 +351,17 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         severity_rank: max(finding.severity_rank),
         score: max(finding.score),
         exploited: fragment("bool_or(?)", finding.exploited),
-        # The catalogs that list a vulnerability are the same for every package.
-        exploited_sources: fragment("(max((?)::text))::jsonb", finding.exploited_sources),
+        exploited_sources:
+          fragment(
+            """
+            (SELECT COALESCE(jsonb_agg(entry ORDER BY entry ->> 'source'), '[]'::jsonb)
+             FROM (SELECT DISTINCT ON (entry ->> 'source') entry
+                   FROM jsonb_array_elements(jsonb_agg(?)) AS lists(list),
+                        jsonb_array_elements(lists.list) AS entries(entry)
+                   ORDER BY entry ->> 'source', entry ->> 'added_on') AS distinct_entries)
+            """,
+            finding.exploited_sources
+          ),
         sources:
           fragment(
             "array_remove(array_agg(DISTINCT ? ORDER BY ?), NULL)",

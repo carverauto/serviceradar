@@ -382,7 +382,8 @@ package from an older scanner, which collects no origin evidence, is judged as a
 distribution package and marked **Origin unknown**.
 
 Exploited vulnerabilities name the catalogs that list them, such as CISA KEV and
-VulnCheck KEV. Data from VulnCheck sources is shown with VulnCheck's logo and a
+VulnCheck KEV. A CVSS score that the data takes from VulnCheck NVD++ is
+attributed to it. Data from VulnCheck sources is shown with VulnCheck's logo and a
 link to vulncheck.com; the logo is part of web-ng, so pages do not contact
 VulnCheck.
 
