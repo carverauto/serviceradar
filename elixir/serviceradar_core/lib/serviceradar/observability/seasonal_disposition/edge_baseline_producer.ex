@@ -368,7 +368,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
 
       if coverage_ready?(rows, opts) do
         built = EdgeBaseline.build(rows, source.robust_statistic, encoding: encoding)
-        {Map.merge(baselines, built), dropped}
+
+        {Map.merge(
+           baselines,
+           Map.new(built, fn {key, profile} -> {key, with_expiry(profile, rows)} end)
+         ), dropped}
       else
         {baselines, dropped + 1}
       end
@@ -426,7 +430,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
             {[
                %{
                  series_key: series_key,
-                 baseline: payload,
+                 baseline: with_expiry(payload, qualified_rows),
                  scope: interface_scope(group_rows),
                  device_uid: group_value(group_rows, :device_uid),
                  if_index: group_value(group_rows, :if_index),
@@ -445,14 +449,24 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
   end
 
   defp canonical_interface_candidate_key(%Source{} = source, row) do
-    "#{Map.get(row, :series_key)}|#{source.wire_metric_name}|#{Map.get(row, :if_index)}"
+    {row.series_key, row.target_device_ip, source.wire_metric_name, row.if_index}
   end
 
   defp qualified_rows(rows, opts, min_history_weeks \\ 0) do
     min_samples =
       max(min_history_weeks, int_opt(opts, :min_bucket_samples, @default_min_bucket_samples))
 
-    Enum.filter(rows, fn row -> sample_count(row) >= min_samples end)
+    evaluated_at = Keyword.get_lazy(opts, :evaluated_at, &DateTime.utc_now/0)
+
+    Enum.filter(rows, fn row ->
+      sample_count(row) >= min_samples and Worker.current_weekly_bucket?(row, evaluated_at)
+    end)
+  end
+
+  # Base expiry on the source, so publishing the same old data cannot renew it.
+  defp with_expiry(profile, rows) do
+    latest = Enum.max_by(rows, & &1.bucket_started_at, DateTime)
+    Map.put(profile, "expires_at_unix", DateTime.to_unix(latest.bucket_started_at) + 48 * 3600)
   end
 
   defp coverage_ready?(rows, opts) do

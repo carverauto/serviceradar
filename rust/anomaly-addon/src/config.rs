@@ -29,7 +29,7 @@ use crate::engine::{
 };
 
 pub(crate) const ADDON_ID: &str = "anomaly";
-pub(crate) const ADDON_VERSION: &str = "0.3.22";
+pub(crate) const ADDON_VERSION: &str = "0.3.23";
 pub(crate) const VERDICT_CHANNEL_DEPTH: usize = 256;
 pub(crate) const ACK_CHANNEL_DEPTH: usize = 64;
 pub(crate) const OCSF_CLASS_EVENT_LOG_ACTIVITY: i64 = 1008;
@@ -268,6 +268,8 @@ pub(crate) struct SeasonalConfig {
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(crate) struct SeasonalBaselineConfig {
     #[serde(default)]
+    pub(crate) expires_at_unix: Option<u64>,
+    #[serde(default)]
     pub(crate) buckets: Vec<SeasonalBucketConfig>,
     /// Compact 168-slot center array. JSON has no f32 type; core rounds values to
     /// float32 precision before delivery, and the edge stores them as f64 for the
@@ -465,10 +467,10 @@ impl AddonConfig {
                         ))
                     });
 
-                (
-                    series_key.clone(),
-                    SeasonalProfile::from_buckets(object_buckets.chain(compact_buckets)),
-                )
+                let mut profile =
+                    SeasonalProfile::from_buckets(object_buckets.chain(compact_buckets));
+                profile.expires_at_unix = baseline.expires_at_unix;
+                (series_key.clone(), profile)
             })
             .collect()
     }

@@ -266,6 +266,18 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
       |> option_value("minimum_history_points", Keyword.get(opts, :min_points))
       |> positive_integer(@default_min_points)
 
+    # Allow the last complete hourly bucket and one delayed refresh.
+    last = last_point_at(forecast_points)
+
+    if last && length(forecast_points) >= min_points &&
+         DateTime.diff(common.forecasted_at, last) > 3 * 3600 do
+      skipped_attrs(source, forecast_points, common, "stale_history")
+    else
+      fit_forecast(source, forecast_points, common, min_points, opts)
+    end
+  end
+
+  defp fit_forecast(source, forecast_points, common, min_points, opts) do
     seasonal_period =
       positive_integer(Keyword.get(opts, :seasonal_period), @default_seasonal_period)
 
@@ -295,6 +307,10 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
             |> Map.put("threshold_already_crossed", true)
             |> Map.put("projected_exhaustion_source", "current_value")
         )
+
+      match?(%DateTime{}, forecast.projected_exhaustion_at) and
+          DateTime.compare(forecast.projected_exhaustion_at, common.forecasted_at) != :gt ->
+        skipped_attrs(source, forecast_points, common, "expired_projection", forecast.diagnostics)
 
       # The kernel withheld the ETA only because the crossing lies beyond what
       # the observed history supports (twice its span), and the crossing is

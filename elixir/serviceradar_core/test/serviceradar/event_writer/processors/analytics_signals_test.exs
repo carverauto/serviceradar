@@ -1988,6 +1988,26 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
       assert row.unmapped["anomaly"]["state"] == "anomaly_update"
     end
 
+    test "drift and spike on one series have independent finding identities" do
+      row = fn method ->
+        %{
+          "state" => "anomaly_open",
+          "detector_state" => "anomalous",
+          "consecutive_anomalous" => 5,
+          "confirm_slots" => 5,
+          "detector_method" => method
+        }
+        |> anomaly_gate_message()
+        |> AnalyticsSignals.parse_message()
+        |> ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry.episode_projection()
+      end
+
+      assert {:ok, spike} = row.("rolling_z")
+      assert {:ok, drift} = row.("cusum_drift")
+      assert spike.series_key == drift.series_key
+      refute spike.finding_uid == drift.finding_uid
+    end
+
     test "surfaces a confirmed drift heartbeat update" do
       message =
         anomaly_gate_message(%{

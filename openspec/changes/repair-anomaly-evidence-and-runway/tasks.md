@@ -1,0 +1,12 @@
+## 1. Repair and verify
+- [x] 1.1 Review OpenSpec and define episode, evidence, storage and query contracts.
+- [ ] 1.2 Route hourly interface counter rates and disk mount usage through StarRocks when enabled. Preserve CNPG standalone behavior.
+- [ ] 1.3 Reject stale seasonal inputs and expire delivered baselines. Verify whole-week coverage and retention for host and interface profiles.
+- [x] 1.4 Reject stale forecasts and past ETAs. Distinguish already above threshold from future crossing.
+- [x] 1.5 Separate spike and drift identity, preserve producer folding and legacy history, reconcile old opens safely.
+- [ ] 1.6 Verify burst suppression and seasonal direction, confirmation, drift heartbeat, recovery and recurrence using synthetic replay.
+- [ ] 1.7 Preserve opening and transition evidence. Show actual and expected values, detector scores, thresholds, suppression, lifecycle timeline and accurate windows including recovery.
+- [ ] 1.8 Show forecast trend, uncertainty, crossing and coverage. Surface insufficient and stale history explicitly.
+- [ ] 1.9 Add authorized episode and transition search through SRQL and MCP with docs.
+- [ ] 1.10 Run regression, backend parity, UI and CI checks. Open PR with rollback instructions.
+- [ ] 1.11 Roll out remote images to demo, verify fresh artifacts after rollout and document remaining warm-up before sales sign-off.

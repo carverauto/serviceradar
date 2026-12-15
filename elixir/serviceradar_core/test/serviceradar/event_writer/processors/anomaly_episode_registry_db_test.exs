@@ -60,6 +60,42 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
     assert typeof_after == "object"
   end
 
+  test "spike recovery cannot close a concurrent drift and suppressed updates retain evidence" do
+    series = "sysmon:cpu:sr:parallel-#{System.unique_integer([:positive])}"
+    start = ~U[2025-03-03 03:00:00Z]
+
+    for {source, state, offset} <- [
+          {"edge-spike", "anomaly_open", 0},
+          {"edge-drift", "anomaly_open", 1},
+          {"edge-drift", "anomaly_update", 2},
+          {"edge-spike", "anomaly_clear", 3}
+        ] do
+      row =
+        anomaly_row(series, state,
+          verdict_source: source,
+          agent_id: "sensor",
+          at: DateTime.shift(start, second: offset)
+        )
+
+      AnomalyEpisodeRegistry.transition_rows([row], Repo)
+    end
+
+    assert %{
+             rows: [
+               ["drift", "open", ["open", "update"]],
+               ["spike", "cleared", ["open", "clear"]]
+             ]
+           } =
+             Repo.query!(
+               """
+               SELECT e.detector, e.status, array_agg(t.transition ORDER BY t.observed_at)
+               FROM platform.anomaly_episodes e JOIN platform.anomaly_transitions t USING (episode_uid)
+               WHERE e.series_key = $1 GROUP BY e.detector, e.status ORDER BY e.detector
+               """,
+               [series]
+             )
+  end
+
   test "a folded producer clear preserves another producer's open episode state" do
     series = "sysmon:cpu:sr:episode-fold-#{System.unique_integer([:positive])}"
 
@@ -78,7 +114,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
                anomaly_row(series, "anomaly_clear",
                  agent_id: "agent-a",
                  severity_id: 2,
-                 verdict_source: "edge-spike"
+                 verdict_source: "edge-drift"
                )
              ],
              Repo

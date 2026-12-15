@@ -580,6 +580,11 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expires_at_unix": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "UTC epoch seconds after which this profile cannot drive seasonal or drift decisions."
+          },
           "encoding": {
             "type": "string",
             "title": "Baseline encoding",
