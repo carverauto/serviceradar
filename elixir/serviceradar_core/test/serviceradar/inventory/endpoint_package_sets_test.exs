@@ -155,6 +155,99 @@ defmodule ServiceRadar.Inventory.EndpointPackageSetsTest do
     assert installed(first) == ["beta-#{unique}"]
   end
 
+  test "the same package from two origins is two package versions, and neither overwrites the other",
+       context do
+    %{first: first, second: second, unique: unique} = context
+    name = "alpha-#{unique}"
+
+    distribution =
+      with_origin(component(name, "1.0"), %{
+        "deb_maintainer" => "Example Maintainers <pkg@example.com>",
+        "deb_origin" => "Example",
+        "apt_source" => "deb.example.org/debian/dists/stable/main"
+      })
+
+    vendor =
+      with_origin(component(name, "1.0"), %{
+        "deb_maintainer" => "Example Maintainers <pkg@example.com>",
+        "apt_source" => "apt.vendor.example.com/repo/dists/stable/main"
+      })
+
+    scan!(first, "one", [distribution])
+    scan!(second, "one", [vendor])
+
+    assert [
+             %{origin_apt_source: "apt.vendor.example.com/repo/dists/stable/main"} = from_vendor,
+             %{origin_apt_source: "deb.example.org/debian/dists/stable/main"} = from_distribution
+           ] = origins(unique)
+
+    assert from_distribution.origin_evidence_version == 1
+    assert from_distribution.origin_deb_origin == "Example"
+    assert from_vendor.origin_deb_origin == nil
+    refute from_vendor.ordinal == from_distribution.ordinal
+    refute set_ref(first) == set_ref(second)
+    assert set_ordinals(first) == [from_distribution.ordinal]
+    assert set_ordinals(second) == [from_vendor.ordinal]
+  end
+
+  test "evidence that was collected and is empty is not the missing evidence of an older scanner",
+       context do
+    %{first: first, second: second, unique: unique} = context
+    name = "alpha-#{unique}"
+
+    scan!(first, "one", [with_origin(component(name, "1.0"), %{})])
+    scan!(second, "one", [component(name, "1.0")])
+
+    assert [collected, not_collected] = origins(unique)
+    assert collected.origin_evidence_version == 1
+    assert Enum.all?(origin_fields(collected), &is_nil/1)
+    assert not_collected.origin_evidence_version == nil
+    refute collected.ordinal == not_collected.ordinal
+
+    # A package without evidence keeps the key it had before origins existed, so
+    # the rows of older scanners are found again.
+    assert not_collected.coordinate_key == "purl:pkg:deb/debian/#{name}@1.0?arch=amd64"
+  end
+
+  # Ingest recomputes the hash by the algorithm the upload declares. The expected
+  # hashes are the vectors that the Go producer is tested against.
+  test "an upload's hash is checked by the algorithm it declares", context do
+    %{first: first, second: second, unique: unique} = context
+
+    for {agent_id, hash_algorithm, file, case_name, declared, mismatch?} <- [
+          # An agent without origin evidence, before and after this change.
+          {first, "sha256-v1", "package_set_hash_v1.json", "dpkg_epoch_in_version", "sha256-v1",
+           false},
+          {"#{first}-undeclared", "sha256-v1", "package_set_hash_v1.json",
+           "dpkg_epoch_in_version", nil, false},
+          {second, "sha256-v2", "package_set_hash_v2.json", "origin_evidence", "sha256-v2",
+           false},
+          # A hash that declares another algorithm than the one it was made
+          # with does not match.
+          {"#{second}-mislabelled", "sha256-v2", "package_set_hash_v2.json", "origin_evidence",
+           "sha256-v1", true}
+        ] do
+      %{"hash_algorithm" => ^hash_algorithm, "cases" => cases} = hash_vectors!(file)
+
+      %{"components" => components, "expected_hash" => expected_hash} =
+        Enum.find(cases, &(&1["name"] == case_name))
+
+      scan!(
+        agent_id,
+        "hash-#{unique}",
+        components,
+        "scanned",
+        Map.reject(
+          %{"package_set_hash" => expected_hash, "hash_algorithm" => declared},
+          fn {_key, value} -> is_nil(value) end
+        )
+      )
+
+      assert current_scan(agent_id).package_set_hash_mismatch == mismatch?,
+             "#{agent_id} declared #{inspect(declared)}"
+    end
+  end
+
   test "deleting unused sets returns a database error" do
     assert {:error, %Postgrex.Error{}} = EndpointPackageSets.prune_unused(batch_size: -1)
   end
@@ -183,35 +276,38 @@ defmodule ServiceRadar.Inventory.EndpointPackageSetsTest do
     assert set_exists?(kept)
   end
 
-  defp scan!(agent_id, scan, components, state \\ "scanned") do
+  defp scan!(agent_id, scan, components, state \\ "scanned", upload \\ %{}) do
     now = DateTime.utc_now()
 
     assert {:ok, _result} =
              EndpointInventoryIngestor.ingest_report(
-               %{
-                 "schema_version" => "serviceradar.endpoint_inventory.scan.v1",
-                 "agent_id" => agent_id,
-                 "scan_id" => "#{scan}-#{agent_id}",
-                 "state" => state,
-                 "coverage_state" => if(state == "failed", do: "failed", else: "complete"),
-                 "last_scan_at" => now,
-                 "last_successful_scan_at" => now,
-                 "package_count" => length(components),
-                 "diagnostics" => [
-                   %{
-                     "name" => "dpkg",
-                     "type" => "package_source",
-                     "state" => state,
-                     "package_count" => length(components)
+               Map.merge(
+                 %{
+                   "schema_version" => "serviceradar.endpoint_inventory.scan.v1",
+                   "agent_id" => agent_id,
+                   "scan_id" => "#{scan}-#{agent_id}",
+                   "state" => state,
+                   "coverage_state" => if(state == "failed", do: "failed", else: "complete"),
+                   "last_scan_at" => now,
+                   "last_successful_scan_at" => now,
+                   "package_count" => length(components),
+                   "diagnostics" => [
+                     %{
+                       "name" => "dpkg",
+                       "type" => "package_source",
+                       "state" => state,
+                       "package_count" => length(components)
+                     }
+                   ],
+                   "sbom" => %{
+                     "bomFormat" => "CycloneDX",
+                     "specVersion" => "1.6",
+                     "version" => 1,
+                     "components" => components
                    }
-                 ],
-                 "sbom" => %{
-                   "bomFormat" => "CycloneDX",
-                   "specVersion" => "1.6",
-                   "version" => 1,
-                   "components" => components
-                 }
-               },
+                 },
+                 upload
+               ),
                actor: SystemActor.system(:endpoint_package_sets_test),
                upload_object: fn _metadata, _data, _opts -> {:ok, %{ok?: true}} end,
                causal_signal_publisher: fn _subject, _payload -> :ok end
@@ -253,6 +349,69 @@ defmodule ServiceRadar.Inventory.EndpointPackageSetsTest do
         %{"name" => "serviceradar:architecture", "value" => "amd64"}
       ]
     }
+  end
+
+  defp with_origin(component, fields) do
+    properties =
+      Enum.map(Map.put(fields, "evidence_version", "1"), fn {field, value} ->
+        %{"name" => "serviceradar:origin_#{field}", "value" => value}
+      end)
+
+    Map.update!(component, "properties", &(&1 ++ properties))
+  end
+
+  @origin_fields [
+    :origin_deb_maintainer,
+    :origin_deb_origin,
+    :origin_apt_source,
+    :origin_apt_origin,
+    :origin_apt_label,
+    :origin_rpm_vendor,
+    :origin_rpm_packager,
+    :origin_signing_key_id,
+    :origin_signing_key_fingerprint,
+    :origin_apk_repository_tag
+  ]
+
+  defp origin_fields(row), do: Enum.map(@origin_fields, &Map.fetch!(row, &1))
+
+  # The rows of the test's packages with their origin, the ones with evidence first.
+  defp origins(unique) do
+    Repo.all(
+      from(p in "endpoint_packages",
+        where: like(p.name, ^"%-#{unique}"),
+        order_by: [asc_nulls_last: p.origin_evidence_version, asc: p.origin_apt_source],
+        select: map(p, ^[:ordinal, :coordinate_key, :origin_evidence_version | @origin_fields])
+      ),
+      prefix: "platform"
+    )
+  end
+
+  defp set_ordinals(agent_id) do
+    Repo.one!(
+      from(set in "endpoint_package_sets",
+        where: set.id == ^set_ref(agent_id),
+        select: set.ordinals
+      ),
+      prefix: "platform"
+    )
+  end
+
+  defp current_scan(agent_id) do
+    Repo.one!(
+      from(s in "endpoint_inventory_scans",
+        where: s.agent_id == ^agent_id and s.current,
+        select: %{package_set_hash_mismatch: s.package_set_hash_mismatch}
+      ),
+      prefix: "platform"
+    )
+  end
+
+  defp hash_vectors!(file) do
+    "../../../../../go/pkg/endpointinventory/testdata/#{file}"
+    |> Path.expand(__DIR__)
+    |> File.read!()
+    |> Jason.decode!()
   end
 
   defp set_ref(agent_id) do

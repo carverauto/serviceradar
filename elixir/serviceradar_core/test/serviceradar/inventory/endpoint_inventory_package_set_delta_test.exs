@@ -126,6 +126,69 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSetDeltaTest do
              PackageSet.server_package_set_hash(target)
   end
 
+  # A package can be installed again in the same version from another
+  # repository. The producer sends it as a changed entry with its new origin,
+  # in the form the edge projector decodes, and the stored rows carry the old
+  # origin as columns.
+  test "a delta entry that changes only the origin reaches the target hash" do
+    origin_properties = fn apt_source ->
+      [
+        %{"name" => "serviceradar:origin_evidence_version", "value" => "1"},
+        %{
+          "name" => "serviceradar:origin_deb_maintainer",
+          "value" => "Example Maintainers <pkg@example.com>"
+        },
+        %{"name" => "serviceradar:origin_apt_source", "value" => apt_source}
+      ]
+    end
+
+    anchor = fn apt_source ->
+      PackageSet.normalize_packages(%{
+        "sbom" => %{
+          "components" => [
+            %{
+              "type" => "library",
+              "name" => "synth-tools",
+              "version" => "1.2.3-1",
+              "purl" => "pkg:deb/debian/synth-tools@1.2.3-1?arch=amd64",
+              "properties" =>
+                [
+                  %{"name" => "serviceradar:package_manager", "value" => "dpkg"},
+                  %{"name" => "serviceradar:architecture", "value" => "amd64"}
+                ] ++ origin_properties.(apt_source)
+            }
+          ]
+        }
+      })
+    end
+
+    changed =
+      PackageSet.normalize_delta_packages([
+        %{
+          "name" => "synth-tools",
+          "version" => "1.2.3-1",
+          "architecture" => "amd64",
+          "manager" => "dpkg",
+          "purl" => "pkg:deb/debian/synth-tools@1.2.3-1?arch=amd64",
+          "origin" => %{
+            "evidence_version" => 1,
+            "deb_maintainer" => "Example Maintainers <pkg@example.com>",
+            "apt_source" => "apt.vendor.example.com/repo/dists/stable/main"
+          }
+        }
+      ])
+
+    current = anchor.("deb.example.org/debian/dists/stable/main")
+    target = anchor.("apt.vendor.example.com/repo/dists/stable/main")
+    reconstructed = PackageSet.apply_delta(current, %{added: [], removed: [], changed: changed})
+
+    assert PackageSet.server_package_set_hash(reconstructed, "sha256-v2") ==
+             PackageSet.server_package_set_hash(target, "sha256-v2")
+
+    refute PackageSet.server_package_set_hash(target, "sha256-v2") ==
+             PackageSet.server_package_set_hash(current, "sha256-v2")
+  end
+
   # BuildCycloneDX (go/pkg/endpointinventory/cyclonedx.go) is the anchor a full
   # upload stores. It drops ecosystem, keeps manager and architecture only as
   # serviceradar properties, and copies only the first CPE. An applied delta of

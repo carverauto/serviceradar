@@ -19,6 +19,8 @@ package endpointinventory
 import (
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -40,6 +42,7 @@ func BuildCycloneDX(cfg Config, timestamp time.Time, osInfo OSInfo, packages []P
 				Value: pkg.Arch,
 			})
 		}
+		component.Properties = append(component.Properties, originProperties(pkg.Origin)...)
 		if len(pkg.CPEs) > 0 {
 			component.CPE = pkg.CPEs[0]
 		}
@@ -89,6 +92,32 @@ func BuildCycloneDX(cfg Config, timestamp time.Time, osInfo OSInfo, packages []P
 		},
 		Components: components,
 	}
+}
+
+// OriginPropertyPrefix starts the name of every component property that holds
+// origin evidence. The evidence version is OriginPropertyPrefix+"evidence_version",
+// a field is OriginPropertyPrefix plus its name.
+const OriginPropertyPrefix = "serviceradar:origin_"
+
+// originProperties returns the origin evidence of a package as component
+// properties. Empty fields are left out, because core drops blank properties;
+// the evidence version alone says that the evidence was collected.
+func originProperties(origin *PackageOrigin) []CycloneDXProperty {
+	if !origin.Collected() {
+		return nil
+	}
+
+	properties := []CycloneDXProperty{{
+		Name:  OriginPropertyPrefix + "evidence_version",
+		Value: strconv.Itoa(origin.EvidenceVersion),
+	}}
+	for _, field := range origin.fields() {
+		if strings.TrimSpace(field.value) != "" {
+			properties = append(properties, CycloneDXProperty{Name: OriginPropertyPrefix + field.name, Value: field.value})
+		}
+	}
+
+	return properties
 }
 
 // pathRedactionState says what was done with the paths of packages. Application

@@ -273,6 +273,65 @@ func TestEndpointInventoryEdgeAdmissionAcknowledgesPendingUpload(t *testing.T) {
 	require.Equal(t, payload.ArtifactHash, updatedManifest.LastUploadedArtifactHash)
 }
 
+// The delta carries the origin evidence of each package, and leaves it out of a
+// package whose evidence was not collected. Core tells the two apart by whether
+// the origin is present, also when every field of collected evidence is empty.
+func TestEndpointInventoryDeltaCarriesOriginEvidence(t *testing.T) {
+	// Every field at once, so that each one is seen to reach the record.
+	every := &endpointinventory.PackageOrigin{
+		EvidenceVersion:       endpointinventory.OriginEvidenceVersion,
+		DebMaintainer:         "Example Maintainers <pkg@example.com>",
+		DebOrigin:             "Example",
+		AptSource:             "deb.example.org/debian/dists/stable/main",
+		AptOrigin:             "Example",
+		AptLabel:              "Example Updates",
+		RPMVendor:             "Example Linux Project",
+		RPMPackager:           "Example Build System <build@example.org>",
+		SigningKeyID:          "0A1B2C3D4E5F6071",
+		SigningKeyFingerprint: "0000000000000000000000000A1B2C3D4E5F6071",
+		APKRepositoryTag:      "vendor",
+	}
+	payload := syntheticEndpointInventoryScanPayload()
+	payload.PackageDelta = endpointinventory.ComputePackageSetDelta(nil, []endpointinventory.Package{
+		{Name: "synth-every", Version: "3.1.0-1", Arch: "amd64", Manager: "dpkg", Origin: every},
+		{Name: "synth-base", Version: "1.0-r4", Arch: "x86_64", Manager: "apk", Origin: &endpointinventory.PackageOrigin{
+			EvidenceVersion: endpointinventory.OriginEvidenceVersion,
+		}},
+		{Name: "synth-legacy", Version: "0.9-r0", Arch: "x86_64", Manager: "apk"},
+	}, "base", "target")
+	sp := openTestEdgeSpool(t)
+	loop, _ := pendingEndpointInventoryUploadLoop(t, payload)
+	loop.SetEdgeDiscoverySpool(sp)
+	grantEndpointInventory(t, loop)
+
+	loop.collectAllStatuses(context.Background())
+
+	records := spooledRecords(t, sp)
+	require.Len(t, records, 1)
+	scan := &edgev1.EndpointInventoryScanPayloadV1{}
+	require.NoError(t, gproto.Unmarshal(recordBody(t, records[0]), scan))
+	origins := map[string]*edgev1.EndpointInventoryPackageOriginV1{}
+	for _, added := range scan.GetPackageDelta().GetAdded() {
+		origins[added.GetName()] = added.GetOrigin()
+	}
+	require.Len(t, origins, 3)
+	require.True(t, gproto.Equal(&edgev1.EndpointInventoryPackageOriginV1{
+		EvidenceVersion:       1,
+		DebMaintainer:         every.DebMaintainer,
+		DebOrigin:             every.DebOrigin,
+		AptSource:             every.AptSource,
+		AptOrigin:             every.AptOrigin,
+		AptLabel:              every.AptLabel,
+		RpmVendor:             every.RPMVendor,
+		RpmPackager:           every.RPMPackager,
+		SigningKeyId:          every.SigningKeyID,
+		SigningKeyFingerprint: every.SigningKeyFingerprint,
+		ApkRepositoryTag:      every.APKRepositoryTag,
+	}, origins["synth-every"]), "origin = %v", origins["synth-every"])
+	require.True(t, gproto.Equal(&edgev1.EndpointInventoryPackageOriginV1{EvidenceVersion: 1}, origins["synth-base"]))
+	require.Nil(t, origins["synth-legacy"])
+}
+
 // withSyntheticLibraries gives payload count packages whose names do not
 // compress, so that the size of the record follows from their number.
 func withSyntheticLibraries(payload endpointinventory.ScanPayload, count int) endpointinventory.ScanPayload {

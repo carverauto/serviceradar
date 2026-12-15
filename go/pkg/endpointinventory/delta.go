@@ -30,9 +30,10 @@ const PackageSetDeltaSchema = "serviceradar.endpoint_inventory.package_delta.v1"
 // Packages are aligned by manager, name, architecture and version, because a host
 // can have several versions of one package at once. A new version is therefore an
 // "added" entry and the old one a "removed" entry. A "changed" entry is the same
-// package version with another PURL or other paths. BasePackageSetHash is the
-// hash core must currently hold for the delta to apply; TargetPackageSetHash is
-// the hash after the delta is applied (used for reconciliation).
+// package version with another PURL, other paths or another origin.
+// BasePackageSetHash is the hash core must currently hold for the delta to
+// apply; TargetPackageSetHash is the hash after the delta is applied (used for
+// reconciliation).
 type PackageSetDelta struct {
 	Schema               string    `json:"schema"`
 	BasePackageSetHash   string    `json:"base_package_set_hash"`
@@ -115,7 +116,16 @@ func indexPackagesByCoordinate(packages []Package) map[string]Package {
 
 func packageIdentityEqual(a, b Package) bool {
 	return CanonicalPackagePURL(a) == CanonicalPackagePURL(b) &&
-		slices.Equal(hashPaths(a.Paths), hashPaths(b.Paths))
+		slices.Equal(hashPaths(a.Paths), hashPaths(b.Paths)) &&
+		sameOrigin(hashOrigin(a.Origin), hashOrigin(b.Origin))
+}
+
+func sameOrigin(a, b *PackageOrigin) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+
+	return *a == *b
 }
 
 func sortPackagesByCoordinate(packages []Package) {
