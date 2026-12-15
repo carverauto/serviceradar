@@ -59,6 +59,8 @@ pub enum Entity {
     MemoryMetrics,
     DiskMetrics,
     ProcessMetrics,
+    AnomalyEpisodes,
+    AnomalyTransitions,
     CapacityForecasts,
     CompositeResults,
     DeclarativeCheckResults,

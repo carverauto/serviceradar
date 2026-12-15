@@ -216,6 +216,18 @@ fn default_time_range_for_entity(
     filters: &[Filter],
 ) -> Option<TimeRange> {
     match (entity, time_range) {
+        (Entity::AnomalyEpisodes | Entity::AnomalyTransitions, None)
+            if !filters.iter().any(|f| {
+                f.field == "episode_uid"
+                    && matches!(f.op, crate::parser::FilterOp::Eq)
+                    && f.value.as_scalar().is_ok_and(|v| !v.contains('%'))
+            }) =>
+        {
+            Some(TimeRange {
+                start: now - ChronoDuration::days(7),
+                end: now,
+            })
+        }
         (Entity::Logs | Entity::SecurityEvents, None) => Some(TimeRange {
             start: now - ChronoDuration::hours(24),
             end: now,

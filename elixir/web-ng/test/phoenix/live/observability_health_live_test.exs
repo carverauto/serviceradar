@@ -314,4 +314,28 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
 
     def query(query, opts), do: ServiceRadarWebNGWeb.ObservabilityHealthLiveTest.SRQLStub.query(query, opts)
   end
+
+  test "an episode search opens its recorded history through the same scoped SRQL page", %{conn: conn} do
+    Application.put_env(:serviceradar_web_ng, :srql_module, __MODULE__.AnomalyStub)
+    query = "in:anomaly_episodes status:open limit:10"
+    {:ok, view, _html} = live(conn, ~p"/observability/anomalies?#{%{q: query}}")
+
+    assert has_element?(view, "td", "example-metric")
+    view |> element("a", "View history") |> render_click()
+    assert has_element?(view, "h1", "Anomaly transitions")
+    assert has_element?(view, "td", "Seasonal deviation")
+    assert has_element?(view, "td", "Score 4.25")
+  end
+
+  defmodule AnomalyStub do
+    @moduledoc false
+    def query("in:anomaly_episodes status:open" <> _, %{scope: %{user: %{}}}) do
+      {:ok,
+       %{"results" => [%{"episode_uid" => "case-a", "device_uid" => "sample-a", "metric_name" => "example-metric"}]}}
+    end
+
+    def query(~s(in:anomaly_transitions episode_uid:"case-a") <> _, %{scope: %{user: %{}}}) do
+      {:ok, %{"results" => [%{"device_uid" => "sample-a", "reason" => "Seasonal deviation", "score" => 4.25}]}}
+    end
+  end
 end

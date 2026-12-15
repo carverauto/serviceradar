@@ -338,6 +338,64 @@ pub(super) fn otel_metrics() -> VizMeta {
     }
 }
 
+pub(super) fn anomalies(transitions: bool) -> VizMeta {
+    use ColumnType::{Float, Int, Text, Timestamptz};
+
+    let mut columns = vec![
+        col("episode_uid", Text, Some(ColumnSemantic::Id)),
+        col("device_uid", Text, Some(ColumnSemantic::Id)),
+        col("detector", Text, Some(ColumnSemantic::Series)),
+        col("metric_name", Text, Some(ColumnSemantic::Label)),
+        col("if_index", Int, None),
+    ];
+    if transitions {
+        columns.extend([
+            col("observed_at", Timestamptz, Some(ColumnSemantic::Time)),
+            col("id", Int, Some(ColumnSemantic::Id)),
+            col("transition", Text, None),
+            col("reason", Text, None),
+            col("sample_value", Float, Some(ColumnSemantic::Value)),
+            col("score", Float, None),
+            col("drift_target", Float, None),
+            col("drift_scale", Float, None),
+            col("drift_level", Float, None),
+            col("drift_shift_sigma", Float, None),
+            col("cusum_pos", Float, None),
+            col("cusum_neg", Float, None),
+            col("reopen_count", Int, None),
+            col("update_reason", Text, None),
+            col("clear_reason", Text, None),
+        ]);
+    } else {
+        columns.extend([
+            col("last_seen_at", Timestamptz, Some(ColumnSemantic::Time)),
+            col("finding_uid", Text, Some(ColumnSemantic::Id)),
+            col("metric_class", Text, None),
+            col("status", Text, None),
+            col("severity_id", Int, None),
+            col("peak_severity_id", Int, None),
+            col("effect_size", Float, None),
+            col("peak_score", Float, Some(ColumnSemantic::Value)),
+            col("opened_at", Timestamptz, None),
+            col("cleared_at", Timestamptz, None),
+            col("clear_reason", Text, None),
+            col("occurrence_count", Int, None),
+            col("reopen_count", Int, None),
+            col("producer_version", Text, None),
+            col("last_transition", Text, None),
+        ]);
+    }
+    VizMeta {
+        columns,
+        suggestions: vec![VizSuggestion {
+            kind: VizKind::Table,
+            x: None,
+            y: None,
+            series: None,
+        }],
+    }
+}
+
 pub(super) fn capacity_forecasts() -> VizMeta {
     VizMeta {
         columns: vec![

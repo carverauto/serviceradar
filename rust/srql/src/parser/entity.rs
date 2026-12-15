@@ -110,6 +110,8 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         "memory_metrics" | "memory" => Ok(Entity::MemoryMetrics),
         "disk_metrics" | "disk" => Ok(Entity::DiskMetrics),
         "process_metrics" | "processes" => Ok(Entity::ProcessMetrics),
+        "anomaly_episodes" => Ok(Entity::AnomalyEpisodes),
+        "anomaly_transitions" => Ok(Entity::AnomalyTransitions),
         "capacity_forecasts" | "capacity_forecast" | "forecasts" | "forecast" => {
             Ok(Entity::CapacityForecasts)
         }

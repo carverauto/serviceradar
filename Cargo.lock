@@ -7397,6 +7397,7 @@ dependencies = [
  "diesel",
  "diesel-async",
  "envy",
+ "hegeltest",
  "hmac 0.12.1",
  "once_cell",
  "openssl-sys",

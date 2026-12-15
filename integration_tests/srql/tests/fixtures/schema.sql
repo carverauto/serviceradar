@@ -1199,3 +1199,23 @@ CREATE TABLE identity_deduplication_tasks (
 
 CREATE OR REPLACE VIEW platform.identity_deduplication_tasks AS
     SELECT * FROM public.identity_deduplication_tasks;
+
+DROP TABLE IF EXISTS public.anomaly_episodes CASCADE;
+CREATE TABLE public.anomaly_episodes (
+    episode_uid TEXT PRIMARY KEY, finding_uid TEXT, device_uid TEXT,
+    detector TEXT, metric_name TEXT, metric_class TEXT, if_index BIGINT,
+    status TEXT, severity_id BIGINT, peak_severity_id BIGINT,
+    opened_at TIMESTAMP, last_seen_at TIMESTAMP, cleared_at TIMESTAMP,
+    effect_size FLOAT8, peak_score FLOAT8, clear_reason TEXT,
+    occurrence_count BIGINT, reopen_count BIGINT, producer_version TEXT,
+    last_transition TEXT, last_payload JSONB
+);
+CREATE OR REPLACE VIEW platform.anomaly_episodes AS SELECT * FROM public.anomaly_episodes;
+
+DROP TABLE IF EXISTS public.anomaly_transitions CASCADE;
+CREATE TABLE public.anomaly_transitions (
+    id BIGINT PRIMARY KEY, episode_uid TEXT, device_uid TEXT, detector TEXT,
+    metric_name TEXT, if_index BIGINT, observed_at TIMESTAMP,
+    transition TEXT, reason TEXT, evidence JSONB, producer_uid TEXT
+);
+CREATE OR REPLACE VIEW platform.anomaly_transitions AS SELECT * FROM public.anomaly_transitions;

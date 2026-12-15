@@ -114,6 +114,9 @@ pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<Tr
             Entity::MtrHops => mtr_hops::to_sql_and_params(&plan)?,
             Entity::MtrTraces => mtr_traces::to_sql_and_params(&plan)?,
             Entity::RumBeacons => rum_beacons::to_sql_and_params(&plan)?,
+            Entity::AnomalyEpisodes | Entity::AnomalyTransitions => {
+                super::anomalies::to_sql_and_params(&plan)?
+            }
             Entity::CapacityForecasts => capacity_forecasts::to_sql_and_params(&plan)?,
             Entity::CompositeResults => composite_results::to_sql_and_params(&plan)?,
             Entity::DeclarativeCheckResults => declarative_check_results::to_sql_and_params(&plan)?,

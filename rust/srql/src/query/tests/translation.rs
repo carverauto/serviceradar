@@ -2200,3 +2200,48 @@ fn starrocks_summary_queries_need_the_layout_and_horizon_from_core() {
     // The CNPG builder has no `day` column and needs no options.
     translate_request(&test_config(), request_for(summary)).expect("CNPG summaries compile");
 }
+
+#[hegel::test]
+fn anomaly_search_keeps_filters_and_page_bounds_in_bind_order(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let entity = tc.draw(gs::sampled_from(&[
+        "anomaly_episodes",
+        "anomaly_transitions",
+    ]));
+    let detector = tc.draw(gs::sampled_from(&["spike", "drift", "central_seasonal"]));
+    let uid = format!("episode-{}", tc.draw(gs::integers::<u32>()));
+    let index = tc.draw(gs::integers::<i64>().min_value(1).max_value(65535));
+    let limit = tc.draw(gs::integers::<i64>().min_value(1).max_value(50));
+    let offset = tc.draw(gs::integers::<i64>().min_value(0).max_value(100));
+    let config = test_config();
+    let mut request = request_for(&format!(
+        "in:{entity} time:last_7d episode_uid:{uid} detector:{detector} if_index:{index} limit:{limit}"
+    ));
+    request.cursor = Some(encode_cursor(offset, &config.cursor_secret).unwrap());
+    let result = translate_request(&config, request).unwrap();
+    assert_eq!(max_dollar_placeholder(&result.sql), result.params.len());
+    assert!(!result.sql.contains(&uid));
+    assert!(matches!(result.params.as_slice(), [
+        BindParam::Timestamptz(_), BindParam::Timestamptz(_), BindParam::Text(key),
+        BindParam::Text(kind), BindParam::Int(port), BindParam::Int(size), BindParam::Int(start)
+    ] if *key == uid && kind == detector && *port == index && *size == limit && *start == offset));
+}
+
+#[test]
+fn anomaly_search_refuses_unavailable_fields_and_unimplemented_aggregations() {
+    for query in [
+        "in:anomaly_episodes transition:clear",
+        "in:anomaly_transitions status:open",
+        "in:anomaly_transitions sort:last_payload:asc",
+        "in:anomaly_episodes stats:count() as n by detector",
+    ] {
+        assert!(
+            matches!(
+                translate_request(&test_config(), request_for(query)),
+                Err(ServiceError::InvalidRequest(_))
+            ),
+            "{query}"
+        );
+    }
+}

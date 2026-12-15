@@ -2630,3 +2630,17 @@ VALUES
     ('device-alpha', NOW() - INTERVAL '1 minute'),
     ('device-beta', NOW() - INTERVAL '1 minute'),
     ('device-gamma', NOW() - INTERVAL '5 hours');
+
+TRUNCATE public.anomaly_episodes, public.anomaly_transitions;
+INSERT INTO public.anomaly_episodes
+    (episode_uid, device_uid, detector, status, severity_id, peak_severity_id, last_seen_at, last_payload)
+VALUES
+    ('step-example', 'sample-counter', 'drift', 'open', 1, 4, now() AT TIME ZONE 'UTC', '{"internal":true}'),
+    ('pulse-example', 'sample-counter', 'spike', 'open', 1, 4, now() AT TIME ZONE 'UTC', '{}');
+
+INSERT INTO public.anomaly_transitions
+    (id, episode_uid, device_uid, detector, transition, observed_at, evidence)
+VALUES
+    (1, 'step-example', 'sample-counter', 'drift', 'open', '2024-02-05 11:55', '{"score":3.25,"internal":true}'),
+    (2, 'step-example', 'sample-counter', 'drift', 'update', '2024-02-05 11:55', '{"score":4.5}'),
+    (3, 'pulse-example', 'sample-counter', 'spike', 'open', '2024-02-05 11:55', '{}');
