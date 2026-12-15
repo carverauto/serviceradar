@@ -1908,7 +1908,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       metric_class: "cpu",
       last_payload: %{
         "finding_title" => "Unexpected connection to K8s API Server",
-        "reason" => "breach confirmed after 5/5 consecutive anomalous slots"
+        "reason" => "Agent-only synthetic breach"
       }
     })
 
@@ -1964,17 +1964,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     end)
 
     {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
-    html = render_until(view, "CPU saturation anomaly", 10_000)
+    html = render_until(view, "Open · cpu.usage_percent · spike", 10_000)
     queries = drain_srql_queries()
 
     assert html =~ "Anomaly &amp; Capacity"
-    assert html =~ "CPU saturation anomaly"
+    assert html =~ "Open · cpu.usage_percent · spike"
     assert html =~ "breach confirmed after 5/5 consecutive anomalous slots"
     assert html =~ "cpu.usage_percent"
     assert html =~ "eth0 / ifIndex 2"
     assert html =~ "value 97.40"
-    assert html =~ "score 4.80"
-    refute html =~ "Unexpected connection to K8s API Server"
+    assert html =~ "peak score 4.80"
+    refute html =~ "Agent-only synthetic breach"
     assert html =~ "Filesystem /"
     assert html =~ "threshold 95.00%"
     assert html =~ "headroom 22.50%"
@@ -2041,7 +2041,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     end)
 
     {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
-    assert render_until(view, "Interface packet anomaly", 10_000) =~ "Interface packet anomaly"
+    assert render_until(view, "Open · network.packets_recv · spike", 10_000) =~ "Open · network.packets_recv · spike"
 
     chart_queries = fn ->
       drain_srql_queries()

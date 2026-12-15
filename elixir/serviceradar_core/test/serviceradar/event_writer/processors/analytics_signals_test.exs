@@ -1561,8 +1561,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
         assert row.metadata["finding_info"]["dimensions"]["device_uid"] == canonical_device
       end
 
-      assert edge_row.metadata["service_radar"]["finding_uid"] ==
-               central_row.metadata["service_radar"]["finding_uid"]
+      # Re-keying preserves series correlation without joining independent detector lifecycles.
+      edge_uid = edge_row.metadata["service_radar"]["finding_uid"]
+      seasonal_uid = central_row.metadata["service_radar"]["finding_uid"]
+      assert is_binary(edge_uid) and is_binary(seasonal_uid)
+      refute edge_uid == seasonal_uid
     end
 
     test "overwrites stale edge finding_info with canonical device and series identity" do
