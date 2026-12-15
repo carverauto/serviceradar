@@ -106,7 +106,9 @@ defmodule ServiceRadarCore.MixProject do
       {:ash_paper_trail, "~> 0.7.0"},
       {:ash_events, "~> 0.7.0"},
       {:open_api_spex, "~> 3.16"},
-      {:ash_admin, "~> 1.3 and >= 1.3.1"},
+      # EEF-CVE-2026-133564: the table parameter could point a resource at any
+      # database table; fixed in 1.5.2.
+      {:ash_admin, "~> 1.5 and >= 1.5.2"},
       {:ash_cloak, "~> 0.4"},
       {:cloak, "~> 1.1"},
 
