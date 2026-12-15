@@ -1438,6 +1438,25 @@ fn event_episode_uid_restricts_rows_and_counts() {
 }
 
 #[test]
+fn event_source_event_id_matches_both_fired_event_source_paths() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    for suffix in ["", " stats:count() as total"] {
+        let plan = plan_for(&format!("in:events source_event_id:{id}{suffix}"));
+        let (sql, _) = events::to_sql_and_params(&plan).unwrap();
+        assert!(
+            sql.contains(&format!("unmapped ->> 'source_event_id' = '{id}'")),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(&format!(
+                "metadata #>> '{{serviceradar,diagnostics,source,source_event_id}}' = '{id}'"
+            )),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn alert_event_id_binds_the_trigger_uuid_for_rows_and_groups() {
     let id = "00000000-0000-4000-8000-000000000001";
     for suffix in ["", " stats:count() as n by severity"] {

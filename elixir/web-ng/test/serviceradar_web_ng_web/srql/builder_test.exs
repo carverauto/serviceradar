@@ -29,6 +29,27 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     end
   end
 
+  test "trigger lookup fields build as exact matches, never wildcard scans" do
+    for {entity, field} <- [
+          {"events", "episode_uid"},
+          {"events", "source_event_id"},
+          {"alerts", "event_id"}
+        ] do
+      assert Catalog.default_filter_op(entity, field) == "equals"
+
+      for {op, prefix} <- [{"contains", ""}, {"equals", ""}, {"not_contains", "!"}] do
+        state =
+          entity
+          |> Builder.default_state(25)
+          |> Map.put("filters", [%{"field" => field, "op" => op, "value" => "invented-id"}])
+
+        built = Builder.build(state)
+        assert built =~ "#{prefix}#{field}:invented-id"
+        refute built =~ "%invented-id%"
+      end
+    end
+  end
+
   test "parse supports quoted filter values with spaces" do
     query = ~s|in:devices type:"Access Point" sort:last_seen:desc limit:20|
 

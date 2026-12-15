@@ -911,6 +911,13 @@ const EVENT_DEVICE_UID_EXACT_PATHS: &[EventPath] = &[
     ("unmapped", &["source_device_uid"]),
     ("device", &["uid"]),
 ];
+const EVENT_SOURCE_EVENT_ID_PATHS: &[EventPath] = &[
+    ("unmapped", &["source_event_id"]),
+    (
+        "metadata",
+        &["serviceradar", "diagnostics", "source", "source_event_id"],
+    ),
+];
 const EVENT_SERVICE_RADAR_DEVICE_UID_PATHS: &[EventPath] =
     &[("metadata", &["service_radar", "device_uid"])];
 const EVENT_AGENT_ID_PATHS: &[EventPath] = &[
@@ -1396,6 +1403,9 @@ fn dataset_filter_sql(dataset: Dataset, filter: &Filter) -> Result<Option<String
             &[("metadata", &["service_radar", "episode_uid"])],
             field,
         )?,
+        ("events", "source_event_id") => {
+            event_exact_filter_sql(filter, EVENT_SOURCE_EVENT_ID_PATHS, field)?
+        }
         ("events", "service_radar_device_uid") => {
             event_exact_filter_sql(filter, EVENT_SERVICE_RADAR_DEVICE_UID_PATHS, field)?
         }
@@ -7001,6 +7011,22 @@ AND milliseconds_diff({home}, start_time) > 0)"
         )
         .unwrap();
         assert!(compiled.sql.contains("get_json_string(metadata, '$.\"service_radar\".\"episode_uid\"') = 'example-episode'"), "{}", compiled.sql);
+    }
+
+    #[test]
+    fn event_source_event_id_matches_both_fired_event_source_paths() {
+        let compiled = translate(
+            &plan("in:events source_event_id:example-source time:last_1h"),
+            "serviceradar",
+            None,
+        )
+        .unwrap();
+        for path in [
+            "get_json_string(unmapped, '$.\"source_event_id\"') = 'example-source'",
+            "get_json_string(metadata, '$.\"serviceradar\".\"diagnostics\".\"source\".\"source_event_id\"') = 'example-source'",
+        ] {
+            assert!(compiled.sql.contains(path), "{}", compiled.sql);
+        }
     }
 
     #[test]

@@ -774,10 +774,12 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "source_device_uid",
         "service_radar_device_uid",
         "episode_uid",
+        "source_event_id",
         "host",
         "message",
         "short_message"
       ],
+      exact_fields: ["episode_uid", "source_event_id"],
       downsample: false
     },
     %{
@@ -1570,6 +1572,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "agent_uid",
         "event_id"
       ],
+      exact_fields: ["event_id"],
       downsample: false
     },
     %{

@@ -188,6 +188,17 @@ pub(super) fn apply_filter<'a>(
                 "episode_uid",
             )?;
         }
+        "source_event_id" => {
+            query = apply_metadata_exact_filter(
+                query,
+                filter,
+                &[
+                    "unmapped ->> 'source_event_id'",
+                    "metadata #>> '{serviceradar,diagnostics,source,source_event_id}'",
+                ],
+                "source_event_id",
+            )?;
+        }
         "service_radar_device_uid" => {
             query = apply_service_radar_device_uid_filter(query, filter)?;
         }
@@ -872,6 +883,7 @@ pub(super) fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter
         | "source_device_uid"
         | "device_uid_exact"
         | "episode_uid"
+        | "source_event_id"
         | "service_radar_device_uid"
         | "agent_id"
         | "host_id"
