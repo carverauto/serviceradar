@@ -68,11 +68,13 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
     render_async(view, 5000)
     assert has_element?(view, "details summary", "2 reports on this page")
     assert has_element?(view, "details summary", "Highest severity · High")
-    assert has_element?(view, "details a[href='/events/host-reading']", "Host average")
+    assert has_element?(view, "details a[href='/events/host-reading']", "Host average · 42.5%")
     assert has_element?(view, "details a[href='/events/core-reading']", "Core 7")
     assert has_element?(view, "a[href='/events/closed-reading']", "Alert closed")
     refute has_element?(view, "details a[href='/events/closed-reading']")
     refute has_element?(view, "details a[href='/events/another-host']")
+    refute has_element?(view, "details a[href='/events/later-reading']")
+    assert has_element?(view, "a[href='/events/later-reading']", "Core 7")
     assert has_element?(view, "a[href='/events/another-host']", "Core 4")
     view |> element("#findings-next") |> render_click()
     refute has_element?(view, "details[id^=cpu-reports-]")
@@ -137,6 +139,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
         "device" => %{"uid" => host},
         "unmapped" => %{
           "transition" => transition,
+          "anomaly" => %{"sample_value" => 42.5},
           "source_identity" => %{
             "host_id" => host,
             "agent_id" => "collector-example",
@@ -157,6 +160,11 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
       {:ok,
        %{
          "results" => [
+           Map.put(
+             cpu_event("later-reading", "alpha.example", "open", %{"core_id" => "7"}),
+             "time",
+             "2025-03-10T18:31:00Z"
+           ),
            cpu_event("core-reading", "alpha.example", "open", %{"core_id" => "7"}),
            cpu_event("another-host", "beta.example", "open", %{"core_id" => "4"}),
            cpu_event("host-reading", "alpha.example", "open", %{}),
