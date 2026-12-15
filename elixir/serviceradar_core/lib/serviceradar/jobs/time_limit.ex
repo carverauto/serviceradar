@@ -51,18 +51,13 @@ defmodule ServiceRadar.Jobs.TimeLimit do
 
     # A stopped run loses its work and starts over, and what it has to do grows
     # with the fleet or with the time since the last run.
-    {to_timeout(hour: 3),
-     [
-       "ServiceRadar.Inventory.EndpointVulnerabilityMatchWorker",
-       "ServiceRadar.Jobs.RefreshTraceSummariesWorker"
-     ]},
+    {to_timeout(hour: 3), ["ServiceRadar.Jobs.RefreshTraceSummariesWorker"]},
 
     # Work in proportion to the fleet or to all stored history, or several
     # statements of up to ten minutes.
     {to_timeout(hour: 2),
      [
        "ServiceRadar.Camera.StreamSecretScrubWorker",
-       "ServiceRadar.Inventory.AdvisoryFeeds.OrdinalBackfillWorker",
        "ServiceRadar.Inventory.ExposureSnapshotPublisherWorker",
        "ServiceRadar.Observability.CapacityForecasting.Worker",
        "ServiceRadar.Observability.DataRetentionWorker",

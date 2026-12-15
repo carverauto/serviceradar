@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
 
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryMatchGroups
+  alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
 
   @stale_scan_seconds 26 * 60 * 60
 
@@ -17,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   attr(:stored_package_count, :integer, default: 0)
   attr(:artifacts, :list, default: [])
   attr(:vulnerability_assessments, :any, default: %{})
-  attr(:cpe_catalog_current, :boolean, default: true)
+  attr(:vulnerability_check, :map, required: true)
   attr(:error, :string, default: nil)
   attr(:loading, :boolean, default: false)
   attr(:has_inventory, :boolean, default: false)
@@ -89,15 +90,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
 
       <.software_state_notice state={@software_state} />
 
-      <.ui_alert
-        :if={@cpe_catalog_current == false}
-        variant="warning"
+      <VulnerabilityCheckComponents.vulnerability_check_notice
+        :if={@has_inventory}
+        id="endpoint-inventory-vulnerability-check"
+        service={@vulnerability_check.service}
+        device={@vulnerability_check.device}
+        timezone={@timezone}
         class="mx-4 mt-4"
-        data-testid="cpe-catalog-notice"
-      >
-        CPE catalog is not current. Version-accurate NVD matches are unavailable; KEV name
-        matches are lower confidence.
-      </.ui_alert>
+      />
 
       <div
         :if={inventory_row_mismatch?(@scan, @stored_package_count)}
@@ -383,6 +383,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         <div class="space-y-4">
           <.vulnerability_assessments_sections
             assessment_pages={@vulnerability_assessments}
+            vulnerability_check={@vulnerability_check}
             loading={@loading}
             timezone={@timezone}
           />
@@ -528,7 +529,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   attr(:show, :boolean, default: false)
   attr(:package, :any, default: nil)
   attr(:assessment_details, :map, default: %{})
-  attr(:cpe_catalog_current, :boolean, default: true)
+  attr(:vulnerability_check, :map, required: true)
   attr(:timezone, :string, default: "Etc/UTC")
 
   @doc """
@@ -539,10 +540,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
     details = assigns.assessment_details || %{}
 
     findings =
-      EndpointInventoryFindings.partition(
-        field(details, :assessments) || [],
-        field(details, :supporting_matches) || []
-      )
+      EndpointInventoryFindings.partition(field(details, :assessments) || [])
 
     sections = assessment_sections(findings)
     finding_count = sections |> Enum.flat_map(& &1.findings) |> length()
@@ -653,21 +651,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
             </div>
           </div>
 
-          <.ui_alert
-            :if={@cpe_catalog_current == false}
-            variant="warning"
+          <VulnerabilityCheckComponents.vulnerability_check_notice
+            id="endpoint-package-vulnerability-check"
+            service={@vulnerability_check.service}
+            device={@vulnerability_check.device}
+            timezone={@timezone}
             class="mb-3"
-            data-testid="cpe-catalog-notice"
-          >
-            CPE catalog is not current. Supporting NVD coordinate evidence may be incomplete;
-            applicability below remains the persisted assessment decision.
-          </.ui_alert>
+          />
 
           <div
             :if={@finding_count == 0}
             class="rounded border border-sr-line bg-sr-subtle/40 px-3 py-4 text-center text-sm text-sr-muted"
           >
-            No vulnerability assessments for this package.
+            {VulnerabilityCheckComponents.empty_vulnerabilities_message(
+              @vulnerability_check.service,
+              @vulnerability_check.device
+            )}
           </div>
 
           <div :if={@finding_count > 0} class="space-y-4">
@@ -713,10 +712,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         advisory: advisory,
         links: advisory_links(primary),
         canonical_links: canonical_advisory_links(primary),
-        kev_action: kev_required_action(advisory),
-        kev_due: kev_due_date(advisory),
-        kev_ransomware: kev_ransomware(advisory),
-        kev_product: kev_vendor_product(advisory),
         match_note: assessment_explanation(primary),
         source_label: source_label(group && group.sources)
       )
@@ -798,17 +793,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         {advisory_title(@advisory)}
       </p>
 
-      <.ui_alert :if={@single? and @kev_action} variant="warning">
-        <div>
-          <div class="font-semibold">CISA required action</div>
-          <p class="mt-1 text-sm">{@kev_action}</p>
-          <p :if={@kev_due} class="mt-1 text-xs">Due {@kev_due}</p>
-          <p :if={@kev_ransomware} class="mt-1 text-xs">
-            Known ransomware use: {@kev_ransomware}
-          </p>
-        </div>
-      </.ui_alert>
-
       <p
         :if={@single? and advisory_description(@advisory)}
         class="max-h-48 overflow-y-auto whitespace-pre-wrap text-sm text-sr-muted"
@@ -831,7 +815,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
             <.detail_row label="Distro / release" value={distro_release(@match)} mono />
             <.detail_row label="Freshness" value={freshness_label(@match)} />
             <.detail_row label="Decision reason" value={assessment_reason(@match)} />
-            <.detail_row :if={@kev_product} label="KEV product" value={@kev_product} />
             <.detail_row label="Coordinate" value={match_coordinate(@match)} mono />
             <.detail_row label="Supporting feeds" value={@source_label} mono />
             <.detail_row label="Authority as of" mono>
@@ -844,9 +827,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
               />
             </.detail_row>
             <.detail_row
-              :if={advisory_cvss_vector(@advisory) || match_cvss_vector(@match)}
+              :if={match_cvss_vector(@match)}
               label="CVSS vector"
-              value={advisory_cvss_vector(@advisory) || match_cvss_vector(@match)}
+              value={match_cvss_vector(@match)}
               mono
             />
             <.detail_row
@@ -854,15 +837,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
               label="CWE"
               value={Enum.join(match_cwes(@match), ", ")}
             />
-            <.detail_row label="Published" mono>
-              <.user_time
-                id={"endpoint-inventory-match-#{record_dom_id(@match, "match")}-advisory-published-at"}
-                value={advisory_published_at(@advisory)}
-                timezone={@timezone}
-                style={:full}
-                fallback={timestamp_fallback(advisory_published_at(@advisory))}
-              />
-            </.detail_row>
             <.detail_row label="First seen" mono>
               <.user_time
                 id={"endpoint-inventory-match-#{record_dom_id(@match, "match")}-first-seen-at"}
@@ -1013,9 +987,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
           <span class="text-sr-muted">Decision reason:</span>
           <span>{assessment_reason(@match)}</span>
         </div>
-        <div :if={advisory_cvss_vector(@advisory)}>
+        <div :if={match_cvss_vector(@match)}>
           <span class="text-sr-muted">CVSS vector:</span>
-          <span class="font-mono">{advisory_cvss_vector(@advisory)}</span>
+          <span class="font-mono">{match_cvss_vector(@match)}</span>
         </div>
         <div>
           <span class="text-sr-muted">First seen:</span>
@@ -1101,6 +1075,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
           ({field(@finding, :advisory_id)})
         </span>
       </div>
+
+      <p :if={advisory_title(match_advisory(@finding))} class="mt-1 text-sm text-sr-ink">
+        {advisory_title(match_advisory(@finding))}
+      </p>
 
       <p :if={field(@finding, :description)} class="mt-1 line-clamp-3 text-xs text-sr-muted">
         {field(@finding, :description)}
@@ -1201,6 +1179,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   end
 
   attr(:assessment_pages, :any, default: %{})
+  attr(:vulnerability_check, :map, required: true)
   attr(:loading, :boolean, default: false)
   attr(:timezone, :string, default: "Etc/UTC")
 
@@ -1229,6 +1208,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         :for={section <- @assessment_sections}
         :if={section.key == :confirmed or section.total > 0}
         section={section}
+        vulnerability_check={@vulnerability_check}
         loading={@loading}
         timezone={@timezone}
       />
@@ -1237,6 +1217,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   end
 
   attr(:section, :map, required: true)
+  attr(:vulnerability_check, :map, required: true)
   attr(:loading, :boolean, default: false)
   attr(:timezone, :string, default: "Etc/UTC")
 
@@ -1282,7 +1263,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
             </tr>
             <tr :if={not @loading and @section.key == :confirmed and @section.total == 0}>
               <td colspan="6" class="py-6 text-center text-sm text-sr-muted">
-                No confirmed vulnerabilities.
+                {VulnerabilityCheckComponents.empty_vulnerabilities_message(
+                  @vulnerability_check.service,
+                  @vulnerability_check.device
+                )}
               </td>
             </tr>
             <tr
@@ -2001,21 +1985,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
         _ -> []
       end
 
-    from_advisory = ServiceRadar.Inventory.AdvisoryFeeds.Cwes.from_advisory(match_advisory(match))
-
-    (direct ++ from_meta ++ from_advisory)
+    (direct ++ from_meta)
     |> Enum.map(&to_string/1)
     |> Enum.filter(&String.starts_with?(&1, "CWE-"))
     |> Enum.uniq()
   end
 
-  defp match_cvss_vector(match) do
-    case field(match, :metadata) do
-      %{"cvss_vector" => vector} when is_binary(vector) -> vector
-      %{cvss_vector: vector} when is_binary(vector) -> vector
-      _ -> nil
-    end
-  end
+  defp match_cvss_vector(match), do: field(match, :cvss_vector)
 
   defp cwe_url("CWE-" <> id = cwe) do
     case Integer.parse(id) do
@@ -2103,16 +2079,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   end
 
   defp match_coordinate(match) do
-    type = field(match, :coordinate_type)
-    value = field(match, :coordinate_value) || field(match, :package_purl)
-
-    [type, value]
-    |> Enum.reject(&blank?/1)
-    |> Enum.join(": ")
-    |> case do
-      "" -> "-"
-      coordinate -> coordinate
-    end
+    empty_dash(field(match, :package_purl))
   end
 
   defp feed_suffix(nil), do: ""
@@ -2182,19 +2149,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
     end
   end
 
-  defp advisory_cvss_vector(advisory) do
-    case field(advisory, :cvss_vector) do
-      value when is_binary(value) ->
-        case String.trim(value) do
-          "" -> nil
-          trimmed -> trimmed
-        end
-
-      _ ->
-        nil
-    end
-  end
-
   defp advisory_links(nil), do: []
 
   defp advisory_links(match) do
@@ -2218,56 +2172,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
   end
 
   defp expand_reference_urls(_value), do: []
-
-  defp advisory_published_at(advisory) do
-    field(advisory, :published_at) || raw_string(advisory, ["dateAdded", "date_added"])
-  end
-
-  defp kev_required_action(advisory) do
-    raw_string(advisory, ["requiredAction", "required_action"])
-  end
-
-  defp kev_due_date(advisory) do
-    raw_string(advisory, ["dueDate", "due_date"])
-  end
-
-  defp kev_ransomware(advisory) do
-    raw_string(advisory, ["knownRansomwareCampaignUse", "known_ransomware_campaign_use"])
-  end
-
-  defp kev_vendor_product(advisory) do
-    vendor = raw_string(advisory, ["vendorProject", "vendor_project", "vendor"])
-    product = raw_string(advisory, ["product"])
-
-    [vendor, product]
-    |> Enum.reject(&blank?/1)
-    |> Enum.join(" / ")
-    |> case do
-      "" -> nil
-      value -> value
-    end
-  end
-
-  defp raw_string(advisory, keys) when is_list(keys) do
-    raw =
-      case field(advisory, :raw) do
-        %{} = map -> map
-        _ -> %{}
-      end
-
-    Enum.find_value(keys, fn key ->
-      case field(raw, key) do
-        value when is_binary(value) ->
-          case String.trim(value) do
-            "" -> nil
-            trimmed -> trimmed
-          end
-
-        _ ->
-          nil
-      end
-    end)
-  end
 
   defp canonical_advisory_links(match) do
     cve = field(match, :cve_id)

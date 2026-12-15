@@ -5,75 +5,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindingsTest do
 
   @moduletag :db_free
 
-  test "uses the persisted assessment as applicability authority and raw matches only as enrichment" do
-    assessment = assessment()
+  test "presents the stored assessment with its title and link" do
+    url = "https://security.example.invalid/advisories/CVE-2099-424201"
+    assessment = assessment(%{kev: true, evidence: %{"title" => "Synthetic title", "url" => url}})
 
-    raw_matches = [
-      %{
-        id: "raw-nvd",
-        endpoint_package_ref: assessment.endpoint_package_ref,
-        cve_id: assessment.cve_id,
-        advisory_id: assessment.cve_id,
-        provider: "nvd",
-        feed_key: "nist-nvd2",
-        coordinate_type: "cpe",
-        coordinate_value: "cpe:2.3:a:example:starling_fetch:3.1.0:*:*:*:*:*:*:*",
-        confidence: "medium",
-        status: "active",
-        severity: "critical",
-        cvss_score: 9.8,
-        fixed_version: nil,
-        kev: false,
-        exploit_available: false,
-        advisory: %{
-          description: "Raw NVD description",
-          references: ["https://security.example.invalid/advisories/CVE-2099-424201"],
-          metadata: %{"cwes" => ["CWE-287"]}
-        },
-        metadata: %{"cwes" => ["CWE-287"]}
-      },
-      %{
-        id: "raw-kev",
-        endpoint_package_ref: assessment.endpoint_package_ref,
-        cve_id: assessment.cve_id,
-        provider: "cisa",
-        feed_key: "cisa-kev",
-        coordinate_type: "vendor_product",
-        coordinate_value: "starling-fetch",
-        confidence: "low",
-        kev: true,
-        exploit_available: true,
-        metadata: %{
-          "priority" => %{"due_date" => "2099-02-01", "epss_score" => 0.88}
-        }
-      }
-    ]
-
-    assert [finding] = EndpointInventoryFindings.group([assessment], raw_matches)
+    assert [finding] = EndpointInventoryFindings.group([assessment])
 
     assert finding.id == assessment.id
     assert finding.assessment == "confirmed"
     assert finding.disposition == "affected"
-    assert finding.authority == "fixture:SYNTH-2099-1"
-    assert finding.provider == "fixture-ubuntu"
-    assert finding.feed_key == "fixture-ubuntu-advisory"
     assert finding.fixed_version == "3.2.1-1ubuntu7.6"
-    assert finding.package_release == "noble"
     assert finding.installed_version == "3.2.1-1ubuntu7.4"
-
-    # Raw rows may enrich priority and descriptive fields, but do not become
-    # the applicability authority or overwrite the authoritative fix boundary.
     assert finding.kev
-    assert finding.exploit_available
-    assert finding.cvss_score == 7.5
-    assert finding.cwes == ["CWE-287"]
-    assert finding.description == "Raw NVD description"
-    assert finding.due_date == "2099-02-01"
-    assert finding.epss_score == 0.88
-    assert Enum.map(finding.sources, & &1.provider) == ["fixture-ubuntu", "cisa", "nvd"]
+    assert finding.title == "Synthetic title"
+    assert finding.advisory.references == [url]
   end
 
-  test "retains assessment-owned priority metadata without loaded raw matches" do
+  test "retains assessment-owned priority metadata" do
     assessment =
       assessment(%{
         metadata: %{
@@ -83,7 +31,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindingsTest do
         }
       })
 
-    assert [finding] = EndpointInventoryFindings.group([assessment], [])
+    assert [finding] = EndpointInventoryFindings.group([assessment])
     assert finding.epss_score == 0.91
     assert finding.due_date == "2099-03-15"
     assert finding.ransomware_use == "Known"
@@ -91,25 +39,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindingsTest do
     assert finding.sources == [
              %{provider: "fixture-ubuntu", feed_key: "fixture-ubuntu-advisory"}
            ]
-  end
-
-  test "does not multiply one assessment when several raw feeds support it" do
-    assessment = assessment()
-
-    raw_matches = [
-      %{id: "one", endpoint_package_ref: assessment.endpoint_package_ref, cve_id: assessment.cve_id},
-      %{id: "two", endpoint_package_ref: assessment.endpoint_package_ref, cve_id: assessment.cve_id},
-      %{
-        id: "unrelated",
-        endpoint_package_ref: assessment.endpoint_package_ref,
-        cve_id: "CVE-2099-424299"
-      }
-    ]
-
-    assert [%{id: "assessment-1", supporting_matches: supporting}] =
-             EndpointInventoryFindings.group([assessment], raw_matches)
-
-    assert Enum.map(supporting, & &1.id) == ["one", "two"]
   end
 
   test "partitions rows by assessment lifecycle without treating a stale negative as current" do
@@ -186,7 +115,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindingsTest do
 
     findings =
       [active_confirmed, active_unconfirmed, resolved]
-      |> EndpointInventoryFindings.group([])
+      |> EndpointInventoryFindings.group()
       |> Map.new(&{&1.id, &1})
 
     assert findings["active-confirmed"].last_seen_at == unconfirmed_eval
@@ -226,7 +155,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindingsTest do
         cvss_score: 7.5,
         kev: false,
         exploit_available: false,
-        supporting_match_ids: [],
         evidence: %{},
         metadata: %{},
         first_seen_at: ~U[2099-01-01 01:00:00Z],

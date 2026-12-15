@@ -3,8 +3,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
 
   alias ServiceRadar.Inventory.EndpointPackage
   alias ServiceRadar.Inventory.EndpointVulnerabilityAssessment
-  alias ServiceRadar.Inventory.EndpointVulnerabilityMatch
-  alias ServiceRadar.Inventory.VulnerabilityAdvisory
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData
 
@@ -15,7 +13,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
     %{scope: ServiceRadarWebNG.Accounts.Scope.for_user(user)}
   end
 
-  test "counts and limits assessment partitions independently and keeps modal evidence separate", %{
+  test "counts and limits assessment partitions independently", %{
     scope: scope
   } do
     unique = System.unique_integer([:positive])
@@ -33,46 +31,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
         architecture: "amd64",
         ecosystem: "deb",
         source_scope: "host",
-        metadata: %{}
-      })
-      |> Ash.create!(scope: scope)
-
-    advisory =
-      VulnerabilityAdvisory
-      |> Ash.Changeset.for_create(:upsert, %{
-        provider: "fixture-nvd",
-        feed_key: "fixture-nvd-feed",
-        source_object_id: "CVE-2099-1001-#{unique}",
-        advisory_id: "CVE-2099-1001",
-        cve_id: "CVE-2099-1001",
-        title: "Supporting raw advisory",
-        description: "Raw detail enrichment only",
-        references: ["https://security.example.invalid/advisories/CVE-2099-1001"],
-        severity: "high",
-        cvss_score: 7.5,
-        metadata: %{}
-      })
-      |> Ash.create!(scope: scope)
-
-    raw_match =
-      EndpointVulnerabilityMatch
-      |> Ash.Changeset.for_create(:upsert, %{
-        device_uid: device_uid,
-        endpoint_package_ref: endpoint_package.id,
-        advisory_ref: advisory.id,
-        provider: "fixture-nvd",
-        feed_key: "fixture-nvd-feed",
-        advisory_id: "CVE-2099-1001",
-        cve_id: "CVE-2099-1001",
-        coordinate_type: "cpe",
-        coordinate_value: "cpe:2.3:a:example:starling_fetch:*:*:*:*:*:*:*:*",
-        confidence: "medium",
-        status: "active",
-        severity: "high",
-        cvss_score: 7.5,
-        evidence: %{},
-        first_seen_at: now,
-        last_seen_at: now,
         metadata: %{}
       })
       |> Ash.create!(scope: scope)
@@ -96,8 +54,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
         disposition: "affected",
         freshness: "fresh",
         authority: "fixture:SYNTH-2099-#{index}",
-        applicability_reason: "exact Ubuntu range",
-        supporting_match_ids: if(index == 1, do: [raw_match.id], else: [])
+        applicability_reason: "exact Ubuntu range"
       )
     end)
 
@@ -143,10 +100,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
     assert length(details.assessments) == 60
     assert Enum.count(details.assessments, &(&1.assessment == "candidate")) == 55
     assert Enum.count(details.assessments, &(&1.status == "resolved")) == 2
-    assert details.supporting_matches_total == 1
-    assert [support] = details.supporting_matches
-    assert support.id == raw_match.id
-    assert support.advisory.description == "Raw detail enrichment only"
   end
 
   test "overlays device evaluation timestamp onto active unmarked assessments while keeping unconfirmed and resolved confirmation times",
@@ -263,7 +216,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryDataDbTest do
       fixed_version: "3.2.1-1ubuntu7.6",
       severity: "high",
       cvss_score: 7.5,
-      supporting_match_ids: Keyword.get(opts, :supporting_match_ids, []),
       evidence: %{},
       metadata: Keyword.get(opts, :metadata, %{}),
       transition_reason: Keyword.get(opts, :transition_reason),

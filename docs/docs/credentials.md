@@ -15,7 +15,7 @@ Secret, or a config file. The one remaining exception is the agent's SNMP file
 path, documented under [SNMP](#snmp).
 
 :::note Not everything on this page has shipped yet
-The current release is **1.4.49**. Five mechanisms described below are merged
+The current release is **1.4.49**. Four mechanisms described below are merged
 work that has not appeared in a release yet, and each one is marked in place
 with a `:::caution` box:
 
@@ -25,8 +25,6 @@ with a `:::caution` box:
   ([CA trust material](#ca-trust-material))
 - the `netbox` credential profile and its `inventory_sync` purpose
   ([NetBox](#netbox))
-- removal of the VulnCheck environment-variable fallback
-  ([VulnCheck](#vulncheck))
 - retirement of Services cards for action-only packages that do not ingest
   action results
   ([AWX api_token is required](#awx-configuration-invalid-api_token-is-required-resolved-from-credential-broker-grant))
@@ -75,7 +73,7 @@ Not every provider takes a rule. A provider's descriptor declares
 | UniFi Network | Yes | A Mapper discovery job can also select a credential directly. See [UniFi Network](#unifi-network). |
 | NetBox | Yes, from `<first-release>` | The rule itself. Through 1.4.49 there is no `netbox` provider on this page and the token is a plugin assignment parameter -- see [NetBox](#netbox) |
 | AWX / AAP | No | **Settings -> Ansible -> Controllers**, per controller and purpose |
-| VulnCheck | No | **Settings -> Security -> Vulnerability Feeds**, per feed |
+| Vulnerability service | No | **Settings -> Security -> Vulnerability Service** |
 | S3-Compatible Object Storage (`s3_compatible`) | No | **Settings -> System -> Camera Recording -> Recording & Storage** (`/settings/recording?tab=archive`), writer, optional reader, and optional retention slots; see [Camera archive storage](#camera-archive-storage) |
 | SNMP | Yes | The rule itself. A profile can bind the same credential; see [SNMP](#snmp) |
 
@@ -215,7 +213,7 @@ descriptor declares the available purposes. Common examples follow.
 | `opentext-nom` | `device_inventory` |
 | `netbox` | `inventory_sync` (from `<first-release>`; see [NetBox](#netbox)) |
 | `awx` | `automation_execution` |
-| `vulncheck` | `vulnerability_feed_download` |
+| `vulnerability-service` | `vulnerability_check` |
 | `s3_compatible` | `camera_archive_write`, `camera_archive_read`, `camera_archive_retention` |
 | `snmp` | `snmp_monitoring` |
 
@@ -811,28 +809,18 @@ assignment parameter and there is no rule to move it to.
 First release containing the profile: `<first-release>`.
 :::
 
-### VulnCheck
+### Vulnerability service
 
-VulnCheck is credential-only. Core downloads the KEV and nist-nvd2 feeds itself;
-there is no plugin package and no rule.
+The key of the vulnerability service is credential-only: there is no rule.
 
-1. **Create the credential.** **New Credential** -> `VulnCheck - API token`.
-2. **Select it on the feed.** **Settings -> Security -> Vulnerability Feeds**
-   (`/settings/security/vulnerability-feeds`) -> pick the credential in the feed's
-   credential select.
+1. **Create the credential.** **New Credential** -> `Vulnerability service - API token`.
+2. **Select it.** **Settings -> Security -> Vulnerability Service**
+   (`/settings/security/vulnerability-service`) -> enter the address of the
+   service and select the credential. This needs `settings.integrations.manage`
+   and `settings.credentials.manage`.
 
-The feed row's `credential_ref` is the only source. There is no environment or
-application-config fallback: `VULNCHECK_API_TOKEN`, `SERVICERADAR_VULNCHECK_TOKEN`,
-and `:vulncheck_token` are unread. A feed with no credential reference fails with
-a message naming both halves of the job -- create a `vulncheck` API token
-credential at `/settings/networks/credentials`, then select it on the
-`vulncheck-kev` or `nist-nvd2` row at `/settings/security/vulnerability-feeds`.
-The message is recorded, inside the inspected error tuple, in the feed row's
-`last_error`, and core logs the same warning at boot.
-
-Attach the credential *before* upgrading a deployment that still relied on the
-old environment variables: after the upgrade those variables are read by nothing,
-and the feed fails until a credential is selected.
+A credential that the service uses cannot be deleted. See
+[Endpoint Software Security](./endpoint-software-security.md#vulnerability-service).
 
 ### Camera archive storage
 

@@ -471,15 +471,6 @@ networkPolicy:
       # 2026-08-13 to 162.159.128.233-138.232. Re-resolve if test-sends start
       # timing out again.
       - "162.159.128.0/18"
-      # VulnCheck backup index currently lands on CloudFront 99.84.203.0/24
-      # (already listed above). The archive host is serve.vulncheck.com; the
-      # FQDN list is networkPolicy.egress.advisoryFeedsFQDNs in values.yaml.
-      # These CIDRs are the former S3 Global MRAP
-      # (*.mrap.accesspoint.s3-global.amazonaws.com), resolved 2026-08-15 to
-      # 13.248.232.82 and 76.223.103.50. They do not cover serve.vulncheck.com.
-      # Re-resolve that host before relying on this CIDR list for archives.
-      - "13.248.232.0/24"
-      - "76.223.103.0/24"
   calicoLogDenied:
     enabled: true
     selector: "all()"
@@ -843,14 +834,6 @@ core:
   # so the dashboard would report no alerts.
   alertEvaluation:
     mode: active
-  # Core advisory feed ingestion. nist-nvd2 is the CPE catalog; core prunes
-  # leftover extracts every scheduler tick so a killed load cannot refill the node.
-  advisoryFeeds:
-    enabled: true
-    nistNvd2Enabled: true
-    # Per-replica scratch staging (emptyDir); the bulk load into CNPG is the
-    # durable copy. Never a shared ReadWriteOnce PVC across replicas.
-    emptyDir: true
   database:
     poolSize: 10
   controlDatabase:

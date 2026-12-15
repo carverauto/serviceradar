@@ -78,7 +78,6 @@ config :serviceradar_core, Oban,
         queue: :maintenance},
        {"17 * * * *", ServiceRadar.Inventory.ExposurePublicationPrepareWorker,
         queue: :maintenance},
-       {"7 4 * * *", ServiceRadar.Inventory.ExposureDimensionRefreshWorker, queue: :maintenance},
        {"37 4 * * *", ServiceRadar.Inventory.ExposureReconciliationWorker, queue: :maintenance},
        {"17 5 * * *", ServiceRadar.EventWriter.ExposureTerminalCompactionWorker,
         queue: :maintenance},
@@ -124,10 +123,6 @@ config :serviceradar_core, ServiceRadar.Analytics.StarRocks,
 # Edge agent certificate expiry alerting (see AgentCertExpiryMonitor)
 config :serviceradar_core, ServiceRadar.Infrastructure.AgentCertExpiryMonitor,
   reschedule_seconds: 900
-
-# Advisory-feed staging reaper. Oban :kill skips FeedWorker after-cleanup.
-config :serviceradar_core, ServiceRadar.Inventory.AdvisoryFeeds.StagingCleanupWorker,
-  reschedule_seconds: 60
 
 # Agent-to-device link repair (periodic; see AgentLinkRepairWorker)
 config :serviceradar_core, ServiceRadar.Inventory.AgentLinkRepairWorker,

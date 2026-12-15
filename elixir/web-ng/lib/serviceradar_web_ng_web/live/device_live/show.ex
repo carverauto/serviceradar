@@ -35,6 +35,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.VirtualizationData
   alias ServiceRadarWebNGWeb.MetricWindowComponents
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
+  alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
 
   require Logger
 
@@ -1268,7 +1269,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       :endpoint_inventory_vulnerability_assessments,
       EndpointInventoryData.empty_assessment_pages()
     )
-    |> assign(:endpoint_inventory_cpe_catalog_current, true)
+    |> assign(:endpoint_inventory_vulnerability_check, VulnerabilityCheckComponents.pending())
     |> assign(:endpoint_inventory_error, nil)
     |> assign(:has_software_inventory, false)
     |> assign(:endpoint_inventory_loading, true)
@@ -1405,8 +1406,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       )
     )
     |> assign(
-      :endpoint_inventory_cpe_catalog_current,
-      Map.get(inventory, :cpe_catalog_current, true)
+      :endpoint_inventory_vulnerability_check,
+      Map.get(inventory, :vulnerability_check, VulnerabilityCheckComponents.pending())
     )
     |> assign(:endpoint_inventory_error, Map.get(inventory, :error))
     |> assign(:has_software_inventory, Map.get(inventory, :has_inventory, false))

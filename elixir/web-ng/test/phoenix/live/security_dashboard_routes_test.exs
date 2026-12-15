@@ -45,7 +45,7 @@ defmodule ServiceRadarWebNGWeb.SecurityDashboardRoutesTest do
     assert has_element?(view, "a[href='/events/falco-event-1']", "Terminal shell in container")
     assert has_element?(view, "a[href='/dashboards/security-findings']", "Security Findings")
     assert has_element?(view, "a[href*='in%3Asecurity_findings'][href*='limit%3A25']", "Open findings")
-    assert has_element?(view, "a[href='/settings/security/vulnerability-feeds']", "Advisory Feeds")
+    assert has_element?(view, "a[href='/settings/security/vulnerability-service']", "Vulnerability Service")
   end
 
   @tag :web_ng_shared_fixture_db

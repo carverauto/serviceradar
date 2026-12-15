@@ -98,7 +98,6 @@ py_test(
         "//elixir/serviceradar_core:priv/repo/baseline/platform_schema.sql",
         "//elixir/serviceradar_core:test/db/integration_env.exs",
         "//elixir/serviceradar_core:test/db/integration_env_config.exs",
-        "//elixir/serviceradar_core:test/integration/advisory_feed_loader_integration_test.exs",
         "//elixir/serviceradar_core:test/integration/netflow_ingestion_integration_test.exs",
         "//elixir/serviceradar_core:test/integration/secret_broker_audit_integration_test.exs",
         "//elixir/serviceradar_core:test/release_gates/large_ingestion/edge_record_release_gate_test.exs",

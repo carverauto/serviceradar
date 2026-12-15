@@ -240,7 +240,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/settings/threat_intel_live_test.exs",
     "test/phoenix/live/settings/user_groups_live_test.exs",
     "test/phoenix/live/settings/visibility_profiles_live_test.exs",
-    "test/phoenix/live/settings/vulnerability_feeds_live_test.exs",
+    "test/phoenix/live/settings/vulnerability_service_live_test.exs",
     "test/phoenix/live/settings/zen_rule_editor_live_test.exs",
     "test/phoenix/live/topology_live_test.exs",
     "test/phoenix/live/trace_live/show_test.exs",

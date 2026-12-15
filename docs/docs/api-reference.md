@@ -95,6 +95,12 @@ A successful response looks like:
 }
 ```
 
+An answer about vulnerabilities also has a `notice` while the
+[vulnerability service](./endpoint-software-security.md#vulnerability-service) is
+not configured, has not been contacted yet, is not reachable, does not accept
+the key, or its subscription ended. Without rows, such an answer does not mean
+that there are no vulnerabilities.
+
 If the query is invalid, the API responds with `400 Bad Request` and an
 `error` message:
 

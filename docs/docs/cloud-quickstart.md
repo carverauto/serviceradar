@@ -49,7 +49,7 @@ Self-hosted Docker or Helm installs should start with the general
 10. [Point devices at Cloud collectors](#10-point-devices-at-cloud-collectors)
 11. [GeoIP and flow enrichment](#11-geoip-and-flow-enrichment)
 12. [Log normalization (Zen) and alerts](#12-log-normalization-zen-and-alerts)
-13. [Threat intelligence and vulnerability feeds](#13-threat-intelligence-and-vulnerability-feeds)
+13. [Threat intelligence and vulnerabilities](#13-threat-intelligence-and-vulnerabilities)
 14. [Integrations: Armis, NetBox, Ansible](#14-integrations-armis-netbox-ansible)
 15. [Telemetry onboarding (OTLP)](#15-telemetry-onboarding-otlp)
 16. [First-week checklist](#16-first-week-checklist)
@@ -493,10 +493,10 @@ short-lived scoped grant. Two objects: a **credential** holds the material, a
 3. **Preview** before enabling: In Scope, not Matched, is the number that matters.
 
 Some providers are credential-only and take no rule -- AWX binds on a controller,
-VulnCheck on a feed. SNMP takes a rule; see [SNMP](./credentials.md#snmp).
+the vulnerability service on its settings page. SNMP takes a rule; see [SNMP](./credentials.md#snmp).
 
 Full model, per-provider setup (Proxmox, UniFi Protect, Axis, AWX/AAP, NetBox,
-VulnCheck, SNMP), and symptom-to-cause troubleshooting:
+Vulnerability service, SNMP), and symptom-to-cause troubleshooting:
 [Credential Management](./credentials.md).
 
 ### 9.3 Discovery jobs
@@ -642,7 +642,7 @@ The visual editor supports canvas and raw JSON. See [Rule Builder](./rule-builde
 
 ---
 
-## 13. Threat intelligence and vulnerability feeds
+## 13. Threat intelligence and vulnerabilities
 
 ### 13.1 Threat intel (AlienVault OTX)
 
@@ -662,24 +662,20 @@ flows:
 Generic CIDR feed toggles may also appear under **Network Flows** settings
 alongside GeoIP—keep threat-intel credentials out of chat and git.
 
-### 13.2 Vulnerability feeds (CISA KEV, VulnCheck, NVD CPE)
+### 13.2 Vulnerability service
 
-**Where:** **Settings → Vulnerability Feeds**  
-(`/settings/security/vulnerability-feeds`)  
-(UI title: **Vulnerability Intelligence**)
+**Where:** **Settings → Vulnerability Service**
+(`/settings/security/vulnerability-service`)
 
-These feeds run **in core on a schedule**—no agent involvement:
+Core asks this service which installed packages have known vulnerabilities.
 
-| Feed | Credential |
-| --- | --- |
-| **CISA Known Exploited Vulnerabilities** | Not required |
-| **VulnCheck KEV** | Required (API token via credential secret) |
-| **VulnCheck nist-nvd2 (NVD CPE)** | Required |
+1. Create a **Vulnerability service · API token** credential under **Credentials
+   and Rules**.
+2. Enter the address of the service and select the credential.
+3. Confirm that the state becomes **Available**.
 
-For each feed you can enable/disable, set refresh cadence (hourly through weekly),
-attach a credential secret where required, and **run now**.
-
-Store API keys only in the Settings UI credential selectors.
+Without a service, installed software is listed but not checked. See
+[Endpoint Software Security](./endpoint-software-security.md#vulnerability-service).
 
 ---
 
@@ -745,7 +741,7 @@ Progressive rollout beats enabling everything on day one.
 | 3 | Host Health profile + credential rules + SNMP **or** a small sweep | Metrics or inventory updates |
 | 4 | Syslog **or** NetFlow from one device class | Events/flows visible |
 | 5 | Review Zen defaults; enable one alert rule | Alert fires and notifies |
-| 6 | Optional: Armis/NetBox, netprobe, OTX, vulnerability feeds | Integration/feed health green |
+| 6 | Optional: Armis/NetBox, netprobe, OTX, vulnerability service | Integrations healthy |
 | 7 | Agent release canary practice; document listener hostnames | Ops note complete |
 
 ---

@@ -246,10 +246,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntimeTest do
           |> Map.put(:show_endpoint_inventory_package_modal, true)
           |> Map.put(:endpoint_inventory_selected_package, %{id: "pkg-1"})
           |> Map.put(:endpoint_inventory_selected_package_assessment_details, %{
-            assessments: [%{id: "assessment-1"}],
-            supporting_matches: [],
-            supporting_matches_total: 0,
-            supporting_matches_truncated?: false
+            assessments: [%{id: "assessment-1"}]
           }))
       )
       |> EndpointInventoryRuntime.close_package_detail()
@@ -275,8 +272,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntimeTest do
       kev: true,
       package_name: "starling-fetch",
       package_manager: "dpkg",
-      installed_version: "3.2.1-1ubuntu99.7",
-      supporting_match_ids: []
+      installed_version: "3.2.1-1ubuntu99.7"
     }
 
     socket =

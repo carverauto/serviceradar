@@ -1469,8 +1469,8 @@ defmodule ServiceRadarWebNGWeb.Router do
 
       # Security settings
       live(
-        "/settings/security/vulnerability-feeds",
-        Settings.SecurityLive.VulnerabilityFeeds,
+        "/settings/security/vulnerability-service",
+        Settings.SecurityLive.VulnerabilityService,
         :index
       )
 

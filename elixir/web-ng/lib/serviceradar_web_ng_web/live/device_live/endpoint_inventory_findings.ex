@@ -3,8 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
   Builds the Software UI's one-row-per-assessment presentation contract.
 
   Persisted assessments own applicability, lifecycle, authority, package
-  identity, and fixed-version decisions. Coordinate-level matches are optional
-  modal enrichment for descriptions, references, CWE, KEV, and EPSS only.
+  identity, and fixed-version decisions.
   """
 
   alias ServiceRadar.Inventory.EndpointVulnerabilityAssessment
@@ -12,25 +11,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
   @priority_fields ~w(kev exploit_available due_date ransomware_use epss_score title description sources)
 
   @doc "Build one finding per persisted assessment."
-  @spec group(list(), list()) :: [map()]
-  def group(assessments, supporting_matches \\ [])
-
-  def group(assessments, supporting_matches) when is_list(assessments) and is_list(supporting_matches) do
+  @spec group(list()) :: [map()]
+  def group(assessments) when is_list(assessments) do
     assessments
     |> Enum.uniq_by(&finding_key/1)
-    |> Enum.map(fn assessment ->
-      compose(assessment, matches_for_assessment(assessment, supporting_matches))
-    end)
+    |> Enum.map(&compose/1)
     |> Enum.sort_by(&sort_tuple/1)
   end
 
-  def group(_assessments, _supporting_matches), do: []
+  def group(_assessments), do: []
 
   @doc "Partition assessment findings into actionable, candidate, and historical sections."
-  @spec partition(list(), list()) :: %{confirmed: list(), candidates: list(), history: list()}
-  def partition(assessments, supporting_matches \\ []) do
+  @spec partition(list()) :: %{confirmed: list(), candidates: list(), history: list()}
+  def partition(assessments) do
     assessments
-    |> group(supporting_matches)
+    |> group()
     |> Enum.group_by(&section/1)
     |> then(fn grouped ->
       %{
@@ -56,10 +51,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
     end
   end
 
-  defp compose(assessment, supporting_matches) do
-    priority = merged_priority([assessment | supporting_matches])
-    descriptive_match = Enum.find(supporting_matches, &(field(&1, :advisory) not in [nil, %{}]))
-    coordinate_match = List.first(supporting_matches)
+  defp compose(assessment) do
+    priority = priority_map(assessment)
+    evidence = field(assessment, :evidence) || %{}
+    title = field(evidence, :title) || priority_value(priority, "title")
+    description = priority_value(priority, "description")
 
     %{
       id: field(assessment, :id),
@@ -91,25 +87,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
       architecture: field(assessment, :architecture),
       version_scheme: field(assessment, :version_scheme),
       fixed_version: field(assessment, :fixed_version),
-      severity: field(assessment, :severity) || first_present(supporting_matches, :severity),
-      cvss_score: field(assessment, :cvss_score) || first_present(supporting_matches, :cvss_score),
+      severity: field(assessment, :severity),
+      cvss_score: field(assessment, :cvss_score),
       cvss_vector: field(assessment, :cvss_vector),
-      kev:
-        truthy?(field(assessment, :kev)) or
-          Enum.any?(supporting_matches, &truthy?(field(&1, :kev))) or
-          priority_flag(priority, "kev"),
-      exploit_available:
-        truthy?(field(assessment, :exploit_available)) or
-          Enum.any?(supporting_matches, &truthy?(field(&1, :exploit_available))) or
-          priority_flag(priority, "exploit_available"),
-      description: description(supporting_matches, priority),
-      title: title(supporting_matches, priority),
+      kev: truthy?(field(assessment, :kev)) or priority_flag(priority, "kev"),
+      exploit_available: truthy?(field(assessment, :exploit_available)) or priority_flag(priority, "exploit_available"),
+      description: description,
+      title: title,
       due_date: priority_value(priority, "due_date"),
       epss_score: priority_value(priority, "epss_score"),
       ransomware_use: priority_value(priority, "ransomware_use"),
-      coordinate_type: field(coordinate_match, :coordinate_type),
-      coordinate_value: field(coordinate_match, :coordinate_value),
-      evidence: field(assessment, :evidence) || %{},
+      evidence: evidence,
       metadata: field(assessment, :metadata) || %{},
       unknown_terms: unknown_terms(assessment),
       transition_reason: field(assessment, :transition_reason),
@@ -120,52 +108,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
           field(assessment, :evaluated_at)
         ),
       resolved_at: field(assessment, :resolved_at),
-      advisory: field(descriptive_match, :advisory) || %{},
-      sources: sources(assessment, supporting_matches),
-      supporting_matches: supporting_matches,
-      cwes: group_cwes(supporting_matches),
-      name_match_only?: false
+      advisory: %{
+        cve_id: field(assessment, :cve_id),
+        title: title,
+        description: description,
+        references: evidence |> field(:url) |> List.wrap()
+      },
+      sources: sources(assessment),
+      cwes: cwes(assessment)
     }
-  end
-
-  defp matches_for_assessment(assessment, supporting_matches) do
-    ids =
-      assessment
-      |> field(:supporting_match_ids)
-      |> List.wrap()
-      |> MapSet.new(&to_string/1)
-
-    matches =
-      if MapSet.size(ids) > 0 do
-        Enum.filter(supporting_matches, fn match ->
-          id = field(match, :id)
-          not is_nil(id) and MapSet.member?(ids, to_string(id))
-        end)
-      else
-        Enum.filter(supporting_matches, fn match ->
-          same_value?(field(match, :endpoint_package_ref), field(assessment, :endpoint_package_ref)) and
-            same_value?(field(match, :cve_id), field(assessment, :cve_id))
-        end)
-      end
-
-    Enum.sort_by(matches, fn match ->
-      {normalize(field(match, :provider)), normalize(field(match, :feed_key)), normalize(field(match, :id))}
-    end)
-  end
-
-  defp merged_priority(group) do
-    Enum.reduce(group, %{}, fn match, acc ->
-      match
-      |> priority_map()
-      |> Map.merge(acc, fn _key, left, right ->
-        cond do
-          is_nil(right) or right == [] -> left
-          is_nil(left) or left == [] -> right
-          is_list(left) and is_list(right) -> Enum.uniq(right ++ left)
-          true -> right
-        end
-      end)
-    end)
   end
 
   defp priority_map(match) do
@@ -177,50 +128,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
     end
   end
 
-  # NVD carries the full CVE narrative; KEV's short text is an exploitation signal,
-  # not a description. Prefer NVD for the card's title and description.
-  defp description(matches, priority) do
-    matches
-    |> nvd_first()
-    |> Enum.find_value(fn match ->
-      field(match, :description) ||
-        get_in(field(match, :metadata) || %{}, ["description"]) ||
-        advisory_field(match, :description)
-    end) || priority_value(priority, "description") || priority_value(priority, "title")
-  end
-
-  defp title(matches, priority) do
-    matches
-    |> nvd_first()
-    |> Enum.find_value(fn match ->
-      field(match, :title) || advisory_field(match, :title)
-    end) || priority_value(priority, "title")
-  end
-
-  defp nvd_first(matches), do: Enum.sort_by(matches, &if(nvd_match?(&1), do: 0, else: 1))
-
-  defp nvd_match?(match) do
-    normalize(field(match, :provider)) == "nvd" or
-      String.starts_with?(normalize(field(match, :feed_key)), "nist-nvd")
-  end
-
-  defp advisory_field(match, key) do
-    match
-    |> field(:advisory)
-    |> field(key)
-  end
-
-  defp sources(assessment, matches) do
-    [assessment | matches]
-    |> Enum.map(fn match ->
-      %{provider: field(match, :provider), feed_key: field(match, :feed_key)}
-    end)
-    |> Enum.reject(&(blank?(&1.provider) and blank?(&1.feed_key)))
-    |> Enum.uniq_by(&{&1.provider, &1.feed_key})
-  end
-
-  defp first_present(group, key) do
-    Enum.find_value(group, &field(&1, key))
+  defp sources(assessment) do
+    source = %{provider: field(assessment, :provider), feed_key: field(assessment, :feed_key)}
+    if blank?(source.provider) and blank?(source.feed_key), do: [], else: [source]
   end
 
   defp priority_value(priority, key) do
@@ -265,13 +175,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
     end)
   end
 
-  defp same_value?(nil, _value), do: false
-  defp same_value?(_value, nil), do: false
-  defp same_value?(left, right), do: to_string(left) == to_string(right)
-
-  defp normalize(nil), do: ""
-  defp normalize(value), do: value |> to_string() |> String.downcase()
-
   defp humanize(nil), do: "unknown"
   defp humanize(value), do: value |> to_string() |> String.replace("_", " ")
 
@@ -279,23 +182,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings do
   defp blank?(value) when is_binary(value), do: String.trim(value) == ""
   defp blank?(_value), do: false
 
-  defp group_cwes(group) do
-    group
-    |> Enum.flat_map(&finding_cwes/1)
+  defp cwes(assessment) do
+    assessment
+    |> field(:metadata)
+    |> field(:cwes)
+    |> List.wrap()
     |> Enum.map(&normalize_cwe/1)
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq()
-  end
-
-  defp finding_cwes(match) do
-    metadata = field(match, :metadata) || %{}
-    advisory = field(match, :advisory) || %{}
-    advisory_metadata = field(advisory, :metadata) || %{}
-
-    List.wrap(field(match, :cwes)) ++
-      List.wrap(field(metadata, :cwes)) ++
-      List.wrap(field(advisory, :cwes)) ++
-      List.wrap(field(advisory_metadata, :cwes))
   end
 
   defp normalize_cwe(value) when is_binary(value) do

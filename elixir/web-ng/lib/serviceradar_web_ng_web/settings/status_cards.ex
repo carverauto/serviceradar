@@ -62,7 +62,7 @@ defmodule ServiceRadarWebNGWeb.Settings.StatusCards do
   @moved_view_contexts %{
     credential_rules: :network,
     threat_intel: :network,
-    vulnerability_feeds: :network,
+    vulnerability_service: :network,
     desktop_targets: :network,
     field_survey: :network,
     mail: :alerts,

@@ -19,7 +19,6 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   alias ServiceRadar.Edge.OnboardingPackage
   alias ServiceRadar.Integrations.ArmisNorthboundRunWorker
   alias ServiceRadar.Integrations.IntegrationSource
-  alias ServiceRadar.Inventory.AdvisoryFeeds.StagingCleanupWorker
   alias ServiceRadar.Inventory.DeviceHostnameRdnsSettings
   alias ServiceRadar.Jobs.SettingsBackupDestination
   alias ServiceRadar.Monitoring.Alert
@@ -27,6 +26,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   alias ServiceRadar.Monitoring.ServiceCheck
   alias ServiceRadar.Oban.Router
   alias ServiceRadar.ObjectStore.RetentionWorker, as: ObjectStoreRetentionWorker
+  alias ServiceRadar.VulnerabilityService.CheckWorker, as: VulnerabilityCheckWorker
   alias ServiceRadarWebNG.Jobs.CronScheduler
 
   @dashboard_package_retention_worker Module.concat([
@@ -578,9 +578,9 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   # name (`"Worker"` -> strip suffix -> ""). Production releases also strip
   # `@moduledoc`, so `Code.fetch_docs/1` cannot fill the description.
   @worker_copy %{
-    StagingCleanupWorker => %{
-      name: "Advisory feed staging cleanup",
-      description: "Reap leftover nist-nvd2 extracts and aged KEV staging dirs so a killed load cannot refill the node."
+    VulnerabilityCheckWorker => %{
+      name: "Vulnerability checks",
+      description: "Ask the vulnerability service about installed packages and apply its answers to devices."
     },
     ServiceRadar.Observability.CapacityForecasting.Worker => %{
       name: "Capacity forecasting",
@@ -880,8 +880,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
       # Inventory + cleanup
       ServiceRadar.Inventory.InterfaceThresholdWorker,
       ServiceRadar.Inventory.DeviceRiskAssessmentWorker,
-      ServiceRadar.Inventory.EndpointVulnerabilityMatchWorker,
-      StagingCleanupWorker,
+      VulnerabilityCheckWorker,
       ServiceRadar.Inventory.DeviceCleanupWorker,
       ServiceRadar.Edge.AgentCommandCleanupWorker,
 

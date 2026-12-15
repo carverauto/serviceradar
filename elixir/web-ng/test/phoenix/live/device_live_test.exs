@@ -17,7 +17,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
   alias ServiceRadar.Inventory.EndpointInventoryScan
   alias ServiceRadar.Inventory.EndpointPackage
   alias ServiceRadar.Inventory.EndpointVulnerabilityAssessment
-  alias ServiceRadar.Inventory.EndpointVulnerabilityMatch
   alias ServiceRadar.Inventory.Identity.Deduplication
   alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.InterfaceSettings
@@ -27,7 +26,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
   alias ServiceRadar.Inventory.VirtualizationHostDisk
   alias ServiceRadar.Inventory.VirtualizationNetworkInterface
   alias ServiceRadar.Inventory.VirtualizationStorageSystem
-  alias ServiceRadar.Inventory.VulnerabilityAdvisory
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadarWebNG.AshTestHelpers
@@ -2351,76 +2349,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       )
       |> Ash.create(scope: scope)
 
-    {:ok, advisory} =
-      VulnerabilityAdvisory
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          provider: "fixture",
-          feed_key: "cisa-kev",
-          source_object_id: "CVE-2026-#{unique}",
-          advisory_id: "CVE-2026-#{unique}",
-          cve_id: "CVE-2026-#{unique}",
-          title: "zlib-sr fixture vulnerability",
-          severity: "critical",
-          cvss_score: 9.8,
-          kev: true,
-          exploit_available: true,
-          affected_coordinates: [
-            %{
-              "type" => "purl",
-              "value" => "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64",
-              "version_ranges" => [%{"fixed_version" => "1.24.1-#{unique}"}]
-            }
-          ],
-          references: ["https://example.test/CVE-2026-#{unique}"],
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, match} =
-      EndpointVulnerabilityMatch
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          device_uid: uid,
-          agent_id: agent_id,
-          scan_ref: scan.id,
-          inventory_package_ref: package_row.id,
-          endpoint_package_ref: endpoint_package.id,
-          advisory_ref: advisory.id,
-          provider: "fixture",
-          feed_key: "cisa-kev",
-          advisory_id: "CVE-2026-#{unique}",
-          cve_id: "CVE-2026-#{unique}",
-          coordinate_type: "purl",
-          coordinate_value: "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64",
-          version_evidence: %{"installed_version" => "1.24.0-#{unique}"},
-          confidence: "high",
-          status: "active",
-          severity: "critical",
-          cvss_score: 9.8,
-          fixed_version: "1.24.1-#{unique}",
-          kev: true,
-          exploit_available: true,
-          evidence: %{
-            "package" => %{
-              "name" => "zlib-sr-#{unique}",
-              "version" => "1.24.0-#{unique}",
-              "package_manager" => "dpkg",
-              "purl_canonical" => "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64"
-            }
-          },
-          first_seen_at: now,
-          last_seen_at: now,
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    # The Software tab renders adjudicated assessments; the raw match above is the
-    # supporting evidence the assessment cites.
     {:ok, _assessment} =
       EndpointVulnerabilityAssessment
       |> Ash.Changeset.for_create(:upsert, %{
@@ -2447,7 +2375,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
         cvss_score: 9.8,
         kev: true,
         exploit_available: true,
-        supporting_match_ids: [match.id],
         evidence: %{},
         metadata: %{},
         first_seen_at: now,
@@ -2597,7 +2524,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
   end
 
   @tag :web_ng_shared_fixture_db
-  test "groups NVD and KEV rows for the same CVE into one Software-tab card", %{
+  test "shows one card for a CVE of a package, with its priority details in the package modal", %{
     conn: conn,
     scope: scope
   } do
@@ -2689,121 +2616,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       )
       |> Ash.create(scope: scope)
 
-    {:ok, nvd_advisory} =
-      VulnerabilityAdvisory
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          provider: "nvd",
-          feed_key: "nist-nvd2",
-          source_object_id: "#{cve_id}-nvd",
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          title: cve_id,
-          description: "OpenSSL overflow for grouping test",
-          severity: "high",
-          cvss_score: 7.5,
-          kev: false,
-          exploit_available: false,
-          affected_coordinates: [],
-          references: ["https://example.test/#{cve_id}"],
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, kev_advisory} =
-      VulnerabilityAdvisory
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          provider: "cisa",
-          feed_key: "cisa-kev",
-          source_object_id: "#{cve_id}-kev",
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          title: "OpenSSL KEV",
-          description: "Known exploited",
-          kev: true,
-          exploit_available: true,
-          affected_coordinates: [],
-          references: [],
-          metadata: %{"priority" => %{"due_date" => "2024-02-01"}}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, nvd_match} =
-      EndpointVulnerabilityMatch
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          device_uid: uid,
-          agent_id: agent_id,
-          scan_ref: scan.id,
-          inventory_package_ref: package_row.id,
-          endpoint_package_ref: endpoint_package.id,
-          advisory_ref: nvd_advisory.id,
-          provider: "nvd",
-          feed_key: "nist-nvd2",
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          coordinate_type: "cpe",
-          coordinate_value: "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*",
-          version_evidence: %{"installed_version" => "3.0.13"},
-          confidence: "medium",
-          status: "active",
-          severity: "high",
-          cvss_score: 7.5,
-          fixed_version: "3.0.14",
-          kev: false,
-          exploit_available: false,
-          evidence: %{
-            "package" => %{"name" => "openssl-#{unique}", "version" => "3.0.13"}
-          },
-          first_seen_at: now,
-          last_seen_at: now,
-          metadata: %{"description" => "OpenSSL overflow for grouping test"}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, kev_match} =
-      EndpointVulnerabilityMatch
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          device_uid: uid,
-          agent_id: agent_id,
-          scan_ref: scan.id,
-          inventory_package_ref: package_row.id,
-          endpoint_package_ref: endpoint_package.id,
-          advisory_ref: kev_advisory.id,
-          provider: "cisa",
-          feed_key: "cisa-kev",
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          coordinate_type: "vendor_product",
-          coordinate_value: "openssl",
-          version_evidence: %{"installed_version" => "3.0.13"},
-          confidence: "low",
-          status: "active",
-          kev: true,
-          exploit_available: true,
-          evidence: %{
-            "package" => %{"name" => "openssl-#{unique}", "version" => "3.0.13"}
-          },
-          first_seen_at: now,
-          last_seen_at: now,
-          metadata: %{
-            "match_kind" => "name",
-            "priority" => %{"due_date" => "2024-02-01"}
-          }
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    # One adjudicated assessment for the package/CVE cites both feeds' raw matches.
     {:ok, _assessment} =
       EndpointVulnerabilityAssessment
       |> Ash.Changeset.for_create(:upsert, %{
@@ -2830,9 +2642,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
         cvss_score: 7.5,
         kev: true,
         exploit_available: true,
-        supporting_match_ids: [nvd_match.id, kev_match.id],
-        evidence: %{},
-        metadata: %{},
+        evidence: %{"title" => "OpenSSL overflow for grouping test"},
+        metadata: %{"priority" => %{"due_date" => "2024-02-01"}},
         first_seen_at: now,
         last_seen_at: now
       })
@@ -2856,7 +2667,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     assert modal_html =~ "OpenSSL overflow for grouping test"
     assert modal_html =~ "3.0.14"
     assert modal_html =~ "2024-02-01"
-    assert modal_html =~ "cpe:2.3:a:openssl:openssl"
     refute modal_html =~ "2 CVEs"
     # Table row + modal card, still one CVE.
     assert length(Regex.scan(~r/data-testid="cve-finding"/, modal_html)) == 2

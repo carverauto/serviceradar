@@ -364,7 +364,7 @@ agent is restarting is therefore not cleared by the agent. Events without
 ## Gateway-Mediated Artifacts
 
 Wasm plugins can produce more than small health-check results. A plugin that
-needs durable snapshots, advisory feed batches, SBOM evidence, or other large
+needs durable snapshots, SBOM evidence, or other large
 artifacts should use the host SDK artifact APIs. Those calls are logical
 ServiceRadar operations such as opening an artifact, writing chunks, committing
 with metadata, aborting, and reporting the committed object identity in the
@@ -377,14 +377,14 @@ add-ons follow the same boundary. Choose a native add-on only when the producer
 needs OS or runtime capabilities outside the Wasm sandbox, not because it needs
 durable artifact staging.
 
-For vulnerability or threat-intelligence feeds, the producer is responsible for
+For threat-intelligence or dataset feeds, the producer is responsible for
 provider-specific download, schema validation, checksum verification, archive
-handling, and normalization. The result submitted to ServiceRadar should be the
-generic advisory batch contract plus snapshot provenance. Core stores and matches
-that generic contract; it does not own CISA, NVD, VulnCheck, OSV, or other
-provider parsers.
+handling, and normalization. Core no longer stores or matches vulnerability
+advisory batches from plugins or add-ons; submitted advisory batches are
+dropped with a logged reason (see
+[Plugins that publish advisories](./endpoint-software-security.md#plugins-that-publish-advisories)).
 
-Scheduled advisory or diagnostic producers declare `producer_schedules` in the
+Scheduled feed or diagnostic producers declare `producer_schedules` in the
 plugin package manifest. ServiceRadar persists those declarations, renders
 operator-owned settings for cadence, credentials, and assignment, and dispatches
 due runs through the existing agent commandbus with `plugin.run_action`. The
@@ -400,13 +400,12 @@ capabilities:
   - submit_result
   - http_request
   - artifact-staging:v1
-  - advisory-feed:v1
   - producer-schedule:v1
 
 producer_schedules:
-  - schedule_id: daily_advisory_refresh
-    label: Refresh advisory feed
-    action_id: advisory.refresh
+  - schedule_id: daily_dataset_refresh
+    label: Refresh dataset
+    action_id: dataset.refresh
     command_type: plugin.run_action
     default_cadence_seconds: 86400
     min_cadence_seconds: 3600

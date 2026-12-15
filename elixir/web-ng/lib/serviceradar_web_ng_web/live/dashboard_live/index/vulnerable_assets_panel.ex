@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.VulnerableAssetsPanel do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
+  alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
 
   attr(:dashboard, :map, required: true)
 
@@ -11,6 +12,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.VulnerableAssetsPanel do
       assigns
       |> Map.merge(dashboard)
       |> Map.put(:vulnerable_assets, dashboard[:vulnerable_assets] || [])
+      |> Map.put(
+        :vulnerability_service,
+        dashboard[:vulnerability_service] || VulnerabilityCheckComponents.pending().service
+      )
 
     ~H"""
     <Common.panel title="Top Vulnerable Assets">
@@ -20,6 +25,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.VulnerableAssetsPanel do
         </.link>
       </:actions>
 
+      <VulnerabilityCheckComponents.vulnerability_check_notice
+        id="dashboard-vulnerability-check"
+        service={@vulnerability_service}
+      />
+
       <div
         :if={@vulnerable_assets == []}
         class="sr-ops-feed-empty"
@@ -28,7 +38,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.VulnerableAssetsPanel do
         <.icon name="hero-shield-exclamation" class="size-7 text-warning" />
         <p>No scored assets yet</p>
         <span>
-          Risk scores appear after endpoint inventory matching or a risk assessment run.
+          Risk scores appear after a vulnerability check or a risk assessment run.
         </span>
       </div>
 
