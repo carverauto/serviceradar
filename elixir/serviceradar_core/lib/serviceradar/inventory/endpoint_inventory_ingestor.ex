@@ -47,16 +47,21 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   from the agent's current scan as the projection recorded it: while that scan has reached the
   floor, every status interval asks the agent for a full upload, until the full upload is
   projected and clears it. Repeating the request is harmless; the agent records the newest one.
+  An agent without a current scan is answered from its newest scan, which asks for a full
+  upload when it was an unchanged upload the server had no inventory for.
   """
   @spec status_directives(String.t()) :: {:ok, map()}
   def status_directives(agent_id) when is_binary(agent_id) do
     floor_due? =
-      Repo.exists?(
+      Repo.one(
         from(s in "endpoint_inventory_scans",
-          where: s.agent_id == ^agent_id and s.current == true and s.reconcile_floor_due == true
+          where: s.agent_id == ^agent_id,
+          order_by: [desc: s.current, desc_nulls_last: s.last_scan_at, desc: s.inserted_at],
+          limit: 1,
+          select: s.reconcile_floor_due
         ),
         prefix: "platform"
-      )
+      ) == true
 
     {:ok, scan_ack_directives(%{reconcile_floor_due?: floor_due?})}
   end
@@ -81,6 +86,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         case Repo.transaction(
                fn ->
                  current = current_scan_snapshot(context.agent_id)
+                 context = require_base(context, current)
                  current_row_count = current_package_row_count(context.agent_id)
                  previous_packages = current_package_rows(context)
                  context = maybe_apply_package_delta(context, current, previous_packages)
@@ -629,6 +635,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
        unchanged_scan_count: 0,
        last_changed_scan_at: nil,
        reconcile_floor_due?: false,
+       missing_base?: false,
        reconcile_floor_scan_count:
          Keyword.get(opts, :reconcile_floor_scan_count, @default_reconcile_floor_scan_count),
        reconcile_floor_max_age_days:
@@ -1104,6 +1111,19 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     end
   end
 
+  # An unchanged upload names the inventory the server already holds for the
+  # agent. Without a current scan of the agent there is none, for example after
+  # another agent's scan of the device superseded it: storing the upload as
+  # current would make an empty inventory current and supersede the real one. It
+  # is kept as history instead, and the agent is asked for a full upload.
+  defp require_base(%{upload_reason: @upload_reason_unchanged, packages: []} = context, nil) do
+    if successful_scan?(context), do: %{context | missing_base?: true}, else: context
+  end
+
+  defp require_base(context, _current), do: context
+
+  defp successful_scan?(%{missing_base?: true}), do: false
+
   defp successful_scan?(%{state: "unchanged", coverage_state: coverage})
        when coverage in [@coverage_state_unchanged, "complete"], do: true
 
@@ -1415,6 +1435,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp changed_upload?(context), do: context.upload_reason != @upload_reason_unchanged
+
+  defp reconcile_floor_due?(%{missing_base?: true}, _last_changed_at, _unchanged_scan_count),
+    do: true
 
   defp reconcile_floor_due?(context, last_changed_at, unchanged_scan_count) do
     successful_scan?(context) and context.upload_reason == @upload_reason_unchanged and
