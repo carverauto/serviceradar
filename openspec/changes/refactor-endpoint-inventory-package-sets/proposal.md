@@ -61,4 +61,9 @@ changes, and never download advisory data.
   decision rules are used unchanged. Its tasks 8.3 and 8.6, which store library
   paths and decide several installed versions, are built on this change.
 - Related: `add-endpoint-sbom-inventory` left a bitmap index of package to hosts
-  for later. Design D2 replaces that plan.
+  for later. Design D2 keeps the sets in CNPG; the in-memory index of
+  `add-endpoint-sbom-inventory` section 8 is built on top of them by
+  `add-vulnerability-data-download`.
+- Related: `add-vulnerability-data-download`. Verdicts per package version (D4)
+  are computed from its downloaded vulnerability catalog, once per distinct
+  package version, and package identity includes the recorded package origin.
