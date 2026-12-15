@@ -45,7 +45,7 @@ The collector gates work on source-database modification time. Before parsing, i
 
 The local cache stores:
 - Latest normalized package manifest.
-- Deterministic `package_set_hash` computed from sorted normalized package identity fields.
+- Deterministic `package_set_hash` computed from sorted normalized package identity fields, including the package origin evidence of `add-vulnerability-data-download` (D14) under a bumped hash algorithm version.
 - Raw `artifact_hash` and optional local artifact path.
 - Source summaries, package counts, and last-seen source-database mtimes.
 - Scan status, timestamps, collector version, and redaction policy.
