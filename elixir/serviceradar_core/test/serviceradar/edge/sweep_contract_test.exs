@@ -16,6 +16,7 @@ defmodule ServiceRadar.Edge.SweepContractTest do
   alias Serviceradar.Edge.V1.EndpointInventoryCycloneDXPropertyV1
   alias Serviceradar.Edge.V1.EndpointInventoryOSInfoV1
   alias Serviceradar.Edge.V1.EndpointInventoryPackageChangeV1
+  alias Serviceradar.Edge.V1.EndpointInventoryPackageOriginV1
   alias Serviceradar.Edge.V1.EndpointInventoryPackageSetDeltaV1
   alias Serviceradar.Edge.V1.EndpointInventoryPackageV1
   alias Serviceradar.Edge.V1.EndpointInventoryScanPayloadV1
@@ -659,6 +660,123 @@ defmodule ServiceRadar.Edge.SweepContractTest do
                {"1.0.0", ["/srv/one/package.json", "/srv/two/package.json"]},
                {"1.3.0", ["/srv/three/package.json"]}
              ]
+    end
+
+    test "decodes delta origin evidence across added and changed packages" do
+      scan = %EndpointInventoryScanPayloadV1{
+        schema_version: "serviceradar.endpoint_inventory.scan.v1",
+        agent_id: "agent-origin-01",
+        scan_id: "scan-origin-01",
+        state: "scanned",
+        coverage_state: "complete",
+        hash_algorithm: "sha256-v2",
+        upload_reason: "changed",
+        package_count: 3,
+        package_delta: %EndpointInventoryPackageSetDeltaV1{
+          schema: "serviceradar.endpoint_inventory.package_delta.v1",
+          base_package_set_hash: "base-origin-hash",
+          target_package_set_hash: "target-origin-hash",
+          hash_algorithm: "sha256-v2",
+          added: [
+            %EndpointInventoryPackageV1{
+              name: "synth-rpm-pkg",
+              version: "2.0.1-3.el9",
+              architecture: "x86_64",
+              manager: "rpm",
+              purl: "pkg:rpm/rpm/synth-rpm-pkg@2.0.1-3.el9?arch=x86_64",
+              origin: %EndpointInventoryPackageOriginV1{
+                evidence_version: 1,
+                rpm_vendor: "Example Linux Project",
+                rpm_packager: "Example Build System <build@example.org>",
+                signing_key_id: "0A1B2C3D4E5F6071",
+                signing_key_fingerprint: "0000000000000000000000000A1B2C3D4E5F6071"
+              }
+            },
+            %EndpointInventoryPackageV1{
+              name: "synth-local-empty",
+              version: "0.1",
+              architecture: "all",
+              manager: "dpkg",
+              purl: "pkg:deb/debian/synth-local-empty@0.1?arch=all",
+              origin: %EndpointInventoryPackageOriginV1{evidence_version: 1}
+            },
+            %EndpointInventoryPackageV1{
+              name: "synth-uncollected",
+              version: "0.9-r0",
+              architecture: "x86_64",
+              manager: "apk",
+              purl: "pkg:apk/alpine/synth-uncollected@0.9-r0?arch=x86_64",
+              origin: %EndpointInventoryPackageOriginV1{
+                evidence_version: 0,
+                apk_repository_tag: "should-be-ignored"
+              }
+            }
+          ],
+          changed: [
+            %EndpointInventoryPackageChangeV1{
+              name: "synth-apk-pinned",
+              version: "3.1.0-r0",
+              architecture: "x86_64",
+              manager: "apk",
+              purl: "pkg:apk/alpine/synth-apk-pinned@3.1.0-r0?arch=x86_64",
+              origin: %EndpointInventoryPackageOriginV1{
+                evidence_version: 1,
+                apk_repository_tag: "testing"
+              }
+            }
+          ]
+        }
+      }
+
+      payload = EndpointInventoryScanPayloadV1.encode(scan)
+
+      record = %EdgeRecordV1{
+        source_authorization: nil,
+        payload_family: :EDGE_RECORD_PAYLOAD_FAMILY_RECORD_BATCH_V1,
+        compression: :EDGE_RECORD_COMPRESSION_NONE,
+        encoded_size: byte_size(payload),
+        uncompressed_size: byte_size(payload),
+        projected_row_count: 1,
+        projected_write_bytes: 16_384,
+        payload: payload
+      }
+
+      assert {:ok, decoded} = EndpointInventory.decode(record)
+      rebuilt = EndpointInventory.to_ingestor_payload(decoded, "agent-origin-01")
+
+      added =
+        EndpointInventoryPackageSet.normalize_delta_packages(rebuilt["package_delta"]["added"])
+
+      changed =
+        EndpointInventoryPackageSet.normalize_delta_packages(rebuilt["package_delta"]["changed"])
+
+      by_name = Map.new(added ++ changed, &{&1.name, &1})
+
+      assert by_name["synth-rpm-pkg"].origin_evidence_version == 1
+      assert by_name["synth-rpm-pkg"].origin_rpm_vendor == "Example Linux Project"
+
+      assert by_name["synth-rpm-pkg"].origin_rpm_packager ==
+               "Example Build System <build@example.org>"
+
+      assert by_name["synth-rpm-pkg"].origin_signing_key_id == "0A1B2C3D4E5F6071"
+
+      assert by_name["synth-rpm-pkg"].origin_signing_key_fingerprint ==
+               "0000000000000000000000000A1B2C3D4E5F6071"
+
+      assert by_name["synth-local-empty"].origin_evidence_version == 1
+      assert by_name["synth-local-empty"].origin_apt_source == nil
+
+      assert EndpointInventoryPackageSet.coordinate_key(by_name["synth-local-empty"]) =~
+               " origin:"
+
+      assert by_name["synth-uncollected"].origin_evidence_version == nil
+      assert by_name["synth-uncollected"].origin_apk_repository_tag == nil
+
+      assert EndpointInventoryPackageSet.coordinate_key(by_name["synth-uncollected"]) ==
+               "purl:pkg:apk/alpine/synth-uncollected@0.9-r0?arch=x86_64"
+
+      assert by_name["synth-apk-pinned"].origin_evidence_version == 1
+      assert by_name["synth-apk-pinned"].origin_apk_repository_tag == "testing"
     end
   end
 end

@@ -246,7 +246,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
     %{
       ref: {"serviceradar.endpoint_inventory.scan", 1},
       payload: Serviceradar.Edge.V1.EndpointInventoryScanPayloadV1,
-      projection_revision: 3,
+      projection_revision: 4,
       authority: :standing_grant,
       projector: EndpointInventory,
       max_projected_rows: 1,

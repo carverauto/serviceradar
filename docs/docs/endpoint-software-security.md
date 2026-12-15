@@ -88,6 +88,23 @@ because it runs the kernel of its host.
 When the file lists of the package databases cannot be read, the packages are
 reported without this mark, and the scan metadata field `kernel_error` says why.
 
+The scanner also collects origin evidence for dpkg, rpm and apk packages:
+
+- dpkg: the `Maintainer` and `Origin` fields from the dpkg status files, and
+  for every apt archive in `/var/lib/apt/lists` (uncompressed, `.gz`, `.lz4` or
+  `.xz`) whose package list contains the installed version, the archive address
+  and the `Origin` and `Label` of its `InRelease` or `Release` file.
+- rpm: the `Vendor` and `Packager` header tags, the signing key long ID, and
+  the full signing key fingerprint when the signature carries it.
+- apk: for packages pinned with `name@tag` in `/etc/apk/world`, the last path
+  segment of the repository URL(s) defined for `@tag` in `/etc/apk/repositories`
+  and `/etc/apk/repositories.d/*.list`. Untagged packages and unresolved tags
+  report no repository.
+
+When a package manager's origin evidence cannot be read (including an apt
+package list with an unsupported compression), its packages are reported without
+origin evidence, and the scan metadata field `origin_error` says why.
+
 ## Application libraries on Linux
 
 The scanner add-on can also find the libraries of installed applications. This is

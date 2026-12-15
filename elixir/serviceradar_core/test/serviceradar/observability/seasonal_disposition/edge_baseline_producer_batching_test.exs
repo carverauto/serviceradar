@@ -13,7 +13,13 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
   use ExUnit.Case, async: false
 
   alias ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer
+  alias ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBatchingTest
   alias ServiceRadar.Observability.SeasonalDisposition.Source
+
+  @bucket ~U[2026-06-22 09:00:00Z]
+  @evaluated_at ~U[2026-06-22 10:00:00Z]
+
+  def bucket, do: @bucket
 
   defmodule ChunkedProfileRunner do
     @moduledoc false
@@ -53,7 +59,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
         "dow" => 1,
         "hod" => 9,
         "sample_value" => 40.0,
-        "bucket" => DateTime.utc_now(),
+        "bucket" => EdgeBaselineProducerBatchingTest.bucket(),
         "bucket_count" => 8,
         "center" => 40.0,
         "mad" => 2.0
@@ -74,6 +80,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
              EdgeBaselineProducer.build(
                sources: [source],
                runner: ChunkedProfileRunner,
+               evaluated_at: @evaluated_at,
                edge_baseline_max_devices_per_query: 2
              )
 
@@ -106,7 +113,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
     source = Enum.find(Source.defaults(), &(&1.name == "cpu_seasonal"))
 
     assert {:ok, baselines} =
-             EdgeBaselineProducer.build(sources: [source], runner: ChunkedProfileRunner)
+             EdgeBaselineProducer.build(
+               sources: [source],
+               runner: ChunkedProfileRunner,
+               evaluated_at: @evaluated_at
+             )
 
     assert map_size(baselines) == 3
 
@@ -154,7 +165,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
         "dow" => dow,
         "hod" => hod,
         "sample_value" => index * 1.0,
-        "bucket" => DateTime.utc_now(),
+        "bucket" => EdgeBaselineProducerBatchingTest.bucket(),
         "bucket_count" => 8,
         "center" => index * 1.0,
         "mad" => 2.0
@@ -171,6 +182,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
       opts = [
         sources: [source],
         runner: WideInterfaceRunner,
+        evaluated_at: @evaluated_at,
         interface_top_k_per_device: 512
       ]
 
@@ -214,7 +226,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
         "dow" => 1,
         "hod" => 9,
         "sample_value" => 40.0,
-        "bucket" => DateTime.utc_now(),
+        "bucket" => EdgeBaselineProducerBatchingTest.bucket(),
         "bucket_count" => 8,
         "center" => 40.0,
         "mad" => 2.0
@@ -230,7 +242,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
 
     ExUnit.CaptureLog.capture_log(fn ->
       assert {:error, {:all_sources_failed, ["cpu_seasonal"]}} =
-               EdgeBaselineProducer.build(sources: [source], runner: FailingChunkRunner)
+               EdgeBaselineProducer.build(
+                 sources: [source],
+                 runner: FailingChunkRunner,
+                 evaluated_at: @evaluated_at
+               )
     end)
   end
 

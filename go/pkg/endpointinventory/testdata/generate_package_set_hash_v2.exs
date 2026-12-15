@@ -1,9 +1,13 @@
-# Generates package_set_hash_v1.json (next to this file) from core's Elixir
+# Generates package_set_hash_v2.json (next to this file) from core's Elixir
 # implementation, which is authoritative. Every input below is invented; never
 # add packages exported from a real host. From the repository root:
 #
-#   elixir go/pkg/endpointinventory/testdata/generate_package_set_hash_v1.exs \
-#     . go/pkg/endpointinventory/testdata/package_set_hash_v1.json
+#   elixir go/pkg/endpointinventory/testdata/generate_package_set_hash_v2.exs \
+#     . go/pkg/endpointinventory/testdata/package_set_hash_v2.json
+#
+# package_set_hash_v1.json holds the sha256-v1 vectors this script generated
+# before origin evidence existed. It is kept as it is, because core still
+# verifies the hashes of agents that upload sha256-v1.
 Mix.install([{:jason, "1.4.5"}])
 
 [root, out] = System.argv()
@@ -157,6 +161,29 @@ cases = [
        paths: ["/srv/caf\u00E9 & \"three\"/node_modules/example-left-pad/package.json"]),
      pkg.(name: "example-requests", version: "2.0.0", manager: "pypi", purl: "pkg:pypi/example-requests@2.0.0",
        paths: [" "])
+   ]},
+  {"origin_evidence",
+   "Origin evidence with an evidence version is part of the identity, every field in a fixed order, trimmed, and empty when absent. Evidence that was collected and is empty still hashes, unlike evidence that was not collected. A version of 0 means not collected.",
+   [
+     pkg.(name: "synth-tools", version: "1.2.3-1", architecture: "amd64", manager: "dpkg",
+       purl: "pkg:deb/debian/synth-tools@1.2.3-1?arch=amd64",
+       origin: %{"evidence_version" => 1, "deb_maintainer" => " Example Maintainers <pkg@example.com> ",
+                 "deb_origin" => "Example",
+                 "apt_source" => "deb.example.org/debian/dists/stable-updates/main\ndeb.example.org/debian/dists/stable/main",
+                 "apt_origin" => "Example", "apt_label" => "Example\nExample Updates"}),
+     pkg.(name: "synth-libs", version: "2.0.1-3.el9", architecture: "x86_64", manager: "rpm",
+       purl: "pkg:rpm/example/synth-libs@2.0.1-3.el9?arch=x86_64",
+       origin: %{"evidence_version" => 1, "rpm_vendor" => "Example \"Linux\" Project",
+                 "rpm_packager" => "Example Build System <build@example.org>", "signing_key_id" => "0A1B2C3D4E5F6071",
+                 "signing_key_fingerprint" => "0000000000000000000000000A1B2C3D4E5F6071"}),
+     pkg.(name: "synth-agent", version: "3.1.0-r0", architecture: "x86_64", manager: "apk",
+       purl: "pkg:apk/alpine/synth-agent@3.1.0-r0?arch=x86_64",
+       origin: %{"evidence_version" => 1, "apk_repository_tag" => "vendor"}),
+     pkg.(name: "local-build", version: "0.1", architecture: "all", manager: "dpkg",
+       origin: %{"evidence_version" => 1, "deb_maintainer" => "  "}),
+     pkg.(name: "legacy-tool", version: "5.0-1", architecture: "amd64", manager: "dpkg"),
+     pkg.(name: "zero-version", version: "1.0-1", architecture: "amd64", manager: "dpkg",
+       origin: %{"evidence_version" => 0, "deb_maintainer" => "Not Collected <none@example.com>"})
    ]}
 ]
 
@@ -176,12 +203,29 @@ evidence = fn
   paths -> %{"occurrences" => Enum.map(paths, &%{"location" => &1})}
 end
 
+# BuildCycloneDX writes the evidence version and every field that is not blank.
+origin_fields = ~w(deb_maintainer deb_origin apt_source apt_origin apt_label rpm_vendor rpm_packager
+                   signing_key_id signing_key_fingerprint apk_repository_tag)
+
+origin_properties = fn
+  %{"evidence_version" => version} = origin when version > 0 ->
+    [%{"name" => "serviceradar:origin_evidence_version", "value" => Integer.to_string(version)}] ++
+      for field <- origin_fields,
+          value = Map.get(origin, field, ""),
+          String.trim(value) != "",
+          do: %{"name" => "serviceradar:origin_" <> field, "value" => value}
+
+  _origin ->
+    []
+end
+
 component = fn p ->
   arch = Map.get(p, "architecture", "")
 
   props =
     [%{"name" => "serviceradar:package_manager", "value" => Map.get(p, "manager", "")}] ++
-      if arch != "", do: [%{"name" => "serviceradar:architecture", "value" => arch}], else: []
+      if(arch != "", do: [%{"name" => "serviceradar:architecture", "value" => arch}], else: []) ++
+      origin_properties.(Map.get(p, "origin"))
 
   [{"type", "library"}, {"name", Map.get(p, "name", "")}, {"version", Map.get(p, "version", "")},
    {"purl", Map.get(p, "purl", "")}, {"properties", props},
@@ -193,11 +237,14 @@ end
 case_json =
   Enum.map(cases, fn {name, note, pkgs} ->
     normalized = PS.normalize_packages(%{"packages" => pkgs})
-    hash = PS.server_package_set_hash(normalized)
+    hash = PS.server_package_set_hash(normalized, "sha256-v2")
     components = Enum.map(pkgs, component)
 
     sbom_hash =
-      PS.server_package_set_hash(PS.normalize_packages(%{"sbom" => %{"components" => components}}))
+      PS.server_package_set_hash(
+        PS.normalize_packages(%{"sbom" => %{"components" => components}}),
+        "sha256-v2"
+      )
 
     if sbom_hash != hash,
       do: raise("#{name}: CycloneDX hash #{sbom_hash} != packages hash #{hash}")
@@ -215,8 +262,8 @@ case_json =
 
 doc = %{
   "description" =>
-    "Shared package_set_hash (sha256-v1) vectors. Expected values were generated from the authoritative Elixir implementation (ServiceRadar.Inventory.EndpointInventoryPackageSet); go/pkg/endpointinventory and serviceradar_core both test against this file. Each case carries the packages and the CycloneDX components BuildCycloneDX uploads for them; core must hash both forms to expected_hash, and the Go producer must hash the packages to it and emit exactly those components. All data is invented. The empty set is deliberately absent: core treats it as no hash (nil) while the producer reports a digest, and core never compares the two.",
-  "hash_algorithm" => "sha256-v1",
+    "Shared package_set_hash (sha256-v2) vectors. Expected values were generated from the authoritative Elixir implementation (ServiceRadar.Inventory.EndpointInventoryPackageSet); go/pkg/endpointinventory and serviceradar_core both test against this file. Each case carries the packages and the CycloneDX components BuildCycloneDX uploads for them; core must hash both forms to expected_hash, and the Go producer must hash the packages to it and emit exactly those components. All data is invented. The empty set is deliberately absent: core treats it as no hash (nil) while the producer reports a digest, and core never compares the two.",
+  "hash_algorithm" => "sha256-v2",
   "cases" => case_json
 }
 

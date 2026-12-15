@@ -31,8 +31,11 @@ const (
 	CycloneDXFormat      = "CycloneDX"
 	CycloneDXSpecVersion = "1.6"
 
-	HashAlgorithmVersion  = byte(1)
-	HashAlgorithm         = "sha256-v1"
+	// HashAlgorithmVersion 2 adds the origin evidence of a package to its
+	// package_set_hash line. A package without origin evidence hashes as in
+	// version 1, apart from this byte.
+	HashAlgorithmVersion  = byte(2)
+	HashAlgorithm         = "sha256-v2"
 	UploadReasonChanged   = "changed"
 	UploadReasonUnchanged = "unchanged"
 
@@ -252,6 +255,73 @@ type Package struct {
 	// Paths are the files that show an application library is present. Packages
 	// of the operating system have none.
 	Paths []string `json:"paths,omitempty"`
+	// Origin is where a deb, rpm or apk package came from. It is nil when the
+	// scanner did not collect origin evidence, which is not the same as evidence
+	// that was collected and is empty.
+	Origin *PackageOrigin `json:"origin,omitempty"`
+}
+
+// OriginEvidenceVersion is the version of the origin evidence this scanner
+// collects. It is the EvidenceVersion of every PackageOrigin it reports.
+const OriginEvidenceVersion = 1
+
+// PackageOrigin is the evidence of where an installed package of the operating
+// system came from. A field is empty when the package has no such value.
+//
+//   - deb: the Maintainer and Origin fields of the package, and of every apt
+//     archive whose package list has the installed version its address (host,
+//     path and suite, such as deb.example.org/debian/dists/stable/main) and the
+//     Origin and Label of its Release file. When several archives have the
+//     version, each of those fields holds their distinct values, sorted, one per
+//     line.
+//   - rpm: the Vendor and Packager tags as the header has them, the long id of
+//     the key that signed the header (16 upper-case hex digits) and, when the
+//     signature names it, the full fingerprint of that key.
+//   - apk: the repository that the world file pins the package to through a
+//     repository tag, as the last path segment of the repositories the tag names
+//     (such as testing), sorted, one per line. The installed database does not
+//     record a repository, so a package that is not pinned has none.
+type PackageOrigin struct {
+	// EvidenceVersion says which evidence was collected. An origin with a
+	// version of 0 or less counts as not collected.
+	EvidenceVersion       int    `json:"evidence_version"`
+	DebMaintainer         string `json:"deb_maintainer,omitempty"`
+	DebOrigin             string `json:"deb_origin,omitempty"`
+	AptSource             string `json:"apt_source,omitempty"`
+	AptOrigin             string `json:"apt_origin,omitempty"`
+	AptLabel              string `json:"apt_label,omitempty"`
+	RPMVendor             string `json:"rpm_vendor,omitempty"`
+	RPMPackager           string `json:"rpm_packager,omitempty"`
+	SigningKeyID          string `json:"signing_key_id,omitempty"`
+	SigningKeyFingerprint string `json:"signing_key_fingerprint,omitempty"`
+	APKRepositoryTag      string `json:"apk_repository_tag,omitempty"`
+}
+
+// Collected reports whether origin evidence was collected.
+func (origin *PackageOrigin) Collected() bool {
+	return origin != nil && origin.EvidenceVersion > 0
+}
+
+// originField is one field of a PackageOrigin, under the name core gives it.
+type originField struct {
+	name  string
+	value string
+}
+
+// fields returns the fields of the origin in the order core hashes them.
+func (origin *PackageOrigin) fields() []originField {
+	return []originField{
+		{"deb_maintainer", origin.DebMaintainer},
+		{"deb_origin", origin.DebOrigin},
+		{"apt_source", origin.AptSource},
+		{"apt_origin", origin.AptOrigin},
+		{"apt_label", origin.AptLabel},
+		{"rpm_vendor", origin.RPMVendor},
+		{"rpm_packager", origin.RPMPackager},
+		{"signing_key_id", origin.SigningKeyID},
+		{"signing_key_fingerprint", origin.SigningKeyFingerprint},
+		{"apk_repository_tag", origin.APKRepositoryTag},
+	}
 }
 
 type CycloneDXBOM struct {

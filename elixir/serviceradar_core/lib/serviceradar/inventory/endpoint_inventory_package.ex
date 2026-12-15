@@ -43,7 +43,18 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackage do
         :source,
         :evidence,
         :current,
-        :metadata
+        :metadata,
+        :origin_evidence_version,
+        :origin_deb_maintainer,
+        :origin_deb_origin,
+        :origin_apt_source,
+        :origin_apt_origin,
+        :origin_apt_label,
+        :origin_rpm_vendor,
+        :origin_rpm_packager,
+        :origin_signing_key_id,
+        :origin_signing_key_fingerprint,
+        :origin_apk_repository_tag
       ]
     end
 
@@ -179,6 +190,51 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackage do
     attribute :metadata, :map do
       allow_nil? false
       default %{}
+      public? true
+    end
+
+    attribute :origin_evidence_version, :integer do
+      description "Version of the origin evidence the scanner collected. Nil when none was collected."
+      public? true
+    end
+
+    attribute :origin_deb_maintainer, :string do
+      public? true
+    end
+
+    attribute :origin_deb_origin, :string do
+      public? true
+    end
+
+    attribute :origin_apt_source, :string do
+      public? true
+    end
+
+    attribute :origin_apt_origin, :string do
+      public? true
+    end
+
+    attribute :origin_apt_label, :string do
+      public? true
+    end
+
+    attribute :origin_rpm_vendor, :string do
+      public? true
+    end
+
+    attribute :origin_rpm_packager, :string do
+      public? true
+    end
+
+    attribute :origin_signing_key_id, :string do
+      public? true
+    end
+
+    attribute :origin_signing_key_fingerprint, :string do
+      public? true
+    end
+
+    attribute :origin_apk_repository_tag, :string do
       public? true
     end
 

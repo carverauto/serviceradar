@@ -46,7 +46,7 @@ const (
 	ProducerID = "serviceradar.scalibr.endpoint_inventory"
 	// ProducerVersion keys the agent's inventory cache, so bumping it discards
 	// cached hashes. Bump it whenever package_set_hash changes.
-	ProducerVersion       = "0.1.8"
+	ProducerVersion       = "0.1.9"
 	DefaultScannerID      = "osv-scalibr"
 	DefaultScannerVersion = "v0.5.4"
 	defaultCadence        = "24h"
@@ -196,15 +196,21 @@ func (r *Runner) Run(ctx context.Context) (*endpointinventory.ScanPayload, error
 	scanResult := runScaLibrFilesystemScan(ctx, started, r.cfg, scanRoots, extractors)
 	// Without its kernels the list of packages is still right, so the scan does not fail.
 	kernels, kernelErr := readHostKernels(ctx, scanRoots)
+	// The same holds for origins: a package whose origin could not be read is
+	// reported as one without origin evidence.
+	origins, originErr := readPackageOrigins(ctx, scanRoots)
 	var applications applicationScan
 	if len(applicationNames) > 0 && scanResult.Status.Status == plugin.ScanStatusSucceeded {
 		applications = scanApplications(
-			ctx, r.cfg, kernels.addTo(endpointPackages(scanResult.Inventory)), cachedPackages(cache, r.cfg.AgentID),
+			ctx, r.cfg, origins.addTo(kernels.addTo(endpointPackages(scanResult.Inventory))), cachedPackages(cache, r.cfg.AgentID),
 		)
 	}
-	payload, packages := r.payloadAndPackagesFromResult(started, configHash, scanResult, kernels, applications)
+	payload, packages := r.payloadAndPackagesFromResult(started, configHash, scanResult, kernels, origins, applications)
 	if kernelErr != nil {
 		payload.Metadata[metadataKernelErrorKey] = kernelErr.Error()
+	}
+	if originErr != nil {
+		payload.Metadata[metadataOriginErrorKey] = originErr.Error()
 	}
 	if payload.State == scanStateScanned && payload.CoverageState == coverageComplete {
 		discarded, err := r.finalizeFullScan(
@@ -302,6 +308,7 @@ func (r *Runner) payloadAndPackagesFromResult(
 	configHash string,
 	scanResult *result.ScanResult,
 	kernels hostKernels,
+	origins packageOrigins,
 	applications applicationScan,
 ) (*endpointinventory.ScanPayload, []endpointinventory.Package) {
 	if scanResult == nil {
@@ -309,7 +316,7 @@ func (r *Runner) payloadAndPackagesFromResult(
 	}
 
 	endedAt := firstTime(applications.endedAt, scanResult.EndTime, time.Now().UTC())
-	packages := kernels.addTo(endpointPackages(scanResult.Inventory))
+	packages := origins.addTo(kernels.addTo(endpointPackages(scanResult.Inventory)))
 	diagnostics := sourceDiagnostics(scanResult.PluginStatus)
 	if len(diagnostics) == 0 && len(r.cfg.ScaLibrPlugins) > 0 {
 		for _, name := range r.cfg.ScaLibrPlugins {

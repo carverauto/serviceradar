@@ -22,6 +22,7 @@ defmodule ServiceRadar.Edge.Projectors.EndpointInventory do
   alias Serviceradar.Edge.V1.EndpointInventoryFreshnessVerdictV1
   alias Serviceradar.Edge.V1.EndpointInventoryOSInfoV1
   alias Serviceradar.Edge.V1.EndpointInventoryPackageChangeV1
+  alias Serviceradar.Edge.V1.EndpointInventoryPackageOriginV1
   alias Serviceradar.Edge.V1.EndpointInventoryPackageSetDeltaV1
   alias Serviceradar.Edge.V1.EndpointInventoryPackageV1
   alias Serviceradar.Edge.V1.EndpointInventoryScanPayloadV1
@@ -329,6 +330,7 @@ defmodule ServiceRadar.Edge.Projectors.EndpointInventory do
     |> DiscoveryCommon.put_present("cpes", pkg.cpes)
     |> DiscoveryCommon.put_present("paths", pkg.paths)
     |> DiscoveryCommon.compact()
+    |> put_origin(pkg.origin)
   end
 
   defp package_change_map(%EndpointInventoryPackageChangeV1{} = chg) do
@@ -344,5 +346,32 @@ defmodule ServiceRadar.Edge.Projectors.EndpointInventory do
     |> DiscoveryCommon.put_present("cpes", chg.cpes)
     |> DiscoveryCommon.put_present("paths", chg.paths)
     |> DiscoveryCommon.compact()
+    |> put_origin(chg.origin)
   end
+
+  # Without an evidence version the scanner collected no origin evidence (older
+  # scanners), and the package carries none. With one, the evidence was collected,
+  # also when every field is empty.
+  defp put_origin(package, %EndpointInventoryPackageOriginV1{evidence_version: version} = origin)
+       when version > 0 do
+    Map.put(
+      package,
+      "origin",
+      DiscoveryCommon.compact(%{
+        "evidence_version" => version,
+        "deb_maintainer" => origin.deb_maintainer,
+        "deb_origin" => origin.deb_origin,
+        "apt_source" => origin.apt_source,
+        "apt_origin" => origin.apt_origin,
+        "apt_label" => origin.apt_label,
+        "rpm_vendor" => origin.rpm_vendor,
+        "rpm_packager" => origin.rpm_packager,
+        "signing_key_id" => origin.signing_key_id,
+        "signing_key_fingerprint" => origin.signing_key_fingerprint,
+        "apk_repository_tag" => origin.apk_repository_tag
+      })
+    )
+  end
+
+  defp put_origin(package, _origin), do: package
 end

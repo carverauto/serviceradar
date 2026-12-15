@@ -63,6 +63,9 @@ go_test(
 # producer and the server cannot drift apart without one side failing.
 filegroup(
     name = "package_set_hash_golden",
-    srcs = ["testdata/package_set_hash_v1.json"],
+    srcs = [
+        "testdata/package_set_hash_v1.json",
+        "testdata/package_set_hash_v2.json",
+    ],
     visibility = ["//visibility:public"],
 )
