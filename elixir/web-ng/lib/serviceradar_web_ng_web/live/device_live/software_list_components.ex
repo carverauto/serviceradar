@@ -85,7 +85,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareListComponents do
             </span>
             <span :if={is_nil(vulnerability.fixed_version)}>No fix available yet.</span>
             <span :if={vulnerability.unconfirmed}>
-              The latest check could not confirm this.
+              {" The latest check could not confirm this."}
             </span>
           </p>
         </li>

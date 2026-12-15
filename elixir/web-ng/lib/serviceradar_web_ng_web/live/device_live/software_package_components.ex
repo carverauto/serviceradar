@@ -118,16 +118,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwarePackageComponents do
           columns={columns(@software)}
         >
           <span class="break-words font-medium">{package.name}</span>
-          <span class="break-all font-mono text-xs">{package.version || "Version unknown"}</span>
-          <span class="hidden text-sr-muted md:inline">{package.package_manager}</span>
+          <span class="break-all font-mono text-xs">
+            <span class="sr-only">{" — "}</span>{package.version || "Version unknown"}
+          </span>
+          <span class="hidden text-sr-muted md:inline">
+            <span class="sr-only">{" — "}</span>{package.package_manager}
+          </span>
           <span :if={package.vulnerable} class="flex flex-wrap items-center gap-2">
+            <span class="sr-only">{" — "}</span>
             <.package_vulnerabilities vulnerable={package.vulnerable} />
           </span>
           <span
             :if={@software.has_results and is_nil(package.vulnerable) and not package.checked}
             class="text-sr-muted"
           >
-            Not checked
+            <span class="sr-only">{" — "}</span>Not checked
           </span>
           <:opened>
             <.package_details package={package} timezone={@timezone} />
@@ -163,7 +168,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwarePackageComponents do
     ~H"""
     <.severity severity={@vulnerable.severity} />
     <span class="text-sr-muted">
-      {if @vulnerable.list == :updates, do: "Update available", else: "No fix yet"}
+      <span class="sr-only">{" — "}</span>{if @vulnerable.list == :updates,
+        do: "Update available",
+        else: "No fix yet"}
     </span>
     """
   end

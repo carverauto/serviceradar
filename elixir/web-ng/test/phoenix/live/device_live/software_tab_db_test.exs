@@ -108,15 +108,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
 
     assert vulnerability_ids(view) == ["CVE-2099-0100"]
 
-    packages =
+    rows =
       view
-      |> text("#software-vulnerabilities-CVE-2099-0100 > ul > li")
-      |> Enum.map(&String.replace(&1, ~r/\s+/, " "))
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#software-vulnerabilities-CVE-2099-0100 > ul > li")
+
+    packages =
+      Enum.map(rows, fn row ->
+        {
+          child_text(row, ~s([data-testid="package-name"])),
+          child_text(row, ~s([data-testid="package-version"])),
+          child_text(row, ~s([data-testid="package-fix"]))
+        }
+      end)
 
     assert packages == [
-             "curl 7.88.1-10 Fixed in 7.88.1-11.",
-             "libcurl4 7.88.1-10 Fixed in 7.88.1-11.",
-             "libcurl3-gnutls 7.88.1-10 No fix yet."
+             {"curl", "7.88.1-10", "Fixed in 7.88.1-11."},
+             {"libcurl4", "7.88.1-10", "Fixed in 7.88.1-11."},
+             {"libcurl3-gnutls", "7.88.1-10", "No fix yet."}
+           ]
+
+    assert Enum.map(rows, &normalize_text/1) == [
+             "curl — 7.88.1-10 — Fixed in 7.88.1-11.",
+             "libcurl4 — 7.88.1-10 — Fixed in 7.88.1-11.",
+             "libcurl3-gnutls — 7.88.1-10 — No fix yet."
            ]
   end
 
@@ -326,6 +342,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
   defp text(view, selector) do
     view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query(selector) |> Enum.map(&String.trim(LazyHTML.text(&1)))
   end
+
+  defp child_text(node, selector), do: node |> LazyHTML.query(selector) |> normalize_text()
+
+  defp normalize_text(node), do: node |> LazyHTML.text() |> String.replace(~r/\s+/, " ") |> String.trim()
 
   defp row(:packages, package), do: "#software-packages-#{package.id}"
   defp row(list, package), do: "#software-#{list}-#{package.ref}"
