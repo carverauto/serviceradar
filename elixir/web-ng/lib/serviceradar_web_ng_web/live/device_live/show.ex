@@ -2139,8 +2139,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   defp opening_detail(_), do: nil
 
-  defp detail_sections(socket, %{kind: "capacity", row: %{"metric_class" => "disk"} = row}) do
-    AnomalyCapacityData.disk_history(srql_module(), row, socket.assigns.current_scope)
+  defp detail_sections(socket, %{kind: "capacity", row: %{"metric_class" => class} = row})
+       when class in ["disk", "cpu", "memory"] do
+    AnomalyCapacityData.forecast_history(srql_module(), row, socket.assigns.current_scope)
   end
 
   defp detail_sections(socket, %{row: %{} = row} = detail) do

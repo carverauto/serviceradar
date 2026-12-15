@@ -1569,6 +1569,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         AnomalySeriesKey.tag(decoded, "label"),
         AnomalySeriesKey.tag(decoded, "if_name"),
         AnomalySeriesKey.tag(decoded, "interface_name"),
+        AnomalySeriesKey.tag(decoded, "interface"),
         map_value(finding, "interface_name"),
         map_value(finding, "if_name"),
         map_value(dimensions, "resource_label"),
@@ -1658,7 +1659,9 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         <.severity_badge value={Map.get(@event, "severity")} />
       </div>
 
-      <p class="px-5 py-2 text-sm">{network_label(@ctx[:metric_name])} · {@ctx[:interface_label]}</p>
+      <p :if={@ctx[:interface_label]} class="px-5 py-2 text-sm">
+        {network_label(@ctx[:metric_name])} · {@ctx[:interface_label]}
+      </p>
       <details class="px-5 py-2 text-sm">
         <summary class="cursor-pointer">Technical details</summary>
         <div class="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 sm:p-5">
@@ -1721,6 +1724,9 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
             </div>
             <p class="mt-0.5 text-xs text-sr-muted">
               The dashed line marks when ServiceRadar recorded this event.
+              <span :if={String.starts_with?(@ctx[:metric_name] || "", "network.")}>
+                Each point shows the average rate over one minute.
+              </span>
             </p>
           </div>
           <span :if={@metrics_loading} class="text-xs text-sr-muted">Loading metrics…</span>

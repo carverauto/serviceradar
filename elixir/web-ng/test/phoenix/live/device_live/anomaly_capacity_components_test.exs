@@ -11,6 +11,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
 
   defmodule DiskQuery do
     @moduledoc false
+    def query("in:timeseries_metrics " <> query, %{scope: :reader}) do
+      send(self(), {:memory_query, query})
+
+      rows =
+        for id <- ["example", "another"], hour <- ["02", "03"] do
+          %{"timestamp" => "2025-05-01T#{hour}:00:00Z", "series" => id, "value" => 48.0}
+        end
+
+      {:ok, %{"results" => rows}}
+    end
+
     def query(query, %{scope: :reader, limit: 5000}) do
       send(self(), {:disk_query, query})
 
@@ -33,6 +44,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     end
   end
 
+  test "memory history selects the same device and hourly averages as the forecast" do
+    row = %{
+      "resource_id" => "example",
+      "metric_class" => "memory",
+      "window_started_at" => "2025-05-01T02:00:00Z",
+      "window_ended_at" => "2025-05-01T03:00:00Z"
+    }
+
+    assert [%{panels: [%{assigns: chart}]}] = AnomalyCapacityData.forecast_history(DiskQuery, row, :reader)
+    assert_received {:memory_query, query}
+    assert query =~ ~s|metric_name:"memory.used_percent" device_id:"example"|
+    assert query =~ "bucket:1h agg:avg series:uid"
+    assert [{"Hourly memory usage", [{_, 48.0}, {_, 48.0}]}] = chart.series_points
+  end
+
   test "disk forecast uses the selected mount and the full hourly window without a device fallback" do
     row = %{
       "resource_id" => "example",
@@ -51,7 +77,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
       "window_ended_at" => "2025-05-01T03:00:00Z"
     }
 
-    sections = AnomalyCapacityData.disk_history(DiskQuery, row, :reader)
+    sections = AnomalyCapacityData.forecast_history(DiskQuery, row, :reader)
     assert_received {:disk_query, query}
 
     assert query =~
@@ -63,7 +89,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     assert [{_, [{_, 51.0}, {_, 52.0}]}] = chart.series_points
     assert [%{value: 75.0}] = chart.reference_lines
 
-    assert [] == AnomalyCapacityData.disk_history(DiskQuery, Map.delete(row, "resource_key"), :reader)
+    assert [] == AnomalyCapacityData.forecast_history(DiskQuery, Map.delete(row, "resource_key"), :reader)
     refute_received {:disk_query, _}
 
     html =

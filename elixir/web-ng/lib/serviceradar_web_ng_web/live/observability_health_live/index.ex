@@ -78,10 +78,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
     overview = socket.assigns.overview
 
     with i when i >= 0 <- parse_index(index), %{} = row <- Enum.at(overview.capacity_rows, i) do
-      sections =
-        if row["metric_class"] == "disk",
-          do: AnomalyCapacityData.disk_history(srql_module(), row, socket.assigns.current_scope),
-          else: []
+      sections = AnomalyCapacityData.forecast_history(srql_module(), row, socket.assigns.current_scope)
 
       {:noreply, assign(socket, selected_capacity: row, sections: sections)}
     else

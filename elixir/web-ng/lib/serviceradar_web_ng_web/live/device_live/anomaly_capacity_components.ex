@@ -721,18 +721,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
         <p
           :if={
-            @detail.kind == "capacity" && @detail.row["metric_class"] == "disk" &&
+            @detail.kind == "capacity" && @detail.row["metric_class"] in ["disk", "memory", "cpu"] &&
               @detail_chart_sections == []
           }
           class="mt-4 text-sm text-sr-muted"
         >
-          Hourly usage history is unavailable for this filesystem.
+          Hourly usage history is unavailable for this resource.
         </p>
         <div :if={@detail_chart_sections != []} class="mt-5 space-y-3">
           <div>
             <div class="text-xs font-semibold uppercase tracking-normal text-sr-muted">
               Measurements over time
             </div>
+            <p
+              :if={Enum.any?(@detail_chart_sections, &Map.has_key?(&1, :warning))}
+              class="text-xs text-sr-muted"
+            >
+              The blue line shows hourly averages. The last hour can change as more readings arrive.
+            </p>
             <p :if={Enum.any?(@detail_chart_sections, & &1[:opening_detail])} class="text-sm">
               Both charts show the same measurement at different times. Compare the start of the alert with the later report.
             </p>
@@ -1283,7 +1289,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     end
   end
 
-  defp detail_chart_focus(%{kind: "capacity", row: %{"metric_class" => "disk"}}), do: nil
+  defp detail_chart_focus(%{kind: "capacity", row: %{"metric_class" => class, "window_started_at" => _}})
+       when class in ["disk", "memory", "cpu"], do: nil
 
   defp detail_chart_focus(%{kind: kind, row: row}) when is_map(row) do
     timestamp =
@@ -2095,6 +2102,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp capacity_metric_label(%{"metric_class" => "disk"}), do: "Disk usage"
 
+  defp capacity_metric_label(%{"metric_class" => "memory"}), do: "Memory usage"
+  defp capacity_metric_label(%{"metric_class" => "cpu"}), do: "CPU usage"
+
   defp capacity_metric_label(row) do
     value(row, "metric_name") || value(row, "metric_class") || "metric"
   end
@@ -2224,7 +2234,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp detail_severity(_), do: nil
 
-  defp detail_lifecycle(%{kind: "capacity", row: row}), do: value(row, "status")
+  defp detail_lifecycle(%{kind: "capacity", row: row}) do
+    if already_crossed?(row), do: "Warning level reached", else: "Forecast"
+  end
 
   defp detail_lifecycle(%{row: row}) do
     finding_state_label(row) || value(row, "status") || value(row, "disposition")

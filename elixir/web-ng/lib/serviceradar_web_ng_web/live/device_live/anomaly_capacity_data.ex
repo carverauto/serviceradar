@@ -32,22 +32,48 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     end)
   end
 
-  def disk_history(srql, row, scope) do
+  def forecast_history(srql, row, scope) do
     with id when is_binary(id) and id != "" <- row["resource_id"],
-         prefix = "disk_usage:" <> id <> ":",
-         key when is_binary(key) <- row["resource_key"],
-         true <- String.starts_with?(key, prefix),
-         mount when mount != "" <- String.replace_prefix(key, prefix, ""),
          %DateTime{} = first <- datetime_value(row["window_started_at"]),
          %DateTime{} = last <- datetime_value(row["window_ended_at"]),
-         query = disk_query(id, mount, first, last),
+         {query, title, mount} <- history_query(row, id, first, last),
          {:ok, %{"results" => rows}} when is_list(rows) <- srql.query(query, %{scope: scope, limit: 5000}),
-         [_, _ | _] = points <- disk_points(rows, id, mount, first, last) do
-      [disk_section(mount, points, row["exhaustion_threshold"])]
+         [_, _ | _] = points <- history_points(rows, id, mount, first, last) do
+      [history_section(row["metric_class"], title, points, row["exhaustion_threshold"])]
     else
       _ -> []
     end
   end
+
+  defp history_query(%{"metric_class" => "disk", "resource_key" => key}, id, first, last) when is_binary(key) do
+    prefix = "disk_usage:" <> id <> ":"
+
+    if String.starts_with?(key, prefix) and key != prefix do
+      mount = String.replace_prefix(key, prefix, "")
+      {disk_query(id, mount, first, last), "Disk usage · #{mount}", mount}
+    end
+  end
+
+  defp history_query(%{"metric_class" => class}, id, first, last) when class in ["memory", "cpu"] do
+    {metric, title} =
+      if class == "cpu", do: {"cpu.usage_percent", "CPU usage"}, else: {"memory.used_percent", "Memory usage"}
+
+    stop = DateTime.shift(last, second: 1)
+
+    query =
+      Enum.join(
+        [
+          ~s|in:timeseries_metrics metric_type:"sysmon.#{class}" metric_name:"#{metric}"|,
+          ~s|device_id:"#{QueryData.escape_value(id)}" time:[#{iso8601(first)},#{iso8601(stop)}]|,
+          "bucket:1h agg:avg series:uid sort:timestamp:desc limit:5000"
+        ],
+        " "
+      )
+
+    {query, title, nil}
+  end
+
+  defp history_query(_, _, _, _), do: nil
 
   defp disk_query(id, mount, first, last) do
     stop = DateTime.shift(last, second: 1)
@@ -62,9 +88,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     )
   end
 
-  defp disk_points(rows, id, mount, first, last) do
+  defp history_sample(%{"series" => id, "timestamp" => bucket, "value" => avg}, id, nil), do: {bucket, avg}
+
+  defp history_sample(%{"device_id" => id, "mount_point" => mount, "bucket" => bucket, "avg_value" => avg}, id, mount)
+       when is_binary(mount), do: {bucket, avg}
+
+  defp history_sample(_, _, _), do: nil
+
+  defp history_points(rows, id, mount, first, last) do
     points =
-      for %{"device_id" => ^id, "mount_point" => ^mount, "bucket" => bucket, "avg_value" => avg} <- rows,
+      for row <- rows,
+          {bucket, avg} <- [history_sample(row, id, mount)],
           is_number(avg),
           %DateTime{} = time <- [datetime_value(bucket)],
           DateTime.compare(time, first) != :lt,
@@ -75,7 +109,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     Enum.sort_by(points, &elem(&1, 0), DateTime)
   end
 
-  defp disk_section(mount, points, threshold) do
+  defp history_section(class, title, points, threshold) do
+    label = if class == "cpu", do: "Hourly CPU usage", else: "Hourly #{class} usage"
     lines = if is_number(threshold), do: [%{value: threshold, label: "Warning level", severity: "warning"}], else: []
 
     panel = %{
@@ -83,13 +118,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
       plugin: Timeseries,
       assigns: %{
         chart_mode: :single,
-        series_points: [{"Hourly disk usage", points}],
-        spec: %{series_units: %{"Hourly disk usage" => :percent}},
+        series_points: [{label, points}],
+        spec: %{series_units: %{label => :percent}},
         reference_lines: lines
       }
     }
 
-    %{key: "disk", title: "Disk usage · #{mount}", panels: [panel], warning: threshold}
+    %{key: class, title: title, panels: [panel], warning: threshold}
   end
 
   def empty(status \\ :ok) do
