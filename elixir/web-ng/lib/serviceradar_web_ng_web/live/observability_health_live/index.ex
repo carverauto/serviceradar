@@ -170,7 +170,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
           <.health_stat
             label="Anomaly findings"
             value={@overview.anomaly_count}
-            detail="Recent anomaly-detection events"
+            detail="Events, including updates and recoveries"
             href={observability_href(@overview.anomaly_query)}
             tone="warning"
           />
@@ -268,7 +268,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
             <div>
               <h2 class="text-base font-semibold">Recent Anomaly Findings</h2>
               <p class="text-xs text-sr-muted">
-                Recent events can include multiple updates to one episode.
+                Simultaneous CPU reports for a host are grouped within each page. Each reading opens its own event.
               </p>
             </div>
             <.ui_button
@@ -291,34 +291,11 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
             <div :if={@overview.findings.rows == []} class="p-6 text-sm text-sr-muted">
               No anomaly findings found in the last 24 hours.
             </div>
-            <.link
-              :for={{row, index} <- Enum.with_index(@overview.findings.rows)}
-              navigate={anomaly_event_href(row)}
-              class="block px-5 py-4 transition-colors hover:bg-sr-subtle/50"
-            >
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="min-w-0">
-                  <div class="truncate text-sm font-semibold text-sr-ink">
-                    {AnomalyCapacityComponents.plain_reason(finding_title(row))}
-                  </div>
-                  <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-sr-muted">
-                    <span>
-                      {value(row, "source_type") || value(row, "log_provider") || "anomaly"}
-                    </span>
-                    <span :if={device_label(row)}>{device_label(row)}</span>
-                    <.user_time
-                      id={"observability-anomaly-#{anomaly_time_key(row, index)}-time"}
-                      value={value(row, "time")}
-                      timezone={@current_scope.user.timezone || "Etc/UTC"}
-                      style={:compact}
-                    />
-                  </div>
-                </div>
-                <.ui_badge size="sm" variant={severity_badge_variant(value(row, "severity"))}>
-                  {value(row, "severity") || "Unknown"}
-                </.ui_badge>
-              </div>
-            </.link>
+            <.finding_group
+              :for={group <- finding_groups(@overview.findings.rows)}
+              group={group}
+              timezone={@current_scope.user.timezone || "Etc/UTC"}
+            />
           </div>
           <div class="flex flex-wrap items-center justify-end gap-3 border-t border-sr-line px-5 py-3 text-sm">
             <.ui_button
@@ -851,6 +828,138 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
   end
 
   defp escape_srql(other), do: escape_srql(to_string(other))
+
+  # Keep SRQL's cursor and event order. An exact collection time can span pages.
+  defp finding_groups(rows) do
+    indexed = Enum.with_index(rows)
+    groups = Enum.group_by(indexed, &group_key/1)
+    indexed |> Enum.uniq_by(&group_key/1) |> Enum.map(&Map.fetch!(groups, group_key(&1)))
+  end
+
+  defp group_key({row, index}) do
+    case cpu_source(row) do
+      {agent, host, time, transition, _core} -> {agent, host, time, transition}
+      nil -> {:single, index}
+    end
+  end
+
+  defp cpu_source(%{
+         "time" => time,
+         "unmapped" => %{
+           "transition" => transition,
+           "source_identity" => %{
+             "metric_name" => "cpu.usage_percent",
+             "agent_id" => agent,
+             "host_id" => host,
+             "tags" => tags
+           }
+         }
+       })
+       when is_binary(time) and time != "" and is_binary(agent) and agent != "" and is_binary(host) and host != "" and
+              is_map(tags) and transition in ["open", "clear", "update"] do
+    {agent, host, time, transition, tags["core_id"]}
+  end
+
+  defp cpu_source(_), do: nil
+
+  defp cpu_status("open"), do: "Alert opened"
+  defp cpu_status("clear"), do: "Alert closed"
+  defp cpu_status("update"), do: "Alert updated"
+
+  defp reading_title(row) do
+    case cpu_source(row) do
+      {_, _, _, transition, core} ->
+        label = if core, do: "Core #{core}", else: "Host average"
+        sample = nested_value(row, ~w(unmapped anomaly sample_value))
+        reading = if is_number(sample), do: " · #{Float.round(sample * 1.0, 1)}%", else: ""
+        "CPU · #{label}#{reading} · #{cpu_status(transition)}"
+
+      nil ->
+        AnomalyCapacityComponents.plain_reason(finding_title(row))
+    end
+  end
+
+  defp finding_group(%{group: [{row, index}]} = assigns) do
+    assigns = assign(assigns, row: row, index: index)
+
+    ~H"""
+    <.finding_link row={@row} index={@index} timezone={@timezone} />
+    """
+  end
+
+  defp finding_group(%{group: [{row, index} | _]} = assigns) do
+    {_, host, time, transition, _} = cpu_source(row)
+    readings = Enum.sort_by(assigns.group, fn {event, _} -> elem(cpu_source(event), 4) != nil end)
+
+    levels = Enum.map(readings, fn {event, _} -> String.downcase(value(event, "severity") || "") end)
+    highest = Enum.find(~w(critical fatal high warning medium low info), &(&1 in levels))
+
+    assigns =
+      assign(assigns,
+        highest: highest,
+        host: host,
+        time: time,
+        status: cpu_status(transition),
+        readings: readings,
+        key: anomaly_time_key(row, index)
+      )
+
+    ~H"""
+    <details id={"cpu-reports-#{@key}"} class="group">
+      <summary class="cursor-pointer px-5 py-4 text-sm hover:bg-sr-subtle/50">
+        <strong class="break-all">CPU · {@host}</strong>
+        · {@status}
+        <.ui_badge :if={@highest} size="sm" variant={severity_badge_variant(@highest)}>
+          Highest severity · {String.capitalize(@highest)}
+        </.ui_badge>
+        <span class="ml-2 text-sr-muted">{length(@readings)} reports on this page</span>
+        <.user_time
+          id={"cpu-reports-#{@key}-time"}
+          value={@time}
+          timezone={@timezone}
+          style={:compact}
+        />
+      </summary>
+      <div class="ml-5 divide-y divide-sr-line border-l border-sr-line">
+        <.finding_link
+          :for={{event, index} <- @readings}
+          row={event}
+          index={index}
+          timezone={@timezone}
+        />
+      </div>
+    </details>
+    """
+  end
+
+  defp finding_link(assigns) do
+    ~H"""
+    <.link
+      navigate={anomaly_event_href(@row)}
+      class="block px-5 py-4 transition-colors hover:bg-sr-subtle/50"
+    >
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="min-w-0">
+          <div class="break-words text-sm font-semibold text-sr-ink">
+            {reading_title(@row)}
+          </div>
+          <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-sr-muted">
+            <span :if={device_label(@row)}>{device_label(@row)}</span>
+            <.user_time
+              id={"observability-anomaly-#{anomaly_time_key(@row, @index)}-time"}
+              value={value(@row, "time")}
+              timezone={@timezone}
+              style={:compact}
+            />
+          </div>
+        </div>
+        <.ui_badge size="sm" variant={severity_badge_variant(value(@row, "severity"))}>
+          {value(@row, "severity") || "Unknown"}
+        </.ui_badge>
+      </div>
+    </.link>
+    """
+  end
 
   defp finding_title(row) do
     value(row, "finding_title") ||
