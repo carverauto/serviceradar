@@ -341,8 +341,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
   defmodule AnomalyStub do
     @moduledoc false
     def query("in:anomaly_episodes status:open" <> _, %{scope: %{user: %{}}}) do
-      {:ok,
-       %{"results" => [%{"episode_uid" => "case-a", "device_uid" => "sample-a", "metric_name" => "example-metric"}]}}
+      {:ok, %{"results" => [%{"episode_uid" => "case-a", "device_uid" => "sample-a", "metric_name" => "example-metric"}]}}
     end
 
     def query(~s(in:anomaly_transitions episode_uid:"case-a") <> _, %{scope: %{user: %{}}}) do

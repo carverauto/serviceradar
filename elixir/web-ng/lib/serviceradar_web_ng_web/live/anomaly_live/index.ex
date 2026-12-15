@@ -52,7 +52,12 @@ defmodule ServiceRadarWebNGWeb.AnomalyLive.Index do
           <.ui_button :if={@history?} patch={~p"/observability/anomalies"} variant="outline" size="sm">
             All episodes
           </.ui_button>
-          <.ui_button :if={!@history?} navigate={~p"/observability/health"} variant="outline" size="sm">
+          <.ui_button
+            :if={!@history?}
+            navigate={~p"/observability/health"}
+            variant="outline"
+            size="sm"
+          >
             Fleet health
           </.ui_button>
         </div>
@@ -61,7 +66,8 @@ defmodule ServiceRadarWebNGWeb.AnomalyLive.Index do
           <p :if={@srql.error} role="alert" class="text-sm text-error">{@srql.error}</p>
           <p :if={!@srql.loading && !@srql.error && @rows == []} class="text-sm text-sr-muted">
             {if @history?,
-              do: "No recorded transitions match this query. Older episodes may lack opening evidence.",
+              do:
+                "No recorded transitions match this query. Older episodes may lack opening evidence.",
               else: "No episodes match this query."}
           </p>
           <div :if={@rows != []} class="overflow-x-auto">
