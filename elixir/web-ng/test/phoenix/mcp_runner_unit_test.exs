@@ -96,6 +96,20 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
     end
   end
 
+  test "episode and transition queries require event access and translate through MCP" do
+    reader = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.events.view"])}}}
+    denied = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.metrics.view"])}}}
+
+    for query <- [
+          "in:anomaly_episodes detector:drift status:open sort:last_seen_at:desc limit:5",
+          "in:anomaly_transitions episode_uid:example-episode sort:observed_at:asc limit:5"
+        ] do
+      input = %{arguments: %{query: query}}
+      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, denied)
+      assert {:ok, %{"pagination" => %{"limit" => 5}}} = Runner.execute_srql(input, reader)
+    end
+  end
+
   test "execute_srql translates the catalog-advertised mtr_traces entity" do
     context = %{
       context: %{scope: %{permissions: MapSet.new(["observability.traces.view"])}}

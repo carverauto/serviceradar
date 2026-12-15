@@ -368,7 +368,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
 
       if coverage_ready?(rows, opts) do
         built = EdgeBaseline.build(rows, source.robust_statistic, encoding: encoding)
-        {Map.merge(baselines, built), dropped}
+
+        {Map.merge(
+           baselines,
+           Map.new(built, fn {key, profile} -> {key, with_expiry(profile, rows)} end)
+         ), dropped}
       else
         {baselines, dropped + 1}
       end
@@ -426,7 +430,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
             {[
                %{
                  series_key: series_key,
-                 baseline: payload,
+                 baseline: with_expiry(payload, qualified_rows),
                  scope: interface_scope(group_rows),
                  device_uid: group_value(group_rows, :device_uid),
                  if_index: group_value(group_rows, :if_index),
@@ -445,14 +449,24 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
   end
 
   defp canonical_interface_candidate_key(%Source{} = source, row) do
-    "#{Map.get(row, :series_key)}|#{source.wire_metric_name}|#{Map.get(row, :if_index)}"
+    {row.series_key, row.target_device_ip, source.wire_metric_name, row.if_index}
   end
 
   defp qualified_rows(rows, opts, min_history_weeks \\ 0) do
     min_samples =
       max(min_history_weeks, int_opt(opts, :min_bucket_samples, @default_min_bucket_samples))
 
-    Enum.filter(rows, fn row -> sample_count(row) >= min_samples end)
+    evaluated_at = Keyword.get_lazy(opts, :evaluated_at, &DateTime.utc_now/0)
+
+    Enum.filter(rows, fn row ->
+      sample_count(row) >= min_samples and Worker.current_weekly_bucket?(row, evaluated_at)
+    end)
+  end
+
+  # Base expiry on the source, so publishing the same old data cannot renew it.
+  defp with_expiry(profile, rows) do
+    latest = Enum.max_by(rows, & &1.bucket_started_at, DateTime)
+    Map.put(profile, "expires_at_unix", DateTime.to_unix(latest.bucket_started_at) + 48 * 3600)
   end
 
   defp coverage_ready?(rows, opts) do
@@ -631,6 +645,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
         AddonProfile
         |> Ash.Query.for_read(:read, %{}, actor: actor)
         |> Ash.Query.filter(addon_id == ^@addon_id and enabled == true)
+        |> Ash.Query.load(:addon_package)
         |> Ash.read(actor: actor)
     end
   end
@@ -644,7 +659,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
 
     Enum.reduce_while(profiles, {:ok, {[], []}}, fn profile, {:ok, {refreshed, changed}} ->
       params = profile_params(profile)
-      merged_params = merge_params(params, baselines, opts)
+      merged_params = merge_params(params, baselines, profile)
 
       if params == merged_params do
         {:cont, {:ok, {[profile | refreshed], changed}}}
@@ -677,11 +692,16 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
   # params are validated against the package schema currently stored in CNPG,
   # which may still be the prior add-on version during a rollout. The edge's
   # default remains in lockstep with this producer's eligibility gate.
-  defp merge_params(params, baselines, _opts) when is_map(params) do
-    Map.put(params, @params_key, baselines)
+  defp merge_params(params, baselines, record) do
+    Map.put(params || %{}, @params_key, compatible_baselines(record, baselines))
   end
 
-  defp merge_params(_params, baselines, opts), do: merge_params(%{}, baselines, opts)
+  defp compatible_baselines(%{addon_package: %{config_schema: schema}}, baselines) do
+    path = ~w(properties seasonal_baselines additionalProperties properties expires_at_unix)
+    if get_in(schema || %{}, path), do: baselines, else: %{}
+  end
+
+  defp compatible_baselines(_record, baselines), do: baselines
 
   defp profile_params(%AddonProfile{params: params}) when is_map(params), do: params
   defp profile_params(%{params: params}) when is_map(params), do: params
@@ -775,6 +795,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
             AddonAssignment
             |> Ash.Query.for_read(:by_profile, %{addon_profile_id: uuid}, actor: actor)
             |> Ash.Query.filter(enabled == true and addon_id == ^@addon_id)
+            |> Ash.Query.load(:addon_package)
             |> Ash.read(actor: actor)
 
           :error ->
@@ -797,7 +818,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
         scoped = Map.get(delivery.scoped_baselines, scope, %{})
         baselines = Map.merge(delivery.global_baselines, scoped)
         params = assignment_params(assignment)
-        merged_params = merge_params(params, baselines, opts)
+        merged_params = merge_params(params, baselines, assignment)
 
         if params == merged_params do
           # Unchanged payload: skip the write (and the config redelivery it

@@ -40,6 +40,13 @@ pub fn warehouse_entity(entity: &str) -> Option<&'static str> {
         "attributed_flows" | "attributed_flow" | "flow_attributions" | "flow_attribution" => {
             "attributed_flows"
         }
+        "timeseries_metric_interface_hourly"
+        | "timeseries_metrics_interface_hourly"
+        | "interface_metrics_hourly"
+        | "interface_timeseries_metrics_hourly" => "timeseries_metric_interface_hourly",
+        "timeseries_metric_disk_hourly" | "timeseries_metrics_disk_hourly" => {
+            "timeseries_metric_disk_hourly"
+        }
         "timeseries_metrics" | "timeseries" => "timeseries_metrics",
         "cpu_metrics" | "cpu" => "cpu_metrics",
         "memory_metrics" | "memory" => "memory_metrics",

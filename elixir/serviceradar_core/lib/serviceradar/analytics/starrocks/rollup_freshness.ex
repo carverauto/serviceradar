@@ -88,6 +88,9 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   # width in minutes, refresh cadence in seconds (priv/starrocks/0038)}
   @sources %{
     flows: {"ocsf_network_activity_hourly", "ocsf_network_activity", "time", 60, 300},
+    disk_hourly: {"timeseries_metrics_disk_hourly", "timeseries_metrics", "timestamp", 60, 300},
+    interface_hourly:
+      {"timeseries_metrics_interface_hourly", "timeseries_metrics", "timestamp", 60, 300},
     metrics: {"timeseries_metrics_hourly", "timeseries_metrics", "timestamp", 60, 300},
     events: {"events_hourly", "events", "time", 60, 300},
     traces_stats: {"traces_stats_5m", "otel_traces", "timestamp", 5, 60},
@@ -300,12 +303,24 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   defp active_flag(value) when value in [false, "false", "FALSE", 0], do: {:ok, false}
   defp active_flag(_value), do: :error
 
+  # Only rows eligible for each view advance its mark. A deployment with CPU
+  # samples but no SNMP counters would otherwise scan raw history indefinitely.
+  defp source_filter(:interface_hourly) do
+    " AND device_id IS NOT NULL AND metric_type = 'snmp' AND if_index IS NOT NULL AND COALESCE(is_delta, false) = false"
+  end
+
+  defp source_filter(:disk_hourly) do
+    " AND device_id IS NOT NULL AND metric_type = 'sysmon.disk' AND get_json_string(tags, '$.mount_point') IS NOT NULL"
+  end
+
+  defp source_filter(_dataset), do: ""
+
   defp caught_up(run, dataset, mv, raw, column, grain, observed_at, opts) do
     stale_after = stale_after_seconds(opts)
     {lookback, source_since, view_day} = windows(grain, stale_after)
 
     raw_sql =
-      "SELECT MAX(`#{column}`) FROM #{Env.table(raw)} WHERE `#{column}` >= '#{iso(source_since)}'"
+      "SELECT MAX(`#{column}`) FROM #{Env.table(raw)} WHERE `#{column}` >= '#{iso(source_since)}'#{source_filter(dataset)}"
 
     mv_sql =
       "SELECT MAX(`bucket`) FROM #{Env.table(mv)} WHERE `day` >= '#{iso(view_day)}'"

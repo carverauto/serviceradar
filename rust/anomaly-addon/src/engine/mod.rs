@@ -840,9 +840,11 @@ impl DetectorEngine {
             return None;
         }
 
-        let bucket = self
-            .seasonal_profile(seasonal_key)?
-            .bucket(hour_of_week(observed_at_unix_nano))?;
+        let profile = self.seasonal_profile(seasonal_key)?;
+        if profile.expired(observed_at_unix_nano) {
+            return None;
+        }
+        let bucket = profile.bucket(hour_of_week(observed_at_unix_nano))?;
         bucket
             .usable(self.seasonal_settings.min_bucket_samples)
             .then_some(bucket)
@@ -869,6 +871,9 @@ impl DetectorEngine {
         let Some(profile) = self.seasonal_profile(seasonal_key) else {
             return Some("no baselines configured");
         };
+        if profile.expired(observed_at_unix_nano) {
+            return Some("seasonal baseline expired");
+        }
         let Some(bucket) = profile.bucket(hour_of_week(observed_at_unix_nano)) else {
             return Some("no bucket for this hour");
         };

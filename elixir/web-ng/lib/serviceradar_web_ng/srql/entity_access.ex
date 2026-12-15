@@ -109,6 +109,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       horizon_paths
     ),
     "observability.events.view" => ~w(
+      anomaly_episodes anomaly_transitions
       events activity
       security_findings security_finding findings finding
       scan_activity scan_activities security_scans scanner_activity

@@ -394,6 +394,8 @@ fields; using a field that the entity does not support returns an
 | `devices` | `device`, `device_inventory` | Device inventory and current state |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
 | `events` | `activity` | Normalized OCSF events and activity |
+| `anomaly_episodes` | | Current and closed detector episodes. Requires `observability.events.view`. |
+| `anomaly_transitions` | | Recorded episode changes and detector evidence. Requires `observability.events.view`. |
 | `security_events` | | Control-plane security audit log. Requires `settings.audit.view`. |
 | `logs` | — | Application and system logs (OpenTelemetry) |
 | `threat_intel_matches` | `threat_intel_match`, `ioc_matches`, `ioc_match` | Current IP/CIDR cache-to-indicator memberships. Requires `observability.netflow.view`. |
@@ -575,6 +577,25 @@ is deleted after a grace period, unless the query asks for it with
 | `span_id` | | OpenTelemetry span ID |
 
 Sortable fields: `time` (aliases `event_timestamp`, `timestamp`).
+
+### anomaly_episodes and anomaly_transitions
+
+```text
+in:anomaly_episodes device_uid:"sr:example" detector:spike status:open time:last_7d limit:25
+in:anomaly_transitions episode_uid:"example-episode" sort:observed_at:asc limit:50
+```
+
+Use the returned `episode_uid` to follow the history of one detector. Both
+entities accept `device_uid`, `episode_uid`, `detector`, `metric_name` and
+numeric `if_index`. Episodes also accept `finding_uid`, `metric_class`,
+`status`, `severity_id` and `peak_severity_id`. Transitions accept
+`transition`. Both are row queries and support pagination.
+
+Time filters apply to `last_seen_at` for episodes and `observed_at` for
+transitions. The default is the last seven days unless an exact episode UID
+is supplied. Newest rows come first. An episode can also sort on `opened_at`,
+`severity_id`, `peak_severity_id` or `peak_score`. Missing transition evidence
+does not imply a normal sample or a recovery.
 
 ### security_events
 

@@ -8,6 +8,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
 
   @moduletag :db_free
 
+  test "separates insufficient seasonal history from a missing evaluation" do
+    html =
+      render_component(&AnomalyCapacityComponents.seasonal_coverage/1,
+        coverage: [%{source: "cpu_seasonal", total: 6, insufficient: 4, last_evaluated_at: ~N[2025-03-09 12:00:00]}],
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "6 series checked"
+    assert html =~ "4 with insufficient history"
+    assert html =~ "No recent evaluations available"
+    assert html =~ "coverage-cpu_seasonal"
+    refute html =~ "coverage-memory_seasonal"
+  end
+
   test "renders actionable anomaly and capacity rows with operator detail" do
     anomaly = %{
       "id" => "event-1",
@@ -108,6 +122,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     assert capacity_html =~ "Forecasted"
     assert capacity_html =~ "Projected crossing"
     assert capacity_html =~ "Confidence"
+    assert capacity_html =~ "168 observations"
+    assert capacity_html =~ "88.10% to 93.40%"
     refute capacity_html =~ "PI coverage"
   end
 
@@ -294,6 +310,67 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     refute html =~ "value partition:agent:cpu0"
   end
 
+  test "shows suppression at recovery separately from the original trigger" do
+    evidence = %{
+      "name" => "seasonal",
+      "ready" => true,
+      "score" => 4.5,
+      "threshold" => 2.5,
+      "mean" => 800,
+      "breached" => false,
+      "reason" => "within recent burst envelope"
+    }
+
+    row = %{
+      "episode_uid" => "example-episode",
+      "status" => "cleared",
+      "state" => "cleared",
+      "metric_name" => "ifInOctets",
+      "metric_class" => "snmp",
+      "detector" => "spike",
+      "resolution_reason" => "recovered",
+      "opening_reason" => "Four elevated readings",
+      "signals" => [evidence]
+    }
+
+    detail = %{
+      kind: "anomaly",
+      row: row,
+      transitions: [
+        %{
+          transition: "open",
+          reason: "Four elevated readings",
+          observed_at: ~N[2025-01-01 03:00:00],
+          evidence: %{"signals" => [%{evidence | "breached" => true}]}
+        },
+        %{
+          transition: "clear",
+          reason: "recovered",
+          observed_at: ~N[2025-01-01 04:00:00],
+          evidence: %{"signals" => [evidence]}
+        }
+      ]
+    }
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1,
+        overview: ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData.empty(),
+        detail: detail,
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "Four elevated readings"
+    assert html =~ "similar bursts occurred recently"
+    assert html =~ "800.00 B/s"
+    assert html =~ "4.50σ"
+    assert html =~ "2.50σ"
+    assert html =~ "Episode history"
+    assert html =~ "episode-transition-1"
+    assert html =~ "/observability/anomalies?q=in%3Aanomaly_transitions"
+    refute html =~ "returned to its expected range"
+    refute html =~ "Projected crossing"
+  end
+
   test "explains a cleared flap-merged episode without presenting the opening breach as active" do
     anomaly = %{
       "id" => "episode-cleared-1",
@@ -334,7 +411,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
 
     assert html =~ "Resolved: ifOutUcastPkts"
     assert html =~ "This episode is now resolved."
-    assert html =~ "briefly cleared and reopened inside the flap window"
+    assert html =~ "grouped both occurrences into one incident"
     assert html =~ "Original detection trigger"
     assert html =~ "breach confirmed after 5/5 consecutive anomalous slots"
     assert html =~ "How anomaly episode lifecycle works"

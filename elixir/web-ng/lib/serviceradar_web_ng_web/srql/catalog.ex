@@ -840,6 +840,32 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       downsample: false
     },
     %{
+      id: "anomaly_episodes",
+      label: "Anomaly Episodes",
+      route: "/observability/anomalies",
+      default_time: "last_7d",
+      default_sort_field: "last_seen_at",
+      default_sort_dir: "desc",
+      default_filter_field: "device_uid",
+      filter_fields:
+        ~w(episode_uid finding_uid device_uid detector status metric_name metric_class if_index severity_id peak_severity_id),
+      numeric_fields: ~w(if_index severity_id peak_severity_id),
+      known_values: %{"status" => ~w(open cleared stale_closed)},
+      downsample: false
+    },
+    %{
+      id: "anomaly_transitions",
+      label: "Anomaly Transitions",
+      route: "/observability/anomalies",
+      default_time: "last_7d",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "episode_uid",
+      filter_fields: ~w(episode_uid device_uid detector transition metric_name if_index),
+      numeric_fields: ~w(if_index),
+      downsample: false
+    },
+    %{
       id: "capacity_forecasts",
       label: "Capacity Forecasts",
       route: "/observability/health",

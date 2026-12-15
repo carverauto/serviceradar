@@ -1,0 +1,15 @@
+load("//build/tla:tlc.bzl", "tlc_test")
+
+[
+    tlc_test(
+        name = name,
+        cfg = name + ".cfg",
+        expect = expect,
+        spec = "Episode.tla",
+    )
+    for name, expect in [
+        ("isolated", "pass"),
+        ("legacy", "violation:Independent"),
+        ("overlap", "violation:NoOverlap"),
+    ]
+]

@@ -13,6 +13,7 @@ mod device_availability_history;
 mod flow_filters;
 mod flow_spread;
 mod horizon;
+mod hourly_metrics;
 mod mtr;
 mod otel_metrics;
 mod rum_beacons;
@@ -50,6 +51,12 @@ fn translate_inner(
     allow_rollup: bool,
     trace_summaries: Option<TraceSummaryRead>,
 ) -> Result<TranslateResponse> {
+    if matches!(
+        plan.entity,
+        Entity::TimeseriesMetricInterfaceHourly | Entity::TimeseriesMetricDiskHourly
+    ) {
+        return hourly_metrics::translate(plan, database, allow_rollup);
+    }
     if super::sysmon::is_entity(&plan.entity) {
         let (sql, params) = super::sysmon::to_sql_and_params(plan, Some(database), allow_rollup)?;
         return Ok(TranslateResponse {
@@ -2103,6 +2110,14 @@ impl ProfileSpec {
         }
 
         let verb = verb.trim();
+        if !matches!(
+            verb,
+            "profile_hour_of_week" | "profile_hour_of_week_full" | "profile_hour_of_week_peak"
+        ) {
+            return Err(ServiceError::InvalidRequest(format!(
+                "unsupported profile statistic: {verb}"
+            )));
+        }
         let timezone = plan
             .filters
             .iter()
@@ -3054,6 +3069,83 @@ fn ip_hex_sql(ip: &str) -> String {
     )
 }
 
+fn quoted(column: &str) -> String {
+    format!("`{column}`")
+}
+
+fn integer_filter_sql<T: std::fmt::Display>(
+    field: &str,
+    filter: &Filter,
+    parse: fn(&str) -> Result<T>,
+) -> Result<String> {
+    use crate::parser::FilterOp;
+    match filter.op {
+        FilterOp::In | FilterOp::NotIn => {
+            let literals = list_values(filter)?
+                .iter()
+                .map(|raw| parse(raw).map(|value| value.to_string()))
+                .collect::<Result<Vec<_>>>()?;
+            let op = if matches!(filter.op, FilterOp::In) {
+                "IN"
+            } else {
+                "NOT IN"
+            };
+            Ok(format!("{} {op} ({})", quoted(field), literals.join(", ")))
+        }
+        _ => {
+            let sql_op = numeric_op_sql(field, &filter.op, true)?;
+            let value = parse(filter.value.as_scalar()?)?;
+            Ok(format!("{} {sql_op} {value}", quoted(field)))
+        }
+    }
+}
+
+fn float_filter_sql(field: &str, filter: &Filter, keep_null: bool) -> Result<String> {
+    use crate::parser::FilterOp;
+    let sql_op = numeric_op_sql(field, &filter.op, false)?;
+    let value = parse_f64(filter.value.as_scalar()?)?;
+    let col = quoted(field);
+    let predicate = format!("{col} {sql_op} {value}");
+    if keep_null && matches!(filter.op, FilterOp::NotEq) {
+        Ok(format!("({col} IS NULL OR {predicate})"))
+    } else {
+        Ok(predicate)
+    }
+}
+
+fn numeric_op_sql(
+    field: &str,
+    op: &crate::parser::FilterOp,
+    allow_lists: bool,
+) -> Result<&'static str> {
+    use crate::parser::FilterOp;
+    match op {
+        FilterOp::Eq => Ok("="),
+        FilterOp::NotEq => Ok("<>"),
+        FilterOp::Gt => Ok(">"),
+        FilterOp::Gte => Ok(">="),
+        FilterOp::Lt => Ok("<"),
+        FilterOp::Lte => Ok("<="),
+        _ => Err(ServiceError::InvalidRequest(if allow_lists {
+            format!("{field} supports equality, ordered, and list comparisons")
+        } else {
+            format!("{field} supports equality and ordered comparisons")
+        })),
+    }
+}
+
+fn parse_i64(raw: &str) -> Result<i64> {
+    raw.parse::<i64>()
+        .map_err(|_| ServiceError::InvalidRequest(format!("invalid integer '{raw}'")))
+}
+
+fn parse_f64(raw: &str) -> Result<f64> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| ServiceError::InvalidRequest(format!("invalid float '{raw}'")))
+}
+
 fn filter_sql(plan: &QueryPlan, filter: &Filter) -> Result<String> {
     use crate::parser::FilterOp;
     if matches!(plan.entity, Entity::Flows | Entity::AttributedFlows)
@@ -3459,6 +3551,102 @@ mod tests {
         .expect("flow downsample compiles");
 
         assert!(compiled.sql.contains("bytes_total"), "{}", compiled.sql);
+    }
+
+    // Compare both compiler paths to an independent integer-hour oracle, including
+    // exactly aligned ends (which CNPG includes) and cross-day periods.
+    #[hegel::test]
+    fn hourly_warehouse_both_sources_cover_the_same_whole_hours(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+        let entity = tc.draw(gs::sampled_from(&[
+            "timeseries_metric_disk_hourly",
+            "timeseries_metrics_disk_hourly",
+            "timeseries_metric_interface_hourly",
+            "timeseries_metrics_interface_hourly",
+            "interface_metrics_hourly",
+            "interface_timeseries_metrics_hourly",
+        ]));
+        let mut p = plan(&format!("in:{entity} time:last_1h"));
+        let start = tc.draw(gs::integers::<i64>().min_value(0).max_value(2_000_000_000));
+        let end = start + tc.draw(gs::integers::<i64>().min_value(1).max_value(5_000_000));
+        let range = p.time_range.as_mut().unwrap();
+        range.start = chrono::DateTime::from_timestamp_secs(start).unwrap();
+        range.end = chrono::DateTime::from_timestamp_secs(end).unwrap();
+        let hour = |n| {
+            chrono::DateTime::from_timestamp_secs(n * 3600)
+                .unwrap()
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        };
+        let lo = hour(start / 3600);
+        let hi = hour(end / 3600 + 1);
+        for t in [
+            translate(&p, "serviceradar", None),
+            translate_raw(&p, "serviceradar", None),
+        ] {
+            let sql = t.unwrap().sql;
+            assert!(sql.contains(&format!(">= '{lo}'")), "{sql}");
+            assert!(sql.contains(&format!("< '{hi}'")), "{sql}");
+        }
+    }
+
+    #[test]
+    fn hourly_warehouse_keeps_mount_and_interface_grain_on_both_read_paths() {
+        for (query, view, grain) in [
+            (
+                "in:timeseries_metric_disk_hourly metric_type:sysmon.disk metric_name:disk.used_percent time:last_180d sort:bucket:desc window_scan:true limit:50000",
+                "timeseries_metrics_disk_hourly",
+                "mount_point",
+            ),
+            (
+                "in:timeseries_metric_interface_hourly time:last_180d sort:bucket:desc window_scan:true limit:50000",
+                "timeseries_metrics_interface_hourly",
+                "avg_rate_per_second",
+            ),
+        ] {
+            let p = plan(query);
+            let view_sql = translate(&p, "serviceradar", None).unwrap().sql;
+            let raw_sql = translate_raw(&p, "serviceradar", None).unwrap().sql;
+            assert!(view_sql.contains(&format!("FROM serviceradar.{view}")));
+            assert!(view_sql.contains("day BETWEEN"));
+            assert!(!raw_sql.contains(view));
+            assert!(raw_sql.contains("FROM serviceradar.timeseries_metrics "));
+            for sql in [&view_sql, &raw_sql] {
+                assert!(sql.contains(grain), "{sql}");
+                assert!(sql.contains("ORDER BY"), "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn hourly_warehouse_interface_profile_preserves_identity_and_excludes_latest() {
+        for verb in ["profile_hour_of_week", "profile_hour_of_week_full"] {
+            let p = plan(&format!(
+                "in:interface_metrics_hourly metric_name:ifHCInOctets time:last_60d stats:{verb}(value) timezone:UTC sort:series:asc,if_index:asc,dow:asc,hod:asc window_scan:true limit:500 device_id:(router-a,router-b) if_index:(2,4)"
+            ));
+            for compiled in [
+                translate(&p, "serviceradar", None),
+                translate_raw(&p, "serviceradar", None),
+            ] {
+                let sql = compiled.unwrap().sql;
+                assert!(
+                    sql.contains("PARTITION BY series, if_index, metric_name, target_device_ip"),
+                    "{sql}"
+                );
+                assert!(sql.contains("series_rank > 1"), "{sql}");
+                assert!(sql.contains("l.target_device_ip"), "{sql}");
+                assert!(sql.contains("router-b"), "{sql}");
+                assert!(sql.contains("`if_index` IN (2, 4)"), "{sql}");
+                assert!(
+                    sql.contains(if verb.ends_with("_full") {
+                        "l.cell_rank = 1"
+                    } else {
+                        "l.series_rank = 1"
+                    }),
+                    "{sql}"
+                );
+            }
+        }
     }
 
     // Anomaly peak profiling and seasonal baselines are metric consumers, so a

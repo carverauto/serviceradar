@@ -158,6 +158,9 @@ impl QueryEngine {
                 }
                 Entity::MtrHops => mtr_hops::execute(&mut conn, &plan).await?,
                 Entity::MtrTraces => mtr_traces::execute(&mut conn, &plan).await?,
+                Entity::AnomalyEpisodes | Entity::AnomalyTransitions => {
+                    super::anomalies::execute(&mut conn, &plan).await?
+                }
                 Entity::CapacityForecasts => capacity_forecasts::execute(&mut conn, &plan).await?,
                 Entity::CompositeResults => composite_results::execute(&mut conn, &plan).await?,
                 Entity::DeclarativeCheckResults => {

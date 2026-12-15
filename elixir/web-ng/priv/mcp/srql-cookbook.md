@@ -5,6 +5,18 @@ Copy-paste recipes. Replace hostnames, IPs, uids, and time windows. Grammar:
 
 There is no cross-field `OR`. Do not write `(src_ip:x OR dst_ip:x)`.
 
+## Anomaly episodes and evidence
+
+```
+in:anomaly_episodes status:open detector:drift time:last_7d sort:last_seen_at:desc limit:25
+in:anomaly_transitions episode_uid:"example-episode" sort:observed_at:asc limit:50
+```
+
+Use an episode UID from the first query for the second. Compare opening and
+clearing evidence. A heartbeat reports continuing state. Missing transition
+history means the original trigger is unknown. Both queries require
+`observability.events.view`.
+
 ## Devices
 
 ```

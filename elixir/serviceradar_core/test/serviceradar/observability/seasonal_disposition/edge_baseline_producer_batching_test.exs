@@ -53,7 +53,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
         "dow" => 1,
         "hod" => 9,
         "sample_value" => 40.0,
-        "bucket" => "2026-06-22T09:00:00Z",
+        "bucket" => DateTime.utc_now(),
         "bucket_count" => 8,
         "center" => 40.0,
         "mad" => 2.0
@@ -154,7 +154,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
         "dow" => dow,
         "hod" => hod,
         "sample_value" => index * 1.0,
-        "bucket" => "2026-06-22T09:00:00Z",
+        "bucket" => DateTime.utc_now(),
         "bucket_count" => 8,
         "center" => index * 1.0,
         "mad" => 2.0
@@ -214,7 +214,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerBat
         "dow" => 1,
         "hod" => 9,
         "sample_value" => 40.0,
-        "bucket" => "2026-06-22T09:00:00Z",
+        "bucket" => DateTime.utc_now(),
         "bucket_count" => 8,
         "center" => 40.0,
         "mad" => 2.0

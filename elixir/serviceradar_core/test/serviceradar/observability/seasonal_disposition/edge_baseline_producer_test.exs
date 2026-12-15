@@ -36,16 +36,13 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
         "dow" => dow,
         "hod" => hod,
         "sample_value" => center,
-        "bucket" => "2026-06-22T#{pad(hod)}:00:00Z",
+        "bucket" => DateTime.utc_now(),
         "bucket_count" => 8,
         "robust_bucket_count" => if(dow == 1 and hod == 9, do: 7, else: 8),
         "center" => center,
         "mad" => 2.0
       }
     end
-
-    defp pad(n) when n < 10, do: "0#{n}"
-    defp pad(n), do: "#{n}"
 
     def device, do: @device
   end
@@ -54,6 +51,17 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
     # Default sources include delivery-only interface sources; ProfileRunner returns rows
     # only for cpu/memory, so these tests keep covering the host baseline contract.
     Source.defaults()
+  end
+
+  test "a complete profile with expired weekly observations is withheld" do
+    assert {:ok, baselines} =
+             EdgeBaselineProducer.build(
+               sources: sources(),
+               runner: ProfileRunner,
+               evaluated_at: DateTime.shift(DateTime.utc_now(), day: 10)
+             )
+
+    assert baselines == %{}
   end
 
   test "build keys each baseline by <device_uid>|<metric_name> with no cpu/memory collision" do
@@ -105,7 +113,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
         "dow" => dow,
         "hod" => hod,
         "sample_value" => center,
-        "bucket" => "2026-06-22T09:00:00Z",
+        "bucket" => DateTime.utc_now(),
         "bucket_count" => 8,
         "center" => center,
         "mad" => 5.0
@@ -176,7 +184,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
         "dow" => dow,
         "hod" => hod,
         "sample_value" => center,
-        "bucket" => "2026-06-22T09:00:00Z",
+        "bucket" => DateTime.utc_now(),
         "bucket_count" => count,
         "center" => center,
         "mad" => 5.0
@@ -237,6 +245,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
     ]
 
     assignments = [
+      %{
+        agent_uid: "legacy",
+        addon_package: %{config_schema: %{}},
+        params: %{"seasonal_baselines" => %{"obsolete" => %{}}}
+      },
       %{agent_uid: "agent-a", params: %{"metric_feed" => %{"sources" => ["snmp"]}}},
       %{agent_uid: "agent-z", params: %{"metric_feed" => %{"sources" => ["snmp"]}}}
     ]
@@ -260,14 +273,16 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
                assignments_loader: fn _profiles, _actor -> {:ok, assignments} end,
                assignment_updater: assignment_updater,
                polling_agents_resolver: fn device_uid, _agent_uids, _actor ->
-                 if device_uid == "sr:router-1", do: ["agent-a"], else: []
+                 if device_uid == "sr:router-1", do: ["agent-a", "legacy"], else: []
                end,
                heartbeat_recorder: fn _metadata -> :ok end
              )
 
     assert summary.global_series == 0
-    assert summary.scoped_agents == 1
-    assert summary.assignments_updated == 2
+    assert summary.scoped_agents == 2
+    assert summary.assignments_updated == 3
+    assert_received {:assignment_updated, "legacy", legacy}
+    assert legacy["seasonal_baselines"] == %{}
 
     assert_received {:profile_updated, %{"seasonal_baselines" => %{}}}
 
@@ -307,7 +322,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
           "dow" => div(slot, 24),
           "hod" => rem(slot, 24),
           "sample_value" => center,
-          "bucket" => "2026-06-22T09:00:00Z",
+          "bucket" => DateTime.utc_now(),
           "bucket_count" => 8,
           "center" => center,
           "mad" => 5.0

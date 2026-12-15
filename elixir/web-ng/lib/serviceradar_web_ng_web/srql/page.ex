@@ -1036,6 +1036,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
          "disk_metrics",
          "process_metrics",
          "attributed_flows",
+         "anomaly_episodes",
+         "anomaly_transitions",
          "capacity_forecasts"
        ] do
       tokens ++ ["time:last_7d"]

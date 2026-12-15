@@ -15,6 +15,28 @@ struct TestCase<'a> {
 async fn comprehensive_queries_match_fixtures() {
     let test_cases = vec![
         TestCase {
+            query: "in:anomaly_episodes device_uid:sample-counter detector:drift status:open peak_severity_id:4 time:last_1h",
+            expected_count: 1,
+            validator: Some(Box::new(|body| {
+                let episode = &body["results"][0];
+                assert_eq!(episode["episode_uid"], "step-example");
+                assert_eq!(episode["severity_id"], 1);
+                assert!(episode.get("last_payload").is_none());
+            })),
+        },
+        TestCase {
+            // Exact lookup includes old evidence, with a stable tie-break for simultaneous observations.
+            query: "in:anomaly_transitions episode_uid:step-example",
+            expected_count: 2,
+            validator: Some(Box::new(|body| {
+                let rows = &body["results"];
+                assert_eq!(rows[0]["transition"], "update");
+                assert_eq!(rows[1]["score"], 3.25);
+                assert!(rows[1].get("evidence").is_none());
+                assert!(rows[1].get("internal").is_none());
+            })),
+        },
+        TestCase {
             query: "in:cpu device_id:sysmon-compat.example.com core_id:0 usage_percent:>70 time:last_10m",
             expected_count: 1,
             validator: Some(Box::new(|body| {

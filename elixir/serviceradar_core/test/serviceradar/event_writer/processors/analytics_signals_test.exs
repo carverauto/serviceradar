@@ -1561,8 +1561,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
         assert row.metadata["finding_info"]["dimensions"]["device_uid"] == canonical_device
       end
 
-      assert edge_row.metadata["service_radar"]["finding_uid"] ==
-               central_row.metadata["service_radar"]["finding_uid"]
+      # Re-keying preserves series correlation without joining independent detector lifecycles.
+      edge_uid = edge_row.metadata["service_radar"]["finding_uid"]
+      seasonal_uid = central_row.metadata["service_radar"]["finding_uid"]
+      assert is_binary(edge_uid) and is_binary(seasonal_uid)
+      refute edge_uid == seasonal_uid
     end
 
     test "overwrites stale edge finding_info with canonical device and series identity" do
@@ -1986,6 +1989,26 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
 
       assert row.class_uid == 2004
       assert row.unmapped["anomaly"]["state"] == "anomaly_update"
+    end
+
+    test "drift and spike on one series have independent finding identities" do
+      row = fn method ->
+        %{
+          "state" => "anomaly_open",
+          "detector_state" => "anomalous",
+          "consecutive_anomalous" => 5,
+          "confirm_slots" => 5,
+          "detector_method" => method
+        }
+        |> anomaly_gate_message()
+        |> AnalyticsSignals.parse_message()
+        |> ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry.episode_projection()
+      end
+
+      assert {:ok, spike} = row.("rolling_z")
+      assert {:ok, drift} = row.("cusum_drift")
+      assert spike.series_key == drift.series_key
+      refute spike.finding_uid == drift.finding_uid
     end
 
     test "surfaces a confirmed drift heartbeat update" do

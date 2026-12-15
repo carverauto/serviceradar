@@ -73,6 +73,25 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
     end
   end
 
+  test "unrelated samples cannot make an empty resource view stale" do
+    for {dataset, match} <- [
+          {:interface_hourly, "metric_type = 'snmp' AND if_index IS NOT NULL"},
+          {:disk_hourly,
+           "metric_type = 'sysmon.disk' AND get_json_string(tags, '$.mount_point') IS NOT NULL"}
+        ] do
+      query =
+        healthy_refresh(fn sql ->
+          cond do
+            String.contains?(sql, "MAX(`bucket`)") -> result([[nil]])
+            String.contains?(sql, match) -> result([[nil]])
+            true -> result([[~N[2001-04-01 08:00:00]]])
+          end
+        end)
+
+      assert RollupFreshness.fresh?(dataset, query: query)
+    end
+  end
+
   test "a scheduled view fails closed after a stale or failed refresh within the same bucket" do
     # The hourly flow view refreshes every 300 seconds (0038), plus 90 of slack.
     # A job still PENDING or RUNNING past that bound is stuck, not in flight.
@@ -105,7 +124,7 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
     assert Map.fetch!(schedules, "horizon_isp_accountability_mv") == 60
 
     gated_schedules = Map.delete(schedules, "horizon_isp_accountability_mv")
-    assert map_size(gated_schedules) == 7
+    assert map_size(gated_schedules) == 9
 
     for {view, cadence} <- gated_schedules do
       dataset = RollupFreshness.dataset_for_sql("SELECT 1 FROM #{Env.table(view)}")

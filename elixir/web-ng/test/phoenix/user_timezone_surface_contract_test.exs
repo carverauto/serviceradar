@@ -674,6 +674,7 @@ defmodule ServiceRadarWebNGWeb.UserTimezoneSurfaceContractTest do
       anomaly_query: "in:events event_type:anomaly",
       health_query: "in:events rollup_stats:anomaly_findings",
       capacity_query: "in:capacity_forecasts status:projected",
+      seasonal_coverage: [],
       anomaly_rows: anomaly_rows,
       health_rows: [],
       capacity_rows: capacity_rows,

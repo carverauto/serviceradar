@@ -99,9 +99,10 @@ Important guards:
   taller than `multiplier x quantile(lagged raw history)` does not breach.
   The add-on computes the level from the series' raw tail, lagged by at least
   twice `confirm_slots` so a sustained surge's confirming samples cannot vouch
-  for themselves; the core applies it once to the combined signal set (a
-  sub-hour burst breaches the hourly seasonal signal too) and names the
-  suppression on each signal's reason. Downward moves and drift are untouched.
+  for themselves. Each signal compares the sample with its own center. The
+  same observation can be above the weekly expectation and below the rolling
+  median. In that case only the upward seasonal breach is eligible for
+  suppression. Downward breaches and drift remain independent.
 
 ## CUSUM Drift Detection
 
@@ -260,14 +261,40 @@ rate, so a stale or regressed add-on is visible quickly. The inverse failure,
 a silently dead pipeline, is covered by the scheduled tripwires in
 [Liveness Tripwires](#liveness-tripwires).
 
+## Reading the evidence
+
+Spike and drift on the same metric are independent episodes. A heartbeat
+means that an existing episode remains open. A brief recurrence within the
+configured cooldown reuses the prior episode. A recovery records consecutive
+evaluations without an actionable breach, which can include a suppressed
+signal. Adoption means the detector accepted a new level. A stale closure
+means reports stopped and supplies no evidence of recovery.
+
+The episode registry holds current state. The transition history preserves
+the opening and subsequent changes separately from event publication.
+Historical episodes can lack opening evidence. Never infer a trigger from
+a recovery message. Device details show the first and up to 99 recent
+transitions. Use SRQL for longer histories.
+
+Keep enough hourly history to compare the current slot with four previous
+observations of the same weekday and hour. Six weeks allows a margin for
+missing data. Increasing retention preserves future observations only.
+The producer rejects slots older than eight days. Updated edge add-ons
+expire a delivered profile 48 hours after its newest observation if delivery
+stops. During warm-up, check seasonal coverage on Observability Health.
+Rolling detection can continue while seasonal drift is unavailable.
+
 ## Capacity Forecasting
 
 Capacity forecasting emits runway episodes only for sound targets by default:
 monotone consumable resources such as disk usage and memory working set. CPU
 and interface utilization are bursty mean-reverting gauges and are excluded by
-default. Disk usage is projected per (device, mount point) from the
-`timeseries_metrics_disk_hourly` continuous aggregate rather than from the
-device-level hourly average, so one full filesystem stands on its own.
+default. Disk usage is projected per device and mount point from hourly history
+in StarRocks when enabled, or from CNPG aggregates on standalone deployments.
+A fit with history older than three hours is skipped as `stale_history`.
+An elapsed crossing with a current reading below threshold is skipped as
+`expired_projection`. A reading already at or above the threshold is an
+observed violation with zero remaining runway.
 
 A projected finding requires:
 

@@ -168,6 +168,8 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
         Entity::OtelServices => observability::otel_services(),
         Entity::OtelMetrics => observability::otel_metrics(),
         Entity::OtelMetricPoints => observability::otel_metric_points(),
+        Entity::AnomalyEpisodes => observability::anomalies(false),
+        Entity::AnomalyTransitions => observability::anomalies(true),
         Entity::CapacityForecasts => observability::capacity_forecasts(),
         Entity::TimeseriesMetrics
         | Entity::TimeseriesMetricInterfaceHourly

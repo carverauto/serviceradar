@@ -1024,6 +1024,8 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
 
     # Each cut-over table that ships a rollup has it back, from the real files.
     assert Map.has_key?(kinds(agent), "timeseries_metrics_hourly")
+    assert Map.has_key?(kinds(agent), "timeseries_metrics_interface_hourly")
+    assert Map.has_key?(kinds(agent), "timeseries_metrics_disk_hourly")
 
     swaps = Enum.filter(sent(agent), &(&1 =~ "SWAP WITH"))
     assert length(swaps) == length(retention)

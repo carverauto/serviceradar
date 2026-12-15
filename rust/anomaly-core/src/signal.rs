@@ -264,6 +264,15 @@ fn evaluate_signal_window(
         gate.min_std_floor,
         gate.min_cv,
     );
+    // Reconstructing a seasonal window and reducing it back to a sample
+    // deviation can lose a few ulps. Keep the inclusive comparison and the
+    // reported score consistent at an exact threshold.
+    let score =
+        if name == "seasonal" && (score - threshold).abs() <= 32.0 * f64::EPSILON * threshold {
+            threshold
+        } else {
+            score
+        };
     let breached = gated_breach(score, threshold, sample_value, stats, &gate);
     let reason = breach_reason(name, score, threshold, breached);
 
@@ -297,6 +306,31 @@ mod tests {
     use super::{SignalGate, evaluate_rolling_signal};
     use crate::stats::RobustStats;
     use crate::types::{SaturationGate, SignalVerdict};
+
+    #[test]
+    fn seasonal_threshold_is_inclusive_after_window_reconstruction() {
+        for len in 5..=50 {
+            let baseline = crate::synthetic_baseline(500.0, 26.0, len);
+            let evaluate = |value| {
+                super::evaluate_signal(
+                    "seasonal",
+                    &baseline,
+                    true,
+                    len,
+                    len,
+                    3.0,
+                    value,
+                    SignalGate::default(),
+                )
+            };
+            for direction in [-1.0, 1.0] {
+                let at = evaluate(500.0 + direction * 78.0);
+                assert!(at.breached);
+                assert_eq!(at.score, 3.0);
+                assert!(!evaluate(500.0 + direction * 77.999999).breached);
+            }
+        }
+    }
 
     /// Score the rolling signal over `values` (robust median/MAD), with the window
     /// length as the readiness count.

@@ -53,8 +53,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   @device_refresh_cooldown_ms 30_000
   @slow_device_task_ms 1_500
   @detail_metric_bucket "1m"
-  @detail_metric_min_window_seconds 14_400
-  @detail_metric_window_padding_seconds 1_800
+  @detail_half_window_seconds 7_200
 
   @impl true
   def mount(_params, _session, socket) do
@@ -1823,7 +1822,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
          rows when is_list(rows) <-
            anomaly_capacity_detail_rows(socket.assigns.anomaly_capacity, kind),
          %{} = row <- Enum.at(rows, index) do
-      detail = %{kind: kind, row: row}
+      detail = AnomalyCapacityData.detail(kind, row, socket.assigns.current_scope)
       detail_metric_sections = load_anomaly_capacity_detail_metric_sections(socket, detail)
 
       {:noreply,
@@ -2102,7 +2101,43 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   defp empty_filter_to_nil(value) when value in [nil, "", "all"], do: nil
   defp empty_filter_to_nil(value), do: value
 
-  defp load_anomaly_capacity_detail_metric_sections(socket, %{row: %{} = row} = detail) do
+  # A long episode can exceed the point limit before the chart reaches recovery.
+  # Keep the two observation windows bounded independently of the duration.
+  defp load_anomaly_capacity_detail_metric_sections(socket, detail) do
+    latest = detail_sections(socket, detail)
+
+    case opening_detail(detail) do
+      nil ->
+        latest
+
+      opening ->
+        first =
+          socket
+          |> detail_sections(opening)
+          |> Enum.map(&Map.merge(&1, %{opening_detail: opening, subtitle: "episode opening"}))
+
+        first ++ latest
+    end
+  end
+
+  defp opening_detail(%{kind: "anomaly", row: row} = detail) do
+    with nil <- row["metric_context_time"],
+         %DateTime{} = opened <- parse_detail_datetime(row["window_started_at"]),
+         %DateTime{} = latest <- detail_center_time(row),
+         true <- DateTime.diff(latest, opened) > @detail_half_window_seconds do
+      opening = Enum.find(Map.get(detail, :transitions, []), &(&1.transition == "open"))
+      fields = ~w(metric_name metric_class if_index series_key interface_uid detector window_started_at)
+      evidence = if opening, do: opening.evidence || %{}, else: %{}
+      row = evidence |> Map.merge(Map.take(row, fields)) |> Map.put("time", DateTime.to_iso8601(opened))
+      %{kind: "anomaly", row: row}
+    else
+      _ -> nil
+    end
+  end
+
+  defp opening_detail(_), do: nil
+
+  defp detail_sections(socket, %{row: %{} = row} = detail) do
     if interface_or_snmp_finding?(row) do
       load_anomaly_capacity_detail_interface_sections(socket, row)
     else
@@ -2186,8 +2221,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   end
 
   defp detail_time_range(row) do
-    with %DateTime{} = center <- detail_center_time(row),
-         {start_dt, end_dt} <- detail_window_bounds(row, center) do
+    with %DateTime{} = center <- detail_center_time(row) do
+      start_dt = DateTime.shift(center, second: -@detail_half_window_seconds)
+      end_dt = DateTime.shift(center, second: @detail_half_window_seconds)
       "[#{DateTime.to_iso8601(start_dt)},#{DateTime.to_iso8601(end_dt)}]"
     end
   end
@@ -2209,49 +2245,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   defp put_detail_section_subtitle_time(sections, _row), do: sections
 
-  defp detail_window_bounds(%{"metric_context_time" => _}, center) do
-    expand_detail_window_to_minimum(center, center, center)
-  end
-
-  defp detail_window_bounds(row, center) do
-    start_dt =
-      parse_detail_datetime(Map.get(row, "triggered_at") || Map.get(row, "window_started_at"))
-
-    end_dt = parse_detail_datetime(Map.get(row, "cleared_at") || Map.get(row, "window_ended_at"))
-
-    {start_dt, end_dt} =
-      if match?(%DateTime{}, start_dt) and match?(%DateTime{}, end_dt) do
-        {
-          DateTime.shift(start_dt, second: -@detail_metric_window_padding_seconds),
-          DateTime.shift(end_dt, second: @detail_metric_window_padding_seconds)
-        }
-      else
-        half_window = div(@detail_metric_min_window_seconds, 2)
-
-        {DateTime.shift(center, second: -half_window), DateTime.shift(center, second: half_window)}
-      end
-
-    expand_detail_window_to_minimum(start_dt, end_dt, center)
-  end
-
-  defp expand_detail_window_to_minimum(start_dt, end_dt, center) do
-    if DateTime.diff(end_dt, start_dt, :second) >= @detail_metric_min_window_seconds do
-      {start_dt, end_dt}
-    else
-      half_window = div(@detail_metric_min_window_seconds, 2)
-      {DateTime.shift(center, second: -half_window), DateTime.shift(center, second: half_window)}
-    end
-  end
-
   defp detail_center_time(row) do
     row
     |> first_present_detail_time([
       "metric_context_time",
       "time",
       "timestamp",
-      "window_ended_at",
-      "projected_exhaustion_at",
-      "forecasted_at"
+      "forecasted_at",
+      "window_ended_at"
     ])
     |> parse_detail_datetime()
   end

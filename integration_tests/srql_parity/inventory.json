@@ -319,6 +319,13 @@
       ]
     },
     {
+      "id": "metrics.interface.profile.hour_of_week",
+      "query": "in:timeseries_metric_interface_hourly {window_long} metric_name:\"ifHCOutOctets\" stats:profile_hour_of_week(value) timezone:\"UTC\" sort:series:asc,if_index:asc,dow:asc,hod:asc window_scan:true limit:500",
+      "sources": [
+        "elixir/serviceradar_core/lib/serviceradar/observability/seasonal_disposition/source.ex"
+      ]
+    },
+    {
       "id": "metrics.profile.hour_of_week",
       "query": "in:timeseries_metrics {window_long} metric_type:\"sysmon.cpu\" metric_name:\"cpu.usage_percent\" bucket:1h agg:avg series:uid stats:profile_hour_of_week(value) timezone:\"UTC\" sort:dow:asc,hod:asc window_scan:true limit:500",
       "sources": [

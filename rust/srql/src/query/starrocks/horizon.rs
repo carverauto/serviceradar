@@ -11,7 +11,9 @@ mod specs;
 mod tests;
 
 use super::super::{PaginationMeta, QueryPlan, TranslateResponse, types::BindParam};
-use super::{list_values, pg_order_sql, text_filter_sql};
+use super::{
+    float_filter_sql, integer_filter_sql, parse_i64, pg_order_sql, quoted, text_filter_sql,
+};
 use crate::{
     error::{Result, ServiceError},
     parser::{Entity, Filter, FilterOp, OrderClause, OrderDirection},
@@ -104,10 +106,6 @@ fn refuse_unsupported_clauses(plan: &QueryPlan, entity_name: &str) -> Result<()>
     Ok(())
 }
 
-fn quoted(column: &str) -> String {
-    format!("`{column}`")
-}
-
 fn time_bounds(spec: &HorizonSpec, plan: &QueryPlan) -> (Vec<String>, Vec<BindParam>) {
     let Some(range) = &plan.time_range else {
         return (Vec::new(), Vec::new());
@@ -172,60 +170,6 @@ fn filter_sql(spec: &HorizonSpec, filter: &Filter) -> Result<String> {
     )))
 }
 
-fn integer_filter_sql<T: std::fmt::Display>(
-    field: &str,
-    filter: &Filter,
-    parse: fn(&str) -> Result<T>,
-) -> Result<String> {
-    match filter.op {
-        FilterOp::In | FilterOp::NotIn => {
-            let literals = list_values(filter)?
-                .iter()
-                .map(|raw| parse(raw).map(|value| value.to_string()))
-                .collect::<Result<Vec<_>>>()?;
-            let op = if matches!(filter.op, FilterOp::In) {
-                "IN"
-            } else {
-                "NOT IN"
-            };
-            Ok(format!("{} {op} ({})", quoted(field), literals.join(", ")))
-        }
-        _ => {
-            let sql_op = numeric_op_sql(field, &filter.op, true)?;
-            let value = parse(filter.value.as_scalar()?)?;
-            Ok(format!("{} {sql_op} {value}", quoted(field)))
-        }
-    }
-}
-
-fn float_filter_sql(field: &str, filter: &Filter, keep_null: bool) -> Result<String> {
-    let sql_op = numeric_op_sql(field, &filter.op, false)?;
-    let value = parse_f64(filter.value.as_scalar()?)?;
-    let col = quoted(field);
-    let predicate = format!("{col} {sql_op} {value}");
-    if keep_null && matches!(filter.op, FilterOp::NotEq) {
-        Ok(format!("({col} IS NULL OR {predicate})"))
-    } else {
-        Ok(predicate)
-    }
-}
-
-fn numeric_op_sql(field: &str, op: &FilterOp, allow_lists: bool) -> Result<&'static str> {
-    match op {
-        FilterOp::Eq => Ok("="),
-        FilterOp::NotEq => Ok("<>"),
-        FilterOp::Gt => Ok(">"),
-        FilterOp::Gte => Ok(">="),
-        FilterOp::Lt => Ok("<"),
-        FilterOp::Lte => Ok("<="),
-        _ => Err(ServiceError::InvalidRequest(if allow_lists {
-            format!("{field} supports equality, ordered, and list comparisons")
-        } else {
-            format!("{field} supports equality and ordered comparisons")
-        })),
-    }
-}
-
 fn order_clause(spec: &HorizonSpec, order: &[OrderClause]) -> Result<String> {
     let mut terms = Vec::with_capacity(order.len().max(1) + spec.tie_breakers.len());
     let mut seen = Vec::with_capacity(order.len().max(1) + spec.tie_breakers.len());
@@ -278,18 +222,6 @@ fn order_clause(spec: &HorizonSpec, order: &[OrderClause]) -> Result<String> {
 fn parse_i32(raw: &str) -> Result<i32> {
     raw.parse::<i32>()
         .map_err(|_| ServiceError::InvalidRequest(format!("invalid integer '{raw}'")))
-}
-
-fn parse_i64(raw: &str) -> Result<i64> {
-    raw.parse::<i64>()
-        .map_err(|_| ServiceError::InvalidRequest(format!("invalid integer '{raw}'")))
-}
-
-fn parse_f64(raw: &str) -> Result<f64> {
-    raw.parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| ServiceError::InvalidRequest(format!("invalid float '{raw}'")))
 }
 
 fn parse_bool(raw: &str) -> Result<bool> {

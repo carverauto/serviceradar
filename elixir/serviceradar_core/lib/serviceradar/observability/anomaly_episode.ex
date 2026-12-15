@@ -11,6 +11,11 @@ defmodule ServiceRadar.Observability.AnomalyEpisode do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.Observability.SeasonalDisposition.ChronologicalState
+  alias ServiceRadar.Repo
+
+  require Ash.Query
+
   @episode_fields [
     :episode_uid,
     :finding_uid,
@@ -45,7 +50,7 @@ defmodule ServiceRadar.Observability.AnomalyEpisode do
 
   postgres do
     table "anomaly_episodes"
-    repo ServiceRadar.Repo
+    repo Repo
     schema "platform"
   end
 
@@ -206,5 +211,62 @@ defmodule ServiceRadar.Observability.AnomalyEpisode do
 
   identities do
     identity :unique_episode, [:episode_uid]
+  end
+
+  @doc "Recent host coverage, counted once per series at the latest evaluation for each source."
+  def seasonal_coverage(scope) do
+    cutoff = DateTime.shift(DateTime.utc_now(), hour: -3)
+
+    query =
+      ChronologicalState
+      |> Ash.Query.filter(last_evaluated_at >= ^cutoff)
+      |> Ash.Query.select([:source, :series_key, :last_evaluated_at, :last_status])
+
+    case Ash.read(query, scope: scope) do
+      {:ok, rows} ->
+        rows
+        |> Enum.group_by(& &1.source)
+        |> Enum.map(fn {source, history} ->
+          latest = history |> Enum.map(& &1.last_evaluated_at) |> Enum.max(DateTime)
+
+          series =
+            history
+            |> Enum.filter(&(&1.last_evaluated_at == latest))
+            |> Enum.uniq_by(& &1.series_key)
+
+          %{
+            source: source,
+            last_evaluated_at: DateTime.to_naive(latest),
+            total: length(series),
+            insufficient: Enum.count(series, &(&1.last_status == "insufficient"))
+          }
+        end)
+        |> Enum.sort_by(& &1.source)
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  @doc "Opening evidence and the most recent transitions for an authorized episode."
+  def transitions(uid, scope) when is_binary(uid) do
+    with {:ok, %__MODULE__{}} <- get_by_episode_uid(uid, scope: scope),
+         {:ok, result} <-
+           Repo.query(
+             """
+             SELECT observed_at, transition, reason, evidence FROM (
+               (SELECT * FROM platform.anomaly_transitions WHERE episode_uid = $1 ORDER BY observed_at, id LIMIT 1)
+               UNION
+               (SELECT * FROM platform.anomaly_transitions WHERE episode_uid = $1 ORDER BY observed_at DESC, id DESC LIMIT 99)
+             ) history ORDER BY observed_at, id
+             """,
+             [uid]
+           ) do
+      Enum.map(result.rows, fn [at, transition, reason, evidence] ->
+        %{observed_at: at, transition: transition, reason: reason, evidence: evidence}
+      end)
+    else
+      _ -> []
+    end
   end
 end

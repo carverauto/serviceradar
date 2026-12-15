@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
   @moduledoc false
   use ServiceRadarWebNGWeb, :live_view
 
+  alias ServiceRadar.Observability.AnomalyEpisode
+  alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
@@ -9,18 +11,10 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
 
   @anomaly_query "in:events event_type:(anomaly,anomaly_detection) time:last_24h sort:time:desc limit:25"
   @health_query "in:events rollup_stats:anomaly_findings time:last_24h limit:1"
-  # The worker/DB only ever persist status projected|skipped (DB CHECK);
-  # at_risk/exhaustion_projected never occur as row statuses. The default is
-  # bounded to the last 24 h of runs and collapsed to the newest row per
-  # resource in `collapse_default_runway/2`: an unbounded exhaustion-ascending
-  # query surfaced months-old projections from a retired model first, because
-  # the table never records a projection retiring.
-  @capacity_query "in:capacity_forecasts status:projected has_exhaustion:true time:last_24h sort:forecasted_at:desc limit:500"
+  # Read projections and skips together. A later skip retires an earlier
+  # projection for the same resource, even when both are in the recent window.
+  @capacity_query "in:capacity_forecasts time:last_24h sort:forecasted_at:desc limit:500"
   @capacity_visible_rows 25
-  # SRQL has no grouped stats for capacity_forecasts (the entity executor
-  # ignores stats clauses), so fetch a bounded recent sample and aggregate
-  # skip reasons per series in Elixir.
-  @capacity_skipped_query "in:capacity_forecasts status:skipped time:last_24h sort:forecasted_at:desc limit:500"
   @capacity_skipped_top_reasons 3
   @capacity_skipped_visible_max 4
   @srql_default_limit 25
@@ -161,7 +155,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
             label="At-risk capacity"
             value={@overview.capacity_count}
             detail="Projected capacity rows"
-            href={observability_href(@overview.capacity_query)}
+            href={~p"/observability/health?#{%{q: @overview.capacity_query}}"}
             tone="error"
           />
           <.health_stat
@@ -173,13 +167,19 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
           />
         </section>
 
+        <AnomalyCapacityComponents.seasonal_coverage
+          :if={!@loading?}
+          coverage={@overview.seasonal_coverage}
+          timezone={@current_scope.user.timezone || "Etc/UTC"}
+        />
+
         <section class="grid gap-5 xl:grid-cols-[1.2fr_0.8fr]">
           <div class="rounded-lg border border-sr-line bg-sr-surface">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-sr-line px-5 py-4">
               <div>
                 <h2 class="text-base font-semibold">Capacity Runway</h2>
                 <p class="text-xs text-sr-muted">
-                  Forecast rows ordered by projected exhaustion.
+                  Latest decisions ordered by estimated threshold crossing.
                 </p>
               </div>
               <.ui_button
@@ -206,7 +206,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
                     <th>Status</th>
                     <th>Current</th>
                     <th>Projected</th>
-                    <th>Exhaustion</th>
+                    <th>Threshold crossing</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -228,7 +228,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
                     <td class="font-mono text-xs">{value(row, "metric_name") || "unknown"}</td>
                     <td>
                       <.ui_badge size="sm" variant={status_badge_variant(value(row, "status"))}>
-                        {value(row, "status") || "unknown"}
+                        {capacity_status(row)}
                       </.ui_badge>
                     </td>
                     <td class="font-mono text-xs tabular-nums">
@@ -286,9 +286,16 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
             <div>
               <h2 class="text-base font-semibold">Recent Anomaly Findings</h2>
               <p class="text-xs text-sr-muted">
-                Detection findings from the causal anomaly spine.
+                Recent events can include multiple updates to one episode.
               </p>
             </div>
+            <.ui_button
+              navigate={"/observability/anomalies?" <> URI.encode_query(%{q: "in:anomaly_episodes time:last_7d limit:50"})}
+              size="xs"
+              variant="neutral"
+            >
+              Browse episodes
+            </.ui_button>
             <.ui_button
               navigate={observability_href(@overview.anomaly_query)}
               size="xs"
@@ -396,7 +403,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
           </div>
         </div>
         <.ui_badge size="sm" variant={status_badge_variant(value(@row, "status"))}>
-          {value(@row, "status") || "unknown"}
+          {capacity_status(@row)}
         </.ui_badge>
       </div>
 
@@ -417,7 +424,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
       </div>
 
       <div class="mt-3 text-xs text-sr-muted">
-        Exhaustion
+        Threshold crossing
         <.user_time
           id={"observability-forecast-#{capacity_time_key(@row, @index)}-projected-exhaustion-at"}
           value={value(@row, "projected_exhaustion_at")}
@@ -464,10 +471,15 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
           </.ui_icon_button>
         </div>
 
+        <AnomalyCapacityComponents.runway
+          row={@row}
+          timezone={@timezone}
+        />
+
         <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <.capacity_fact label="Resource" value={@resource} mono />
           <.capacity_fact label="Metric" value={value(@row, "metric_name")} mono />
-          <.capacity_fact label="Status" value={value(@row, "status")} />
+          <.capacity_fact label="Status" value={capacity_status(@row)} />
           <.capacity_fact label="Current" value={format_number(value(@row, "current_value"))} mono />
           <.capacity_fact
             label="Projected"
@@ -479,7 +491,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
             value={format_number(value(@row, "exhaustion_threshold"))}
             mono
           />
-          <.capacity_fact label="Exhaustion" mono>
+          <.capacity_fact label="Threshold crossing" mono>
             <.user_time
               id={"observability-capacity-detail-#{capacity_time_key(@row, 0)}-projected-exhaustion-at"}
               value={value(@row, "projected_exhaustion_at")}
@@ -649,24 +661,15 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
 
     capacity_result = query_rows(capacity_query, scope)
 
-    capacity_rows =
+    {skipped, projections} =
       capacity_result
       |> result_rows()
-      |> Enum.reject(&invalid_capacity_runway_row?/1)
       |> collapse_default_runway(capacity_query)
+      |> Enum.split_with(&(value(&1, "status") == "skipped"))
 
-    # Supplemental summary; only fetched when the runway table is small enough
-    # for the summary line to render at all. A failure is logged by query_rows
-    # and hides the line instead of degrading the whole overview to :partial.
-    capacity_skipped =
-      if length(capacity_rows) <= @capacity_skipped_visible_max do
-        @capacity_skipped_query
-        |> query_rows(scope)
-        |> result_rows()
-        |> summarize_skipped_series()
-      else
-        %{count: 0, top_reasons: []}
-      end
+    valid = Enum.reject(projections, &invalid_capacity_runway_row?/1)
+    capacity_rows = if capacity_query == @capacity_query, do: Enum.take(valid, @capacity_visible_rows), else: valid
+    capacity_skipped = summarize_skipped_series(skipped)
 
     anomaly_result =
       if summary.anomaly_count > 0 do
@@ -689,7 +692,8 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
       capacity_skipped: capacity_skipped,
       anomaly_count: summary.anomaly_count,
       health_count: summary.health_count,
-      capacity_count: max(summary.capacity_count, length(capacity_rows))
+      seasonal_coverage: AnomalyEpisode.seasonal_coverage(scope),
+      capacity_count: length(valid)
     }
   end
 
@@ -758,6 +762,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
       capacity_skipped: %{count: 0, top_reasons: []},
       anomaly_count: 0,
       health_count: 0,
+      seasonal_coverage: [],
       capacity_count: 0
     }
   end
@@ -772,7 +777,6 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
     |> Enum.group_by(&runway_row_identity/1)
     |> Enum.map(fn {_identity, group} -> Enum.max_by(group, &forecasted_at_unix/1) end)
     |> Enum.sort_by(&exhaustion_sort_key/1)
-    |> Enum.take(@capacity_visible_rows)
   end
 
   defp collapse_default_runway(rows, _query), do: rows
@@ -892,10 +896,20 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
   defp known_atom_key(_), do: nil
 
   defp invalid_capacity_runway_row?(row) do
-    missing_projected_exhaustion?(row) or invalid_percent_capacity_row?(row)
+    crossing = row |> value("projected_exhaustion_at") |> unix_seconds()
+    is_nil(crossing) or crossing < forecasted_at_unix(row) or invalid_percent_capacity_row?(row)
   end
 
-  defp missing_projected_exhaustion?(row), do: is_nil(value(row, "projected_exhaustion_at"))
+  defp capacity_status(row) do
+    current = number_value(row, "current_value")
+    threshold = number_value(row, "exhaustion_threshold")
+
+    if is_number(current) and is_number(threshold) and current >= threshold do
+      "Threshold reached"
+    else
+      value(row, "status") || "unknown"
+    end
+  end
 
   defp invalid_percent_capacity_row?(row) do
     projected = number_value(row, "projected_value")

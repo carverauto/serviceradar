@@ -17,6 +17,7 @@ mod advisory;
 mod advisory_coordinates;
 mod agents;
 mod alerts;
+mod anomalies;
 mod bmp_events;
 mod camera_sources;
 mod capacity_forecasts;
