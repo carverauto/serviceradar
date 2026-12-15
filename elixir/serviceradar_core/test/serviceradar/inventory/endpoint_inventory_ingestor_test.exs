@@ -103,6 +103,60 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
     assert nginx_scan_ref == empty_scan.id
   end
 
+  test "a device's current inventory is the newest scan of each collector", %{actor: actor} do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-reenrolled-device-#{unique}")
+    old_agent = "endpoint-inventory-old-agent-#{unique}"
+    new_agent = "endpoint-inventory-new-agent-#{unique}"
+    library_agent = "endpoint-inventory-library-agent-#{unique}"
+    now = DateTime.utc_now()
+
+    scan = fn agent_id, scan_id, scanned_at, component ->
+      agent_id
+      |> scan_payload("#{scan_id}-#{unique}", components: [component])
+      |> Map.merge(%{
+        "device_uid" => device.uid,
+        "last_scan_at" => scanned_at,
+        "last_successful_scan_at" => scanned_at
+      })
+      |> ingest_with_upload(actor)
+    end
+
+    # Another collector's inventory of the device, older than both agents' scans.
+    assert {:ok, %{current?: true}} =
+             library_agent
+             |> scan_payload("library-#{unique}",
+               components: [package_component("libfixture", "3.0")]
+             )
+             |> Map.merge(%{
+               "device_uid" => device.uid,
+               "collector_name" => "fixture-library-scanner",
+               "last_scan_at" => DateTime.shift(now, day: -9)
+             })
+             |> ingest_with_upload(actor)
+
+    old_kernel = package_component("fixture-kernel", "1.0")
+    new_kernel = package_component("fixture-kernel", "2.0")
+
+    assert {:ok, %{current?: true}} =
+             scan.(old_agent, "old", DateTime.shift(now, week: -1), old_kernel)
+
+    assert {:ok, %{current?: true}} = scan.(new_agent, "new", now, new_kernel)
+
+    expected = [
+      {library_agent, "libfixture", "3.0"},
+      {new_agent, "fixture-kernel", "2.0"}
+    ]
+
+    assert device_current_inventory(device.uid) == expected
+
+    # A scan the old agent made before the new one, delivered late, stays history.
+    assert {:ok, %{current?: false}} =
+             scan.(old_agent, "late", DateTime.shift(now, hour: -1), old_kernel)
+
+    assert device_current_inventory(device.uid) == expected
+  end
+
   test "nulls non-canonical endpoint inventory device uid payloads", %{actor: actor} do
     unique = System.unique_integer([:positive])
     agent_id = "endpoint-inventory-noncanonical-agent-#{unique}"
@@ -2109,6 +2163,20 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
           reconcile_floor_due: s.reconcile_floor_due,
           metadata: s.metadata
         }
+      ),
+      prefix: "platform"
+    )
+  end
+
+  # The packages of the device whose row or scan is current, with the scan's agent.
+  defp device_current_inventory(device_uid) do
+    Repo.all(
+      from(p in "endpoint_inventory_packages",
+        join: s in "endpoint_inventory_scans",
+        on: s.id == p.scan_ref,
+        where: p.device_uid == ^device_uid and (p.current or s.current),
+        order_by: [s.agent_id, p.name],
+        select: {s.agent_id, p.name, p.version}
       ),
       prefix: "platform"
     )

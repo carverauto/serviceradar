@@ -99,7 +99,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
                      Map.put(context, :successful_scan?, successful_scan?(context))
                    )
 
-                 maybe_promote_current(scan_ref, context)
+                 current? = maybe_promote_current(scan_ref, context)
 
                  %{
                    agent_id: context.agent_id,
@@ -118,7 +118,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
                      scan_ack_directives(%{
                        reconcile_floor_due?: newly_reconcile_floor_due?(context, current)
                      }),
-                   current?: successful_scan?(context),
+                   current?: current?,
                    package_change_signals: history.package_change_signals
                  }
                end,
@@ -1010,12 +1010,52 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     |> deterministic_uuid()
   end
 
+  # Returns whether the scan is current once the device's other scans were compared.
   defp maybe_promote_current(scan_ref, context) do
     if successful_scan?(context) do
       promote_current(scan_ref, context)
+      scan_ref not in supersede_device_scans(context)
     else
-      :ok
+      false
     end
+  end
+
+  # A device has one current inventory per collector: the newest scan. An agent
+  # that is enrolled again reports the same host under a new id, and the old id's
+  # scan must stop being current, because nothing else would ever replace it once
+  # the old id stops reporting. A scan delivered late by the old id stays history.
+  # Scans by another collector are another inventory of the device and stay
+  # current. Returns the ids of the scans that stopped being current.
+  defp supersede_device_scans(%{device_uid: nil}), do: []
+
+  defp supersede_device_scans(context) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        WITH superseded AS (
+          UPDATE platform.endpoint_inventory_scans AS scan
+          SET current = FALSE, updated_at = $2
+          FROM (
+            SELECT id, row_number() OVER (
+                     PARTITION BY collector_name
+                     ORDER BY last_scan_at DESC NULLS LAST, inserted_at DESC, id DESC) AS rank
+            FROM platform.endpoint_inventory_scans
+            WHERE device_uid = $1 AND current
+          ) AS ranked
+          WHERE scan.id = ranked.id AND ranked.rank > 1
+          RETURNING scan.id, scan.agent_id
+        ), packages AS (
+          UPDATE platform.endpoint_inventory_packages AS package
+          SET current = FALSE, updated_at = $2
+          FROM superseded
+          WHERE package.agent_id = superseded.agent_id AND package.current
+        )
+        SELECT id FROM superseded
+        """,
+        [context.device_uid, DateTime.to_naive(context.now)]
+      )
+
+    Enum.map(rows, fn [id] -> id end)
   end
 
   defp promote_current(scan_ref, context) do
