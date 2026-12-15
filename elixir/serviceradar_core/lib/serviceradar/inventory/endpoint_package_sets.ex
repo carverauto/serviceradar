@@ -2,8 +2,9 @@ defmodule ServiceRadar.Inventory.EndpointPackageSets do
   @moduledoc """
   The packages of a scan, stored as one shared list of package numbers.
 
-  `endpoint_packages` has one row per distinct package version with a number that
-  is never reused. A package set is the sorted list of the numbers a scan found.
+  `endpoint_packages` has one row per distinct package version and origin with a
+  number that is never reused. A package set is the sorted list of the numbers a
+  scan found.
   Sets are immutable and identified by a hash of that list, so hosts with the same
   packages share one row, and a package list that is already known writes nothing.
   """

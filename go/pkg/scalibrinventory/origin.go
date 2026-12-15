@@ -262,7 +262,7 @@ func aptArchives(
 			continue
 		}
 		if _, compression, isList := aptPackageList(entry.Name()); isList &&
-			!slices.Contains(aptListCompressions, compression) {
+			!isSupportedAptListCompression(compression) {
 			return nil, fmt.Errorf("%w: %s", errUnreadableAptList, entry.Name())
 		}
 		source, ok := aptListSource(entry.Name())
@@ -294,9 +294,16 @@ func aptArchives(
 	return archives, nil
 }
 
-// aptListCompressions are the compressions of the apt package lists that can be
-// read: none, gzip, lz4 and xz.
-var aptListCompressions = []string{"", ".gz", ".lz4", ".xz"}
+// isSupportedAptListCompression reports whether an apt package list compression
+// suffix can be read: none, gzip, lz4 or xz.
+func isSupportedAptListCompression(compression string) bool {
+	switch compression {
+	case "", ".gz", ".lz4", ".xz":
+		return true
+	default:
+		return false
+	}
+}
 
 var errUnreadableAptList = errors.New("apt package list with an unreadable compression")
 
@@ -342,7 +349,7 @@ func aptListSource(name string) (string, bool) {
 // package list, without the binary-<arch> folder.
 func aptListSegments(name string) ([]string, bool) {
 	stem, compression, ok := aptPackageList(name)
-	if !ok || !slices.Contains(aptListCompressions, compression) {
+	if !ok || !isSupportedAptListCompression(compression) {
 		return nil, false
 	}
 
