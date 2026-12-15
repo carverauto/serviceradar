@@ -37,6 +37,13 @@ defmodule ServiceRadar.Ingestion.RuntimeMetrics do
       telemetry of `ServiceRadar.Dgraph.Call`: replies (`completion`,
       `accepted` when the reply kind is `:ok`), backstop `timeout`s and
       `retry`s, with the last reply's `duration_ms` and `queue_wait_ms`.
+
+  The `vulnerability_fleet` lane describes the fleet index of the vulnerability
+  catalog on this node (`ServiceRadar.VulnerabilityData.Fleet`): each rebuild
+  or update (`completion`, `accepted`) with its `duration_ms`, each check that
+  found it current (`state`), and failures (`failed`), with the index's
+  `memory_bytes`, its `host_count` and `lag_ms`, how long after the newest
+  stored change the index reflected it.
   """
   use GenServer
 
@@ -77,7 +84,7 @@ defmodule ServiceRadar.Ingestion.RuntimeMetrics do
   ]
   @core_admission_lanes [:status, :sync]
   @unlisted_lanes [:retained_plugin_result, :other_results, :service_state]
-  @continuation_lanes [:topology_projection, :dgraph]
+  @continuation_lanes [:topology_projection, :dgraph, :vulnerability_fleet]
   @lanes @core_admission_lanes ++ @unlisted_lanes ++ @alert_lanes ++ @continuation_lanes
   @dgraph_handler {__MODULE__, :dgraph_call}
   @dgraph_events [
@@ -154,7 +161,10 @@ defmodule ServiceRadar.Ingestion.RuntimeMetrics do
     :payload_bytes,
     :oldest_pending_ms,
     :retrying_count,
-    :failed_count
+    :failed_count,
+    :memory_bytes,
+    :host_count,
+    :lag_ms
   ]
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -494,11 +504,17 @@ defmodule ServiceRadar.Ingestion.RuntimeMetrics do
 
   defp unit(kind, _name) when kind in [:events, :rejection, :outcome], do: "events"
 
-  defp unit(:gauge, name) when name in [:pending_bytes, :in_flight_bytes, :payload_bytes],
-    do: "bytes"
+  defp unit(:gauge, name)
+       when name in [:pending_bytes, :in_flight_bytes, :payload_bytes, :memory_bytes], do: "bytes"
 
   defp unit(:gauge, name)
-       when name in [:pending_count, :in_flight_count, :retrying_count, :failed_count],
+       when name in [
+              :pending_count,
+              :in_flight_count,
+              :retrying_count,
+              :failed_count,
+              :host_count
+            ],
        do: "entries"
 
   defp unit(:gauge, _name), do: "ms"
