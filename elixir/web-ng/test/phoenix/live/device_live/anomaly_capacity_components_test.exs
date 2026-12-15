@@ -440,7 +440,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
   test "each recovery reading appears once with the comparison that was actually available" do
     checks = [
       %{"name" => "rolling", "ready" => true, "mean" => 88.0, "breached" => false},
-      %{"name" => "seasonal", "enabled" => false, "ready" => false}
+      %{"name" => "seasonal", "enabled" => true, "ready" => false}
     ]
 
     row = %{
@@ -592,6 +592,35 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     assert html =~ "5 readings in a row were outside the expected range."
     assert html =~ "How anomaly episode lifecycle works"
     assert html =~ "anomaly-detection#episode-lifecycle"
+  end
+
+  test "a timeout separates the last alert report from closure and never claims recovery" do
+    row = %{
+      "episode_uid" => "example-timeout",
+      "status" => "stale_closed",
+      "state" => "cleared",
+      "metric_name" => "ifInOctets",
+      "resolution_reason" => "stale",
+      "time" => "2025-05-03T11:45:00Z",
+      "window_ended_at" => "2025-05-03T13:02:00Z",
+      "sample_value" => 850,
+      "signals" => [%{"name" => "trend", "enabled" => false}]
+    }
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_detail_modal/1,
+        detail: %{kind: "anomaly", row: row, transitions: []},
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "Recovery unconfirmed"
+    assert html =~ "Timed out · inbound traffic"
+    assert html =~ "Last alert report"
+    assert html =~ "Closed automatically"
+    assert html =~ ~r/id="anomaly-capacity-detail-observed-time"[^>]*datetime="2025-05-03T11:45:00Z"/
+    assert html =~ ~r/id="anomaly-capacity-detail-timeout"[^>]*datetime="2025-05-03T13:02:00Z"/
+    refute html =~ "hero-check-circle"
+    refute html =~ "No comparison available"
   end
 
   test "renders bounded percent forecast values with current headroom" do

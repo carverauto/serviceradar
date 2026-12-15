@@ -1415,7 +1415,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
   defp anomaly_status(rows) do
     cond do
       Enum.all?(rows, &(status_value(&1) in ["cleared", "stale_closed"])) ->
-        "cleared"
+        if Enum.any?(rows, &(status_value(&1) == "stale_closed")), do: "stale_closed", else: "cleared"
 
       Enum.any?(rows, &(status_value(&1) == "suppressed")) ->
         "suppressed"
