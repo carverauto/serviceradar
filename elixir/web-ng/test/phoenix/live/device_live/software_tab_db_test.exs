@@ -42,7 +42,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     %{conn: log_in_user(conn, AshTestHelpers.admin_user_fixture()), host: insert_host!()}
   end
 
-  test "names the packages to update, most urgent first, with their vulnerabilities", ctx do
+  test "names the packages to update, most urgent first, and lists each vulnerability once", ctx do
     scan = insert_scan!(ctx.host)
     minor = insert_package!(scan, "meadow", "1.0-1")
     urgent = insert_package!(scan, "quartz", "2.0-1")
@@ -57,13 +57,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     insert_finding!(urgent, "CVE-2099-0005", status: "resolved", severity: "critical", fixed_version: "2.0-99")
     insert_finding!(unfixed, "CVE-2099-0006", severity: "high")
     insert_finding!(unsure, "CVE-2099-0007", assessment: "candidate", disposition: "unknown", fixed_version: "4.0-2")
+    # The update of meadow does not fix this one.
+    insert_finding!(minor, "CVE-2099-0008", severity: "low", kev: true)
 
     view = open_tab(ctx)
 
     assert headline(view) == "2 packages need an update, 1 of them for actively exploited vulnerabilities"
+    assert has_element?(view, "#software-summary", "1 actively exploited vulnerability has no fix yet.")
     assert row_names(view, "updates") == ["quartz", "meadow"]
-    assert row_names(view, "no_fix") == ["tundra"]
-    assert row_names(view, "possible") == ["cedar"]
+    refute view |> element(row(:updates, minor)) |> render() =~ "Actively exploited"
+
+    # Those with a fix first, then actively exploited and severe ones.
+    assert vulnerability_ids(view) ==
+             ~w(CVE-2099-0002 CVE-2099-0001 CVE-2099-0003 CVE-2099-0008 CVE-2099-0004 CVE-2099-0006 CVE-2099-0007)
+
+    unfixed_row = view |> element("#software-vulnerabilities-CVE-2099-0006") |> render()
+    assert unfixed_row =~ "tundra"
+    assert unfixed_row =~ "No fix yet."
+    assert view |> element("#software-vulnerabilities-CVE-2099-0007") |> render() =~ "Not certain"
 
     row = view |> element(row(:updates, urgent)) |> render()
     assert row =~ "2.0-1"
@@ -79,8 +90,33 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     assert details =~ "CVE-2099-0004"
     refute details =~ "CVE-2099-0005"
 
-    open_row(view, :no_fix, unfixed)
+    open_row(view, :packages, unfixed)
     refute has_element?(view, "#software-updates-#{urgent.ref}-details")
+  end
+
+  test "shows a vulnerability of several packages once, with each package under it", ctx do
+    scan = insert_scan!(ctx.host)
+    curl = insert_package!(scan, "curl", "7.88.1-10")
+    libcurl = insert_package!(scan, "libcurl4", "7.88.1-10")
+    gnutls = insert_package!(scan, "libcurl3-gnutls", "7.88.1-10")
+
+    insert_finding!(curl, "CVE-2099-0100", severity: "high", fixed_version: "7.88.1-11")
+    insert_finding!(libcurl, "CVE-2099-0100", severity: "high", fixed_version: "7.88.1-11")
+    insert_finding!(gnutls, "CVE-2099-0100", severity: "high")
+
+    view = open_tab(ctx)
+
+    assert vulnerability_ids(view) == ["CVE-2099-0100"]
+
+    packages =
+      text(view, "#software-vulnerabilities-CVE-2099-0100 > ul > li")
+      |> Enum.map(&String.replace(&1, ~r/\s+/, " "))
+
+    assert packages == [
+             "curl 7.88.1-10 Fixed in 7.88.1-11.",
+             "libcurl4 7.88.1-10 Fixed in 7.88.1-11.",
+             "libcurl3-gnutls 7.88.1-10 No fix yet."
+           ]
   end
 
   test "no list renders more than 20 rows", ctx do
@@ -98,16 +134,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     view = open_tab(ctx)
     assert length(row_names(view, "updates")) == 20
     assert length(row_names(view, "packages")) == 20
+    assert length(vulnerability_ids(view)) == 20
 
     next_page(view, "software-updates-pager")
     assert row_names(view, "updates") == ["package-21"]
 
-    next_page(view, "software-packages-pager")
-    next_page(view, "software-packages-pager")
-    assert length(row_names(view, "packages")) == 6
-    assert has_element?(view, "#software-packages-pager button[aria-disabled='true']", "Next")
-
-    open_row(view, :no_fix, many)
+    open_row(view, :packages, many)
     assert vulnerability_count(view) == 20
     next_page(view, "software-vulnerabilities-pager")
     assert vulnerability_count(view) == 5
@@ -115,7 +147,25 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     # Reading the software again leaves the user where they are.
     send(view.pid, :refresh_software)
     assert vulnerability_count(view) == 5
+    assert row_names(view, "updates") == ["package-21"]
+
+    # Fewer vulnerabilities than the shown page needs: the last page is shown.
+    resolve!(many, for(number <- 1..20, do: "CVE-2099-#{2000 + number}"))
+    send(view.pid, :refresh_software)
+    assert vulnerability_count(view) == 5
+    refute has_element?(view, "#software-vulnerabilities-pager")
+
+    next_page(view, "software-packages-pager")
+    next_page(view, "software-packages-pager")
     assert length(row_names(view, "packages")) == 6
+    assert has_element?(view, "#software-packages-pager button[aria-disabled='true']", "Next")
+
+    next_page(view, "software-vulnerabilities-list-pager")
+    assert length(vulnerability_ids(view)) == 6
+
+    send(view.pid, :refresh_software)
+    assert length(row_names(view, "packages")) == 6
+    assert length(vulnerability_ids(view)) == 6
     assert row_names(view, "updates") == ["package-21"]
   end
 
@@ -172,10 +222,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     assert has_element?(view, "#software-packages", "Has vulnerabilities")
     refute not_checked.(view, quartz) or not_checked.(view, meadow)
 
+    # Another place the software was read from, whose packages were never sent.
+    other_scan = insert_scan!(ctx.host, "agent-other-#{ctx.host}")
+    cedar = insert_package!(other_scan, "cedar", "1.0-1")
+
+    view = open_tab(ctx)
+    assert headline(view) == "No known vulnerabilities in 2 of 3 packages, checked 10 minutes ago"
+    refute has_element?(view, ~s(#software-summary[data-tone="good"]))
+    assert not_checked.(view, cedar)
+
     change_check!(scan, not_judged: %{"no_data" => [ordinal(meadow)]})
 
     view = open_tab(ctx)
-    assert headline(view) == "No known vulnerabilities in 1 of 2 packages, checked 10 minutes ago"
+    assert headline(view) == "No known vulnerabilities in 1 of 3 packages, checked 10 minutes ago"
     assert not_checked.(view, meadow)
     refute not_checked.(view, quartz)
 
@@ -255,6 +314,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
 
   defp row_names(view, list), do: text(view, "#software-#{list} > ul > li > button > span > span:first-child")
 
+  defp vulnerability_ids(view), do: text(view, "#software-vulnerabilities > ul > li > div > :first-child")
+
   defp text(view, selector) do
     view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query(selector) |> Enum.map(&String.trim(LazyHTML.text(&1)))
   end
@@ -316,8 +377,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     uid
   end
 
-  defp insert_scan!(host) do
-    scan = %{id: Ecto.UUID.generate(), device_uid: host, agent_id: "agent-#{host}"}
+  defp insert_scan!(host, agent_id \\ nil) do
+    scan = %{id: Ecto.UUID.generate(), device_uid: host, agent_id: agent_id || "agent-#{host}"}
 
     insert!("endpoint_inventory_scans", %{
       id: Ecto.UUID.dump!(scan.id),
@@ -391,6 +452,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
         },
         Map.new(fields)
       )
+    )
+  end
+
+  defp resolve!(package, ids) do
+    Repo.update_all(
+      from(row in "endpoint_vulnerability_assessments",
+        where: row.endpoint_package_ref == type(^package.ref, :binary_id) and row.cve_id in ^ids
+      ),
+      [set: [status: "resolved"]],
+      prefix: "platform"
     )
   end
 

@@ -6,7 +6,8 @@ The device Software tab SHALL start with one plain sentence that says whether
 packages need an update, whether known vulnerabilities have no fix yet, whether
 no known vulnerabilities were found, or why there is no answer. It SHALL present
 the host as free of known vulnerabilities without reservation only when every
-package of a recent complete scan was checked against complete data.
+current package of the host, from all its current scans, was checked against
+complete data.
 
 #### Scenario: Packages need an update
 
@@ -26,6 +27,13 @@ package of a recent complete scan was checked against complete data.
 - **GIVEN** the vulnerability service judged all packages of a host except one
 - **WHEN** an operator opens the Software tab
 - **THEN** the package list SHALL mark that package as not checked
+
+#### Scenario: A scan of the host was not checked
+
+- **GIVEN** a host has two current scans and only the packages of one were checked
+- **WHEN** an operator opens the Software tab
+- **THEN** the first sentence SHALL count only the checked packages
+- **AND** the host SHALL NOT be presented as free of known vulnerabilities
 
 #### Scenario: Complete data with a remark
 
@@ -53,14 +61,22 @@ by known vulnerabilities.
 - **WHEN** the software of the host is read again
 - **THEN** the tab SHALL stay on that page
 
+#### Scenario: The shown page is gone
+
+- **GIVEN** an operator is on the second page of the vulnerabilities of a package
+- **WHEN** a check resolves enough of them that one page holds the rest
+- **THEN** the tab SHALL show the last page that has rows
+
 ## MODIFIED Requirements
 
 ### Requirement: Software Vulnerability UI Distinguishes Confirmed Candidate Resolved And Stale Evidence
 
-The device Software UI SHALL list each vulnerable package once: as a package to
-update when a fixed version exists for a confirmed affected vulnerability, as a
-package without a fix when it only has confirmed affected vulnerabilities without
-a fixed version, and as possibly vulnerable when it only has candidates. Confirmed
+The device Software UI SHALL list each package to update once, when a fixed
+version exists for a confirmed affected vulnerability, with the version that
+fixes its listed vulnerabilities. It SHALL list each active vulnerability of the
+device once, with the affected installed packages under it and, for each, the
+fixed version or that no fix exists yet; vulnerabilities with a fix SHALL come
+first, then actively exploited ones, then by severity and score. Confirmed
 totals SHALL exclude candidates, fixed, not-affected, unknown, and resolved
 evidence.
 
@@ -69,14 +85,34 @@ evidence.
 - **GIVEN** a package has active confirmed affected assessments with a fixed version
 - **WHEN** an operator opens the Software tab
 - **THEN** its row SHALL show the installed version, the version to update to, and the number and worst severity of the vulnerabilities the update fixes
-- **AND** packages with actively exploited vulnerabilities SHALL come first
+- **AND** packages whose update fixes an actively exploited vulnerability SHALL come first
 - **AND** opening the row SHALL show its vulnerabilities, with those that have no fix yet
+
+#### Scenario: Actively exploited vulnerability without a fix
+
+- **GIVEN** a package to update also has an actively exploited vulnerability without a fixed version
+- **WHEN** an operator opens the Software tab
+- **THEN** the package SHALL NOT be presented as an update for an actively exploited vulnerability
+- **AND** a note SHALL say how many actively exploited vulnerabilities have no fix yet
+
+#### Scenario: Vulnerability of several packages
+
+- **GIVEN** one vulnerability affects curl, libcurl4 and libcurl3-gnutls of a host
+- **WHEN** an operator opens the Software tab
+- **THEN** the vulnerability SHALL be listed once, with the three packages under it
+- **AND** each package SHALL show its fixed version or that it has no fix yet
+
+#### Scenario: Fixed version order
+
+- **GIVEN** the fixed versions of a package are 1.2-10 and 1.2.1-1
+- **WHEN** the Software tab names the version to update to
+- **THEN** it SHALL name 1.2.1-1, comparing epoch, upstream version and revision as dpkg and rpm do
 
 #### Scenario: Candidate is visibly uncertain
 
 - **GIVEN** a package only has active candidate assessments
 - **WHEN** an operator views the Software tab or package details
-- **THEN** the UI SHALL say that the package is possibly vulnerable
+- **THEN** the UI SHALL say that the vulnerability is not certain for that package
 - **AND** it SHALL NOT count the package as one with known vulnerabilities
 
 #### Scenario: Stale evidence never claims patched state

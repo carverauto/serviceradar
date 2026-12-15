@@ -214,9 +214,8 @@ limits the answer follows as a short note. Below it:
 
 | Section | Content |
 | --- | --- |
-| Packages to update | One row per package that has a fixed version, with the installed and the fixed version, the worst severity and the number of vulnerabilities the update fixes. Actively exploited ones come first. |
-| No fix available yet | Packages with known vulnerabilities and no fixed version. |
-| Possibly vulnerable | Packages for which the data does not say for certain that the installed version is affected. |
+| Packages to update | One row per package that has a fixed version, with the installed and the fixed version, the worst severity and the number of vulnerabilities the update fixes. Packages whose update fixes an actively exploited vulnerability come first. |
+| Vulnerabilities | Each vulnerability of the host once, with the installed packages it affects and, for each, the fixed version or "No fix yet". Vulnerabilities with a fix come first, then actively exploited and more severe ones. "Not certain" marks a vulnerability for which the data does not say for certain that the installed version is affected. |
 | Installed packages | All packages. Search by name, filter by source, or show only packages with known vulnerabilities. |
 | Technical details | The last scan, where the packages come from, stored files, and questions to the agents of this and other hosts. |
 
@@ -224,8 +223,9 @@ In the package list, "Not checked" marks a package that the service could not
 judge. An empty cell means that the package was checked and nothing is known. The
 column and its filter are left out while there are no results for the host.
 
-Every package is in one of the first three sections only. Open a row to see its
-vulnerabilities. Lists show 20 rows a page.
+Open a package row to see its vulnerabilities. An actively exploited vulnerability
+that no update fixes is not counted for a package to update; a note below the
+first sentence counts these. Lists show 20 rows a page.
 
 **Scan now** needs the permission `endpoint_inventory.force_fresh_scan`. Asking
 agents needs `endpoint_inventory.query`.
@@ -292,8 +292,8 @@ once.
 The **Software** tab of a device shows these states. It also says when its
 packages have not been checked yet, how many packages the service could not
 judge and why, and for which kinds of packages the data is incomplete. A green
-"No known vulnerabilities" without a note means that every package of a recent
-scan was checked against complete data. If a publisher leaves something out of
+"No known vulnerabilities" without a note means that every current package of the
+host, from all its scans, was checked against complete data. If a publisher leaves something out of
 complete data, such as vulnerabilities without a fix, a note below says so.
 
 A finding is resolved when the service no longer reports it or when the package
@@ -319,8 +319,8 @@ version) is published as an exposure transition on the JetStream subject
 from an outbox written in the same database transaction.
 
 Only an active, confirmed, affected assessment is actionable. The Software tab
-lists those under "Packages to update" and "No fix available yet", and candidates
-under "Possibly vulnerable". Resolved assessments are not on the tab; query them
+lists those under "Packages to update" and "Vulnerabilities", and candidates under
+"Vulnerabilities" marked "Not certain". Resolved assessments are not on the tab; query them
 with `in:cve_matches status:resolved`. Raw match and event rows remain evidence
 and audit context, not the primary remediation workflow.
 

@@ -24,7 +24,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummaryTest do
           {%{service: %{state: :unreachable, since: ~U[2099-01-10 09:00:00Z]}}, "has not answered for 3 hours"},
           {%{service: %{state: :key_rejected}}, "does not accept the key"},
           {%{service: %{state: :subscription_ended}}, "subscription"},
-          {%{check: %{not_judged: %{"no_data" => 3}}}, "3 packages could not be checked: there is no vulnerability data"},
+          {%{unchecked: 3, check: %{not_judged: %{"no_data" => 3}}},
+           "3 packages could not be checked: there is no vulnerability data"},
           {%{check: %{incomplete: [%{"ecosystem" => "apk", "state" => "partial"}]}},
            "data for apk packages is incomplete"},
           {%{counts: %{possible: %{packages: 2, exploited: 0}}}, "2 packages may be vulnerable"},
@@ -39,10 +40,43 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummaryTest do
   end
 
   test "counts only the checked packages when some could not be checked" do
-    assert summarize(%{check: %{not_judged: %{"no_data" => 300}}}).text ==
+    assert summarize(%{unchecked: 300, check: %{not_judged: %{"no_data" => 300}}}).text ==
              "No known vulnerabilities in 1,200 of 1,500 packages, checked 10 minutes ago"
 
-    assert summarize(%{check: %{not_judged: %{"no_data" => 1500}}}).text == "None of the 1,500 packages could be checked"
+    assert summarize(%{unchecked: 1500, check: %{not_judged: %{"no_data" => 1500}}}).text ==
+             "None of the 1,500 packages could be checked"
+  end
+
+  test "is not good while packages of another scan of the host were not checked" do
+    # A second scan whose packages were never sent to the service: the check of
+    # the first scan names no reason for them.
+    failed = %{
+      state: "scan_failed",
+      coverage_state: "complete",
+      package_count: nil,
+      source_summaries: [],
+      last_successful_scan_at: ~U[2099-01-10 10:00:00Z],
+      last_scan_at: ~U[2099-01-10 10:00:00Z]
+    }
+
+    software = merge(software(), %{unchecked: 500})
+    summary = SoftwareSummary.summarize(%{software | scans: [software.scan, failed]}, true, @now)
+
+    assert summary.tone == :neutral
+    assert summary.text == "No known vulnerabilities in 1,000 of 1,500 packages, checked 10 minutes ago"
+    assert "The last scan failed." in summary.notes
+  end
+
+  test "an update is not said to fix an actively exploited vulnerability it leaves open" do
+    summary =
+      summarize(%{
+        counts: %{updates: %{packages: 1, exploited: 0}},
+        vulnerability_counts: %{total: 2, exploited: 1, exploited_without_fix: 1}
+      })
+
+    assert summary.text == "1 package needs an update"
+    assert summary.tone == :urgent
+    assert "1 actively exploited vulnerability has no fix yet." in summary.notes
   end
 
   test "keeps showing earlier results when the service is gone" do
@@ -84,16 +118,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummaryTest do
       if note, do: assert(Enum.any?(summary.notes, &(&1 =~ note))), else: assert(summary.notes == [])
     end
 
-    without_scan = %{software() | scan: nil, package_count: 0}
+    without_scan = %{software() | scan: nil, scans: [], package_count: 0}
     assert SoftwareSummary.summarize(without_scan, true, @now).text =~ "has not been read yet"
     assert SoftwareSummary.summarize(without_scan, false, @now).text =~ "no agent runs on it"
   end
 
   defp summarize(changes \\ %{}), do: SoftwareSummary.summarize(merge(software(), changes), true, @now)
 
+  # The one scan of the host is the scan the changes give.
   defp merge(map, changes) do
+    merged = deep_merge(map, changes)
+    if Map.has_key?(merged, :scans), do: %{merged | scans: List.wrap(merged.scan)}, else: merged
+  end
+
+  defp deep_merge(map, changes) do
     Map.merge(map, changes, fn
-      _key, %{} = old, %{} = new when not is_struct(old) -> merge(old, new)
+      _key, %{} = old, %{} = new when not is_struct(old) -> deep_merge(old, new)
       _key, _old, new -> new
     end)
   end
@@ -101,18 +141,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummaryTest do
   defp software do
     none = %{packages: 0, exploited: 0}
 
+    scan = %{
+      state: "scanned",
+      coverage_state: "complete",
+      package_count: 1500,
+      source_summaries: [],
+      last_successful_scan_at: ~U[2099-01-10 10:00:00Z],
+      last_scan_at: ~U[2099-01-10 10:00:00Z]
+    }
+
     %{
       error: nil,
       package_count: 1500,
-      scan: %{
-        state: "scanned",
-        coverage_state: "complete",
-        package_count: 1500,
-        source_summaries: [],
-        last_successful_scan_at: ~U[2099-01-10 10:00:00Z],
-        last_scan_at: ~U[2099-01-10 10:00:00Z]
-      },
+      unchecked: 0,
+      scan: scan,
+      scans: [scan],
       counts: %{updates: none, no_fix: none, possible: none},
+      vulnerability_counts: %{total: 0, exploited: 0, exploited_without_fix: 0},
       service: %{state: :available, since: nil},
       check: %{state: :checked, checked_at: ~U[2099-01-10 11:50:00Z], not_judged: %{}, incomplete: [], remarks: []}
     }

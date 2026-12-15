@@ -46,8 +46,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
     end
   end
 
-  defp headline(%{counts: %{updates: %{packages: updates, exploited: exploited}}}, _agent?, _now) when updates > 0 do
-    {if(exploited > 0, do: :urgent, else: :attention),
+  defp headline(%{counts: %{updates: %{packages: updates, exploited: exploited}}} = software, _agent?, _now)
+       when updates > 0 do
+    {if(exploited > 0 or exploited_without_fix(software) > 0, do: :urgent, else: :attention),
      "#{packages(updates)} #{plural(updates, "needs", "need")} an update" <> update_reason(updates, exploited)}
   end
 
@@ -64,7 +65,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
     do: {:neutral, "Not checked: no vulnerability service is configured"}
 
   defp headline(%{check: %{state: :checked}} = software, _agent?, now) do
-    checked = software.package_count - not_checked(software)
+    checked = software.package_count - software.unchecked
     age = "checked #{ago(software.check.checked_at, now)}"
 
     cond do
@@ -112,8 +113,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
 
   defp notes(software, now) do
     scan_notes(software, now) ++
-      if(software.package_count > 0, do: check_notes(software, now) ++ publisher_notes(software), else: [])
+      if(software.package_count > 0,
+        do: exploited_notes(software) ++ check_notes(software, now) ++ publisher_notes(software),
+        else: []
+      )
   end
+
+  # An update does not fix these, so the headline about updates does not count them.
+  defp exploited_notes(%{counts: %{updates: %{packages: updates}}} = software) when updates > 0 do
+    case exploited_without_fix(software) do
+      0 -> []
+      1 -> ["1 actively exploited vulnerability has no fix yet."]
+      count -> ["#{delimited(count)} actively exploited vulnerabilities have no fix yet."]
+    end
+  end
+
+  defp exploited_notes(_software), do: []
+
+  defp exploited_without_fix(software), do: software.vulnerability_counts.exploited_without_fix
 
   # What complete data of a publisher leaves out. Everything was checked, so this
   # does not change the tone of the headline.
@@ -126,29 +143,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
 
   defp publisher_notes(_software), do: []
 
-  defp scan_notes(%{scan: nil}, _now), do: []
+  # Every current scan of the device, as the packages come from all of them.
+  defp scan_notes(%{scans: []}, _now), do: []
 
-  defp scan_notes(%{scan: scan} = software, now) do
+  defp scan_notes(%{scans: scans} = software, now) do
     old_packages? = software.package_count > 0
+    found = scans |> Enum.map(& &1.package_count) |> Enum.filter(&is_integer/1) |> Enum.sum()
 
-    state =
-      case {scan_state(scan), problem(scan)} do
-        {:failed, nil} -> "The last scan failed."
-        {:failed, problem} -> "The last scan failed: #{problem}."
-        {:partial, nil} -> "The last scan did not read everything, so packages may be missing."
-        {:partial, problem} -> "The last scan did not read everything: #{problem}."
-        {:disabled, _problem} when old_packages? -> "Reading the software of this host is turned off."
-        {_state, _problem} -> nil
-      end
+    states =
+      scans
+      |> Enum.map(fn scan ->
+        case {scan_state(scan), problem(scan)} do
+          {:failed, nil} -> "The last scan failed."
+          {:failed, problem} -> "The last scan failed: #{problem}."
+          {:partial, nil} -> "The last scan did not read everything, so packages may be missing."
+          {:partial, problem} -> "The last scan did not read everything: #{problem}."
+          {:disabled, _problem} when old_packages? -> "Reading the software of this host is turned off."
+          {_state, _problem} -> nil
+        end
+      end)
+      |> Enum.uniq()
 
     Enum.reject(
-      [
-        state,
-        if(old_packages? and not current?(scan, now), do: "The last scan is old, so this list may be out of date."),
-        if(is_integer(scan.package_count) and scan.package_count > software.package_count,
-          do: "The scan found #{packages(scan.package_count)}, but only #{software.package_count} are stored."
-        )
-      ],
+      states ++
+        [
+          if(old_packages? and not Enum.all?(scans, &current?(&1, now)),
+            do: "The last scan is old, so this list may be out of date."
+          ),
+          if(found > software.package_count,
+            do: "The scan found #{packages(found)}, but only #{software.package_count} are stored."
+          )
+        ],
       &is_nil/1
     )
   end
@@ -165,7 +190,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
   defp possible_notes(%{counts: %{updates: %{packages: 0}, no_fix: %{packages: 0}}} = software) do
     case possible(software) do
       0 -> []
-      count -> ["#{packages(count)} may be vulnerable, see \"Possibly vulnerable\" below."]
+      count -> ["#{packages(count)} may be vulnerable, see \"Vulnerabilities\" below."]
     end
   end
 
@@ -231,8 +256,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
        when state in [:not_configured, :key_rejected] and count > 0, do: :service
 
   defp settings(_software), do: nil
-
-  defp not_checked(software), do: software.check.not_judged |> Map.values() |> Enum.sum()
 
   @doc false
   def scan_state(scan) do

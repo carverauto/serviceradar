@@ -19,16 +19,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
 
   @page_size 20
   @scored_vulnerabilities 50
-  @vulnerable_lists [:updates, :no_fix, :possible]
-  @lists @vulnerable_lists ++ [:packages]
+  @counted_lists [:updates, :no_fix, :possible]
+  @lists [:updates, :vulnerabilities, :packages]
+  @openable_lists [:updates, :packages]
   @empty_page %{rows: [], total: 0, page: 1}
+  @no_vulnerabilities %{total: 0, exploited: 0, exploited_without_fix: 0}
   @load_error "The software of this host could not be loaded."
 
   @doc "No list of the tab shows more rows than this."
   def page_size, do: @page_size
 
-  @doc "The lists of the tab: three of vulnerable packages, and all packages."
+  @doc "The lists of the tab: packages to update, vulnerabilities, and all packages."
   def lists, do: @lists
+
+  @doc "The lists whose rows open to show the vulnerabilities of a package."
+  def openable_lists, do: @openable_lists
 
   def default_view do
     %{
@@ -41,10 +46,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
   def empty do
     %{
       scan: nil,
+      scans: [],
       artifacts: [],
       sources: [],
       package_count: 0,
-      counts: Map.new(@vulnerable_lists, &{&1, %{packages: 0, exploited: 0}}),
+      unchecked: 0,
+      counts: Map.new(@counted_lists, &{&1, %{packages: 0, exploited: 0}}),
+      vulnerability_counts: @no_vulnerabilities,
       lists: Map.new(@lists, &{&1, @empty_page}),
       details: nil,
       service: VulnerabilityCheckComponents.pending(),
@@ -59,22 +67,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
   def failed, do: %{empty() | error: @load_error}
 
   def load(scope, device_uid, view) do
-    with {:ok, scan} <- read_scan(scope, device_uid),
+    with {:ok, scans} <- read_scans(scope, device_uid),
+         scan = List.first(scans),
          {:ok, artifacts} <- read_artifacts(scope, scan),
          sources = DeviceSoftware.sources(device_uid),
          package_count = sources |> Enum.map(&elem(&1, 1)) |> Enum.sum(),
+         unchecked = DeviceSoftware.unchecked_count(device_uid),
          counts = read_counts(scope, device_uid),
          service = VulnerabilityService.status(),
          check = VulnerabilityService.device_check(device_uid),
-         has_results = results?(counts, service, check, package_count),
+         has_results = results?(counts, service, check, package_count, unchecked),
          {:ok, packages} <- read_packages(scope, device_uid, view, has_results) do
       software = %{
         empty()
         | scan: scan,
+          scans: scans,
           artifacts: artifacts,
           sources: sources,
           package_count: package_count,
+          unchecked: unchecked,
           counts: counts,
+          vulnerability_counts: read_vulnerability_counts(scope, device_uid),
           service: service,
           check: check,
           has_results: has_results,
@@ -83,8 +96,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
             scan != nil or package_count > 0 or Enum.any?(counts, fn {_list, count} -> count.packages > 0 end)
       }
 
-      lists = Map.new(@vulnerable_lists, &{&1, vulnerable_page(device_uid, &1, counts, view)})
-      put_details(%{software | lists: Map.put(lists, :packages, packages)}, scope, device_uid, view)
+      lists = %{
+        updates: vulnerable_page(device_uid, :updates, counts, view),
+        vulnerabilities: vulnerabilities_page(device_uid, software.vulnerability_counts, view),
+        packages: packages
+      }
+
+      put_details(%{software | lists: lists}, scope, device_uid, view)
     else
       {:error, reason} ->
         Logger.warning("Failed to load the software of #{device_uid}: #{inspect(reason)}")
@@ -100,15 +118,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
     end
   end
 
-  def reload_list(software, scope, device_uid, list, view) do
+  def reload_list(software, _scope, device_uid, :vulnerabilities, view) do
+    put_in(software, [:lists, :vulnerabilities], vulnerabilities_page(device_uid, software.vulnerability_counts, view))
+  end
+
+  def reload_list(software, scope, device_uid, :updates, view) do
     software
-    |> put_in([:lists, list], vulnerable_page(device_uid, list, software.counts, view))
+    |> put_in([:lists, :updates], vulnerable_page(device_uid, :updates, software.counts, view))
     |> put_details(scope, device_uid, view)
   end
 
   @doc """
   Reads the vulnerabilities of the opened package. A package that is not on the
-  shown page any more has no details.
+  shown page any more has no details. A page past the end is the last page.
   """
   def put_details(software, _scope, _device_uid, %{open: nil}), do: %{software | details: nil}
 
@@ -119,12 +141,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
       if row do
         ref = if list == :packages, do: row.endpoint_package_ref, else: row.package_ref
 
-        {rows, total} =
+        found =
           if vulnerabilities_readable?(scope),
             do: DeviceSoftware.vulnerabilities(device_uid, ref, page, @page_size),
-            else: {[], 0}
+            else: @empty_page
 
-        %{list: list, key: key, rows: rows, total: total, page: page}
+        Map.merge(%{list: list, key: key}, found)
       end
 
     %{software | details: details}
@@ -134,17 +156,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
   def row_key(:packages, package), do: package.id
   def row_key(_list, package), do: package.package_ref
 
-  # A device has a current scan for each place its software was read from. The
-  # newest one speaks for the device.
-  defp read_scan(scope, device_uid) do
+  # A device has a current scan for each place its software was read from, the
+  # newest first.
+  defp read_scans(scope, device_uid) do
     EndpointInventoryScan
     |> Ash.Query.for_read(:current_by_device, %{device_uid: device_uid}, scope: scope)
-    |> Ash.Query.limit(1)
+    |> Ash.Query.limit(@page_size)
     |> Ash.read(scope: scope)
-    |> case do
-      {:ok, scans} -> {:ok, List.first(scans)}
-      error -> error
-    end
   end
 
   defp read_artifacts(_scope, nil), do: {:ok, []}
@@ -158,10 +176,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
 
   # Whether anything is known about vulnerabilities of this host. Without a
   # service, an earlier check that found nothing says nothing about today.
-  defp results?(counts, service, check, package_count) do
+  defp results?(counts, service, check, package_count, unchecked) do
     Enum.any?(counts, fn {_list, count} -> count.packages > 0 end) or
-      (service.state != :not_configured and check.checked_at != nil and
-         package_count > check.not_judged |> Map.values() |> Enum.sum())
+      (service.state != :not_configured and check.checked_at != nil and package_count > unchecked)
   end
 
   defp read_packages(scope, device_uid, %{filter: filter} = view, has_results) do
@@ -215,6 +232,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
       do: DeviceSoftware.counts(device_uid),
       else: empty().counts
   end
+
+  defp read_vulnerability_counts(scope, device_uid) do
+    if vulnerabilities_readable?(scope),
+      do: DeviceSoftware.vulnerability_counts(device_uid),
+      else: @no_vulnerabilities
+  end
+
+  defp vulnerabilities_page(_device_uid, %{total: 0}, _view), do: @empty_page
+
+  defp vulnerabilities_page(device_uid, _counts, view),
+    do: DeviceSoftware.device_vulnerabilities(device_uid, view.pages.vulnerabilities, @page_size)
 
   defp vulnerable_page(device_uid, list, counts, view) do
     case counts[list].packages do

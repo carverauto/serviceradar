@@ -71,18 +71,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareListComponents do
           class="grid gap-x-4 gap-y-1 py-2 text-sm first:pt-0 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1.8fr)_minmax(0,1fr)] md:items-center"
         >
           <div class="flex flex-wrap items-center gap-2">
-            <.link
-              :if={web_address?(vulnerability.url)}
-              href={vulnerability.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="font-medium text-sr-brand underline"
-            >
-              {vulnerability.id}
-            </.link>
-            <span :if={not web_address?(vulnerability.url)} class="font-medium text-sr-ink">
-              {vulnerability.id}
-            </span>
+            <.vulnerability_id vulnerability={vulnerability} />
             <.severity severity={vulnerability.severity} score={vulnerability.score} />
             <.exploited :if={vulnerability.exploited} />
             <.ui_badge :if={vulnerability.list == :possible} size="xs" variant="outline">
@@ -110,6 +99,25 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareListComponents do
         class="px-0 pb-0"
       />
     </div>
+    """
+  end
+
+  attr(:vulnerability, :map, required: true)
+
+  def vulnerability_id(assigns) do
+    ~H"""
+    <.link
+      :if={web_address?(@vulnerability.url)}
+      href={@vulnerability.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="font-medium text-sr-brand underline"
+    >
+      {@vulnerability.id}
+    </.link>
+    <span :if={not web_address?(@vulnerability.url)} class="font-medium text-sr-ink">
+      {@vulnerability.id}
+    </span>
     """
   end
 

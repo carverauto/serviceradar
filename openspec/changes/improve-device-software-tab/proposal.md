@@ -9,8 +9,11 @@ whether the host is fine and which packages to update.
 ## What Changes
 
 - The tab starts with one sentence about the state of the host.
-- Vulnerable packages are listed once each, as packages to update, packages
-  without a fix, or possibly vulnerable packages.
+- Packages to update are listed once each, with the version that fixes their
+  vulnerabilities.
+- Each vulnerability of the host is listed once, with the packages it affects
+  and the fixed version of each, or that it has no fix yet. Vulnerabilities
+  with a fix come first.
 - Lists are read from the database in pages of 20 rows. The package list is
   searched by name and filtered by source and by known vulnerabilities.
 - Scan facts, package sources, stored files and questions to agents move to a

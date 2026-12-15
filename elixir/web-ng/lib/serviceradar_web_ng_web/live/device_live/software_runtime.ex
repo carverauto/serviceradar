@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
   @scan_permission "endpoint_inventory.force_fresh_scan"
   @denied "You do not have permission to do this."
   @lists Map.new(SoftwareData.lists(), &{Atom.to_string(&1), &1})
+  @openable_lists Map.new(SoftwareData.openable_lists(), &{Atom.to_string(&1), &1})
 
   # Core stores a finished scan a moment after the agent reports it.
   @refresh_after_scan_ms [5_000, 30_000]
@@ -105,8 +106,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
 
     socket
     |> assign(:software, software)
+    |> assign(:software_view, shown_view(view, software))
     |> assign(:software_loading, false)
     |> assign(:software_request_ref, nil)
+  end
+
+  # The pages that were read, which may be fewer than the user asked for.
+  defp shown_view(view, %{error: error}) when is_binary(error), do: view
+
+  defp shown_view(view, software) do
+    pages = Map.new(view.pages, fn {list, _page} -> {list, software.lists[list].page} end)
+
+    open =
+      case {view.open, software.details} do
+        {%{} = open, %{page: page}} -> %{open | page: page}
+        {open, _details} -> open
+      end
+
+    %{view | pages: pages, open: open}
   end
 
   def handle_event("software_page", %{"list" => list, "page" => page}, socket) when is_map_key(@lists, list) do
@@ -129,8 +146,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
     end)
   end
 
-  def handle_event("software_toggle", %{"list" => list, "key" => key}, socket) when is_map_key(@lists, list) do
-    list = @lists[list]
+  def handle_event("software_toggle", %{"list" => list, "key" => key}, socket)
+      when is_map_key(@openable_lists, list) do
+    list = @openable_lists[list]
 
     change_details(socket, fn
       %{list: ^list, key: ^key} -> nil
@@ -156,16 +174,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
 
     socket
     |> assign(:software, software)
-    |> assign(:software_view, put_in(view, [:pages, list], software.lists[list].page))
+    |> assign(:software_view, shown_view(view, software))
   end
 
   defp change_details(socket, change) do
     view = Map.update!(socket.assigns.software_view, :open, change)
     %{current_scope: scope, device_uid: device_uid} = socket.assigns
+    software = SoftwareData.put_details(socket.assigns.software, scope, device_uid, view)
 
     socket
-    |> assign(:software_view, view)
-    |> update(:software, &SoftwareData.put_details(&1, scope, device_uid, view))
+    |> assign(:software, software)
+    |> assign(:software_view, shown_view(view, software))
   end
 
   defp reload(software, socket, list, view) do

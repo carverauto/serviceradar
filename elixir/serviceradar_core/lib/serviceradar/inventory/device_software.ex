@@ -1,9 +1,9 @@
 defmodule ServiceRadar.Inventory.DeviceSoftware do
   @moduledoc """
   The installed software of one device as an administrator works on it: which
-  packages to update, which have no fix yet and which may be vulnerable.
+  packages to update, and which vulnerabilities the device has, each once.
 
-  Every package is in at most one of these lists:
+  Every vulnerable package is in at most one of these lists:
 
     * `:updates` - an update fixes at least one known vulnerability of it
     * `:no_fix` - it has known vulnerabilities, none of which has a fix yet
@@ -44,6 +44,26 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
           fixed_version: String.t() | nil,
           list: list_name(),
           unconfirmed: boolean()
+        }
+
+  @type affected_package :: %{
+          package_ref: String.t(),
+          name: String.t(),
+          installed_version: String.t() | nil,
+          fixed_version: String.t() | nil,
+          list: list_name(),
+          unconfirmed: boolean()
+        }
+
+  @type device_vulnerability :: %{
+          id: String.t(),
+          title: String.t() | nil,
+          url: String.t() | nil,
+          severity: String.t(),
+          score: float() | nil,
+          exploited: boolean(),
+          list: list_name(),
+          packages: [affected_package()]
         }
 
   @doc "How many packages each list has, and how many of them are actively exploited."
@@ -98,14 +118,20 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
     |> Map.new(fn package -> {package.package_ref, present_package(package)} end)
   end
 
-  @doc "One page of the known and possible vulnerabilities of a package, and their number."
+  @doc """
+  One page of the known and possible vulnerabilities of a package, their number
+  and the page. A page past the end is the last page.
+  """
   @spec vulnerabilities(String.t(), String.t(), pos_integer(), pos_integer()) ::
-          {[vulnerability()], non_neg_integer()}
+          %{rows: [vulnerability()], total: non_neg_integer(), page: pos_integer()}
   def vulnerabilities(device_uid, package_ref, page, page_size) do
     query =
       from(finding in subquery(findings(device_uid), prefix: @prefix),
         where: finding.package_ref == type(^package_ref, :binary_id)
       )
+
+    total = Repo.aggregate(query, :count)
+    page = existing_page(page, total, page_size)
 
     rows =
       from(finding in query,
@@ -134,7 +160,75 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         }
       end)
 
-    {rows, Repo.aggregate(query, :count)}
+    %{rows: rows, total: total, page: page}
+  end
+
+  @doc """
+  How many vulnerabilities the device has, each counted once however many
+  packages it affects; how many are actively exploited; and how many of those
+  have no fix in any package.
+  """
+  @spec vulnerability_counts(String.t()) :: %{
+          total: non_neg_integer(),
+          exploited: non_neg_integer(),
+          exploited_without_fix: non_neg_integer()
+        }
+  def vulnerability_counts(device_uid) do
+    Repo.one(
+      from(vulnerability in subquery(by_vulnerability(device_uid), prefix: @prefix),
+        select: %{
+          total: count(),
+          exploited: filter(count(), vulnerability.exploited == true),
+          exploited_without_fix: filter(count(), vulnerability.exploited == true and vulnerability.rank == 1)
+        }
+      )
+    )
+  end
+
+  @doc """
+  One page of the vulnerabilities of a device, each once, with the packages it
+  affects. Those with a fix come first, then actively exploited and severe ones.
+  A page past the end is the last page.
+  """
+  @spec device_vulnerabilities(String.t(), pos_integer(), pos_integer()) ::
+          %{rows: [device_vulnerability()], total: non_neg_integer(), page: pos_integer()}
+  def device_vulnerabilities(device_uid, page, page_size) do
+    query = from(vulnerability in subquery(by_vulnerability(device_uid), prefix: @prefix))
+    total = Repo.aggregate(query, :count)
+    page = existing_page(page, total, page_size)
+
+    found =
+      Repo.all(
+        from(vulnerability in query,
+          order_by: [
+            asc: vulnerability.rank,
+            desc: vulnerability.exploited,
+            desc: vulnerability.severity_rank,
+            desc_nulls_last: vulnerability.score,
+            asc: vulnerability.id
+          ],
+          limit: ^page_size,
+          offset: ^((page - 1) * page_size)
+        )
+      )
+
+    packages = affected_packages(device_uid, Enum.map(found, & &1.id))
+
+    rows =
+      Enum.map(found, fn vulnerability ->
+        %{
+          id: vulnerability.id,
+          title: present(vulnerability.title),
+          url: present(vulnerability.url),
+          severity: elem(@severities, vulnerability.severity_rank),
+          score: vulnerability.score,
+          exploited: vulnerability.exploited,
+          list: Enum.at(@lists, vulnerability.rank),
+          packages: Map.get(packages, vulnerability.id, [])
+        }
+      end)
+
+    %{rows: rows, total: total, page: page}
   end
 
   @doc """
@@ -144,24 +238,41 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
   @spec unchecked([String.t()]) :: [String.t()]
   def unchecked(ids) do
     Repo.all(
-      from(package in "endpoint_inventory_packages",
-        join: catalog in "endpoint_packages",
-        on: catalog.id == package.endpoint_package_ref,
-        left_join: link in "vulnerability_scan_checks",
-        on: link.scan_ref == package.scan_ref,
-        left_join: check in "vulnerability_package_checks",
-        on: check.id == link.check_ref and not is_nil(check.checked_at),
+      from(package in unchecked_packages(),
         where: package.id in type(^ids, {:array, :binary_id}),
-        where:
-          is_nil(check.id) or
-            fragment(
-              "EXISTS (SELECT 1 FROM jsonb_each(?) AS reason WHERE reason.value @> to_jsonb(?))",
-              check.not_judged,
-              catalog.ordinal
-            ),
         select: type(package.id, :binary_id)
       ),
       prefix: @prefix
+    )
+  end
+
+  @doc "How many current packages of a device have no answer, over all its scans."
+  @spec unchecked_count(String.t()) :: non_neg_integer()
+  def unchecked_count(device_uid) do
+    Repo.one(
+      from(package in unchecked_packages(),
+        where: package.device_uid == ^device_uid and package.current,
+        select: count()
+      ),
+      prefix: @prefix
+    )
+  end
+
+  defp unchecked_packages do
+    from(package in "endpoint_inventory_packages",
+      join: catalog in "endpoint_packages",
+      on: catalog.id == package.endpoint_package_ref,
+      left_join: link in "vulnerability_scan_checks",
+      on: link.scan_ref == package.scan_ref,
+      left_join: check in "vulnerability_package_checks",
+      on: check.id == link.check_ref and not is_nil(check.checked_at),
+      where:
+        is_nil(check.id) or
+          fragment(
+            "EXISTS (SELECT 1 FROM jsonb_each(?) AS reason WHERE reason.value @> to_jsonb(?))",
+            check.not_judged,
+            catalog.ordinal
+          )
     )
   end
 
@@ -201,10 +312,7 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         score: filter(max(finding.score), finding.rank == finding.package_rank),
         exploited:
           coalesce(
-            filter(
-              fragment("bool_or(?)", finding.exploited),
-              finding.rank < 2 or finding.package_rank == 2
-            ),
+            filter(fragment("bool_or(?)", finding.exploited), finding.rank == finding.package_rank),
             false
           ),
         fixed_versions:
@@ -214,6 +322,52 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
           )
       }
     )
+  end
+
+  # A row per vulnerability. Its list is the best any affected package is in.
+  defp by_vulnerability(device_uid) do
+    from(finding in subquery(findings(device_uid)),
+      group_by: finding.id,
+      select: %{
+        id: finding.id,
+        rank: min(finding.rank),
+        severity_rank: max(finding.severity_rank),
+        score: max(finding.score),
+        exploited: fragment("bool_or(?)", finding.exploited),
+        title: max(finding.title),
+        url: max(finding.url)
+      }
+    )
+  end
+
+  defp affected_packages(_device_uid, []), do: %{}
+
+  defp affected_packages(device_uid, ids) do
+    from(finding in subquery(findings(device_uid), prefix: @prefix),
+      where: finding.id in type(^ids, {:array, :string}),
+      order_by: [asc: finding.id, asc: finding.rank, asc: finding.package_name, asc: finding.package_ref],
+      select: %{
+        id: finding.id,
+        package_ref: type(finding.package_ref, :binary_id),
+        name: finding.package_name,
+        installed_version: finding.installed_version,
+        fixed_version: finding.fixed_version,
+        rank: finding.rank,
+        unconfirmed: finding.unconfirmed
+      }
+    )
+    |> Repo.all()
+    |> Enum.uniq_by(&{&1.id, &1.package_ref})
+    |> Enum.group_by(& &1.id, fn finding ->
+      %{
+        package_ref: finding.package_ref,
+        name: finding.name,
+        installed_version: finding.installed_version,
+        fixed_version: finding.fixed_version,
+        list: Enum.at(@lists, finding.rank),
+        unconfirmed: finding.unconfirmed
+      }
+    end)
   end
 
   defp findings(device_uid) do
@@ -271,10 +425,17 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
   defp present(text) when is_binary(text), do: if(String.trim(text) != "", do: text)
   defp present(_missing), do: nil
 
-  # Updating to the highest of the fixed versions fixes all of them. The order of
-  # dpkg and rpm: numbers by value, `~` before everything, the epoch first.
-  defp highest_version([]), do: nil
-  defp highest_version(versions), do: Enum.max_by(versions, &version_key/1)
+  defp existing_page(page, total, page_size), do: page |> min(ceil(total / page_size)) |> max(1)
+
+  @doc """
+  The highest of the given versions, in the order of dpkg and rpm: the epoch
+  first, then the upstream version, then the revision after the last `-`.
+  Numbers compare by value, and `~` sorts before everything, even the end.
+  Updating to the highest of the fixed versions fixes all of them.
+  """
+  @spec highest_version([String.t()]) :: String.t() | nil
+  def highest_version([]), do: nil
+  def highest_version(versions), do: Enum.max_by(versions, &version_key/1)
 
   defp version_key(version) do
     {epoch, rest} =
@@ -283,15 +444,25 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         _no_epoch -> {0, version}
       end
 
+    {upstream, revision} =
+      case String.split(rest, "-") do
+        [upstream] -> {upstream, ""}
+        parts -> {parts |> Enum.drop(-1) |> Enum.join("-"), List.last(parts)}
+      end
+
+    {epoch, version_parts(upstream), version_parts(revision)}
+  end
+
+  defp version_parts(text) do
     parts =
       ~r/\d+|~|[A-Za-z]+/
-      |> Regex.scan(rest)
+      |> Regex.scan(text)
       |> Enum.map(fn
         ["~"] -> {0, 0}
         [<<digit, _rest::binary>> = number] when digit in ?0..?9 -> {3, String.to_integer(number)}
         [word] -> {2, word}
       end)
 
-    {epoch, parts ++ [{1, 0}]}
+    parts ++ [{1, 0}]
   end
 end
