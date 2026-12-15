@@ -259,6 +259,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     refute html =~ "average rate"
   end
 
+  @tag :web_ng_shared_fixture_db
   test "usage charts keep the selected mount and distinguish host and core measurements" do
     base = %{
       device_uid: "sr:example",
@@ -283,6 +284,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     assert host =~ "bucket:30s agg:avg"
   end
 
+  @tag :web_ng_shared_fixture_db
   test "interface counters require a specific interface and never retry as raw totals" do
     for metric <- ~w(ifHCInOctets ifOutUcastPkts ifInErrors ifOutDiscards network.packets_recv network.bytes_sent) do
       snmp = not String.starts_with?(metric, "network.")
