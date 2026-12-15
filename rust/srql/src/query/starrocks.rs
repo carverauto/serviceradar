@@ -7084,6 +7084,83 @@ AND milliseconds_diff({home}, start_time) > 0)"
     }
 
     #[test]
+    fn event_trigger_lookups_support_lists_and_counts_and_reject_range_operators() {
+        let first = "00000000-0000-4000-8000-000000000001";
+        let second = "00000000-0000-4000-8000-000000000002";
+
+        for field in ["episode_uid", "source_event_id"] {
+            let err = translate(
+                &plan(&format!("in:events {field}:>example time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("only supports equality and IN/NOT IN comparisons"),
+                "{err}"
+            );
+
+            let literal_pct = translate(
+                &plan(&format!("in:events {field}:%example% time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap();
+            assert!(
+                literal_pct.sql.contains("= '%example%'"),
+                "{}",
+                literal_pct.sql
+            );
+            assert!(!literal_pct.sql.contains("LIKE"), "{}", literal_pct.sql);
+
+            for suffix in ["", " stats:count() as total"] {
+                let in_compiled = translate(
+                    &plan(&format!(
+                        "in:events {field}:({first},{second}) time:last_1h{suffix}"
+                    )),
+                    "serviceradar",
+                    None,
+                )
+                .unwrap();
+                assert!(in_compiled.sql.contains(first), "{}", in_compiled.sql);
+                assert!(in_compiled.sql.contains(second), "{}", in_compiled.sql);
+
+                let not_in_compiled = translate(
+                    &plan(&format!(
+                        "in:events !{field}:({first},{second}) time:last_1h{suffix}"
+                    )),
+                    "serviceradar",
+                    None,
+                )
+                .unwrap();
+                assert!(
+                    not_in_compiled
+                        .sql
+                        .contains("NOT COALESCE(((get_json_string("),
+                    "{}",
+                    not_in_compiled.sql
+                );
+                assert!(
+                    not_in_compiled.sql.contains(")), FALSE)"),
+                    "{}",
+                    not_in_compiled.sql
+                );
+                assert!(
+                    not_in_compiled.sql.contains(first),
+                    "{}",
+                    not_in_compiled.sql
+                );
+                assert!(
+                    not_in_compiled.sql.contains(second),
+                    "{}",
+                    not_in_compiled.sql
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_event_device_filter_matches_alias_keys_case_insensitively_and_canonical_uids_exactly() {
         let compiled = translate(
             &plan("in:events device_uid:\"Host01.example.com\" time:last_1h"),

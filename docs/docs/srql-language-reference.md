@@ -575,6 +575,8 @@ is deleted after a grace period, unless the query asks for it with
 | `status_detail` | | Status detail |
 | `trace_id` | | OpenTelemetry trace ID |
 | `span_id` | | OpenTelemetry span ID |
+| `episode_uid` | | Anomaly episode UID (`metadata.service_radar.episode_uid`; exact equality and lists only; negation keeps events without the key) |
+| `source_event_id` | | Source event ID on fired alert events (`unmapped.source_event_id` or `metadata.serviceradar.diagnostics.source.source_event_id`; exact equality and lists only; negation keeps events without the key) |
 
 Sortable fields: `time` (aliases `event_timestamp`, `timestamp`).
 
@@ -1087,6 +1089,7 @@ in:horizon_isp_accountability asn:64512 target_id:tgt-1 first_blame_tier:isp_tra
 | `source_id` | Source identifier |
 | `device_uid` | Associated device |
 | `agent_uid` | Associated agent |
+| `event_id` | Direct triggering event UUID (scalar `=` and `!=` only; negation keeps alerts with no `event_id`) |
 | `metric_name` | Metric that triggered the alert |
 | `comparison` | Comparison operator used |
 | `acknowledged_by` | Who acknowledged the alert |

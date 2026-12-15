@@ -95,6 +95,63 @@ defmodule ServiceRadarWebNG.McpUnitTest do
              MapSet.new(~w(horizon_outages horizon_bgp horizon_zombies horizon_paths horizon_isp_accountability))
   end
 
+  test "anomaly episode and alert trigger cookbook recipes translate through the Rust NIF and surface in docs lookup" do
+    cookbook = Docs.cookbook()
+    [_before, anomaly_section] = String.split(cookbook, "## Anomaly episodes and evidence", parts: 2)
+    [section_body | _rest] = String.split(anomaly_section, "\n## ", parts: 2)
+
+    recipes =
+      ~r/```\n(.*?)\n```/s
+      |> Regex.scan(section_body, capture: :all_but_first)
+      |> List.flatten()
+      |> Enum.flat_map(&String.split(&1, "\n", trim: true))
+      |> Enum.map(&String.trim/1)
+      |> Enum.filter(&String.starts_with?(&1, "in:"))
+
+    assert Enum.any?(recipes, &String.starts_with?(&1, "in:events episode_uid:"))
+    assert Enum.any?(recipes, &String.starts_with?(&1, "in:events source_event_id:"))
+    assert Enum.any?(recipes, &String.starts_with?(&1, "in:alerts event_id:"))
+    assert section_body =~ "grouped alert"
+
+    for query <- recipes do
+      assert {:ok, legacy_json} = Native.translate(query, nil, nil, nil, "legacy"),
+             "expected CNPG SRQL NIF translation to accept #{inspect(query)}"
+
+      assert %{"sql" => legacy_sql} = Jason.decode!(legacy_json)
+      assert is_binary(legacy_sql) and legacy_sql != ""
+
+      if String.starts_with?(query, "in:events ") do
+        assert {:ok, sr_json} = Native.translate(query, nil, nil, nil, "starrocks"),
+               "expected StarRocks SRQL NIF translation to accept #{inspect(query)}"
+
+        assert %{"sql" => sr_sql} = Jason.decode!(sr_json)
+        assert sr_sql =~ "get_json_string("
+      end
+    end
+
+    previous = Application.get_env(:serviceradar_web_ng, :srql_catalog)
+    Application.put_env(:serviceradar_web_ng, :srql_catalog, fn _scope -> Catalog.structured() end)
+
+    on_exit(fn ->
+      if previous do
+        Application.put_env(:serviceradar_web_ng, :srql_catalog, previous)
+      else
+        Application.delete_env(:serviceradar_web_ng, :srql_catalog)
+      end
+    end)
+
+    for term <- ~w(episode_uid source_event_id event_id) do
+      assert {:ok, hit} = Docs.lookup(term, :unused)
+      assert hit["hit_count"] > 0
+      assert hit["text"] =~ term
+    end
+
+    catalog = Catalog.structured()
+    assert "episode_uid" in catalog["entities"]["events"]["fields"]["filter"]
+    assert "source_event_id" in catalog["entities"]["events"]["fields"]["filter"]
+    assert "event_id" in catalog["entities"]["alerts"]["fields"]["filter"]
+  end
+
   test "live entity index and lookup_srql_docs surface all Horizon entities and intel tool" do
     previous = Application.get_env(:serviceradar_web_ng, :srql_catalog)
     Application.put_env(:serviceradar_web_ng, :srql_catalog, fn _scope -> Catalog.structured() end)

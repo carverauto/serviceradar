@@ -24,6 +24,37 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert options == ["equals", "not_equals"]
   end
 
+  test "anomaly and alert trigger lookup fields render in the visual builder with exact-only operators" do
+    for {entity, field} <- [
+          {"events", "episode_uid"},
+          {"events", "source_event_id"},
+          {"alerts", "event_id"}
+        ] do
+      builder =
+        entity
+        |> Builder.default_state(25)
+        |> Map.put("filters", [%{"field" => field, "op" => "equals", "value" => "00000000-0000-4000-8000-000000000001"}])
+
+      fragment =
+        (&SRQLComponents.srql_query_builder/1)
+        |> render_component(builder: builder)
+        |> LazyHTML.from_fragment()
+
+      field_options =
+        fragment
+        |> LazyHTML.query("select[name='builder[filters][0][field]'] option")
+        |> LazyHTML.attribute("value")
+
+      op_options =
+        fragment
+        |> LazyHTML.query("select[name='builder[filters][0][op]'] option")
+        |> LazyHTML.attribute("value")
+
+      assert field in field_options, "#{entity} builder missing #{field} field option"
+      assert op_options == ["equals", "not_equals"], "#{entity}.#{field} offered #{inspect(op_options)}"
+    end
+  end
+
   test "compact editor keeps the SRQLInput hook and its own dropdown" do
     html =
       render_component(&SRQLComponents.srql_editor/1,
