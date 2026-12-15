@@ -9,6 +9,11 @@ defmodule ServiceRadar.Repo.Migrations.SupersedeDuplicateEndpointInventoryScans 
 
   The packages that stop being current queue their devices for a new assessment,
   which resolves the findings only the older scans named.
+
+  serviceradar:allow-startup-maintenance: a one-off, idempotent repair bounded
+  to devices with more than one current scan per collector. It only sets
+  current to false on the older of those scans and on the packages that
+  reference them, through the current-scan rows, and deletes nothing.
   """
   use Ecto.Migration
 
@@ -25,12 +30,12 @@ defmodule ServiceRadar.Repo.Migrations.SupersedeDuplicateEndpointInventoryScans 
         WHERE device_uid IS NOT NULL AND current
       ) AS ranked
       WHERE scan.id = ranked.id AND ranked.rank > 1
-      RETURNING scan.agent_id
+      RETURNING scan.id
     )
     UPDATE platform.endpoint_inventory_packages AS package
     SET current = FALSE, updated_at = now() AT TIME ZONE 'utc'
-    FROM (SELECT DISTINCT agent_id FROM superseded) AS superseded
-    WHERE package.agent_id = superseded.agent_id AND package.current
+    FROM superseded
+    WHERE package.scan_ref = superseded.id AND package.current
     """)
   end
 

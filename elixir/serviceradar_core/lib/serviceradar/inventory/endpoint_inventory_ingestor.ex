@@ -48,8 +48,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   from the agent's current scan as the projection recorded it: while that scan has reached the
   floor, every status interval asks the agent for a full upload, until the full upload is
   projected and clears it. Repeating the request is harmless; the agent records the newest one.
-  An agent without a current scan is answered from its newest scan, which asks for a full
-  upload when it was an unchanged upload the server had no inventory for.
+  An agent without a current scan is answered from the scan it reported last, which asks for
+  a full upload when it was an unchanged upload the server had no inventory for.
   """
   @spec status_directives(String.t()) :: {:ok, map()}
   def status_directives(agent_id) when is_binary(agent_id) do
@@ -57,7 +57,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       Repo.one(
         from(s in "endpoint_inventory_scans",
           where: s.agent_id == ^agent_id,
-          order_by: [desc: s.current, desc_nulls_last: s.last_scan_at, desc: s.inserted_at],
+          order_by: [desc: s.current, desc_nulls_last: s.ingested_at, desc: s.inserted_at],
           limit: 1,
           select: s.reconcile_floor_due
         ),
@@ -427,6 +427,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   defp maybe_short_circuit_noop(payload, agent_id, scan_id) do
     cond do
+      upload_already_acknowledged?(payload) ->
+        short_circuit_acknowledged_unchanged(payload, agent_id, scan_id)
+
       scan = existing_short_circuit_scan(payload, agent_id, scan_id) ->
         duplicate? = EndpointInventoryPackageSet.scan_state(payload) != "unchanged"
 
@@ -434,9 +437,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
          scan
          |> emit_short_circuit_result(agent_id, scan_id, short_circuit_reason(payload))
          |> Map.put(:duplicate_scan?, duplicate?)}
-
-      upload_already_acknowledged?(payload) ->
-        short_circuit_acknowledged_unchanged(payload, agent_id, scan_id)
 
       empty_not_scanned_payload?(payload) ->
         short_circuit_repeated_not_scanned(payload, agent_id, scan_id)
@@ -556,11 +556,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp short_circuit_reason(payload) do
-    cond do
-      upload_already_acknowledged?(payload) -> @metadata_reason_upload_already_acknowledged
-      empty_not_scanned_payload?(payload) -> "duplicate_not_scanned"
-      true -> "duplicate_scan"
-    end
+    if empty_not_scanned_payload?(payload), do: "duplicate_not_scanned", else: "duplicate_scan"
   end
 
   @spec ingest_vulnerability_match(map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -1065,12 +1061,12 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
             WHERE device_uid = $1 AND current
           ) AS ranked
           WHERE scan.id = ranked.id AND ranked.rank > 1
-          RETURNING scan.id, scan.agent_id
+          RETURNING scan.id
         ), packages AS (
           UPDATE platform.endpoint_inventory_packages AS package
           SET current = FALSE, updated_at = $2
           FROM superseded
-          WHERE package.agent_id = superseded.agent_id AND package.current
+          WHERE package.scan_ref = superseded.id AND package.current
         )
         SELECT id FROM superseded
         """,
@@ -1130,9 +1126,19 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   # agent. Without a current scan of the agent there is none, for example after
   # another agent's scan of the device superseded it: storing the upload as
   # current would make an empty inventory current and supersede the real one. It
-  # is kept as history instead, and the agent is asked for a full upload.
+  # is kept as history under a scan id of its own, so that it never replaces a
+  # scan the agent reported under the same id, and the agent is asked for a full
+  # upload.
   defp require_base(%{upload_reason: @upload_reason_unchanged, packages: []} = context, nil) do
-    if successful_scan?(context), do: %{context | missing_base?: true}, else: context
+    if successful_scan?(context) do
+      %{
+        context
+        | missing_base?: true,
+          scan_id: "#{context.scan_id}:#{@status_detail_full_upload_requested}"
+      }
+    else
+      context
+    end
   end
 
   defp require_base(context, _current), do: context

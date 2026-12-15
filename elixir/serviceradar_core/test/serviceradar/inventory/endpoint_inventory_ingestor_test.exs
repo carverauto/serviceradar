@@ -217,6 +217,125 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
     assert EndpointInventoryIngestor.status_directives(new_agent) == {:ok, %{}}
   end
 
+  test "superseding a scan keeps the packages of its agent's scan on another collector", %{
+    actor: actor
+  } do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-two-collector-device-#{unique}")
+    agent = "endpoint-inventory-two-collector-agent-#{unique}"
+    other_agent = "endpoint-inventory-two-collector-other-agent-#{unique}"
+    now = DateTime.utc_now()
+
+    assert {:ok, %{current?: true, scan_ref: older_ref}} =
+             ingest_device_scan(
+               device.uid,
+               agent,
+               "older-#{unique}",
+               DateTime.shift(now, day: -2),
+               package_component("fixture-kernel", "1.0"),
+               actor
+             )
+
+    assert {:ok, %{current?: true}} =
+             agent
+             |> scan_payload("library-#{unique}",
+               components: [package_component("libfixture", "3.0")]
+             )
+             |> Map.merge(%{
+               "device_uid" => device.uid,
+               "collector_name" => "fixture-library-scanner",
+               "last_scan_at" => DateTime.shift(now, day: -1)
+             })
+             |> ingest_with_upload(actor)
+
+    # The agent's older scan is current again beside its library scan, as two
+    # promotions that overlapped would leave it.
+    for table <- ["endpoint_inventory_scans", "endpoint_inventory_packages"] do
+      column = if table == "endpoint_inventory_scans", do: :id, else: :scan_ref
+
+      Repo.update_all(
+        from(r in table, where: field(r, ^column) == ^older_ref),
+        [set: [current: true]],
+        prefix: "platform"
+      )
+    end
+
+    assert {:ok, %{current?: true}} =
+             ingest_device_scan(
+               device.uid,
+               other_agent,
+               "newer-#{unique}",
+               now,
+               package_component("fixture-kernel", "2.0"),
+               actor
+             )
+
+    assert Repo.all(
+             from(p in "endpoint_inventory_packages",
+               where: p.device_uid == ^device.uid and p.current,
+               order_by: [p.agent_id, p.name],
+               select: {p.agent_id, p.name, p.version}
+             ),
+             prefix: "platform"
+           ) == [
+             {agent, "libfixture", "3.0"},
+             {other_agent, "fixture-kernel", "2.0"}
+           ]
+  end
+
+  test "an agent asked for a full upload is answered from the full upload", %{actor: actor} do
+    unique = System.unique_integer([:positive])
+    device = create_device!(actor, "endpoint-inventory-recovered-device-#{unique}")
+    agent = "endpoint-inventory-recovered-agent-#{unique}"
+    other_agent = "endpoint-inventory-recovered-other-agent-#{unique}"
+    now = DateTime.utc_now()
+    kernel = package_component("fixture-kernel", "1.0")
+
+    assert {:ok, %{current?: true}} =
+             ingest_device_scan(
+               device.uid,
+               agent,
+               "first-#{unique}",
+               DateTime.shift(now, week: -1),
+               kernel,
+               actor
+             )
+
+    first_scan = current_scan(agent)
+
+    assert {:ok, %{current?: true}} =
+             ingest_device_scan(
+               device.uid,
+               other_agent,
+               "other-#{unique}",
+               DateTime.shift(now, day: -1),
+               package_component("fixture-kernel", "2.0"),
+               actor
+             )
+
+    # The agent sends its unchanged report without a scan time, as it does when
+    # the report repeats an inventory it already uploaded.
+    heartbeat =
+      agent
+      |> stabilized_payload(first_scan)
+      |> Map.merge(%{"device_uid" => device.uid, "last_scan_at" => "0001-01-01T00:00:00Z"})
+
+    assert {:ok, %{current?: false}} = ingest_with_upload(heartbeat, actor)
+
+    assert {:ok, %{"endpoint_inventory" => %{"reconcile_floor" => true}}} =
+             EndpointInventoryIngestor.status_directives(agent)
+
+    assert {:ok, %{current?: true, scan_ref: full_ref}} =
+             ingest_device_scan(device.uid, agent, "full-#{unique}", now, kernel, actor)
+
+    assert current_scan(agent).package_set_hash == first_scan.package_set_hash
+
+    assert {:ok, %{current?: true, scan_ref: ^full_ref, package_count: 1}} =
+             ingest_with_upload(heartbeat, actor)
+
+    assert EndpointInventoryIngestor.status_directives(agent) == {:ok, %{}}
+  end
+
   test "nulls non-canonical endpoint inventory device uid payloads", %{actor: actor} do
     unique = System.unique_integer([:positive])
     agent_id = "endpoint-inventory-noncanonical-agent-#{unique}"
