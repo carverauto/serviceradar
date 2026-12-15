@@ -65,6 +65,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityDataDBTest do
     def query(query, opts), do: CapacityOnlySRQL.query(query, opts)
   end
 
+  defmodule AmbiguousHostSRQL do
+    @moduledoc false
+
+    def query("in:devices " <> _, _opts) do
+      {:ok, %{"results" => [%{"uid" => "sr:example"}, %{"uid" => "sr:different"}]}}
+    end
+
+    def query(query, opts), do: CapacityOnlySRQL.query(query, opts)
+  end
+
   test "a device includes its host readings and opens the matching core without mixing reporting agents" do
     previous = Application.get_env(:serviceradar_web_ng, :srql_module)
     on_exit(fn -> restore_env(:srql_module, previous) end)
@@ -133,6 +143,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityDataDBTest do
     other = AnomalyCapacityData.load(HostSRQL, %{identity | device_uid: "sr:different"}, scope)
     assert other.anomaly_rows == []
     assert other.anomaly_error == nil
+
+    ambiguous = AnomalyCapacityData.load(AmbiguousHostSRQL, identity, scope)
+    assert [%{"episode_uid" => "cpu-collector-c"}] = ambiguous.anomaly_rows
   end
 
   test "loads device anomaly rows from platform.anomaly_episodes through Ash" do
