@@ -107,8 +107,8 @@ Do not mix these up:
 2. **Assessment** - `in:endpoint_vulnerability_assessments` (aliases
    `package_vulnerabilities`, `cve_matches`, `vulnerability_matches`,
    `advisory_matches`, and the legacy `endpoint_vulnerability_matches`). One
-   stable device/package/CVE decision from the
-   [vulnerability service](./endpoint-software-security.md#vulnerability-service). All candidate, confirmed, and resolved states are returned
+   stable device/package/CVE decision from local checks against
+   [vulnerability data](./endpoint-software-security.md#vulnerability-service). All candidate, confirmed, and resolved states are returned
    unless you filter them.
 3. **Installed software** - `in:endpoint_packages`. `cpe:` here is array
    overlap on the package's CPE list, not NVD version matching. `cve:` /

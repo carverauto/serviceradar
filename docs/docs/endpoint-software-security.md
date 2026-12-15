@@ -238,8 +238,8 @@ limits the answer follows as a short note. Below it:
 | Installed packages | All packages. Search by name, filter by source, or show only packages with known vulnerabilities. |
 | Technical details | The last scan, where the packages come from, stored files, and questions to the agents of this and other hosts. |
 
-In the package list, "Not checked" marks a package that the service has not
-checked yet or could not judge. An empty cell means that the package was checked
+In the package list, "Not checked" marks a package that has not been checked yet
+or could not be judged. An empty cell means that the package was checked
 and nothing is known. The column and its filter are left out while there are no
 results for the host.
 
@@ -317,8 +317,9 @@ The service publishes a signed index and the files it lists:
 
 - `GET /v1/data/index` returns a JSON envelope: a base64url payload and its
   Ed25519 signatures. Core accepts an index only when a trusted key signed it,
-  its schema is known, and it is newer than the held one (a higher sequence, or
-  the same sequence signed again later). An index that is already past its
+  its schema is known, and it is newer than the held one (a higher sequence, the
+  same sequence signed again later, or the same signing time with a later end of
+  validity). An index that is already past its
   validity is kept, but its data counts as expired. The payload names every file by the SHA-256 of its
   content, with the size, the object to download and the deltas offered.
 - `GET /v1/data/files/<sha256>` returns one object: a zstd frame of a file, or a
