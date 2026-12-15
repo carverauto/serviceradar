@@ -2,7 +2,9 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
   @moduledoc false
   use ServiceRadarWebNGWeb, :live_view
 
+  alias ServiceRadar.Infrastructure.HealthEvent
   alias ServiceRadar.Observability.AnomalyEpisode
+  alias ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData
   alias ServiceRadarWebNGWeb.SRQL.Builder
@@ -193,6 +195,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
         <AnomalyCapacityComponents.seasonal_coverage
           :if={!@loading?}
           coverage={@overview.seasonal_coverage}
+          delivery={Map.get(@overview, :delivery)}
           timezone={@current_scope.user.timezone || "Etc/UTC"}
         />
 
@@ -436,6 +439,24 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
   defp parse_index(index) when is_integer(index), do: index
   defp parse_index(_), do: -1
 
+  defp latest_delivery(scope) do
+    query =
+      Ash.Query.for_read(
+        HealthEvent,
+        :current_status,
+        %{
+          entity_type: :core,
+          entity_id: EdgeBaselineProducer.heartbeat_check_id()
+        },
+        scope: scope
+      )
+
+    case Ash.read_one(query, scope: scope) do
+      {:ok, event} -> event
+      {:error, _} -> nil
+    end
+  end
+
   defp load_overview(scope, capacity_query) do
     summary_result = query_rows(health_query(), scope)
     summary = summary_counts(summary_result)
@@ -474,6 +495,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
       anomaly_count: summary.anomaly_count,
       health_count: summary.health_count,
       seasonal_coverage: AnomalyEpisode.seasonal_coverage(scope),
+      delivery: latest_delivery(scope),
       capacity_count: length(valid)
     }
   end

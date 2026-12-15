@@ -138,15 +138,129 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
   test "separates insufficient seasonal history from a missing evaluation" do
     html =
       render_component(&AnomalyCapacityComponents.seasonal_coverage/1,
+        delivery: %{
+          recorded_at: ~U[2025-03-09 12:05:00Z],
+          metadata: %{
+            "assignments" => 3,
+            "assignments_with_baselines" => 0,
+            "incompatible_assignments" => 3,
+            "series" => 0
+          }
+        },
         coverage: [%{source: "cpu_seasonal", total: 6, insufficient: 4, last_evaluated_at: ~N[2025-03-09 12:00:00]}],
         timezone: "Etc/UTC"
       )
 
+    assert html =~ "0 of 3 agents"
+    assert html =~ "Upgrade the anomaly add-on"
+    assert html =~ "more history"
     assert html =~ "6 series checked"
     assert html =~ "4 with insufficient history"
     assert html =~ "No recent evaluations available"
     assert html =~ "coverage-cpu_seasonal"
     refute html =~ "coverage-memory_seasonal"
+  end
+
+  @weekly_messages %{
+    unavailable: "Agent coverage is unavailable",
+    no_agents: "No agents run the anomaly add-on",
+    upgrade: "Upgrade the anomaly add-on",
+    failed: "Some measurements could not be loaded",
+    no_history: "No measurements qualified",
+    check_agents: "Check which agents monitor these devices",
+    refresh: "Last refresh"
+  }
+
+  defp render_weekly(metadata) do
+    delivery = if metadata, do: %{recorded_at: ~U[2025-03-09 12:05:00Z], metadata: metadata}
+
+    render_component(&AnomalyCapacityComponents.seasonal_coverage/1,
+      delivery: delivery,
+      coverage: [],
+      timezone: "Etc/UTC"
+    )
+  end
+
+  defp heartbeat(overrides) do
+    Map.merge(
+      %{
+        "assignments" => 2,
+        "assignments_with_baselines" => 0,
+        "incompatible_assignments" => 0,
+        "series" => 0,
+        "qualified_series" => 0,
+        "failed_sources" => []
+      },
+      overrides
+    )
+  end
+
+  # Each case names the operator situation and the only advice that is true for it.
+  test "weekly comparison advice matches the recorded delivery outcome" do
+    cases = [
+      {"no heartbeat yet", nil, [:unavailable]},
+      {"heartbeat without coverage counts", %{"series" => 4}, [:unavailable]},
+      {"non-integer assignment count", heartbeat(%{"assignments" => nil}), [:unavailable]},
+      {"no agents run the add-on", heartbeat(%{"assignments" => 0, "qualified_series" => 3}), [:no_agents, :refresh]},
+      {"no agents and every source failed",
+       heartbeat(%{"assignments" => 0, "failed_sources" => ["interface_if_in_octets_seasonal"]}),
+       [:no_agents, :failed, :refresh]},
+      {"valid but empty history", heartbeat(%{}), [:no_history, :refresh]},
+      {"failed source with nothing qualified", heartbeat(%{"failed_sources" => ["cpu_seasonal"]}), [:failed, :refresh]},
+      {"every agent runs an old add-on", heartbeat(%{"incompatible_assignments" => 2, "qualified_series" => 5}),
+       [:upgrade, :refresh]},
+      {"some agents run an old add-on", heartbeat(%{"incompatible_assignments" => 1, "qualified_series" => 5}),
+       [:upgrade, :check_agents, :refresh]},
+      {"qualified interfaces no agent polls", heartbeat(%{"series" => 0, "qualified_series" => 7}),
+       [:check_agents, :refresh]},
+      {"older heartbeat without a qualified count", Map.delete(heartbeat(%{"series" => 2}), "qualified_series"),
+       [:check_agents, :refresh]},
+      {"partial coverage", heartbeat(%{"assignments_with_baselines" => 1, "series" => 3, "qualified_series" => 3}),
+       [:refresh]},
+      {"full coverage", heartbeat(%{"assignments_with_baselines" => 2, "series" => 3, "qualified_series" => 3}),
+       [:refresh]}
+    ]
+
+    for {name, metadata, expected} <- cases do
+      html = render_weekly(metadata)
+
+      for {key, text} <- @weekly_messages do
+        if key in expected,
+          do: assert(html =~ text, "#{name}: expected #{key}"),
+          else: refute(html =~ text, "#{name}: unexpected #{key}")
+      end
+    end
+  end
+
+  test "weekly comparison advice never contradicts itself across delivery states" do
+    for total <- [0, 1, 3],
+        covered <- [0, 1, 3],
+        covered <= total,
+        incompatible <- [0, 1, 3],
+        incompatible + covered <= total,
+        qualified <- [0, 2],
+        failed <- [[], ["memory_seasonal"]] do
+      html =
+        render_weekly(
+          heartbeat(%{
+            "assignments" => total,
+            "assignments_with_baselines" => covered,
+            "incompatible_assignments" => incompatible,
+            "series" => min(qualified, covered),
+            "qualified_series" => qualified,
+            "failed_sources" => failed
+          })
+        )
+
+      scenario = inspect({total, covered, incompatible, qualified, failed})
+      assert html =~ @weekly_messages.refresh, scenario
+      refute html =~ @weekly_messages.unavailable, scenario
+      refute html =~ @weekly_messages.no_history and html =~ @weekly_messages.check_agents, scenario
+      refute html =~ @weekly_messages.no_history and html =~ @weekly_messages.failed, scenario
+      assert html =~ @weekly_messages.failed == (failed != []), scenario
+      assert html =~ @weekly_messages.upgrade == incompatible > 0, scenario
+      if covered > 0, do: refute(html =~ @weekly_messages.check_agents, scenario)
+    end
   end
 
   test "renders actionable anomaly and capacity rows with operator detail" do
