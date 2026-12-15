@@ -81,7 +81,7 @@ Requires `observability.netflow.view`. Feed mutations stay behind
 
 ## Vulnerability exposure
 
-The Software tab on a device shows applicability assessments for that host.
+The Software tab on a device shows which packages of that host to update.
 SRQL provides fleet-wide catalog, installed-software, and assessment views.
 
 ### Which vulnerability query to run
@@ -179,7 +179,7 @@ filter (CVE, vendor+product, or CPE value). `time:` on advisories is
 2. List affected hosts with `in:devices cve:...`; use
    `in:cve_matches cve:... status:active assessment:confirmed disposition:affected`
    for package-level actionable rows.
-3. Open the device Software tab for package-level evidence.
+3. Open the device Software tab for the installed and the fixed version.
 
 Copy-paste variants also live in the
 [SRQL Cookbook](./srql-cookbook.md#threat-investigation) and the MCP cookbook
