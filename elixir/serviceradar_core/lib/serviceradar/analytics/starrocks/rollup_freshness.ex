@@ -88,6 +88,9 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   # width in minutes, refresh cadence in seconds (priv/starrocks/0038)}
   @sources %{
     flows: {"ocsf_network_activity_hourly", "ocsf_network_activity", "time", 60, 300},
+    disk_hourly: {"timeseries_metrics_disk_hourly", "timeseries_metrics", "timestamp", 60, 300},
+    interface_hourly:
+      {"timeseries_metrics_interface_hourly", "timeseries_metrics", "timestamp", 60, 300},
     metrics: {"timeseries_metrics_hourly", "timeseries_metrics", "timestamp", 60, 300},
     events: {"events_hourly", "events", "time", 60, 300},
     traces_stats: {"traces_stats_5m", "otel_traces", "timestamp", 5, 60},

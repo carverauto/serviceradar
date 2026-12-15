@@ -692,7 +692,7 @@ fn translate_timeseries_metric_interface_hourly_profile_uses_rate_cagg() {
     assert!(
         response
             .sql
-            .contains("avg_rate_per_second::float8 AS sample_value"),
+            .contains("AVG(avg_rate_per_second)::float8 AS sample_value"),
         "expected profile to use interface rate samples, got: {}",
         response.sql
     );
@@ -700,7 +700,7 @@ fn translate_timeseries_metric_interface_hourly_profile_uses_rate_cagg() {
         response.sql.contains("'if_index', l.if_index")
             && response
                 .sql
-                .contains("SELECT DISTINCT ON (series, if_index, metric_name)"),
+                .contains("SELECT DISTINCT ON (series, if_index, metric_name, target_device_ip)"),
         "expected per-ifIndex profile identity, got: {}",
         response.sql
     );

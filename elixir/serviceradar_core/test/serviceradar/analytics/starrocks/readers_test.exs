@@ -246,6 +246,12 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
         Keyword.put(prev, :enabled, true)
       )
 
+      hourly = ~w(timeseries_metric_interface_hourly timeseries_metrics_interface_hourly
+                  interface_timeseries_metrics_hourly interface_metrics_hourly
+                  timeseries_metric_disk_hourly timeseries_metrics_disk_hourly)
+
+      for entity <- hourly, do: assert(Readers.mode_for(entity) == "starrocks")
+
       assert Readers.mode_for("timeseries_metrics") == "starrocks"
       assert Readers.mode_for("snmp") == "starrocks"
       assert Readers.mode_for("rperf_metrics") == "starrocks"
@@ -258,6 +264,8 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
         StarRocks,
         Keyword.put(prev, :enabled, false)
       )
+
+      for entity <- hourly, do: assert(Readers.mode_for(entity) == nil)
 
       assert Readers.mode_for("timeseries_metrics") == nil
       assert Readers.mode_for("snmp") == nil

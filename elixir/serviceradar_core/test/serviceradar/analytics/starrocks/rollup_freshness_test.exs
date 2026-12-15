@@ -105,7 +105,7 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
     assert Map.fetch!(schedules, "horizon_isp_accountability_mv") == 60
 
     gated_schedules = Map.delete(schedules, "horizon_isp_accountability_mv")
-    assert map_size(gated_schedules) == 7
+    assert map_size(gated_schedules) == 9
 
     for {view, cadence} <- gated_schedules do
       dataset = RollupFreshness.dataset_for_sql("SELECT 1 FROM #{Env.table(view)}")
