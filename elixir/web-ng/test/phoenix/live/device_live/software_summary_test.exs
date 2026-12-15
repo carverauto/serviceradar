@@ -79,6 +79,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummaryTest do
     assert "1 actively exploited vulnerability has no fix yet." in summary.notes
   end
 
+  test "counts the actively exploited vulnerabilities without a fix, not their packages" do
+    no_fix = %{
+      counts: %{no_fix: %{packages: 1, exploited: 1}},
+      vulnerability_counts: %{total: 3, exploited: 3, exploited_without_fix: 3}
+    }
+
+    assert %{tone: :urgent, text: text} = summarize(no_fix)
+
+    assert text ==
+             "1 package has known vulnerabilities without a fix; 3 actively exploited vulnerabilities have no fix yet"
+
+    assert %{tone: :attention, text: "2 packages have known vulnerabilities without a fix"} =
+             summarize(%{counts: %{no_fix: %{packages: 2, exploited: 0}}})
+  end
+
   test "keeps showing earlier results when the service is gone" do
     changes = %{
       service: %{state: :not_configured},

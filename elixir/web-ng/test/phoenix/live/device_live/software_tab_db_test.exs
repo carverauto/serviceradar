@@ -109,7 +109,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     assert vulnerability_ids(view) == ["CVE-2099-0100"]
 
     packages =
-      text(view, "#software-vulnerabilities-CVE-2099-0100 > ul > li")
+      view
+      |> text("#software-vulnerabilities-CVE-2099-0100 > ul > li")
       |> Enum.map(&String.replace(&1, ~r/\s+/, " "))
 
     assert packages == [
@@ -150,7 +151,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     assert row_names(view, "updates") == ["package-21"]
 
     # Fewer vulnerabilities than the shown page needs: the last page is shown.
-    resolve!(many, for(number <- 1..20, do: "CVE-2099-#{2000 + number}"))
+    resolve!(ctx.host, for(number <- 1..20, do: "CVE-2099-#{2000 + number}"))
     send(view.pid, :refresh_software)
     assert vulnerability_count(view) == 5
     refute has_element?(view, "#software-vulnerabilities-pager")
@@ -167,6 +168,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     assert length(row_names(view, "packages")) == 6
     assert length(vulnerability_ids(view)) == 6
     assert row_names(view, "updates") == ["package-21"]
+
+    # Paging after a package stopped needing an update counts the list again.
+    resolve!(ctx.host, ["CVE-2099-1021"])
+    render_click(view, "software_page", %{"list" => "updates", "page" => "2"})
+    assert length(row_names(view, "updates")) == 20
+    refute has_element?(view, "#software-updates-pager")
   end
 
   test "finds packages by name, source and vulnerabilities", ctx do
@@ -455,11 +462,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     )
   end
 
-  defp resolve!(package, ids) do
+  defp resolve!(host, ids) do
     Repo.update_all(
-      from(row in "endpoint_vulnerability_assessments",
-        where: row.endpoint_package_ref == type(^package.ref, :binary_id) and row.cve_id in ^ids
-      ),
+      from(row in "endpoint_vulnerability_assessments", where: row.device_uid == ^host and row.cve_id in ^ids),
       [set: [status: "resolved"]],
       prefix: "platform"
     )

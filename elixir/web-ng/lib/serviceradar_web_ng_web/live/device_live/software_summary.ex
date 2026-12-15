@@ -52,10 +52,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
      "#{packages(updates)} #{plural(updates, "needs", "need")} an update" <> update_reason(updates, exploited)}
   end
 
-  defp headline(%{counts: %{no_fix: %{packages: packages, exploited: exploited}}}, _agent?, _now) when packages > 0 do
-    {if(exploited > 0, do: :urgent, else: :attention),
-     "#{packages(packages)} #{plural(packages, "has", "have")} known vulnerabilities without a fix" <>
-       if(exploited > 0, do: ", #{exploited} of them actively exploited", else: "")}
+  defp headline(%{counts: %{no_fix: %{packages: packages}}} = software, _agent?, _now) when packages > 0 do
+    text = "#{packages(packages)} #{plural(packages, "has", "have")} known vulnerabilities without a fix"
+
+    case exploited_without_fix(software) do
+      0 -> {:attention, text}
+      count -> {:urgent, "#{text}; #{exploited_without_fix_text(count)}"}
+    end
   end
 
   defp headline(%{service: %{state: :not_configured}, check: %{checked_at: %DateTime{}}}, _agent?, _now),
@@ -123,12 +126,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
   defp exploited_notes(%{counts: %{updates: %{packages: updates}}} = software) when updates > 0 do
     case exploited_without_fix(software) do
       0 -> []
-      1 -> ["1 actively exploited vulnerability has no fix yet."]
-      count -> ["#{delimited(count)} actively exploited vulnerabilities have no fix yet."]
+      count -> ["#{exploited_without_fix_text(count)}."]
     end
   end
 
   defp exploited_notes(_software), do: []
+
+  defp exploited_without_fix_text(1), do: "1 actively exploited vulnerability has no fix yet"
+  defp exploited_without_fix_text(count), do: "#{delimited(count)} actively exploited vulnerabilities have no fix yet"
 
   defp exploited_without_fix(software), do: software.vulnerability_counts.exploited_without_fix
 

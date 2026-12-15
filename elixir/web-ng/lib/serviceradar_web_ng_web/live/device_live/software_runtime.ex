@@ -146,8 +146,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime do
     end)
   end
 
-  def handle_event("software_toggle", %{"list" => list, "key" => key}, socket)
-      when is_map_key(@openable_lists, list) do
+  def handle_event("software_toggle", %{"list" => list, "key" => key}, socket) when is_map_key(@openable_lists, list) do
     list = @openable_lists[list]
 
     change_details(socket, fn

@@ -14,6 +14,7 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
 
   import Ecto.Query
 
+  alias ServiceRadar.Inventory.PackageVersion
   alias ServiceRadar.Repo
 
   @prefix "platform"
@@ -26,7 +27,7 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
           package_ref: String.t(),
           name: String.t(),
           installed_version: String.t() | nil,
-          fixed_version: String.t() | nil,
+          fixed_versions: [String.t()],
           severity: String.t(),
           exploited: boolean(),
           count: pos_integer(),
@@ -179,7 +180,8 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         select: %{
           total: count(),
           exploited: filter(count(), vulnerability.exploited == true),
-          exploited_without_fix: filter(count(), vulnerability.exploited == true and vulnerability.rank == 1)
+          exploited_without_fix:
+            filter(count(), vulnerability.exploited == true and vulnerability.rank == 1)
         }
       )
     )
@@ -306,13 +308,17 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         rank: finding.package_rank,
         name: max(finding.package_name),
         installed_version: max(finding.installed_version),
+        package_manager: max(finding.package_manager),
         count: filter(count(), finding.rank == finding.package_rank),
         without_fix: filter(count(), finding.rank == 1),
         severity_rank: filter(max(finding.severity_rank), finding.rank == finding.package_rank),
         score: filter(max(finding.score), finding.rank == finding.package_rank),
         exploited:
           coalesce(
-            filter(fragment("bool_or(?)", finding.exploited), finding.rank == finding.package_rank),
+            filter(
+              fragment("bool_or(?)", finding.exploited),
+              finding.rank == finding.package_rank
+            ),
             false
           ),
         fixed_versions:
@@ -345,7 +351,12 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
   defp affected_packages(device_uid, ids) do
     from(finding in subquery(findings(device_uid), prefix: @prefix),
       where: finding.id in type(^ids, {:array, :string}),
-      order_by: [asc: finding.id, asc: finding.rank, asc: finding.package_name, asc: finding.package_ref],
+      order_by: [
+        asc: finding.id,
+        asc: finding.rank,
+        asc: finding.package_name,
+        asc: finding.package_ref
+      ],
       select: %{
         id: finding.id,
         package_ref: type(finding.package_ref, :binary_id),
@@ -372,6 +383,8 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
 
   defp findings(device_uid) do
     from(assessment in "endpoint_vulnerability_assessments",
+      left_join: catalog in "endpoint_packages",
+      on: catalog.id == assessment.endpoint_package_ref,
       where: assessment.device_uid == ^device_uid and assessment.status == "active",
       where:
         assessment.assessment == "candidate" or
@@ -380,6 +393,7 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         id: assessment.cve_id,
         package_ref: assessment.endpoint_package_ref,
         package_name: assessment.package_name,
+        package_manager: catalog.package_manager,
         installed_version: assessment.installed_version,
         fixed_version: fragment("NULLIF(BTRIM(?), '')", assessment.fixed_version),
         rank:
@@ -413,7 +427,8 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
       package_ref: package.package_ref,
       name: package.name,
       installed_version: package.installed_version,
-      fixed_version: highest_version(package.fixed_versions || []),
+      fixed_versions:
+        PackageVersion.fixed_versions(package.package_manager, package.fixed_versions || []),
       severity: elem(@severities, package.severity_rank),
       exploited: package.exploited,
       count: package.count,
@@ -426,43 +441,4 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
   defp present(_missing), do: nil
 
   defp existing_page(page, total, page_size), do: page |> min(ceil(total / page_size)) |> max(1)
-
-  @doc """
-  The highest of the given versions, in the order of dpkg and rpm: the epoch
-  first, then the upstream version, then the revision after the last `-`.
-  Numbers compare by value, and `~` sorts before everything, even the end.
-  Updating to the highest of the fixed versions fixes all of them.
-  """
-  @spec highest_version([String.t()]) :: String.t() | nil
-  def highest_version([]), do: nil
-  def highest_version(versions), do: Enum.max_by(versions, &version_key/1)
-
-  defp version_key(version) do
-    {epoch, rest} =
-      case Integer.parse(version) do
-        {epoch, ":" <> rest} -> {epoch, rest}
-        _no_epoch -> {0, version}
-      end
-
-    {upstream, revision} =
-      case String.split(rest, "-") do
-        [upstream] -> {upstream, ""}
-        parts -> {parts |> Enum.drop(-1) |> Enum.join("-"), List.last(parts)}
-      end
-
-    {epoch, version_parts(upstream), version_parts(revision)}
-  end
-
-  defp version_parts(text) do
-    parts =
-      ~r/\d+|~|[A-Za-z]+/
-      |> Regex.scan(text)
-      |> Enum.map(fn
-        ["~"] -> {0, 0}
-        [<<digit, _rest::binary>> = number] when digit in ?0..?9 -> {3, String.to_integer(number)}
-        [word] -> {2, word}
-      end)
-
-    parts ++ [{1, 0}]
-  end
 end

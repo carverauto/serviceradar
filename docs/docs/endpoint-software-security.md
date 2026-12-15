@@ -223,7 +223,9 @@ In the package list, "Not checked" marks a package that the service could not
 judge. An empty cell means that the package was checked and nothing is known. The
 column and its filter are left out while there are no results for the host.
 
-Open a package row to see its vulnerabilities. An actively exploited vulnerability
+For dpkg and rpm packages the version to update to is the highest fixed version,
+compared as dpkg and rpm compare versions. For other package managers every
+fixed version is named. Open a package row to see its vulnerabilities. An actively exploited vulnerability
 that no update fixes is not counted for a package to update; a note below the
 first sentence counts these. Lists show 20 rows a page.
 

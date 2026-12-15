@@ -118,13 +118,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareData do
     end
   end
 
-  def reload_list(software, _scope, device_uid, :vulnerabilities, view) do
-    put_in(software, [:lists, :vulnerabilities], vulnerabilities_page(device_uid, software.vulnerability_counts, view))
+  def reload_list(software, scope, device_uid, :vulnerabilities, view) do
+    counts = read_vulnerability_counts(scope, device_uid)
+
+    put_in(
+      %{software | vulnerability_counts: counts},
+      [:lists, :vulnerabilities],
+      vulnerabilities_page(device_uid, counts, view)
+    )
   end
 
   def reload_list(software, scope, device_uid, :updates, view) do
-    software
-    |> put_in([:lists, :updates], vulnerable_page(device_uid, :updates, software.counts, view))
+    counts = read_counts(scope, device_uid)
+
+    %{software | counts: counts}
+    |> put_in([:lists, :updates], vulnerable_page(device_uid, :updates, counts, view))
     |> put_details(scope, device_uid, view)
   end
 

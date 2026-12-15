@@ -106,7 +106,19 @@ evidence.
 
 - **GIVEN** the fixed versions of a package are 1.2-10 and 1.2.1-1
 - **WHEN** the Software tab names the version to update to
-- **THEN** it SHALL name 1.2.1-1, comparing epoch, upstream version and revision as dpkg and rpm do
+- **THEN** it SHALL name 1.2.1-1, comparing versions with the algorithm of dpkg for dpkg packages and of rpm for rpm packages
+
+#### Scenario: Fixed versions that cannot be compared
+
+- **GIVEN** a package of another package manager, or a fixed version the package manager cannot parse
+- **WHEN** the Software tab names the version to update to
+- **THEN** it SHALL name every fixed version instead of choosing one
+
+#### Scenario: Actively exploited vulnerabilities and no update
+
+- **GIVEN** no package has an update and one package has three actively exploited vulnerabilities without a fix
+- **WHEN** an operator opens the Software tab
+- **THEN** the first sentence SHALL say that 1 package has known vulnerabilities without a fix and that 3 actively exploited vulnerabilities have no fix yet
 
 #### Scenario: Candidate is visibly uncertain
 
