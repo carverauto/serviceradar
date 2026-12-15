@@ -42,6 +42,112 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityDataDBTest do
     end
   end
 
+  defmodule HostSRQL do
+    @moduledoc false
+    def query("in:devices " <> query, _opts) do
+      assert query =~ ~s(hostname:"shared.example")
+      assert query =~ ~s(agent_id:"collector-a")
+      {:ok, %{"results" => [%{"uid" => "sr:example"}]}}
+    end
+
+    def query("in:timeseries_metrics " <> query, _opts) do
+      send(Application.fetch_env!(:serviceradar_web_ng, :anomaly_capacity_data_db_test_pid), {:measurements, query})
+
+      {:ok,
+       %{
+         "results" => [
+           %{"timestamp" => "2025-02-02T00:00:00Z", "value" => 15},
+           %{"timestamp" => "2025-02-02T00:00:30Z", "value" => 60}
+         ]
+       }}
+    end
+
+    def query(query, opts), do: CapacityOnlySRQL.query(query, opts)
+  end
+
+  defmodule AmbiguousHostSRQL do
+    @moduledoc false
+
+    def query("in:devices " <> _, _opts) do
+      {:ok, %{"results" => [%{"uid" => "sr:example"}, %{"uid" => "sr:different"}]}}
+    end
+
+    def query(query, opts), do: CapacityOnlySRQL.query(query, opts)
+  end
+
+  test "a device includes its host readings and opens the matching core without mixing reporting agents" do
+    previous = Application.get_env(:serviceradar_web_ng, :srql_module)
+    on_exit(fn -> restore_env(:srql_module, previous) end)
+    Application.put_env(:serviceradar_web_ng, :srql_module, HostSRQL)
+
+    for {uid, agent} <- [
+          {"shared.example", "collector-a"},
+          {"shared.example", "collector-b"},
+          {"sr:example", "collector-c"}
+        ] do
+      insert_episode!(
+        episode_uid: "cpu-#{agent}",
+        finding_uid: "finding-#{agent}",
+        device_uid: uid,
+        series_key: "cpu-#{agent}",
+        metric_name: "cpu.usage_percent",
+        metric_class: "sysmon.cpu",
+        detector: "spike",
+        status: "open",
+        severity_id: 3,
+        peak_severity_id: 3,
+        opened_at: ~U[2025-02-02 00:00:00.000000Z],
+        last_seen_at: ~U[2025-02-02 00:00:30.000000Z],
+        occurrence_count: 1,
+        reopen_count: 0,
+        last_transition: "open",
+        last_payload: %{
+          "source_identity" => %{
+            "host_id" => "shared.example",
+            "agent_id" => agent,
+            "metric_class" => "sysmon.cpu",
+            "tags" => %{"core_id" => "3"}
+          }
+        }
+      )
+    end
+
+    scope = Scope.for_user(%{id: "viewer", email: "viewer@example.com", role: :viewer})
+    identity = %{device_uid: "sr:example", host_id: "shared.example", agent_id: "collector-a"}
+    overview = AnomalyCapacityData.load(HostSRQL, identity, scope)
+    assert Enum.sort(Enum.map(overview.anomaly_rows, & &1["episode_uid"])) == ["cpu-collector-a", "cpu-collector-c"]
+    assert overview.anomaly_query =~ "cpu-collector-a"
+    refute overview.anomaly_query =~ "cpu-collector-b"
+    index = Enum.find_index(overview.anomaly_rows, &(&1["episode_uid"] == "cpu-collector-a"))
+    assert Enum.at(overview.anomaly_rows, index)["metric_class"] == "cpu"
+
+    socket =
+      Phoenix.Component.assign(%Phoenix.LiveView.Socket{}, %{
+        device_uid: identity.device_uid,
+        current_scope: scope,
+        anomaly_capacity: overview,
+        metric_sections: []
+      })
+
+    assert {:noreply, updated} =
+             ServiceRadarWebNGWeb.DeviceLive.Show.handle_event(
+               "open_anomaly_capacity_detail",
+               %{"kind" => "anomaly", "index" => to_string(index)},
+               socket
+             )
+
+    assert_received {:measurements, query}
+    assert query =~ ~s(device_id:"sr:example")
+    assert query =~ ~s(tags.core_id:"3")
+    assert [%{title: "CPU usage · Core 3"}] = updated.assigns.anomaly_capacity_detail_metric_sections
+    other = AnomalyCapacityData.load(HostSRQL, %{identity | device_uid: "sr:different"}, scope)
+    assert other.anomaly_rows == []
+    assert other.anomaly_error == nil
+
+    ambiguous = AnomalyCapacityData.load(AmbiguousHostSRQL, identity, scope)
+    assert [%{"episode_uid" => "cpu-collector-c"}] = ambiguous.anomaly_rows
+  end
+
   test "loads device anomaly rows from platform.anomaly_episodes through Ash" do
     insert_episode!(
       episode_uid: "episode-db-1",
