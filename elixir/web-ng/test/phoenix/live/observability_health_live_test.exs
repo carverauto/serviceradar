@@ -48,9 +48,10 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
     refute html =~ "Negative disk"
     refute html =~ "No runway disk"
     assert has_element?(view, "a[href='/observability/health']", "Health")
-    # The runway's query link carries the projected-exhaustion filters.
-    assert has_element?(view, "a[href*='has_exhaustion%3Atrue']", "Refresh query")
-    assert has_element?(view, "a[href*='status%3Aprojected']", "Refresh query")
+    assert has_element?(view, "a[href*='sort%3Aforecasted_at%3Adesc']", "Refresh query")
+    refute has_element?(view, "a[href*='status%3Aprojected']", "Refresh query")
+    refute html =~ "Retired projection"
+    refute html =~ "Expired projection"
     refute html =~ "at_risk%2Cexhaustion_projected"
     assert has_element?(view, "a[href*='event_type%3A%28anomaly%2Canomaly_detection%29']", "Open events")
 
@@ -84,8 +85,8 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
 
     assert html =~ "Capacity Runway"
     refute html =~ "series skipped in last 24h"
-    # The runway table is small, so the skipped query still runs.
-    assert_received {:skipped_query_executed, "in:capacity_forecasts status:skipped" <> _rest}
+    # The same bounded query covers skipped series.
+    refute_received {:skipped_query_executed, "in:capacity_forecasts status:skipped" <> _rest}
   end
 
   test "does not run the skipped-series query when the runway table is large", %{conn: conn} do
@@ -127,10 +128,26 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
        }}
     end
 
-    def query("in:capacity_forecasts status:skipped" <> _rest, _opts) do
+    def query("in:capacity_forecasts time:" <> _rest, _opts) do
       {:ok,
        %{
          "results" => [
+           %{
+             "resource_id" => "dev-1",
+             "resource_key" => "disk:/",
+             "metric_name" => "disk.used_percent",
+             "resource_label" => "Retired projection",
+             "status" => "projected",
+             "forecasted_at" => "2026-06-13T08:00:00Z",
+             "projected_exhaustion_at" => "2026-06-17T10:00:00Z"
+           },
+           %{
+             "resource_key" => "disk:/expired",
+             "resource_label" => "Expired projection",
+             "status" => "projected",
+             "forecasted_at" => "2026-06-13T08:00:00Z",
+             "projected_exhaustion_at" => "2026-06-10T10:00:00Z"
+           },
            %{
              "forecasted_at" => "2026-06-13T09:30:00Z",
              "resource_id" => "dev-1",
@@ -163,15 +180,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
              "metric_name" => "cpu.usage_percent",
              "status" => "skipped",
              "skip_reason" => "trend_not_significant"
-           }
-         ]
-       }}
-    end
-
-    def query("in:capacity_forecasts status:projected" <> _rest, _opts) do
-      {:ok,
-       %{
-         "results" => [
+           },
            %{
              "forecasted_at" => "2026-06-13T09:00:00Z",
              "resource_key" => "interface:edge-rtr-1:wan",
@@ -230,7 +239,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
     # show each resource once (its newest run) and order by exhaustion.
     def query("in:capacity_forecasts status:skipped" <> _rest, _opts), do: {:ok, %{"results" => []}}
 
-    def query("in:capacity_forecasts status:projected" <> _rest, _opts) do
+    def query("in:capacity_forecasts time:" <> _rest, _opts) do
       disk = %{
         "resource_id" => "dev-1",
         "resource_key" => "disk:/",
@@ -277,6 +286,8 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
   defmodule SRQLStubNoSkips do
     @moduledoc false
 
+    def query("in:capacity_forecasts time:" <> _rest, _opts), do: {:ok, %{"results" => []}}
+
     def query("in:capacity_forecasts status:skipped" <> _rest = query, _opts) do
       ServiceRadarWebNGWeb.ObservabilityHealthLiveTest.notify_skipped_query(query)
       {:ok, %{"results" => []}}
@@ -293,7 +304,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
       {:ok, %{"results" => []}}
     end
 
-    def query("in:capacity_forecasts status:projected" <> _rest, _opts) do
+    def query("in:capacity_forecasts time:" <> _rest, _opts) do
       results =
         Enum.map(1..5, fn index ->
           %{

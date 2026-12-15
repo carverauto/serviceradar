@@ -99,8 +99,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityDataDBTest do
 
     assert data.status == :ok
     assert data.anomaly_filter == %{field: "service_radar_device_uid", label: "device", value: "router-1"}
-    assert data.anomaly_query =~ "finding_rollup:health"
-    assert data.anomaly_query =~ ~s|service_radar_device_uid:"router-1"|
+    assert data.anomaly_query =~ "in:anomaly_episodes"
+    assert data.anomaly_query =~ ~s|device_uid:"router-1"|
 
     assert [row] = data.anomaly_rows
 
@@ -163,7 +163,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityDataDBTest do
       last_transition: "clear",
       last_payload: %{
         "finding_title" => "Interface packet-rate anomaly",
-        "reason" => "breach confirmed after 5/5 consecutive anomalous slots"
+        "opening_reason" => "breach confirmed after 5/5 consecutive anomalous slots"
       }
     )
 

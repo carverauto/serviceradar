@@ -13,7 +13,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
 
   @metric_classes ~w(cpu memory disk interface snmp other)
   @anomaly_page_limit 5
-  @capacity_limit 12
+  @capacity_limit 100
   @query_timeout_ms 5_000
   @episode_cursor_prefix "offset:"
 
@@ -166,9 +166,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
           rows =
             rows
             |> Enum.filter(&is_map/1)
+            |> maybe_dedupe_rows(Keyword.get(opts, :dedupe_by))
             |> Enum.map(project_fun)
             |> Enum.reject(&is_nil/1)
-            |> maybe_dedupe_rows(Keyword.get(opts, :dedupe_by))
 
           result = %{
             rows: rows,
@@ -471,29 +471,45 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     end
   end
 
-  defp anomaly_episode_drilldown_query(%{field: field, value: value}, opts) do
+  defp anomaly_episode_drilldown_query(%{value: value}, opts) do
+    severity = episode_severity_id(Keyword.get(opts, :severity))
+    status = Keyword.get(opts, :status)
+
+    sort =
+      case Keyword.get(opts, :sort) do
+        "oldest" -> "opened_at:asc"
+        "severity" -> "peak_severity_id:desc"
+        _ -> "last_seen_at:desc"
+      end
+
     [
-      "in:events",
-      "finding_rollup:health",
-      ~s|#{field}:"#{QueryData.escape_value(value)}"|,
-      "time:last_7d",
-      anomaly_severity_token(Keyword.get(opts, :severity)),
-      anomaly_status_token(Keyword.get(opts, :status)),
-      anomaly_sort_token(Keyword.get(opts, :sort)),
+      "in:anomaly_episodes",
+      ~s|device_uid:"#{QueryData.escape_value(value)}"|,
+      if(severity, do: "peak_severity_id:#{severity}"),
+      if(status in ["open", "cleared"], do: "status:#{status}"),
+      "sort:#{sort}",
       "limit:50"
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
   end
 
+  # Read evidence only for the episode a user opens, never during disconnected mount.
+  def detail("anomaly", %{"episode_uid" => uid} = row, scope) when is_binary(uid) do
+    transitions = AnomalyEpisode.transitions(uid, scope)
+    opening = Enum.find(transitions, &(&1.transition == "open"))
+    reason = opening && (opening.reason || get_in(opening, [:evidence, "reason"]))
+    row = if reason, do: Map.put(row, "opening_reason", reason), else: row
+    %{kind: "anomaly", row: row, transitions: transitions}
+  end
+
+  def detail(kind, row, _scope), do: %{kind: kind, row: row}
+
   defp capacity_query(%{field: field, value: value}) do
     Enum.join(
       [
         "in:capacity_forecasts",
-        # The worker/DB only ever persist status projected|skipped (DB CHECK);
-        # at_risk/exhaustion_projected never occur as row statuses.
-        "status:projected",
-        "has_exhaustion:true",
+        # Include skips so a newer decision can supersede an old projection.
         ~s|#{field}:"#{QueryData.escape_value(value)}"|,
         "time:last_24h",
         "sort:forecasted_at:desc",
@@ -529,7 +545,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     metric_class = episode_value(episode, :metric_class)
     detector = episode_value(episode, :detector)
     clear_reason = episode_value(episode, :clear_reason)
-    opening_reason = reason(payload)
+    latest_reason = reason(payload)
+
+    opening_reason =
+      lifecycle_reason(payload, "opening_reason") ||
+        if(episode_value(episode, :last_transition) == "open", do: latest_reason)
 
     anomaly =
       Map.merge(
@@ -538,7 +558,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
           "state" => episode_state(status),
           "status" => status,
           "score" => episode_value(episode, :peak_score),
-          "reason" => episode_reason(status, opening_reason, clear_reason),
+          "reason" => episode_reason(status, latest_reason, clear_reason),
           "opening_reason" => opening_reason,
           "resolution_reason" => clear_reason,
           "episode_started_at_unix_nano" => unix_nano(opened_at),
@@ -572,11 +592,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
       "episode_started_at_unix_nano" => unix_nano(opened_at),
       "episode_ended_at_unix_nano" => unix_nano(cleared_at),
       "observed_at_unix_nano" => unix_nano(last_seen_at),
+      "detector" => detector,
+      "metric_value" => anomaly["sample_value"] || anomaly["value"],
       "occurrence_count" => episode_value(episode, :occurrence_count),
       "reopen_count" => episode_value(episode, :reopen_count),
       "producer_version" => episode_value(episode, :producer_version),
       "last_transition" => episode_value(episode, :last_transition),
-      "reason" => episode_reason(status, opening_reason, clear_reason),
+      "reason" => episode_reason(status, latest_reason, clear_reason),
       "opening_reason" => opening_reason,
       "resolution_reason" => clear_reason,
       "anomaly" => anomaly,
@@ -593,7 +615,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
           "state" => episode_state(status),
           "status" => status,
           "score" => episode_value(episode, :peak_score),
-          "reason" => episode_reason(status, opening_reason, clear_reason),
+          "reason" => episode_reason(status, latest_reason, clear_reason),
           "opening_reason" => opening_reason,
           "resolution_reason" => clear_reason,
           "episode_started_at_unix_nano" => unix_nano(opened_at),
@@ -712,6 +734,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
         "episode_peak_at_unix_nano" => detection_value(row, "episode_peak_at_unix_nano"),
         "observed_at_unix_nano" => detection_value(row, "observed_at_unix_nano"),
         "signals" => detection_value(row, "signals"),
+        "detector" => map_value(row, "detector"),
+        "last_transition" => map_value(row, "last_transition"),
+        "detector_method" => detection_value(row, "detector_method"),
+        "drift_level" => detection_value(row, "drift_level"),
+        "drift_target" => detection_value(row, "drift_target"),
+        "drift_scale" => detection_value(row, "drift_scale"),
+        "drift_shift_sigma" => detection_value(row, "drift_shift_sigma"),
+        "drift_direction" => detection_value(row, "drift_direction"),
+        "update_reason" => detection_value(row, "update_reason"),
+        "cusum_pos" => detection_value(row, "cusum_pos"),
+        "cusum_neg" => detection_value(row, "cusum_neg"),
         "anomaly_disposition" => anomaly_disposition(row)
       }
       |> reject_nil_values()
@@ -822,6 +855,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
         "metric_class" => map_value(row, "metric_class"),
         "value_unit" => unit,
         "status" => map_value(row, "status"),
+        "skip_reason" => map_value(row, "skip_reason"),
+        "slope_per_second" => map_value(row, "slope_per_second"),
         "model" => map_value(row, "model"),
         "sample_count" => map_value(row, "sample_count"),
         "horizon_seconds" => map_value(row, "horizon_seconds"),
@@ -844,10 +879,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     projected_exhaustion_at = row |> map_value("projected_exhaustion_at") |> datetime_value()
     horizon_ends_at = row |> map_value("horizon_ends_at") |> datetime_value()
 
+    forecasted_at = row |> map_value("forecasted_at") |> datetime_value()
+
     status in ["projected", "at_risk", "exhaustion_projected"] and
       match?(%DateTime{}, projected_exhaustion_at) and
-      match?(%DateTime{}, horizon_ends_at) and
-      DateTime.after?(projected_exhaustion_at, horizon_ends_at)
+      ((match?(%DateTime{}, horizon_ends_at) and DateTime.after?(projected_exhaustion_at, horizon_ends_at)) or
+         (match?(%DateTime{}, forecasted_at) and DateTime.before?(projected_exhaustion_at, forecasted_at)))
   end
 
   defp finding_title(row) do
@@ -1224,6 +1261,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
 
   defp anomaly_status(rows) do
     cond do
+      Enum.all?(rows, &(status_value(&1) in ["cleared", "stale_closed"])) ->
+        "cleared"
+
       Enum.any?(rows, &(status_value(&1) == "suppressed")) ->
         "suppressed"
 

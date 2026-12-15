@@ -517,7 +517,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityDataTest do
     assert data.capacity_filter == %{field: "resource_id", label: "device", value: "router-1"}
     assert data.anomaly_query =~ ~s|service_radar_device_uid:"router-1"|
     assert data.capacity_query =~ ~s|resource_id:"router-1"|
-    assert data.capacity_query =~ "status:projected"
+    refute data.capacity_query =~ "status:projected"
     refute data.capacity_query =~ "at_risk"
     refute data.capacity_query =~ "exhaustion_projected"
     refute data.capacity_query =~ "resource_key:"
@@ -909,7 +909,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityDataTest do
     assert Enum.any?(
              queries,
              &(String.contains?(&1, "in:capacity_forecasts") and
-                 String.contains?(&1, "time:last_24h") and String.contains?(&1, "limit:12"))
+                 String.contains?(&1, "time:last_24h") and String.contains?(&1, "limit:100"))
            )
   end
 
@@ -948,7 +948,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityDataTest do
         last_transition: "clear",
         last_payload: %{
           "finding_title" => "Interface packet-rate anomaly",
-          "reason" => "breach confirmed after 5/5 consecutive anomalous slots"
+          "opening_reason" => "breach confirmed after 5/5 consecutive anomalous slots"
         }
       })
 
@@ -957,6 +957,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityDataTest do
     assert row["reason"] == "anomaly cleared: flap merged"
     assert row["resolution_reason"] == "anomaly cleared: flap merged"
     assert row["opening_reason"] == "breach confirmed after 5/5 consecutive anomalous slots"
+  end
+
+  test "a clear is never projected as the original trigger and drift evidence survives projection" do
+    episode = %{
+      "episode_uid" => "episode-example",
+      "status" => "cleared",
+      "device_uid" => "edge.example.test",
+      "metric_name" => "ifInOctets",
+      "metric_class" => "snmp",
+      "last_transition" => "clear",
+      "clear_reason" => "recovered",
+      "last_payload" => %{
+        "message" => "anomaly cleared: recovered",
+        "anomaly" => %{
+          "detector_method" => "cusum_drift",
+          "drift_level" => 600.0,
+          "drift_target" => 200.0,
+          "drift_scale" => 50.0,
+          "sample_value" => 300.0,
+          "update_reason" => "still open"
+        }
+      }
+    }
+
+    source = fn _, _, _, _ -> {:ok, %{rows: [episode]}} end
+    data = AnomalyCapacityData.load(FakeSRQL, %{device_uid: "edge.example.test"}, nil, anomaly_source: source)
+    assert [row] = data.anomaly_rows
+    refute row["opening_reason"]
+    assert row["drift_target"] == 200.0
+    assert row["drift_level"] == 600.0
+    assert row["metric_value"] == 300.0
   end
 
   test "runs anomaly and capacity queries concurrently" do
