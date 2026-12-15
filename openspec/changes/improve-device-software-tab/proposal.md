@@ -24,5 +24,6 @@ whether the host is fine and which packages to update.
 ## Impact
 
 - Affected specs: device-inventory
-- Affected code: `ServiceRadar.Inventory.DeviceSoftware`, the `software_*`
-  modules under `device_live`
+- Affected code: `ServiceRadar.Inventory.DeviceSoftware`,
+  `ServiceRadar.Inventory.PackageVersion`, the `software_*` modules under
+  `device_live`

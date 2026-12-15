@@ -219,15 +219,18 @@ limits the answer follows as a short note. Below it:
 | Installed packages | All packages. Search by name, filter by source, or show only packages with known vulnerabilities. |
 | Technical details | The last scan, where the packages come from, stored files, and questions to the agents of this and other hosts. |
 
-In the package list, "Not checked" marks a package that the service could not
-judge. An empty cell means that the package was checked and nothing is known. The
-column and its filter are left out while there are no results for the host.
+In the package list, "Not checked" marks a package that the service has not
+checked yet or could not judge. An empty cell means that the package was checked
+and nothing is known. The column and its filter are left out while there are no
+results for the host.
 
 For dpkg and rpm packages the version to update to is the highest fixed version,
-compared as dpkg and rpm compare versions. For other package managers every
-fixed version is named. Open a package row to see its vulnerabilities. An actively exploited vulnerability
-that no update fixes is not counted for a package to update; a note below the
-first sentence counts these. Lists show 20 rows a page.
+compared as dpkg and rpm compare versions. For other package managers, or when
+the fixed versions cannot be compared or none is higher than every other, every
+fixed version is named. Open a package row to see its vulnerabilities. An
+actively exploited vulnerability that no update fixes is not counted for a
+package to update; a note below the first sentence counts these. Lists show 20
+rows a page.
 
 **Scan now** needs the permission `endpoint_inventory.force_fresh_scan`. Asking
 agents needs `endpoint_inventory.query`.
