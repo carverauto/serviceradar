@@ -507,6 +507,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/workload_identity_test.exs": 1,
     "test/serviceradar/nats/managed_certificate_account_write_test.exs": 1,
     "test/serviceradar/vulnerability_service/check_run_db_test.exs": 1,
+    "test/serviceradar/vulnerability_service/host_results_db_test.exs": 1,
     "test/serviceradar/vulnerability_service/settings_db_test.exs": 1,
 }
 
