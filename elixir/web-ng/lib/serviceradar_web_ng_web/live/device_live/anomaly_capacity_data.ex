@@ -157,6 +157,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
       anomaly_task =
         Task.Supervisor.async_nolink(ServiceRadarWebNG.TaskSupervisor, fn ->
           load_anomaly_first(srql_module, anomaly_candidates, scope,
+            identity: identity,
             cursor: Keyword.get(opts, :anomaly_cursor),
             limit: @anomaly_page_limit,
             severity: Keyword.get(opts, :anomaly_severity),
@@ -317,8 +318,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
       Application.get_env(:serviceradar_web_ng, :anomaly_capacity_anomaly_source, :ash)
   end
 
-  defp load_anomaly_source(:ash, _srql_module, candidate, scope, opts) do
-    load_anomaly_episode_rows(candidate, scope, opts)
+  defp load_anomaly_source(:ash, srql, candidate, scope, opts) do
+    binding = verified_host(srql, opts[:identity], scope)
+    load_anomaly_episode_rows(candidate, scope, opts, binding)
   end
 
   defp load_anomaly_source(:legacy_srql, srql_module, candidate, scope, opts) do
@@ -491,14 +493,42 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
   defp anomaly_sort_token("oldest"), do: "sort:time:asc"
   defp anomaly_sort_token(_), do: "sort:time:desc"
 
-  defp load_anomaly_episode_rows(%{value: device_uid} = candidate, scope, opts) do
+  # Older agents key sysmon episodes by host. Require a unique inventory match
+  # and the reporting agent on the episode before including it in the same page.
+  defp verified_host(srql, %{device_uid: "sr:" <> _ = uid, host_id: host, agent_id: agent}, scope)
+       when is_binary(host) and host != "" and is_binary(agent) and agent != "" do
+    query = ~s|in:devices hostname:"#{QueryData.escape_value(host)}" agent_id:"#{QueryData.escape_value(agent)}" limit:2|
+
+    case srql.query(query, %{scope: scope, limit: 2}) do
+      {:ok, %{"results" => [%{"uid" => ^uid}]}} -> {host, agent}
+      _ -> nil
+    end
+  end
+
+  defp verified_host(_, _, _), do: nil
+
+  defp filter_device(query, uid, nil), do: AshQuery.filter(query, expr(device_uid == ^uid))
+
+  defp filter_device(query, uid, {host, agent}) do
+    AshQuery.filter(
+      query,
+      expr(
+        device_uid == ^uid or
+          (device_uid == ^host and metric_class in ["sysmon.cpu", "sysmon.disk", "sysmon.memory", "sysmon.network"] and
+             get_path(last_payload, ["source_identity", "agent_id"]) == ^agent and
+             get_path(last_payload, ["source_identity", "host_id"]) == ^host)
+      )
+    )
+  end
+
+  defp load_anomaly_episode_rows(%{value: device_uid} = candidate, scope, opts, binding) do
     limit = Keyword.get(opts, :limit, @anomaly_page_limit)
     offset = episode_cursor_offset(Keyword.get(opts, :cursor))
 
     query =
       AnomalyEpisode
       |> AshQuery.for_read(:read, %{}, scope: scope)
-      |> AshQuery.filter(expr(device_uid == ^device_uid))
+      |> filter_device(device_uid, binding)
       |> maybe_filter_episode_status(Keyword.get(opts, :status))
       |> maybe_filter_episode_severity(Keyword.get(opts, :severity))
       |> sort_episode_query(Keyword.get(opts, :sort))
@@ -512,7 +542,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
         {:ok,
          %{
            rows: Enum.map(page_rows, &project_episode/1),
-           query: anomaly_episode_drilldown_query(candidate, opts),
+           query: episode_page_query(page_rows, candidate, opts, binding),
            pagination: episode_pagination(offset, limit, has_next?)
          }}
 
@@ -581,7 +611,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     end
   end
 
-  defp anomaly_episode_drilldown_query(%{value: value}, opts) do
+  # SRQL cannot scope a hostname by the agent inside last_payload. Link only
+  # to the verified episodes on this page when the device has a host alias.
+  defp episode_page_query([_ | _] = rows, candidate, opts, {_, _}) do
+    ids = Enum.map_join(rows, ",", fn row -> ~s|"#{QueryData.escape_value(row.episode_uid)}"| end)
+    anomaly_episode_drilldown_query(candidate, opts, "episode_uid:(#{ids})")
+  end
+
+  defp episode_page_query(_, candidate, opts, _), do: anomaly_episode_drilldown_query(candidate, opts)
+
+  defp anomaly_episode_drilldown_query(candidate, opts, filter \\ nil)
+
+  defp anomaly_episode_drilldown_query(%{value: value}, opts, filter) do
     severity = episode_severity_id(Keyword.get(opts, :severity))
     status = Keyword.get(opts, :status)
 
@@ -594,7 +635,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
 
     [
       "in:anomaly_episodes",
-      ~s|device_uid:"#{QueryData.escape_value(value)}"|,
+      filter || ~s|device_uid:"#{QueryData.escape_value(value)}"|,
       if(severity, do: "peak_severity_id:#{severity}"),
       if(status in ["open", "cleared"], do: "status:#{status}"),
       "sort:#{sort}",
@@ -681,6 +722,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
       "id" => episode_value(episode, :episode_uid),
       "episode_uid" => episode_value(episode, :episode_uid),
       "finding_uid" => episode_value(episode, :finding_uid),
+      "source_identity" => payload["source_identity"],
       "source_device_uid" => episode_value(episode, :device_uid),
       "device_label" => episode_value(episode, :device_uid),
       "time" => iso8601(last_seen_at),
@@ -828,6 +870,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
         "interface_uid" => interface_uid(row),
         "if_index" => if_index(row),
         "device_label" => device_label(row),
+        "source_identity" => row["source_identity"],
         "source_device_uid" => map_value(row, "source_device_uid"),
         "severity" => map_value(row, "severity"),
         "effective_severity" => effective_severity(row),
@@ -1523,6 +1566,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     value
     |> normalize_text()
     |> case do
+      "sysmon.cpu" -> "cpu"
+      "sysmon.memory" -> "memory"
+      "sysmon.disk" -> "disk"
+      "sysmon.network" -> "interface"
       "memory_metrics" -> "memory"
       "cpu_metrics" -> "cpu"
       "disk_metrics" -> "disk"

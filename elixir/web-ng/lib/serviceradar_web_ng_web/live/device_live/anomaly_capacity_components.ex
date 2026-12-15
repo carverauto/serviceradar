@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadarWebNGWeb.AnomalySeriesKey
+  alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
 
   @detail_chart_focus_side_seconds 2 * 60 * 60
 
@@ -54,7 +55,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
               size="xs"
               variant="neutral"
             >
-              Open findings
+              {if String.contains?(@overview.anomaly_query, "episode_uid:("),
+                do: "Open this page of findings",
+                else: "Open findings"}
             </.ui_button>
             <.ui_button navigate="/observability/health" size="xs" variant="ghost">
               Fleet health
@@ -213,7 +216,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
                       </div>
                       <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-sr-muted">
                         <span
-                          :if={!traffic_name(row["metric_name"])}
+                          :if={!measurement_label(row)}
                           title={finding_identity_title(row)}
                         >
                           {finding_metric_name(row) || metric_class_label(row)}
@@ -1223,6 +1226,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp detail_chart_sections(_detail, _sections), do: []
 
+  defp detail_metric_section_key(%{"source_identity" => %{"metric_class" => "sysmon." <> _, "tags" => tags}})
+       when is_map(tags), do: "host-measurement"
+
   defp detail_metric_section_key(row) do
     text =
       [
@@ -1726,10 +1732,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   def traffic_name("ifInOctets"), do: "inbound traffic"
   def traffic_name(_), do: nil
 
+  defp measurement_label(%{
+         "source_identity" => %{"metric_class" => "sysmon." <> _, "tags" => tags},
+         "metric_name" => name
+       })
+       when is_map(tags) and is_binary(name) do
+    AnomalyMetricQueries.measurement_name(%{metric_name: name, tags: tags, interface_label: tags["interface"]})
+  end
+
+  defp measurement_label(row), do: traffic_name(row["metric_name"])
+
   defp finding_title(%{"episode_uid" => _, "metric_name" => metric, "detector" => detector} = row) do
     state = if resolved_anomaly?(row), do: "Resolved", else: "Open"
 
-    case {traffic_name(metric), detector} do
+    case {measurement_label(row), detector} do
       {nil, _} -> "#{state} · #{metric} · #{String.replace(detector, "_", " ")}"
       {name, "drift"} -> "#{state} · Sustained change in #{name}"
       {name, _} -> "#{state} · Unusual #{name}"
@@ -2174,6 +2190,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     cond do
       present?(explicit) -> to_string(explicit)
       String.contains?(metric, "percent") or String.contains?(metric, "_pct") -> "%"
+      String.starts_with?(metric, "network.bytes_") -> "B/s"
+      String.starts_with?(metric, "network.packets_") -> "packets/s"
       String.ends_with?(metric, "octets") -> "B/s"
       String.ends_with?(metric, "pkts") -> "packets/s"
       String.contains?(metric, "bytes") -> "bytes"
@@ -2196,12 +2214,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   end
 
   defp detail_title(%{kind: "anomaly", row: %{"status" => "stale_closed"} = row}, _, _) do
-    "Updates stopped · #{traffic_name(row["metric_name"]) || finding_metric_name(row)}"
+    "Updates stopped · #{measurement_label(row) || finding_metric_name(row)}"
   end
 
   defp detail_title(%{kind: "anomaly", row: row}, _device_uid, _device_display_name) do
     if resolved_anomaly?(row) do
-      "Resolved: #{traffic_name(row["metric_name"]) || finding_metric_name(row) || metric_class_label(row) || "anomaly episode"}"
+      "Resolved: #{measurement_label(row) || finding_metric_name(row) || metric_class_label(row) || "anomaly episode"}"
     else
       finding_title(row)
     end

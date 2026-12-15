@@ -10,7 +10,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   alias ServiceRadar.Observability.StatefulAlertRule
   alias ServiceRadarWebNG.Observability.SignalDisplay
   alias ServiceRadarWebNGWeb.AnomalySeriesKey
-  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
   alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
@@ -19,7 +18,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
   require Ash.Query
-  require Logger
 
   # Side stream only — must not drive the main Observability events list limit.
   @stream_page_size 10
@@ -106,7 +104,12 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         socket
         |> assign(:anomaly_metrics_loading, true)
         |> start_async(:anomaly_metrics, fn ->
-          load_anomaly_metric_panels(anomaly_context, event, scope)
+          AnomalyMetricQueries.load(
+            srql_module(),
+            anomaly_context,
+            anomaly_metric_time_range(anomaly_context, event),
+            scope
+          )
         end)
       else
         socket
@@ -1330,117 +1333,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp anomaly_metrics_loadable?(_), do: false
 
-  defp load_anomaly_metric_panels(ctx, event, scope) when is_map(ctx) do
-    case AnomalyMetricQueries.queries(ctx, anomaly_metric_time_range(ctx, event)) do
-      [query] -> query_anomaly_metric_panels(query, scope, ctx)
-      [] -> {:ok, []}
-    end
-  rescue
-    error ->
-      Logger.warning("anomaly metric panel load crashed: #{Exception.message(error)}")
-      {:error, "Could not load the measurement history."}
-  end
-
-  defp query_anomaly_metric_panels(query, scope, ctx) do
-    limit = if AnomalyMetricQueries.kind(ctx) == :gauge, do: 5000, else: 500
-
-    case srql_module().query(query, %{scope: scope, limit: limit}) do
-      {:ok, %{"results" => rows}} when is_list(rows) ->
-        {:ok, metric_panel(rows, ctx)}
-
-      {:error, reason} ->
-        Logger.warning("Anomaly measurement query failed: #{format_error(reason)}")
-        {:error, "Could not load the measurement history."}
-
-      _ ->
-        {:error, "Unexpected response while loading measurements."}
-    end
-  end
-
-  defp metric_panel(rows, ctx) do
-    points =
-      for %{"timestamp" => stamp, "value" => value} <- rows,
-          is_binary(stamp),
-          is_number(value),
-          %DateTime{} = time <- [parse_datetime(stamp)],
-          do: {time, value * 1.0}
-
-    keys = rows |> Enum.map(&{&1["series_key"], &1["unit"]}) |> Enum.uniq()
-
-    if length(points) >= 2 and length(keys) == 1 do
-      {unit, suffix} = measurement_unit(ctx, hd(rows)["unit"])
-      label = measurement_name(ctx) <> suffix
-
-      assigns = %{
-        series_points: [{label, Enum.sort_by(points, &elem(&1, 0), DateTime)}],
-        spec: %{series_units: %{label => unit}},
-        chart_mode: :single,
-        rate_mode: :none
-      }
-
-      [%{title: label, plugin: Timeseries, assigns: assigns}]
-    else
-      []
-    end
-  end
-
-  defp measurement_unit(ctx, unit) do
-    name = ctx.metric_name
-
-    cond do
-      AnomalyMetricQueries.kind(ctx) == :rate ->
-        if String.ends_with?(name, "Octets") or String.starts_with?(name, "network.bytes"),
-          do: {:bytes_per_sec, ""},
-          else: {:count_per_sec, ""}
-
-      unit in ["%", "percent"] or String.ends_with?(name, "percent") ->
-        {:percent, ""}
-
-      unit == "Hz" or String.ends_with?(name, "_hz") ->
-        {:hz, ""}
-
-      unit in ["By", "bytes"] ->
-        {:bytes, ""}
-
-      is_binary(unit) and unit != "" ->
-        {:number, " (#{unit})"}
-
-      true ->
-        {:number, ""}
-    end
-  end
-
-  defp measurement_name(ctx) do
-    tags = ctx[:tags] || %{}
-
-    detail =
-      first_present([
-        tags["mount_point"],
-        tags["sensor_name"],
-        tags["sensor"],
-        tags["sensor_id"],
-        ctx[:interface_label],
-        if(tags["core_id"], do: "Core #{tags["core_id"]}")
-      ])
-
-    [metric_label(ctx[:metric_name]), detail] |> Enum.reject(&is_nil/1) |> Enum.join(" · ")
-  end
-
-  defp metric_label("cpu.usage_percent"), do: "CPU usage"
-  defp metric_label("cpu.frequency_hz"), do: "CPU frequency"
-  defp metric_label("memory.used_percent"), do: "Memory usage"
-  defp metric_label("disk.used_percent"), do: "Disk usage"
-  defp metric_label(name) when name in ~w(network.bytes_sent ifOutOctets ifHCOutOctets), do: "Outbound traffic"
-  defp metric_label(name) when name in ~w(network.bytes_recv ifInOctets ifHCInOctets), do: "Inbound traffic"
-  defp metric_label(name) when name in ~w(network.packets_sent ifOutUcastPkts ifHCOutUcastPkts), do: "Outbound packets"
-  defp metric_label(name) when name in ~w(network.packets_recv ifInUcastPkts ifHCInUcastPkts), do: "Inbound packets"
-  defp metric_label("temperature"), do: "Temperature"
-  defp metric_label("humidity"), do: "Humidity"
-  defp metric_label("voltage"), do: "Voltage"
-  defp metric_label("fan_speed"), do: "Fan speed"
-  defp metric_label("power"), do: "Power"
-  defp metric_label(metric), do: metric
-
   defp recent_average(finding) do
     Enum.find_value(List.wrap(finding["signals"]), fn
       %{"name" => "rolling", "ready" => true, "mean" => mean} when is_number(mean) -> mean
@@ -1450,7 +1342,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp event_value(value, ctx) do
     unit =
-      case measurement_unit(ctx, nil) do
+      case AnomalyMetricQueries.measurement_unit(ctx, nil) do
         {:bytes_per_sec, _} -> "B/s"
         {:count_per_sec, _} -> if String.contains?(ctx.metric_name, ["Pkts", "packets"]), do: "packets/s", else: "/s"
         {:hz, _} -> "Hz"
@@ -1495,7 +1387,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
           timestamp: dt,
           label: "Event recorded",
           severity: Map.get(event, "severity") || Map.get(event, "severity_id"),
-          series: metric_label(metric_name) || series_key,
+          series: AnomalyMetricQueries.metric_label(metric_name) || series_key,
           series_key: series_key,
           metric_name: metric_name,
           before_seconds: @anomaly_chart_side_seconds,
@@ -1637,7 +1529,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       </div>
 
       <p :if={@ctx[:metric_name]} class="px-5 py-2 text-sm">
-        <strong>{measurement_name(@ctx)}</strong>
+        <strong>{AnomalyMetricQueries.measurement_name(@ctx)}</strong>
         <span :if={is_number(@finding["sample_value"])}>
           · At this check {event_value(@finding["sample_value"], @ctx)}
           <span :if={is_number(recent_average(@finding))}>

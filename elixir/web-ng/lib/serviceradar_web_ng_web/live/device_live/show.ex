@@ -33,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.VirtualizationData
+  alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.MetricWindowComponents
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
   alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
@@ -2128,7 +2129,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
          %DateTime{} = latest <- detail_center_time(row),
          true <- DateTime.diff(latest, opened) > @detail_half_window_seconds do
       opening = Enum.find(Map.get(detail, :transitions, []), &(&1.transition == "open"))
-      fields = ~w(metric_name metric_class if_index series_key interface_uid detector window_started_at)
+      fields = ~w(source_identity metric_name metric_class if_index series_key interface_uid detector window_started_at)
       evidence = if opening, do: opening.evidence || %{}, else: %{}
       row = evidence |> Map.merge(Map.take(row, fields)) |> Map.put("time", DateTime.to_iso8601(opened))
       %{kind: "anomaly", row: row}
@@ -2142,6 +2143,36 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   defp detail_sections(socket, %{kind: "capacity", row: %{"metric_class" => class} = row})
        when class in ["disk", "cpu", "memory"] do
     AnomalyCapacityData.forecast_history(srql_module(), row, socket.assigns.current_scope)
+  end
+
+  defp detail_sections(socket, %{
+         row: %{"source_identity" => %{"metric_class" => "sysmon." <> _ = class, "tags" => tags}} = row
+       })
+       when is_map(tags) do
+    ctx = %{
+      device_uid: socket.assigns.device_uid,
+      metric_name: row["metric_name"],
+      metric_class: class,
+      tags: tags,
+      if_index: row["if_index"],
+      snmp?: false,
+      interface_label: tags["interface"]
+    }
+
+    with range when is_binary(range) <- detail_time_range(row),
+         {:ok, [panel]} <- AnomalyMetricQueries.load(srql_module(), ctx, range, socket.assigns.current_scope) do
+      [
+        %{
+          key: "host-measurement",
+          title: panel.title,
+          subtitle: detail_window_label(row),
+          subtitle_time: detail_center_time(row),
+          panels: [Map.put(panel, :id, "measurement")]
+        }
+      ]
+    else
+      _ -> []
+    end
   end
 
   defp detail_sections(socket, %{row: %{} = row} = detail) do
