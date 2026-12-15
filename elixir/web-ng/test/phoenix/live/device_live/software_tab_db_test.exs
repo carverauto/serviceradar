@@ -420,6 +420,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
       |> elem(1)
       |> hd()
 
+    # The check is of the package set of the scan.
+    {1, _rows} =
+      Repo.update_all(
+        from(row in "endpoint_inventory_scans", where: row.id == type(^scan.id, :binary_id)),
+        [set: [package_set_ref: set.id]],
+        prefix: "platform"
+      )
+
     check = Ecto.UUID.bingenerate()
 
     insert!(
