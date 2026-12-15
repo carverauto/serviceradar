@@ -96,17 +96,31 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
     end
   end
 
-  test "episode and transition queries require event access and translate through MCP" do
-    reader = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.events.view"])}}}
-    denied = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.metrics.view"])}}}
+  test "episode, event trigger, and alert trigger queries enforce RBAC and translate through MCP" do
+    events_reader = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.events.view"])}}}
+    alerts_reader = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.alerts.view"])}}}
+    metrics_only = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.metrics.view"])}}}
 
     for query <- [
           "in:anomaly_episodes detector:drift status:open sort:last_seen_at:desc limit:5",
-          "in:anomaly_transitions episode_uid:example-episode sort:observed_at:asc limit:5"
+          "in:anomaly_transitions episode_uid:example-episode sort:observed_at:asc limit:5",
+          ~s(in:events episode_uid:"example-episode" time:last_7d limit:5),
+          ~s(in:events source_event_id:"00000000-0000-4000-8000-000000000001" time:last_7d limit:5)
         ] do
       input = %{arguments: %{query: query}}
-      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, denied)
-      assert {:ok, %{"pagination" => %{"limit" => 5}}} = Runner.execute_srql(input, reader)
+      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, metrics_only)
+      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, alerts_reader)
+      assert {:ok, %{"pagination" => %{"limit" => 5}}} = Runner.execute_srql(input, events_reader)
+    end
+
+    for query <- [
+          ~s|in:alerts event_id:"00000000-0000-4000-8000-000000000002" time:last_7d limit:5|,
+          ~s|in:alerts event_id:"00000000-0000-4000-8000-000000000002" stats:count() as n by severity limit:5|
+        ] do
+      input = %{arguments: %{query: query}}
+      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, metrics_only)
+      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, events_reader)
+      assert {:ok, %{"pagination" => %{"limit" => 5}}} = Runner.execute_srql(input, alerts_reader)
     end
   end
 

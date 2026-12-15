@@ -911,6 +911,13 @@ const EVENT_DEVICE_UID_EXACT_PATHS: &[EventPath] = &[
     ("unmapped", &["source_device_uid"]),
     ("device", &["uid"]),
 ];
+const EVENT_SOURCE_EVENT_ID_PATHS: &[EventPath] = &[
+    ("unmapped", &["source_event_id"]),
+    (
+        "metadata",
+        &["serviceradar", "diagnostics", "source", "source_event_id"],
+    ),
+];
 const EVENT_SERVICE_RADAR_DEVICE_UID_PATHS: &[EventPath] =
     &[("metadata", &["service_radar", "device_uid"])];
 const EVENT_AGENT_ID_PATHS: &[EventPath] = &[
@@ -993,6 +1000,24 @@ fn event_exact_filter_sql(filter: &Filter, paths: &[EventPath], label: &str) -> 
         .map(|value| event_paths_equal(paths, value))
         .collect::<Result<Vec<_>>>()?;
     Ok(any_of(clauses, negate))
+}
+
+fn optional_event_exact_filter_sql(
+    filter: &Filter,
+    paths: &[EventPath],
+    label: &str,
+) -> Result<String> {
+    let (values, negate) = exact_values(filter, label)?;
+    let clauses = values
+        .into_iter()
+        .map(|value| event_paths_equal(paths, value))
+        .collect::<Result<Vec<_>>>()?;
+    let clause = any_of(clauses, false);
+    Ok(if negate {
+        format!("NOT COALESCE({clause}, FALSE)")
+    } else {
+        clause
+    })
 }
 
 /// `source:` / `source_type:` / `addon_id:` name where an event came from, and
@@ -1390,6 +1415,14 @@ fn dataset_filter_sql(dataset: Dataset, filter: &Filter) -> Result<Option<String
         }
         ("events", "device_uid_exact") => {
             event_exact_filter_sql(filter, EVENT_DEVICE_UID_EXACT_PATHS, field)?
+        }
+        ("events", "episode_uid") => optional_event_exact_filter_sql(
+            filter,
+            &[("metadata", &["service_radar", "episode_uid"])],
+            field,
+        )?,
+        ("events", "source_event_id") => {
+            optional_event_exact_filter_sql(filter, EVENT_SOURCE_EVENT_ID_PATHS, field)?
         }
         ("events", "service_radar_device_uid") => {
             event_exact_filter_sql(filter, EVENT_SERVICE_RADAR_DEVICE_UID_PATHS, field)?
@@ -6984,6 +7017,146 @@ AND milliseconds_diff({home}, start_time) > 0)"
             );
             assert!(!sql.contains("unnest"), "{entity}: {sql}");
             assert!(!sql.contains("LIKE"), "{entity}: {sql}");
+        }
+    }
+
+    #[test]
+    fn event_episode_uid_uses_only_the_service_radar_path() {
+        let compiled = translate(
+            &plan("in:events episode_uid:example-episode time:last_1h"),
+            "serviceradar",
+            None,
+        )
+        .unwrap();
+        assert!(compiled.sql.contains("get_json_string(metadata, '$.\"service_radar\".\"episode_uid\"') = 'example-episode'"), "{}", compiled.sql);
+    }
+
+    #[test]
+    fn event_source_event_id_matches_both_fired_event_source_paths() {
+        let compiled = translate(
+            &plan("in:events source_event_id:example-source time:last_1h"),
+            "serviceradar",
+            None,
+        )
+        .unwrap();
+        for path in [
+            "get_json_string(unmapped, '$.\"source_event_id\"') = 'example-source'",
+            "get_json_string(metadata, '$.\"serviceradar\".\"diagnostics\".\"source\".\"source_event_id\"') = 'example-source'",
+        ] {
+            assert!(compiled.sql.contains(path), "{}", compiled.sql);
+        }
+    }
+
+    #[test]
+    fn negated_event_trigger_lookups_keep_events_without_the_key() {
+        for field in ["episode_uid", "source_event_id"] {
+            let compiled = translate(
+                &plan(&format!("in:events !{field}:example-source time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap();
+            assert!(
+                compiled.sql.contains("NOT COALESCE(((get_json_string("),
+                "{}",
+                compiled.sql
+            );
+            assert!(compiled.sql.contains(")), FALSE)"), "{}", compiled.sql);
+        }
+    }
+
+    #[test]
+    fn negated_existing_event_exact_filters_keep_their_semantics() {
+        for field in ["agent_id", "finding_uid", "device_uid_exact"] {
+            let compiled = translate(
+                &plan(&format!("in:events !{field}:example-agent time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap();
+            assert!(
+                compiled.sql.contains("NOT ((get_json_string("),
+                "{}",
+                compiled.sql
+            );
+            assert!(!compiled.sql.contains("NOT COALESCE"), "{}", compiled.sql);
+        }
+    }
+
+    #[test]
+    fn event_trigger_lookups_support_lists_and_counts_and_reject_range_operators() {
+        let first = "00000000-0000-4000-8000-000000000001";
+        let second = "00000000-0000-4000-8000-000000000002";
+
+        for field in ["episode_uid", "source_event_id"] {
+            let err = translate(
+                &plan(&format!("in:events {field}:>example time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("only supports equality and IN/NOT IN comparisons"),
+                "{err}"
+            );
+
+            let literal_pct = translate(
+                &plan(&format!("in:events {field}:%example% time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap();
+            assert!(
+                literal_pct.sql.contains("= '%example%'"),
+                "{}",
+                literal_pct.sql
+            );
+            assert!(!literal_pct.sql.contains("LIKE"), "{}", literal_pct.sql);
+
+            for suffix in ["", " stats:count() as total"] {
+                let in_compiled = translate(
+                    &plan(&format!(
+                        "in:events {field}:({first},{second}) time:last_1h{suffix}"
+                    )),
+                    "serviceradar",
+                    None,
+                )
+                .unwrap();
+                assert!(in_compiled.sql.contains(first), "{}", in_compiled.sql);
+                assert!(in_compiled.sql.contains(second), "{}", in_compiled.sql);
+
+                let not_in_compiled = translate(
+                    &plan(&format!(
+                        "in:events !{field}:({first},{second}) time:last_1h{suffix}"
+                    )),
+                    "serviceradar",
+                    None,
+                )
+                .unwrap();
+                assert!(
+                    not_in_compiled
+                        .sql
+                        .contains("NOT COALESCE(((get_json_string("),
+                    "{}",
+                    not_in_compiled.sql
+                );
+                assert!(
+                    not_in_compiled.sql.contains(")), FALSE)"),
+                    "{}",
+                    not_in_compiled.sql
+                );
+                assert!(
+                    not_in_compiled.sql.contains(first),
+                    "{}",
+                    not_in_compiled.sql
+                );
+                assert!(
+                    not_in_compiled.sql.contains(second),
+                    "{}",
+                    not_in_compiled.sql
+                );
+            }
         }
     }
 
