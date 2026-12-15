@@ -33,6 +33,12 @@ func library(paths ...string) Package {
 	return Package{Name: "example-left-pad", Version: "1.0.0", Manager: "npm", Paths: paths}
 }
 
+func fromSource(p Package, aptSource string) Package {
+	p.Origin = &PackageOrigin{EvidenceVersion: OriginEvidenceVersion, AptSource: aptSource}
+
+	return p
+}
+
 func TestComputePackageSetDeltaAddRemoveChange(t *testing.T) {
 	previous := []Package{
 		pkg("bash", "5.1"),
@@ -40,6 +46,9 @@ func TestComputePackageSetDeltaAddRemoveChange(t *testing.T) {
 		pkg("openssl", "3.0"),
 		pkg("linux-image", "6.1.1"),
 		library("/srv/one"),
+		fromSource(pkg("synth-tools", "1.0"), "deb.example.org/debian/dists/stable/main"),
+		pkg("synth-libs", "2.0"),
+		fromSource(pkg("synth-base", "3.0"), " deb.example.org/debian/dists/stable/main"),
 	}
 	current := []Package{
 		pkg("bash", "5.1"),              // unchanged
@@ -48,6 +57,9 @@ func TestComputePackageSetDeltaAddRemoveChange(t *testing.T) {
 		pkg("linux-image", "6.1.2"),     // installed next to 6.1.1
 		library("/srv/one", "/srv/two"), // also found elsewhere
 		// openssl removed
+		fromSource(pkg("synth-tools", "1.0"), "apt.vendor.example.com/repo/dists/stable/main"), // installed again from elsewhere
+		fromSource(pkg("synth-libs", "2.0"), ""),                                               // evidence collected, and empty
+		fromSource(pkg("synth-base", "3.0"), "deb.example.org/debian/dists/stable/main"),       // the same evidence
 	}
 
 	delta := ComputePackageSetDelta(previous, current, "base", "target")
@@ -63,7 +75,11 @@ func TestComputePackageSetDeltaAddRemoveChange(t *testing.T) {
 	if !reflect.DeepEqual(delta.Removed, removed) {
 		t.Fatalf("removed = %#v, want %#v", delta.Removed, removed)
 	}
-	changed := []Package{library("/srv/one", "/srv/two")}
+	changed := []Package{
+		fromSource(pkg("synth-libs", "2.0"), ""),
+		fromSource(pkg("synth-tools", "1.0"), "apt.vendor.example.com/repo/dists/stable/main"),
+		library("/srv/one", "/srv/two"),
+	}
 	if !reflect.DeepEqual(delta.Changed, changed) {
 		t.Fatalf("changed = %#v, want %#v", delta.Changed, changed)
 	}

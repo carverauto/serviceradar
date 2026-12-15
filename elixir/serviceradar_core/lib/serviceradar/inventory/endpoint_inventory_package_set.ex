@@ -4,7 +4,17 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
   alias ServiceRadar.Inventory.EndpointInventoryPayload, as: Payload
   alias ServiceRadar.Inventory.PackageUrl
 
-  @hash_algorithm_version 1
+  # sha256-v2 adds the origin evidence of a package to its hash line. Uploads
+  # declare the algorithm they hashed with; one that declares none is sha256-v1.
+  @hash_algorithm_versions %{"sha256-v1" => 1, "sha256-v2" => 2}
+  @legacy_hash_algorithm_version 1
+  @origin_hash_algorithm_version 2
+  @origin_property_prefix "serviceradar:origin_"
+  # The origin evidence of a deb, rpm or apk package, in the order it is hashed.
+  # Each field is stored as `origin_<field>`.
+  @origin_fields ~w(deb_maintainer deb_origin apt_source apt_origin apt_label rpm_vendor
+                    rpm_packager signing_key_id signing_key_fingerprint apk_repository_tag)a
+  @origin_columns Enum.map(@origin_fields, &:"origin_#{&1}")
   @upload_reason_changed "changed"
   @upload_reason_unchanged "unchanged"
   @package_event_added "added"
@@ -111,9 +121,27 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
       [
         anchor_property("serviceradar:package_manager", manager),
         anchor_property("serviceradar:architecture", Payload.string_value(package, :architecture))
+        | package |> Payload.map_value(:origin) |> origin_from_map() |> origin_anchor_properties()
       ],
       &is_nil/1
     )
+  end
+
+  defp origin_anchor_properties(%{origin_evidence_version: nil}), do: []
+
+  defp origin_anchor_properties(origin) do
+    [
+      anchor_property(
+        @origin_property_prefix <> "evidence_version",
+        Integer.to_string(origin.origin_evidence_version)
+      )
+      | Enum.map(Enum.zip(@origin_fields, @origin_columns), fn {field, column} ->
+          anchor_property(
+            @origin_property_prefix <> Atom.to_string(field),
+            Map.fetch!(origin, column)
+          )
+        end)
+    ]
   end
 
   defp anchor_property(_name, nil), do: nil
@@ -132,8 +160,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
 
   Packages are aligned by manager, name, architecture and version, because a host
   can have several versions of one package at once. A `changed` entry is the same
-  package version with another PURL or other paths.
-  The caller MUST verify the reconstructed set's `server_package_set_hash/1`
+  package version with another PURL, other paths or another origin.
+  The caller MUST verify the reconstructed set's `server_package_set_hash/2`
   matches the delta's declared target hash before trusting it; this function does
   not validate hashes itself.
   """
@@ -245,18 +273,29 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
     |> Map.new(fn {manager, rows} -> {manager, length(rows)} end)
   end
 
-  def server_package_set_hash([]), do: nil
+  @doc """
+  The package_set_hash of `packages` by the algorithm an upload declares
+  (`hash_algorithm`). sha256-v2 hashes the origin evidence of every package that
+  has an evidence version, also when every field is empty. sha256-v1, which is
+  also what an upload without an algorithm used, does not, so agents that do not
+  collect origin evidence keep matching.
+  """
+  def server_package_set_hash(packages, hash_algorithm \\ nil)
 
-  def server_package_set_hash(packages) do
+  def server_package_set_hash([], _hash_algorithm), do: nil
+
+  def server_package_set_hash(packages, hash_algorithm) do
+    version = Map.get(@hash_algorithm_versions, hash_algorithm, @legacy_hash_algorithm_version)
+
     lines =
       packages
-      |> Enum.flat_map(&package_hash_line/1)
+      |> Enum.flat_map(&package_hash_line(&1, version))
       |> Enum.sort()
 
     payload = Enum.join(lines, "\n")
 
     :sha256
-    |> :crypto.hash([<<@hash_algorithm_version>>, payload])
+    |> :crypto.hash([<<version>>, payload])
     |> Base.encode16(case: :lower)
   end
 
@@ -357,20 +396,39 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
     end
   end
 
+  @doc """
+  The key of a distinct package version in `endpoint_packages`. A package with
+  origin evidence also has a digest of that evidence in its key, also when every
+  field is empty, so the same package from two origins gets two rows, and one
+  whose evidence was collected never shares a row with one whose evidence was
+  not. A package without evidence keeps the key it had before origins existed.
+  """
   def coordinate_key(package) do
-    case Payload.trimmed(package.purl_canonical) do
-      "" ->
-        fallback_coordinate_key(package)
+    base =
+      case Payload.trimmed(package.purl_canonical) do
+        "" -> fallback_coordinate_key(package)
+        purl_canonical -> "purl:#{purl_canonical}"
+      end
 
-      purl_canonical ->
-        "purl:#{purl_canonical}"
+    case Map.get(package, :origin_evidence_version) do
+      nil -> base
+      _version -> base <> " origin:" <> origin_digest(package)
     end
+  end
+
+  defp origin_digest(package) do
+    [package.origin_evidence_version | Enum.map(@origin_columns, &Map.get(package, &1))]
+    |> Enum.map_join(<<0>>, &Payload.trimmed/1)
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.url_encode64(padding: false)
   end
 
   def endpoint_package_row(package, now) do
     cpes = normalize_cpes(Map.get(package, :cpes, []))
 
-    %{
+    package
+    |> origin()
+    |> Map.merge(%{
       coordinate_key: coordinate_key(package),
       purl_canonical: package.purl_canonical,
       primary_cpe: List.first(cpes),
@@ -384,8 +442,59 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
       metadata: endpoint_package_metadata(package, cpes),
       inserted_at: now,
       updated_at: now
-    }
+    })
   end
+
+  @doc """
+  The origin evidence of a normalized package as its `origin_*` columns. Every
+  field is nil when no evidence was collected.
+  """
+  def origin(package) do
+    case Map.get(package, :origin_evidence_version) do
+      nil -> not_collected_origin()
+      _version -> Map.take(package, [:origin_evidence_version | @origin_columns])
+    end
+  end
+
+  defp not_collected_origin, do: Map.new([:origin_evidence_version | @origin_columns], &{&1, nil})
+
+  # A positive evidence version says the scanner collected the evidence; the
+  # fields are then strings or nil.
+  defp origin_from_map(origin) do
+    case evidence_version(Payload.value(origin, :evidence_version)) do
+      nil ->
+        not_collected_origin()
+
+      version ->
+        @origin_fields
+        |> Enum.zip(@origin_columns)
+        |> Map.new(fn {field, column} -> {column, Payload.string_value(origin, field)} end)
+        |> Map.put(:origin_evidence_version, version)
+    end
+  end
+
+  defp origin_from_properties(properties) do
+    properties
+    |> Enum.flat_map(fn {name, value} ->
+      case String.split(name, @origin_property_prefix, parts: 2) do
+        ["", field] -> [{field, value}]
+        _other -> []
+      end
+    end)
+    |> Map.new()
+    |> origin_from_map()
+  end
+
+  defp evidence_version(version) when is_integer(version) and version > 0, do: version
+
+  defp evidence_version(version) when is_binary(version) do
+    case Integer.parse(String.trim(version)) do
+      {parsed, ""} -> evidence_version(parsed)
+      _other -> nil
+    end
+  end
+
+  defp evidence_version(_version), do: nil
 
   @doc """
   The packages that were added, removed or changed between two scans. One
@@ -480,27 +589,30 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
     if name && package_manager do
       purl_canonical = canonical_purl(package, package_manager)
 
-      %{
-        name: name,
-        version: Payload.string_value(package, :version),
-        architecture: Payload.string_value(package, :architecture),
-        package_manager: package_manager,
-        ecosystem: Payload.string_value(package, :ecosystem),
-        purl: Payload.string_value(package, :purl),
-        purl_canonical: purl_canonical,
-        cpes:
-          package
-          |> Payload.string_list_value(:cpes)
-          |> candidate_cpes(name, Payload.string_value(package, :version)),
-        supplier: Payload.string_value(package, :supplier),
-        license: Payload.string_value(package, :license),
-        source: Payload.string_value(package, :source),
-        evidence:
-          package
-          |> Payload.map_value(:evidence)
-          |> put_paths(Payload.string_list_value(package, :paths)),
-        metadata: Payload.metadata(package)
-      }
+      Map.merge(
+        %{
+          name: name,
+          version: Payload.string_value(package, :version),
+          architecture: Payload.string_value(package, :architecture),
+          package_manager: package_manager,
+          ecosystem: Payload.string_value(package, :ecosystem),
+          purl: Payload.string_value(package, :purl),
+          purl_canonical: purl_canonical,
+          cpes:
+            package
+            |> Payload.string_list_value(:cpes)
+            |> candidate_cpes(name, Payload.string_value(package, :version)),
+          supplier: Payload.string_value(package, :supplier),
+          license: Payload.string_value(package, :license),
+          source: Payload.string_value(package, :source),
+          evidence:
+            package
+            |> Payload.map_value(:evidence)
+            |> put_paths(Payload.string_list_value(package, :paths)),
+          metadata: Payload.metadata(package)
+        },
+        package |> Payload.map_value(:origin) |> origin_from_map()
+      )
     end
   end
 
@@ -515,27 +627,27 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
       purl_canonical = canonical_purl(component, package_manager, properties)
       version = Payload.string_value(component, :version)
 
-      %{
-        name: name,
-        version: version,
-        architecture: Map.get(properties, "serviceradar:architecture"),
-        package_manager: package_manager,
-        ecosystem: Map.get(properties, "serviceradar:ecosystem"),
-        purl: Payload.string_value(component, :purl),
-        purl_canonical: purl_canonical,
-        cpes:
-          component
-          |> component_cpes()
-          |> candidate_cpes(name, version),
-        supplier: supplier(component),
-        license: license(component),
-        source: Map.get(properties, "serviceradar:source"),
-        evidence:
-          %{"component_type" => Payload.string_value(component, :type)}
-          |> Payload.compact_map()
-          |> put_paths(occurrence_locations(component)),
-        metadata: %{"properties" => properties}
-      }
+      Map.merge(
+        %{
+          name: name,
+          version: version,
+          architecture: Map.get(properties, "serviceradar:architecture"),
+          package_manager: package_manager,
+          ecosystem: Map.get(properties, "serviceradar:ecosystem"),
+          purl: Payload.string_value(component, :purl),
+          purl_canonical: purl_canonical,
+          cpes: component |> component_cpes() |> candidate_cpes(name, version),
+          supplier: supplier(component),
+          license: license(component),
+          source: Map.get(properties, "serviceradar:source"),
+          evidence:
+            %{"component_type" => Payload.string_value(component, :type)}
+            |> Payload.compact_map()
+            |> put_paths(occurrence_locations(component)),
+          metadata: %{"properties" => properties}
+        },
+        origin_from_properties(properties)
+      )
     end
   end
 
@@ -721,7 +833,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
     )
   end
 
-  defp package_hash_line(package) do
+  defp package_hash_line(package, version) do
     name = Payload.trimmed(package.name)
     package_manager = Payload.trimmed(package.package_manager)
 
@@ -741,11 +853,36 @@ defmodule ServiceRadar.Inventory.EndpointInventoryPackageSet do
           ",\"purl_canonical\":",
           Payload.json_string(Payload.trimmed(package.purl_canonical)),
           paths_fragment(package),
+          origin_fragment(package, version),
           "}"
         ])
       ]
     end
   end
+
+  defp origin_fragment(package, version) when version >= @origin_hash_algorithm_version do
+    case Map.get(package, :origin_evidence_version) do
+      nil ->
+        []
+
+      evidence_version ->
+        [
+          ~s(,"origin":{"evidence_version":),
+          Integer.to_string(evidence_version),
+          Enum.map(Enum.zip(@origin_fields, @origin_columns), fn {field, column} ->
+            [
+              ",\"",
+              Atom.to_string(field),
+              "\":",
+              Payload.json_string(Payload.trimmed(Map.get(package, column)))
+            ]
+          end),
+          "}"
+        ]
+    end
+  end
+
+  defp origin_fragment(_package, _version), do: []
 
   # Only application libraries have paths. A package without them hashes as it
   # did before paths existed.

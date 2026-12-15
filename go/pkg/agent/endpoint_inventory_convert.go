@@ -310,6 +310,7 @@ func convertEndpointInventoryPackages(
 			Purl:         pkg.PURL,
 			Cpes:         append([]string(nil), pkg.CPEs...),
 			Paths:        append([]string(nil), pkg.Paths...),
+			Origin:       convertEndpointInventoryPackageOrigin(pkg.Origin),
 		})
 	}
 	return out
@@ -332,7 +333,31 @@ func convertEndpointInventoryPackageChanges(
 			Purl:         chg.PURL,
 			Cpes:         append([]string(nil), chg.CPEs...),
 			Paths:        append([]string(nil), chg.Paths...),
+			Origin:       convertEndpointInventoryPackageOrigin(chg.Origin),
 		})
 	}
 	return out
+}
+
+// convertEndpointInventoryPackageOrigin leaves the origin out when no evidence
+// was collected, which core reads as not collected.
+func convertEndpointInventoryPackageOrigin(
+	origin *endpointinventory.PackageOrigin,
+) *edgev1.EndpointInventoryPackageOriginV1 {
+	if !origin.Collected() {
+		return nil
+	}
+	return &edgev1.EndpointInventoryPackageOriginV1{
+		EvidenceVersion:       int32(origin.EvidenceVersion),
+		DebMaintainer:         origin.DebMaintainer,
+		DebOrigin:             origin.DebOrigin,
+		AptSource:             origin.AptSource,
+		AptOrigin:             origin.AptOrigin,
+		AptLabel:              origin.AptLabel,
+		RpmVendor:             origin.RPMVendor,
+		RpmPackager:           origin.RPMPackager,
+		SigningKeyId:          origin.SigningKeyID,
+		SigningKeyFingerprint: origin.SigningKeyFingerprint,
+		ApkRepositoryTag:      origin.APKRepositoryTag,
+	}
 }

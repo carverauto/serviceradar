@@ -24,6 +24,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   require Logger
 
   @collector_name "serviceradar-endpoint-inventory"
+  # What an upload that names no hash algorithm hashed with.
   @hash_algorithm "sha256-v1"
   @upload_reason_changed "changed"
   @upload_reason_unchanged "unchanged"
@@ -594,7 +595,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       |> EndpointInventoryPackageSet.normalize_diagnostics()
 
     reported_hash = Payload.string_value(payload, :package_set_hash)
-    server_hash = EndpointInventoryPackageSet.server_package_set_hash(packages)
+    hash_algorithm = Payload.string_value(payload, :hash_algorithm) || @hash_algorithm
+    server_hash = EndpointInventoryPackageSet.server_package_set_hash(packages, hash_algorithm)
 
     {:ok,
      %{
@@ -616,7 +618,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
        reported_package_set_hash: reported_hash,
        package_set_hash: reported_hash || server_hash,
        artifact_hash: Payload.string_value(payload, :artifact_hash),
-       hash_algorithm: Payload.string_value(payload, :hash_algorithm) || @hash_algorithm,
+       hash_algorithm: hash_algorithm,
        upload_reason:
          Payload.string_value(payload, :upload_reason) ||
            EndpointInventoryPackageSet.inferred_upload_reason(payload),
@@ -669,7 +671,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
          current_hash when current_hash == base_hash <-
            current_package_set_hash(current),
          reconstructed = reconstruct_packages_from_delta(current_packages, delta),
-         ^target_hash <- EndpointInventoryPackageSet.server_package_set_hash(reconstructed) do
+         ^target_hash <-
+           EndpointInventoryPackageSet.server_package_set_hash(
+             reconstructed,
+             context.hash_algorithm
+           ) do
       apply_reconstructed_packages(context, reconstructed, target_hash)
     else
       _ -> context
@@ -1186,7 +1192,18 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
             license: p.license,
             source: p.source,
             evidence: p.evidence,
-            metadata: p.metadata
+            metadata: p.metadata,
+            origin_evidence_version: p.origin_evidence_version,
+            origin_deb_maintainer: p.origin_deb_maintainer,
+            origin_deb_origin: p.origin_deb_origin,
+            origin_apt_source: p.origin_apt_source,
+            origin_apt_origin: p.origin_apt_origin,
+            origin_apt_label: p.origin_apt_label,
+            origin_rpm_vendor: p.origin_rpm_vendor,
+            origin_rpm_packager: p.origin_rpm_packager,
+            origin_signing_key_id: p.origin_signing_key_id,
+            origin_signing_key_fingerprint: p.origin_signing_key_fingerprint,
+            origin_apk_repository_tag: p.origin_apk_repository_tag
           }
         ),
         prefix: "platform"
