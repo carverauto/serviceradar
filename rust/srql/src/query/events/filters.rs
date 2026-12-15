@@ -186,6 +186,7 @@ pub(super) fn apply_filter<'a>(
                 filter,
                 &["metadata #>> '{service_radar,episode_uid}'"],
                 "episode_uid",
+                true,
             )?;
         }
         "source_event_id" => {
@@ -197,6 +198,7 @@ pub(super) fn apply_filter<'a>(
                     "metadata #>> '{serviceradar,diagnostics,source,source_event_id}'",
                 ],
                 "source_event_id",
+                true,
             )?;
         }
         "service_radar_device_uid" => {
@@ -436,6 +438,7 @@ fn apply_device_uid_exact_filter<'a>(
             "device ->> 'uid'",
         ],
         "device_uid_exact",
+        false,
     )
 }
 
@@ -448,6 +451,7 @@ fn apply_service_radar_device_uid_filter<'a>(
         filter,
         &["metadata #>> '{service_radar,device_uid}'"],
         "service_radar_device_uid",
+        false,
     )
 }
 
@@ -463,6 +467,7 @@ fn apply_agent_id_filter<'a>(query: EventsQuery<'a>, filter: &Filter) -> Result<
             "device ->> 'uid'",
         ],
         "agent_id",
+        false,
     )
 }
 
@@ -482,6 +487,7 @@ fn apply_host_id_filter<'a>(query: EventsQuery<'a>, filter: &Filter) -> Result<E
             "device ->> 'hostname'",
         ],
         "host_id",
+        false,
     )
 }
 
@@ -490,6 +496,7 @@ fn apply_metadata_exact_filter<'a>(
     filter: &Filter,
     expressions: &[&str],
     label: &str,
+    absent_matches_negation: bool,
 ) -> Result<EventsQuery<'a>> {
     let negate = matches!(
         filter.op,
@@ -534,7 +541,11 @@ fn apply_metadata_exact_filter<'a>(
 
     let clause = clauses.join(" OR ");
     let sql_clause = if negate {
-        format!("NOT COALESCE(({clause}), FALSE)")
+        if absent_matches_negation {
+            format!("NOT COALESCE(({clause}), FALSE)")
+        } else {
+            format!("NOT ({clause})")
+        }
     } else {
         format!("({clause})")
     };

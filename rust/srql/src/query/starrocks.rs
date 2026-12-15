@@ -999,6 +999,19 @@ fn event_exact_filter_sql(filter: &Filter, paths: &[EventPath], label: &str) -> 
         .into_iter()
         .map(|value| event_paths_equal(paths, value))
         .collect::<Result<Vec<_>>>()?;
+    Ok(any_of(clauses, negate))
+}
+
+fn optional_event_exact_filter_sql(
+    filter: &Filter,
+    paths: &[EventPath],
+    label: &str,
+) -> Result<String> {
+    let (values, negate) = exact_values(filter, label)?;
+    let clauses = values
+        .into_iter()
+        .map(|value| event_paths_equal(paths, value))
+        .collect::<Result<Vec<_>>>()?;
     let clause = any_of(clauses, false);
     Ok(if negate {
         format!("NOT COALESCE({clause}, FALSE)")
@@ -1403,13 +1416,13 @@ fn dataset_filter_sql(dataset: Dataset, filter: &Filter) -> Result<Option<String
         ("events", "device_uid_exact") => {
             event_exact_filter_sql(filter, EVENT_DEVICE_UID_EXACT_PATHS, field)?
         }
-        ("events", "episode_uid") => event_exact_filter_sql(
+        ("events", "episode_uid") => optional_event_exact_filter_sql(
             filter,
             &[("metadata", &["service_radar", "episode_uid"])],
             field,
         )?,
         ("events", "source_event_id") => {
-            event_exact_filter_sql(filter, EVENT_SOURCE_EVENT_ID_PATHS, field)?
+            optional_event_exact_filter_sql(filter, EVENT_SOURCE_EVENT_ID_PATHS, field)?
         }
         ("events", "service_radar_device_uid") => {
             event_exact_filter_sql(filter, EVENT_SERVICE_RADAR_DEVICE_UID_PATHS, field)?
@@ -7049,6 +7062,24 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 compiled.sql
             );
             assert!(compiled.sql.contains(")), FALSE)"), "{}", compiled.sql);
+        }
+    }
+
+    #[test]
+    fn negated_existing_event_exact_filters_keep_their_semantics() {
+        for field in ["agent_id", "finding_uid", "device_uid_exact"] {
+            let compiled = translate(
+                &plan(&format!("in:events !{field}:example-agent time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap();
+            assert!(
+                compiled.sql.contains("NOT ((get_json_string("),
+                "{}",
+                compiled.sql
+            );
+            assert!(!compiled.sql.contains("NOT COALESCE"), "{}", compiled.sql);
         }
     }
 

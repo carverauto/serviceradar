@@ -1470,6 +1470,16 @@ fn negated_event_trigger_lookups_keep_events_without_the_key() {
 }
 
 #[test]
+fn negated_existing_event_exact_filters_keep_their_semantics() {
+    for field in ["agent_id", "device_uid_exact", "service_radar_device_uid"] {
+        let plan = plan_for(&format!("in:events !{field}:example-agent"));
+        let (sql, _) = events::to_sql_and_params(&plan).unwrap();
+        assert!(sql.contains("NOT (("), "{sql}");
+        assert!(!sql.contains("NOT COALESCE"), "{sql}");
+    }
+}
+
+#[test]
 fn negated_alert_event_id_keeps_alerts_without_a_trigger_event() {
     let id = "00000000-0000-4000-8000-000000000001";
     for suffix in ["", " stats:count() as n by severity"] {
