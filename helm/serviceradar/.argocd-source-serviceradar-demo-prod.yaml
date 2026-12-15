@@ -10,7 +10,7 @@ helm:
     value: sha256:02fc0b76241d07ce1819722ed0a770beba44fe469f2922893b7f778b136675ec
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:3c9bd6fb6f125bbb877eec29bbdee57e02fcac829c9c8f3b871f84b2fecfc6e8
+    value: sha256:069ddf8804fe4ef1d957ab0cb9ff30d8a18d6cc9c71fc504fefad3ff2b7952ef
     forcestring: true
   - name: core.migrations.expectedVersion
     value: "20261215010000"
