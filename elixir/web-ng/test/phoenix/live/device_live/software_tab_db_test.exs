@@ -111,6 +111,82 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     refute has_element?(view, "#software-updates-#{urgent.ref}-details")
   end
 
+  test "names where a vulnerability is known from, its EPSS and packages of unknown origin", ctx do
+    scan = insert_scan!(ctx.host)
+    package = insert_package!(scan, "quartz", "2.0-1")
+    id = "CVE-2099-0900"
+
+    insert_finding!(package, id,
+      severity: "high",
+      fixed_version: "2.0-2",
+      kev: true,
+      feed_key: "vulncheck-cpe",
+      evidence: %{
+        "title" => "Title of #{id}",
+        "origin_unknown" => true,
+        "exploited_sources" => [%{"source" => "vulncheck-kev", "added_on" => "2099-01-01"}]
+      }
+    )
+
+    insert!("vulnerability_data_vulnerabilities", %{id: id, severity: "high", epss: 0.12345})
+
+    view = open_tab(ctx)
+
+    for html <- [view |> element("#software-vulnerabilities-#{id}") |> render(), open_row(view, :updates, package)] do
+      assert html =~ ~s(data-source="vulncheck-kev")
+      assert html =~ ~s(data-source="vulncheck-cpe")
+      assert html =~ "/images/vendors/vulncheck.svg"
+      assert html =~ "EPSS 12.3%"
+      assert html =~ "Origin unknown"
+    end
+  end
+
+  test "attributes a CVSS score from VulnCheck NVD++ and every catalog of an exploited vulnerability", ctx do
+    scan = insert_scan!(ctx.host)
+    quartz = insert_package!(scan, "quartz", "2.0-1")
+    libquartz = insert_package!(scan, "libquartz", "2.0-1")
+    {id, other} = {"CVE-2099-0910", "CVE-2099-0911"}
+    cisa = %{"source" => "cisa-kev", "added_on" => "2099-01-01"}
+    vulncheck = %{"source" => "vulncheck-kev", "added_on" => "2099-01-02"}
+
+    insert_finding!(quartz, id,
+      severity: "critical",
+      cvss_score: 9.8,
+      fixed_version: "2.0-2",
+      kev: true,
+      evidence: %{"exploited_sources" => [cisa]}
+    )
+
+    insert_finding!(libquartz, id,
+      severity: "critical",
+      cvss_score: 9.8,
+      fixed_version: "2.0-2",
+      kev: true,
+      evidence: %{"exploited_sources" => [cisa, vulncheck]}
+    )
+
+    insert_finding!(quartz, other, severity: "high", cvss_score: 7.5, fixed_version: "2.0-2")
+    insert!("vulnerability_data_vulnerabilities", %{id: id, severity: "critical", score: 9.8, cvss_source: 2})
+    insert!("vulnerability_data_vulnerabilities", %{id: other, severity: "high", score: 7.5, cvss_source: 1})
+
+    view = open_tab(ctx)
+    listed = view |> element("#software-vulnerabilities-#{id}") |> render()
+    assert listed =~ ~s(data-source="cisa-kev")
+    assert listed =~ ~s(data-source="vulncheck-kev")
+
+    opened = open_row(view, :updates, quartz)
+
+    for html <- [listed, detail_row(opened, id)] do
+      assert html =~ ~s(data-source="vulncheck-nvd")
+      assert html =~ "/images/vendors/vulncheck.svg"
+    end
+
+    for html <- [view |> element("#software-vulnerabilities-#{other}") |> render(), detail_row(opened, other)] do
+      assert html =~ other
+      refute html =~ "vulncheck"
+    end
+  end
+
   test "shows a vulnerability of several packages once, with each package under it", ctx do
     scan = insert_scan!(ctx.host)
     curl = insert_package!(scan, "curl", "7.88.1-10")
@@ -375,6 +451,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     view |> element(row(list, package) <> " > button") |> render_click()
     view |> element(row(list, package) <> "-details") |> render()
   end
+
+  defp detail_row(details, id),
+    do: details |> LazyHTML.from_fragment() |> LazyHTML.query("#software-vulnerability-#{id}") |> LazyHTML.to_html()
 
   defp next_page(view, pager), do: view |> element("##{pager} button", "Next") |> render_click()
 

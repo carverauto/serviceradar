@@ -215,6 +215,72 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareComponentsTest do
     assert normalize_text(fix_note) == "No fix available yet. The latest check could not confirm this."
   end
 
+  test "names the catalogs and data sources of a vulnerability, its EPSS and packages of unknown origin" do
+    vulnerability = %{
+      id: "CVE-2099-0300",
+      severity: "high",
+      score: 8.1,
+      exploited: true,
+      exploited_sources: [%{"source" => "vulncheck-kev", "added_on" => "2099-01-01"}],
+      sources: ["vulncheck-cpe", "example-os"],
+      epss_score: 0.12345,
+      list: :updates,
+      title: "Example exploited vulnerability",
+      url: nil
+    }
+
+    details = %{
+      page: 1,
+      total: 1,
+      rows: [Map.merge(vulnerability, %{fixed_version: "1.1", unconfirmed: false, origin_unknown: true})]
+    }
+
+    package_html =
+      (&SoftwareListComponents.vulnerability_list/1)
+      |> render_component(details: details)
+      |> live_view_render_html()
+
+    software = %{
+      counts: %{updates: %{packages: 0, exploited: 0}},
+      vulnerability_counts: %{total: 1, exploited: 1, exploited_without_fix: 0},
+      details: nil,
+      lists: %{
+        updates: %{rows: [], total: 0, page: 1},
+        vulnerabilities: %{
+          page: 1,
+          total: 1,
+          rows: [
+            Map.put(vulnerability, :packages, [
+              %{
+                name: "quartz",
+                installed_version: "1.0",
+                fixed_version: "1.1",
+                list: :updates,
+                unconfirmed: false,
+                origin_unknown: true
+              }
+            ])
+          ]
+        }
+      }
+    }
+
+    device_html =
+      (&SoftwareVulnerabilityComponents.vulnerable_packages/1)
+      |> render_component(software: software, timezone: "Etc/UTC")
+      |> live_view_render_html()
+
+    for html <- [package_html, device_html] do
+      assert html =~ ~s(data-source="vulncheck-kev")
+      assert html =~ "added 2099-01-01"
+      assert html =~ ~s(data-source="vulncheck-cpe")
+      refute html =~ ~s(data-source="example-os")
+      assert html =~ "/images/vendors/vulncheck.svg"
+      assert html =~ "EPSS 12.3%"
+      assert html =~ "Origin unknown"
+    end
+  end
+
   # Matches Phoenix.LiveViewTest.render/1, which serializes the DOM with
   # skip_whitespace_nodes: true.
   defp live_view_render_html(html) do

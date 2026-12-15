@@ -580,7 +580,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   @worker_copy %{
     VulnerabilityCheckWorker => %{
       name: "Vulnerability checks",
-      description: "Ask the vulnerability service about installed packages and apply its answers to devices."
+      description: "Check installed packages against the held vulnerability data and apply the results to devices."
     },
     ServiceRadar.Observability.CapacityForecasting.Worker => %{
       name: "Capacity forecasting",

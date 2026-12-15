@@ -142,6 +142,10 @@ defmodule ServiceRadar.Application do
         # bounded JetStream metric accumulator rather than a coordinator ETS.
         ingestion_metrics_child(),
 
+        # Builds the vulnerability fleet index of this node once the node has
+        # started, and keeps it current (web-ng pages and core read it).
+        vulnerability_fleet_keeper_child(),
+
         # Confirms the durable alert-evaluation schema once, so admission and
         # peer readiness answers do not query the catalog per batch.
         alert_schema_capability_child(),
@@ -435,6 +439,13 @@ defmodule ServiceRadar.Application do
     # keeps a stable ETS owner even with SERVICERADAR_PREFIX_TAGS_LOADER_ENABLED=false.
     if repo_enabled?() do
       ServiceRadar.PrefixTags.Registry
+    end
+  end
+
+  defp vulnerability_fleet_keeper_child do
+    if repo_enabled?() and
+         Application.get_env(:serviceradar_core, :vulnerability_fleet_keeper_enabled, true) do
+      ServiceRadar.VulnerabilityData.FleetKeeper
     end
   end
 

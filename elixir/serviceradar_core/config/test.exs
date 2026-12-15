@@ -402,7 +402,9 @@ config :serviceradar_core,
   prefix_tag_provider_trie_enabled: false,
   threat_intel_engine_match_enabled: true,
   geo_tag_derivation_enabled: false,
-  prefix_tags_loader_enabled: false
+  prefix_tags_loader_enabled: false,
+  # Tests that use the vulnerability catalog NIF start from an empty index.
+  vulnerability_fleet_keeper_enabled: false
 
 # Disable Swoosh API client in tests (no hackney needed)
 config :swoosh, :api_client, false

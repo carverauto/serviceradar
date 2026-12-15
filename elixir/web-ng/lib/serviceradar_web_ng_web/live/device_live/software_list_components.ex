@@ -6,6 +6,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareListComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  import ServiceRadarWebNGWeb.VulnerabilitySourceComponents,
+    only: [attributed?: 1, exploited_attribution: 1, source_attribution: 1]
+
   alias ServiceRadarWebNGWeb.DeviceLive.SoftwareData
   alias ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary
 
@@ -77,6 +80,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareListComponents do
             <.ui_badge :if={vulnerability.list == :possible} size="xs" variant="outline">
               Not certain
             </.ui_badge>
+            <.origin_unknown :if={vulnerability[:origin_unknown]} />
+            <.vulnerability_sources vulnerability={vulnerability} />
           </div>
           <p class="break-words text-sr-ink">{vulnerability.title}</p>
           <p class="text-xs text-sr-muted">
@@ -118,6 +123,42 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareListComponents do
     <span :if={not web_address?(@vulnerability.url)} class="font-medium text-sr-ink">
       {@vulnerability.id}
     </span>
+    """
+  end
+
+  attr(:vulnerability, :map, required: true)
+
+  @doc """
+  Where a vulnerability is known from: the catalogs that list it as exploited,
+  the sources of its data that need attribution, and its EPSS score.
+  """
+  def vulnerability_sources(assigns) do
+    assigns =
+      assign(assigns,
+        exploited: assigns.vulnerability[:exploited_sources] || [],
+        sources: Enum.filter(assigns.vulnerability[:sources] || [], &attributed?/1),
+        epss: assigns.vulnerability[:epss_score]
+      )
+
+    ~H"""
+    <.exploited_attribution sources={@exploited} />
+    <.source_attribution :for={source <- @sources} source={source} />
+    <span :if={@epss} class="text-xs text-sr-muted" title="Exploit Prediction Scoring System">
+      EPSS {format_epss(@epss)}
+    </span>
+    """
+  end
+
+  @doc "A package that the scanner did not say the origin of."
+  def origin_unknown(assigns) do
+    ~H"""
+    <.ui_badge
+      size="xs"
+      variant="ghost"
+      title="The scanner did not report where this package was built; it was judged as a package of its distribution."
+    >
+      Origin unknown
+    </.ui_badge>
     """
   end
 
@@ -215,6 +256,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareListComponents do
 
   defp severity_label(severity) when severity in ~w(critical high medium low), do: String.capitalize(severity)
   defp severity_label(_unknown), do: "Not rated"
+
+  defp format_epss(score), do: :erlang.float_to_binary(score * 100.0, decimals: 1) <> "%"
 
   defp web_address?(url), do: is_binary(url) and String.starts_with?(url, ["https://", "http://"])
 end

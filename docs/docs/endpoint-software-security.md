@@ -8,11 +8,13 @@ sidebar_label: Endpoint Software Security
 
 ServiceRadar separates the collection of endpoint software from the question
 which of it is vulnerable. Agents and add-ons collect package and SBOM evidence.
-Core asks a vulnerability service about the packages, stores the answers per
-host, and derives findings, device risk and alerts from them.
+Core downloads signed vulnerability data from a vulnerability service (or
+imports it as a bundle), checks the packages itself, stores the results per host,
+and derives findings, device risk and alerts from them. No inventory leaves the
+installation.
 
-Without a vulnerability service, installed software is still collected and shown,
-but it is not checked. The pages say so.
+Without vulnerability data, installed software is still collected and shown, but
+it is not checked. The pages say so.
 
 ## Data Path
 
@@ -36,9 +38,9 @@ Endpoint software inventory follows this path:
    metadata) are stored in `platform.endpoint_packages`, and each scan's shared
    package list is stored in `platform.endpoint_package_sets` and referenced
    from `platform.endpoint_inventory_scans`.
-7. Core sends every distinct set of packages to the vulnerability service once,
-   stores the answer, and writes one stable decision per device, package and CVE
-   to `platform.endpoint_vulnerability_assessments`.
+7. Core checks every distinct set of packages once against the held
+   vulnerability data, stores the result, and writes one stable decision per
+   device, package and CVE to `platform.endpoint_vulnerability_assessments`.
 
 The raw SBOM object key is a content-addressed path:
 
@@ -236,8 +238,8 @@ limits the answer follows as a short note. Below it:
 | Installed packages | All packages. Search by name, filter by source, or show only packages with known vulnerabilities. |
 | Technical details | The last scan, where the packages come from, stored files, and questions to the agents of this and other hosts. |
 
-In the package list, "Not checked" marks a package that the service has not
-checked yet or could not judge. An empty cell means that the package was checked
+In the package list, "Not checked" marks a package that has not been checked yet
+or could not be judged. An empty cell means that the package was checked
 and nothing is known. The column and its filter are left out while there are no
 results for the host.
 
@@ -280,51 +282,119 @@ Set the address and the key under **Settings -> Security -> Vulnerability
 Service** (`/settings/security/vulnerability-service`). The key is an encrypted
 credential; see [Credentials](./credentials.md#vulnerability-service). The address
 must be a public `https://` address. Where outbound traffic is restricted, allow
-its host.
+its host. An installation without internet access imports the data instead; see
+[Manual import](#manual-import).
 
 The page needs the `settings.integrations.manage` permission. Changing the
 address or the key also needs `settings.credentials.manage`, because both decide
-where a stored key is sent. Without it the page shows the address, whether a key
-is set, and the state of the service.
+where a stored key is sent. Starting a download or importing a bundle needs
+`settings.integrations.manage`. The page shows the held data (index sequence,
+when it was generated, until when it is valid, next to this installation's
+clock), the last download or import and its error, and the release sections in
+use.
 
 ### What is sent
 
-Core sends the operating system, distribution, release, build (on macOS and
-Windows), architecture, and running kernel (empty for a container, omitted when
-unknown), and for every package its kind, name, version, architecture, source
-package and package URL (keeping only package-describing qualifiers, including
-kernel marks and Alpine origin). It never sends host names, addresses, device or
-agent ids, users or file paths. Hosts with the same packages are asked about
-once.
+Core only downloads. Every request carries the key (`Authorization: Bearer`),
+the installation id shown on the settings page (`X-Installation-Id`) and the
+user agent `ServiceRadar`. The index request also carries the hash of
+the index core holds, so an unchanged index is not sent again. Core never sends
+package lists, host names, addresses, device or agent ids, users or file paths.
 
-### When packages are checked
+### When data is downloaded and packages are checked
 
-- When the packages of a host change, within about five minutes.
-- When the service has newer data. Core asks for its state every 15 minutes.
+- Core asks for a new index every 30 minutes, and at once when **Download now**
+  is pressed. Only files whose content changed are fetched, as a small delta
+  against the held content where the service offers one.
+- When the packages of a host change, they are checked within about five
+  minutes.
+- When new data arrives, only the checks that used a changed release section or
+  changed vulnerability details are checked again.
+
+### The data
+
+The service publishes a signed index and the files it lists:
+
+- `GET /v1/data/index` returns a JSON envelope: a base64url payload and its
+  Ed25519 signatures. Core accepts an index only when a trusted key signed it,
+  its schema is known, and it is newer than the held one (a higher sequence, the
+  same sequence signed again later, or the same signing time with a later end of
+  validity). An index that is already past its
+  validity is kept, but its data counts as expired. The payload names every file by the SHA-256 of its
+  content, with the size, the object to download and the deltas offered.
+- `GET /v1/data/files/<sha256>` returns one object: a zstd frame of a file, or a
+  delta against an earlier content of the same file. Core checks the hash of the
+  object and of the decoded content, and refuses frames larger than the index
+  declares.
+- Each file is a binary container (`SRVC`, format 2) of named sections: one pack
+  per publisher with one section per release or ecosystem, `products` for
+  packages built outside their distribution, the details of every
+  vulnerability id (`vulns`), the actively exploited ids (`exploited`) and the
+  EPSS scores (`epss`).
+
+Core keeps the index in use and every verified content in CNPG. A new index is
+applied only once every file it lists is stored, so a failed or interrupted
+download leaves the held data in use.
+
+### Manual import
+
+On a machine that can reach the service, download a bundle with the command the
+settings page shows, for example:
+
+```text
+curl -fH 'Authorization: Bearer <key>' -H 'X-Installation-Id: <installation id>' \
+  -o bundle.tar https://vulnerabilities.example.com/v1/data/bundle
+```
+
+A bundle is a tar file with `index.json` (the signed envelope) and
+`objects/<sha256>`, the full object of every file. It is at most 512 MiB. Import
+it under **Import a bundle** on the settings page. Core verifies it exactly like
+a download and refuses any other member, a missing object or an index that is
+not newer. The installation id identifies the subscription the bundle belongs
+to; the bundle carries no data of the installation.
+
+Import a newer bundle about once a month. The page and the Software tab warn
+when the imported data is within 7 days of its end of validity.
 
 ### What the states mean
 
 | State | Meaning |
 | --- | --- |
-| Not configured | No address or no key is set. Nothing is checked. |
-| Not reachable | The service has not answered since the shown time. The results of the last check are kept. |
-| Key not accepted | The service refused the key. The results of the last check are kept. |
-| Subscription ended | Nothing new is checked. The results of the last check are kept. |
+| No data | No address and key are set and no bundle was imported. Nothing is checked. |
+| Not downloaded yet | The service is configured, but no data has been downloaded yet. |
+| Available | The held data is valid. Downloaded data is marked old after 2 days without a new index and outdated after 7. |
+| Not reachable | The service has not answered since the shown time. The held data stays in use until it expires. |
+| Key not accepted | The service refused the key. The held data stays in use until it expires. |
+| Subscription ended | No new data is published for this installation. The held data stays in use until it expires. |
+| Expired | The held data is past its validity. Nothing is checked again, new results are withheld, and the findings of the last check are kept and shown with their age. |
 
 The **Software** tab of a device shows these states. It also says when its
-packages have not been checked yet, how many packages the service could not
-judge and why, and for which kinds of packages the data is incomplete. A green
-"No known vulnerabilities" without a note means that every current package of the
-host, from all its scans, was checked against complete data. If a publisher leaves something out of
-complete data, such as vulnerabilities without a fix, a note below says so.
+packages have not been checked yet, how many packages could not be judged and
+why, and for which kinds of packages the data is incomplete. A green "No known
+vulnerabilities" without a note means that every current package of the host,
+from all its scans, was checked against complete data. If a publisher leaves
+something out of complete data, such as vulnerabilities without a fix, a note
+below says so.
 
-A finding is resolved when the service no longer reports it or when the package
+A deb, rpm or apk package is judged by the data of its distribution only when
+its origin evidence says that the distribution built it. A package built
+elsewhere is judged by upstream product ranges, or reported as not covered. A
+package from an older scanner, which collects no origin evidence, is judged as a
+distribution package and marked **Origin unknown**.
+
+Exploited vulnerabilities name the catalogs that list them, such as CISA KEV and
+VulnCheck KEV. A CVSS score that the data takes from VulnCheck NVD++ is
+attributed to it. Data from VulnCheck sources is shown with VulnCheck's logo and a
+link to vulncheck.com; the logo is part of web-ng, so pages do not contact
+VulnCheck.
+
+A finding is resolved when the data no longer reports it or when the package
 was removed. A finding whose package could not be judged this time is kept and
 marked as unconfirmed.
 
-While no service is configured or the subscription has ended, a finding is also
-resolved when another version of its package is installed. The new version was
-not checked, and the pages say so.
+While no data is held or the data has expired, a finding is also resolved when
+another version of its package is installed. The new version was not checked,
+and the pages say so.
 
 ### Plugins that publish advisories
 

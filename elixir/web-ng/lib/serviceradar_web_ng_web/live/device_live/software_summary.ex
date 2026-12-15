@@ -90,7 +90,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
   end
 
   defp headline(%{check: %{state: :failed}}, _agent?, _now),
-    do: {:attention, "Not checked: the vulnerability service could not answer"}
+    do: {:attention, "Not checked: the last vulnerability check failed"}
 
   defp headline(_software, _agent?, _now), do: {:neutral, "Not checked for vulnerabilities yet"}
 
@@ -218,12 +218,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
     do: ["The vulnerability service does not accept the key." <> last_check(results?)]
 
   defp service_notes(%{state: :subscription_ended}, _results?, _known?, _now),
-    do: ["The subscription for the vulnerability service has ended, so nothing new is checked."]
+    do: ["The subscription for the vulnerability service has ended. The held data is used until it expires."]
 
   defp service_notes(%{state: :not_configured}, _results?, true, _now),
     do: ["No vulnerability service is configured any more. This is the result of the last check."]
 
+  defp service_notes(%{state: :expired} = service, _results?, _known?, _now),
+    do: ["The vulnerability data has expired, so nothing is checked again." | message(service)]
+
+  defp service_notes(%{data: %{freshness: freshness}} = service, _results?, _known?, _now)
+       when freshness in [:old, :outdated], do: ["The vulnerability data is #{freshness}." | message(service)]
+
   defp service_notes(_service, _results?, _known?, _now), do: []
+
+  # What to do about data that is old or expired.
+  defp message(%{message: message}) when is_binary(message), do: [message]
+  defp message(_service), do: []
 
   defp last_check(true), do: " This is the result of the last check."
   defp last_check(false), do: ""
@@ -245,9 +255,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
         "#{packages(count)} could not be checked: #{reason(reason)}."
       end
 
+    # Packages built outside their distribution are judged in `products`.
     incomplete =
-      for ecosystem <- check.incomplete |> Enum.map(& &1["ecosystem"]) |> Enum.uniq() |> Enum.sort() do
-        "The vulnerability data for #{ecosystem} packages is incomplete, so some vulnerabilities may be missing."
+      for {ecosystem, products?} <-
+            check.incomplete
+            |> Enum.map(&{&1["ecosystem"], &1["origin_source"] == "products"})
+            |> Enum.uniq()
+            |> Enum.sort() do
+        if products?,
+          do:
+            "The product data for #{ecosystem} packages built outside their distribution is incomplete, " <>
+              "so some vulnerabilities may be missing.",
+          else: "The vulnerability data for #{ecosystem} packages is incomplete, so some vulnerabilities may be missing."
       end
 
     not_checked ++ incomplete
@@ -256,6 +275,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareSummary do
   defp device_notes(_software, _known?), do: []
 
   defp reason("no_data"), do: "there is no vulnerability data for them"
+  defp reason("not_covered"), do: "they were built outside their distribution and no product data covers them"
   defp reason("unknown_version"), do: "their version could not be read"
   defp reason("unsupported"), do: "this kind of package is not supported"
   defp reason(reason), do: String.replace(reason, "_", " ")

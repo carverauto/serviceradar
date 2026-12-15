@@ -998,7 +998,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       parent_group: :sys_security,
       subgroup: "Threat Intelligence",
       title: "Vulnerability Service",
-      description: "Set the service that checks installed software for known vulnerabilities.",
+      description: "Configure the vulnerability service for downloading vulnerability data, or import bundles.",
       icon: "hero-bug-ant",
       route: "/settings/security/vulnerability-service",
       live_view: ServiceRadarWebNGWeb.Settings.SecurityLive.VulnerabilityService,

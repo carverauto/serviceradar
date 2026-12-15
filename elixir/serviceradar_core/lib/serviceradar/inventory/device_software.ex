@@ -42,9 +42,12 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
           severity: String.t(),
           score: float() | nil,
           exploited: boolean(),
+          exploited_sources: [map()],
+          sources: [String.t()],
           fixed_version: String.t() | nil,
           list: list_name(),
-          unconfirmed: boolean()
+          unconfirmed: boolean(),
+          origin_unknown: boolean()
         }
 
   @type affected_package :: %{
@@ -53,7 +56,8 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
           installed_version: String.t() | nil,
           fixed_version: String.t() | nil,
           list: list_name(),
-          unconfirmed: boolean()
+          unconfirmed: boolean(),
+          origin_unknown: boolean()
         }
 
   @type device_vulnerability :: %{
@@ -63,6 +67,8 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
           severity: String.t(),
           score: float() | nil,
           exploited: boolean(),
+          exploited_sources: [map()],
+          sources: [String.t()],
           list: list_name(),
           packages: [affected_package()]
         }
@@ -155,9 +161,12 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
           severity: elem(@severities, finding.severity_rank),
           score: finding.score,
           exploited: finding.exploited,
+          exploited_sources: finding.exploited_sources,
+          sources: List.wrap(finding.source),
           fixed_version: finding.fixed_version,
           list: Enum.at(@lists, finding.rank),
-          unconfirmed: finding.unconfirmed
+          unconfirmed: finding.unconfirmed,
+          origin_unknown: finding.origin_unknown
         }
       end)
 
@@ -225,6 +234,8 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
           severity: elem(@severities, vulnerability.severity_rank),
           score: vulnerability.score,
           exploited: vulnerability.exploited,
+          exploited_sources: vulnerability.exploited_sources,
+          sources: vulnerability.sources,
           list: Enum.at(@lists, vulnerability.rank),
           packages: Map.get(packages, vulnerability.id, [])
         }
@@ -340,6 +351,23 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         severity_rank: max(finding.severity_rank),
         score: max(finding.score),
         exploited: fragment("bool_or(?)", finding.exploited),
+        exploited_sources:
+          fragment(
+            """
+            (SELECT COALESCE(jsonb_agg(entry ORDER BY entry ->> 'source'), '[]'::jsonb)
+             FROM (SELECT DISTINCT ON (entry ->> 'source') entry
+                   FROM jsonb_array_elements(jsonb_agg(?)) AS lists(list),
+                        jsonb_array_elements(lists.list) AS entries(entry)
+                   ORDER BY entry ->> 'source', entry ->> 'added_on') AS distinct_entries)
+            """,
+            finding.exploited_sources
+          ),
+        sources:
+          fragment(
+            "array_remove(array_agg(DISTINCT ? ORDER BY ?), NULL)",
+            finding.source,
+            finding.source
+          ),
         title: max(finding.title),
         url: max(finding.url)
       }
@@ -364,7 +392,8 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         installed_version: finding.installed_version,
         fixed_version: finding.fixed_version,
         rank: finding.rank,
-        unconfirmed: finding.unconfirmed
+        unconfirmed: finding.unconfirmed,
+        origin_unknown: finding.origin_unknown
       }
     )
     |> Repo.all()
@@ -376,7 +405,8 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
         installed_version: finding.installed_version,
         fixed_version: finding.fixed_version,
         list: Enum.at(@lists, finding.rank),
-        unconfirmed: finding.unconfirmed
+        unconfirmed: finding.unconfirmed,
+        origin_unknown: finding.origin_unknown
       }
     end)
   end
@@ -415,6 +445,11 @@ defmodule ServiceRadar.Inventory.DeviceSoftware do
           ),
         score: type(assessment.cvss_score, :float),
         exploited: coalesce(assessment.kev, false),
+        exploited_sources:
+          fragment("COALESCE(? -> 'exploited_sources', '[]'::jsonb)", assessment.evidence),
+        source: assessment.feed_key,
+        origin_unknown:
+          fragment("COALESCE((? ->> 'origin_unknown')::boolean, false)", assessment.evidence),
         title: fragment("? ->> 'title'", assessment.evidence),
         url: fragment("? ->> 'url'", assessment.evidence),
         unconfirmed: fragment("? ->> 'unconfirmed_since' IS NOT NULL", assessment.metadata)

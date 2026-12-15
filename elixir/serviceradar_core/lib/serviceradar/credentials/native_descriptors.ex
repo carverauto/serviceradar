@@ -236,7 +236,7 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
     %{
       "provider" => @vulnerability_service_provider,
       "label" => "Vulnerability service",
-      "description" => "API key that core uses to check installed software for vulnerabilities.",
+      "description" => "API key that core uses to download vulnerability data.",
       "plugin_id" => "vulnerability-service",
       "plugin_version" => "native",
       "supports_rules" => false,
