@@ -114,7 +114,9 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
   defmodule SRQLStub do
     @moduledoc false
 
-    def query("in:events event_type:" <> _, %{cursor: "older"}) do
+    def query("in:events event_type:(anomaly,anomaly_detection) time:last_24h sort:time:desc,id:desc limit:25", %{
+          cursor: "older"
+        }) do
       {:ok, %{"results" => [%{"finding_title" => "Earlier reading", "time" => "2025-01-01T02:00:00Z"}]}}
     end
 

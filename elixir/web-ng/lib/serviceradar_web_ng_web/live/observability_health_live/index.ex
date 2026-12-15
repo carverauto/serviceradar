@@ -10,7 +10,7 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
 
   require Logger
 
-  @anomaly_query "in:events event_type:(anomaly,anomaly_detection) time:last_24h sort:time:desc limit:25"
+  @anomaly_query "in:events event_type:(anomaly,anomaly_detection) time:last_24h sort:time:desc,id:desc limit:25"
   @health_query "in:events rollup_stats:anomaly_findings time:last_24h limit:1"
   # Read projections and skips together. A later skip retires an earlier
   # projection for the same resource, even when both are in the recent window.
