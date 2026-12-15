@@ -74,7 +74,9 @@ pub(super) fn exhaustion_at(
     // `DateTime.add(first_at, round(cross_x), :second)` (model.ex:273). Elixir
     // `round/1` rounds half away from zero; `f64::round()` matches. The ETA carries
     // the first_at sub-second component (micros) plus the rounded whole seconds.
-    let crossing = first_at_unix_micros + round_half_away(cross_x) * MICROS_PER_SECOND;
+    // A future crossing within half a second must remain after the sample.
+    let seconds = round_half_away(cross_x).max(last_x + 1);
+    let crossing = first_at_unix_micros + seconds * MICROS_PER_SECOND;
     let max_cross_x = (last_x + extrapolation_cap) as f64;
 
     // `cross_x > max_cross_x` → nil (model.ex:269): the trend is too short to

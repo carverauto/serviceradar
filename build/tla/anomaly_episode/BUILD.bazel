@@ -13,3 +13,16 @@ load("//build/tla:tlc.bzl", "tlc_test")
         ("overlap", "violation:NoOverlap"),
     ]
 ]
+
+[
+    tlc_test(
+        name = name,
+        cfg = name + ".cfg",
+        expect = expect,
+        spec = "Replay.tla",
+    )
+    for name, expect in [
+        ("ordered", "pass"),
+        ("replay_bug", "violation:LatestWins"),
+    ]
+]

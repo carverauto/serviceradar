@@ -1204,6 +1204,27 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
 
     assert_received {:capacity_forecast_percent_out_of_domain,
                      %{skip_reason: "expired_projection", projected_exhaustion_at: nil}}
+
+    # The last sample is 78.75%. Equality and exceedance both mean the limit
+    # was already reached, even if the model reports a later crossing.
+    for limit <- [55.0, 78.74, 78.75] do
+      assert :ok =
+               Worker.run(job,
+                 sources: [source],
+                 runner: OutOfDomainPercentRunner,
+                 upsert_fun: upsert_fun,
+                 emit_verdicts?: false,
+                 warning_threshold_percent: limit,
+                 horizon_seconds: 24 * 3_600,
+                 min_points: 24
+               )
+
+      assert_received {:capacity_forecast_percent_out_of_domain, reached}
+      assert reached.exhaustion_threshold == limit
+      assert reached.current_value == 78.75
+      assert reached.projected_exhaustion_at == job.scheduled_at
+      assert reached.metadata["diagnostics"]["threshold_already_crossed"] == true
+    end
   end
 
   test "worker keeps steep bounded percent forecasts and clamps horizon display value" do

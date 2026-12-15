@@ -230,7 +230,7 @@ impl DetectorEngine {
         now_unix_nano: u64,
         max_age_ns: u64,
     ) -> usize {
-        let fresh = |ts: u64| now_unix_nano.saturating_sub(ts) <= max_age_ns;
+        let fresh = |ts: u64| now_unix_nano.abs_diff(ts) <= max_age_ns;
         let mut restored = 0;
 
         let mut series_entries = checkpoint.series;

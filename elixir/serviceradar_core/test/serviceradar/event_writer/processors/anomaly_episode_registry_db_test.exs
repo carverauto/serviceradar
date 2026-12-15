@@ -320,6 +320,81 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
     assert typeof == "object"
   end
 
+  test "replay after a restart cannot undo a clear or close a newer alert" do
+    for source <- ["edge-spike", "edge-drift"] do
+      series = "sysmon:cpu:sr:replay-#{Ecto.UUID.generate()}"
+      episode = Ecto.UUID.generate()
+
+      report = fn state, offset ->
+        anomaly_row(series, state,
+          episode_uid: episode,
+          agent_id: "sensor",
+          verdict_source: source,
+          at: DateTime.shift(~U[2025-02-01 00:00:00Z], second: offset)
+        )
+      end
+
+      opened = report.("anomaly_open", 1)
+      update = report.("anomaly_update", 2)
+      cleared = report.("anomaly_clear", 3)
+      reopened = report.("anomaly_open", 4)
+
+      for row <- [opened, update, cleared],
+          do: AnomalyEpisodeRegistry.transition_rows([row], Repo)
+
+      for replay <- [update, opened, cleared] do
+        assert [] == AnomalyEpisodeRegistry.transition_rows([replay], Repo)
+        assert [["cleared", 3, 0]] == episode_counts(series)
+      end
+
+      assert [_] = AnomalyEpisodeRegistry.transition_rows([reopened], Repo)
+
+      for replay <- [cleared, update, reopened] do
+        assert [] == AnomalyEpisodeRegistry.transition_rows([replay], Repo)
+        assert [["open", 4, 1]] == episode_counts(series)
+      end
+    end
+  end
+
+  test "a timeout survives delayed updates until the producer reports a fresh reading" do
+    series = "sysmon:cpu:sr:timeout-#{Ecto.UUID.generate()}"
+    episode = Ecto.UUID.generate()
+    start = ~U[2025-01-02 10:00:00Z]
+
+    report = fn offset ->
+      anomaly_row(series, "anomaly_open",
+        episode_uid: episode,
+        agent_id: "sensor",
+        at: DateTime.shift(start, second: offset)
+      )
+    end
+
+    assert [_] = AnomalyEpisodeRegistry.transition_rows([report.(0)], Repo)
+
+    Repo.query!(
+      """
+      UPDATE platform.anomaly_episodes SET status = 'stale_closed',
+        cleared_at = last_seen_at + interval '1 hour' WHERE series_key = $1
+      """,
+      [series]
+    )
+
+    for offset <- [0, 1800, 3600] do
+      assert [] == AnomalyEpisodeRegistry.transition_rows([report.(offset)], Repo)
+      assert [["stale_closed", 1, 0]] == episode_counts(series)
+    end
+
+    assert [_] = AnomalyEpisodeRegistry.transition_rows([report.(3601)], Repo)
+    assert [["open", 2, 1]] == episode_counts(series)
+  end
+
+  defp episode_counts(series) do
+    Repo.query!(
+      "SELECT status, occurrence_count, reopen_count FROM platform.anomaly_episodes WHERE series_key = $1",
+      [series]
+    ).rows
+  end
+
   defp anomaly_row(series, state, opts \\ []) do
     agent_id = Keyword.get(opts, :agent_id)
     severity_id = Keyword.get(opts, :severity_id, 4)

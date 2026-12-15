@@ -166,17 +166,6 @@ impl DetectorEngine {
             return None;
         };
 
-        // Reset lineage changed (counter restart): store, drop — a rate across a
-        // reset is meaningless.
-        if reset_anchor_changed(&previous.reset_anchor, reset_anchor) {
-            previous.value = raw_value;
-            previous.timestamp = observed_at_unix_nano;
-            replace_reset_anchor(&mut previous.reset_anchor, reset_anchor);
-            self.counter_drop_counts
-                .record(CounterDropReason::ResetLineage);
-            return None;
-        }
-
         // Non-monotonic time: drop WITHOUT advancing, keeping the older valid
         // reading as the baseline (matches central) — UNLESS the stored baseline is
         // implausibly far AHEAD of this reading (more than COUNTER_MAX_GAP_NS). A
@@ -195,6 +184,17 @@ impl DetectorEngine {
             }
             self.counter_drop_counts
                 .record(CounterDropReason::NonMonotonicTime);
+            return None;
+        }
+
+        // Reset lineage changed (counter restart): store, drop — a rate across a
+        // reset is meaningless.
+        if reset_anchor_changed(&previous.reset_anchor, reset_anchor) {
+            previous.value = raw_value;
+            previous.timestamp = observed_at_unix_nano;
+            replace_reset_anchor(&mut previous.reset_anchor, reset_anchor);
+            self.counter_drop_counts
+                .record(CounterDropReason::ResetLineage);
             return None;
         }
 

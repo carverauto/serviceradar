@@ -77,7 +77,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
 
   @upsert_sql """
   WITH existing AS MATERIALIZED (
-    SELECT episode_uid, status, peak_severity_id, last_payload
+    SELECT episode_uid, status, peak_severity_id, last_payload, last_seen_at, cleared_at
     FROM platform.anomaly_episodes
     WHERE detector = $8::text AND (episode_uid = $1::text
        OR (status = 'open' AND device_uid = $3::text AND series_key = $4::text AND metric_class = $7::text)
@@ -115,9 +115,14 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         ELSE '{}'::jsonb
       END AS previous_payload
   ),
+  incoming AS (
+    SELECT resolved.*,
+      previous_payload #> ARRAY['episode_registry', 'producer_states', $22::text] AS prior
+    FROM resolved
+  ),
   producer_state AS (
     SELECT
-      resolved.*,
+      incoming.*,
       COALESCE((
         SELECT jsonb_object_agg(key, state)
         FROM jsonb_each(
@@ -135,7 +140,19 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
             'last_seen_at', $15::timestamp(6)
           )
         ) AS producer_states
-    FROM resolved
+    FROM incoming
+    -- Order each producer independently. A clear wins a tie with an open.
+    WHERE (
+      prior IS NULL
+      OR (prior ->> 'last_seen_at')::timestamp(6) < $15
+      OR ((prior ->> 'last_seen_at')::timestamp(6) = $15
+          AND prior ->> 'status' = 'open' AND $9 <> 'open')
+    )
+    AND (previous_status <> 'stale_closed' OR $15 > (SELECT cleared_at FROM existing))
+    AND NOT EXISTS (
+      SELECT 1 FROM existing
+      WHERE last_seen_at > $15::timestamp(6) + make_interval(secs => $24::integer)
+    )
   ),
   aggregate AS (
     SELECT
@@ -703,6 +720,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         {:error, reason}
     end
   end
+
+  defp emit_transition?(_attrs, %{current_status: nil}), do: false
 
   defp emit_transition?(%{last_transition: "clear"}, %{
          previous_status: "open",
