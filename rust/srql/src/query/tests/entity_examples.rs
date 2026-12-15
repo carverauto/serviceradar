@@ -1457,6 +1457,35 @@ fn event_source_event_id_matches_both_fired_event_source_paths() {
 }
 
 #[test]
+fn negated_event_trigger_lookups_keep_events_without_the_key() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    for field in ["episode_uid", "source_event_id"] {
+        for suffix in ["", " stats:count() as total"] {
+            let plan = plan_for(&format!("in:events !{field}:{id}{suffix}"));
+            let (sql, _) = events::to_sql_and_params(&plan).unwrap();
+            assert!(sql.contains("NOT COALESCE(("), "{sql}");
+            assert!(sql.contains("), FALSE)"), "{sql}");
+        }
+    }
+}
+
+#[test]
+fn negated_alert_event_id_keeps_alerts_without_a_trigger_event() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    for suffix in ["", " stats:count() as n by severity"] {
+        let plan = plan_for(&format!("in:alerts !event_id:{id}{suffix}"));
+        let (sql, params) = alerts::to_sql_and_params(&plan).unwrap();
+        assert!(sql.contains(r#""alerts"."event_id" IS NULL"#), "{sql}");
+        assert!(sql.contains(r#""alerts"."event_id" != $"#), "{sql}");
+        assert!(
+            params
+                .iter()
+                .any(|p| matches!(p, BindParam::Uuid(v) if v.to_string() == id))
+        );
+    }
+}
+
+#[test]
 fn alert_event_id_binds_the_trigger_uuid_for_rows_and_groups() {
     let id = "00000000-0000-4000-8000-000000000001";
     for suffix in ["", " stats:count() as n by severity"] {

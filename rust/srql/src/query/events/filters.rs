@@ -534,7 +534,7 @@ fn apply_metadata_exact_filter<'a>(
 
     let clause = clauses.join(" OR ");
     let sql_clause = if negate {
-        format!("NOT ({clause})")
+        format!("NOT COALESCE(({clause}), FALSE)")
     } else {
         format!("({clause})")
     };

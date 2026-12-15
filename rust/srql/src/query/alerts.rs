@@ -138,7 +138,9 @@ fn apply_filter<'a>(mut query: AlertsQuery<'a>, filter: &Filter) -> Result<Alert
                 ("id", crate::parser::FilterOp::Eq) => query.filter(col_id.eq(uuid)),
                 ("id", crate::parser::FilterOp::NotEq) => query.filter(col_id.ne(uuid)),
                 ("event_id", crate::parser::FilterOp::Eq) => query.filter(col_event_id.eq(uuid)),
-                ("event_id", crate::parser::FilterOp::NotEq) => query.filter(col_event_id.ne(uuid)),
+                ("event_id", crate::parser::FilterOp::NotEq) => {
+                    query.filter(col_event_id.is_null().or(col_event_id.ne(uuid)))
+                }
                 _ => {
                     return Err(ServiceError::InvalidRequest(format!(
                         "{} filter only supports equality comparisons",

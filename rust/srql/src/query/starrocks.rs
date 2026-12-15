@@ -999,7 +999,12 @@ fn event_exact_filter_sql(filter: &Filter, paths: &[EventPath], label: &str) -> 
         .into_iter()
         .map(|value| event_paths_equal(paths, value))
         .collect::<Result<Vec<_>>>()?;
-    Ok(any_of(clauses, negate))
+    let clause = any_of(clauses, false);
+    Ok(if negate {
+        format!("NOT COALESCE({clause}, FALSE)")
+    } else {
+        clause
+    })
 }
 
 /// `source:` / `source_type:` / `addon_id:` name where an event came from, and
@@ -7026,6 +7031,24 @@ AND milliseconds_diff({home}, start_time) > 0)"
             "get_json_string(metadata, '$.\"serviceradar\".\"diagnostics\".\"source\".\"source_event_id\"') = 'example-source'",
         ] {
             assert!(compiled.sql.contains(path), "{}", compiled.sql);
+        }
+    }
+
+    #[test]
+    fn negated_event_trigger_lookups_keep_events_without_the_key() {
+        for field in ["episode_uid", "source_event_id"] {
+            let compiled = translate(
+                &plan(&format!("in:events !{field}:example-source time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap();
+            assert!(
+                compiled.sql.contains("NOT COALESCE(((get_json_string("),
+                "{}",
+                compiled.sql
+            );
+            assert!(compiled.sql.contains(")), FALSE)"), "{}", compiled.sql);
         }
     }
 
