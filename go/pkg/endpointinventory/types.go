@@ -277,9 +277,10 @@ const OriginEvidenceVersion = 1
 //   - rpm: the Vendor and Packager tags as the header has them, the long id of
 //     the key that signed the header (16 upper-case hex digits) and, when the
 //     signature names it, the full fingerprint of that key.
-//   - apk: the repository tag that the world file pins the package to. The
-//     installed database does not record a repository, so a package that is not
-//     pinned has none.
+//   - apk: the repository that the world file pins the package to through a
+//     repository tag, as the last path segment of the repositories the tag names
+//     (such as testing), sorted, one per line. The installed database does not
+//     record a repository, so a package that is not pinned has none.
 type PackageOrigin struct {
 	// EvidenceVersion says which evidence was collected. An origin with a
 	// version of 0 or less counts as not collected.

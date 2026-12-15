@@ -87,7 +87,9 @@ go_library(
         "@com_github_google_osv_scalibr//purl",
         "@com_github_google_osv_scalibr//result",
         "@com_github_google_osv_scalibr//stats",
+        "@com_github_pierrec_lz4_v4//:lz4",
         "@com_github_shirou_gopsutil_v3//disk",
+        "@com_github_ulikunitz_xz//:xz",
     ] + select({
         "@io_bazel_rules_go//go/platform:linux": [
             "@org_golang_x_sys//unix",
@@ -123,7 +125,9 @@ go_test(
         "@com_github_google_osv_scalibr//purl",
         "@com_github_google_osv_scalibr//result",
         "@com_github_google_osv_scalibr//stats",
+        "@com_github_pierrec_lz4_v4//:lz4",
         "@com_github_shirou_gopsutil_v3//disk",
         "@com_github_stretchr_testify//require",
+        "@com_github_ulikunitz_xz//:xz",
     ],
 )

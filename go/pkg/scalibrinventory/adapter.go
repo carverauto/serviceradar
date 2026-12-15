@@ -202,7 +202,7 @@ func (r *Runner) Run(ctx context.Context) (*endpointinventory.ScanPayload, error
 	var applications applicationScan
 	if len(applicationNames) > 0 && scanResult.Status.Status == plugin.ScanStatusSucceeded {
 		applications = scanApplications(
-			ctx, r.cfg, kernels.addTo(endpointPackages(scanResult.Inventory)), cachedPackages(cache, r.cfg.AgentID),
+			ctx, r.cfg, origins.addTo(kernels.addTo(endpointPackages(scanResult.Inventory))), cachedPackages(cache, r.cfg.AgentID),
 		)
 	}
 	payload, packages := r.payloadAndPackagesFromResult(started, configHash, scanResult, kernels, origins, applications)
