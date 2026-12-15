@@ -46,7 +46,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.Load do
           alert_feed: [],
           alert_evaluation_mode: ServiceRadar.Cluster.ClusterStatus.alert_evaluation_mode(),
           vulnerable_assets: [],
-          vulnerability_service: ServiceRadarWebNGWeb.VulnerabilityCheckComponents.pending().service,
+          vulnerability_service: ServiceRadarWebNGWeb.VulnerabilityCheckComponents.pending(),
           virtualization_summary: empty_virtualization_summary(),
           kpi_loading: default_kpi_loading(),
           loaded: %{}

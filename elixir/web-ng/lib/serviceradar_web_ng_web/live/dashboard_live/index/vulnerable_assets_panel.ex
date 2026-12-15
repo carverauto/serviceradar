@@ -14,7 +14,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.VulnerableAssetsPanel do
       |> Map.put(:vulnerable_assets, dashboard[:vulnerable_assets] || [])
       |> Map.put(
         :vulnerability_service,
-        dashboard[:vulnerability_service] || VulnerabilityCheckComponents.pending().service
+        dashboard[:vulnerability_service] || VulnerabilityCheckComponents.pending()
       )
 
     ~H"""

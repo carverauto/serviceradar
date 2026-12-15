@@ -90,6 +90,23 @@ because it runs the kernel of its host.
 When the file lists of the package databases cannot be read, the packages are
 reported without this mark, and the scan metadata field `kernel_error` says why.
 
+The scanner also collects origin evidence for dpkg, rpm and apk packages:
+
+- dpkg: the `Maintainer` and `Origin` fields from the dpkg status files, and
+  for every apt archive in `/var/lib/apt/lists` (uncompressed, `.gz`, `.lz4` or
+  `.xz`) whose package list contains the installed version, the archive address
+  and the `Origin` and `Label` of its `InRelease` or `Release` file.
+- rpm: the `Vendor` and `Packager` header tags, the signing key long ID, and
+  the full signing key fingerprint when the signature carries it.
+- apk: for packages pinned with `name@tag` in `/etc/apk/world`, the last path
+  segment of the repository URL(s) defined for `@tag` in `/etc/apk/repositories`
+  and `/etc/apk/repositories.d/*.list`. Untagged packages and unresolved tags
+  report no repository.
+
+When a package manager's origin evidence cannot be read (including an apt
+package list with an unsupported compression), its packages are reported without
+origin evidence, and the scan metadata field `origin_error` says why.
+
 ## Application libraries on Linux
 
 The scanner add-on can also find the libraries of installed applications. This is
@@ -197,19 +214,45 @@ Recommended workflow:
 4. Reconcile the profile. Reconciliation evaluates the SRQL query, filters for
    eligible connected agents, and creates or updates the endpoint inventory
    add-on assignments.
-5. Open a device and use the **Software** tab to confirm the latest scan,
-   package rows, source diagnostics, SBOM artifact hashes, and vulnerability
-   matches.
+5. Open a device and use the **Software** tab to see its packages and which of
+   them need an update. See [The Software tab](#the-software-tab).
 
 Operators should not have to manually assign the endpoint inventory add-on to
 each agent after defining a profile. Manual assignment is useful for break-glass
 or one-off testing, but SRQL-backed profiles are the fleet workflow.
 
-If the Software tab says a scan reported many packages but only a few current
-rows loaded, treat that as an ingest or retention problem. The scan summary,
-source diagnostics, package-set hash, artifact hash, and upload reason are shown
-so the operator can distinguish "scanner found nothing" from "scanner found
-packages but persistence did not keep them."
+If the Software tab says that a scan found more packages than are stored, treat
+that as an ingest or retention problem. **Technical details** at the end of the
+tab shows what the scan read, its hashes and its stored files.
+
+## The Software tab
+
+The tab starts with one sentence about the host, such as "3 packages need an
+update" or "Not checked: no vulnerability service is configured". Everything that
+limits the answer follows as a short note. Below it:
+
+| Section | Content |
+| --- | --- |
+| Packages to update | One row per package that has a fixed version, with the installed and the fixed version, the worst severity and the number of vulnerabilities the update fixes. Packages whose update fixes an actively exploited vulnerability come first. |
+| Vulnerabilities | Each vulnerability of the host once, with the installed packages it affects and, for each, the fixed version or "No fix yet". Vulnerabilities with a fix come first, then actively exploited and more severe ones. "Not certain" marks a vulnerability for which the data does not say for certain that the installed version is affected. |
+| Installed packages | All packages. Search by name, filter by source, or show only packages with known vulnerabilities. |
+| Technical details | The last scan, where the packages come from, stored files, and questions to the agents of this and other hosts. |
+
+In the package list, "Not checked" marks a package that the service has not
+checked yet or could not judge. An empty cell means that the package was checked
+and nothing is known. The column and its filter are left out while there are no
+results for the host.
+
+For dpkg and rpm packages the version to update to is the highest fixed version,
+compared as dpkg and rpm compare versions. For other package managers, or when
+the fixed versions cannot be compared or none is higher than every other, every
+fixed version is named. Open a package row to see its vulnerabilities. An
+actively exploited vulnerability that no update fixes is not counted for a
+package to update; a note below the first sentence counts these. Lists show 20
+rows a page.
+
+**Scan now** needs the permission `endpoint_inventory.force_fresh_scan`. Asking
+agents needs `endpoint_inventory.query`.
 
 ## Fleet queries (SRQL)
 
@@ -326,10 +369,11 @@ when the imported data is within 7 days of its end of validity.
 
 The **Software** tab of a device shows these states. It also says when its
 packages have not been checked yet, how many packages could not be judged and
-why, for which kinds of packages the data is incomplete, and what the data
-remarks about complete data, for example that a publisher lists only
-vulnerabilities that have a fix. "No confirmed vulnerabilities" without such a
-note means that every package was checked against complete data.
+why, and for which kinds of packages the data is incomplete. A green "No known
+vulnerabilities" without a note means that every current package of the host,
+from all its scans, was checked against complete data. If a publisher leaves
+something out of complete data, such as vulnerabilities without a fix, a note
+below says so.
 
 A deb, rpm or apk package is judged by the data of its distribution only when
 its origin evidence says that the distribution built it. A package built
@@ -365,9 +409,10 @@ version) is published as an exposure transition on the JetStream subject
 from an outbox written in the same database transaction.
 
 Only an active, confirmed, affected assessment is actionable. The Software tab
-shows those decisions beside the inventory that produced them while retaining
-candidates and resolved history for investigation. Raw match and event rows
-remain evidence and audit context, not the primary remediation workflow.
+lists those under "Packages to update" and "Vulnerabilities", and candidates under
+"Vulnerabilities" marked "Not certain". Resolved assessments are not on the tab; query them
+with `in:cve_matches status:resolved`. Raw match and event rows remain evidence
+and audit context, not the primary remediation workflow.
 
 Resolved assessments and their match evidence are kept for the number of days
 set under **Settings -> Endpoint Inventory** (30 by default), the same time as
@@ -407,12 +452,11 @@ Use these checks when endpoint inventory or scanner data looks incomplete:
   capability.
 - Reconcile the endpoint inventory profile and verify the add-on assignment
   state.
-- Open the device **Software** tab and compare reported package count with
-  loaded current rows.
-- Review source diagnostics for failed package managers, truncated output, or
-  disabled sources.
-- Check package-set hash and artifact hash changes to verify whether a new scan
-  produced new evidence.
+- Open the device **Software** tab. It says when a scan failed, did not read
+  everything, is old, or found more packages than are stored.
+- Open **Technical details** there for the result of each package source, and for
+  the package list hash and file hash, which change when a scan found something
+  new.
 - Check `/dashboards/security-findings` for scan activity and source coverage.
 - Use `/security` when starting triage or opening a bookmarked finding or
   detection detail panel.

@@ -35,6 +35,8 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/os/dpkg"
 	"github.com/google/osv-scalibr/extractor/filesystem/os/rpm"
 	scalibrfs "github.com/google/osv-scalibr/fs"
+	"github.com/pierrec/lz4/v4"
+	"github.com/ulikunitz/xz"
 
 	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
 )
@@ -44,8 +46,11 @@ const (
 	// could not be read. Those packages are reported without origin evidence.
 	metadataOriginErrorKey = "origin_error"
 
-	aptListsDir  = "var/lib/apt/lists"
-	apkWorldFile = "etc/apk/world"
+	aptListsDir           = "var/lib/apt/lists"
+	apkWorldFile          = "etc/apk/world"
+	apkRepositoriesFile   = "etc/apk/repositories"
+	apkRepositoriesDir    = "etc/apk/repositories.d"
+	aptPackagesListSuffix = "_Packages"
 
 	// maxControlLine bounds one line of a dpkg status file or an apt package list.
 	maxControlLine = 1 << 20
@@ -245,18 +250,26 @@ func aptArchives(
 	root *scalibrfs.ScanRoot,
 	installed packageOrigins,
 ) (map[originKey][]aptArchive, error) {
-	lists, err := fs.Glob(root.FS, aptListsDir+"/*")
-	if err != nil {
+	entries, err := fs.ReadDir(root.FS, aptListsDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 
 	releases := map[string]aptRelease{}
 	archives := map[originKey][]aptArchive{}
-	for _, list := range lists {
-		source, ok := aptListSource(path.Base(list))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if _, compression, isList := aptPackageList(entry.Name()); isList &&
+			!isSupportedAptListCompression(compression) {
+			return nil, fmt.Errorf("%w: %s", errUnreadableAptList, entry.Name())
+		}
+		source, ok := aptListSource(entry.Name())
 		if !ok {
 			continue
 		}
+		list := path.Join(aptListsDir, entry.Name())
 		release, err := aptListRelease(ctx, root, list, releases)
 		if err != nil {
 			return nil, err
@@ -281,8 +294,36 @@ func aptArchives(
 	return archives, nil
 }
 
+// isSupportedAptListCompression reports whether an apt package list compression
+// suffix can be read: none, gzip, lz4 or xz.
+func isSupportedAptListCompression(compression string) bool {
+	switch compression {
+	case "", ".gz", ".lz4", ".xz":
+		return true
+	default:
+		return false
+	}
+}
+
+var errUnreadableAptList = errors.New("apt package list with an unreadable compression")
+
+// aptPackageList returns the stem and compression suffix of the name of an apt
+// package list, or false when the file is not a package list.
+func aptPackageList(name string) (string, string, bool) {
+	index := strings.LastIndex(name, aptPackagesListSuffix)
+	if index < 0 {
+		return "", "", false
+	}
+	compression := name[index+len(aptPackagesListSuffix):]
+	if compression != "" && (compression[0] != '.' || strings.ContainsAny(compression[1:], "._")) {
+		return "", "", false
+	}
+
+	return name[:index], compression, true
+}
+
 // aptListSource returns the source of an apt package list from its file name, or
-// false when the file is not an uncompressed or gzip package list.
+// false when the file is not a package list in a compression that can be read.
 func aptListSource(name string) (string, bool) {
 	segments, ok := aptListSegments(name)
 	if !ok {
@@ -307,11 +348,9 @@ func aptListSource(name string) (string, bool) {
 // aptListSegments returns the escaped path segments of the archive of an apt
 // package list, without the binary-<arch> folder.
 func aptListSegments(name string) ([]string, bool) {
-	stem, ok := strings.CutSuffix(name, "_Packages")
-	if !ok {
-		if stem, ok = strings.CutSuffix(name, "_Packages.gz"); !ok {
-			return nil, false
-		}
+	stem, compression, ok := aptPackageList(name)
+	if !ok || !isSupportedAptListCompression(compression) {
+		return nil, false
 	}
 
 	segments := strings.Split(stem, "_")
@@ -339,7 +378,7 @@ func aptListRelease(
 	read map[string]aptRelease,
 ) (aptRelease, error) {
 	segments, _ := aptListSegments(path.Base(list))
-	for end := len(segments); end > 1; end-- {
+	for end := len(segments); end >= min(len(segments), 2); end-- {
 		for _, name := range []string{"InRelease", "Release"} {
 			file := path.Join(path.Dir(list), strings.Join(segments[:end], "_")+"_"+name)
 			if release, ok := read[file]; ok {
@@ -384,7 +423,7 @@ func readAptRelease(ctx context.Context, root *scalibrfs.ScanRoot, file string) 
 
 // readControlFile calls found with the single-line fields of every paragraph of a
 // Debian control file, such as a dpkg status file or an apt package list.
-// Continuation lines are skipped. A file ending in .gz is decompressed.
+// Continuation lines are skipped. A file ending in .gz, .lz4 or .xz is decompressed.
 func readControlFile(
 	ctx context.Context,
 	root *scalibrfs.ScanRoot,
@@ -398,12 +437,21 @@ func readControlFile(
 	defer func() { _ = file.Close() }()
 
 	var reader io.Reader = file
-	if strings.HasSuffix(name, ".gz") {
+	switch path.Ext(name) {
+	case ".gz":
 		decompressed, err := gzip.NewReader(file)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = decompressed.Close() }()
+		reader = decompressed
+	case ".lz4":
+		reader = lz4.NewReader(file)
+	case ".xz":
+		decompressed, err := xz.NewReader(file)
+		if err != nil {
+			return err
+		}
 		reader = decompressed
 	}
 
@@ -439,13 +487,24 @@ func readControlFile(
 	return nil
 }
 
-// apkOrigins gives every installed apk package the repository tag that the world
-// file pins it to. A package that is not pinned, or that is only installed as a
-// dependency, has no tag.
+// apkOrigins gives every installed apk package the repository that the world file
+// pins it to through a repository tag: the last path segment of the repository
+// that the tag names. A package that is not pinned, that is only installed as a
+// dependency, or whose tag names no repository, has none.
 func apkOrigins(ctx context.Context, root *scalibrfs.ScanRoot) (packageOrigins, error) {
-	tags, err := apkWorldTags(root)
+	pins, err := apkWorldTags(root)
 	if err != nil {
 		return nil, err
+	}
+	repositories := map[string]string{}
+	if len(pins) > 0 {
+		if repositories, err = apkTagRepositories(root); err != nil {
+			return nil, err
+		}
+	}
+	tags := map[string]string{}
+	for name, tag := range pins {
+		tags[name] = repositories[tag]
 	}
 
 	origins := packageOrigins{}
@@ -529,6 +588,57 @@ func apkWorldTags(root *scalibrfs.ScanRoot) (map[string]string, error) {
 	}
 
 	return tags, nil
+}
+
+// apkTagRepositories returns, for every repository tag that the repositories file
+// and the lists of repositories.d define, as in "@tag https://host/alpine/edge/testing",
+// the last segment of the path of its repositories, distinct, sorted and one per
+// line. A repository without a path names none.
+func apkTagRepositories(root *scalibrfs.ScanRoot) (map[string]string, error) {
+	files := []string{apkRepositoriesFile}
+	entries, err := fs.ReadDir(root.FS, apkRepositoriesDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".list") {
+			files = append(files, path.Join(apkRepositoriesDir, entry.Name()))
+		}
+	}
+
+	segments := map[string][]string{}
+	for _, file := range files {
+		content, err := fs.ReadFile(root.FS, file)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for line := range strings.Lines(string(content)) {
+			line, _, _ = strings.Cut(line, "#")
+			fields := strings.Fields(line)
+			if len(fields) < 2 || !strings.HasPrefix(fields[0], "@") || len(fields[0]) == 1 {
+				continue
+			}
+			repository, err := url.Parse(fields[1])
+			if err != nil {
+				continue
+			}
+			repositoryPath := strings.TrimRight(repository.Path, "/")
+			if segment := repositoryPath[strings.LastIndex(repositoryPath, "/")+1:]; segment != "" {
+				segments[fields[0][1:]] = append(segments[fields[0][1:]], segment)
+			}
+		}
+	}
+
+	repositories := make(map[string]string, len(segments))
+	for tag, found := range segments {
+		slices.Sort(found)
+		repositories[tag] = strings.Join(slices.Compact(found), "\n")
+	}
+
+	return repositories, nil
 }
 
 // rpmOrigins reads the Vendor and Packager tags and the signing key of every

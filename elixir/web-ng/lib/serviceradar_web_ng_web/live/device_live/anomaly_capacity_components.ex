@@ -83,7 +83,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
               <div class="flex items-center justify-between gap-3 border-b border-sr-line px-4 py-3">
                 <div>
                   <h3 class="text-sm font-semibold">Recent Anomaly Findings</h3>
-                  <p class="text-xs text-sr-muted">{filter_label(@overview.anomaly_filter)}</p>
                 </div>
                 <.ui_badge size="sm" variant="ghost">{@anomaly_pagination.filtered_total}</.ui_badge>
               </div>
@@ -208,20 +207,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
                       <div
                         :if={finding_reason(row)}
                         class="mt-1 line-clamp-2 text-xs text-sr-muted"
-                        title={finding_reason(row)}
+                        title={plain_reason(finding_reason(row))}
                       >
-                        {finding_reason(row)}
+                        {plain_reason(finding_reason(row))}
                       </div>
                       <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-sr-muted">
-                        <span title={finding_identity_title(row)}>
+                        <span
+                          :if={!traffic_name(row["metric_name"])}
+                          title={finding_identity_title(row)}
+                        >
                           {finding_metric_name(row) || metric_class_label(row)}
                         </span>
                         <span :if={interface_label(row)} title={interface_label(row)}>
                           {interface_label(row)}
                         </span>
                         <span :if={anomaly_value_label(row)}>{anomaly_value_label(row)}</span>
-                        <span :if={anomaly_score_label(row)}>{anomaly_score_label(row)}</span>
-                        <span :if={finding_state_label(row)}>{finding_state_label(row)}</span>
+                        <span :if={!row["episode_uid"] && anomaly_score_label(row)}>{anomaly_score_label(
+                          row
+                        )}</span>
+                        <span :if={!row["episode_uid"] && finding_state_label(row)}>{finding_state_label(
+                          row
+                        )}</span>
                         <span :if={related_finding_label(row)}>{related_finding_label(row)}</span>
                         <span
                           :if={source_device_label(row, @device_uid, @device_display_name)}
@@ -260,8 +266,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
               <div class="flex items-center justify-between gap-3 border-b border-sr-line px-4 py-3">
                 <div>
                   <h3 class="text-sm font-semibold">Capacity Runway</h3>
-                  <p class="text-xs text-sr-muted">
-                    {filter_label(@overview.capacity_filter)}
+                  <p
+                    :if={
+                      @overview.capacity_rows != [] &&
+                        projected_capacity_rows(@overview.capacity_rows) == []
+                    }
+                    class="text-xs text-sr-muted"
+                  >
+                    No reliable date for reaching a limit yet.
                   </p>
                 </div>
                 <.ui_button
@@ -274,14 +286,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
                 </.ui_button>
               </div>
 
-              <div class="sr-ui-table-shell">
+              <div
+                :if={
+                  @overview.capacity_rows == [] ||
+                    projected_capacity_rows(@overview.capacity_rows) != []
+                }
+                class="sr-ui-table-shell"
+              >
                 <table class={ui_table_class(size: "sm")}>
                   <thead>
                     <tr>
                       <th>Resource</th>
                       <th>Metric</th>
                       <th>Status</th>
-                      <th>Projected</th>
+                      <th>Usage at forecast</th>
                       <th>Threshold crossing</th>
                     </tr>
                   </thead>
@@ -319,10 +337,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
                       </td>
                       <td>
                         <div class="whitespace-nowrap">
-                          {format_metric_value(value(row, "projected_value"), row)}
-                        </div>
-                        <div class="text-xs text-sr-muted">
-                          now {format_metric_value(value(row, "current_value"), row)}
+                          {format_metric_value(value(row, "current_value"), row)}
                         </div>
                         <div :if={capacity_headroom_label(row)} class="text-xs text-sr-muted">
                           headroom {capacity_headroom_label(row)}
@@ -337,21 +352,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
                           style={:compact}
                           fallback="n/a"
                         />
-                        <div :if={capacity_horizon_label(row)} class="text-xs text-sr-muted">
-                          horizon {capacity_horizon_label(row)}
-                        </div>
-                        <div :if={value(row, "confidence")} class="text-xs text-sr-muted">
-                          confidence {format_percent(value(row, "confidence"))}
-                        </div>
                       </td>
                     </tr>
                   </tbody>
                 </table>
               </div>
               <div :for={row <- @overview.capacity_rows} class="text-xs text-sr-muted">
-                <p :if={row["status"] == "skipped"} class="border-t border-sr-line px-4 py-2">
-                  <strong>{resource_label(row, @device_uid, @device_display_name)}</strong>
-                  · {skip_label(row["skip_reason"])} · {row["sample_count"] || 0} observations
+                <p
+                  :if={row["status"] == "skipped"}
+                  class="flex flex-wrap justify-between gap-2 border-t border-sr-line px-4 py-2"
+                >
+                  <strong class="break-all text-sr-ink">{resource_label(
+                    row,
+                    @device_uid,
+                    @device_display_name
+                  )}</strong>
+                  <span>{skip_label(row["skip_reason"])}</span>
                 </p>
               </div>
             </div>
@@ -535,12 +551,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   attr :metric_sections, :list, default: []
   attr :timezone, :string, required: true
 
-  defp anomaly_capacity_detail_modal(%{detail: nil} = assigns) do
+  slot :actions
+
+  def anomaly_capacity_detail_modal(%{detail: nil} = assigns) do
     ~H"""
     """
   end
 
-  defp anomaly_capacity_detail_modal(assigns) do
+  def anomaly_capacity_detail_modal(assigns) do
     assigns =
       assigns
       |> assign(:detail_chart_sections, detail_chart_sections(assigns.detail, assigns.metric_sections))
@@ -575,29 +593,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           </.ui_button>
         </div>
 
-        <div class="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          <.detail_item label="Finding UID" value={detail_finding_uid(@detail)} />
-          <.detail_item label="Metric" value={detail_metric(@detail)} />
+        <div class="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-3">
           <.detail_item
             :if={detail_severity(@detail)}
             label="Severity"
             value={detail_severity(@detail)}
           />
-          <.detail_item label="Lifecycle" value={detail_lifecycle(@detail)} />
+          <.detail_item
+            :if={!@detail.row["episode_uid"]}
+            label="Status"
+            value={detail_lifecycle(@detail)}
+          />
           <.detail_item
             :if={detail_interface(@detail)}
             label="Interface"
             value={detail_interface(@detail)}
-          />
-          <.detail_item label="Value / Score" value={detail_value_score(@detail)} />
-          <.detail_item
-            label="Resource"
-            value={detail_resource(@detail, @device_uid, @device_display_name)}
-          />
-          <.detail_item
-            label="Series"
-            value={detail_series(@detail)}
-            title={detail_series_title(@detail)}
           />
           <.detail_time_item
             id="anomaly-capacity-detail-observed-time"
@@ -612,22 +622,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
             value={detail_projected_crossing(@detail)}
             timezone={@timezone}
           />
-          <.detail_item
-            :if={detail_confidence(@detail)}
-            label="Confidence"
-            value={detail_confidence(@detail)}
-          />
           <.detail_time_item
             :if={@seasonal_context}
             id="anomaly-capacity-detail-bucket-start"
-            label="Scored hour start"
+            label="Hour started"
             value={value(@seasonal_context, "bucket_started_at")}
             timezone={@timezone}
           />
           <.detail_time_item
             :if={@seasonal_context}
             id="anomaly-capacity-detail-bucket-end"
-            label="Scored hour end"
+            label="Hour ended"
             value={value(@seasonal_context, "bucket_ended_at")}
             timezone={@timezone}
           />
@@ -681,32 +686,62 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
             {detail_reason_label(@detail)}
           </div>
           <p class="mt-1 break-words text-sm [overflow-wrap:anywhere]">
-            {detail_reason(@detail)}
+            {plain_reason(detail_reason(@detail))}
           </p>
         </div>
 
-        <div :if={detail_opening_reason(@detail)} class="mt-3 rounded-lg border border-sr-line p-3">
+        <div
+          :if={detail_opening_reason(@detail) && Map.get(@detail, :transitions) != []}
+          class="mt-3 rounded-lg border border-sr-line p-3"
+        >
           <div class="text-xs font-semibold uppercase tracking-normal text-sr-muted">
-            Original detection trigger
+            Why it opened
           </div>
           <p class="mt-1 break-words text-sm [overflow-wrap:anywhere]">
-            {detail_opening_reason(@detail)}
+            {plain_reason(detail_opening_reason(@detail))}
           </p>
         </div>
 
         <div :if={@detail.kind == "anomaly"} class="mt-4 space-y-3">
-          <.signal_evidence evidence={@detail.row} row={@detail.row} />
-          <.timeline detail={@detail} timezone={@timezone} />
+          <p
+            :if={@detail.row["episode_uid"] && Map.get(@detail, :transitions, []) == []}
+            class="rounded-lg bg-sr-subtle p-3 text-sm"
+          >
+            No alert history is available. We can’t verify the original trigger from this update.
+          </p>
+          <.signal_evidence
+            :if={!recorded_reading?(@detail)}
+            evidence={@detail.row}
+            row={@detail.row}
+          />
           <p :if={@detail_chart_sections == []} class="text-sm text-sr-muted">
             No metric samples available for this finding window.
           </p>
         </div>
 
+        <p
+          :if={
+            @detail.kind == "capacity" && @detail.row["metric_class"] in ["disk", "memory", "cpu"] &&
+              @detail_chart_sections == []
+          }
+          class="mt-4 text-sm text-sr-muted"
+        >
+          Hourly usage history is unavailable for this resource.
+        </p>
         <div :if={@detail_chart_sections != []} class="mt-5 space-y-3">
           <div>
             <div class="text-xs font-semibold uppercase tracking-normal text-sr-muted">
-              Metric context
+              Measurements over time
             </div>
+            <p
+              :if={Enum.any?(@detail_chart_sections, &Map.has_key?(&1, :warning))}
+              class="text-xs text-sr-muted"
+            >
+              The blue line shows hourly averages. The last hour can change as more readings arrive.
+            </p>
+            <p :if={Enum.any?(@detail_chart_sections, & &1[:opening_detail])} class="text-sm">
+              Both charts show the same measurement at different times. Compare the start of the alert with the later report.
+            </p>
             <p :if={@detail_chart_focus} class="text-xs text-sr-muted">
               {detail_marker_description(@detail)}
             </p>
@@ -715,14 +750,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
             :for={{section, section_index} <- Enum.with_index(@detail_chart_sections)}
             class="rounded-lg border border-sr-line p-3"
           >
-            <div class="mb-2 flex items-center gap-2">
+            <div class="mb-2 flex flex-wrap items-center gap-2">
               <span class="text-sm font-semibold">{section.title}</span>
-              <span class="text-xs text-sr-muted">{section.subtitle}</span>
+              <span :if={is_number(section[:warning])} class="inline-flex items-center gap-2 text-xs">
+                <span class="w-6 border-t-2 border-dashed border-warning" aria-hidden="true"></span>
+                Warning at {format_metric_value(section.warning, @detail.row)}
+              </span>
+              <span :if={@detail_chart_focus} class="inline-flex items-center gap-2 text-xs">
+                <span class="h-4 border-l-2 border-dashed border-current" aria-hidden="true"></span>
+                {detail_marker_label(section[:opening_detail] || @detail)}
+              </span>
               <span
                 :if={Map.get(section, :subtitle_time)}
                 class="text-xs text-sr-muted"
               >
-                · selected time
+                ·
                 <.user_time
                   id={"anomaly-capacity-detail-#{section.key}-#{section_index}-subtitle-time"}
                   value={Map.get(section, :subtitle_time)}
@@ -748,6 +790,44 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
             <% end %>
           </div>
         </div>
+        <details
+          :if={@detail.kind == "anomaly" && Map.get(@detail, :transitions, []) != []}
+          class="mt-4 border-t border-sr-line pt-3 text-sm"
+        >
+          <summary class="cursor-pointer font-semibold">
+            Episode history · {length(@detail.transitions)} {if length(@detail.transitions) == 1,
+              do: "report",
+              else: "reports"}
+          </summary>
+          <.timeline detail={@detail} timezone={@timezone} />
+        </details>
+        {render_slot(@actions)}
+        <details class="mt-4 text-sm">
+          <summary class="cursor-pointer font-semibold">Technical details</summary>
+          <div class="mt-2 grid gap-2 sm:grid-cols-2">
+            <.detail_item
+              :if={detail_confidence(@detail)}
+              label="Confidence level for the estimated range"
+              value={detail_confidence(@detail)}
+            />
+            <.detail_item
+              :if={detail_finding_uid(@detail)}
+              label="Finding UID"
+              value={detail_finding_uid(@detail)}
+            />
+            <.detail_item label="Metric" value={detail_metric(@detail)} />
+            <.detail_item label="Value / Score" value={detail_value_score(@detail)} />
+            <.detail_item
+              label="Resource"
+              value={detail_resource(@detail, @device_uid, @device_display_name)}
+            />
+            <.detail_item
+              label="Series"
+              value={detail_series(@detail)}
+              title={detail_series_title(@detail)}
+            />
+          </div>
+        </details>
       </div>
       <form method="dialog" class="sr-ui-modal-backdrop">
         <button phx-click="close_anomaly_capacity_detail">close</button>
@@ -805,9 +885,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   def runway(assigns) do
     ~H"""
     <div class="mt-4 space-y-2 rounded-lg border border-sr-line p-3 text-sm">
-      <h4 class="font-semibold">Forecast evidence</h4>
+      <h4 class="font-semibold">What to plan for</h4>
+      <p :if={is_number(@row["current_value"]) && is_number(@row["exhaustion_threshold"])}>
+        Usage was <strong>{format_metric_value(@row["current_value"], @row)}</strong>
+        when this forecast was made.
+        <span :if={!already_crossed?(@row) && @row["projected_exhaustion_at"]}>
+          If the trend continues, usage could reach the
+          <strong>{format_metric_value(@row["exhaustion_threshold"], @row)}</strong>
+          warning level{crossing_delay(@row)}.
+        </span>
+      </p>
       <p :if={already_crossed?(@row)} class="font-medium text-warning">
-        The latest observation already reached the threshold.
+        Usage has already reached the {format_metric_value(@row["exhaustion_threshold"], @row)} warning level.
       </p>
       <p class="text-sr-muted">
         {@row["sample_count"] || 0} observations
@@ -833,8 +922,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           "model"
         ]}
       </p>
-      <p :if={@row["lower_bound"] && @row["upper_bound"]}>
-        Estimated range at the forecast horizon
+      <p :if={
+        is_number(@row["lower_bound"]) && is_number(@row["upper_bound"]) &&
+          @row["lower_bound"] < @row["upper_bound"]
+      }>
+        Estimated range at the forecast horizon {capacity_horizon_label(@row)}
         <strong>{format_metric_value(@row["lower_bound"], @row)} to {format_metric_value(
           @row["upper_bound"],
           @row
@@ -844,16 +936,47 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     """
   end
 
+  defp crossing_delay(row) do
+    with %DateTime{} = issued <- parse_timestamp(row["forecasted_at"]),
+         %DateTime{} = crossing <- parse_timestamp(row["projected_exhaustion_at"]),
+         days when days >= 2 <- round(DateTime.diff(crossing, issued) / 86_400) do
+      " in about #{days} days"
+    else
+      _ -> ""
+    end
+  end
+
   defp already_crossed?(%{"current_value" => current, "exhaustion_threshold" => threshold})
        when is_number(current) and is_number(threshold), do: current >= threshold
 
   defp already_crossed?(_), do: false
 
+  defp skip_label("no_projected_exhaustion"), do: "Current trend stays below the limit"
+  defp skip_label("exhaustion_beyond_history_cap"), do: "Too far ahead to estimate reliably"
   defp skip_label("stale_history"), do: "No recent observations"
   defp skip_label("expired_projection"), do: "Estimated crossing predates the forecast"
   defp skip_label("insufficient_history"), do: "Collecting more history"
   defp skip_label(reason) when is_binary(reason), do: reason |> String.replace("_", " ") |> String.capitalize()
   defp skip_label(_), do: "No projection"
+
+  defp recorded_reading?(%{transitions: transitions, row: row}) do
+    case parse_timestamp(row["time"]) do
+      %DateTime{} = latest ->
+        Enum.any?(transitions, fn event ->
+          observed = parse_timestamp(event.observed_at)
+
+          observed != nil && DateTime.diff(observed, latest, :millisecond) == 0 &&
+            reading(event.evidence || %{}) != nil
+        end)
+
+      _ ->
+        false
+    end
+  end
+
+  defp recorded_reading?(_), do: false
+
+  defp reading(evidence), do: evidence["sample_value"] || evidence["value"] || evidence["metric_value"]
 
   attr :detail, :map, required: true
   attr :timezone, :string, required: true
@@ -864,112 +987,163 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     ~H"""
     <section :if={@detail.row["episode_uid"]}>
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h4 class="text-sm font-semibold">Episode history</h4>
+        <h4 class="text-sm font-semibold">Readings and comparisons</h4>
         <.ui_button
+          :if={@transitions != []}
           navigate={
             observability_href(
-              ~s|in:anomaly_transitions episode_uid:"#{escape_query_value(@detail.row["episode_uid"])}" limit:50|
+              ~s|in:anomaly_transitions episode_uid:"#{escape_query_value(@detail.row["episode_uid"])}" sort:observed_at:asc limit:50|
             )
           }
           size="xs"
           variant="neutral"
         >
-          Open transitions
+          View reports
         </.ui_button>
       </div>
-      <p :if={@transitions == []} class="text-xs text-sr-muted">
-        No recorded transitions are available. Only the latest episode state is shown.
+
+      <p :if={@detail.row["episode_peak_value"]} class="mt-2 text-sm">
+        Peak <strong>{format_metric_value(@detail.row["episode_peak_value"], @detail.row)}</strong>
+        <.user_time
+          :if={unix_nano_datetime(@detail.row["episode_peak_at_unix_nano"])}
+          id="episode-peak-time"
+          value={unix_nano_datetime(@detail.row["episode_peak_at_unix_nano"])}
+          timezone={@timezone}
+          style={:compact}
+          class="ml-1 text-xs text-sr-muted"
+        />
       </p>
-      <ol class="mt-2 max-h-80 overflow-y-auto">
+      <p
+        :if={length(@transitions) > 1 && Enum.all?(@transitions, &(&1.transition == "clear"))}
+        class="mt-2 text-sm"
+      >
+        These reports refer to one alert. No reopening was recorded between them.
+      </p>
+      <ol class="mt-2 max-h-80 space-y-3 overflow-y-auto">
         <li
           :for={{event, index} <- Enum.with_index(@transitions)}
           class="border-l-2 border-sr-line pl-3 pb-2"
         >
-          <details open={index == 0 && length(@transitions) > 1}>
-            <summary class="cursor-pointer text-sm">
-              <strong>{transition_label(event)}</strong>
-              <.user_time
-                id={"episode-transition-#{index}"}
-                value={parse_timestamp(event.observed_at)}
-                timezone={@timezone}
-                style={:compact}
-                class="ml-1 text-xs text-sr-muted"
-              />
-            </summary>
-            <p :if={event.reason} class="py-1 text-xs text-sr-muted">{event.reason}</p>
-            <.signal_evidence evidence={event.evidence || %{}} row={@detail.row} />
-          </details>
+          <div class="mb-1 flex flex-wrap items-center gap-2 text-sm">
+            <strong>{transition_label(event)}</strong>
+            <.user_time
+              id={"episode-transition-#{index}"}
+              value={parse_timestamp(event.observed_at)}
+              timezone={@timezone}
+              style={:compact}
+              class="ml-1 text-xs text-sr-muted"
+            />
+          </div>
+          <p :if={event.reason && event.reason != "recovered"} class="py-1 text-xs text-sr-muted">
+            {plain_reason(event.reason)}
+          </p>
+          <.signal_evidence evidence={event.evidence || %{}} row={@detail.row} />
         </li>
       </ol>
     </section>
     """
   end
 
+  @doc false
+  def plain_reason("breach confirmed after " <> counts = reason) do
+    case Regex.run(~r/^(\d+)\/(\d+) consecutive anomalous slots$/, counts) do
+      [_, n, n] -> "#{n} readings in a row were outside the expected range."
+      _ -> reason
+    end
+  end
+
+  def plain_reason("sustained upward drift" <> _), do: "Readings stayed above the expected level."
+  def plain_reason("sustained downward drift" <> _), do: "Readings stayed below the expected level."
+  def plain_reason(reason), do: reason
+
   defp transition_label(%{transition: "open"}), do: "Opened"
-  defp transition_label(%{transition: "clear"}), do: "Cleared"
+  defp transition_label(%{transition: "clear", reason: "recovered"}), do: "Recovery reported"
+  defp transition_label(%{transition: "clear"}), do: "Closure reported"
   defp transition_label(%{evidence: %{"update_reason" => "still open"}}), do: "Still active · periodic update"
   defp transition_label(%{evidence: %{"update_reason" => "flapping"}}), do: "Reopened after a brief recovery"
   defp transition_label(%{transition: name}), do: name |> String.replace("_", " ") |> String.capitalize()
+
+  defp comparison_name("rolling"), do: "Recent average (rolling)"
+  defp comparison_name("seasonal"), do: "Same hour in previous weeks (seasonal)"
+  defp comparison_name(name), do: String.capitalize(name || "Comparison")
+
+  defp comparison_result(%{"breached" => true}), do: "Outside the expected range"
+
+  defp comparison_result(%{"score" => score, "threshold" => threshold})
+       when is_number(score) and is_number(threshold) and abs(score) >= threshold,
+       do: "Outside the range, but ignored by this check"
+
+  defp comparison_result(%{"breached" => false, "score" => score, "threshold" => threshold})
+       when is_number(score) and is_number(threshold) and abs(score) < threshold, do: "Within the expected range"
+
+  defp comparison_result(%{"breached" => false}), do: "No spike flagged"
+  defp comparison_result(_), do: "No result recorded"
 
   attr :evidence, :map, required: true
   attr :row, :map, required: true
 
   defp signal_evidence(assigns) do
-    signals = Enum.filter(List.wrap(assigns.evidence["signals"]), &(is_map(&1) and &1["enabled"] != false))
+    signals = Enum.filter(List.wrap(assigns.evidence["signals"]), &is_map/1)
     assigns = assign(assigns, :signals, signals)
 
     ~H"""
     <section
-      :if={@signals != [] || @evidence["drift_target"]}
+      :if={reading(@evidence) || @signals != [] || @evidence["drift_target"]}
       class="space-y-2 rounded-lg bg-sr-subtle p-3 text-sm"
     >
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h4 class="font-semibold">Detector evidence</h4>
-        <span class="tabular-nums">Observed {format_metric_value(
-          @evidence["sample_value"] || @evidence["value"] || @evidence["metric_value"],
-          @row
-        )}</span>
+      <div :if={reading(@evidence)} class="font-semibold tabular-nums">
+        Measured {format_metric_value(reading(@evidence), @row)}
       </div>
-      <p :if={@evidence["drift_target"]}>
-        Sustained level <strong>{format_metric_value(@evidence["drift_level"], @row)}</strong>
-        against a baseline of <strong>{format_metric_value(@evidence["drift_target"], @row)}</strong>.
-        Drift accumulates repeated deviations even when individual samples fall within recent variation.
+      <div
+        :for={signal <- @signals}
+        class="flex flex-wrap items-baseline justify-between gap-x-3 text-xs"
+      >
+        <span>{comparison_name(signal["name"])}</span>
+        <%= if signal["ready"] && signal["enabled"] != false && is_number(signal["mean"]) do %>
+          <span class="tabular-nums">{format_metric_value(signal["mean"], @row)} · {comparison_result(
+            signal
+          )}</span>
+        <% else %>
+          <span class="text-sr-muted">No comparison available for this reading</span>
+        <% end %>
+      </div>
+      <p :if={@evidence["drift_target"] && @evidence["drift_level"]}>
+        Across several readings, the level was <strong>{format_metric_value(@evidence["drift_level"], @row)}</strong>.
+        The detector used <strong>{format_metric_value(@evidence["drift_target"], @row)}</strong>
+        for comparison.
+        A single reading can look ordinary while the longer pattern has changed.
       </p>
-      <p :if={@evidence["cusum_pos"] || @evidence["cusum_neg"]} class="text-xs text-sr-muted">
-        Cumulative deviation · upward {format_number(@evidence["cusum_pos"])} · downward {format_number(
-          @evidence["cusum_neg"]
-        )}
-      </p>
-      <div :for={signal <- @signals} class="border-t border-sr-line pt-2">
-        <div class="flex flex-wrap items-baseline justify-between gap-2">
-          <span class="font-medium">{String.capitalize(signal["name"] || "signal")}</span>
-          <span :if={signal["ready"]} class="text-xs tabular-nums">
-            Baseline {format_metric_value(signal["mean"], @row)} · score {format_number(
-              signal["score"]
-            )}σ · threshold {format_number(signal["threshold"])}σ
-          </span>
-        </div>
-        <div :if={score_scale(signal)} class="relative my-2 h-2 rounded bg-sr-line">
-          <div
-            class={["h-full rounded", if(signal["breached"], do: "bg-warning", else: "bg-sr-brand")]}
-            style={"width: #{abs(signal["score"]) / score_scale(signal) * 100}%"}
-          >
+      <details :if={@signals != [] || @evidence["cusum_pos"] || @evidence["cusum_neg"]}>
+        <summary class="cursor-pointer text-xs font-medium">
+          Technical details of this reading
+        </summary>
+        <p :if={@row["detector"] == "drift"} class="my-2 text-xs">
+          The checks below look for individual spikes. They do not explain why a sustained change was flagged.
+        </p>
+        <p :if={@evidence["cusum_pos"] || @evidence["cusum_neg"]} class="text-xs text-sr-muted">
+          Cumulative deviation · upward {format_number(@evidence["cusum_pos"])} · downward {format_number(
+            @evidence["cusum_neg"]
+          )}
+        </p>
+        <div
+          :for={signal <- @signals}
+          :if={signal["enabled"] != false}
+          class="border-t border-sr-line pt-2"
+        >
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <span class="font-medium">{String.capitalize(signal["name"] || "signal")}</span>
+            <span :if={signal["ready"]} class="text-xs tabular-nums">
+              Baseline {format_metric_value(signal["mean"], @row)} · score {format_number(
+                signal["score"]
+              )}σ · threshold {format_number(signal["threshold"])}σ
+            </span>
           </div>
-          <span
-            class="absolute -top-1 h-4 w-0.5 bg-sr-ink"
-            style={"left: #{signal["threshold"] / score_scale(signal) * 100}%"}
-          ></span>
+          <p class="text-xs text-sr-muted">{signal_explanation(signal)}</p>
         </div>
-        <p class="text-xs text-sr-muted">{signal_explanation(signal)}</p>
-      </div>
+      </details>
     </section>
     """
   end
-
-  defp score_scale(%{"ready" => true, "score" => score, "threshold" => threshold})
-       when is_number(score) and is_number(threshold) and threshold > 0, do: max(abs(score), threshold) * 1.1
-
-  defp score_scale(_), do: nil
 
   defp signal_explanation(%{"ready" => false}), do: "Insufficient baseline history for this observation."
   defp signal_explanation(%{"breached" => true}), do: "This signal crossed the detection threshold."
@@ -1108,6 +1282,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     Map.put(assigns, key, existing ++ items)
   end
 
+  defp detail_chart_focus(%{kind: "anomaly", transitions: [], row: %{"episode_uid" => _}} = detail) do
+    case detail_chart_focus(Map.delete(detail, :transitions)) do
+      nil -> nil
+      focus -> if drift_context(detail.row), do: Map.drop(focus, [:reference_lines, :chart_overlays]), else: focus
+    end
+  end
+
+  defp detail_chart_focus(%{kind: "capacity", row: %{"metric_class" => class, "window_started_at" => _}})
+       when class in ["disk", "memory", "cpu"], do: nil
+
   defp detail_chart_focus(%{kind: kind, row: row}) when is_map(row) do
     timestamp =
       case kind do
@@ -1167,7 +1351,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     with %DateTime{} = start <- parse_timestamp(start),
          %DateTime{} = latest <- parse_timestamp(focus.timestamp),
          seconds when seconds > 0 and seconds <= @detail_chart_focus_side_seconds <- DateTime.diff(latest, start) do
-      Map.put(focus, :annotations, [%{dt: start, label: "Episode opened", severity: "warning"}])
+      Map.put(focus, :annotations, [%{dt: start, label: "Alert opened", severity: "warning"}])
     else
       _ -> focus
     end
@@ -1402,14 +1586,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     "/observability/events?" <> URI.encode_query(%{q: query})
   end
 
-  defp filter_label(nil), do: "No device identity filter selected"
-
-  defp filter_label(%{field: field, label: label, value: value}) do
-    "#{label} #{field}=#{value}"
-  end
-
-  defp filter_label(_), do: "Device identity fallback"
-
   defp anomaly_pagination(rows, page, pagination, filters) when is_list(rows) do
     paged_rows = actionable_anomaly_rows(rows, filters)
     local_total = length(paged_rows)
@@ -1543,9 +1719,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp projected_capacity_rows(_rows), do: []
 
+  @doc false
+  def traffic_name("ifOutUcastPkts"), do: "outbound unicast packets per second"
+  def traffic_name("ifInUcastPkts"), do: "inbound unicast packets per second"
+  def traffic_name("ifOutOctets"), do: "outbound traffic"
+  def traffic_name("ifInOctets"), do: "inbound traffic"
+  def traffic_name(_), do: nil
+
   defp finding_title(%{"episode_uid" => _, "metric_name" => metric, "detector" => detector} = row) do
     state = if resolved_anomaly?(row), do: "Resolved", else: "Open"
-    "#{state} · #{metric} · #{String.replace(detector, "_", " ")}"
+
+    case {traffic_name(metric), detector} do
+      {nil, _} -> "#{state} · #{metric} · #{String.replace(detector, "_", " ")}"
+      {name, "drift"} -> "#{state} · Sustained change in #{name}"
+      {name, _} -> "#{state} · Unusual #{name}"
+    end
   end
 
   defp finding_title(row) do
@@ -1575,8 +1763,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp finding_reason(%{"episode_uid" => _, "status" => status} = row) when status in ["cleared", "stale_closed"],
     do: resolution_reason_copy(row)
 
-  defp finding_reason(%{"status" => "open", "update_reason" => "still open"}),
-    do: "Periodic update · recovery criteria not yet met"
+  defp finding_reason(%{"status" => "open", "update_reason" => "still open"}), do: "Still open at the last check"
+
+  defp finding_reason(%{"status" => "open", "update_reason" => "severity escalated"}), do: "The alert became more severe"
 
   defp finding_reason(row) do
     reason =
@@ -1889,22 +2078,32 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   end
 
   defp resource_label(row, device_uid, device_display_name) do
-    value(row, "resource_label") ||
-      friendly_device_label(value(row, "resource_id"), device_uid, device_display_name) ||
-      value(row, "resource_key") ||
-      value(row, "resource_id") ||
-      "resource"
+    label = value(row, "resource_label")
+    id = value(row, "resource_id")
+    prefix = "#{id} / "
+
+    cond do
+      is_binary(id) and is_binary(label) and String.starts_with?(label, prefix) ->
+        String.replace_prefix(label, prefix, "")
+
+      label == id and is_binary(id) ->
+        String.capitalize(value(row, "resource_type") || value(row, "metric_class") || "Device")
+
+      true ->
+        label ||
+          friendly_device_label(value(row, "resource_id"), device_uid, device_display_name) ||
+          value(row, "resource_key") ||
+          value(row, "resource_id") ||
+          "resource"
+    end
   end
 
-  defp resource_title(row, device_uid, device_display_name) do
-    [
-      value(row, "resource_label"),
-      friendly_device_title(value(row, "resource_id"), device_uid, device_display_name),
-      value(row, "resource_key")
-    ]
-    |> Enum.reject(&blank?/1)
-    |> Enum.join(" | ")
-  end
+  defp resource_title(row, device_uid, device_display_name), do: resource_label(row, device_uid, device_display_name)
+
+  defp capacity_metric_label(%{"metric_class" => "disk"}), do: "Disk usage"
+
+  defp capacity_metric_label(%{"metric_class" => "memory"}), do: "Memory usage"
+  defp capacity_metric_label(%{"metric_class" => "cpu"}), do: "CPU usage"
 
   defp capacity_metric_label(row) do
     value(row, "metric_name") || value(row, "metric_class") || "metric"
@@ -1945,7 +2144,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     end
   end
 
-  defp format_metric_value(value, row) do
+  @doc false
+  def format_metric_value(value, row) do
     unit = capacity_unit(row)
     formatted = format_number(value)
 
@@ -1956,6 +2156,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
       true -> "#{formatted} #{unit}"
     end
   end
+
+  defp capacity_unit(%{"value_unit" => unit}) when unit in ["%", "percent", "percentage"], do: "%"
 
   defp capacity_unit(row) do
     explicit =
@@ -1993,9 +2195,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     finding_title(row)
   end
 
+  defp detail_title(%{kind: "anomaly", row: %{"status" => "stale_closed"} = row}, _, _) do
+    "Updates stopped · #{traffic_name(row["metric_name"]) || finding_metric_name(row)}"
+  end
+
   defp detail_title(%{kind: "anomaly", row: row}, _device_uid, _device_display_name) do
     if resolved_anomaly?(row) do
-      "Resolved: #{finding_metric_name(row) || metric_class_label(row) || "anomaly episode"}"
+      "Resolved: #{traffic_name(row["metric_name"]) || finding_metric_name(row) || metric_class_label(row) || "anomaly episode"}"
     else
       finding_title(row)
     end
@@ -2028,15 +2234,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp detail_severity(_), do: nil
 
-  defp detail_lifecycle(%{kind: "capacity", row: row}), do: value(row, "status")
+  defp detail_lifecycle(%{kind: "capacity", row: row}) do
+    if already_crossed?(row), do: "Warning level reached", else: "Forecast"
+  end
 
   defp detail_lifecycle(%{row: row}) do
     finding_state_label(row) || value(row, "status") || value(row, "disposition")
   end
 
-  defp detail_lifecycle(_), do: nil
+  defp detail_interface(%{row: row}) do
+    case interface_label(row) do
+      "ifIndex " <> index -> index
+      label -> label
+    end
+  end
 
-  defp detail_interface(%{row: row}), do: interface_label(row)
   defp detail_interface(_), do: nil
 
   defp detail_value_score(%{kind: "capacity", row: row}) do
@@ -2117,7 +2329,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp detail_time_label(%{kind: "anomaly", row: %{"seasonal_disposition" => %{}}}), do: "Evaluated"
 
   defp detail_time_label(%{kind: "anomaly", row: row}) do
-    if resolved_anomaly?(row), do: "Resolved", else: "Observed"
+    if resolved_anomaly?(row), do: "Last report", else: "Observed"
   end
 
   defp detail_time_label(_), do: "Observed"
@@ -2192,8 +2404,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   end
 
   defp detail_marker_label(%{kind: "capacity"}), do: "Capacity forecast"
-  defp detail_marker_label(%{kind: "anomaly", row: %{"metric_context_time" => _}}), do: "Scored hour midpoint"
-  defp detail_marker_label(_detail), do: "Selected anomaly finding"
+  defp detail_marker_label(%{kind: "anomaly", row: %{"metric_context_time" => _}}), do: "Middle of the hour checked"
+  defp detail_marker_label(%{row: %{"chart_opening" => true}}), do: "Alert opened"
+  defp detail_marker_label(%{row: %{"status" => "stale_closed"}}), do: "Last report"
+  defp detail_marker_label(%{row: %{"status" => "cleared"}}), do: "Closure reported"
+  defp detail_marker_label(%{row: %{"last_transition" => "open"}}), do: "Alert opened"
+  defp detail_marker_label(%{row: %{"episode_uid" => _}}), do: "Last alert update"
+  defp detail_marker_label(_detail), do: "Reading that was checked"
 
   defp detail_marker_description(%{kind: "capacity_notice", row: row}) do
     if cleared_capacity_notice?(row) do
@@ -2208,12 +2425,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   end
 
   defp detail_marker_description(%{kind: "anomaly", row: %{"metric_context_time" => _}}) do
-    "The shaded band is the scored hour. Its marker shows the hourly mean at the middle of that hour; evaluation occurred later."
+    "Shading marks the hour we checked. The dot shows the average for the entire hour. We checked it after the hour ended."
+  end
+
+  defp detail_marker_description(%{kind: "anomaly", transitions: []}) do
+    "The blue line shows measurements. Each vertical line marks the time printed above its chart. The start time alone doesn’t tell us why the alert opened."
   end
 
   defp detail_marker_description(%{kind: "anomaly", row: row}) when is_map(row) do
     if drift_context(row) do
-      "The marker shows the selected observation. The shaded band is the drift episode within this window. The dashed lines show the baseline and sustained level when available."
+      "Shading marks the time the change lasted. Horizontal lines compare the expected level with the level over several readings."
     else
       generic_marker_description()
     end
@@ -2222,7 +2443,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp detail_marker_description(_detail), do: generic_marker_description()
 
   defp generic_marker_description do
-    "The vertical marker is the selected anomaly finding time. Shaded bands mark detection windows when the engine provides start and end timestamps."
+    "The line shows measured values. Dashed markers show when each event was reported."
   end
 
   defp detail_reason(%{kind: "capacity", row: row}) do
@@ -2240,14 +2461,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     if resolved_anomaly?(row) do
       resolution_reason_copy(row)
     else
-      "The hourly mean #{format_metric_value(sample, row)} differs from its baseline for the same hour of the week " <>
-        "(absolute residual z #{format_number(anomaly_score(row))}). " <>
-        "A breach can be above or below the baseline."
+      "The hourly average of #{format_metric_value(sample, row)} differed from the usual range for this hour in previous weeks."
     end
   end
 
-  defp detail_reason(%{kind: "anomaly", row: %{"status" => "open", "update_reason" => "still open"}}) do
-    "This is a periodic update. The detector has not yet met the recovery criteria for the existing episode."
+  defp detail_reason(%{kind: "anomaly", row: %{"status" => "open", "last_transition" => "update"}}) do
+    "The alert was still open at the last check. This update did not start a new alert."
   end
 
   defp detail_reason(%{kind: "anomaly", row: row}) do
@@ -2262,7 +2481,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp detail_reason(_), do: nil
 
   defp detail_reason_label(%{kind: "anomaly", row: row}) do
-    if row["last_transition"] == "update", do: "Latest update", else: "Detection trigger"
+    if row["last_transition"] == "update", do: "Latest update", else: "Why it opened"
   end
 
   defp detail_reason_label(_), do: "Reason"
@@ -2273,11 +2492,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
         ["opening_reason"],
         ["metadata", "anomaly", "opening_reason"],
         ["metadata", "finding_info", "dimensions", "opening_reason"]
-      ]) || "Opening evidence unavailable for this episode."
+      ]) ||
+        "We know when the alert opened, but the original check is unavailable. Later readings cannot tell us what triggered it."
     end
   end
 
   defp detail_opening_reason(_), do: nil
+
+  defp detail_lifecycle_notice(%{kind: "anomaly", row: %{"status" => "stale_closed"}}) do
+    %{title: "Updates stopped", body: "We closed the alert automatically. We cannot confirm recovery."}
+  end
 
   defp detail_lifecycle_notice(%{kind: "anomaly", row: row}) do
     if resolved_anomaly?(row) do
@@ -2285,12 +2509,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
         %{
           title: "Resolved after a brief recurrence",
           body:
-            "The signal cleared and soon crossed the detection threshold again. ServiceRadar grouped both occurrences into one incident. This episode is now resolved."
+            "The readings briefly returned to normal and then changed again. ServiceRadar grouped both occurrences into one incident. This episode is now resolved."
         }
       else
         %{
-          title: "This anomaly episode is resolved",
-          body: resolution_reason_copy(row)
+          title: "Alert closed",
+          body: closure_summary(row)
         }
       end
     end
@@ -2312,6 +2536,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     ])
   end
 
+  defp closure_summary(row) do
+    with "spike" <- row["detector"],
+         "recovered" <- resolution_reason(row),
+         peak when is_number(peak) <- row["episode_peak_value"],
+         last when is_number(last) <- reading(row),
+         true <- peak > last,
+         %{"mean" => avg} when is_number(avg) <- Enum.find(List.wrap(row["signals"]), &recent_average?/1) do
+      "The reading peaked at #{format_metric_value(peak, row)}. At the last recovery check it was #{format_metric_value(last, row)}, compared with a recent average of #{format_metric_value(avg, row)}."
+    else
+      _ -> resolution_reason_copy(row)
+    end
+  end
+
+  defp recent_average?(%{"name" => "rolling", "ready" => true} = check), do: check["enabled"] != false
+  defp recent_average?(_), do: false
+
   defp resolution_reason_copy(row) do
     reason = resolution_reason(row)
 
@@ -2320,13 +2560,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
         "Resolved after a brief clear and reopen were grouped into the same anomaly episode."
 
       normalize_text(reason) in ["recovered", "anomaly cleared: recovered"] ->
-        "The detector recorded enough consecutive observations without a qualifying breach to close this episode. Suppressed deviations can count toward recovery."
+        "Several readings in a row passed the check. Familiar bursts can pass even when the reading is high."
 
       normalize_text(reason) in ["adopted", "anomaly cleared: adopted", "level adopted as new baseline"] ->
         "Resolved after the sustained new level was adopted as the baseline."
 
       normalize_text(reason) in ["stale", "stale_closed", "anomaly cleared: stale"] ->
-        "Resolved because no fresh producer update arrived before the stale-close window."
+        "Updates stopped. The alert closed automatically, so we cannot confirm recovery."
 
       present?(reason) ->
         to_string(reason)

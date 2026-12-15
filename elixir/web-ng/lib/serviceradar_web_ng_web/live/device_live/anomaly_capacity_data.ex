@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
   alias Ash.Query, as: AshQuery
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.Observability.AnomalyEpisode
+  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
 
   require AshQuery
@@ -16,6 +17,115 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
   @capacity_limit 100
   @query_timeout_ms 5_000
   @episode_cursor_prefix "offset:"
+
+  def device_names([], _scope), do: %{}
+
+  def device_names(ids, scope) do
+    module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
+    values = Enum.map_join(ids, ",", fn id -> ~s|"#{QueryData.escape_value(id)}"| end)
+    query = "in:devices uid:(#{values}) limit:#{length(ids)}"
+    {devices, _, _} = QueryData.execute(module, query, scope)
+
+    Map.new(devices, fn device ->
+      name = Enum.find([device["name"], device["hostname"], device["ip"]], &(&1 not in [nil, "", device["uid"]]))
+      {device["uid"], name}
+    end)
+  end
+
+  def forecast_history(srql, row, scope) do
+    with id when is_binary(id) and id != "" <- row["resource_id"],
+         %DateTime{} = first <- datetime_value(row["window_started_at"]),
+         %DateTime{} = last <- datetime_value(row["window_ended_at"]),
+         {query, title, mount} <- history_query(row, id, first, last),
+         {:ok, %{"results" => rows}} when is_list(rows) <- srql.query(query, %{scope: scope, limit: 5000}),
+         [_, _ | _] = points <- history_points(rows, id, mount, first, last) do
+      [history_section(row["metric_class"], title, points, row["exhaustion_threshold"])]
+    else
+      _ -> []
+    end
+  end
+
+  defp history_query(%{"metric_class" => "disk", "resource_key" => key}, id, first, last) when is_binary(key) do
+    prefix = "disk_usage:" <> id <> ":"
+
+    if String.starts_with?(key, prefix) and key != prefix do
+      mount = String.replace_prefix(key, prefix, "")
+      {disk_query(id, mount, first, last), "Disk usage · #{mount}", mount}
+    end
+  end
+
+  defp history_query(%{"metric_class" => class}, id, first, last) when class in ["memory", "cpu"] do
+    {metric, title} =
+      if class == "cpu", do: {"cpu.usage_percent", "CPU usage"}, else: {"memory.used_percent", "Memory usage"}
+
+    stop = DateTime.shift(last, second: 1)
+
+    query =
+      Enum.join(
+        [
+          ~s|in:timeseries_metrics metric_type:"sysmon.#{class}" metric_name:"#{metric}"|,
+          ~s|device_id:"#{QueryData.escape_value(id)}" time:[#{iso8601(first)},#{iso8601(stop)}]|,
+          "bucket:1h agg:avg series:uid sort:timestamp:desc limit:5000"
+        ],
+        " "
+      )
+
+    {query, title, nil}
+  end
+
+  defp history_query(_, _, _, _), do: nil
+
+  defp disk_query(id, mount, first, last) do
+    stop = DateTime.shift(last, second: 1)
+
+    Enum.join(
+      [
+        ~s|in:timeseries_metric_disk_hourly metric_type:"sysmon.disk" metric_name:"disk.used_percent"|,
+        ~s|device_id:"#{QueryData.escape_value(id)}" mount_point:"#{QueryData.escape_value(mount)}"|,
+        "time:[#{iso8601(first)},#{iso8601(stop)}] sort:bucket:desc limit:5000"
+      ],
+      " "
+    )
+  end
+
+  defp history_sample(%{"series" => id, "timestamp" => bucket, "value" => avg}, id, nil), do: {bucket, avg}
+
+  defp history_sample(%{"device_id" => id, "mount_point" => mount, "bucket" => bucket, "avg_value" => avg}, id, mount)
+       when is_binary(mount), do: {bucket, avg}
+
+  defp history_sample(_, _, _), do: nil
+
+  defp history_points(rows, id, mount, first, last) do
+    points =
+      for row <- rows,
+          {bucket, avg} <- [history_sample(row, id, mount)],
+          is_number(avg),
+          %DateTime{} = time <- [datetime_value(bucket)],
+          DateTime.compare(time, first) != :lt,
+          DateTime.compare(time, last) != :gt do
+        {time, avg * 1.0}
+      end
+
+    Enum.sort_by(points, &elem(&1, 0), DateTime)
+  end
+
+  defp history_section(class, title, points, threshold) do
+    label = if class == "cpu", do: "Hourly CPU usage", else: "Hourly #{class} usage"
+    lines = if is_number(threshold), do: [%{value: threshold, label: "Warning level", severity: "warning"}], else: []
+
+    panel = %{
+      id: "usage",
+      plugin: Timeseries,
+      assigns: %{
+        chart_mode: :single,
+        series_points: [{label, points}],
+        spec: %{series_units: %{label => :percent}},
+        reference_lines: lines
+      }
+    }
+
+    %{key: class, title: title, panels: [panel], warning: threshold}
+  end
 
   def empty(status \\ :ok) do
     %{

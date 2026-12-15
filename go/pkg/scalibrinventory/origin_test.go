@@ -17,6 +17,7 @@
 package scalibrinventory
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
@@ -25,6 +26,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pierrec/lz4/v4"
+	"github.com/ulikunitz/xz"
 
 	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
 )
@@ -121,15 +125,66 @@ func TestScanReportsTheRepositoryTagOfAPKPackages(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "lib/apk/db/installed"), strings.Join([]string{
 		"P:synth-agent", "V:3.1.0-r0", "A:x86_64", "",
-		"P:synth-base", "V:1.0-r4", "A:x86_64", "", "",
+		"P:synth-base", "V:1.0-r4", "A:x86_64", "",
+		"P:synth-extra", "V:2.0-r1", "A:x86_64", "",
+		"P:synth-mirror", "V:1.1-r0", "A:x86_64", "",
+		"P:synth-noted", "V:1.2-r0", "A:x86_64", "",
+		"P:synth-hostonly", "V:1.3-r0", "A:x86_64", "",
+		"P:synth-local", "V:1.4-r0", "A:x86_64", "", "",
 	}, "\n"))
-	writeTestFile(t, filepath.Join(root, "etc/apk/world"), "synth-base\nsynth-agent@vendor>=3.0\n!synth-conflict@other\n")
+	writeTestFile(t, filepath.Join(root, "etc/apk/world"), strings.Join([]string{
+		"synth-base", "synth-agent@vendor>=3.0", "synth-extra@unknown", "!synth-conflict@other",
+		"synth-mirror@mirror", "synth-noted@noted", "synth-hostonly@hostonly", "synth-local@local", "",
+	}, "\n"))
+	writeTestFile(t, filepath.Join(root, "etc/apk/repositories"), strings.Join([]string{
+		"# synthetic", "https://dl.example.org/alpine/v3.99/main",
+		"@other https://dl.example.org/alpine/edge/community",
+		"@mirror https://mirror.example.com/alpine/edge/community?token=synthetic",
+		"@noted https://dl.example.org/alpine/edge/main#synthetic note",
+		"@hostonly https://user:synthetic@repo.example.com/",
+		"@local /var/cache/apk/extras/",
+		"",
+	}, "\n"))
+	// The tag is an alias: the repository is the last segment of the address it names.
+	writeTestFile(t, filepath.Join(root, "etc/apk/repositories.d/vendor.list"),
+		"@vendor https://dl.example.org/alpine/edge/testing/\n")
 
 	got := scannedOrigins(t, root)
 
 	requireOrigins(t, got, map[string]map[string]string{
-		"synth-agent": {"evidence_version": "1", "apk_repository_tag": "vendor"},
-		"synth-base":  {"evidence_version": "1"},
+		"synth-agent":    {"evidence_version": "1", "apk_repository_tag": "testing"},
+		"synth-base":     {"evidence_version": "1"},
+		"synth-extra":    {"evidence_version": "1"},
+		"synth-mirror":   {"evidence_version": "1", "apk_repository_tag": "community"},
+		"synth-noted":    {"evidence_version": "1", "apk_repository_tag": "main"},
+		"synth-hostonly": {"evidence_version": "1"},
+		"synth-local":    {"evidence_version": "1", "apk_repository_tag": "extras"},
+	})
+}
+
+func TestScanReadsCompressedAndFlatRootAptLists(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "var/lib/dpkg/status"), dpkgStatus("synth-tools"))
+	lists := filepath.Join(root, "var/lib/apt/lists")
+	writeTestFile(t, filepath.Join(lists, "deb.example.org_debian_dists_stable_main_binary-amd64_Packages.lz4"),
+		lz4Compressed(t, aptList("synth-tools", "1.2.3-1")))
+	writeTestFile(t, filepath.Join(lists, "deb.example.org_debian_dists_stable-backports_main_binary-amd64_Packages.xz"),
+		xzCompressed(t, aptList("synth-tools", "1.2.3-1")))
+	// A flat archive at the root of a host keeps its Release file next to its list.
+	writeTestFile(t, filepath.Join(lists, "repo.example.com_Packages"), aptList("synth-tools", "1.2.3-1"))
+	writeTestFile(t, filepath.Join(lists, "repo.example.com_InRelease"),
+		"Origin: Example Root\nLabel: Example Root Label\nSuite: ./\n")
+
+	got := scannedOrigins(t, root)
+
+	requireOrigins(t, got, map[string]map[string]string{
+		"synth-tools": {
+			"evidence_version": "1",
+			"apt_source": "deb.example.org/debian/dists/stable-backports/main\n" +
+				"deb.example.org/debian/dists/stable/main\nrepo.example.com",
+			"apt_origin": "Example Root",
+			"apt_label":  "Example Root Label",
+		},
 	})
 }
 
@@ -156,6 +211,41 @@ func TestScanReportsNoOriginWhenItCannotBeRead(t *testing.T) {
 	}
 	if payload.Metadata[metadataOriginErrorKey] == nil {
 		t.Fatalf("metadata = %v, want an origin error", payload.Metadata)
+	}
+}
+
+func TestScanReportsNoOriginWhenAptListsCannotBeRead(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, lists string){
+		"unreadable lists folder": func(t *testing.T, lists string) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(lists), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Base(lists), lists); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"list in an unreadable compression": func(t *testing.T, lists string) {
+			t.Helper()
+			writeTestFile(t, filepath.Join(lists, "deb.example.org_debian_dists_stable_main_binary-amd64_Packages.zst"),
+				"not decompressed")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "var/lib/dpkg/status"), dpkgStatus("synth-tools"))
+			prepare(t, filepath.Join(root, "var/lib/apt/lists"))
+
+			payload := runTestScan(t, func(cfg *Config) { cfg.ScanRoots = []string{root} })
+
+			requireScannedPackages(t, payload, "synth-tools")
+			if got := componentOrigin(payload.SBOM.Components[0]); len(got) != 0 {
+				t.Fatalf("origin = %v, want none", got)
+			}
+			if payload.Metadata[metadataOriginErrorKey] == nil {
+				t.Fatalf("metadata = %v, want an origin error", payload.Metadata)
+			}
+		})
 	}
 }
 
@@ -204,7 +294,10 @@ func TestAptListSource(t *testing.T) {
 		"deb.example.org_debian_dists_stable_main_binary-amd64_Packages.gz":  "deb.example.org/debian/dists/stable/main",
 		"deb.example.org_debian_dists_stable_InRelease":                      "",
 		"deb.example.org_debian_dists_stable_main_i18n_Translation-en":       "",
-		"deb.example.org_debian_dists_stable_main_binary-amd64_Packages.lz4": "",
+		"deb.example.org_debian_dists_stable_main_binary-amd64_Packages.lz4": "deb.example.org/debian/dists/stable/main",
+		"deb.example.org_debian_dists_stable_main_binary-amd64_Packages.xz":  "deb.example.org/debian/dists/stable/main",
+		"repo.example.com_Packages":                                          "repo.example.com",
+		"deb.example.org_debian_dists_stable_main_binary-amd64_Packages.zst": "",
 	} {
 		got, ok := aptListSource(name)
 		if got != want || ok != (want != "") {
@@ -216,6 +309,37 @@ func TestAptListSource(t *testing.T) {
 func aptList(name, version string) string {
 	return "Package: " + name + "\nVersion: " + version + "\nArchitecture: amd64" +
 		"\nDescription: synthetic\n long description\n\n"
+}
+
+func lz4Compressed(t *testing.T, body string) string {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := lz4.NewWriter(&buffer)
+	if _, err := writer.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return buffer.String()
+}
+
+func xzCompressed(t *testing.T, body string) string {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer, err := xz.NewWriter(&buffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return buffer.String()
 }
 
 func scannedOrigins(t *testing.T, root string) map[string]map[string]string {

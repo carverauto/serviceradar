@@ -604,7 +604,8 @@ func (x *EndpointInventoryPackageV1) GetOrigin() *EndpointInventoryPackageOrigin
 // evidence_version of 0 means that no evidence was collected; a positive version
 // with every field empty is evidence that was collected and found nothing.
 // apt_source, apt_origin and apt_label hold one value per line when several apt
-// archives have the installed version.
+// archives have the installed version; apk_repository_tag does the same when a
+// tag names several repositories.
 type EndpointInventoryPackageOriginV1 struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
 	EvidenceVersion       int32                  `protobuf:"varint,1,opt,name=evidence_version,json=evidenceVersion,proto3" json:"evidence_version,omitempty"`
@@ -729,9 +730,9 @@ func (x *EndpointInventoryPackageOriginV1) GetApkRepositoryTag() string {
 	return ""
 }
 
-// EndpointInventoryPackageChangeV1 is a package version whose PURL or paths
-// changed. previous_version comes from agents that aligned packages without
-// their version.
+// EndpointInventoryPackageChangeV1 is a package version whose PURL, paths or
+// origin changed. previous_version comes from agents that aligned packages
+// without their version.
 type EndpointInventoryPackageChangeV1 struct {
 	state           protoimpl.MessageState            `protogen:"open.v1"`
 	Name            string                            `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
