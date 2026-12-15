@@ -350,7 +350,10 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
           not @compact && "text-xs"
         ]}>
           <span style={"color: #{@data.stroke}"}>
-            {Metrics.format_value(@data.paths.latest, @data.unit)}
+            <span :if={@data.annotations != []}>Last point </span>{Metrics.format_value(
+              @data.paths.latest,
+              @data.unit
+            )}
           </span>
         </div>
       </div>
@@ -462,6 +465,23 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
             stroke-linejoin="round"
             data-series-shape={@encoding.shape}
           />
+          <line
+            :for={marker <- @data.annotations}
+            tabindex="0"
+            role="img"
+            aria-label={marker.title}
+            data-marker-label={marker.label}
+            data-marker-position={Map.get(marker, :window_position, :in_window)}
+            data-marker-time={Map.get(marker, :time_iso)}
+            x1={marker.x}
+            x2={marker.x}
+            y1={@chart_top_pad}
+            y2={@chart_height - @chart_bottom_pad}
+            stroke="transparent"
+            stroke-width="16"
+            vector-effect="non-scaling-stroke"
+            class="cursor-help"
+          />
         </svg>
 
         <div
@@ -476,6 +496,26 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
         </div>
       </div>
 
+      <div :if={@data.annotations != []} class="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs">
+        <span
+          :for={{marker, index} <- Enum.with_index(@data.annotations)}
+          class="inline-flex items-center gap-2"
+        >
+          <span
+            aria-hidden="true"
+            class="h-4 border-l-2 border-dashed"
+            style={"border-color: #{marker.color}"}
+          ></span>
+          {marker.label}
+          <.user_time
+            id={"timeseries-#{@id}-#{series_dom_id(@data)}-marker-#{index}"}
+            value={marker.time_iso}
+            timezone={@timezone}
+            style={:compact}
+            class="text-sr-muted"
+          />
+        </span>
+      </div>
       <div
         :if={@annotation_window_notice}
         data-testid="timeseries-marker-window-note"

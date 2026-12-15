@@ -331,21 +331,42 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLiveTest do
     query = "in:anomaly_episodes status:open limit:10"
     {:ok, view, _html} = live(conn, ~p"/observability/anomalies?#{%{q: query}}")
 
-    assert has_element?(view, "td", "example-metric")
+    assert has_element?(view, ".sr-ui-table-shell table.sr-ui-table td", "example-metric")
+    assert has_element?(view, ~s|a[href="/devices/sample-a"]|, "router.example.com")
     view |> element("a", "View history") |> render_click()
     assert has_element?(view, "h1", "Anomaly transitions")
     assert has_element?(view, "td", "Seasonal deviation")
-    assert has_element?(view, "td", "Score 4.25")
+    assert has_element?(view, "td details", "Score 4.25")
+    assert has_element?(view, "td", "100.00 packets/s")
+    assert has_element?(view, "td", "Sudden change")
+    assert has_element?(view, "td", "Closed")
   end
 
   defmodule AnomalyStub do
     @moduledoc false
+    def query(~s|in:devices uid:("sample-a") limit:1|, %{scope: %{user: %{}}}) do
+      {:ok, %{"results" => [%{"uid" => "sample-a", "hostname" => "router.example.com"}]}}
+    end
+
     def query("in:anomaly_episodes status:open" <> _, %{scope: %{user: %{}}}) do
       {:ok, %{"results" => [%{"episode_uid" => "case-a", "device_uid" => "sample-a", "metric_name" => "example-metric"}]}}
     end
 
     def query(~s(in:anomaly_transitions episode_uid:"case-a") <> _, %{scope: %{user: %{}}}) do
-      {:ok, %{"results" => [%{"device_uid" => "sample-a", "reason" => "Seasonal deviation", "score" => 4.25}]}}
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "device_uid" => "sample-a",
+             "reason" => "Seasonal deviation",
+             "score" => 4.25,
+             "metric_name" => "ifOutUcastPkts",
+             "transition" => "clear",
+             "detector" => "spike",
+             "sample_value" => 100
+           }
+         ]
+       }}
     end
   end
 end

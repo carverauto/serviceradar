@@ -2111,6 +2111,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
         latest
 
       opening ->
+        opening = put_in(opening, [:row, "chart_opening"], true)
+
         first =
           socket
           |> detail_sections(opening)
