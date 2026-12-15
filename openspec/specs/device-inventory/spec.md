@@ -2,9 +2,7 @@
 
 ## Purpose
 Maintain the authoritative network device inventory aligned with OCSF device schemas, managing lifecycle, discovery, identities, and device state.
-
 ## Requirements
-
 ### Requirement: OCSF Device Schema
 
 The system SHALL store device inventory in a schema aligned with OCSF v1.7.0 Device object, supporting the following core fields:
@@ -987,3 +985,40 @@ live counts and SHALL state that the override stays set until an operator clears
 - **WHEN** the cleanup runs without the override
 - **THEN** no device SHALL be expired
 - **AND** the refusal SHALL report the eligible and live counts and state that the override stays set until cleared
+
+### Requirement: Missing Vulnerability Checks Are Visible
+
+The device Software UI SHALL show when the vulnerability service is not
+configured, has not been reachable and since when, does not accept the key, or the
+subscription ended. It SHALL show when the packages of the device have not been
+checked, which packages could not be judged and why, and for which kinds of
+packages the data is incomplete. It SHALL show what the service remarks about
+complete data. It SHALL state that there are no confirmed
+vulnerabilities only when every package was checked against complete data.
+
+#### Scenario: Service is not configured
+
+- **GIVEN** no vulnerability service is configured
+- **WHEN** an operator opens the Software tab
+- **THEN** the page SHALL state that vulnerabilities are not checked
+- **AND** it SHALL NOT state that there are no confirmed vulnerabilities
+
+#### Scenario: Service is not reachable
+
+- **GIVEN** the service answered before and is not reachable now
+- **WHEN** an operator opens the Software tab
+- **THEN** the page SHALL show since when it is not reachable
+- **AND** it SHALL show the results of the last check
+
+#### Scenario: Remark about complete data
+
+- **GIVEN** the service has complete data for a kind of package and gives a reason with it, for example that the publisher lists only vulnerabilities that have a fix
+- **WHEN** an operator opens the Software tab
+- **THEN** the page SHALL show that reason next to the results of the last check
+
+#### Scenario: Packages without data
+
+- **GIVEN** the service could not judge some packages of the device
+- **WHEN** an operator opens the Software tab
+- **THEN** the page SHALL show how many packages were not checked and why
+
