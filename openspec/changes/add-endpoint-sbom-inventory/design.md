@@ -45,7 +45,7 @@ The collector gates work on source-database modification time. Before parsing, i
 
 The local cache stores:
 - Latest normalized package manifest.
-- Deterministic `package_set_hash` computed from sorted normalized package identity fields, including the package origin evidence of `add-vulnerability-data-download` (D14) under a bumped hash algorithm version.
+- Deterministic `package_set_hash` computed from sorted normalized package identity fields, including, for every package with an origin evidence version, that version and the origin evidence fields of `add-vulnerability-data-download` (D14), also when every field is empty, under a bumped hash algorithm version.
 - Raw `artifact_hash` and optional local artifact path.
 - Source summaries, package counts, and last-seen source-database mtimes.
 - Scan status, timestamps, collector version, and redaction policy.
@@ -61,7 +61,7 @@ The first Linux implementation covers:
 
 ## Deterministic Hashing
 `package_set_hash` is the load-bearing scale mechanism, so its inputs are pinned, not left to the implementer:
-- It is SHA-256 over a newline-joined, lexicographically-sorted encoding of the normalized package identity fields ingestion already dedups on: `package_manager`, `name`, `version`, `architecture`, and canonical PURL. Agent and server share the same canonicalization contract; until the shared helper is available on both sides, server-side canonicalization is authoritative and can return a corrected hash/reconcile directive.
+- It is SHA-256 over a newline-joined, lexicographically-sorted encoding of the normalized package identity fields ingestion already dedups on: `package_manager`, `name`, `version`, `architecture`, canonical PURL and, when an origin evidence version is present, that version and the origin evidence fields (`add-vulnerability-data-download` D14). Agent and server share the same canonicalization contract; until the shared helper is available on both sides, server-side canonicalization is authoritative and can return a corrected hash/reconcile directive.
 - Volatile CycloneDX metadata (BOM `serialNumber`, BOM timestamp, JSON key ordering) and fields prone to drift (CPE enrichment) are explicitly excluded so that re-running the collector on an unchanged host yields the same hash.
 - The hash is prefixed with a 1-byte algorithm version so that any future change to canonicalization is detectable and does not silently make every host report "changed" at once. A version bump is rolled out behind the reconcile-floor cadence rather than all at once.
 - `artifact_hash` is a separate SHA-256 over canonicalized CycloneDX component payload bytes with scan-specific provenance fields excluded. It is used for content-addressed object storage and cross-host dedup; scan ID, agent ID, device UID, timestamps, and upload provenance live in scan/artifact metadata rows.
