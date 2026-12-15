@@ -178,7 +178,7 @@ defmodule ServiceRadarWebNGWeb.AnomalyLive.Index do
   defp status("update"), do: "Updated"
   defp status("clear"), do: "Closed"
   defp status("cleared"), do: "Closed"
-  defp status("stale_closed"), do: "Updates stopped"
+  defp status("stale_closed"), do: "Timed out"
   defp status(other), do: other
 
   defp reason("recovered"), do: "Several readings in a row passed the check"
