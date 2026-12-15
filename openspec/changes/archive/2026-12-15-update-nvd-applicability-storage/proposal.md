@@ -1,5 +1,11 @@
 # Change: Store each NVD configuration expression once per advisory
 
+> **Superseded:** Tasks 1.1-2.4 were implemented on staging and later retired
+> when core moved to the vulnerability service (`use-vulnerability-service`,
+> PR #7434), which removed `NVD Applicability Expressions Are Preserved And
+> Evaluated` from `advisory-feed-producers`. Archived with `--skip-specs` as
+> historical record.
+
 ## Why
 
 Expression version 2 of NVD applicability normalization embedded a record's

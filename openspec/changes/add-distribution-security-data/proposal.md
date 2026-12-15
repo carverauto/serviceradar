@@ -1,5 +1,12 @@
 # Change: Confirm vulnerable packages and application libraries on every major distribution, Windows and macOS
 
+> **Superseded:** Advisory-feed producers (including the implemented Debian and
+> RPM distribution security feeds) were retired when core moved to the
+> vulnerability service (`use-vulnerability-service`, PR #7434) and superseded
+> by `add-vulnerability-data-download`. Its `MODIFIED` delta against the removed
+> `Ubuntu OSV Advisories Retain Distro-Native Package Semantics` requirement has
+> been dropped.
+
 ## Why
 
 The rule an operator expects is simple: a package that is installed and
