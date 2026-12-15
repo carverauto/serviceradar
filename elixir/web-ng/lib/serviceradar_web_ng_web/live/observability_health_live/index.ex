@@ -447,7 +447,9 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
         %{
           entity_type: :core,
           entity_id: EdgeBaselineProducer.heartbeat_check_id()
-        }, scope: scope)
+        },
+        scope: scope
+      )
 
     case Ash.read_one(query, scope: scope) do
       {:ok, event} -> event

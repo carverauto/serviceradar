@@ -159,7 +159,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
 
     with {:ok, delivery} <- build_delivery(opts, false),
          {:ok, profiles} <- load_profiles(opts, actor),
-         {:ok, assignments} <- load_scoped_assignments(profiles, delivery, opts, actor),
+         {:ok, assignments} <- load_assignments(profiles, opts, actor),
          delivery = resolve_assignment_scopes(delivery, assignments, opts, actor),
          :ok <- emit_delivery_telemetry(delivery),
          {:ok, {refreshed, changed}} <-
@@ -169,6 +169,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
            update_assignments(assignments, delivery, opts, actor) do
       summary = %{
         series: delivery.stats.global_series + delivery.stats.scoped_series,
+        qualified_series: delivery.stats.global_series + delivery.stats.interface_candidates,
         global_series: delivery.stats.global_series,
         scoped_series: delivery.stats.scoped_series,
         scoped_agents: map_size(delivery.scoped_baselines),
@@ -719,14 +720,6 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
   defp profile_params(%{params: params}) when is_map(params), do: params
   defp profile_params(_profile), do: %{}
 
-  defp load_scoped_assignments(profiles, delivery, opts, actor) do
-    if delivery.stats.interface_sources > 0 or Keyword.has_key?(opts, :assignments_loader) do
-      load_assignments(profiles, opts, actor)
-    else
-      {:ok, []}
-    end
-  end
-
   # Interface hourly rows carry a collection partition, not the identity of the
   # agent that polled the target.  Resolve ownership from the same SNMP profile
   # resolver that builds agent config, then fan the baseline out to every enabled
@@ -936,6 +929,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
       profiles_updated: summary.profiles_updated,
       assignments_updated: summary.assignments_updated,
       series: summary.series,
+      qualified_series: summary.qualified_series,
       assignments_with_baselines: summary.assignments_with_baselines,
       incompatible_assignments: summary.incompatible_assignments,
       healthy:
@@ -1007,7 +1001,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
         metadata.incompatible_assignments == metadata.assignments ->
           {:degraded, :incompatible_addon}
 
-        metadata.series > 0 ->
+        metadata.qualified_series > 0 ->
           {:degraded, :no_accepted_baselines}
 
         true ->

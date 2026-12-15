@@ -480,6 +480,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
              profiles_updated: summary.profiles_updated,
              assignments_updated: summary.assignments_updated,
              series: summary.series,
+             qualified_series: summary.qualified_series,
              assignments_with_baselines: 1,
              incompatible_assignments: 0,
              healthy: true,
@@ -754,12 +755,53 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducerTes
       scenario = inspect({metric, slots, age, samples, policy})
       assert_received {:coverage, metadata}
       assert summary.series == if(eligible, do: 1, else: 0), scenario
+      assert summary.qualified_series == summary.series, scenario
       assert metadata.healthy == covered, scenario
       assert metadata.assignments_with_baselines == if(covered, do: 1, else: 0), scenario
       assert {_, state, reason} = EdgeBaselineProducer.heartbeat_transition(:healthy, metadata)
       assert state == if(covered, do: :healthy, else: :degraded), scenario
       if policy == :legacy, do: assert(reason == :incompatible_addon, scenario)
+
+      if policy != :legacy and not eligible,
+        do: assert(reason == :no_eligible_baselines, scenario)
+
+      if policy in [:disabled, :strict] and eligible and not covered,
+        do: assert(reason == :no_accepted_baselines, scenario)
     end
+  end
+
+  @tag :capture_log
+  test "qualified interfaces that no assigned agent polls are reported as unaccepted, not missing" do
+    source = Enum.find(sources(), &(&1.name == "interface_if_in_octets_seasonal"))
+    {:ok, rows} = InterfaceProfileRunner.query(source.query, [])
+    history = rows |> Enum.take(101) |> Enum.map(&history_row(&1, 4))
+    schema = load_addon_schema()
+
+    assert {:ok, summary} =
+             EdgeBaselineProducer.reconcile(
+               sources: [source],
+               runner: HistoryRunner,
+               runner_opts: [history: history],
+               evaluated_at: @bucket,
+               profiles_loader: fn _ -> {:ok, [%{id: Ecto.UUID.generate(), params: %{}}]} end,
+               profile_updater: fn profile, params, _ -> {:ok, %{profile | params: params}} end,
+               assignments_loader: fn _, _ ->
+                 {:ok,
+                  [%{agent_uid: "agent-x", params: %{}, addon_package: %{config_schema: schema}}]}
+               end,
+               polling_agents_resolver: fn _, _, _ -> [] end,
+               assignment_updater: fn record, params, _ -> {:ok, %{record | params: params}} end,
+               heartbeat_recorder: fn metadata -> send(self(), {:coverage, metadata}) end
+             )
+
+    assert summary.series == 0
+    assert summary.qualified_series == 1
+    assert_received {:coverage, metadata}
+    refute metadata.healthy
+    assert metadata.qualified_series == 1
+
+    assert {:healthy, :degraded, :no_accepted_baselines} =
+             EdgeBaselineProducer.heartbeat_transition(:healthy, metadata)
   end
 
   defp history_row(row, :missing), do: Map.merge(row, %{"center" => nil, "mad" => nil})
