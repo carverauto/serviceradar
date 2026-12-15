@@ -978,9 +978,11 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
   end
 
   @doc false
-  # A partial run (some source failed) records an UNHEALTHY heartbeat: the
-  # freshness tripwire only trusts healthy ones, so it still fires, and the
-  # health event says which sources failed instead of going silent.
+  # A partial run (some source failed) records an UNHEALTHY heartbeat, and a
+  # run with enabled assignments but zero usable baselines records DEGRADED
+  # (`:incompatible_addon`, `:no_accepted_baselines`, or
+  # `:no_eligible_baselines`). The freshness tripwire only trusts healthy
+  # heartbeats, so it still fires while the health event names the reason.
   #
   # The previous state is the one actually recorded last. It used to be hardcoded
   # to healthy, so every run claimed a transition out of healthy: an unchanged run

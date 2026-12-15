@@ -173,8 +173,13 @@ statement timeout). Interface queries additionally select disjoint
 interface-index groups within each device, including wide devices. A failed
 chunk fails that source fetch rather than delivering a partial profile; the
 other sources are still delivered, and the run's heartbeat is recorded
-unhealthy naming the failed sources so the freshness tripwire fires with a
-reason.
+`unhealthy` (`partial_delivery`) naming the failed sources. When all sources
+succeed but enabled anomaly assignments exist and none receive usable baselines
+(after package expiry compatibility, per-assignment `max_baselines`, and
+`min_bucket_samples` checks), the heartbeat is recorded `degraded` with reason
+`incompatible_addon`, `no_accepted_baselines`, or `no_eligible_baselines`
+instead of `healthy`. Because the freshness tripwire only trusts `healthy`
+heartbeats, either failure still trips it.
 Profile pagination follows the [SRQL pagination contract](srql-language-reference.md#sorting-and-pagination).
 
 - Host baselines are safe to write on the AddonProfile.
@@ -182,9 +187,11 @@ Profile pagination follows the [SRQL pagination contract](srql-language-referenc
   SNMP polling resolver confirms polls the target. A collection partition is
   never treated as an agent identity.
 - Interface baselines are keyed by device, metric name, and if_index.
-- Delivery is governed by at least four samples per delivered bucket, 60 percent
-  hour-of-week coverage, top-K interfaces per device, compact arrays, and a hard
-  per-agent cap.
+- Delivery is governed by at least four non-null samples per delivered bucket,
+  60 percent hour-of-week coverage, at least one observation within the 48-hour
+  baseline lifetime, top-K interfaces per device, compact arrays, and a hard
+  per-agent cap. Assignments whose add-on package schema does not declare
+  `expires_at_unix` receive an empty `seasonal_baselines` map.
 
 If payload governance truncates a baseline, that series degrades to no drift.
 It never falls back to raw unseasonalized CUSUM.
@@ -279,10 +286,15 @@ transitions. Use SRQL for longer histories.
 Keep enough hourly history to compare the current slot with four previous
 observations of the same weekday and hour. Six weeks allows a margin for
 missing data. Increasing retention preserves future observations only.
-The producer rejects slots older than eight days. Updated edge add-ons
-expire a delivered profile 48 hours after its newest observation if delivery
-stops. During warm-up, check seasonal coverage on Observability Health.
-Rolling detection can continue while seasonal drift is unavailable.
+The producer rejects slots older than eight days, treats null-statistic
+buckets as having zero samples, and omits profiles whose newest observation
+is already 48 hours old or older. Updated edge add-ons expire a delivered
+profile 48 hours after its newest observation if delivery stops; add-on
+packages without profile-expiry support receive no weekly baselines. During
+warm-up or when weekly comparisons are missing, check **Weekly comparisons**
+on Observability Health for agent coverage, incompatible add-on packages,
+source failures, and qualifying history. Rolling detection can continue while
+seasonal drift is unavailable.
 
 ## Capacity Forecasting
 
@@ -424,12 +436,10 @@ failure:
   `timeseries_metrics` ingest is alive.
   `SERVICERADAR_ANOMALY_SILENCE_TRIPWIRE_ENABLED` (default `true`),
   `SERVICERADAR_ANOMALY_SILENCE_TRIPWIRE_CRON` (default `7 * * * *`).
-- **Baseline-delivery liveness**: the edge-baseline producer records a
-  `seasonal-baseline-producer` heartbeat health event on every successful
-  delivery run; this fires when no heartbeat landed within
-  `SERVICERADAR_SEASONAL_BASELINE_FRESHNESS_HOURS` (default `26`).
-  `SERVICERADAR_SEASONAL_BASELINE_TRIPWIRE_ENABLED` (default `true`),
-  `SERVICERADAR_SEASONAL_BASELINE_TRIPWIRE_CRON` (default `37 * * * *`).
+- **Baseline-delivery liveness**: fires when no `healthy`
+  `seasonal-baseline-producer` heartbeat lands within the freshness window;
+  heartbeat states are in [Seasonal Baselines](#seasonal-baselines) and env
+  knobs are in [Silence Tripwires](./anomaly-detection.md#silence-tripwires).
 
 The add-on side `drift_inactive_no_baseline` and `clamped_samples_total` counters
 are surfaced on the health page. Seasonal evidence distinguishes no baselines
