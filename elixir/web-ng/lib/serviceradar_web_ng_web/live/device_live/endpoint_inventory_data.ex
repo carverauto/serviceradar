@@ -113,7 +113,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
     |> Ash.read(scope: scope)
     |> case do
       {:ok, assessments} ->
-        Enum.map(assessments, &EndpointVulnerabilityAssessment.apply_effective_last_seen(&1, evaluated_at))
+        assessments
+        |> Enum.map(&EndpointVulnerabilityAssessment.apply_effective_last_seen(&1, evaluated_at))
+        |> with_epss()
 
       {:error, reason} ->
         Logger.warning(
@@ -254,7 +256,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
 
     with {:ok, total} <- Ash.count(query, scope: scope),
          {:ok, rows} <- query |> Ash.Query.limit(@assessment_limit) |> Ash.read(scope: scope) do
-      rows = Enum.map(rows, &EndpointVulnerabilityAssessment.apply_effective_last_seen(&1, evaluated_at))
+      rows =
+        rows
+        |> Enum.map(&EndpointVulnerabilityAssessment.apply_effective_last_seen(&1, evaluated_at))
+        |> with_epss()
 
       %{
         rows: rows,
@@ -268,6 +273,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
 
         empty_assessment_page()
     end
+  end
+
+  # EPSS is not stored with an assessment; it is read from the held data when shown.
+  defp with_epss(assessments) do
+    scores = assessments |> Enum.map(& &1.cve_id) |> VulnerabilityService.epss()
+    Enum.map(assessments, &Map.put(&1, :epss_score, Map.get(scores, &1.cve_id)))
   end
 
   defp empty_assessment_page do

@@ -3,6 +3,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  import ServiceRadarWebNGWeb.VulnerabilitySourceComponents,
+    only: [attributed?: 1, exploited_attribution: 1, source_attribution: 1]
+
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryFindings
   alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryMatchGroups
   alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
@@ -760,6 +763,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
           {vulnerability_severity(@match)}
         </.ui_badge>
         <.ui_badge :if={field(@match, :kev)} size="sm" variant="error">KEV</.ui_badge>
+        <.exploited_attribution item={@match} />
         <.ui_badge :if={field(@match, :exploit_available)} size="sm" variant="warning">
           Exploit
         </.ui_badge>
@@ -784,9 +788,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
       </div>
 
       <div :if={@single?} class="flex flex-wrap gap-1">
-        <.ui_badge :for={feed <- @group.sources} size="xs" variant="ghost">
-          {feed.provider}{feed_suffix(feed.feed_key)}
-        </.ui_badge>
+        <%= for feed <- @group.sources do %>
+          <.source_attribution :if={attributed?(feed.feed_key)} source={feed.feed_key} />
+          <.ui_badge :if={!attributed?(feed.feed_key)} size="xs" variant="ghost">
+            {feed.provider}{feed_suffix(feed.feed_key)}
+          </.ui_badge>
+        <% end %>
       </div>
 
       <p :if={@single? and advisory_title(@advisory)} class="text-sm font-medium text-sr-ink">
@@ -905,15 +912,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
             {vulnerability_severity(@match)}
           </.ui_badge>
           <.ui_badge :if={field(@match, :kev)} size="sm" variant="error">KEV</.ui_badge>
+          <.exploited_attribution item={@match} />
           <.ui_badge :if={field(@match, :exploit_available)} size="sm" variant="warning">
             Exploit
           </.ui_badge>
           <.ui_badge size="sm" variant={assessment_state_variant(@match)}>
             {assessment_state_label(@match)}
           </.ui_badge>
-          <.ui_badge :for={feed <- @feeds} size="xs" variant="ghost">
-            {feed.provider}{feed_suffix(feed.feed_key)}
-          </.ui_badge>
+          <%= for feed <- @feeds do %>
+            <.source_attribution :if={attributed?(feed.feed_key)} source={feed.feed_key} />
+            <.ui_badge :if={!attributed?(feed.feed_key)} size="xs" variant="ghost">
+              {feed.provider}{feed_suffix(feed.feed_key)}
+            </.ui_badge>
+          <% end %>
         </div>
         <span class="font-mono text-xs text-sr-muted">
           CVSS {cvss_display(field(@match, :cvss_score))}
@@ -1045,6 +1056,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
             {vulnerability_severity(@finding)}
           </.ui_badge>
           <.ui_badge :if={field(@finding, :kev)} size="sm" variant="error">KEV</.ui_badge>
+          <.exploited_attribution item={@finding} />
+          <.ui_badge
+            :if={field(@finding, :origin_unknown)}
+            size="sm"
+            variant="ghost"
+            title="The scanner did not report where this package was built; it was judged as a package of its distribution."
+          >
+            Origin unknown
+          </.ui_badge>
           <.ui_badge :if={field(@finding, :exploit_available)} size="sm" variant="warning">
             Exploit
           </.ui_badge>
@@ -1288,6 +1308,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
                     {vulnerability_severity(finding)}
                   </.ui_badge>
                   <.ui_badge :if={field(finding, :kev)} size="xs" variant="error">KEV</.ui_badge>
+                  <.exploited_attribution item={finding} />
                   <.ui_badge :if={field(finding, :exploit_available)} size="xs" variant="warning">
                     Exploit
                   </.ui_badge>

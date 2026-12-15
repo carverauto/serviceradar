@@ -122,9 +122,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
   test "the package modal shows the title and link of a vulnerability" do
     assessment =
       assessment(%{
+        kev: true,
+        epss_score: 0.12345,
         evidence: %{
           "title" => "Synthetic vulnerability title",
-          "url" => "https://security.example.invalid/advisories/CVE-2099-424201"
+          "url" => "https://security.example.invalid/advisories/CVE-2099-424201",
+          "origin_unknown" => true,
+          "exploited_sources" => [%{"source" => "vulncheck-kev", "added_on" => "2099-01-01"}]
         }
       })
 
@@ -144,6 +148,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
     assert html =~ "fixture:SYNTH-2099-1"
     assert html =~ "Synthetic vulnerability title"
     assert html =~ "https://security.example.invalid/advisories/CVE-2099-424201"
+    assert html =~ "Origin unknown"
+    assert html =~ ~s(data-source="vulncheck-kev")
+    assert html =~ "/images/vendors/vulncheck.svg"
+    assert html =~ "12.3%"
   end
 
   test "the agent package points to the reporting agent for its binary version" do
@@ -193,7 +201,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
           {check(:subscription_ended), "The subscription of the vulnerability service ended."},
           {check(:available, not_judged: %{"no_data" => 3}), "3 packages were not checked"},
           {check(:available, incomplete: [%{"ecosystem" => "brew", "state" => "partial"}]),
-           "The vulnerability data for brew packages is incomplete."}
+           "The vulnerability data for brew packages is incomplete."},
+          {check(:available, not_judged: %{"not_covered" => 1}),
+           "built outside their distribution and no product data covers them"},
+          {check(:available,
+             incomplete: [%{"ecosystem" => "deb", "origin_source" => "products", "state" => "partial"}]
+           ), "The product data for deb packages built outside their distribution is incomplete."},
+          {check_with_data(:expired, :expired, "The vulnerability data has not been renewed since 2099-01-02."),
+           "The vulnerability data has expired."},
+          {check_with_data(:available, :outdated, "Import a newer bundle by 2099-01-09."),
+           "Import a newer bundle by 2099-01-09."},
+          {check_with_data(:available, :old, "The vulnerability data was generated on 2099-01-02."),
+           "The vulnerability data is old."}
         ] do
       html = render.(check)
       assert html =~ text
@@ -208,7 +227,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
     remarks = for release <- ["8", "9"], do: %{"ecosystem" => "rpm", "release" => release, "reason" => reason}
     note = "For rpm packages: the publisher lists only vulnerabilities that have a fix."
 
-    for service_state <- [:available, :unreachable, :key_rejected, :subscription_ended] do
+    for service_state <- [:available, :unreachable, :key_rejected, :subscription_ended, :expired] do
       html = render_inventory(empty, false, check(service_state, remarks: remarks))
       assert [_before, _after] = String.split(html, note)
     end
@@ -218,13 +237,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
     refute html =~ "is incomplete"
   end
 
+  defp check_with_data(service_state, freshness, message) do
+    check = check(service_state)
+    data = %{freshness: freshness, valid_until: ~U[2099-01-09 00:00:00Z]}
+    %{check | service: %{check.service | data: data, message: message}}
+  end
+
   defp check(service_state, device \\ []) do
     %{
       service: %{
         state: service_state,
         since: ~U[2099-01-01 01:00:00Z],
         last_contact_at: ~U[2099-01-01 01:00:00Z],
-        stale_sources: []
+        import_only: false,
+        data: nil,
+        message: nil
       },
       device:
         Map.merge(%{state: :checked, checked_at: nil, not_judged: %{}, incomplete: [], remarks: []}, Map.new(device))
