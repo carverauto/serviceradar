@@ -246,9 +246,11 @@ is set, and the state of the service.
 
 ### What is sent
 
-Core sends the distribution, its release and architecture, the running kernel
-when it is known, and for every package its kind, name, version, architecture,
-source package and package URL. It never sends host names, addresses, device or
+Core sends the operating system, distribution, release, build (on macOS and
+Windows), architecture, and running kernel (empty for a container, omitted when
+unknown), and for every package its kind, name, version, architecture, source
+package and package URL (keeping only package-describing qualifiers, including
+kernel marks and Alpine origin). It never sends host names, addresses, device or
 agent ids, users or file paths. Hosts with the same packages are asked about
 once.
 
