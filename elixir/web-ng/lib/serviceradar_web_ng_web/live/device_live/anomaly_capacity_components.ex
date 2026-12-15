@@ -858,6 +858,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     """
   end
 
+  attr :delivery, :map, default: nil
   attr :coverage, :list, required: true
   attr :timezone, :string, required: true
 
@@ -866,11 +867,47 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
     ~H"""
     <section class="rounded-lg border border-sr-line bg-sr-surface px-5 py-4">
-      <h2 class="text-base font-semibold">Seasonal detection coverage</h2>
-      <p class="text-xs text-sr-muted">
-        Central detection needs matching observations from prior weeks for the same hour.
-        A series with insufficient history cannot be evaluated for a seasonal breach.
+      <h2 class="text-base font-semibold">Weekly comparisons</h2>
+      <p class="text-sm text-sr-muted">
+        To spot sustained changes, ServiceRadar compares readings with the same hour in previous weeks.
+        Short spikes can still be detected without this history.
       </p>
+      <%= case @delivery do %>
+        <% %{metadata: %{"assignments" => total, "assignments_with_baselines" => covered} = data} when total > 0 -> %>
+          <div class="mt-3 space-y-1 text-sm">
+            <p class={["font-semibold", covered == 0 && "text-warning"]}>
+              {covered} of {total} agents configured with weekly comparisons
+            </p>
+            <p :if={
+              is_integer(data["incompatible_assignments"]) and data["incompatible_assignments"] > 0
+            }>
+              Upgrade the anomaly add-on for {data["incompatible_assignments"]} of {total} agents to use weekly comparisons.
+            </p>
+            <p :if={data["failed_sources"] not in [nil, []]}>
+              Some measurements could not be loaded. Check the data source before relying on these comparisons.
+            </p>
+            <p :if={data["series"] == 0 and data["failed_sources"] in [nil, []]}>
+              No measurements qualified. Check for gaps in collection or allow more history to accumulate.
+            </p>
+            <p :if={
+              covered == 0 and is_integer(data["series"]) and data["series"] > 0 and
+                data["incompatible_assignments"] != total
+            }>
+              Check which agents monitor these devices and whether their settings allow weekly comparisons.
+            </p>
+            <p class="text-xs text-sr-muted">
+              Last refresh
+              <.user_time
+                id="weekly-refresh"
+                value={@delivery.recorded_at}
+                timezone={@timezone}
+                style={:compact}
+              />
+            </p>
+          </div>
+        <% _ -> %>
+          <p class="mt-2 text-sm text-sr-muted">Agent coverage is unavailable.</p>
+      <% end %>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
         <div
           :for={{source, name} <- [{"cpu_seasonal", "CPU"}, {"memory_seasonal", "Memory"}]}

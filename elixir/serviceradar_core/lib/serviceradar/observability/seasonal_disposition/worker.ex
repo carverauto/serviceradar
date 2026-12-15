@@ -649,7 +649,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.Worker do
             %{bucket_count: count, center: center * 1.0, mad: mad * 1.0}
 
           null_fields?(raw, [source.center_field, source.mad_field]) ->
-            %{bucket_count: count, center: 0.0, mad: 0.0}
+            %{bucket_count: 0, center: 0.0, mad: 0.0}
 
           true ->
             nil
@@ -672,7 +672,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.Worker do
             %{bucket_count: count, center: center * 1.0, p05: p05 * 1.0, p95: p95 * 1.0}
 
           null_fields?(raw, [source.center_field, source.p05_field, source.p95_field]) ->
-            %{bucket_count: count, center: 0.0, p05: 0.0, p95: 0.0}
+            %{bucket_count: 0, center: 0.0, p05: 0.0, p95: 0.0}
 
           true ->
             nil

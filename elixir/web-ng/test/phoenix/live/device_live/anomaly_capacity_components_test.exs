@@ -138,10 +138,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
   test "separates insufficient seasonal history from a missing evaluation" do
     html =
       render_component(&AnomalyCapacityComponents.seasonal_coverage/1,
+        delivery: %{
+          recorded_at: ~U[2025-03-09 12:05:00Z],
+          metadata: %{
+            "assignments" => 3,
+            "assignments_with_baselines" => 0,
+            "incompatible_assignments" => 3,
+            "series" => 0
+          }
+        },
         coverage: [%{source: "cpu_seasonal", total: 6, insufficient: 4, last_evaluated_at: ~N[2025-03-09 12:00:00]}],
         timezone: "Etc/UTC"
       )
 
+    assert html =~ "0 of 3 agents"
+    assert html =~ "Upgrade the anomaly add-on"
+    assert html =~ "more history"
     assert html =~ "6 series checked"
     assert html =~ "4 with insufficient history"
     assert html =~ "No recent evaluations available"
