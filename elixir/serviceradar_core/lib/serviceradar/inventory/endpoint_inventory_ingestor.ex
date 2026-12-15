@@ -35,6 +35,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   @transaction_timeout_ms 60_000
 
   @state_upload_deferred "upload_deferred"
+  @status_detail_full_upload_requested "full_upload_requested"
   @coverage_state_unchanged "unchanged"
   @default_reconcile_floor_scan_count 24
   @default_reconcile_floor_max_age_days 7
@@ -902,7 +903,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       status_id: status_id,
       status: OCSF.status_name(status_id),
       status_code: context.state,
-      status_detail: context.coverage_state,
+      status_detail: endpoint_inventory_scan_status_detail(context),
       metadata: endpoint_inventory_scan_activity_metadata(scan_ref, context),
       observables: [],
       trace_id: nil,
@@ -914,7 +915,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       dst_endpoint: %{},
       log_name: "endpoint_inventory.scan",
       log_provider: "endpoint_inventory",
-      log_level: if(successful_scan?(context), do: "INFO", else: "WARN"),
+      log_level: if(received_scan?(context), do: "INFO", else: "WARN"),
       log_version: Payload.string_value(context.payload, :schema_version),
       unmapped: %{
         "agent_id" => context.agent_id,
@@ -954,18 +955,32 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   defp uuid_string(id) when is_binary(id), do: id
   defp uuid_string(_id), do: nil
 
+  # A scan the agent completed, whether or not it changed the inventory. An
+  # unchanged upload without a stored inventory is not a failed scan.
+  defp received_scan?(%{missing_base?: true}), do: true
+  defp received_scan?(context), do: successful_scan?(context)
+
   defp endpoint_inventory_scan_activity_id(context) do
-    if successful_scan?(context),
+    if received_scan?(context),
       do: OCSF.activity_scan_completed(),
       else: OCSF.activity_scan_error()
   end
 
   defp endpoint_inventory_scan_status_id(context) do
-    if successful_scan?(context), do: OCSF.status_success(), else: OCSF.status_failure()
+    if received_scan?(context), do: OCSF.status_success(), else: OCSF.status_failure()
   end
 
   defp endpoint_inventory_scan_severity_id(context) do
-    if successful_scan?(context), do: OCSF.severity_informational(), else: OCSF.severity_medium()
+    if received_scan?(context), do: OCSF.severity_informational(), else: OCSF.severity_medium()
+  end
+
+  defp endpoint_inventory_scan_status_detail(%{missing_base?: true}),
+    do: @status_detail_full_upload_requested
+
+  defp endpoint_inventory_scan_status_detail(context), do: context.coverage_state
+
+  defp endpoint_inventory_scan_message(%{missing_base?: true} = context) do
+    "Endpoint inventory scan unchanged on #{context.agent_id}: no stored inventory to compare, full upload requested"
   end
 
   defp endpoint_inventory_scan_message(context) do

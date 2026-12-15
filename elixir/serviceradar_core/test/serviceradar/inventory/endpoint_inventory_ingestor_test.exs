@@ -201,6 +201,15 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
     assert device_current_inventory(device.uid) == [{new_agent, "fixture-kernel", "2.0"}]
     assert unchanged.current? == false
 
+    # It is recorded as a received upload, not as a failed scan.
+    assert %{
+             activity_name: "Completed",
+             status: "Success",
+             status_detail: "full_upload_requested",
+             severity: "Informational",
+             log_level: "INFO"
+           } = endpoint_inventory_scan_activity(unchanged.scan_id)
+
     assert {:ok,
             %{"endpoint_inventory" => %{"reconcile_floor" => true, "upload_reason" => "changed"}}} =
              EndpointInventoryIngestor.status_directives(old_agent)
@@ -2318,6 +2327,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorTest do
           category_uid: e.category_uid,
           activity_name: e.activity_name,
           status: e.status,
+          status_detail: e.status_detail,
+          severity: e.severity,
+          log_level: e.log_level,
           metadata: e.metadata
         },
         limit: 1
