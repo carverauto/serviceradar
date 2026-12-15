@@ -1,128 +1,91 @@
 defmodule ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries do
   @moduledoc """
-  The metric queries an anomaly event's detail page tries, in order, to chart the series the
-  anomaly was raised on: for an SNMP interface a rate series, an average fallback and raw
-  points; for any metric an averaged series and raw points.
-
-  `ServiceRadarWebNGWeb.EventLive.Show` builds its chart queries only through `variants/5`, so
-  the shapes it can send are the shapes this module produces.
+  Build a single event-centred chart. Never substitute a different time window,
+  host-wide average or raw counter when the selected series is unavailable.
   """
 
-  # Keep room for multi-series interface rates across ±2h at 1–5m buckets.
-  @snmp_metrics_limit 3_600
+  @network ~w(network.bytes_sent network.bytes_recv network.packets_sent network.packets_recv)
+  @interface_counter ~r/^if(?:HC)?(?:In|Out)(?:Octets|(?:Ucast|NUcast|Multicast|Broadcast)?Pkts|Errors|Discards|UnknownProtos)$/i
 
-  @network_counters ~w(network.bytes_sent network.bytes_recv network.packets_sent network.packets_recv)
-
-  @doc "Every query variant for one time range, most preferred first; `[]` without a device."
-  @spec variants(String.t() | nil, integer() | nil, String.t() | nil, boolean(), String.t() | nil) :: [String.t()]
-  def variants("sr:" <> _ = uid, index, metric, _, "[" <> _ = range)
-      when metric in @network_counters and is_integer(index) and index > 0 do
-    [
-      ~s|in:timeseries_metrics metric_type:"sysmon.network" metric_name:"#{metric}" | <>
-        ~s|device_id:"#{escape_value(uid)}" if_index:#{index} time:#{range} bucket:1m agg:rate series:metric_name limit:500|
-    ]
+  def variants(uid, index, metric, snmp?, range) do
+    queries(%{device_uid: uid, if_index: index, metric_name: metric, snmp?: snmp?, tags: %{}, metric_class: nil}, range)
   end
 
-  def variants(_, _, metric, _, _) when metric in @network_counters, do: []
+  def queries(%{device_uid: uid, metric_name: name} = ctx, range)
+      when is_binary(uid) and uid != "" and is_binary(name) and name != "" and is_binary(range) do
+    kind = kind(ctx)
+    index = ctx.if_index
+    tags = dimensions(ctx)
 
-  def variants(device_uid, if_index, metric_name, snmp?, time_range)
-      when is_binary(device_uid) and device_uid != "" and is_binary(time_range) do
-    escaped_uid = escape_value(device_uid)
-    metric_filter = metric_name_filter(metric_name)
-
-    snmp_queries =
-      if snmp? and is_integer(if_index) and if_index > 0 do
-        base =
-          "in:snmp_metrics device_id:\"#{escaped_uid}\" if_index:#{if_index} time:#{time_range}"
-
-        [
-          # Rate series (preferred for counters like ifOutOctets)
-          Enum.join(
-            Enum.reject(
-              [
-                base,
-                metric_filter,
-                "bucket:5m",
-                "agg:rate",
-                "series:metric_name",
-                "limit:#{@snmp_metrics_limit}"
-              ],
-              &is_nil/1
-            ),
-            " "
-          ),
-          # Avg fallback without rate transform
-          Enum.join(
-            Enum.reject(
-              [
-                base,
-                metric_filter,
-                "bucket:5m",
-                "agg:avg",
-                "series:metric_name",
-                "limit:#{@snmp_metrics_limit}"
-              ],
-              &is_nil/1
-            ),
-            " "
-          ),
-          # Raw points for the specific metric
-          if metric_filter do
-            "#{base} #{metric_filter} sort:timestamp:asc limit:#{@snmp_metrics_limit}"
-          end
-        ]
-      else
+    cond do
+      kind == :rate and not (is_integer(index) and index > 0) ->
         []
-      end
 
-    generic_queries =
-      if is_binary(metric_name) and metric_name != "" do
-        [
-          Enum.join(
-            [
-              "in:timeseries_metrics",
-              "device_id:\"#{escaped_uid}\"",
-              ~s(metric_name:"#{escape_value(metric_name)}"),
-              "time:#{time_range}",
-              "bucket:5m",
-              "agg:avg",
-              "series:metric_name",
-              "limit:#{@snmp_metrics_limit}"
-            ],
-            " "
-          ),
-          Enum.join(
-            [
-              "in:timeseries_metrics",
-              "device_id:\"#{escaped_uid}\"",
-              ~s(metric_name:"#{escape_value(metric_name)}"),
-              "time:#{time_range}",
-              "sort:timestamp:asc",
-              "limit:#{@snmp_metrics_limit}"
-            ],
-            " "
-          )
-        ]
-      else
+      name == "disk.used_percent" and tags["mount_point"] in [nil, ""] ->
         []
-      end
 
-    Enum.reject(snmp_queries ++ generic_queries, &is_nil/1)
+      not Enum.all?(tags, &valid_tag?/1) ->
+        []
+
+      true ->
+        [
+          entity(ctx),
+          filter("device_id", uid),
+          type_filter(ctx),
+          filter("metric_name", name),
+          if(is_integer(index) and index > 0, do: "if_index:#{index}"),
+          Enum.map_join(tags, " ", fn {k, v} -> filter("tags." <> k, v) end),
+          "time:#{range}",
+          aggregation(kind)
+        ]
+        |> Enum.reject(&(&1 in [nil, ""]))
+        |> Enum.join(" ")
+        |> List.wrap()
+    end
   end
 
-  def variants(_device_uid, _if_index, _metric_name, _snmp?, _time_range), do: []
+  def queries(_, _), do: []
 
-  defp metric_name_filter(metric_name) when is_binary(metric_name) and metric_name != "" do
-    ~s(metric_name:"#{escape_value(metric_name)}")
+  def kind(%{metric_name: name}) when name in @network, do: :rate
+  def kind(%{metric_name: "cpu.usage_percent", tags: tags}) when not is_map_key(tags, "core_id"), do: :host_cpu
+
+  def kind(%{metric_name: name, snmp?: true}) when is_binary(name) do
+    if Regex.match?(@interface_counter, name), do: :rate, else: :gauge
   end
 
-  defp metric_name_filter(_), do: nil
+  def kind(_), do: :gauge
 
-  defp escape_value(value) when is_binary(value) do
-    value
-    |> String.replace("\\", "\\\\")
-    |> String.replace("\"", "\\\"")
+  defp aggregation(:rate), do: "bucket:1m agg:rate series:metric_name limit:500"
+  defp aggregation(:host_cpu), do: "bucket:30s agg:avg series:metric_name limit:500"
+  defp aggregation(:gauge), do: "sort:timestamp:asc limit:5000"
+
+  defp entity(%{snmp?: true, metric_name: name}) do
+    if Regex.match?(@interface_counter, name), do: "in:snmp_metrics", else: "in:timeseries_metrics"
   end
 
-  defp escape_value(other), do: escape_value(to_string(other))
+  defp entity(_), do: "in:timeseries_metrics"
+
+  defp type_filter(%{metric_name: name}) when name in @network, do: filter("metric_type", "sysmon.network")
+  defp type_filter(%{metric_class: "sysmon." <> _ = class}), do: filter("metric_type", class)
+
+  defp type_filter(%{snmp?: true} = ctx) do
+    if kind(ctx) == :gauge, do: filter("metric_type", "snmp")
+  end
+
+  defp type_filter(_), do: nil
+
+  defp dimensions(%{snmp?: true} = ctx) do
+    if kind(ctx) == :rate, do: %{}, else: Map.drop(ctx.tags, ~w(host target interface_uid))
+  end
+
+  defp dimensions(ctx), do: ctx.tags
+
+  defp valid_tag?({key, value}) do
+    is_binary(key) and Regex.match?(~r/^[a-zA-Z0-9_-]+$/, key) and (is_binary(value) or is_number(value))
+  end
+
+  defp filter(key, value) do
+    escaped = value |> to_string() |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"")
+    ~s|#{key}:"#{escaped}"|
+  end
 end
