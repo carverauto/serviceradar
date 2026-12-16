@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   attr :overview, :map, default: nil
   attr :loading, :boolean, default: false
+  attr :load_mode, :atom, default: :full
   attr :anomaly_page, :integer, default: 1
   attr :detail, :map, default: nil
   attr :device_uid, :string, default: nil
@@ -25,6 +26,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
     assigns =
       assigns
+      |> assign(:initial_loading, assigns.loading and assigns.load_mode != :refresh)
       |> assign(:overview, overview)
       |> assign(
         :anomaly_pagination,
@@ -51,7 +53,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <.ui_button
-              :if={not @loading and Map.get(@overview, :anomaly_query)}
+              :if={not @initial_loading and Map.get(@overview, :anomaly_query)}
               navigate={observability_href(@overview.anomaly_query)}
               size="xs"
               variant="neutral"
@@ -66,9 +68,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
           </div>
         </div>
 
-        <.anomaly_capacity_skeleton :if={@loading} class="p-5" />
+        <.anomaly_capacity_skeleton :if={@initial_loading} class="p-5" />
 
-        <div :if={not @loading} class="space-y-5 p-5">
+        <div :if={not @initial_loading} class="space-y-5 p-5">
           <div
             :if={@overview.status == :error}
             class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning"
