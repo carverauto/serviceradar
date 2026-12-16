@@ -4661,7 +4661,6 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
           installed_version: "1.0.0",
           severity: "high",
           cvss_score: 7.5,
-          supporting_assertion_ids: [],
           evidence: %{},
           metadata: %{},
           first_seen_at: now,
