@@ -28,6 +28,11 @@ import rekor_signing_monitor as monitor  # noqa: E402
 
 NOW = datetime(2027, 1, 10, 12, 0, tzinfo=timezone.utc)
 REPOSITORY = "example/repo"
+# An invented private repository that signs with the release key; nothing public may name it.
+EXTERNAL_REPOSITORY = "example-org/quokka-private-signer"
+EXTERNAL_WORKFLOW = "quokka-image.yml"
+EXTERNAL_SOURCES = f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}@main"
+READ_TOKEN = "synthetic-read-token"
 
 
 def openssl_key(directory, name):
@@ -81,6 +86,9 @@ class World:
         self.served_key = self.log_pub.read_text()
         self.bodies = []
         self.runs = {}
+        self.external_runs = {}
+        self.external_access = True
+        self.authorizations = []
         self.ledgers = {}
         self.deployments = {}
         self.issues = []
@@ -109,8 +117,9 @@ class World:
     def uuid(self, index):
         return "0000000000000001" + hashlib.sha256(b"\x00" + self.bodies[index][0]).hexdigest()
 
-    def add_run(self, workflow, run_id, start, end, ledger=None, ref="refs/heads/staging", attempts=(True,)):
-        runs = self.runs.setdefault(workflow, [])
+    def add_run(self, workflow, run_id, start, end, ledger=None, ref="refs/heads/staging", attempts=(True,),
+                repository=REPOSITORY):
+        runs = (self.runs if repository == REPOSITORY else self.external_runs).setdefault(workflow, [])
         suite = f"synthetic-suite-{run_id}"
         prefix, name = ref.split("/", 2)[1:]
         deployment = {"originalEnvironment": "release", "ref": {"prefix": f"refs/{prefix}/", "name": name}}
@@ -179,6 +188,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(status, {}, headers=[("Location", location)] if location else ())
         return True
 
+    def external_denied(self):
+        """Like GitHub for a private repository: 404 to a token that cannot see it, 401 to a bad one."""
+        authorization = self.headers.get("Authorization")
+        if authorization == f"Bearer {READ_TOKEN}" and self.server.world.external_access:
+            return False
+        if authorization in (None, f"Bearer {READ_TOKEN}", "Bearer synthetic-token"):
+            self.reply(404, {"message": "Not Found"})
+        else:
+            self.reply(401, {"message": "Bad credentials"})
+        return True
+
     @staticmethod
     def page(items, query):
         per_page, page = int(query.get("per_page", ["30"])[0]), int(query.get("page", ["1"])[0])
@@ -191,16 +211,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         world, path = self.server.world, self.path.split("?")[0]
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-        prefix = f"/repos/{REPOSITORY}"
+        prefix, runs_by_workflow = f"/repos/{REPOSITORY}", world.runs
+        world.authorizations.append((path, self.headers.get("Authorization")))
         if self.injected_failure(path) or self.github_rejects():
             return None
+        if path.startswith(f"/repos/{EXTERNAL_REPOSITORY}/"):
+            if self.external_denied():
+                return None
+            prefix, runs_by_workflow = f"/repos/{EXTERNAL_REPOSITORY}", world.external_runs
         if path == "/api/v1/log":
             return self.reply(200, world.log_info())
         if path == "/api/v1/log/publicKey":
             return self.reply(200, raw=world.served_key.encode())
         if path.startswith(prefix + "/actions/workflows/"):
             # Like GitHub: newest first, `created=>=T` drops runs created before T, paged.
-            runs = world.runs.get(path.split("/")[-2], [])
+            runs = runs_by_workflow.get(path.split("/")[-2], [])
             if "created" in query:
                 since = monitor.parse_time(query["created"][0].removeprefix(">="))
                 runs = [run for run in runs if monitor.parse_time(run["created_at"]) >= since]
@@ -343,7 +368,7 @@ class MonitorTest(unittest.TestCase):
         self.world.add_entry(b"historical", key_pub=self.world.other_pub, when=NOW - timedelta(hours=12))
         self.assertEqual(self.run_monitor(bootstrap=True, now=NOW - timedelta(hours=10)), 0)
 
-    def run_monitor(self, bootstrap=False, now=NOW):
+    def run_monitor(self, bootstrap=False, now=NOW, extra_environ=None):
         out = self.root / f"state-{len(list(self.root.glob('state-*')))}.json"
         args = ["--rekor-url", self.base, "--github-api", self.base, "--rekor-key", str(self.world.log_pub),
                 "--release-key", str(self.world.release_pub), "--acknowledged", str(self.acknowledged),
@@ -354,10 +379,14 @@ class MonitorTest(unittest.TestCase):
             args.append("--bootstrap")
         environ = {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_TOKEN": "synthetic-token",
                    "CI_FAILURE_DISCORD_WEBHOOK_URL": self.base + "/discord"}
-        status = monitor.main(args, environ, now=now)
+        status = monitor.main(args, environ | (extra_environ or {}), now=now)
         if status == 0:
             out.replace(self.state)
         return status
+
+    def run_with_external_source(self, now=NOW, sources=EXTERNAL_SOURCES, token=READ_TOKEN):
+        return self.run_monitor(now=now, extra_environ={"SIGNING_LEDGER_EXTRA_SOURCES": sources,
+                                                        "SIGNING_LEDGER_READ_TOKEN": token})
 
     def move_first_checkpoint(self, when):
         state = json.loads(self.state.read_text())
@@ -911,6 +940,86 @@ class MonitorTest(unittest.TestCase):
              "integrated_time": int((NOW - timedelta(hours=11)).timestamp())}])
         self.assertEqual(self.run_monitor(), 0)
         self.assertEqual(self.world.issues, [])
+
+    def test_an_external_sources_ledger_explains_only_runs_on_its_configured_branch(self):
+        entry = self.world.add_entry(b"signed by an external source")
+        sign = [{"event": "sign", "payload_sha256": entry["payload_sha256"]}]
+        checkpoint = self.state.read_bytes()
+        for run_id, branch, end, status in [
+                (4242424201, "main", NOW - timedelta(hours=2), "explained"),
+                (4242424202, "main", None, "pending"),
+                (4242424203, "feature", NOW - timedelta(hours=2), "reported"),
+                (4242424204, "feature", None, "reported")]:
+            with self.subTest(branch=branch, ended=end is not None):
+                self.state.write_bytes(checkpoint)
+                self.world.external_runs.clear()
+                self.world.add_run(EXTERNAL_WORKFLOW, run_id, NOW - timedelta(hours=4), end, sign,
+                                   ref=f"refs/heads/{branch}", repository=EXTERNAL_REPOSITORY)
+                self.assertEqual(self.run_with_external_source(), 0)
+                state = json.loads(self.state.read_text())
+                if status == "pending":
+                    self.assertEqual(state["pending"], [entry["uuid"]])
+                else:
+                    self.assertEqual(state["decisions"][entry["uuid"]]["status"], status)
+        # The read token went only to the external repository's API, github.token only to this
+        # repository's, and neither followed an artifact's redirect.
+        for path, authorization in self.world.authorizations:
+            if path.startswith(f"/repos/{EXTERNAL_REPOSITORY}/"):
+                self.assertEqual(authorization, f"Bearer {READ_TOKEN}", path)
+            elif path.startswith("/repos/"):
+                self.assertEqual(authorization, "Bearer synthetic-token", path)
+        self.assertIn(f"/repos/{EXTERNAL_REPOSITORY}/actions/artifacts/4242424201/zip",
+                      [path for path, _authorization in self.world.authorizations])
+        self.assertEqual(self.world.blob_requests_with_auth, 0, "a token followed the artifact redirect")
+
+    def test_an_external_source_the_monitor_cannot_read_fails_the_scan(self):
+        self.world.add_entry(b"signed by an external source")
+        before = self.state.read_text()
+        for case, sources, token, access, expected in [
+                ("no token", EXTERNAL_SOURCES, "", True, "SIGNING_LEDGER_READ_TOKEN is not set"),
+                ("rejected token", EXTERNAL_SOURCES, "synthetic-revoked-token", True, "HTTP 401"),
+                ("token without access", EXTERNAL_SOURCES, READ_TOKEN, False, "HTTP 404"),
+                ("no branch", f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}", READ_TOKEN, True, "entry 1 is not"),
+                ("second entry malformed", f"{EXTERNAL_SOURCES},\n{EXTERNAL_REPOSITORY}@main", READ_TOKEN, True,
+                 "entry 2 is not")]:
+            with self.subTest(case):
+                self.world.external_access = access
+                self.assertEqual(self.run_with_external_source(sources=sources, token=token), 1)
+                self.assertIn(expected, self.world.discord[-1])
+                self.assertNotIn("quokka", self.world.discord[-1])
+                self.assertEqual(self.state.read_text(), before)
+        self.assertEqual(self.titles(), ["Rekor signing monitor run failed"])
+
+    def test_no_output_names_an_external_source(self):
+        unexplained = self.world.add_entry(b"explained by the external source later")
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
+            self.assertEqual(self.run_with_external_source(), 0)
+            # Its run ends: its ledger explains the entry and records one the log never saw.
+            self.world.add_run(EXTERNAL_WORKFLOW, 4242424242, NOW - timedelta(hours=8), NOW - timedelta(hours=3), [
+                {"event": "sign", "payload_sha256": unexplained["payload_sha256"],
+                 "workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/{EXTERNAL_WORKFLOW}@refs/heads/main",
+                 "run_id": "4242424242"},
+                self.canary_line(99, NOW - timedelta(hours=5))
+                | {"subject": "registry.example/quokka-private-signer/image@sha256:" + "d" * 64}],
+                ref="refs/heads/main", repository=EXTERNAL_REPOSITORY)
+            self.assertEqual(self.run_with_external_source(), 0)
+            self.world.failing_paths = {
+                f"/repos/{EXTERNAL_REPOSITORY}/actions/workflows/{EXTERNAL_WORKFLOW}/runs": (500, None)}
+            self.assertEqual(self.run_with_external_source(now=NOW + timedelta(hours=1)), 1)
+        closed = next(issue for issue in self.world.issues if unexplained["uuid"] in issue["title"])
+        canary = next(issue for issue in self.world.issues if "blind" in issue["title"])
+        self.assertEqual(closed["state"], "closed")
+        self.assertIn("external source #1", closed["comments"][-1])
+        self.assertIn("log index 99 from external source #1", canary["body"])
+        self.assertIn("external source #1", self.world.discord[-1])
+        texts = [output.getvalue(), *self.world.discord, *(self.root.glob("state*.json"))]
+        texts = [text.read_text() if isinstance(text, Path) else text for text in texts]
+        for issue in self.world.issues:
+            texts += [issue["title"], issue["body"], *issue["comments"]]
+        for text in texts:
+            for secret in ("quokka", "4242424242", "github.example/run", READ_TOKEN):
+                self.assertNotIn(secret, text.lower())
 
 
 if __name__ == "__main__":

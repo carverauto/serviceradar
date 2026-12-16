@@ -115,6 +115,36 @@ dispatched run on `staging` is used. The daily scheduled job watch reports the m
 last successful scan (such a run that kept its checkpoint; a self-test keeps none) is older than
 three hours.
 
+#### Signing ledgers from other repositories
+
+A signing workflow in another repository, including a private one, can sign with the release key
+and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (`ledger-sign`,
+`ledger-logged`, `ledger-reused`) and uploads it as an artifact whose name starts with
+`signing-ledger-`. The monitor reads it through two repository secrets, both optional:
+
+- `SIGNING_LEDGER_EXTRA_SOURCES`: one entry per signing workflow, separated by newlines or
+  commas, each `owner/repo:workflow.yml@branch` (for example
+  `example-org/private-repo:publish-image.yml@main`). Only runs of that workflow whose head
+  branch is that branch can explain an entry; runs on any other branch are ignored.
+- `SIGNING_LEDGER_READ_TOKEN`: a fine-grained personal access token with read-only `Actions`
+  permission (and the `Metadata` read it implies) on exactly those repositories. It is sent only
+  to `api.github.com` for those repositories, never to this repository and never to an
+  artifact's download redirect; this repository's own runs are still read with `github.token`.
+
+Such a source's runs are judged exactly as this repository's: the same integrated-time window,
+in-progress runs keep an entry pending, the same 90-day ledger retention, and the blindness
+canary. Because this repository is public, its logs, step summary, issues, Discord posts and
+checkpoint artifact never name the source: it is called `external source #N`, its position in
+`SIGNING_LEDGER_EXTRA_SOURCES` counting from 1, and the canary omits the image subject of its
+ledger lines. The checkpoint keys its runs by a hash of the source and run ID, not by the run
+ID. Reordering the list renumbers the sources in later messages.
+
+A malformed entry, a list with no `SIGNING_LEDGER_READ_TOKEN`, or a token that is rejected or
+cannot read a source's runs or ledgers fails the run (issue and Discord post), the same as an
+unreachable log: an external source is never skipped, so its entries are neither left
+unexplained nor explained without a ledger. The error names the entry number or the source
+number and the HTTP status, never the entry's text. With the list unset the token is unused.
+
 Every run judges every release-key entry in the log, including those made before the first
 monitor run, and keeps each decision in its checkpoint. The first run is dispatched by hand with `bootstrap: true`,
 and a dispatch with `self_test: true` proves the alert path. Acknowledge a benign entry (for

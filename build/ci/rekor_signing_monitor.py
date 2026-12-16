@@ -14,6 +14,9 @@ a ledger explained stays explained after that run and its ledger artifact age ou
     listed in docs/sigstore/rekor-acknowledged-entries.json;
   * unexplained otherwise: one GitHub issue per entry UUID and a Discord post.
 
+The signing workflows are SIGNING_WORKFLOWS in this repository plus any listed in the
+SIGNING_LEDGER_EXTRA_SOURCES secret, read with SIGNING_LEDGER_READ_TOKEN (see ExternalSource).
+
 An issue whose entry later becomes explained is closed. The blindness canary alerts when a
 ledgered entry from a run that ended more than two scan intervals ago is not among the entries
 the monitor saw. A run is recorded as checked once every entry it ledgered was seen; each unseen
@@ -57,6 +60,14 @@ SIGNING_WORKFLOWS = (
     "publish-media-worker-cuda.yml",
 )
 LEDGER_ARTIFACT_PREFIX = "signing-ledger-"
+# Signing workflows in other repositories, possibly private, read with their own token. Both come
+# from secrets: such a source is named in no output of this public monitor, only by its position.
+EXTRA_SOURCES_ENV = "SIGNING_LEDGER_EXTRA_SOURCES"
+READ_TOKEN_ENV = "SIGNING_LEDGER_READ_TOKEN"
+EXTRA_SOURCE = re.compile(
+    r"(?P<repository>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100})"
+    r":(?P<workflow>[A-Za-z0-9_.-]{1,100}\.ya?ml)"
+    r"@(?P<branch>[A-Za-z0-9_][A-Za-z0-9_./-]{0,254})")
 MONITOR_WORKFLOW = "rekor-signing-monitor.yml"
 STATE_ARTIFACT = "rekor-signing-monitor-state"
 SCAN_INTERVAL = timedelta(hours=1)
@@ -370,19 +381,98 @@ def integrated(match):
 def needs_canary(run, first_checkpoint, now, checked):
     return (run["ended"] is not None and run["ended"] >= first_checkpoint
             and now - run["ended"] >= 2 * SCAN_INTERVAL
-            and checked.get(str(run["id"]), 0) < int(run["ended"].timestamp()))
+            and checked.get(run["key"], 0) < int(run["ended"].timestamp()))
 
 
-def signing_runs(github, since, is_relevant=None, cuda_no_release=None):
+def run_window(run):
+    """(started, ended or None) of a workflow run. created_at, not run_started_at: a re-run attempt
+    restarts the latter, and an earlier attempt's entries must still fall inside the run's window."""
+    started = parse_time(run["created_at"])
+    return started, parse_time(run["updated_at"]) if run["status"] == "completed" else None
+
+
+def failure_kind(error):
+    """What went wrong, without the message: an HTTP or URL error's message names the request."""
+    code = getattr(error, "code", None)
+    return f"HTTP {code}" if isinstance(code, int) else type(error).__name__
+
+
+class ExternalSource:
+    """One signing workflow in another repository, read only with the read token.
+
+    Every output names it only by its label, its position in the secret list. Its runs are keyed in
+    the checkpoint by a hash of the source and run id, because a public repository's artifacts are
+    downloadable by anyone; ledger subjects are withheld, as they can name the source's images.
+    """
+
+    def __init__(self, number, repository, workflow, branch, http, api):
+        self.label = f"external source #{number}"
+        self.spec = f"{repository}:{workflow}@{branch}"
+        self.workflow = workflow
+        self.branch = branch
+        self.github = GitHub(http, api, repository)
+
+    def guarded(self, action, what):
+        try:
+            return action()
+        except Exception as error:
+            # The error's text can hold the repository's path; say only what failed and how.
+            raise MonitorFailure(f"{self.label}: {what} failed ({failure_kind(error)})") from None
+
+    def run_key(self, run_id):
+        return "external-" + hashlib.sha256(f"{self.spec}\n{run_id}".encode()).hexdigest()[:32]
+
+    def runs(self, since):
+        def collect():
+            found = []
+            for run in self.github.runs(self.workflow, since):
+                if run.get("head_branch") != self.branch:
+                    continue
+                started, ended = run_window(run)
+                found.append({"id": run["id"], "key": self.run_key(run["id"]), "label": self.label,
+                              "external": True, "source": self, "started": started, "ended": ended})
+            return found
+        return self.guarded(collect, "listing its signing runs")
+
+    def ledger_lines(self, run_id):
+        return self.guarded(lambda: self.github.ledger_lines(run_id), "reading a signing ledger")
+
+
+def external_sources(environ, http_factory, api):
+    """The configured external signing sources; a malformed list or a missing token is a failure."""
+    text = environ.get(EXTRA_SOURCES_ENV, "")
+    items = [item.strip() for item in re.split(r"[,\n]", text)]
+    sources, seen = [], {}
+    for number, item in enumerate((item for item in items if item), start=1):
+        match = EXTRA_SOURCE.fullmatch(item)
+        repository = match and match["repository"]
+        if (not match or repository.split("/")[1] in (".", "..") or ".." in match["branch"]
+                or match["branch"].endswith(("/", ".lock"))):
+            # Never echo the entry: it names what the secret keeps private.
+            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} is not owner/repo:workflow.yml@branch")
+        if item in seen:
+            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} repeats entry {seen[item]}")
+        seen[item] = number
+        sources.append((number, repository, match["workflow"], match["branch"]))
+    if not sources:
+        return []
+    token = environ.get(READ_TOKEN_ENV, "")
+    if not token:
+        raise MonitorFailure(f"{EXTRA_SOURCES_ENV} is set but {READ_TOKEN_ENV} is not set")
+    http = http_factory(token)
+    return [ExternalSource(number, repository, workflow, branch, http, api)
+            for number, repository, workflow, branch in sources]
+
+
+def signing_runs(github, since, is_relevant=None, cuda_no_release=None, external=()):
     runs = []
+    for source in external:
+        runs += source.runs(since)
     for workflow in SIGNING_WORKFLOWS:
         for run in github.runs(workflow, since):
-            # created_at, not run_started_at: a re-run attempt restarts the latter, and an earlier
-            # attempt's entries must still fall inside the run's window.
-            started = parse_time(run["created_at"])
-            ended = parse_time(run["updated_at"]) if run["status"] == "completed" else None
-            candidate = {"id": run["id"], "workflow": workflow, "started": started, "ended": ended,
-                         "url": run.get("html_url", "")}
+            started, ended = run_window(run)
+            candidate = {"id": run["id"], "key": str(run["id"]), "label": run.get("html_url") or run["id"],
+                         "external": False, "source": github, "started": started, "ended": ended}
             if workflow == "publish-media-worker-cuda.yml":
                 branch = run.get("head_branch") or ""
                 if not re.fullmatch(r"staging|test/demo-test-[0-9]+", branch):
@@ -413,9 +503,9 @@ def decide(matches, runs, ledgers, acknowledged, decided):
             continue
         active = [run for run in runs if active_at(run, integrated(match))]
         explaining = [run for run in active if run["ended"] is not None
-                      and match["payload_sha256"] in {line.get("payload_sha256") for line in ledgers.get(run["id"], [])}]
+                      and match["payload_sha256"] in {line.get("payload_sha256") for line in ledgers.get(run["key"], [])}]
         if explaining:
-            explained[match["uuid"]] = ("ledger", f"signing run {explaining[0]['url'] or explaining[0]['id']}")
+            explained[match["uuid"]] = ("ledger", f"signing run {explaining[0]['label']}")
         elif match["uuid"] in acknowledged:
             explained[match["uuid"]] = ("acknowledged", f"acknowledged: {acknowledged[match['uuid']]}")
         elif any(run["ended"] is None for run in active):
@@ -430,14 +520,14 @@ def blind_spots(matches, runs, ledgers, log_id, first_time):
     seen = {match["log_index"] for match in matches}
     missing = []
     for run in runs:
-        for line in ledgers.get(run["id"], []):
+        for line in ledgers.get(run["key"], []):
             if line.get("event") != "logged" or line.get("log_id") != log_id:
                 continue
             if line.get("integrated_time", 0) < first_time:
                 continue
             if line["log_index"] not in seen:
-                missing.append({"run_id": run["id"], "run": run["url"] or run["id"],
-                                "log_index": line["log_index"], "subject": line.get("subject")})
+                missing.append({"run_id": run["key"], "run": run["label"], "log_index": line["log_index"],
+                                "subject": None if run["external"] else line.get("subject")})
     return missing
 
 
@@ -460,6 +550,8 @@ def run(args, environ, now):
     http = Http(environ.get("GITHUB_TOKEN"), args.github_api)
     rekor = Rekor(http, args.rekor_url)
     github = GitHub(http, args.github_api, environ["GITHUB_REPOSITORY"])
+    # The read token goes only to its own client: never to this repository, never to a redirect.
+    external = external_sources(environ, lambda token: Http(token, args.github_api), args.github_api)
     rekor_key_text = Path(args.rekor_key).read_text()
     log_id = hashlib.sha256(pem_der(rekor_key_text)).hexdigest()
     release_der = pem_der(Path(args.release_key).read_text())
@@ -512,9 +604,10 @@ def run(args, environ, now):
         is_relevant=lambda run: (needs_canary(run, first_checkpoint, now, checked)
                                  or any(active_at(run, when) for when in undecided)),
         cuda_no_release=cuda_no_release,
+        external=external,
     )
     canary_runs = [run for run in runs if needs_canary(run, first_checkpoint, now, checked)]
-    ledgers = {run["id"]: github.ledger_lines(run["id"]) for run in runs
+    ledgers = {run["key"]: run["source"].ledger_lines(run["id"]) for run in runs
                if run["ended"] is not None
                and (run in canary_runs or any(active_at(run, when) for when in undecided))}
     explained, pending, unexplained = decide(matches, runs, ledgers, acknowledged, decided)
@@ -551,7 +644,8 @@ def run(args, environ, now):
         if uuid in by_uuid:
             github.close_issue(by_uuid[uuid]["number"], f"Explained by {reason}.")
     def describe(item):
-        return f"ledgered log index {item['log_index']} ({item['subject']}) from {item['run']}"
+        subject = f" ({item['subject']})" if item.get("subject") else ""
+        return f"ledgered log index {item['log_index']}{subject} from {item['run']}"
 
     canary_lines = {key: f"{describe(item)} not seen" for key, item in sorted(findings.items())}
     title = "Rekor signing monitor is blind to ledgered entries"
@@ -596,8 +690,8 @@ def run(args, environ, now):
         if delivered and key in sent:
             findings[key]["posted_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     missing_runs = {item["run_id"] for item in blind}
-    checked.update({str(run["id"]): int(run["ended"].timestamp()) for run in canary_runs
-                    if run["id"] not in missing_runs})
+    checked.update({run["key"]: int(run["ended"].timestamp()) for run in canary_runs
+                    if run["key"] not in missing_runs})
     state["canary_checked"] = checked
     state["cuda_no_release"] = cuda_no_release
     state["canary_findings"] = findings
