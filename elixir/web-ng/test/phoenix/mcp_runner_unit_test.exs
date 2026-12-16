@@ -96,6 +96,21 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
     end
   end
 
+  test "execute_srql continues a signed page only while the caller has access" do
+    allowed = %{context: %{scope: %Scope{permissions: MapSet.new(["devices.view"])}}}
+    denied = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.logs.view"])}}}
+    args = %{query: "in:devices limit:2"}
+
+    assert {:ok, %{"pagination" => %{"next_cursor" => cursor}}} = Runner.execute_srql(%{arguments: args}, allowed)
+    assert is_binary(cursor)
+    next = %{arguments: Map.put(args, :cursor, cursor)}
+
+    assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(next, denied)
+    assert {:ok, %{"pagination" => page}} = Runner.execute_srql(next, allowed)
+    assert is_binary(page["prev_cursor"])
+    refute page["next_cursor"] == cursor
+  end
+
   test "episode, event trigger, and alert trigger queries enforce RBAC and translate through MCP" do
     events_reader = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.events.view"])}}}
     alerts_reader = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.alerts.view"])}}}

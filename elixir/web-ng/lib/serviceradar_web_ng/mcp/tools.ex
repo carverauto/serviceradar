@@ -36,6 +36,11 @@ defmodule ServiceRadarWebNG.Mcp.Tools do
         description("Maximum rows to return")
       end
 
+      argument :cursor, :string do
+        allow_nil?(true)
+        description("For the next page, repeat the same query with the previous pagination.next_cursor")
+      end
+
       run(&Runner.execute_srql/2)
     end
 
