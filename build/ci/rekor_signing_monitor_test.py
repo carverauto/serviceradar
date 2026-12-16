@@ -1012,6 +1012,8 @@ class MonitorTest(unittest.TestCase):
                  "entry 1 is not"),
                 ("this repository", f"{EXTERNAL_SOURCES}\n{REPOSITORY.upper()}:release.yml@staging", READ_TOKEN, True,
                  "entry 2 names this repository"),
+                ("repeated in another case", f"{EXTERNAL_SOURCES}\n{EXTERNAL_REPOSITORY.upper()}:{EXTERNAL_WORKFLOW}@main",
+                 READ_TOKEN, True, "entry 2 repeats entry 1"),
                 ("yaml extension", f"{EXTERNAL_REPOSITORY}:quokka-image.yaml@main", READ_TOKEN, True,
                  "entry 1 is not")]:
             with self.subTest(case):
@@ -1021,6 +1023,17 @@ class MonitorTest(unittest.TestCase):
                 self.assertNotIn("quokka", self.world.discord[-1])
                 self.assertEqual(self.state.read_text(), before)
         self.assertEqual(self.titles(), ["Rekor signing monitor run failed"])
+
+    def test_a_ledger_of_another_workflow_file_does_not_explain_an_external_entry(self):
+        # Workflow file names are case-sensitive: Quokka-image.yml is not the configured file.
+        entry = self.world.add_entry(b"signed by a differently named workflow")
+        self.world.add_run(EXTERNAL_WORKFLOW, 4242424302, NOW - timedelta(hours=4), NOW - timedelta(hours=2), [
+            {"event": "sign", "payload_sha256": entry["payload_sha256"],
+             "workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/Quokka-image.yml@refs/heads/main"}],
+            ref="refs/heads/main", repository=EXTERNAL_REPOSITORY)
+        self.assertEqual(self.run_with_external_source(), 0)
+        state = json.loads(self.state.read_text())
+        self.assertEqual(state["decisions"][entry["uuid"]]["status"], "reported")
 
     def test_a_misnamed_external_branch_leaves_its_signatures_unexplained(self):
         # The token cannot read branches; a wrong branch is caught because its signatures alert.

@@ -407,7 +407,7 @@ class ExternalSource:
 
     def __init__(self, number, repository, workflow, branch, http, api):
         self.label = f"external source #{number}"
-        self.spec = f"{repository}:{workflow}@{branch}"
+        self.spec = source_identity(repository, workflow, branch)
         self.repository = repository
         self.workflow = workflow
         self.branch = branch
@@ -450,8 +450,14 @@ class ExternalSource:
 
     def on_branch(self, workflow_ref):
         path, _, ref = workflow_ref.partition("@")
-        return (path.lower() == f"{self.repository}/.github/workflows/{self.workflow}".lower()
+        repository, _, workflow = path.rpartition("/.github/workflows/")
+        return (repository.lower() == self.repository.lower() and workflow == self.workflow
                 and ref == f"refs/heads/{self.branch}")
+
+
+def source_identity(repository, workflow, branch):
+    """GitHub names repositories case-insensitively; workflow files and branches are exact."""
+    return f"{repository.lower()}:{workflow}@{branch}"
 
 
 def valid_branch(branch):
@@ -474,9 +480,10 @@ def external_sources(environ, http_factory, api):
             raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} is not owner/repo:workflow.yml@branch")
         if repository.lower() == own:
             raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} names this repository, read with github.token")
-        if item in seen:
-            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} repeats entry {seen[item]}")
-        seen[item] = number
+        identity = source_identity(repository, match["workflow"], match["branch"])
+        if identity in seen:
+            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} repeats entry {seen[identity]}")
+        seen[identity] = number
         sources.append((number, repository, match["workflow"], match["branch"]))
     if not sources:
         if text:
