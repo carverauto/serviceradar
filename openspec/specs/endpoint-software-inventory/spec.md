@@ -188,19 +188,27 @@ SHALL NOT contain host names, addresses, device or agent ids, users or file path
 
 ### Requirement: The Vulnerability Service Key Is A Stored Credential
 
-The settings of the vulnerability service SHALL refer to a credential in
-`platform.network_credential_secrets`. The credential SHALL list the settings as
-its user and SHALL NOT be deletable while they refer to it. Reading the settings
-SHALL require `settings.integrations.manage`. Changing the address or the key
-SHALL require `settings.credentials.manage` in addition, because both decide
-where a stored key is sent.
+The address of the vulnerability service SHALL be built into core and SHALL NOT be changeable by settings, environment or deployment values. The settings SHALL hold a switch that turns downloading on or off, off by default, and SHALL refer to a credential in `platform.network_credential_secrets` chosen from the stored credentials of the vulnerability service; the settings page SHALL NOT accept a key. Core SHALL make no request to the service while downloading is off or no key is chosen, for a scheduled sync and a sync started on demand; importing a bundle SHALL work either way. The settings page SHALL link to the sign-up page of the service in a new tab. The credential SHALL list the settings as its user and SHALL NOT be deletable while they refer to it. Reading the settings SHALL require `settings.integrations.manage`. Switching downloading on or off or changing the key SHALL require `settings.credentials.manage` in addition, because both decide whether a stored key is sent.
+
+#### Scenario: Downloading switched on without a key
+
+- **GIVEN** downloading is switched on and no key is chosen
+- **WHEN** a sync runs or an operator starts one
+- **THEN** no request SHALL be made
+- **AND** the settings page SHALL ask for a key to be chosen
+
+#### Scenario: Downloading switched off
+
+- **GIVEN** downloading is switched off and a key is chosen
+- **WHEN** a sync runs or an operator starts one
+- **THEN** no request SHALL be made and the key SHALL NOT be read
 
 #### Scenario: Change without the permission to manage credentials
 
 - **GIVEN** a user has `settings.integrations.manage` and not `settings.credentials.manage`
-- **WHEN** the user tries to change the address or the key
+- **WHEN** the user tries to switch downloading on or off or change the key
 - **THEN** the change SHALL be refused and the settings SHALL stay as they are
-- **AND** the settings page SHALL show the address, whether a key is set and the state of the service, without a form
+- **AND** the settings page SHALL show whether downloading is on, whether a key is set and the state of the service, without a form
 
 #### Scenario: Delete the key in use
 

@@ -8,7 +8,7 @@ sidebar_label: Endpoint Software Security
 
 ServiceRadar separates the collection of endpoint software from the question
 which of it is vulnerable. Agents and add-ons collect package and SBOM evidence.
-Core downloads signed vulnerability data from a vulnerability service (or
+Core downloads signed vulnerability data from the ServiceRadar vulnerability service (or
 imports it as a bundle), checks the packages itself, stores the results per host,
 and derives findings, device risk and alerts from them. No inventory leaves the
 installation.
