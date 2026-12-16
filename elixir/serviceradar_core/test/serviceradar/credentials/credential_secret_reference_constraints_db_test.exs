@@ -242,87 +242,6 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
              )
 
     assert message =~ "invalid network credential reference"
-
-    # The vulnerability-feed owner trims before it checks, and still rejects.
-    assert {:error, error} =
-             insert_vulnerability_feed("  credentialref:network-credential-secret:not-a-uuid  ")
-
-    assert Exception.message(error) =~ "invalid network credential reference"
-  end
-
-  test "bare, canonical, and trimmed uppercase feed references bind restrictively" do
-    for ref_for <- [
-          &to_string/1,
-          fn id -> "  #{String.upcase(id)}  " end,
-          &SecretRefs.network_credential_ref/1,
-          fn id -> "  credentialref:network-credential-secret:#{String.upcase(id)}  " end
-        ] do
-      secret = secret_fixture()
-      assert {:ok, %{rows: [[feed_id]]}} = insert_vulnerability_feed(ref_for.(secret.id))
-
-      assert [
-               %{
-                 owner_kind: :vulnerability_feed_definition,
-                 owner_id: owner_id,
-                 field_path: "$.credential_ref"
-               }
-             ] = bindings_for(secret.id)
-
-      assert owner_id == Ecto.UUID.load!(feed_id)
-
-      assert {:error, %Postgrex.Error{postgres: %{constraint: constraint}}} =
-               delete_secret_row(secret.id)
-
-      assert constraint == "network_credential_secret_bindings_secret_id_fkey"
-    end
-  end
-
-  test "raw vulnerability helper trims the runtime Unicode whitespace set", %{secret: secret} do
-    runtime_trim =
-      "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{0085}\u{00A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}"
-
-    for {feed_id, credential_ref} <- [
-          {Ecto.UUID.generate(),
-           runtime_trim <>
-             "credentialref:network-credential-secret:#{String.upcase(secret.id)}" <> runtime_trim},
-          {Ecto.UUID.generate(), runtime_trim <> String.upcase(secret.id) <> runtime_trim}
-        ] do
-      SQL.query!(
-        Repo,
-        "SELECT platform.insert_vulnerability_feed_secret_bindings($1, $2)",
-        [Ecto.UUID.dump!(feed_id), credential_ref]
-      )
-
-      assert [
-               %{
-                 owner_kind: :vulnerability_feed_definition,
-                 owner_id: owner_id,
-                 field_path: "$.credential_ref"
-               }
-             ] =
-               secret.id
-               |> bindings_for()
-               |> Enum.filter(&(&1.owner_id == to_string(feed_id)))
-
-      assert owner_id == to_string(feed_id)
-    end
-  end
-
-  test "raw vulnerability helper rejects a Unicode-trimmed malformed network marker" do
-    feed_id = Ecto.UUID.generate()
-
-    assert {:error, %Postgrex.Error{postgres: %{message: message}}} =
-             SQL.query(
-               Repo,
-               "SELECT platform.insert_vulnerability_feed_secret_bindings($1, $2)",
-               [
-                 Ecto.UUID.dump!(feed_id),
-                 "\t\ncredentialref:network-credential-secret:not-a-uuid\u{3000}"
-               ]
-             )
-
-    assert message =~
-             "invalid network credential reference at vulnerability_feed_definition.$.credential_ref"
   end
 
   test "a broker grant network reference must name its own secret id", %{secret: secret} do
@@ -419,8 +338,7 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
       notification_channel: "notification_channels",
       plugin_assignment: "plugin_assignments",
       plugin_target_policy: "plugin_target_policies",
-      producer_schedule: "producer_schedules",
-      vulnerability_feed_definition: "vulnerability_feed_definitions"
+      producer_schedule: "producer_schedules"
     }
 
     expected =
@@ -613,20 +531,6 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
         secret_payload: "credential-reference-constraint-marker"
       },
       actor: system_actor()
-    )
-  end
-
-  # Rows of earlier releases: nothing writes this table any more.
-  defp insert_vulnerability_feed(credential_ref) do
-    SQL.query(
-      Repo,
-      """
-      INSERT INTO platform.vulnerability_feed_definitions
-        (provider, feed_key, display_name, feed_type, credential_ref)
-      VALUES ('credential-reference-constraints', $1, 'Credential reference constraints feed', 'test', $2)
-      RETURNING id
-      """,
-      ["feed-#{System.unique_integer([:positive])}", credential_ref]
     )
   end
 

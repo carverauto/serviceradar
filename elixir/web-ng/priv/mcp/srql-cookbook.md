@@ -470,14 +470,12 @@ in:devices kev:true
 in:endpoint_packages cve:CVE-2024-1234 current:true
 ```
 
-`in:cves` and `in:advisory_cpes` are a catalog that earlier releases stored; it is
-no longer updated. `in:cve_matches` is an alias for stable
-device/package/CVE assessments. Row browsing includes confirmed, candidate, and
+`in:cve_matches` is an alias for stable device/package/CVE assessments. Row browsing includes confirmed, candidate, and
 resolved states unless filtered; no active-only predicate is implicit. An
 unqualified `stats:count()` counts persisted audit/state rows, not exposures.
 Only `status:active assessment:confirmed disposition:affected` rows or counts
 are actionable. `in:security_findings cve:` is the OCSF event stream
-(occurrences), not the catalog. Installed software CPEs stay on
+(occurrences), not the assessments. Installed software CPEs stay on
 `in:endpoint_packages cpe:` / `rollup_stats:current_cpe_counts`. Do not use
 `in:cpes`. Version-range evaluation is not done in SRQL; query matches for
 exposure.

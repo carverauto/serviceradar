@@ -115,8 +115,6 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
         Entity::EndpointInventoryScans => sbom::endpoint_inventory_scans(),
         Entity::EndpointPackages => sbom::endpoint_packages(),
         Entity::EndpointPackageCatalog => sbom::endpoint_package_catalog(),
-        Entity::VulnerabilityAdvisories => sbom::vulnerability_advisories(),
-        Entity::AdvisoryCoordinates => sbom::advisory_coordinates(),
         Entity::EndpointVulnerabilityAssessments => sbom::endpoint_vulnerability_assessments(),
         Entity::Devices => inventory::devices(),
         Entity::CompositeResults => inventory::composite_results(),

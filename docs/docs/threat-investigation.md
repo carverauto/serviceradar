@@ -82,7 +82,7 @@ Requires `observability.netflow.view`. Feed mutations stay behind
 ## Vulnerability exposure
 
 The Software tab on a device shows which packages of that host to update.
-SRQL provides fleet-wide catalog, installed-software, and assessment views.
+SRQL provides fleet-wide installed-software and assessment views.
 
 ### Which vulnerability query to run
 
@@ -97,24 +97,21 @@ SRQL provides fleet-wide catalog, installed-software, and assessment views.
 There is no `in:devices cpe:`. Installed CPEs are on packages. There is no
 `in:cpes` alias; that would collide with package CPE rollups.
 
-### Four surfaces that look similar
+### Three surfaces that look similar
 
 Do not mix these up:
 
-1. **Catalog** - `in:cves` / `in:advisories` / `in:advisory_cpes`. NVD
-   and KEV data that earlier releases stored. It is no longer updated, and new
-   installations have none. Does not mean the CVE is on your network.
-2. **Assessment** - `in:endpoint_vulnerability_assessments` (aliases
+1. **Assessment** - `in:endpoint_vulnerability_assessments` (aliases
    `package_vulnerabilities`, `cve_matches`, `vulnerability_matches`,
    `advisory_matches`, and the legacy `endpoint_vulnerability_matches`). One
    stable device/package/CVE decision from local checks against
    [vulnerability data](./endpoint-software-security.md#vulnerability-service). All candidate, confirmed, and resolved states are returned
    unless you filter them.
-3. **Installed software** - `in:endpoint_packages`. `cpe:` here is array
+2. **Installed software** - `in:endpoint_packages`. `cpe:` here is array
    overlap on the package's CPE list, not NVD version matching. `cve:` /
    `kev:` are `EXISTS` checks against active, confirmed, affected assessments.
-4. **OCSF occurrences** - `in:security_findings cve:`. Event-shaped findings,
-   not the advisory catalog and not the assessment table.
+3. **OCSF occurrences** - `in:security_findings cve:`. Event-shaped findings,
+   not the assessment table.
 
 SRQL does **not** re-evaluate `versionStartIncluding` / `versionEndExcluding` or
 distribution version rules. Ask assessments for the persisted decision.
@@ -160,19 +157,6 @@ lifecycle state; that raw count is the number of persisted audit/state rows,
 not current exposures. Exposure rows and counts require all three filters:
 `status:active assessment:confirmed disposition:affected`.
 
-### Catalog of earlier releases
-
-```srql
-in:cves cve:CVE-2024-1234
-in:advisories kev:true cvss_score:>=9.0 sort:cvss_score:desc
-in:advisory_cpes cve:CVE-2024-1234 coordinate_type:cpe
-in:advisory_cpes cpe_vendor:nginx cpe_product:nginx
-```
-
-Catalog rows omit the raw NVD object. Coordinate stats require a selective
-filter (CVE, vendor+product, or CPE value). `time:` on advisories is
-`published_at`.
-
 ### Suggested path
 
 1. Start from a CVE ID or from `in:devices kev:true`.
@@ -184,6 +168,6 @@ filter (CVE, vendor+product, or CPE value). `time:` on advisories is
 Copy-paste variants also live in the
 [SRQL Cookbook](./srql-cookbook.md#threat-investigation) and the MCP cookbook
 (`serviceradar://srql/cookbook`). Entity fields are in the
-[SRQL Reference](./srql-language-reference.md#vulnerability_advisories). See
+[SRQL Reference](./srql-language-reference.md#endpoint_vulnerability_assessments). See
 [Endpoint Software Security](./endpoint-software-security.md) for how packages
 are checked.

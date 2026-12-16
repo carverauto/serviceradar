@@ -74,7 +74,7 @@ defmodule ServiceRadar.Analytics.StarRocks.CatalogAllowlistTest do
     end
 
     for table <-
-          ~w(endpoint_vulnerability_assessments endpoint_vulnerability_matches endpoint_inventory_packages endpoint_packages vulnerability_advisories advisory_coordinates device_fleet_ordinals ocsf_agents alerts) do
+          ~w(endpoint_vulnerability_assessments endpoint_vulnerability_matches endpoint_inventory_packages endpoint_packages device_fleet_ordinals ocsf_agents alerts) do
       assert {:error, :not_allowlisted} == CatalogAllowlist.qualify(table)
 
       assert {:error, {:not_allowlisted, ^table}} =

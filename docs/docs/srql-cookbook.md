@@ -704,30 +704,6 @@ Open alerts, most recently triggered first.
 Fleet queries for CVE, CPE, KEV, and vulnerability assessment exposure. Full walkthrough:
 [Threat Investigation](./threat-investigation.md).
 
-### Look up a CVE in the catalog
-
-```srql
-in:cves cve:CVE-2024-1234
-```
-
-Advisory metadata that earlier releases stored. It is no longer updated. Not "is
-this on our fleet."
-
-### List KEV advisories by CVSS
-
-```srql
-in:advisories kev:true cvss_score:>=9.0 sort:cvss_score:desc
-```
-
-### List CPE applicability for a CVE
-
-```srql
-in:advisory_cpes cve:CVE-2024-1234 coordinate_type:cpe
-```
-
-Catalog coordinates with version bounds. SRQL does not evaluate whether an
-installed version is in range.
-
 ### Hosts currently running a CPE
 
 ```srql

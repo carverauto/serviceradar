@@ -284,27 +284,6 @@ async fn comprehensive_queries_match_fixtures() {
             })),
         },
         TestCase {
-            query: "in:cves cve:CVE-2026-0001",
-            expected_count: 1,
-            validator: Some(Box::new(|body| {
-                let result = &body["results"][0];
-                assert_eq!(result["cve_id"], "CVE-2026-0001");
-                assert_eq!(result["kev"], true);
-                assert_eq!(result["cvss_score"], 9.8);
-                assert!(result.get("raw").is_none());
-                assert!(result.get("affected_coordinates").is_none());
-            })),
-        },
-        TestCase {
-            query: "in:advisory_coordinates cve:CVE-2026-0001 coordinate_type:cpe",
-            expected_count: 2,
-            validator: Some(Box::new(|body| {
-                assert_eq!(body["results"][0]["cve_id"], "CVE-2026-0001");
-                assert_eq!(body["results"][0]["cpe_vendor"], "nginx");
-                assert_eq!(body["results"][0]["cpe_product"], "nginx");
-            })),
-        },
-        TestCase {
             query: "in:cve_matches cve:CVE-2026-0001",
             expected_count: 2,
             validator: Some(Box::new(|body| {
@@ -419,27 +398,6 @@ async fn comprehensive_queries_match_fixtures() {
             expected_count: 1,
             validator: Some(Box::new(|body| {
                 assert_eq!(body["results"][0]["device_uid"], "device-gamma");
-            })),
-        },
-        TestCase {
-            // device-alpha is backed by a raw match; device-gamma only reaches this
-            // advisory through its authoritative package assertion.
-            query: "in:endpoint_vulnerability_assessments advisory_ref:bbbbbbbb-1111-4111-8111-111111111111",
-            expected_count: 2,
-            validator: None,
-        },
-        TestCase {
-            // A package assertion can satisfy advisory_ref by itself, but it cannot
-            // make raw-coordinate predicates true for that advisory.
-            query: "in:endpoint_vulnerability_assessments advisory_ref:bbbbbbbb-1111-4111-8111-111111111111 coordinate_type:cpe coordinate_value:%openssl%",
-            expected_count: 0,
-            validator: None,
-        },
-        TestCase {
-            query: "in:endpoint_vulnerability_assessments !advisory_ref:bbbbbbbb-1111-4111-8111-111111111111",
-            expected_count: 1,
-            validator: Some(Box::new(|body| {
-                assert_eq!(body["results"][0]["device_uid"], "device-beta");
             })),
         },
         TestCase {

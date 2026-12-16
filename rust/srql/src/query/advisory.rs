@@ -1,4 +1,4 @@
-//! Shared SQL helpers for advisory catalog, CPE coordinate, and match entities.
+//! Shared SQL helpers for the vulnerability assessment entity and CVE filters.
 
 use super::{BindParam, QueryPlan, bind_sql_param, rewrite_placeholders};
 use crate::{
@@ -71,12 +71,6 @@ pub(super) fn reject_downsample_and_rollup(plan: &QueryPlan, entity: &str) -> Re
         )));
     }
     Ok(())
-}
-
-pub(super) fn has_filter(filters: &[Filter], names: &[&str]) -> bool {
-    filters
-        .iter()
-        .any(|filter| names.iter().any(|name| filter.field == *name))
 }
 
 pub(super) fn parse_bool(raw: &str) -> Result<bool> {
@@ -173,52 +167,6 @@ pub(super) fn parse_count_stats(stats: Option<&StatsSpec>) -> Result<Option<Coun
         alias,
         group_fields,
     }))
-}
-
-pub(super) fn is_selective_coordinate_query(filters: &[Filter]) -> bool {
-    let mut has_vendor = false;
-    let mut has_product = false;
-    for filter in filters {
-        match filter.field.as_str() {
-            "cve" | "cve_id"
-                if has_positive_exact_value(filter) || has_selective_like_pattern(filter) =>
-            {
-                return true;
-            }
-            "advisory_ref" if has_positive_exact_value(filter) => return true,
-            "value" | "cpe"
-                if has_positive_exact_value(filter) || has_selective_like_pattern(filter) =>
-            {
-                return true;
-            }
-            "cpe_vendor" if has_positive_exact_value(filter) => has_vendor = true,
-            "cpe_product" if has_positive_exact_value(filter) => has_product = true,
-            _ => {}
-        }
-    }
-    has_vendor && has_product
-}
-
-fn has_positive_exact_value(filter: &Filter) -> bool {
-    match (&filter.op, &filter.value) {
-        (FilterOp::Eq, FilterValue::Scalar(value)) => !value.trim().is_empty(),
-        (FilterOp::In, FilterValue::List(values)) => !values.is_empty(),
-        _ => false,
-    }
-}
-
-fn has_selective_like_pattern(filter: &Filter) -> bool {
-    if !matches!(filter.op, FilterOp::Like) {
-        return false;
-    }
-
-    let Ok(pattern) = filter.value.as_scalar() else {
-        return false;
-    };
-
-    pattern
-        .split(['%', '_'])
-        .any(|literal| literal.chars().count() >= 3)
 }
 
 pub(super) fn text_condition(
@@ -485,57 +433,9 @@ pub(super) fn plan_for_query(query: &str) -> QueryPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::{Filter, FilterOp, FilterValue};
 
     #[test]
     fn uppercase_cve_folds_input() {
         assert_eq!(uppercase_cve(" cve-2024-1234 "), "CVE-2024-1234");
-    }
-
-    #[test]
-    fn coordinate_stats_require_a_selective_filter() {
-        assert!(!is_selective_coordinate_query(&[]));
-        assert!(is_selective_coordinate_query(&[Filter {
-            field: "cve".into(),
-            op: FilterOp::Eq,
-            value: FilterValue::Scalar("CVE-2024-1234".into()),
-        }]));
-        assert!(!is_selective_coordinate_query(&[Filter {
-            field: "cve".into(),
-            op: FilterOp::NotEq,
-            value: FilterValue::Scalar("CVE-2024-1234".into()),
-        }]));
-        assert!(!is_selective_coordinate_query(&[Filter {
-            field: "cpe".into(),
-            op: FilterOp::NotLike,
-            value: FilterValue::Scalar("%nginx%".into()),
-        }]));
-        assert!(!is_selective_coordinate_query(&[Filter {
-            field: "cpe".into(),
-            op: FilterOp::Like,
-            value: FilterValue::Scalar("%".into()),
-        }]));
-        assert!(is_selective_coordinate_query(&[Filter {
-            field: "cpe".into(),
-            op: FilterOp::Like,
-            value: FilterValue::Scalar("%nginx%".into()),
-        }]));
-        assert!(!is_selective_coordinate_query(&[Filter {
-            field: "cpe_vendor".into(),
-            op: FilterOp::Eq,
-            value: FilterValue::Scalar("nginx".into()),
-        }]));
-        assert!(is_selective_coordinate_query(&[
-            Filter {
-                field: "cpe_vendor".into(),
-                op: FilterOp::Eq,
-                value: FilterValue::Scalar("nginx".into()),
-            },
-            Filter {
-                field: "cpe_product".into(),
-                op: FilterOp::Eq,
-                value: FilterValue::Scalar("nginx".into()),
-            }
-        ]));
     }
 }

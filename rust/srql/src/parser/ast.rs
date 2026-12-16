@@ -98,8 +98,6 @@ pub enum Entity {
     IdentityEvidenceEdges,
     IdentityDecisions,
     DeduplicationTasks,
-    VulnerabilityAdvisories,
-    AdvisoryCoordinates,
     EndpointVulnerabilityAssessments,
     ThreatIntelMatches,
     SweepGroups,

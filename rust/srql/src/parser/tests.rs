@@ -263,15 +263,8 @@ fn parses_every_identity_diagnostic_entity_alias() {
 }
 
 #[test]
-fn parses_advisory_entity_aliases() {
+fn parses_assessment_entity_aliases() {
     let cases = [
-        ("vulnerability_advisories", Entity::VulnerabilityAdvisories),
-        ("vulnerability_advisory", Entity::VulnerabilityAdvisories),
-        ("advisories", Entity::VulnerabilityAdvisories),
-        ("cves", Entity::VulnerabilityAdvisories),
-        ("advisory_coordinates", Entity::AdvisoryCoordinates),
-        ("advisory_cpes", Entity::AdvisoryCoordinates),
-        ("cpe_coordinates", Entity::AdvisoryCoordinates),
         (
             "endpoint_vulnerability_assessments",
             Entity::EndpointVulnerabilityAssessments,
