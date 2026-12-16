@@ -243,6 +243,25 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
     assert Process.alive?(pid)
   end
 
+  test "a worker killed before it could be monitored is still reported as killed" do
+    parent = self()
+    attach(parent)
+
+    # The worker dies on its first instruction. Monitoring it after it started
+    # raced that death and reported :noproc as an ordinary :error; repeat so
+    # the race would show.
+    for _round <- 1..50 do
+      {_pid, server} =
+        start_invalidator(parent, cache: fn _type -> Process.exit(self(), :kill) end)
+
+      assert ConfigInvalidator.request(server, :snmp) == :ok
+      _ref = fire_when_scheduled(server)
+      assert_receive {:telemetry, _measurements, %{status: :killed}}
+      # The failure schedules a retry; consume it so the next round reads its own timer.
+      assert_receive {:timer, {:fire, :snmp, _retry}}
+    end
+  end
+
   test "ConfigServer.invalidate accepts the cast before the push runs" do
     parent = self()
     Process.put(:serviceradar_config_invalidation_mode, :async)
@@ -282,7 +301,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
   defp start_invalidator(parent, opts \\ []) do
     sup = Module.concat(__MODULE__, "Sup#{System.unique_integer([:positive])}")
     name = Module.concat(__MODULE__, "Srv#{System.unique_integer([:positive])}")
-    start_supervised!({Task.Supervisor, name: sup})
+    start_supervised!(Supervisor.child_spec({Task.Supervisor, name: sup}, id: sup))
 
     defaults = [
       name: name,
@@ -296,7 +315,11 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
       end
     ]
 
-    pid = start_supervised!({ConfigInvalidator, Keyword.merge(defaults, opts)})
+    pid =
+      start_supervised!(
+        Supervisor.child_spec({ConfigInvalidator, Keyword.merge(defaults, opts)}, id: name)
+      )
+
     {pid, name}
   end
 

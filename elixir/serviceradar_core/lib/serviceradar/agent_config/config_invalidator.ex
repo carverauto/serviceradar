@@ -159,7 +159,14 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
     cache = state.cache
     callers = slot.callers || []
 
+    # The worker waits until it is monitored. A worker that died before
+    # Process.monitor/1 ran would be reported with reason :noproc, so a heap
+    # kill would be counted as an ordinary error.
     work = fn ->
+      receive do
+        {:monitored, ^parent} -> :ok
+      end
+
       Process.flag(:max_heap_size, %{size: heap_words, kill: true, error_logger: true})
 
       if callers != [] do
@@ -181,6 +188,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
     case Task.Supervisor.start_child(state.task_supervisor, work) do
       {:ok, pid} ->
         mon = Process.monitor(pid)
+        send(pid, {:monitored, parent})
 
         put_slot(state, config_type, %{
           slot
