@@ -432,8 +432,10 @@ set `global.imagePullSecrets` to a non-empty list of secret names or
 
 On a shared Helm-managed CNPG cluster, other databases may allow connections
 through PUBLIC. Set `cnpg.databaseRestrictedGroup` to limit ordinary network
-connections by members of one dedicated group to `cnpg.database`. Omit the
-group or set it to an empty string to keep the default authentication rules.
+connections by members of one dedicated group to `cnpg.database`. The chart
+uses the default authentication rules when the effective group is unset or
+empty. The [demo overlay](values-demo.yaml) enables the restriction, so
+omitting the key from a later values file keeps it enabled.
 Both names must match `^[A-Za-z_][A-Za-z0-9_-]{0,62}$` when enabled.
 
 ```yaml
