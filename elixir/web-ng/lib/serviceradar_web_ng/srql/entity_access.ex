@@ -21,7 +21,10 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   ))
 
   # Parser aliases from rust/srql/src/parser/entity.rs plus catalog ids.
+  @provider_permissions ~w(observability.cases.view observability.recommendations.view)
   @permission_entities %{
+    "observability.cases.view" => ~w(cases),
+    "observability.recommendations.view" => ~w(recommendations),
     "plugins.view" => ~w(plugin_fleet plugin_fleets),
     "declarative_checks.view" => ~w(declarative_check_results declarative_results declarative_verdicts),
     "settings.audit.view" => ~w(security_events),
@@ -176,7 +179,9 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   A missing scope on a mapped entity is forbidden by default. LiveView,
   HTTP, and MCP execution paths use this default and pass the principal
   explicitly. The helper's `optional_scope: true` option permits a nil
-  scope, but is not used by those execution paths.
+  scope for standard entities, but is not used by those execution paths;
+  provider-backed entities (`cases`, `recommendations`) always require an
+  authenticated user scope with an explicit grant.
   """
   @spec authorize(term(), term(), keyword()) :: :ok | {:error, :forbidden}
   def authorize(query, scope, opts \\ []) do
@@ -194,6 +199,9 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   `metrics` the caller may view, or `{:error, :forbidden}` when the caller
   holds none of them. A nil scope admitted by `optional_scope: true` gets
   `{:ok, nil}` -- no set -- so SRQL rejects an `otel_services` query from it.
+  Provider-backed entities (`cases`, `recommendations`) ignore
+  `optional_scope: true` and return `{:error, :forbidden}` without a user
+  scope and explicit grant.
   """
   @spec authorize_signals(term(), term(), keyword()) ::
           {:ok, permitted_signals()} | {:error, :forbidden}
@@ -208,6 +216,14 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
 
       :unknown ->
         {:error, :forbidden}
+
+      {:ok, permission} when permission in @provider_permissions ->
+        with %{user: %{id: id}} when is_binary(id) and id != "" <- scope,
+             true <- CoreRBAC.Catalog.holds?(permission_set(scope), permission) do
+          {:ok, nil}
+        else
+          _ -> {:error, :forbidden}
+        end
 
       {:ok, permission} ->
         cond do
@@ -233,13 +249,15 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
         do: signal
   end
 
-  defp permission_set(%{permissions: %MapSet{} = permissions}), do: permissions
+  @doc "The caller's effective permission set, resolved from RBAC when the scope carries none."
+  @spec permission_set(term()) :: MapSet.t()
+  def permission_set(%{permissions: %MapSet{} = permissions}), do: permissions
 
-  defp permission_set(%{user: user}) when not is_nil(user) do
+  def permission_set(%{user: user}) when not is_nil(user) do
     CoreRBAC.permissions_for_user(user)
   end
 
-  defp permission_set(_), do: MapSet.new()
+  def permission_set(_), do: MapSet.new()
 
   @typedoc "An entity's gate: one permission, an any-of signal set, or none."
   @type entity_permission ::

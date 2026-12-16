@@ -186,6 +186,19 @@ defmodule ServiceRadar.Identity.RBAC.CatalogTest do
     end
   end
 
+  test "scoped provider read permissions are opt-in with no default roles" do
+    keys = Catalog.permission_keys()
+
+    for permission <- ["observability.cases.view", "observability.recommendations.view"] do
+      assert permission in keys
+      assert catalog_permission!(permission).section == "observability"
+
+      for role <- [:viewer, :helpdesk, :operator, :admin] do
+        refute MapSet.member?(Catalog.permissions_for_role(role), permission)
+      end
+    end
+  end
+
   test "endpoint inventory cache queries are an operator permission viewers do not hold" do
     keys = Catalog.permission_keys()
 

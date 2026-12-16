@@ -45,7 +45,7 @@ The catalog covers these areas:
 | **Analytics** | Viewing analytics dashboards; managing saved queries. |
 | **Devices** | Viewing, creating, updating, bulk-editing, importing/exporting, and deleting devices; watching live camera video; viewing recorded camera footage and placing or releasing recording holds; opening device consoles; all SSH/RDP/app/TCP remote-access actions, recordings, and file transfers. |
 | **Services** | Viewing, creating, updating, deleting, and running service checks. |
-| **Observability** | Viewing logs, metrics, traces, events, NetFlow, and alerts; creating/updating/deleting observability rules; acknowledging and resolving alerts. |
+| **Observability** | Viewing logs, metrics, traces, events, NetFlow, alerts, and optional scoped SRQL cases/recommendations (`observability.cases.view`, `observability.recommendations.view`); creating/updating/deleting observability rules; acknowledging and resolving alerts. |
 | **Settings** | Viewing settings; managing users and auth; changing own local password; managing personal API credentials and MCP access; managing RBAC; managing networks, NetFlow, integrations, credentials, outbound mail (`settings.mail.manage`), camera recording and archive storage (`settings.recording.*`), SNMP/Sysmon profiles, [visibility profiles](./visibility-profiles.md), jobs, plugins, edge packages, remote-access host keys and targets; viewing and managing the audit/security state. See [Outbound Mail](./outbound-mail.md) and [Camera Recording & NVR](./camera-recording.md). |
 | **Plugins** | Viewing, staging, approving, and assigning plugin packages. |
 | **Ansible** | Viewing/managing AWX controllers and playbook repositories; viewing canonical operation history; launching reviewed playbooks; authorizing operation cancellation. Reserved schedule keys expose no workflow. |
@@ -59,7 +59,7 @@ The catalog covers these areas:
 
 As a rule of thumb:
 
-- **View** permissions default to all four roles.
+- **View** permissions default to all four roles, except opt-in scoped SRQL provider permissions (`observability.cases.view`, `observability.recommendations.view`), which have no default roles, and admin-scoped views noted below.
 - **Create/update/run** permissions default to `operator` and `admin`.
 - **Acknowledge/resolve alerts** defaults to `helpdesk`, `operator`, and `admin`.
 - **Destructive, security-sensitive, and administrative** permissions
@@ -77,6 +77,13 @@ require a different permission from the main record.
 Gateway details require `devices.view` for both live registry information and
 stored records. Users without it are redirected to the dashboard with a
 permission error.
+
+Optional scoped SRQL reads for `in:cases` and `in:recommendations` are gated by
+`observability.cases.view` and `observability.recommendations.view`,
+respectively. Neither permission is assigned to any built-in role; grant each
+independently through a custom role profile once a provider adapter is
+configured (see
+[Scoped SRQL read adapters](https://github.com/carverauto/serviceradar/blob/staging/docs/srql-provider-reads.md)).
 
 ### Live camera video
 
