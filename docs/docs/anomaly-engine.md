@@ -398,8 +398,9 @@ checkpoint_path (explicit operator param)
 The agent hands every sidecar add-on a persistent state directory,
 `<agent runtime root>/addons/anomaly/state`, created before each spawn and kept
 across artifact upgrades, so the default is a working checkpoint with no
-operator configuration. Series older than `checkpoint_max_age_secs` (default
-6 h) are not reseeded from the file.
+operator configuration. Series and counters whose timestamp is more than
+`checkpoint_max_age_secs` (default 6 h) behind or ahead of current time are not
+reseeded from the file.
 
 ## Alert Pipeline
 

@@ -150,6 +150,25 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
     end
   end
 
+  defmodule LastSampleJumpPercentRunner do
+    @moduledoc false
+    @start ~U[2026-06-01 00:00:00Z]
+
+    def query(_query, _opts) do
+      rows =
+        for hour <- 0..47 do
+          %{
+            "bucket" => DateTime.shift(@start, hour: hour),
+            "device_id" => "device-a",
+            "mount_point" => "/",
+            "avg_usage_percent" => if(hour == 47, do: 90.0, else: 20.0 + 1.25 * hour)
+          }
+        end
+
+      {:ok, rows}
+    end
+  end
+
   defmodule DecliningPercentRunner do
     @moduledoc false
     @start ~U[2026-06-01 00:00:00Z]
@@ -1204,6 +1223,56 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
 
     assert_received {:capacity_forecast_percent_out_of_domain,
                      %{skip_reason: "expired_projection", projected_exhaustion_at: nil}}
+
+    # The last sample is 78.75%. Equality and exceedance both mean the limit
+    # was already reached, even if the model reports a later crossing.
+    for limit <- [55.0, 78.74, 78.75] do
+      assert :ok =
+               Worker.run(job,
+                 sources: [source],
+                 runner: OutOfDomainPercentRunner,
+                 upsert_fun: upsert_fun,
+                 emit_verdicts?: false,
+                 warning_threshold_percent: limit,
+                 horizon_seconds: 24 * 3_600,
+                 min_points: 24
+               )
+
+      assert_received {:capacity_forecast_percent_out_of_domain, reached}
+      assert reached.exhaustion_threshold == limit
+      assert reached.current_value == 78.75
+      assert reached.projected_exhaustion_at == job.scheduled_at
+      assert reached.metadata["diagnostics"]["threshold_already_crossed"] == true
+    end
+
+    # Only the final sample jumps to 90%. The least-squares fit still sits near
+    # 79.7% at that sample, so the model crossing for 85% and 90% lies hours
+    # after the run. The current value must win, and the model ETA must survive.
+    for limit <- [85.0, 90.0] do
+      assert :ok =
+               Worker.run(job,
+                 sources: [source],
+                 runner: LastSampleJumpPercentRunner,
+                 upsert_fun: upsert_fun,
+                 emit_verdicts?: false,
+                 warning_threshold_percent: limit,
+                 horizon_seconds: 24 * 3_600,
+                 min_points: 24
+               )
+
+      assert_received {:capacity_forecast_percent_out_of_domain, reached}
+      diagnostics = reached.metadata["diagnostics"]
+      assert reached.current_value == 90.0
+      assert reached.projected_exhaustion_at == job.scheduled_at
+      assert diagnostics["threshold_already_crossed"] == true
+      assert diagnostics["projected_exhaustion_source"] == "current_value"
+      assert diagnostics["model"] == "linear"
+
+      assert {:ok, model_eta, 0} =
+               DateTime.from_iso8601(diagnostics["raw_projected_exhaustion_at"])
+
+      assert DateTime.after?(model_eta, DateTime.shift(job.scheduled_at, hour: 3))
+    end
   end
 
   test "worker keeps steep bounded percent forecasts and clamps horizon display value" do
