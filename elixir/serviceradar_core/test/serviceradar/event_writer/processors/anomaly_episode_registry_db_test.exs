@@ -402,12 +402,12 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
     end
 
     steps = [
-      {report.("anomaly_open", 3), ["open", 1, 3]},
-      {report.("anomaly_open", 3), ["open", 1, 3]},
-      {report.("anomaly_open", 5), ["open", 2, 5]},
-      {report.("anomaly_open", 4), ["open", 2, 5]},
-      {report.("anomaly_clear", 5), ["cleared", 3, 5]},
-      {report.("anomaly_open", 6), ["cleared", 3, 5]}
+      {report.("anomaly_open", 2), ["open", 1, 2]},
+      {report.("anomaly_open", 2), ["open", 1, 2]},
+      {report.("anomaly_open", 4), ["open", 2, 4]},
+      {report.("anomaly_open", 3), ["open", 2, 4]},
+      {report.("anomaly_clear", 4), ["cleared", 3, 4]},
+      {report.("anomaly_open", 5), ["cleared", 3, 4]}
     ]
 
     for {row, expected} <- steps do

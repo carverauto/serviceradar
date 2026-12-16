@@ -37,8 +37,9 @@ pub(crate) const OCSF_CATEGORY_SYSTEM_ACTIVITY: i64 = 1;
 pub(crate) const OCSF_ACTIVITY_CREATE: i64 = 1;
 pub(crate) const OCSF_VERSION: &str = "1.7.0";
 
-/// Default restart-checkpoint staleness bound (6h): a baseline whose last reading
-/// is older than this is not reseeded on restart.
+/// Default restart-checkpoint staleness bound (6h): a series or counter whose
+/// last reading differs from current time by more than this in either direction
+/// is not reseeded on restart.
 pub(crate) const DEFAULT_CHECKPOINT_MAX_AGE_NS: u64 = 6 * 60 * 60 * 1_000_000_000;
 /// Default checkpoint cadence: persist after every N processed feed frames.
 pub(crate) const DEFAULT_CHECKPOINT_WRITE_EVERY: u64 = 100;
@@ -143,8 +144,9 @@ pub(crate) struct AddonConfig {
     /// Local path the add-on persists its per-series checkpoint to so a restart
     /// re-warms baselines instead of cold-starting. Unset disables checkpointing.
     pub(crate) checkpoint_path: Option<String>,
-    /// Restart staleness bound in seconds (default 6h); series older than this
-    /// are not reseeded.
+    /// Restart staleness bound in seconds (default 6h); series and counters
+    /// whose last reading differs from current time by more than this in either
+    /// direction are not reseeded.
     #[serde(default, deserialize_with = "deserialize_optional_u64")]
     pub(crate) checkpoint_max_age_secs: Option<u64>,
     /// Liveness staleness bound in seconds (default 5m); once scoring has
