@@ -14,6 +14,9 @@ Copy-paste recipes live at `serviceradar://srql/cookbook`. Entity ids live at
 3. Call `get_srql_catalog` with `entity` set to that id (the unfiltered catalog
    is ~50 entities — do not dump it unless you truly need every field).
 4. Call `execute_srql` with a complete query string.
+5. If `pagination.next_cursor` is present, repeat the same query and limit
+   with that value in the tool's separate `cursor` argument. Stop when no
+   next cursor is returned. Keep the cursor out of the query text.
 
 ## Shape
 

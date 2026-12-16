@@ -19,7 +19,9 @@ defmodule ServiceRadarWebNG.Mcp.Runner do
       end
 
     run_tool(context, :execute_srql, input.arguments, [query: query], fn ->
-      case Access.execute_query(scope!(context), %{"query" => query, "limit" => limit}) do
+      params = %{"query" => query, "limit" => limit, "cursor" => input.arguments[:cursor]}
+
+      case Access.execute_query(scope!(context), params) do
         {:ok, response} -> {:ok, response, row_count(response)}
         # Keep the raw reason: run_tool formats a copy for the audit log and
         # lets tool_error/2 dispatch on the struct (Forbidden, NotFound).

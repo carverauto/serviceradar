@@ -213,8 +213,22 @@ defmodule ServiceRadarWebNGWeb.McpHorizonProtocolTest do
       assert {input_props["asn"]["type"], input_props["prefix"]["type"], input_props["ip"]["type"]} ==
                {"integer", "string", "string"}
 
+      srql_tool = Enum.find(tools, &(&1["name"] == "execute_srql"))
+      srql_input = get_in(srql_tool, ["inputSchema", "properties", "input"]) || %{}
+      assert get_in(srql_input, ["properties", "cursor", "type"]) == "string"
+      refute "cursor" in List.wrap(srql_input["required"])
+
+      tools_with_cursor =
+        for tool <- tools,
+            props = get_in(tool, ["inputSchema", "properties", "input", "properties"]) || %{},
+            Map.has_key?(props, "cursor"),
+            do: tool["name"]
+
+      assert tools_with_cursor == ["execute_srql"]
+
       for {uri, expected_snippet} <- [
             {"serviceradar://srql/grammar", "in:horizon_isp_accountability"},
+            {"serviceradar://srql/grammar", "pagination.next_cursor"},
             {"serviceradar://srql/cookbook", "horizon_intel_lookup"},
             {"serviceradar://srql/entities", "`horizon_isp_accountability`"}
           ] do
@@ -313,6 +327,104 @@ defmodule ServiceRadarWebNGWeb.McpHorizonProtocolTest do
         assert %{"results" => [%{"sample" => "ok"}]} = decode_tool_json!(resp.body)
         assert_receive {:horizon_srql_sql, sql}
         assert sql =~ expected_from
+      end
+    end
+
+    test "execute_srql forwards signed cursors across pages and rejects permission loss or invalid cursors", %{
+      mcp_url: mcp_url,
+      prev_starrocks: prev_starrocks
+    } do
+      events_perms = ["settings.mcp.manage", "observability.events.view"]
+      traces_perms = ["settings.mcp.manage", "observability.traces.view"]
+      query = "in:horizon_outages status:active limit:2"
+      parent = self()
+
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        prev_starrocks
+        |> Keyword.put(:enabled, true)
+        |> Keyword.put(:mysql, fn sql ->
+          send(parent, {:horizon_srql_sql, sql})
+
+          rows =
+            if String.contains?(sql, "OFFSET 2") do
+              [["out-3"]]
+            else
+              [["out-1"], ["out-2"]]
+            end
+
+          {:ok, %Postgrex.Result{command: :select, columns: ["outage_id"], rows: rows, num_rows: length(rows)}}
+        end)
+      )
+
+      page1_resp = post_mcp!(mcp_url, events_perms, tool_call_flat("execute_srql", %{"query" => query}))
+      assert page1_resp.status == 200
+      assert page1_resp.body["result"]["isError"] != true
+      page1 = decode_tool_json!(page1_resp.body)
+      assert page1["results"] == [%{"outage_id" => "out-1"}, %{"outage_id" => "out-2"}]
+      cursor = page1["pagination"]["next_cursor"]
+      assert is_binary(cursor)
+      assert is_nil(page1["pagination"]["prev_cursor"])
+      assert_receive {:horizon_srql_sql, sql1}
+      assert sql1 =~ "FROM serviceradar.horizon_outages"
+      assert sql1 =~ "LIMIT 2 OFFSET 0"
+
+      denied_resp =
+        post_mcp!(
+          mcp_url,
+          traces_perms,
+          tool_call_nested("execute_srql", %{"query" => query, "cursor" => cursor})
+        )
+
+      assert denied_resp.status == 200
+      assert denied_resp.body["result"]["isError"] == true
+      assert tool_text(denied_resp.body) =~ "forbidden"
+      refute_received {:horizon_srql_sql, _}
+
+      page2_resp =
+        post_mcp!(
+          mcp_url,
+          events_perms,
+          tool_call_nested("execute_srql", %{"query" => query, "cursor" => cursor})
+        )
+
+      assert page2_resp.status == 200
+      assert page2_resp.body["result"]["isError"] != true
+      page2 = decode_tool_json!(page2_resp.body)
+      assert page2["results"] == [%{"outage_id" => "out-3"}]
+      assert is_binary(page2["pagination"]["prev_cursor"])
+      assert is_nil(page2["pagination"]["next_cursor"])
+      assert_receive {:horizon_srql_sql, sql2}
+      assert sql2 =~ "LIMIT 2 OFFSET 2"
+
+      empty_cursor_resp =
+        post_mcp!(
+          mcp_url,
+          events_perms,
+          tool_call_flat("execute_srql", %{"query" => query, "cursor" => ""})
+        )
+
+      assert empty_cursor_resp.status == 200
+      assert empty_cursor_resp.body["result"]["isError"] != true
+      assert_receive {:horizon_srql_sql, sql_empty}
+      assert sql_empty =~ "LIMIT 2 OFFSET 0"
+
+      tampered_suffix = if String.ends_with?(cursor, "A"), do: "B", else: "A"
+      tampered_cursor = binary_part(cursor, 0, byte_size(cursor) - 1) <> tampered_suffix
+
+      for {bad_args, expected_error} <- [
+            {%{"query" => query, "cursor" => tampered_cursor}, "invalid cursor"},
+            {%{"query" => query, "cursor" => "$$$not-a-cursor$$$"}, "invalid cursor"},
+            {%{"query" => "in:horizon_outages status:active cursor:#{cursor} limit:2"}, "cursor"}
+          ] do
+        bad_resp = post_mcp!(mcp_url, events_perms, tool_call_flat("execute_srql", bad_args))
+        assert bad_resp.status == 200
+        assert bad_resp.body["result"]["isError"] == true
+        error_text = tool_text(bad_resp.body)
+        assert error_text =~ expected_error
+        refute error_text =~ "unexpected error occurred"
+        refute_received {:horizon_srql_sql, _}
       end
     end
 

@@ -303,7 +303,7 @@ Use protocol revision `2025-03-26` if the client has not been updated for
 
 | Tool | Same as |
 | --- | --- |
-| `execute_srql` | `POST /api/query` (raw SRQL; the `query` argument is passed through) |
+| `execute_srql` | `POST /api/query` (raw SRQL; the `query` argument is passed through, with optional `limit` and opaque `cursor`) |
 | `lookup_srql_docs` | Search grammar, cookbook, and catalog by short query (entity, operator, or task). Prefer this over dumping the catalog. |
 | `get_srql_catalog` | `GET /api/srql/catalog`. Pass `entity` (for example `devices`) to load one entity; the full catalog is large. |
 | `list_devices` | `GET /api/devices` |
@@ -341,7 +341,11 @@ A flat `arguments` map is also accepted and wrapped the same way.
 Logs, events, sweeps, and Horizon telemetry (`in:horizon_outages`,
 `in:horizon_bgp`, `in:horizon_zombies`, `in:horizon_paths`,
 `in:horizon_isp_accountability`) are queried with `execute_srql`, for example
-`in:logs time:last_1h limit:50`.
+`in:logs time:last_1h limit:50`. To continue pagination, repeat the same `query`
+(and `limit`, if set) and pass the previous response's `pagination.next_cursor`
+in the separate `cursor` argument rather than inside `query`; each page runs
+through the same server-side authorization and SRQL translation as
+`POST /api/query`.
 
 MCP `initialize` instructions tell the agent to call `lookup_srql_docs`
 (like looking up crate docs) then `execute_srql`. Full grammar/cookbook

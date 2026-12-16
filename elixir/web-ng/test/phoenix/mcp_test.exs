@@ -198,16 +198,13 @@ defmodule ServiceRadarWebNGWeb.McpTest do
     Application.put_env(:serviceradar_web_ng, :srql_module, __MODULE__.QueryProbe)
     on_exit(fn -> restore_srql(previous) end)
 
-    conn =
-      post(
-        authed(client, secret),
-        "/mcp",
-        tool_call("execute_srql", %{"query" => "in:devices"})
-      )
-
-    body = json_response(conn, 200)
-    refute body["result"]["isError"]
-    assert body["result"]["content"]
+    for {extra, expected} <- [{%{}, "first-device"}, {%{"cursor" => "page-two"}, "second-device"}] do
+      args = Map.merge(%{"query" => "in:devices", "limit" => 1}, extra)
+      conn = post(authed(client, secret), "/mcp", tool_call("execute_srql", args))
+      body = json_response(conn, 200)
+      refute body["result"]["isError"]
+      assert hd(body["result"]["content"])["text"] =~ expected
+    end
   end
 
   test "get_device rejects injection payloads as invalid uid", %{client: client, secret: secret} do
@@ -313,7 +310,15 @@ defmodule ServiceRadarWebNGWeb.McpTest do
     def query_request(params) do
       assert Map.has_key?(params, "scope")
       assert params["query"] == "in:devices"
-      {:ok, %{"results" => [], "pagination" => %{}, "error" => nil}}
+      assert params["limit"] == 1
+
+      {device, next_cursor} =
+        case params["cursor"] do
+          nil -> {"first-device", "page-two"}
+          "page-two" -> {"second-device", nil}
+        end
+
+      {:ok, %{"results" => [%{"uid" => device}], "pagination" => %{"next_cursor" => next_cursor}, "error" => nil}}
     end
   end
 
