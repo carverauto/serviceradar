@@ -2255,17 +2255,35 @@ fn provider_reads_keep_host_cursors_and_history_out_of_sql() {
     req.mode = Some("starrocks".into());
     let response = translate_request(&test_config(), req).unwrap();
     assert!(response.sql.is_empty() && response.params.is_empty());
+    assert!(response.viz.is_none());
     assert!(response.pagination.next_cursor.is_none() && response.pagination.prev_cursor.is_none());
+    assert_eq!(response.pagination.limit, Some(20));
     let p = response.read_model.unwrap();
     assert_eq!(p["kind"], "provider");
+    assert_eq!(p["version"], 1);
+    assert_eq!(p["entity"], "recommendations");
     assert_eq!(p["cursor"], "opaque-host-cursor");
     assert_eq!(p["history"], true);
     assert_eq!(p["filters"][0]["value"], "0001");
     assert_eq!(p["filters"][1]["value"], 3);
     assert_eq!(p["filters"][2]["value"], 0.75);
     assert_eq!(p["filters"][2]["op"], "gte");
+    assert_eq!(
+        p["order"],
+        serde_json::json!(["updated_at:desc", "id:desc", "revision:desc"])
+    );
     assert!(p["time_range"]["start"].is_string());
     assert_eq!(p["limit"], 20);
+
+    // Existing entities still decode/mint Rust cursors and keep legacy `history` filter handling.
+    let existing = translate_request(&test_config(), request_for("in:devices limit:5")).unwrap();
+    assert!(existing.pagination.next_cursor.is_some());
+    let mut bad_existing_cursor = request_for("in:devices limit:5");
+    bad_existing_cursor.cursor = Some("opaque-host-cursor".into());
+    assert!(translate_request(&test_config(), bad_existing_cursor).is_err());
+    let non_provider_history = crate::parser::parse("in:logs history:true").unwrap();
+    assert_eq!(non_provider_history.filters[0].field, "history");
+    assert!(matches!(non_provider_history.filters[0].op, FilterOp::Eq));
 }
 
 #[test]
@@ -2279,9 +2297,19 @@ fn provider_latest_and_count_windows() {
     let exact = plan("in:cases case_id:0001");
     assert_eq!(exact["history"], false);
     assert!(exact["time_range"].is_null());
+    let exact_id = plan("in:cases id:case-0001");
+    assert_eq!(exact_id["history"], false);
+    assert!(exact_id["time_range"].is_null());
+    let history_default = plan("in:cases history:true case_id:0001");
+    assert_eq!(history_default["history"], true);
+    assert_eq!(history_default["time_spec"]["value"], 24);
+    assert!(history_default["time_range"]["start"].is_string());
     let list = plan("in:cases source_kind:events source_id:evt-1");
     assert_eq!(list["time_spec"]["value"], 24);
     assert_eq!(list["filters"].as_array().unwrap().len(), 2);
+    let case_counts = plan(r#"in:cases stats:"count() as total by status""#);
+    assert_eq!(case_counts["aggregate"]["group_by"], "status");
+    assert_eq!(case_counts["aggregate"]["alias"], "total");
     let counts = plan(r#"in:recommendations stats:"count() as total by action""#);
     assert_eq!(counts["aggregate"]["group_by"], "action");
     assert_eq!(counts["aggregate"]["alias"], "total");
@@ -2293,11 +2321,19 @@ fn provider_rejects_ambiguous_or_unbounded_queries() {
         "in:cases history:true",
         "in:cases history:true case_id:x case_id:y",
         "in:cases history:true case_id:(x,y)",
+        "in:cases history:true case_id:0001 revision:0",
         "in:cases revision:2",
         "in:cases history:false",
         "in:cases action:review",
+        "in:cases !status:open",
+        "in:cases status:open%",
+        r#"in:cases case_id:"bad id""#,
         "in:cases time:last_31d",
+        "in:cases time:last_24h time:last_7d",
         "in:cases limit:101",
+        "in:cases limit:10 limit:20",
+        "in:cases sort:updated_at:desc",
+        "in:cases order:id:asc",
         "in:cases mode:raw",
         "in:cases bucket:1h",
         "in:cases source_revision:2",
@@ -2308,6 +2344,7 @@ fn provider_rejects_ambiguous_or_unbounded_queries() {
         "in:recommendations confidence:>1.1",
         "in:cases stats:count() as n by action",
         "in:cases stats:count() by status",
+        r#"in:cases stats:"count() as status by status""#,
         "in:recommendations history:true case_id:x stats:count() as n by action",
     ] {
         assert!(
@@ -2318,4 +2355,16 @@ fn provider_rejects_ambiguous_or_unbounded_queries() {
     let mut req = request_for("in:cases");
     req.direction = QueryDirection::Prev;
     assert!(translate_request(&test_config(), req).is_err());
+
+    let mut over_limit = request_for("in:cases");
+    over_limit.limit = Some(101);
+    assert!(translate_request(&test_config(), over_limit).is_err());
+
+    let mut zero_limit = request_for("in:cases");
+    zero_limit.limit = Some(0);
+    assert!(translate_request(&test_config(), zero_limit).is_err());
+
+    let mut ast_over_limit = request_for("in:cases limit:101");
+    ast_over_limit.limit = Some(10);
+    assert!(translate_request(&test_config(), ast_over_limit).is_err());
 }

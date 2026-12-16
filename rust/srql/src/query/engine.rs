@@ -383,4 +383,39 @@ mod tests {
     fn ordinary_queries_remain_cursor_capped() {
         assert!(!is_exhaustive_profile_query(&plan("avg(value)")));
     }
+
+    #[tokio::test]
+    async fn provider_reads_reject_standalone_execution() {
+        let url = "postgres://unused@127.0.0.1:1/db".to_string();
+        let engine = QueryEngine::new(
+            crate::db::lazy_test_pool(&url),
+            Arc::new(AppConfig::embedded(url)),
+        );
+        for query in [
+            "in:cases case_id:0001",
+            "in:cases history:true case_id:0001",
+            "in:recommendations status:open time:last_24h",
+        ] {
+            let request = QueryRequest {
+                query: query.to_string(),
+                limit: None,
+                cursor: Some("opaque-host-cursor".to_string()),
+                direction: crate::query::QueryDirection::Next,
+                mode: None,
+                permitted_signals: None,
+            };
+            let err = engine
+                .execute_query(request)
+                .await
+                .expect_err("standalone provider execution must be rejected");
+            assert!(
+                matches!(
+                    err,
+                    ServiceError::InvalidRequest(ref msg)
+                        if msg.contains("provider reads require a scoped host")
+                ),
+                "unexpected error for {query}: {err:?}"
+            );
+        }
+    }
 }
