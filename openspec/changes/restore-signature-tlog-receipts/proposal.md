@@ -28,8 +28,8 @@ hour), and `rekor_monitor` fetches entries ten at a time, sequentially. A 10-ent
 public log would take about 110,000 requests and 6 GB, many hours of work per hour of log, so a
 full-log monitor of the public log can never keep up at any interval. The product owner chose to
 log release signatures to the self-hosted Rekor v1 at `https://rekor.serviceradar.cloud`
-(`carverauto/gitops` `k8s/sigstore`), which holds only ServiceRadar's entries and can be scanned
-in full. Verification stays fully offline: no verifier, installer or admission check calls any
+(`carverauto/gitops` `k8s/sigstore`), which can be scanned in full.
+Verification stays fully offline: no verifier, installer or admission check calls any
 Rekor, so no installation depends on that log being up.
 
 ## What Changes

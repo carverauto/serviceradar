@@ -45,6 +45,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CI_FAILURE_DISCORD_WEBHOOK_URL: ${{ secrets.CI_FAILURE_DISCORD_WEBHOOK_URL }}
+          # Optional signing workflows in other repositories (docs/sigstore/README.md). Secrets, so
+          # they stay masked; the monitor names such a source only as "external source #N".
+          SIGNING_LEDGER_EXTRA_SOURCES: ${{ secrets.SIGNING_LEDGER_EXTRA_SOURCES }}
+          SIGNING_LEDGER_READ_TOKEN: ${{ secrets.SIGNING_LEDGER_READ_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           BOOTSTRAP: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap || 'false' }}
           SELF_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.self_test || 'false' }}
