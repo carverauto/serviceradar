@@ -410,7 +410,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
           "in:recommendations confidence:>=0.8 limit:10",
           "in:recommendations case_id:example-42 id:example-9 history:true revision:2",
           "in:cases status:open",
-          "in:cases device_uid:sr:example-device source_id:example-src include_inactive:true"
+          "in:cases device_uid:sr:example-device source_id:example-src include_inactive:true",
+          ~s(IN:recommendations confidence:>=0.8 limit:10),
+          ~s(in:"recommendations" case_id:example-42 id:example-9),
+          ~s(In:Cases status:open)
         ] do
       assert Page.sanitize_query(query) == query
     end

@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.SRQL.Page do
   @moduledoc false
 
+  alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadarWebNG.SRQL.Provider
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Catalog
@@ -521,12 +522,12 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
   def route_target_for_entity(_entity, fallback_path), do: {fallback_path, %{}}
 
   def sanitize_query(query) when is_binary(query) do
-    tokens = tokenize_query(query)
-    entity = entity_from_tokens(tokens)
-
-    if Provider.entity?(entity) do
+    if Provider.entity?(Readers.entity_for_query(query)) do
       query
     else
+      tokens = tokenize_query(query)
+      entity = entity_from_tokens(tokens)
+
       tokens
       |> Enum.reject(&invalid_entity_filter_token?(&1, entity))
       |> Enum.join(" ")
