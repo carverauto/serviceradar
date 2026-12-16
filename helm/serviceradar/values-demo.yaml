@@ -103,6 +103,9 @@ natsCreds:
   autoGenerate: true
 
 cnpg:
+  # Keep this restriction across releases. Drain and disable member logins
+  # before removing it. The database administrator owns group membership.
+  databaseRestrictedGroup: sr_database_scoped_services
   # THE CLUSTER-INTERNAL DIRECT ENDPOINT. NOT the one most demo workloads use -- see
   # `pooler.host` below, and read both before changing either.
   #
