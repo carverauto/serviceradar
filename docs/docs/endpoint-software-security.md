@@ -8,7 +8,7 @@ sidebar_label: Endpoint Software Security
 
 ServiceRadar separates the collection of endpoint software from the question
 which of it is vulnerable. Agents and add-ons collect package and SBOM evidence.
-Core downloads signed vulnerability data from a vulnerability service (or
+Core downloads signed vulnerability data from the ServiceRadar vulnerability service (or
 imports it as a bundle), checks the packages itself, stores the results per host,
 and derives findings, device risk and alerts from them. No inventory leaves the
 installation.
@@ -278,16 +278,23 @@ NVD version matching. There is no `in:devices cpe:` and no `in:cpes` entity.
 
 ## Vulnerability Service
 
-Set the address and the key under **Settings -> Security -> Vulnerability
-Service** (`/settings/security/vulnerability-service`). The key is an encrypted
-credential; see [Credentials](./credentials.md#vulnerability-service). The address
-must be a public `https://` address. Where outbound traffic is restricted, allow
-its host. An installation without internet access imports the data instead; see
+Core downloads from the ServiceRadar vulnerability service at
+`https://waterline.serviceradar.cloud`. The address is built in and cannot be
+changed. Where outbound traffic is restricted, allow `waterline.serviceradar.cloud`.
+
+Switch on downloading and choose the key under **Settings -> Security ->
+Vulnerability Service** (`/settings/security/vulnerability-service`). The
+subscription key comes from `https://control.serviceradar.cloud` (the **Sign up**
+link on the page) and is stored as an encrypted credential; see
+[Credentials](./credentials.md#vulnerability-service). Nothing is downloaded
+while downloading is switched off, or while it is switched on and no key is
+chosen; the page then asks for a key. An installation without internet access
+leaves downloading switched off and imports the data instead; see
 [Manual import](#manual-import).
 
-The page needs the `settings.integrations.manage` permission. Changing the
-address or the key also needs `settings.credentials.manage`, because both decide
-where a stored key is sent. Starting a download or importing a bundle needs
+The page needs the `settings.integrations.manage` permission. Switching
+downloading on or off or changing the key also needs
+`settings.credentials.manage`, because both decide whether a stored key is sent. Starting a download or importing a bundle needs
 `settings.integrations.manage`. The page shows the held data (index sequence,
 when it was generated, until when it is valid, next to this installation's
 clock), the last download or import and its error, and the release sections in
@@ -343,7 +350,7 @@ settings page shows, for example:
 
 ```text
 curl -fH 'Authorization: Bearer <key>' -H 'X-Installation-Id: <installation id>' \
-  -o bundle.tar https://vulnerabilities.example.com/v1/data/bundle
+  -o bundle.tar https://waterline.serviceradar.cloud/v1/data/bundle
 ```
 
 A bundle is a tar file with `index.json` (the signed envelope) and
@@ -360,10 +367,10 @@ when the imported data is within 7 days of its end of validity.
 
 | State | Meaning |
 | --- | --- |
-| No data | No address and key are set and no bundle was imported. Nothing is checked. |
-| Not downloaded yet | The service is configured, but no data has been downloaded yet. |
+| No data | Downloading is switched off or has no key, and no bundle was imported. Nothing is checked. |
+| Not downloaded yet | Downloading is switched on with a key, but no data has been downloaded yet. |
 | Available | The held data is valid. Downloaded data is marked old after 2 days without a new index and outdated after 7. |
-| Not reachable | The service has not answered since the shown time. The held data stays in use until it expires. |
+| Not reachable | The service has not answered since the shown time, the first failed attempt after its last answer. The held data stays in use until it expires. |
 | Key not accepted | The service refused the key. The held data stays in use until it expires. |
 | Subscription ended | No new data is published for this installation. The held data stays in use until it expires. |
 | Expired | The held data is past its validity. Nothing is checked again, new results are withheld, and the findings of the last check are kept and shown with their age. |
