@@ -66,7 +66,7 @@ EXTRA_SOURCES_ENV = "SIGNING_LEDGER_EXTRA_SOURCES"
 READ_TOKEN_ENV = "SIGNING_LEDGER_READ_TOKEN"
 EXTRA_SOURCE = re.compile(
     r"(?P<repository>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100})"
-    r":(?P<workflow>[A-Za-z0-9_.-]{1,100}\.ya?ml)"
+    r":(?P<workflow>[A-Za-z0-9_.-]{1,100}\.yml)"
     r"@(?P<branch>[A-Za-z0-9_][A-Za-z0-9_./-]{0,254})")
 MONITOR_WORKFLOW = "rekor-signing-monitor.yml"
 STATE_ARTIFACT = "rekor-signing-monitor-state"
@@ -431,15 +431,6 @@ class ExternalSource:
         return "external-" + hashlib.sha256(f"{self.spec}\n{run_id}".encode()).hexdigest()[:32]
 
     def runs(self, since):
-        """Its runs on the configured branch, once that branch is known to the workflow: a mistyped
-        branch would otherwise match no run and leave the source silently unmonitored."""
-        branch = urllib.parse.quote(self.branch, safe="")
-        history = self.guarded(lambda: any(self.explains(run) for run in self.github.pages(
-            f"actions/workflows/{self.workflow}/runs?branch={branch}", "workflow_runs")),
-            "checking its configured branch")
-        if not history:
-            raise MonitorFailure(f"{self.label}: its workflow has no run on its configured branch")
-
         def collect():
             found = []
             for run in self.github.runs(self.workflow, since):

@@ -146,14 +146,15 @@ checkpoint artifact never name the source: it is called `external source #N`, it
 ledger lines. The checkpoint keys its runs by a hash of the source and run ID, not by the run
 ID. Reordering the list renumbers the sources in later messages.
 
-A malformed entry, an entry naming this repository, a secret with no entry, a branch on which
-the workflow has never run (a mistyped branch; the token cannot read branches, so a source must
-have run once on its branch before it is listed), a list with no
+A malformed entry, an entry naming this repository, a secret with no entry, a list with no
 `SIGNING_LEDGER_READ_TOKEN`, or a token that is rejected or
 cannot read a source's runs or ledgers fails the run (issue and Discord post), the same as an
 unreachable log: an external source is never skipped, so its entries are neither left
 unexplained nor explained without a ledger. The error names the entry number or the source
 number and the HTTP status, never the entry's text. With the list unset the token is unused.
+The token cannot read branches, so a wrong or renamed branch is not checked up front. It is not
+silent either: the source's real signatures then match no eligible run and are reported as
+unexplained, so a misconfiguration can only raise alerts, never explain an entry.
 
 Every run judges every release-key entry in the log, including those made before the first
 monitor run, and keeps each decision in its checkpoint. The first run is dispatched by hand with `bootstrap: true`,

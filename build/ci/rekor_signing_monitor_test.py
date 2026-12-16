@@ -227,8 +227,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith(prefix + "/actions/workflows/"):
             # Like GitHub: newest first, `created=>=T` drops runs created before T, paged.
             runs = runs_by_workflow.get(path.split("/")[-2], [])
-            if "branch" in query:
-                runs = [run for run in runs if run["head_branch"] == query["branch"][0]]
             if "created" in query:
                 since = monitor.parse_time(query["created"][0].removeprefix(">="))
                 runs = [run for run in runs if monitor.parse_time(run["created_at"]) >= since]
@@ -386,11 +384,6 @@ class MonitorTest(unittest.TestCase):
         if status == 0:
             out.replace(self.state)
         return status
-
-    def add_external_history(self):
-        """A long-ended run of the external workflow on its configured branch, outside every scan window."""
-        self.world.add_run(EXTERNAL_WORKFLOW, 4242420000, NOW - timedelta(days=400), NOW - timedelta(days=400),
-                           ref="refs/heads/main", repository=EXTERNAL_REPOSITORY)
 
     def run_with_external_source(self, now=NOW, sources=EXTERNAL_SOURCES, token=READ_TOKEN):
         return self.run_monitor(now=now, extra_environ={"SIGNING_LEDGER_EXTRA_SOURCES": sources,
@@ -972,7 +965,6 @@ class MonitorTest(unittest.TestCase):
             with self.subTest(ref=ref, ended=end is not None, event=event, head_repository=head_repository):
                 self.state.write_bytes(checkpoint)
                 self.world.external_runs.clear()
-                self.add_external_history()
                 # The ledger records GITHUB_WORKFLOW_REF, which carries the run's full ref.
                 sign = [{"event": "sign", "payload_sha256": entry["payload_sha256"],
                          "workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/{EXTERNAL_WORKFLOW}@{ref}"}]
@@ -998,7 +990,6 @@ class MonitorTest(unittest.TestCase):
 
     def test_an_external_source_the_monitor_cannot_read_fails_the_scan(self):
         self.world.add_entry(b"signed by an external source")
-        self.add_external_history()
         before = self.state.read_text()
         for case, sources, token, access, expected in [
                 ("no token", EXTERNAL_SOURCES, "", True, "SIGNING_LEDGER_READ_TOKEN is not set"),
@@ -1021,9 +1012,8 @@ class MonitorTest(unittest.TestCase):
                  "entry 1 is not"),
                 ("this repository", f"{EXTERNAL_SOURCES}\n{REPOSITORY.upper()}:release.yml@staging", READ_TOKEN, True,
                  "entry 2 names this repository"),
-                # A mistyped branch would otherwise match no run and leave the source unmonitored.
-                ("branch the workflow never ran on", f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}@mian", READ_TOKEN,
-                 True, "external source #1: its workflow has no run on its configured branch")]:
+                ("yaml extension", f"{EXTERNAL_REPOSITORY}:quokka-image.yaml@main", READ_TOKEN, True,
+                 "entry 1 is not")]:
             with self.subTest(case):
                 self.world.external_access = access
                 self.assertEqual(self.run_with_external_source(sources=sources, token=token), 1)
@@ -1032,9 +1022,20 @@ class MonitorTest(unittest.TestCase):
                 self.assertEqual(self.state.read_text(), before)
         self.assertEqual(self.titles(), ["Rekor signing monitor run failed"])
 
+    def test_a_misnamed_external_branch_leaves_its_signatures_unexplained(self):
+        # The token cannot read branches; a wrong branch is caught because its signatures alert.
+        entry = self.world.add_entry(b"signed on the branch the secret misnames")
+        self.world.add_run(EXTERNAL_WORKFLOW, 4242424301, NOW - timedelta(hours=4), NOW - timedelta(hours=2), [
+            {"event": "sign", "payload_sha256": entry["payload_sha256"],
+             "workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/{EXTERNAL_WORKFLOW}@refs/heads/main"}],
+            ref="refs/heads/main", repository=EXTERNAL_REPOSITORY)
+        self.assertEqual(self.run_with_external_source(sources=f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}@mian"), 0)
+        state = json.loads(self.state.read_text())
+        self.assertEqual(state["decisions"][entry["uuid"]]["status"], "reported")
+        self.assertEqual(self.titles(), [f"Unexplained release-key signature in Rekor: {entry['uuid']}"])
+
     def test_no_output_names_an_external_source(self):
         unexplained = self.world.add_entry(b"explained by the external source later")
-        self.add_external_history()
         output = io.StringIO()
         with contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
             self.assertEqual(self.run_with_external_source(), 0)
