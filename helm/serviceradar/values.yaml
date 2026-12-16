@@ -1381,6 +1381,9 @@ cnpg:
   host: ""
   port: 5432
   database: serviceradar
+  # Optional NOLOGIN group restricted to the database above. See the chart
+  # README for provisioning and rollback order. No roles are created here.
+  # databaseRestrictedGroup: ""
   username: serviceradar
   password: ""
   # Schema for application data. The app user's search_path is set to this schema.

@@ -2,6 +2,20 @@
 {{- $starrocksCatalog := default (dict) (default (dict) (default (dict) .Values.analytics).starrocks).catalog -}}
 {{- $starrocksReaderName := default "serviceradar_starrocks_reader" $starrocksCatalog.user -}}
 {{- if include "serviceradar.boolDefaultTrue" (list $cnpg "enabled") | eq "true" }}
+{{- $group := get $cnpg "databaseRestrictedGroup" -}}
+{{- $database := default "serviceradar" $cnpg.database -}}
+{{- if not (kindIs "string" $group) -}}
+  {{- fail "cnpg.databaseRestrictedGroup must be a string" -}}
+{{- end -}}
+{{- if $group -}}
+  {{- $identifier := "^[A-Za-z_][A-Za-z0-9_-]{0,62}$" -}}
+  {{- if not (regexMatch $identifier $group) -}}
+    {{- fail "cnpg.databaseRestrictedGroup must be a simple identifier of up to 63 ASCII characters" -}}
+  {{- end -}}
+  {{- if and (hasKey $cnpg "database") (or (not (kindIs "string" $cnpg.database)) (not (regexMatch $identifier $cnpg.database))) -}}
+    {{- fail "cnpg.database must be a simple identifier of up to 63 ASCII characters" -}}
+  {{- end -}}
+{{- end -}}
 {{- $ns := include "serviceradar.cnpgNamespace" . -}}
 {{- $globalStorage := default (dict) .Values.global.storage -}}
 {{- $backup := default (dict) $cnpg.backup -}}
@@ -199,7 +213,7 @@ spec:
     {{- end }}
   bootstrap:
     initdb:
-      database: {{ default "serviceradar" $cnpg.database }}
+      database: {{ $database | quote }}
       owner: {{ $appUser | quote }}
       secret:
         name: {{ $appSecretName | quote }}
@@ -229,15 +243,18 @@ spec:
       - {{ $lib | quote }}
       {{- end }}
     {{- end }}
+    {{- $auth := "scram-sha-256" }}
     {{- if $cnpg.requireClientCert }}
-    pg_hba:
-      - "hostnossl all all all reject"
-      - "hostssl all all all scram-sha-256 clientcert=verify-ca"
-    {{- else }}
-    pg_hba:
-      - "hostnossl all all all reject"
-      - "hostssl all all all scram-sha-256"
+      {{- $auth = printf "%s clientcert=verify-ca" $auth }}
     {{- end }}
+    pg_hba:
+      - "hostnossl all all all reject"
+      {{- if $group }}
+      # First match wins. Quote the database inside HBA to keep keywords literal.
+      - {{ printf "hostssl %q +%s all %s" $database $group $auth | quote }}
+      - {{ printf "hostssl all +%s all reject" $group | quote }}
+      {{- end }}
+      - {{ printf "hostssl all all all %s" $auth | quote }}
   {{- if $clientCASecret }}
   certificates:
     clientCASecret: {{ $clientCASecret | quote }}
