@@ -1,3 +1,24 @@
+# ServiceRadar v1.12.1
+
+Use v1.12.1 when upgrading from v1.11.0. Publication of v1.12.0 stopped
+because Bazel and Cargo referenced different versions of the rand crate.
+This patch aligns the dependency metadata and vendored archive and checks
+the lockfile before pull request builds (#7486).
+
+## Highlights since v1.11.0
+
+- Anomaly add-on 0.3.25 handles delayed readings across counter resets
+  and restores detector state from recent checkpoints (#7446, #7470).
+- Alert, event and device charts show the affected core, disk, interface
+  or sensor. Findings remain visible while the device page refreshes.
+  Alert history distinguishes confirmed recovery from missing updates
+  (#7454, #7465, #7472, #7483).
+- Fleet health groups simultaneous CPU readings. Capacity forecasts show
+  when usage could reach the configured limit (#7461, #7470).
+- The Software tab groups duplicate CVEs and lists available updates.
+  Operators can enable signed vulnerability data downloads from the
+  built-in service for local evaluation (#7449, #7463, #7485).
+
 # ServiceRadar v1.12.0
 
 This release makes it easier to see what triggered an alert, brings signed
