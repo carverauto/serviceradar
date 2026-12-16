@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.Provider.Schema
+  alias ServiceRadarWebNGWeb.Api.SrqlCatalogController
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   @moduletag :db_free
@@ -81,7 +82,7 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
   test "browser catalog response is private and only includes the granted provider entity" do
     Process.put(:capabilities, {:ok, @caps})
 
-    conn = catalog_conn() |> ServiceRadarWebNGWeb.Api.SrqlCatalogController.show(%{})
+    conn = SrqlCatalogController.show(catalog_conn(), %{})
     assert Plug.Conn.get_resp_header(conn, "cache-control") == ["private, no-cache"]
     assert [etag] = Plug.Conn.get_resp_header(conn, "etag")
 
@@ -94,7 +95,7 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
     stale =
       catalog_conn()
       |> Plug.Conn.put_req_header("if-none-match", etag)
-      |> ServiceRadarWebNGWeb.Api.SrqlCatalogController.show(%{})
+      |> SrqlCatalogController.show(%{})
 
     assert stale.status == 304
     assert Plug.Conn.get_resp_header(stale, "cache-control") == ["private, no-cache"]
