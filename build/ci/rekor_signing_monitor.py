@@ -408,9 +408,17 @@ class ExternalSource:
     def __init__(self, number, repository, workflow, branch, http, api):
         self.label = f"external source #{number}"
         self.spec = f"{repository}:{workflow}@{branch}"
+        self.repository = repository
         self.workflow = workflow
         self.branch = branch
         self.github = GitHub(http, api, repository)
+
+    def explains(self, run):
+        """A run on the branch of the repository itself, not a pull request: a pull request's head
+        branch can carry the same name, in a fork or in the repository."""
+        head = ((run.get("head_repository") or {}).get("full_name") or "").lower()
+        return (run.get("head_branch") == self.branch and head == self.repository.lower()
+                and run.get("event") not in ("pull_request", "pull_request_target"))
 
     def guarded(self, action, what):
         try:
@@ -426,7 +434,7 @@ class ExternalSource:
         def collect():
             found = []
             for run in self.github.runs(self.workflow, since):
-                if run.get("head_branch") != self.branch:
+                if not self.explains(run):
                     continue
                 started, ended = run_window(run)
                 found.append({"id": run["id"], "key": self.run_key(run["id"]), "label": self.label,

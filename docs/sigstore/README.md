@@ -124,8 +124,10 @@ and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (
 
 - `SIGNING_LEDGER_EXTRA_SOURCES`: one entry per signing workflow, separated by newlines or
   commas, each `owner/repo:workflow.yml@branch` (for example
-  `example-org/private-repo:publish-image.yml@main`). Only runs of that workflow whose head
-  branch is that branch can explain an entry; runs on any other branch are ignored.
+  `example-org/private-repo:publish-image.yml@main`). Only runs of that workflow on that branch
+  of that repository can explain an entry: runs on any other branch, runs whose head repository
+  is another (a fork), and `pull_request` or `pull_request_target` runs are ignored, since a pull
+  request's head branch can carry the configured name.
 - `SIGNING_LEDGER_READ_TOKEN`: a fine-grained personal access token with read-only `Actions`
   permission (and the `Metadata` read it implies) on exactly those repositories. It is sent only
   to `api.github.com` for those repositories, never to this repository and never to an

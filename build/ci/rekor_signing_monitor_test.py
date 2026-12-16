@@ -118,7 +118,7 @@ class World:
         return "0000000000000001" + hashlib.sha256(b"\x00" + self.bodies[index][0]).hexdigest()
 
     def add_run(self, workflow, run_id, start, end, ledger=None, ref="refs/heads/staging", attempts=(True,),
-                repository=REPOSITORY):
+                repository=REPOSITORY, event="push", head_repository=None):
         runs = (self.runs if repository == REPOSITORY else self.external_runs).setdefault(workflow, [])
         suite = f"synthetic-suite-{run_id}"
         prefix, name = ref.split("/", 2)[1:]
@@ -128,6 +128,7 @@ class World:
                         "updated_at": f"{(end or NOW):%Y-%m-%dT%H:%M:%SZ}",
                         "status": "completed" if end else "in_progress",
                         "head_branch": name, "display_title": "refs/heads/staging", "check_suite_node_id": suite,
+                        "event": event, "head_repository": {"full_name": head_repository or repository},
                         "run_attempt": len(attempts),
                         "html_url": f"https://github.example/run/{run_id}"})
         if ledger is not None:
@@ -945,16 +946,24 @@ class MonitorTest(unittest.TestCase):
         entry = self.world.add_entry(b"signed by an external source")
         sign = [{"event": "sign", "payload_sha256": entry["payload_sha256"]}]
         checkpoint = self.state.read_bytes()
-        for run_id, branch, end, status in [
-                (4242424201, "main", NOW - timedelta(hours=2), "explained"),
-                (4242424202, "main", None, "pending"),
-                (4242424203, "feature", NOW - timedelta(hours=2), "reported"),
-                (4242424204, "feature", None, "reported")]:
-            with self.subTest(branch=branch, ended=end is not None):
+        ended = NOW - timedelta(hours=2)
+        for run_id, branch, end, event, head_repository, status in [
+                (4242424201, "main", ended, "push", EXTERNAL_REPOSITORY, "explained"),
+                (4242424202, "main", None, "push", EXTERNAL_REPOSITORY, "pending"),
+                (4242424203, "feature", ended, "push", EXTERNAL_REPOSITORY, "reported"),
+                (4242424204, "feature", None, "push", EXTERNAL_REPOSITORY, "reported"),
+                # GitHub names repositories case-insensitively.
+                (4242424205, "main", ended, "workflow_dispatch", EXTERNAL_REPOSITORY.upper(), "explained"),
+                # A pull request's head branch can be called main, from a fork or the repository itself.
+                (4242424206, "main", ended, "pull_request", "example-fork/signer-fork", "reported"),
+                (4242424207, "main", ended, "pull_request", EXTERNAL_REPOSITORY, "reported"),
+                (4242424208, "main", ended, "pull_request_target", EXTERNAL_REPOSITORY, "reported")]:
+            with self.subTest(branch=branch, ended=end is not None, event=event, head_repository=head_repository):
                 self.state.write_bytes(checkpoint)
                 self.world.external_runs.clear()
                 self.world.add_run(EXTERNAL_WORKFLOW, run_id, NOW - timedelta(hours=4), end, sign,
-                                   ref=f"refs/heads/{branch}", repository=EXTERNAL_REPOSITORY)
+                                   ref=f"refs/heads/{branch}", repository=EXTERNAL_REPOSITORY, event=event,
+                                   head_repository=head_repository)
                 self.assertEqual(self.run_with_external_source(), 0)
                 state = json.loads(self.state.read_text())
                 if status == "pending":
