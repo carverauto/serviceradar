@@ -182,6 +182,7 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
       user: %{id: "principal-a"},
       permissions: MapSet.new(["observability.cases.view"])
     }
+
     assert {:error, :forbidden} = SRQL.query("in:cases", %{scope: map_scope})
     assert {:error, :forbidden} = SRQL.query_arrow("in:cases", %{scope: map_scope})
     plan = %{"kind" => "provider", "version" => 1, "entity" => "cases"}
@@ -196,6 +197,9 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
 
     assert_received {:read, %{"limit" => 50} = request, @scope}
     refute Map.has_key?(request, "after")
+
+    assert {:error, _} = SRQL.query_arrow("in:cases", %{scope: @scope, direction: :prev})
+    refute_received {:read, _, _}
   end
 
   test "JSON provider rows carry exactly the declared columns, like Arrow" do
@@ -207,8 +211,7 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
     for {query, alias_name} <- [
           {~s|in:cases stats:"count() as type by status"|, "type"},
           {~s|in:cases stats:"count() as device_id by status"|, "device_id"},
-          {~s|in:cases status:"open series:injected" stats:"count() as series by status"|,
-           "series"}
+          {~s|in:cases status:"open series:injected" stats:"count() as series by status"|, "series"}
         ] do
       row = %{"status" => "open", alias_name => 5}
       Process.put(:page, {:ok, %{@page | "rows" => [row]}})
@@ -217,7 +220,8 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
                SRQL.query(query, %{scope: @scope})
 
       assert columns == ["status", alias_name]
-      assert {:ok, %{schema: %{"columns" => ^columns}}} =
+
+      assert {:ok, %{payload: <<"ARROW1", _::binary>>, schema: %{"columns" => ^columns}}} =
                SRQL.query_arrow(query, %{scope: @scope})
     end
   end
@@ -270,8 +274,18 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
 
     query = ~s|in:cases stats:"count() as total by status"|
     row = %{"status" => "open", "total" => 5}
-    Process.put(:page, {:ok, %{@page | "rows" => [row]}})
-    assert {:ok, %{"results" => [^row]}} = SRQL.query(query, %{scope: @scope})
+    Process.put(:page, {:ok, %{@page | "rows" => [row], "has_more" => true}})
+
+    assert {:ok, %{"results" => [^row], "pagination" => %{"next_cursor" => cursor}}} =
+             SRQL.query(query, %{scope: @scope, limit: 1})
+
+    assert is_binary(cursor)
+    assert_received {:read, _, _}
+
+    Process.put(:page, {:ok, %{@page | "rows" => []}})
+    assert {:ok, %{"results" => []}} = SRQL.query(query, %{scope: @scope, cursor: cursor, limit: 1})
+    assert_received {:read, %{"after" => %{"status" => "open"}}, @scope}
+
     Process.put(:page, {:ok, %{@page | "rows" => [%{row | "total" => -1}]}})
     assert {:error, :invalid_provider_response} = SRQL.query(query, %{scope: @scope})
   end
@@ -289,6 +303,7 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
     for bad <- [
           %{@page | "version" => 2},
           %{@page | "rows" => [@row, @row]},
+          %{@page | "rows" => [], "has_more" => true},
           %{@page | "rows" => [Map.put(@row, "raw", "payload")]},
           %{@page | "rows" => [%{@row | "revision" => nil}]}
         ] do

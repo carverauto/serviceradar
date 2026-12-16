@@ -179,7 +179,9 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   A missing scope on a mapped entity is forbidden by default. LiveView,
   HTTP, and MCP execution paths use this default and pass the principal
   explicitly. The helper's `optional_scope: true` option permits a nil
-  scope, but is not used by those execution paths.
+  scope for standard entities, but is not used by those execution paths;
+  provider-backed entities (`cases`, `recommendations`) always require an
+  authenticated user scope with an explicit grant.
   """
   @spec authorize(term(), term(), keyword()) :: :ok | {:error, :forbidden}
   def authorize(query, scope, opts \\ []) do
@@ -197,6 +199,9 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   `metrics` the caller may view, or `{:error, :forbidden}` when the caller
   holds none of them. A nil scope admitted by `optional_scope: true` gets
   `{:ok, nil}` -- no set -- so SRQL rejects an `otel_services` query from it.
+  Provider-backed entities (`cases`, `recommendations`) ignore
+  `optional_scope: true` and return `{:error, :forbidden}` without a user
+  scope and explicit grant.
   """
   @spec authorize_signals(term(), term(), keyword()) ::
           {:ok, permitted_signals()} | {:error, :forbidden}

@@ -125,8 +125,7 @@ defmodule ServiceRadarWebNG.SRQL.Provider do
   end
 
   defp prepare(%{"kind" => "provider", "version" => 1, "entity" => entity}, _)
-       when entity in ["cases", "recommendations"],
-       do: {:error, :forbidden}
+       when entity in ["cases", "recommendations"], do: {:error, :forbidden}
 
   defp prepare(_, _), do: {:error, :unsupported_read_model}
 
