@@ -611,6 +611,8 @@ actions:
 
     steps:
       - run: python3 build/ci/detect_docs_only.py
+      # Match release publishers before any Bazel command can update the checkout.
+      - run: scripts/ci/unless_docs_only.sh bazel mod deps --lockfile_mode=error
       - run: >-
           scripts/ci/unless_docs_only.sh bazel run -c opt --config=ci //build/ci:verify_git_metadata --
           --expected-commit "$(git rev-parse HEAD)"
