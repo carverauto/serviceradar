@@ -1,7 +1,7 @@
 helm:
   parameters:
   - name: global.imageTag
-    value: sha-d3f24c11224ac9dfc8e164810c45cd9703449997
+    value: sha-89fa5b0e0c93221572e20d06de1efd3c0f7e2c09
     forcestring: true
   - name: image.name
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
