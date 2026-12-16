@@ -428,6 +428,42 @@ set `global.imagePullSecrets` to a non-empty list of secret names or
 `{name: ...}` entries. If that list is empty or unset, Dgraph uses
 `dgraph.image.pullSecrets`, a list of secret names.
 
+### Restrict service logins to the application database
+
+On a shared Helm-managed CNPG cluster, other databases may allow connections
+through PUBLIC. Set `cnpg.databaseRestrictedGroup` to limit ordinary network
+connections by members of one dedicated group to `cnpg.database`. Omit the
+group or set it to an empty string to keep the default authentication rules.
+Both names must match `^[A-Za-z_][A-Za-z0-9_-]{0,62}$` when enabled.
+
+```yaml
+cnpg:
+  database: example_app
+  databaseRestrictedGroup: example_services
+```
+
+1. Use the existing application database name. Create an empty NOLOGIN group
+   without object grants. The database administrator owns the group, logins
+   and privileges. The chart manages only the connection rules.
+2. Apply the setting. After reconciliation, check `pg_hba_file_rules` on the
+   primary and each replica for errors and earlier matching rules. The
+   group-specific TLS rule must require SCRAM and the configured client
+   certificate policy. The group rejection must precede general TLS access.
+3. Test with a disposable member using fresh connections and verified TLS.
+   Confirm success on the application database and refusal on a second
+   database with PUBLIC CONNECT. Check that an authorized nonmember still
+   connects. Repeat for each available route, including poolers. A proxy
+   that substitutes a shared backend identity needs its own restriction.
+   Keep unverified routes closed. Local sockets and privileged operator
+   identities are outside this policy.
+4. Provision logins with membership before enabling them. Keep membership
+   during rotation and drain existing sessions when changing scope.
+   PostgreSQL checks these rules only when a connection starts.
+5. Removing membership, renaming the group or rolling back the setting can
+   widen access. First disable every affected login, including indirect
+   members, and drain sessions. Remove those logins or verify equivalent
+   restrictions before allowing connections again.
+
 ### CNPG telemetry retention
 
 Installs that keep telemetry in CNPG set retention under `core.observabilityRetention`. `DataRetentionWorker` reconciles the Timescale policies on its nightly run. When StarRocks is enabled it remains the telemetry store, and `analytics.starrocks.retentionDays` is unchanged by these keys.
