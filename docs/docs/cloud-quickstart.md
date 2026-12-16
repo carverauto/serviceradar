@@ -670,13 +670,15 @@ alongside GeoIP—keep threat-intel credentials out of chat and git.
 Core downloads signed vulnerability data from this service and checks the
 installed packages itself; no inventory is sent.
 
-1. Create a **Vulnerability service · API token** credential under **Credentials
-   and Rules**.
-2. Enter the address of the service and select the credential.
-3. Confirm that the state becomes **Available**.
+1. Get a subscription key: **Sign up** on the settings page opens
+   `https://control.serviceradar.cloud`.
+2. Create a **Vulnerability service - API token** credential with the key under
+   **Credentials and Rules**.
+3. Switch on downloading, select the credential and save.
+4. Confirm that the state becomes **Available**.
 
-Without a service, import the data as a bundle on the same page; without any
-data, installed software is listed but not checked. See
+With downloading switched off, import the data as a bundle on the same page;
+without any data, installed software is listed but not checked. See
 [Endpoint Software Security](./endpoint-software-security.md#vulnerability-service).
 
 ---

@@ -603,7 +603,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SoftwareTabDbTest do
     Repo.update_all(
       "vulnerability_service_settings",
       [
-        set: [address: "https://vulnerabilities.example.com", api_key_secret_id: secret, last_contact_at: ago(1)]
+        set: [enabled: true, api_key_secret_id: secret, last_contact_at: ago(1)]
       ],
       prefix: "platform"
     )
