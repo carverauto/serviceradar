@@ -122,12 +122,15 @@ and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (
 `ledger-logged`, `ledger-reused`) and uploads it as an artifact whose name starts with
 `signing-ledger-`. The monitor reads it through two repository secrets, both optional:
 
-- `SIGNING_LEDGER_EXTRA_SOURCES`: one entry per signing workflow, separated by newlines or
-  commas, each `owner/repo:workflow.yml@branch` (for example
-  `example-org/private-repo:publish-image.yml@main`). Only runs of that workflow on that branch
-  of that repository can explain an entry: runs on any other branch, runs whose head repository
-  is another (a fork), and `pull_request` or `pull_request_target` runs are ignored, since a pull
-  request's head branch can carry the configured name.
+- `SIGNING_LEDGER_EXTRA_SOURCES`: one entry per line, each `owner/repo:workflow.yml@branch`
+  (for example `example-org/private-repo:publish-image.yml@main`), naming a repository other
+  than this one. Only runs of that workflow on that branch of that repository can explain an
+  entry: runs on any other branch, runs whose head repository is another (a fork), and
+  `pull_request` or `pull_request_target` runs are ignored, since a pull request's head branch
+  can carry the configured name. A run's head branch can also be a tag of the same name, so
+  only the ledger lines whose recorded `workflow` (`GITHUB_WORKFLOW_REF`) is
+  `owner/repo/.github/workflows/workflow.yml@refs/heads/branch` explain an entry or feed the
+  canary; a tag run of that name still keeps an entry pending while it runs.
 - `SIGNING_LEDGER_READ_TOKEN`: a fine-grained personal access token with read-only `Actions`
   permission (and the `Metadata` read it implies) on exactly those repositories. It is sent only
   to `api.github.com` for those repositories, never to this repository and never to an
@@ -141,7 +144,8 @@ checkpoint artifact never name the source: it is called `external source #N`, it
 ledger lines. The checkpoint keys its runs by a hash of the source and run ID, not by the run
 ID. Reordering the list renumbers the sources in later messages.
 
-A malformed entry, a list with no `SIGNING_LEDGER_READ_TOKEN`, or a token that is rejected or
+A malformed entry, an entry naming this repository, a secret with no entry, a list with no
+`SIGNING_LEDGER_READ_TOKEN`, or a token that is rejected or
 cannot read a source's runs or ledgers fails the run (issue and Discord post), the same as an
 unreachable log: an external source is never skipped, so its entries are neither left
 unexplained nor explained without a ledger. The error names the entry number or the source

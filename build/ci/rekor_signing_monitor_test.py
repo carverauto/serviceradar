@@ -944,25 +944,29 @@ class MonitorTest(unittest.TestCase):
 
     def test_an_external_sources_ledger_explains_only_runs_on_its_configured_branch(self):
         entry = self.world.add_entry(b"signed by an external source")
-        sign = [{"event": "sign", "payload_sha256": entry["payload_sha256"]}]
         checkpoint = self.state.read_bytes()
         ended = NOW - timedelta(hours=2)
-        for run_id, branch, end, event, head_repository, status in [
-                (4242424201, "main", ended, "push", EXTERNAL_REPOSITORY, "explained"),
-                (4242424202, "main", None, "push", EXTERNAL_REPOSITORY, "pending"),
-                (4242424203, "feature", ended, "push", EXTERNAL_REPOSITORY, "reported"),
-                (4242424204, "feature", None, "push", EXTERNAL_REPOSITORY, "reported"),
+        for run_id, ref, end, event, head_repository, status in [
+                (4242424201, "refs/heads/main", ended, "push", EXTERNAL_REPOSITORY, "explained"),
+                (4242424202, "refs/heads/main", None, "push", EXTERNAL_REPOSITORY, "pending"),
+                (4242424203, "refs/heads/feature", ended, "push", EXTERNAL_REPOSITORY, "reported"),
+                (4242424204, "refs/heads/feature", None, "push", EXTERNAL_REPOSITORY, "reported"),
+                # A tag push reports the tag as its head branch; only the ledger's ref tells them apart.
+                (4242424209, "refs/tags/main", ended, "push", EXTERNAL_REPOSITORY, "reported"),
                 # GitHub names repositories case-insensitively.
-                (4242424205, "main", ended, "workflow_dispatch", EXTERNAL_REPOSITORY.upper(), "explained"),
+                (4242424205, "refs/heads/main", ended, "workflow_dispatch", EXTERNAL_REPOSITORY.upper(), "explained"),
                 # A pull request's head branch can be called main, from a fork or the repository itself.
-                (4242424206, "main", ended, "pull_request", "example-fork/signer-fork", "reported"),
-                (4242424207, "main", ended, "pull_request", EXTERNAL_REPOSITORY, "reported"),
-                (4242424208, "main", ended, "pull_request_target", EXTERNAL_REPOSITORY, "reported")]:
-            with self.subTest(branch=branch, ended=end is not None, event=event, head_repository=head_repository):
+                (4242424206, "refs/heads/main", ended, "pull_request", "example-fork/signer-fork", "reported"),
+                (4242424207, "refs/heads/main", ended, "pull_request", EXTERNAL_REPOSITORY, "reported"),
+                (4242424208, "refs/heads/main", ended, "pull_request_target", EXTERNAL_REPOSITORY, "reported")]:
+            with self.subTest(ref=ref, ended=end is not None, event=event, head_repository=head_repository):
                 self.state.write_bytes(checkpoint)
                 self.world.external_runs.clear()
+                # The ledger records GITHUB_WORKFLOW_REF, which carries the run's full ref.
+                sign = [{"event": "sign", "payload_sha256": entry["payload_sha256"],
+                         "workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/{EXTERNAL_WORKFLOW}@{ref}"}]
                 self.world.add_run(EXTERNAL_WORKFLOW, run_id, NOW - timedelta(hours=4), end, sign,
-                                   ref=f"refs/heads/{branch}", repository=EXTERNAL_REPOSITORY, event=event,
+                                   ref=ref, repository=EXTERNAL_REPOSITORY, event=event,
                                    head_repository=head_repository)
                 self.assertEqual(self.run_with_external_source(), 0)
                 state = json.loads(self.state.read_text())
@@ -989,8 +993,22 @@ class MonitorTest(unittest.TestCase):
                 ("rejected token", EXTERNAL_SOURCES, "synthetic-revoked-token", True, "HTTP 401"),
                 ("token without access", EXTERNAL_SOURCES, READ_TOKEN, False, "HTTP 404"),
                 ("no branch", f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}", READ_TOKEN, True, "entry 1 is not"),
-                ("second entry malformed", f"{EXTERNAL_SOURCES},\n{EXTERNAL_REPOSITORY}@main", READ_TOKEN, True,
-                 "entry 2 is not")]:
+                ("second entry malformed", f"{EXTERNAL_SOURCES}\n{EXTERNAL_REPOSITORY}@main", READ_TOKEN, True,
+                 "entry 2 is not"),
+                ("comma-separated entries", f"{EXTERNAL_SOURCES},{EXTERNAL_REPOSITORY}:other.yml@main", READ_TOKEN,
+                 True, "entry 1 is not"),
+                ("no entries", " \n \n", READ_TOKEN, True, "lists no entry"),
+                ("no entries and no token", "\n", "", True, "lists no entry"),
+                ("empty branch component", f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}@main//release", READ_TOKEN,
+                 True, "entry 1 is not"),
+                ("hidden branch component", f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}@main/.hidden", READ_TOKEN,
+                 True, "entry 1 is not"),
+                ("branch ending in a dot", f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}@main.", READ_TOKEN, True,
+                 "entry 1 is not"),
+                ("lock branch component", f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}@x.lock/main", READ_TOKEN, True,
+                 "entry 1 is not"),
+                ("this repository", f"{EXTERNAL_SOURCES}\n{REPOSITORY.upper()}:release.yml@staging", READ_TOKEN, True,
+                 "entry 2 names this repository")]:
             with self.subTest(case):
                 self.world.external_access = access
                 self.assertEqual(self.run_with_external_source(sources=sources, token=token), 1)
@@ -1010,7 +1028,8 @@ class MonitorTest(unittest.TestCase):
                  "workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/{EXTERNAL_WORKFLOW}@refs/heads/main",
                  "run_id": "4242424242"},
                 self.canary_line(99, NOW - timedelta(hours=5))
-                | {"subject": "registry.example/quokka-private-signer/image@sha256:" + "d" * 64}],
+                | {"subject": "registry.example/quokka-private-signer/image@sha256:" + "d" * 64,
+                   "workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/{EXTERNAL_WORKFLOW}@refs/heads/main"}],
                 ref="refs/heads/main", repository=EXTERNAL_REPOSITORY)
             self.assertEqual(self.run_with_external_source(), 0)
             self.world.failing_paths = {

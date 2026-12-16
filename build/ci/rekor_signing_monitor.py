@@ -443,26 +443,40 @@ class ExternalSource:
         return self.guarded(collect, "listing its signing runs")
 
     def ledger_lines(self, run_id):
-        return self.guarded(lambda: self.github.ledger_lines(run_id), "reading a signing ledger")
+        """Only lines the run wrote on the configured branch: a run's head branch can name a tag,
+        while the workflow ref the ledger records says refs/heads/ or refs/tags/."""
+        expected = f"{self.repository}/.github/workflows/{self.workflow}@refs/heads/{self.branch}".lower()
+        lines = self.guarded(lambda: self.github.ledger_lines(run_id), "reading a signing ledger")
+        return [line for line in lines if str(line.get("workflow") or "").lower() == expected]
+
+
+def valid_branch(branch):
+    """A branch name git check-ref-format accepts, within the characters EXTRA_SOURCE allows."""
+    return (".." not in branch and not branch.endswith(".")
+            and all(part and not part.startswith(".") and not part.endswith(".lock")
+                    for part in branch.split("/")))
 
 
 def external_sources(environ, http_factory, api):
     """The configured external signing sources; a malformed list or a missing token is a failure."""
     text = environ.get(EXTRA_SOURCES_ENV, "")
-    items = [item.strip() for item in re.split(r"[,\n]", text)]
+    own = environ.get("GITHUB_REPOSITORY", "").lower()
     sources, seen = [], {}
-    for number, item in enumerate((item for item in items if item), start=1):
+    for number, item in enumerate((line.strip() for line in text.split("\n") if line.strip()), start=1):
         match = EXTRA_SOURCE.fullmatch(item)
         repository = match and match["repository"]
-        if (not match or repository.split("/")[1] in (".", "..") or ".." in match["branch"]
-                or match["branch"].endswith(("/", ".lock"))):
+        if not match or repository.split("/")[1] in (".", "..") or not valid_branch(match["branch"]):
             # Never echo the entry: it names what the secret keeps private.
             raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} is not owner/repo:workflow.yml@branch")
+        if repository.lower() == own:
+            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} names this repository, read with github.token")
         if item in seen:
             raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} repeats entry {seen[item]}")
         seen[item] = number
         sources.append((number, repository, match["workflow"], match["branch"]))
     if not sources:
+        if text:
+            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} is set but lists no entry")
         return []
     token = environ.get(READ_TOKEN_ENV, "")
     if not token:
