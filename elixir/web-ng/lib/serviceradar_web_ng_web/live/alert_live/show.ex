@@ -9,6 +9,8 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   alias ServiceRadarWebNG.AlertActions
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.AnomalySeriesKey
+  alias ServiceRadarWebNGWeb.Observability.AnomalyChart
+  alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
@@ -52,6 +54,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   @impl true
   def handle_params(%{"alert_id" => alert_id}, uri, socket) do
     {alert, error} = load_alert(alert_id, socket.assigns.current_scope, connected?(socket))
+    chart = alert_chart_context(alert)
     stream_query = stream_query_for_alert(alert)
     detail_query = detail_query_for_alert(alert_id)
 
@@ -62,6 +65,8 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
      socket
      |> assign(:alert_id, alert_id)
      |> assign(:alert, alert)
+     |> assign(:chart_context, chart)
+     |> AnomalyChart.assign_chart(chart, srql_module())
      |> assign(:error, error)
      |> assign(:stream_entries, stream)
      |> assign(:stream_query, stream_query)
@@ -293,6 +298,13 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
 
             <div class="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-3 py-5 sm:px-5">
               <.alert_message_hero alert={@alert} />
+              <AnomalyChart.chart
+                :if={@chart_context}
+                ctx={@chart_context}
+                measurement={@measurement}
+                timezone={@current_scope.user.timezone}
+                source={:alert}
+              />
               <.stateful_incident_summary
                 :if={stateful_incident?(@alert)}
                 alert={@alert}
@@ -1832,6 +1844,29 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   end
 
   defp series_key(_), do: nil
+
+  defp alert_chart_context(alert) do
+    with key when is_binary(key) <- series_key(alert),
+         %{} = decoded <- AnomalySeriesKey.decode(key),
+         {:ok, time} <- parse_alert_datetime(alert["triggered_at"] || alert["timestamp"]) do
+      series = finding_series(alert)
+      group = incident_group_values(alert)
+      device = first_present_text([alert["device_uid"], group["device"], series.identity])
+
+      AnomalyMetricQueries.alert_context(decoded, %{
+        device_uid: device,
+        metric_name: series.metric,
+        series_key: key,
+        event_time: time,
+        source_time: parsed_time_value(alert["event_time"] || get_in(alert, ["metadata", "event_time"])),
+        event_id: alert["event_id"] || get_in(alert, ["metadata", "event_id"]),
+        reporting_agent: alert["agent_uid"],
+        severity: alert["severity"]
+      })
+    else
+      _ -> nil
+    end
+  end
 
   defp finding_series(alert) do
     key = series_key(alert)

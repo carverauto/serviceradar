@@ -1216,18 +1216,18 @@
     "reason": "UTC wall-clock literal bounding a StarRocks DATETIME column in warehouse MTR SQL; never displayed"
   },
   {
-    "path": "lib/serviceradar_web_ng_web/live/event_live/show.ex",
+    "path": "lib/serviceradar_web_ng_web/observability/anomaly_metric_queries.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
-    "fingerprint": "ea91fefd06062a9629fb8831133e4267317847e3fa4999f6cc5b106c635fae62",
+    "fingerprint": "d331ea08b469d2900b96ade47a008f0afc173ada1f448358345b23d3e4fc3a7a",
     "classification": "canonical_machine",
     "reason": null
   },
   {
-    "path": "lib/serviceradar_web_ng_web/live/event_live/show.ex",
+    "path": "lib/serviceradar_web_ng_web/observability/anomaly_metric_queries.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 2,
-    "fingerprint": "ba550ed2a9be0cd419a714f1b744367e5e94cfd93b24e265ec8fecfdeab07667",
+    "fingerprint": "da1ddec9368e12d7f3d976df5cc3a36ebed872d9f0f2cdad917b68ab48d4fa83",
     "classification": "canonical_machine",
     "reason": null
   },

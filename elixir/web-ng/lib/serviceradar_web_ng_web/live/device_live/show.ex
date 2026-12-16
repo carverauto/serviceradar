@@ -32,8 +32,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.VirtualizationData
-  alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.MetricWindowComponents
+  alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
   require Logger

@@ -3,7 +3,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadarWebNGWeb.AnomalySeriesKey
-  alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
+  alias ServiceRadarWebNGWeb.Observability.AnomalyChart
+  alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
 
   @detail_chart_focus_side_seconds 2 * 60 * 60
 
@@ -797,17 +798,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
               </span>
             </div>
             <%= for {panel, idx} <- Enum.with_index(section.panels) do %>
-              <.live_component
-                module={panel.plugin}
+              <AnomalyChart.panel
+                panel={panel}
                 id={"anomaly-capacity-detail-#{section.key}-#{if section[:opening_detail], do: "opening-"}#{panel.id}-#{idx}"}
                 title={Map.get(panel, :title) || section.title}
-                panel_assigns={
-                  detail_panel_assigns(
-                    panel,
-                    detail_chart_focus(section[:opening_detail] || @detail),
-                    @timezone
-                  )
-                }
+                focus={detail_chart_focus(section[:opening_detail] || @detail)}
+                timezone={@timezone}
               />
             <% end %>
           </div>
@@ -1329,35 +1325,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
       true ->
         nil
     end
-  end
-
-  defp detail_panel_assigns(panel, chart_focus, timezone) do
-    panel.assigns
-    |> Map.put(:compact, true)
-    |> Map.put(:timezone, timezone)
-    |> maybe_put_detail_chart_focus(chart_focus)
-  end
-
-  defp maybe_put_detail_chart_focus(assigns, nil), do: assigns
-
-  defp maybe_put_detail_chart_focus(assigns, focus) do
-    assigns
-    |> Map.put(:chart_focus, focus)
-    |> append_panel_list(:annotations, Map.get(focus, :annotations, []))
-    |> append_panel_list(:reference_lines, Map.get(focus, :reference_lines, []))
-    |> append_panel_list(:chart_overlays, Map.get(focus, :chart_overlays, []))
-  end
-
-  defp append_panel_list(assigns, _key, []), do: assigns
-
-  defp append_panel_list(assigns, key, items) do
-    existing =
-      case Map.get(assigns, key) do
-        list when is_list(list) -> list
-        _ -> []
-      end
-
-    Map.put(assigns, key, existing ++ items)
   end
 
   defp detail_chart_focus(%{kind: "anomaly", transitions: [], row: %{"episode_uid" => _}} = detail) do
@@ -2046,10 +2013,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     ])
   end
 
+  @doc false
+  def series_tag(row, key), do: source_identity_tag(row, key) || decoded_series_tag(row, key)
+
   defp series_resource_label(row) do
-    mount_point = source_identity_tag(row, "mount_point") || decoded_series_tag(row, "mount_point")
-    core_id = source_identity_tag(row, "core_id") || decoded_series_tag(row, "core_id")
-    label = source_identity_tag(row, "label") || decoded_series_tag(row, "label")
+    mount_point = series_tag(row, "mount_point")
+    core_id = series_tag(row, "core_id")
+    label = series_tag(row, "label")
 
     cond do
       present?(mount_point) ->

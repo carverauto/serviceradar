@@ -25,7 +25,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetricsTest do
     end
   end
 
-  test "CPU section renders overall utilization plus top-core drilldown" do
+  defp cpu_section do
     previous_responder = Application.get_env(:serviceradar_web_ng, :sysmon_metrics_test_responder)
     now = DateTime.truncate(DateTime.utc_now(), :second)
     older = DateTime.shift(now, minute: -5)
@@ -111,6 +111,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetricsTest do
         thresholds: %{"cpu_warning" => "80", "cpu_critical" => "95"}
       )
 
+    cpu
+  end
+
+  test "CPU section renders overall utilization plus top-core drilldown" do
+    cpu = cpu_section()
     assert cpu.key == "cpu"
     assert cpu.subtitle == "last 24h · 5m buckets · overall + top 6 of 8 cores by max"
     assert cpu.query =~ "agg:avg"
@@ -472,6 +477,33 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetricsTest do
 
     unix_list = Enum.map(sparkline, fn {dt, _} -> DateTime.to_unix(dt, :millisecond) end)
     assert unix_list == Enum.sort(unix_list)
+  end
+
+  test "core markers stay on the matching chart and host markers stay on the overview" do
+    cpu = cpu_section()
+
+    row = %{
+      "time" => "2025-02-04T12:00:00Z",
+      "metric_name" => "cpu.usage_percent",
+      "message" => "breach confirmed after 3/3 consecutive anomalous slots",
+      "anomaly_disposition" => %{"action" => "escalate"}
+    }
+
+    key =
+      "v2:tag_#{Base.encode16("core_id")}=#{Base.encode16("4")}:tag_#{Base.encode16("label")}=#{Base.encode16("CPU4")}"
+
+    rows = [
+      row,
+      Map.put(row, "series_key", key),
+      Map.put(row, "series_key", "sysmon.cpu:host:CPU1"),
+      Map.put(row, "source_identity", %{"tags" => %{"core_id" => 0}}),
+      Map.put(row, "source_identity", %{"tags" => %{"core_id" => 99}})
+    ]
+
+    [%{panels: [overall, cores]}] = SysmonMetrics.annotate_metric_sections([cpu], %{anomaly_rows: rows})
+    assert [%{series: nil}] = overall.assigns.annotations
+    assert Enum.sort(Enum.map(cores.assigns.annotations, & &1.series)) == ~w(0 1 4)
+    assert Enum.all?(cores.assigns.annotations, &(&1.label == "3 readings in a row were outside the expected range."))
   end
 
   test "anomaly annotations prefer the edge episode peak time over the emitted finding time" do
