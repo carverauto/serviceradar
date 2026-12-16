@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
       response = json_response(conn, 200)
 
       assert get_resp_header(conn, "etag") == [Catalog.etag()]
-      assert get_resp_header(conn, "cache-control") == ["private, max-age=300, must-revalidate"]
+      assert get_resp_header(conn, "cache-control") == ["private, no-cache"]
       assert is_map(response["entities"])
       assert is_map(response["entities"]["devices"])
       assert "hostname" in response["entities"]["devices"]["fields"]["filter"]
@@ -120,7 +120,7 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
 
       assert response(conn, 304) == ""
       assert get_resp_header(conn, "etag") == [etag]
-      assert get_resp_header(conn, "cache-control") == ["private, max-age=300, must-revalidate"]
+      assert get_resp_header(conn, "cache-control") == ["private, no-cache"]
     end
 
     test "rejects unauthenticated requests", %{conn: conn} do

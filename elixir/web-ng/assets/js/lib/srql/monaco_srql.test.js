@@ -109,3 +109,19 @@ describe("srqlCompletionItems", () => {
     expect(byLabel(items, "devices").insert).toBe("devices")
   })
 })
+
+test("scoped entities offer only declared filters and controls", () => {
+  const cases = {
+    fields: {filter: ["case_id", "history", "revision"]},
+    enums: {history: ["true"]},
+    control_tokens: ["limit:", "time:"],
+    operators: [":"],
+    result_fields: ["case_id", "revision", "sources", "title"],
+  }
+  const scoped = {...catalog, entities: {...catalog.entities, cases}}
+  const complete = linePrefix => labels(srqlCompletionItems({catalog: scoped, linePrefix}))
+  expect(complete("in:cases ").sort()).toEqual(["case_id", "history", "limit:", "revision", "time:"])
+  expect(complete("in:cases history:")).toContain("true")
+  expect(complete("in:cases history:")).not.toContain("!=")
+  expect(complete("in:devices ")).toContain("sort:")
+})

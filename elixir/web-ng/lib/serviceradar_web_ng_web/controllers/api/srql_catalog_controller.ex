@@ -14,7 +14,7 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogController do
 
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
-  @cache_control "private, max-age=300, must-revalidate"
+  @cache_control "private, no-cache"
 
   def show(conn, _params) do
     catalog = ServiceRadarWebNG.Api.Access.srql_catalog(conn.assigns[:current_scope])

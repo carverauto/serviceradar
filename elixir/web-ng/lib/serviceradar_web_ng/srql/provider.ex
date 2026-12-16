@@ -24,6 +24,21 @@ defmodule ServiceRadarWebNG.SRQL.Provider do
   @salt "srql-provider-v1"
   @ttl 300
 
+  @doc "Return only validated declarations visible to this caller. Reads reauthorize independently."
+  def discover(%Scope{} = scope) do
+    allowed = Enum.filter(~w(cases recommendations), &(EntityAccess.authorize("in:" <> &1, scope) == :ok))
+
+    with [_ | _] <- allowed,
+         {:ok, adapter} <- configured_adapter(),
+         {:ok, declarations} <- capabilities(adapter, scope) do
+      Map.take(declarations, allowed)
+    else
+      _ -> %{}
+    end
+  end
+
+  def discover(_), do: %{}
+
   def execute(plan, scope) do
     with {:ok, adapter, fields} <- prepare(plan, scope),
          binding = binding_digest(plan, scope, adapter, fields),

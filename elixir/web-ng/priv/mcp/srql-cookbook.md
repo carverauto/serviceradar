@@ -510,3 +510,16 @@ for bounded topology reasoning, split between Dgraph and Horizon:
   egress ASNs (otherwise `seed_outside_egress_scope`):
   - `mode: "shared_fate_spofs"`, `min_targets: 2`, `limit: 20`
   - `mode: "customer_cone"`, `seed: "64512"`, `max_hops: 4`
+
+## Optional case and recommendation reads
+
+Check the scoped catalog for each entity, field and mode before using these
+examples. A cases grant alone does not make recommendations available.
+
+- Latest case by identifier `in:cases case_id:example-42`
+- Retained revisions `in:cases case_id:example-42 history:true time:last_7d`
+- One recommendation revision `in:recommendations case_id:example-42 id:example-9 history:true revision:2 time:last_7d`
+- Latest recommendations `in:recommendations confidence:>=0.8 limit:10`
+- Latest counts `in:cases stats:"count() as n by status"`
+
+An empty page does not establish why a record is absent.

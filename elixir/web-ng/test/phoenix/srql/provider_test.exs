@@ -4,9 +4,11 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Mcp.Runner
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.Provider.Schema
+  alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   @moduletag :db_free
   @scope %Scope{user: %{id: "principal-a"}, permissions: MapSet.new(["observability.cases.view"])}
@@ -43,6 +45,52 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
         {:ok, original} -> Application.put_env(:serviceradar_web_ng, :srql_provider, original)
       end
     end)
+  end
+
+  test "MCP catalog intersects grants with declarations without caching caller metadata" do
+    caps =
+      put_in(@caps, ["entities", "recommendations"], %{
+        "fields" => @required ++ ~w(action confidence sources reasons),
+        "history" => false
+      })
+
+    Process.put(:capabilities, {:ok, caps})
+    context = %{context: %{scope: @scope}}
+    assert {:ok, catalog} = Runner.get_srql_catalog(%{arguments: %{entity: "cases"}}, context)
+    assert %{"cases" => cases} = catalog["entities"]
+    assert cases["fields"]["filter"] == ~w(case_id history id revision)
+    assert cases["enums"] == %{"history" => ["true"]}
+    assert cases["control_tokens"] == ~w(time: limit:)
+    assert cases["result_fields"] == @required
+    assert {:error, _} = Runner.get_srql_catalog(%{arguments: %{entity: "recommendations"}}, context)
+
+    scope = %{@scope | permissions: MapSet.new(["observability.recommendations.view"])}
+    other = Catalog.for_scope(scope)
+    refute other["entities"]["cases"]
+    rec = other["entities"]["recommendations"]
+    assert rec["fields"]["filter"] == ~w(action case_id confidence id source_id source_kind)
+    assert rec["history"] == false
+    assert rec["count_by"] == ["action"]
+    assert "reasons" in rec["result_fields"]
+    refute other["version"] == catalog["version"]
+    refute Catalog.structured()["entities"]["cases"]
+    refute Catalog.structured()["entities"]["recommendations"]
+    refute_received {:read, _, _}
+  end
+
+  test "discovery fails closed for absent rights, disabled and invalid adapters" do
+    assert Catalog.provider_entities(nil) == []
+    assert Catalog.provider_entities(%{@scope | permissions: MapSet.new()}) == []
+    refute_received {:capabilities, _}
+
+    for reply <- [{:error, :unavailable}, {:error, :forbidden}, {:ok, %{@caps | "version" => 2}}] do
+      Process.put(:capabilities, reply)
+      assert Catalog.provider_entities(@scope) == []
+      assert_received {:capabilities, @scope}
+    end
+
+    Application.delete_env(:serviceradar_web_ng, :srql_provider)
+    assert Catalog.provider_entities(@scope) == []
   end
 
   test "unscoped and unrelated callers cannot discover whether an adapter is installed" do
