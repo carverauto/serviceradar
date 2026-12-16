@@ -380,27 +380,6 @@ async fn comprehensive_queries_match_fixtures() {
             })),
         },
         TestCase {
-            query: r#"in:endpoint_vulnerability_assessments cpe:"%nginx:1.24.0%""#,
-            expected_count: 1,
-            validator: Some(Box::new(|body| {
-                assert_eq!(body["results"][0]["device_uid"], "device-alpha");
-            })),
-        },
-        TestCase {
-            // The candidate has two children: a CPE/openssl row and a PURL/curl row.
-            // Predicates must never be satisfied by different child rows.
-            query: "in:endpoint_vulnerability_assessments coordinate_type:cpe coordinate_value:%curl%",
-            expected_count: 0,
-            validator: None,
-        },
-        TestCase {
-            query: "in:endpoint_vulnerability_assessments coordinate_type:cpe coordinate_value:%openssl%",
-            expected_count: 1,
-            validator: Some(Box::new(|body| {
-                assert_eq!(body["results"][0]["device_uid"], "device-gamma");
-            })),
-        },
-        TestCase {
             query: "in:endpoint_vulnerability_assessments authority_generation:7",
             expected_count: 1,
             validator: Some(Box::new(|body| {

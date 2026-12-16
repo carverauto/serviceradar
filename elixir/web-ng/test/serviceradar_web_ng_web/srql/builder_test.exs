@@ -521,7 +521,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
 
   @assessment_alias_families [
     {"endpoint_vulnerability_assessments", "Vulnerability Assessments",
-     ~w(endpoint_vulnerability_assessments endpoint_vulnerability_assessment package_vulnerabilities endpoint_vulnerability_matches vulnerability_matches cve_matches advisory_matches)}
+     ~w(endpoint_vulnerability_assessments endpoint_vulnerability_assessment package_vulnerabilities vulnerability_matches cve_matches advisory_matches)}
   ]
 
   test "every assessment entity alias parses and rebuilds with its canonical catalog entry" do
@@ -564,7 +564,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     package_ref = "62508706-cf2f-4ca5-8446-b18b2b96e3a5"
 
     query =
-      "in:endpoint_vulnerability_matches package_name:%curl% assessment:confirmed " <>
+      "in:vulnerability_matches package_name:%curl% assessment:confirmed " <>
         "endpoint_package_ref:#{package_ref} limit:25"
 
     assert {:ok, parsed} = Builder.parse(query)
@@ -657,7 +657,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     refute negative_query =~ "%#{package_ref}%"
 
     assert {:ok, parsed} =
-             Builder.parse("in:endpoint_vulnerability_matches scan_ref:%#{package_ref}% limit:25")
+             Builder.parse("in:vulnerability_matches scan_ref:%#{package_ref}% limit:25")
 
     assert [%{"field" => "scan_ref", "op" => "equals", "value" => ^package_ref}] =
              parsed["filters"]
@@ -678,7 +678,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     assert Catalog.default_filter_op(entity, "authority_as_of") == "equals"
 
     query =
-      "in:endpoint_vulnerability_matches authority_generation:>=7 " <>
+      "in:vulnerability_matches authority_generation:>=7 " <>
         "authority_as_of:<2026-09-02T12:30:00Z limit:25"
 
     assert {:ok, parsed} = Builder.parse(query)
@@ -707,7 +707,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     assessments = Catalog.entity("endpoint_vulnerability_assessments")
 
     for field <-
-          ~w(id inventory_package_ref scan_ref namespace release distro name package_version version purl purl_canonical cpes) do
+          ~w(id inventory_package_ref scan_ref namespace release distro name package_version version purl purl_canonical) do
       assert field in assessments.filter_fields, field
     end
   end

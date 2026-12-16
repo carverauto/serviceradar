@@ -32,7 +32,7 @@ mod downsample;
 mod endpoint_inventory_scans;
 mod endpoint_package_catalog;
 mod endpoint_packages;
-mod endpoint_vulnerability_matches;
+mod endpoint_vulnerability_assessments;
 mod events;
 mod field_survey;
 mod fleet;

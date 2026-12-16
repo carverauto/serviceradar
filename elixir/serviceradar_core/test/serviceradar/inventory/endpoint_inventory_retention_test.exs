@@ -177,74 +177,36 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetentionTest do
     assert package_exists?("paged-d-1-#{unique}")
   end
 
-  test "deletes vulnerability records resolved before the retention period" do
+  test "deletes vulnerability assessments resolved before the retention period" do
     device_uid = "sr:vulnerability-retention-#{System.unique_integer([:positive])}"
-
-    _old_match = insert_match!(device_uid, "resolved", -45)
-    cited_match = insert_match!(device_uid, "resolved", -45)
-    recent_match = insert_match!(device_uid, "resolved", -5)
-    active_match = insert_match!(device_uid, "active", nil)
 
     _old = insert_assessment!(device_uid, "resolved", -45)
     recent = insert_assessment!(device_uid, "resolved", -5)
-    active = insert_assessment!(device_uid, "active", nil, supporting_match_ids: [cited_match])
-
+    active = insert_assessment!(device_uid, "active", nil)
     unpublished = insert_assessment!(device_uid, "resolved", -45, queued: true)
 
-    assert {:ok, %{assessments: _, matches: _}} =
+    assert {:ok, _deleted} =
              EndpointInventoryRetention.prune_resolved_vulnerabilities(retention_days: 30)
-
-    assert remaining("endpoint_vulnerability_matches", device_uid) ==
-             Enum.sort([cited_match, recent_match, active_match])
 
     assert remaining("endpoint_vulnerability_assessments", device_uid) ==
              Enum.sort([recent, active, unpublished])
   end
 
-  test "deletes resolved vulnerability records in batches up to the run cap" do
+  test "deletes resolved vulnerability assessments in batches up to the run cap" do
     device_uid = "sr:vulnerability-retention-cap-#{System.unique_integer([:positive])}"
 
-    Repo.delete_all(from(m in "endpoint_vulnerability_matches", where: m.status == "resolved"),
+    Repo.delete_all(
+      from(a in "endpoint_vulnerability_assessments", where: a.status == "resolved"),
       prefix: "platform"
     )
 
-    for _ <- 1..5, do: insert_match!(device_uid, "resolved", -45)
+    for _ <- 1..5, do: insert_assessment!(device_uid, "resolved", -45)
 
     opts = [retention_days: 30, batch_size: 2, max_rows: 3]
 
-    assert {:ok, %{matches: 3}} = EndpointInventoryRetention.prune_resolved_vulnerabilities(opts)
-    assert {:ok, %{matches: 2}} = EndpointInventoryRetention.prune_resolved_vulnerabilities(opts)
-    assert remaining("endpoint_vulnerability_matches", device_uid) == []
-  end
-
-  defp insert_match!(device_uid, status, resolved_days) do
-    id = Ecto.UUID.bingenerate()
-    seen_at = DateTime.shift(DateTime.utc_now(), day: -60)
-
-    Repo.insert_all(
-      "endpoint_vulnerability_matches",
-      [
-        %{
-          id: id,
-          device_uid: device_uid,
-          endpoint_package_ref: insert_catalog_package!(id),
-          advisory_ref: Ecto.UUID.bingenerate(),
-          provider: "nvd",
-          feed_key: "retention-fixture",
-          advisory_id: "CVE-2099-0001",
-          cve_id: "CVE-2099-0001",
-          coordinate_type: "cpe",
-          coordinate_value: "cpe:2.3:a:fixture:fixture:1:*:*:*:*:*:*:*",
-          status: status,
-          first_seen_at: seen_at,
-          last_seen_at: seen_at,
-          resolved_at: resolved_at(resolved_days)
-        }
-      ],
-      prefix: "platform"
-    )
-
-    id
+    assert {:ok, 3} = EndpointInventoryRetention.prune_resolved_vulnerabilities(opts)
+    assert {:ok, 2} = EndpointInventoryRetention.prune_resolved_vulnerabilities(opts)
+    assert remaining("endpoint_vulnerability_assessments", device_uid) == []
   end
 
   # Writing an assessment queues its finding; unless `queued:` is set, the

@@ -3,7 +3,7 @@ use super::{
     build_query_plan, camera_sources, capacity_forecasts, composite_results,
     dashboard_service_views, dashboards, declarative_check_results, device_availability_history,
     device_graph, device_sweep_overlap, devices, downsample, endpoint_inventory_scans,
-    endpoint_package_catalog, endpoint_packages, endpoint_vulnerability_matches, events,
+    endpoint_package_catalog, endpoint_packages, endpoint_vulnerability_assessments, events,
     field_survey, gateways, graph_dql, identity, interfaces, is_exhaustive_profile_query, logs,
     mtr_hops, mtr_traces, otel_metric_points, otel_metrics, otel_services, public_endpoints,
     rum_beacons, security_events, services, source_fact_disagreements, starrocks, sweep_coverage,
@@ -181,7 +181,7 @@ pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<Tr
             Entity::SweepCoverage => sweep_coverage::to_sql_and_params(&plan)?,
             Entity::DeviceSweepOverlap => device_sweep_overlap::to_sql_and_params(&plan)?,
             Entity::EndpointVulnerabilityAssessments => {
-                endpoint_vulnerability_matches::to_sql_and_params(&plan)?
+                endpoint_vulnerability_assessments::to_sql_and_params(&plan)?
             }
         }
     };
