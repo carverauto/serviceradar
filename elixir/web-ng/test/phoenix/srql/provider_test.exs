@@ -78,6 +78,29 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
     refute_received {:read, _, _}
   end
 
+  test "browser catalog response is private and only includes the granted provider entity" do
+    Process.put(:capabilities, {:ok, @caps})
+
+    conn = catalog_conn() |> ServiceRadarWebNGWeb.Api.SrqlCatalogController.show(%{})
+    assert Plug.Conn.get_resp_header(conn, "cache-control") == ["private, no-cache"]
+    assert [etag] = Plug.Conn.get_resp_header(conn, "etag")
+
+    body = Jason.decode!(conn.resp_body)
+    assert body["entities"]["cases"]["fields"]["filter"] == ~w(case_id history id revision)
+    refute Map.has_key?(body["entities"], "recommendations")
+    assert "updated_at" in body["entities"]["cases"]["result_fields"]
+    refute "updated_at" in body["entities"]["cases"]["fields"]["filter"]
+
+    stale =
+      catalog_conn()
+      |> Plug.Conn.put_req_header("if-none-match", etag)
+      |> ServiceRadarWebNGWeb.Api.SrqlCatalogController.show(%{})
+
+    assert stale.status == 304
+    assert Plug.Conn.get_resp_header(stale, "cache-control") == ["private, no-cache"]
+    refute_received {:read, _, _}
+  end
+
   test "discovery fails closed for absent rights, disabled and invalid adapters" do
     assert Catalog.provider_entities(nil) == []
     assert Catalog.provider_entities(%{@scope | permissions: MapSet.new()}) == []
@@ -91,6 +114,12 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
 
     Application.delete_env(:serviceradar_web_ng, :srql_provider)
     assert Catalog.provider_entities(@scope) == []
+  end
+
+  defp catalog_conn do
+    :get
+    |> Plug.Test.conn("/api/srql/catalog")
+    |> Plug.Conn.assign(:current_scope, @scope)
   end
 
   test "unscoped and unrelated callers cannot discover whether an adapter is installed" do

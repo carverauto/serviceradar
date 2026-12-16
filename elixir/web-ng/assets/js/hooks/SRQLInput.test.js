@@ -389,4 +389,32 @@ test("scoped status filter requires a declaration and sort is unavailable", () =
   cases.fields.filter.push("status")
   expect(hook.isUnknown(status)).toBe(false)
   expect(hook.sortableFieldsForEntity("cases")).toEqual([])
+
+  const confidenceQuery = "in:recommendations confidence:"
+  const confidenceHook = hookFor(tokenize(confidenceQuery, confidenceQuery.length), {value: confidenceQuery})
+  confidenceHook.catalog = {
+    ...catalog,
+    entities: {
+      recommendations: {
+        control_tokens: ["limit:", "time:"],
+        operators: [":"],
+        field_operators: {confidence: [":", ">", ">=", "<", "<="]},
+        fields: {filter: ["confidence"]},
+      },
+    },
+  }
+  expect(confidenceHook.state.slot).toBe("op")
+  expect(confidenceHook.operatorsFor(confidenceHook.state).sort()).toEqual([":", "<", "<=", ">", ">="])
+  confidenceHook.forceAllCandidates = true
+  expect(confidenceHook.buildCandidates(confidenceHook.state).map(item => item.value).sort()).toEqual([
+    ":",
+    "<",
+    "<=",
+    ">",
+    ">=",
+  ])
+  const equalityQuery = "in:recommendations case_id:"
+  const equalityHook = hookFor(tokenize(equalityQuery, equalityQuery.length), {value: equalityQuery})
+  equalityHook.catalog = confidenceHook.catalog
+  expect(equalityHook.operatorsFor(equalityHook.state)).toEqual([":"])
 })

@@ -5,6 +5,20 @@ Web-NG has no provider configured by default. The two permissions
 default roles. Grant each independently through a permission profile.
 Existing API and MCP access requirements still apply.
 
+## Discovery
+
+`GET /api/srql/catalog` and MCP `get_srql_catalog` include each of `cases`
+and `recommendations` only when the adapter returns a valid declaration for
+that entity and the caller holds its grant. Otherwise the entity is absent.
+These entries are not part of the static catalog, and a cases grant does not
+reveal recommendations.
+
+The catalog field lists are the predicates offered for that entity.
+`result_fields` lists declared output columns, including columns that are not
+filters. `history` is true only when the declaration offers retained revisions.
+Compact-editor and Monaco completions follow that catalog entry. A catalog hit
+does not authorize the read; each query checks the grant again.
+
 ## Deployment
 
 Only a trusted module included in the release can implement

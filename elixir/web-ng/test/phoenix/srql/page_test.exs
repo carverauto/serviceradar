@@ -403,6 +403,12 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
 
     assert Page.sanitize_query("in:devices metadata.proxmox_candidate:true include_inactive:true") ==
              "in:devices metadata.proxmox_candidate:true include_inactive:true"
+
+    # `id` and `status` are filters on other static entities. A device query must
+    # still lose them; the provider-entity bypass does not apply here.
+    assert Page.sanitize_query("in:devices id:example-9 status:open") == "in:devices"
+    assert Page.sanitize_query(~s(IN:devices id:example-9)) == "IN:devices"
+    assert Page.sanitize_query(~s(in:"devices" id:example-9)) == ~s(in:"devices")
   end
 
   test "sanitize_query keeps every predicate on optional provider entities" do
@@ -416,6 +422,14 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
           ~s(In:Cases status:open)
         ] do
       assert Page.sanitize_query(query) == query
+
+      socket =
+        %Socket{}
+        |> Page.init("devices", default_limit: 20)
+        |> Page.handle_event("srql_submit", %{"q" => query}, fallback_path: "/devices")
+
+      {_path, params} = redirected_query(socket)
+      assert params["q"] == query
     end
   end
 
