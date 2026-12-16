@@ -38,6 +38,10 @@ use tokens::{parse_value, split_token, tokenize, unquote};
 
 pub fn parse(input: &str) -> Result<QueryAst> {
     let mut entity = None;
+    // Keep legacy parsing on existing entities. Provider reads must reject
+    // ignored hints and repeated selectors before the AST loses that detail.
+    let mut provider = false;
+    let mut unsupported = false;
     let mut filters = Vec::new();
     let mut order = Vec::new();
     let mut limit = None;
@@ -56,9 +60,19 @@ pub fn parse(input: &str) -> Result<QueryAst> {
         let key = raw_key.trim().to_lowercase();
         let value = parse_value(raw_value);
 
+        unsupported |= match key.as_str() {
+            "in" => entity.is_some(),
+            "time" | "timeframe" => time_filter.is_some(),
+            "limit" => limit.is_some(),
+            "agg" | "series" | "value_field" | "value-field" | "other" | "window" | "bounded"
+            | "mode" | "sort" | "order" => true,
+            _ => false,
+        };
         match key.as_str() {
             "in" => {
-                entity = Some(parse_entity(value.as_scalar()?)?);
+                let parsed = parse_entity(value.as_scalar()?)?;
+                provider |= matches!(parsed, Entity::Cases | Entity::Recommendations);
+                entity = Some(parsed);
             }
             "limit" => {
                 let parsed = value
@@ -211,6 +225,11 @@ pub fn parse(input: &str) -> Result<QueryAst> {
         ServiceError::InvalidRequest("queries must include an in:<entity> token".into())
     })?;
 
+    if provider && unsupported {
+        return Err(ServiceError::InvalidRequest(
+            "ambiguous or unsupported provider clause".into(),
+        ));
+    }
     promote_entity_wildcards(&entity, &mut filters);
 
     let downsample = downsample_bucket_seconds.map(|bucket_seconds| DownsampleSpec {

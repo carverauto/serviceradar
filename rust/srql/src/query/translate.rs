@@ -19,6 +19,9 @@ use crate::{
 
 pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<TranslateResponse> {
     let ast = parser::parse(&request.query)?;
+    if matches!(ast.entity, Entity::Cases | Entity::Recommendations) {
+        return super::provider::translate(config, &request, ast);
+    }
     let plan = build_query_plan(config, &request, ast)?;
     let viz = viz::meta_for_plan(&plan);
     let read_model = super::fleet::is_entity(&plan.entity)
@@ -72,6 +75,7 @@ pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<Tr
     } else {
         match plan.entity {
             Entity::Agents => agents::to_sql_and_params(&plan)?,
+            Entity::Cases | Entity::Recommendations => unreachable!("scoped provider plan"),
             Entity::AddonFleet | Entity::PluginFleet => {
                 unreachable!("fleet plans dispatch before SQL")
             }

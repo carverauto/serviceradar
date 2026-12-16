@@ -161,6 +161,14 @@ async fn apply_statement_timeout(conn: &mut AsyncPgConnection, timeout: Duration
 }
 
 #[cfg(test)]
+pub(crate) fn lazy_test_pool(database_url: &str) -> PgPool {
+    let manager =
+        PgConnectionManager::new(database_url, None, None, None, None, Duration::from_secs(1))
+            .expect("test database URL should parse");
+    Pool::builder().max_size(1).build_unchecked(manager)
+}
+
+#[cfg(test)]
 mod parse_pg_config_tests {
     use super::*;
 

@@ -164,7 +164,7 @@ pub struct QueryResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TranslateResponse {
-    /// Executed through scoped Ash reads, never as SQL.
+    /// Executed by a scoped host read adapter, never as SQL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_model: Option<Value>,
     pub sql: String,
