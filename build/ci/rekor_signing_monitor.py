@@ -431,12 +431,19 @@ class ExternalSource:
         return "external-" + hashlib.sha256(f"{self.spec}\n{run_id}".encode()).hexdigest()[:32]
 
     def runs(self, since):
+        """Its runs on the configured branch. A running run has no ledger yet to show its ref, so it
+        keeps an entry pending only while the source has no tag of the branch's name."""
         def collect():
-            found = []
+            found, tagged = [], None
             for run in self.github.runs(self.workflow, since):
                 if not self.explains(run):
                     continue
                 started, ended = run_window(run)
+                if ended is None:
+                    if tagged is None:
+                        tagged = any(tag.get("name") == self.branch for tag in self.github.pages("tags"))
+                    if tagged:
+                        continue
                 found.append({"id": run["id"], "key": self.run_key(run["id"]), "label": self.label,
                               "external": True, "source": self, "started": started, "ended": ended})
             return found
@@ -445,9 +452,13 @@ class ExternalSource:
     def ledger_lines(self, run_id):
         """Only lines the run wrote on the configured branch: a run's head branch can name a tag,
         while the workflow ref the ledger records says refs/heads/ or refs/tags/."""
-        expected = f"{self.repository}/.github/workflows/{self.workflow}@refs/heads/{self.branch}".lower()
         lines = self.guarded(lambda: self.github.ledger_lines(run_id), "reading a signing ledger")
-        return [line for line in lines if str(line.get("workflow") or "").lower() == expected]
+        return [line for line in lines if self.on_branch(str(line.get("workflow") or ""))]
+
+    def on_branch(self, workflow_ref):
+        path, _, ref = workflow_ref.partition("@")
+        return (path.lower() == f"{self.repository}/.github/workflows/{self.workflow}".lower()
+                and ref == f"refs/heads/{self.branch}")
 
 
 def valid_branch(branch):

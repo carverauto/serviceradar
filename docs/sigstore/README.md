@@ -130,7 +130,9 @@ and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (
   can carry the configured name. A run's head branch can also be a tag of the same name, so
   only the ledger lines whose recorded `workflow` (`GITHUB_WORKFLOW_REF`) is
   `owner/repo/.github/workflows/workflow.yml@refs/heads/branch` explain an entry or feed the
-  canary; a tag run of that name still keeps an entry pending while it runs.
+  canary. A run still in progress has no ledger yet, so it keeps an entry pending only while the
+  repository has no tag of the branch's name (read with the `Metadata` permission); otherwise
+  the entry is reported until the run's ledger explains it.
 - `SIGNING_LEDGER_READ_TOKEN`: a fine-grained personal access token with read-only `Actions`
   permission (and the `Metadata` read it implies) on exactly those repositories. It is sent only
   to `api.github.com` for those repositories, never to this repository and never to an

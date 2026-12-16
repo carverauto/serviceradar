@@ -102,6 +102,7 @@ class World:
         self.graphql_requests = 0
         self.artifact_accepts = []
         self.failing_paths = {}
+        self.external_tags = set()
 
     def add_entry(self, payload, key_pub=None, when=NOW - timedelta(hours=3)):
         digest = hashlib.sha256(payload).hexdigest()
@@ -120,6 +121,8 @@ class World:
     def add_run(self, workflow, run_id, start, end, ledger=None, ref="refs/heads/staging", attempts=(True,),
                 repository=REPOSITORY, event="push", head_repository=None):
         runs = (self.runs if repository == REPOSITORY else self.external_runs).setdefault(workflow, [])
+        if repository == EXTERNAL_REPOSITORY and ref.startswith("refs/tags/"):
+            self.external_tags.add(ref.removeprefix("refs/tags/"))
         suite = f"synthetic-suite-{run_id}"
         prefix, name = ref.split("/", 2)[1:]
         deployment = {"originalEnvironment": "release", "ref": {"prefix": f"refs/{prefix}/", "name": name}}
@@ -231,6 +234,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 since = monitor.parse_time(query["created"][0].removeprefix(">="))
                 runs = [run for run in runs if monitor.parse_time(run["created_at"]) >= since]
             return self.reply(200, {"workflow_runs": self.page(runs, query)})
+        if path == f"/repos/{EXTERNAL_REPOSITORY}/tags":
+            return self.reply(200, self.page([{"name": name} for name in sorted(world.external_tags)], query))
         if path.startswith(prefix + "/labels/"):
             name = urllib.parse.unquote(path.split("/")[-1])
             return self.reply(200, {"name": name}) if name in world.labels else self.reply(404, {})
@@ -953,6 +958,7 @@ class MonitorTest(unittest.TestCase):
                 (4242424204, "refs/heads/feature", None, "push", EXTERNAL_REPOSITORY, "reported"),
                 # A tag push reports the tag as its head branch; only the ledger's ref tells them apart.
                 (4242424209, "refs/tags/main", ended, "push", EXTERNAL_REPOSITORY, "reported"),
+                (4242424210, "refs/tags/main", None, "push", EXTERNAL_REPOSITORY, "reported"),
                 # GitHub names repositories case-insensitively.
                 (4242424205, "refs/heads/main", ended, "workflow_dispatch", EXTERNAL_REPOSITORY.upper(), "explained"),
                 # A pull request's head branch can be called main, from a fork or the repository itself.
@@ -962,6 +968,7 @@ class MonitorTest(unittest.TestCase):
             with self.subTest(ref=ref, ended=end is not None, event=event, head_repository=head_repository):
                 self.state.write_bytes(checkpoint)
                 self.world.external_runs.clear()
+                self.world.external_tags.clear()
                 # The ledger records GITHUB_WORKFLOW_REF, which carries the run's full ref.
                 sign = [{"event": "sign", "payload_sha256": entry["payload_sha256"],
                          "workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/{EXTERNAL_WORKFLOW}@{ref}"}]
