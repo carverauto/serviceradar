@@ -405,6 +405,17 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
              "in:devices metadata.proxmox_candidate:true include_inactive:true"
   end
 
+  test "sanitize_query keeps every predicate on optional provider entities" do
+    for query <- [
+          "in:recommendations confidence:>=0.8 limit:10",
+          "in:recommendations case_id:example-42 id:example-9 history:true revision:2",
+          "in:cases status:open",
+          "in:cases device_uid:sr:example-device source_id:example-src include_inactive:true"
+        ] do
+      assert Page.sanitize_query(query) == query
+    end
+  end
+
   test "every catalog route is handled by the router" do
     unroutable =
       Catalog.entities()

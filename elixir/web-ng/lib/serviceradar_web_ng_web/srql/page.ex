@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.SRQL.Page do
   @moduledoc false
 
+  alias ServiceRadarWebNG.SRQL.Provider
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
@@ -523,9 +524,13 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
     tokens = tokenize_query(query)
     entity = entity_from_tokens(tokens)
 
-    tokens
-    |> Enum.reject(&invalid_entity_filter_token?(&1, entity))
-    |> Enum.join(" ")
+    if Provider.entity?(entity) do
+      query
+    else
+      tokens
+      |> Enum.reject(&invalid_entity_filter_token?(&1, entity))
+      |> Enum.join(" ")
+    end
   end
 
   def sanitize_query(query), do: query

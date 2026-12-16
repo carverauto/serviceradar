@@ -21,12 +21,13 @@ defmodule ServiceRadarWebNG.SRQL.Provider do
   @callback read(map(), Scope.t()) ::
               {:ok, map()} | {:error, :forbidden | :unavailable | :snapshot_released}
 
+  @entities ~w(cases recommendations)
   @salt "srql-provider-v1"
   @ttl 300
 
   @doc "Return only validated declarations visible to this caller. Reads reauthorize independently."
   def discover(%Scope{} = scope) do
-    allowed = Enum.filter(~w(cases recommendations), &(EntityAccess.authorize("in:" <> &1, scope) == :ok))
+    allowed = Enum.filter(@entities, &(EntityAccess.authorize("in:" <> &1, scope) == :ok))
 
     with [_ | _] <- allowed,
          {:ok, adapter} <- configured_adapter(),
@@ -38,6 +39,9 @@ defmodule ServiceRadarWebNG.SRQL.Provider do
   end
 
   def discover(_), do: %{}
+
+  @doc "Optional entities whose predicates only the canonical translator and adapter may validate."
+  def entity?(entity), do: entity in @entities
 
   def execute(plan, scope) do
     with {:ok, adapter, fields} <- prepare(plan, scope),
@@ -130,7 +134,7 @@ defmodule ServiceRadarWebNG.SRQL.Provider do
   end
 
   defp prepare(%{"kind" => "provider", "version" => 1, "entity" => entity} = plan, %Scope{} = scope)
-       when entity in ["cases", "recommendations"] do
+       when entity in @entities do
     with :ok <- EntityAccess.authorize("in:" <> entity, scope),
          {:ok, adapter} <- configured_adapter(),
          {:ok, declarations} <- capabilities(adapter, scope),
@@ -139,8 +143,8 @@ defmodule ServiceRadarWebNG.SRQL.Provider do
     end
   end
 
-  defp prepare(%{"kind" => "provider", "version" => 1, "entity" => entity}, _)
-       when entity in ["cases", "recommendations"], do: {:error, :forbidden}
+  defp prepare(%{"kind" => "provider", "version" => 1, "entity" => entity}, _) when entity in @entities,
+    do: {:error, :forbidden}
 
   defp prepare(_, _), do: {:error, :unsupported_read_model}
 
