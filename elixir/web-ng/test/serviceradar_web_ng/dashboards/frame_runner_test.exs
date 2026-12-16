@@ -740,4 +740,116 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunnerTest do
       assert [%{"direction" => nil}] = frame["results"]
     end
   end
+
+  describe "nested field projection" do
+    defmodule NestedRowSRQL do
+      @moduledoc false
+      def query("in:devices", _opts) do
+        {:ok,
+         %{
+           "results" => [
+             %{
+               "uid" => "device-1",
+               "hostname" => "cam-01.example.com",
+               "ip" => "192.0.2.10",
+               "dotted.name" => "top-level value",
+               "metadata" => %{
+                 "site" => "site-a",
+                 "flag" => true,
+                 "sweep_count" => 7,
+                 "nested" => %{"deep" => "kept", "other" => "dropped"}
+               },
+               "switch_port_attachment" => %{"switch_hostname" => "sw-01.example.com", "port" => "1/0/1"}
+             }
+           ],
+           "pagination" => %{"limit" => 1}
+         }}
+      end
+    end
+
+    defmodule VolatileMetadataSRQL do
+      @moduledoc """
+      Every call returns the same site and a different sweep counter, the shape of
+      a metadata column with one key rewritten on every sweep.
+      """
+      def query("in:devices", _opts) do
+        n = :counters.add(counter(), 1, 1) && :counters.get(counter(), 1)
+
+        {:ok,
+         %{
+           "results" => [%{"uid" => "device-1", "metadata" => %{"site" => "site-a", "sweep_count" => n}}],
+           "pagination" => %{"limit" => 1}
+         }}
+      end
+
+      def counter do
+        case :persistent_term.get({__MODULE__, :counter}, nil) do
+          nil ->
+            ref = :counters.new(1, [])
+            :persistent_term.put({__MODULE__, :counter}, ref)
+            ref
+
+          ref ->
+            ref
+        end
+      end
+    end
+
+    test "a dotted field keeps only that key, at the same nesting" do
+      frame = project(["uid", "metadata.site", "metadata.flag", "switch_port_attachment.switch_hostname"])
+
+      assert frame["status"] == "ok"
+
+      assert frame["results"] == [
+               %{
+                 "uid" => "device-1",
+                 "metadata" => %{"site" => "site-a", "flag" => true},
+                 "switch_port_attachment" => %{"switch_hostname" => "sw-01.example.com"}
+               }
+             ]
+    end
+
+    test "a path deeper than one level keeps its full nesting" do
+      assert project(["metadata.nested.deep"])["results"] == [%{"metadata" => %{"nested" => %{"deep" => "kept"}}}]
+    end
+
+    test "a path that does not resolve is omitted and leaves no empty parent" do
+      frame = project(["uid", "metadata.missing", "hostname.part", "absent.key", "metadata."])
+
+      assert frame["results"] == [%{"uid" => "device-1"}]
+    end
+
+    test "the whole column wins over a dotted child, in either order" do
+      [%{"metadata" => whole}] = project(["metadata"])["results"]
+
+      assert project(["metadata.site", "metadata"])["results"] == [%{"metadata" => whole}]
+      assert project(["metadata", "metadata.site"])["results"] == [%{"metadata" => whole}]
+      assert Map.has_key?(whole, "sweep_count")
+    end
+
+    test "an exact top-level key containing a dot still projects whole" do
+      assert project(["dotted.name"])["results"] == [%{"dotted.name" => "top-level value"}]
+    end
+
+    test "content_hash ignores a changing key the frame did not ask for" do
+      narrow_first = project(["uid", "metadata.site"], VolatileMetadataSRQL)
+      narrow_second = project(["uid", "metadata.site"], VolatileMetadataSRQL)
+
+      assert narrow_first["content_hash"] == narrow_second["content_hash"]
+
+      wide_first = project(["uid", "metadata"], VolatileMetadataSRQL)
+      wide_second = project(["uid", "metadata"], VolatileMetadataSRQL)
+
+      refute wide_first["results"] == wide_second["results"]
+
+      refute wide_first["content_hash"] == wide_second["content_hash"],
+             "the whole column carries the moving key, so its hash must move"
+    end
+  end
+
+  defp project(fields, srql_module \\ __MODULE__.NestedRowSRQL) do
+    frames = [%{"id" => "devices", "query" => "in:devices", "limit" => 1, "fields" => fields}]
+    [frame] = FrameRunner.run(frames, :scope, srql_module: srql_module)
+    frame
+  end
 end
