@@ -1367,6 +1367,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     refute html =~ "Open findings"
   end
 
+  test "same-device refresh keeps the current finding and controls visible" do
+    row = confirmed_finding("Inbound traffic changed", "Medium", "2025-03-04T10:00:00Z")
+    overview = %{AnomalyCapacityData.empty() | anomaly_rows: [row], anomaly_query: "in:events"}
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1,
+        loading: true,
+        load_mode: :refresh,
+        overview: overview,
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "Inbound traffic changed"
+    assert html =~ "Open findings"
+    assert html =~ "Capacity Runway"
+    refute html =~ "anomaly-capacity-skeleton"
+  end
+
   test "renders loaded content and hides skeleton when loading is false" do
     overview = %{
       status: :ok,
