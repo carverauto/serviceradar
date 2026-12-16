@@ -76,3 +76,14 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: cnpg.database must be a simple identifier of up to 63 ASCII characters
+  - it: restricts service members when using the demo overlay
+    values:
+      - ../values-demo.yaml
+    asserts:
+      - equal:
+          path: spec.postgresql.pg_hba
+          value:
+            - hostnossl all all all reject
+            - hostssl "serviceradar" +sr_database_scoped_services all scram-sha-256
+            - hostssl all +sr_database_scoped_services all reject
+            - hostssl all all all scram-sha-256
