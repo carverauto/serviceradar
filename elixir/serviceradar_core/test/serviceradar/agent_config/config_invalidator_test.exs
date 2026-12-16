@@ -262,6 +262,88 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
     end
   end
 
+  test "a worker exits and frees its task slot if the invalidator dies before monitoring it" do
+    parent = self()
+    attach(parent)
+
+    sup = Module.concat(__MODULE__, "OrphanSup#{System.unique_integer([:positive])}")
+
+    sup_pid =
+      start_supervised!(
+        Supervisor.child_spec({Task.Supervisor, name: sup, max_children: 1}, id: sup)
+      )
+
+    first_server = Module.concat(__MODULE__, "OrphanSrv1#{System.unique_integer([:positive])}")
+
+    first_pid =
+      start_supervised!(
+        Supervisor.child_spec(
+          {ConfigInvalidator,
+           name: first_server,
+           task_supervisor: sup,
+           debounce_ms: 1_000,
+           cache: fn _type -> send(parent, :stale_cache) end,
+           push: fn _type, _scope -> send(parent, :stale_push) end,
+           schedule: fn message, _delay ->
+             send(parent, {:timer, message})
+             make_ref()
+           end},
+          id: first_server,
+          restart: :temporary
+        )
+      )
+
+    assert ConfigInvalidator.request(first_server, :snmp) == :ok
+    _ = :sys.get_state(first_server)
+    assert_received {:timer, {:fire, :snmp, ref}}
+
+    # Hold Task.Supervisor so start_child/2 stays in flight while the invalidator dies,
+    # then release it so the worker starts with a dead parent and never gets {:monitored, parent}.
+    :sys.suspend(sup_pid)
+    on_exit(fn -> if Process.alive?(sup_pid), do: :sys.resume(sup_pid) end)
+    send(first_pid, {:fire, :snmp, ref})
+
+    wait_until(fn ->
+      match?({:message_queue_len, len} when len > 0, Process.info(sup_pid, :message_queue_len))
+    end)
+
+    first_mon = Process.monitor(first_pid)
+    Process.exit(first_pid, :kill)
+    assert_receive {:DOWN, ^first_mon, :process, ^first_pid, :killed}
+
+    :sys.resume(sup_pid)
+    _ = :sys.get_state(sup_pid)
+    wait_until(fn -> Task.Supervisor.children(sup) == [] end)
+
+    refute_received :stale_cache
+    refute_received :stale_push
+
+    # A restarted sibling ConfigInvalidator sharing the max_children: 1
+    # supervisor can run immediately.
+    second_server = Module.concat(__MODULE__, "OrphanSrv2#{System.unique_integer([:positive])}")
+
+    start_supervised!(
+      Supervisor.child_spec(
+        {ConfigInvalidator,
+         name: second_server,
+         task_supervisor: sup,
+         debounce_ms: 1_000,
+         cache: fn _type -> :ok end,
+         push: fn type, _scope -> send(parent, {:recovered_push, type}) end,
+         schedule: fn message, _delay ->
+           send(parent, {:timer, message})
+           make_ref()
+         end},
+        id: second_server
+      )
+    )
+
+    assert ConfigInvalidator.request(second_server, :snmp) == :ok
+    _ref = fire_when_scheduled(second_server)
+    assert_receive {:recovered_push, :snmp}
+    assert_receive {:telemetry, _measurements, %{status: :ok}}
+  end
+
   test "ConfigServer.invalidate accepts the cast before the push runs" do
     parent = self()
     Process.put(:serviceradar_config_invalidation_mode, :async)
@@ -343,5 +425,19 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
 
   defp explode(acc \\ [0]) do
     explode([acc | acc])
+  end
+
+  defp wait_until(fun, attempts \\ 100) do
+    cond do
+      fun.() ->
+        :ok
+
+      attempts == 0 ->
+        flunk("condition not reached")
+
+      true ->
+        Process.sleep(10)
+        wait_until(fun, attempts - 1)
+    end
   end
 end
