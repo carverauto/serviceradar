@@ -244,13 +244,15 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
         do: signal
   end
 
-  defp permission_set(%{permissions: %MapSet{} = permissions}), do: permissions
+  @doc "The caller's effective permission set, resolved from RBAC when the scope carries none."
+  @spec permission_set(term()) :: MapSet.t()
+  def permission_set(%{permissions: %MapSet{} = permissions}), do: permissions
 
-  defp permission_set(%{user: user}) when not is_nil(user) do
+  def permission_set(%{user: user}) when not is_nil(user) do
     CoreRBAC.permissions_for_user(user)
   end
 
-  defp permission_set(_), do: MapSet.new()
+  def permission_set(_), do: MapSet.new()
 
   @typedoc "An entity's gate: one permission, an any-of signal set, or none."
   @type entity_permission ::

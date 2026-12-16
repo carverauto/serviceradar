@@ -57,9 +57,9 @@ defmodule ServiceRadarWebNG.SRQL do
 
   @impl true
   def query_arrow(query, opts \\ %{}) when is_binary(query) do
-    limit = Map.get(opts, :limit)
-    cursor = Map.get(opts, :cursor)
-    direction = Map.get(opts, :direction)
+    limit = parse_limit(Map.get(opts, :limit))
+    cursor = normalize_optional_string(Map.get(opts, :cursor))
+    direction = normalize_direction(Map.get(opts, :direction))
     scope = Map.get(opts, :scope)
 
     with {:ok, permitted_signals} <- EntityAccess.authorize_signals(query, scope),
@@ -195,6 +195,13 @@ defmodule ServiceRadarWebNG.SRQL do
   end
 
   defp execute_read_model(_, _), do: {:error, :unsupported_read_model}
+
+  defp execute_backend(%{"read_model" => %{"kind" => "provider"} = plan} = translation, _mode) do
+    with {:ok, %Postgrex.Result{columns: columns, rows: rows} = result, translated} <-
+           execute_read_model(plan, translation) do
+      response(translated, result, build_arrow_rows(columns, rows))
+    end
+  end
 
   defp execute_backend(%{"read_model" => plan} = translation, _mode) do
     with {:ok, result, translated} <- execute_read_model(plan, translation) do
@@ -429,6 +436,10 @@ defmodule ServiceRadarWebNG.SRQL do
       |> row_builder.(rows)
       |> enrich_downsample_aliases(translation)
 
+    response(translation, result, results)
+  end
+
+  defp response(translation, %Postgrex.Result{columns: columns} = result, results) do
     with {:ok, pagination} <- build_pagination(translation, result) do
       {:ok,
        %{

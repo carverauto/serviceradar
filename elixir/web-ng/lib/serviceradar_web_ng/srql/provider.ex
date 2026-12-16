@@ -49,7 +49,8 @@ defmodule ServiceRadarWebNG.SRQL.Provider do
 
   defp binding_digest(plan, scope, adapter, fields) do
     query = plan |> Map.drop(~w(cursor limit time_range)) |> Map.update!("filters", &Enum.sort/1)
-    principal = {scope.user.id, scope.permissions, scope.identity_claims}
+    grants = scope |> EntityAccess.permission_set() |> Enum.sort()
+    principal = {scope.user.id, grants, scope.identity_claims}
 
     :crypto.hash(
       :sha256,
@@ -123,7 +124,10 @@ defmodule ServiceRadarWebNG.SRQL.Provider do
     end
   end
 
-  defp prepare(_, nil), do: {:error, :forbidden}
+  defp prepare(%{"kind" => "provider", "version" => 1, "entity" => entity}, _)
+       when entity in ["cases", "recommendations"],
+       do: {:error, :forbidden}
+
   defp prepare(_, _), do: {:error, :unsupported_read_model}
 
   defp configured_adapter do

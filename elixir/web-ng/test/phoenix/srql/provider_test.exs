@@ -159,6 +159,69 @@ defmodule ServiceRadarWebNG.SRQL.ProviderTest do
     assert {:error, :incompatible_cursor} = SRQL.query(query, opts)
   end
 
+  test "continuations bind the effective grants, not how the scope carried them" do
+    Process.put(:page, {:ok, %{@page | "has_more" => true}})
+    held = MapSet.new(["observability.cases.view"])
+    api = %Scope{user: %{id: "principal-a", permissions: held}, permissions: nil}
+
+    assert {:ok, %{"pagination" => %{"next_cursor" => cursor}}} =
+             SRQL.query("in:cases", %{scope: @scope, limit: 1})
+
+    Process.put(:page, {:ok, %{@page | "rows" => []}})
+    assert {:ok, _} = SRQL.query("in:cases", %{scope: api, cursor: cursor})
+    assert_received {:read, %{"after" => _}, ^api}
+
+    regranted = put_in(api.user.permissions, MapSet.put(held, "observability.logs.view"))
+
+    assert {:error, :incompatible_cursor} =
+             SRQL.query("in:cases", %{scope: regranted, cursor: cursor})
+  end
+
+  test "provider reads require an authenticated scope struct" do
+    map_scope = %{
+      user: %{id: "principal-a"},
+      permissions: MapSet.new(["observability.cases.view"])
+    }
+    assert {:error, :forbidden} = SRQL.query("in:cases", %{scope: map_scope})
+    assert {:error, :forbidden} = SRQL.query_arrow("in:cases", %{scope: map_scope})
+    plan = %{"kind" => "provider", "version" => 1, "entity" => "cases"}
+    assert {:error, :forbidden} = SRQL.Provider.execute(plan, %{})
+    assert {:error, :unsupported_read_model} = SRQL.Provider.execute(%{"kind" => "other"}, @scope)
+    refute_received {:capabilities, _}
+  end
+
+  test "Arrow normalizes paging inputs like JSON" do
+    opts = %{scope: @scope, cursor: "", limit: "50", direction: :next}
+    assert {:ok, %{schema: %{"columns" => _}}} = SRQL.query_arrow("in:cases", opts)
+
+    assert_received {:read, %{"limit" => 50} = request, @scope}
+    refute Map.has_key?(request, "after")
+  end
+
+  test "JSON provider rows carry exactly the declared columns, like Arrow" do
+    Process.put(
+      :capabilities,
+      {:ok, put_in(@caps, ["entities", "cases", "fields"], @required ++ ["status"])}
+    )
+
+    for {query, alias_name} <- [
+          {~s|in:cases stats:"count() as type by status"|, "type"},
+          {~s|in:cases stats:"count() as device_id by status"|, "device_id"},
+          {~s|in:cases status:"open series:injected" stats:"count() as series by status"|,
+           "series"}
+        ] do
+      row = %{"status" => "open", alias_name => 5}
+      Process.put(:page, {:ok, %{@page | "rows" => [row]}})
+
+      assert {:ok, %{"results" => [^row], "schema" => %{"columns" => columns}}} =
+               SRQL.query(query, %{scope: @scope})
+
+      assert columns == ["status", alias_name]
+      assert {:ok, %{schema: %{"columns" => ^columns}}} =
+               SRQL.query_arrow(query, %{scope: @scope})
+    end
+  end
+
   test "an expired continuation cannot start a new snapshot" do
     token =
       :serviceradar_web_ng
