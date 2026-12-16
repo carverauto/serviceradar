@@ -1,11 +1,11 @@
 helm:
   parameters:
   - name: global.imageTag
-    value: sha-89fa5b0e0c93221572e20d06de1efd3c0f7e2c09
+    value: sha-cd4eb01a99ec60ef80adfb5c254852a56372ea98
     forcestring: true
   - name: image.name
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
     forcestring: true
   - name: core.migrations.expectedVersion
-    value: "20261215160000"
+    value: "20261215170000"
     forcestring: true
