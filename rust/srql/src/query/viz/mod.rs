@@ -109,6 +109,7 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
     }
 
     Some(match plan.entity {
+        Entity::Cases | Entity::Recommendations => return None,
         Entity::Agents => inventory::agents(),
         Entity::AddonFleet | Entity::PluginFleet => inventory::fleet(&plan.entity),
         Entity::AddonStatuses => inventory::addon_statuses(),

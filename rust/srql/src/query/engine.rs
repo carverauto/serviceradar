@@ -39,6 +39,11 @@ impl QueryEngine {
 
     pub async fn execute_query(&self, request: QueryRequest) -> Result<QueryResponse> {
         let ast = parser::parse(&request.query)?;
+        if matches!(ast.entity, Entity::Cases | Entity::Recommendations) {
+            return Err(ServiceError::InvalidRequest(
+                "provider reads require a scoped host".into(),
+            ));
+        }
         let plan = build_query_plan(&self.config, &request, ast)?;
 
         if super::fleet::is_entity(&plan.entity) {
@@ -101,6 +106,7 @@ impl QueryEngine {
         } else {
             match plan.entity {
                 Entity::Agents => agents::execute(&mut conn, &plan).await?,
+                Entity::Cases | Entity::Recommendations => unreachable!("scoped provider plan"),
                 Entity::AddonFleet | Entity::PluginFleet => {
                     unreachable!("fleet execution requires Ash")
                 }

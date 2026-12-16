@@ -48,6 +48,7 @@ mod mtr_traces;
 mod otel_metric_points;
 mod otel_metrics;
 mod otel_services;
+mod provider;
 mod public_endpoints;
 mod rum_beacons;
 mod security_events;

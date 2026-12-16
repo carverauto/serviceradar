@@ -2245,3 +2245,77 @@ fn anomaly_search_refuses_unavailable_fields_and_unimplemented_aggregations() {
         );
     }
 }
+
+#[test]
+fn provider_reads_keep_host_cursors_and_history_out_of_sql() {
+    let mut req = request_for(
+        "in:recommendations history:true case_id:0001 revision:3 confidence:>=0.75 time:last_7d",
+    );
+    req.cursor = Some("opaque-host-cursor".into());
+    req.mode = Some("starrocks".into());
+    let response = translate_request(&test_config(), req).unwrap();
+    assert!(response.sql.is_empty() && response.params.is_empty());
+    assert!(response.pagination.next_cursor.is_none() && response.pagination.prev_cursor.is_none());
+    let p = response.read_model.unwrap();
+    assert_eq!(p["kind"], "provider");
+    assert_eq!(p["cursor"], "opaque-host-cursor");
+    assert_eq!(p["history"], true);
+    assert_eq!(p["filters"][0]["value"], "0001");
+    assert_eq!(p["filters"][1]["value"], 3);
+    assert_eq!(p["filters"][2]["value"], 0.75);
+    assert_eq!(p["filters"][2]["op"], "gte");
+    assert!(p["time_range"]["start"].is_string());
+    assert_eq!(p["limit"], 20);
+}
+
+#[test]
+fn provider_latest_and_count_windows() {
+    let plan = |q| {
+        translate_request(&test_config(), request_for(q))
+            .unwrap()
+            .read_model
+            .unwrap()
+    };
+    let exact = plan("in:cases case_id:0001");
+    assert_eq!(exact["history"], false);
+    assert!(exact["time_range"].is_null());
+    let list = plan("in:cases source_kind:events source_id:evt-1");
+    assert_eq!(list["time_spec"]["value"], 24);
+    assert_eq!(list["filters"].as_array().unwrap().len(), 2);
+    let counts = plan(r#"in:recommendations stats:"count() as total by action""#);
+    assert_eq!(counts["aggregate"]["group_by"], "action");
+    assert_eq!(counts["aggregate"]["alias"], "total");
+}
+
+#[test]
+fn provider_rejects_ambiguous_or_unbounded_queries() {
+    for q in [
+        "in:cases history:true",
+        "in:cases history:true case_id:x case_id:y",
+        "in:cases history:true case_id:(x,y)",
+        "in:cases revision:2",
+        "in:cases history:false",
+        "in:cases action:review",
+        "in:cases time:last_31d",
+        "in:cases limit:101",
+        "in:cases mode:raw",
+        "in:cases bucket:1h",
+        "in:cases source_revision:2",
+        "in:cases sources:x",
+        "in:cases in:logs",
+        "in:logs in:recommendations",
+        "in:recommendations confidence:NaN",
+        "in:recommendations confidence:>1.1",
+        "in:cases stats:count() as n by action",
+        "in:cases stats:count() by status",
+        "in:recommendations history:true case_id:x stats:count() as n by action",
+    ] {
+        assert!(
+            translate_request(&test_config(), request_for(q)).is_err(),
+            "{q}"
+        );
+    }
+    let mut req = request_for("in:cases");
+    req.direction = QueryDirection::Prev;
+    assert!(translate_request(&test_config(), req).is_err());
+}

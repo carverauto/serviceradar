@@ -6,6 +6,8 @@ use crate::{
 pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
     let normalized = raw.trim_matches('"').trim_matches('\'').to_lowercase();
     match normalized.as_str() {
+        "cases" => Ok(Entity::Cases),
+        "recommendations" => Ok(Entity::Recommendations),
         "agents" | "agent" | "ocsf_agents" => Ok(Entity::Agents),
         "devices" | "device" | "device_inventory" => Ok(Entity::Devices),
         "device_graph" | "devicegraph" => Ok(Entity::DeviceGraph),
