@@ -1271,7 +1271,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
       assert {:ok, model_eta, 0} =
                DateTime.from_iso8601(diagnostics["raw_projected_exhaustion_at"])
 
-      assert DateTime.compare(model_eta, DateTime.shift(job.scheduled_at, hour: 3)) == :gt
+      assert DateTime.after?(model_eta, DateTime.shift(job.scheduled_at, hour: 3))
     end
   end
 

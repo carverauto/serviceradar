@@ -218,12 +218,13 @@ impl DetectorEngine {
         }
     }
 
-    /// Reseed detector + counter state from a checkpoint, skipping any series
-    /// whose last reading is older than `max_age_ns` before `now_unix_nano` (a
-    /// stale baseline would mis-score current traffic), honoring the `max_series`
-    /// cap, and truncating a restored window to the current `window_size` in case
-    /// the configured window shrank. Returns the number of detector series
-    /// reseeded. Existing in-memory state for a key is overwritten.
+    /// Reseed detector + counter state from a checkpoint, skipping any series or
+    /// counter whose last reading differs from `now_unix_nano` by more than
+    /// `max_age_ns` in either direction (a stale or future-skewed baseline would
+    /// mis-score current traffic), honoring the `max_series` cap, and truncating
+    /// a restored window to the current `window_size` in case the configured
+    /// window shrank. Returns the number of detector series reseeded. Existing
+    /// in-memory state for a key is overwritten.
     pub fn restore_checkpoint(
         &mut self,
         checkpoint: EngineCheckpoint,

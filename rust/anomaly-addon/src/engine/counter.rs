@@ -172,7 +172,7 @@ impl DetectorEngine {
         // single point carrying a bad future timestamp would otherwise become the
         // baseline and silently drop every subsequent real reading (each is "older")
         // until wall-clock catches up — and that poisoned future timestamp is immune
-        // to age-based eviction and survives the checkpoint. When the backward jump
+        // to age-based eviction. When the backward jump
         // is that large the STORED timestamp is the suspect, so re-anchor to this
         // reading (symmetric with the over-long forward gap below) and recover on the
         // next real point. A small backward step (clock skew) still drops, as before.

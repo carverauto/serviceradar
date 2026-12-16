@@ -750,8 +750,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
   defp emit_transition?(%{last_transition: "clear"}, %{
          previous_status: "open",
          current_status: "cleared"
-       }),
-       do: true
+       }), do: true
 
   defp emit_transition?(%{status: "open"}, %{
          previous_status: previous_status,
