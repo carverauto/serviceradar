@@ -485,6 +485,9 @@ geoipMmdb:
 
 webNg:
   replicas: 3
+  recordingEvidence:
+    enabled: true
+    profile: test
   database:
     poolSize: 20
     queueTargetMs: 2000
@@ -642,6 +645,10 @@ webNg:
 # docs/nvr-runtime.md has not been run here.
 # Operator-owned objects that must exist in the namespace before this renders
 # (never created by Helm): ConfigMap serviceradar-nvr-recovery and the five
+# Publish sealed catalog metadata from the existing recorder.
+cameraRecordingEvents:
+  enabled: true
+
 # Secrets named below. See docs/nvr-ingest.md and docs/nvr-runtime.md.
 nvr:
   enabled: true
@@ -1262,6 +1269,10 @@ nats:
     requireHybridKex: false
   certificateAuthorization:
     enabled: true
+    addonCertificates:
+      - identity: serviceradar-integrity-forwarder
+        secretName: integrity-forwarder-tls
+        certificateKey: integrity-forwarder.pem
   jetstream:
     maxMemoryStore: 1G
     # Matches the small JetStream profile (36G / 36Gi) with headroom for
