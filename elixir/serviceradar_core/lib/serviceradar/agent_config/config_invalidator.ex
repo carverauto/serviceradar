@@ -163,8 +163,14 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
     # Process.monitor/1 ran would be reported with reason :noproc, so a heap
     # kill would be counted as an ordinary error.
     work = fn ->
+      parent_mon = Process.monitor(parent)
+
       receive do
-        {:monitored, ^parent} -> :ok
+        {:monitored, ^parent} ->
+          Process.demonitor(parent_mon, [:flush])
+
+        {:DOWN, ^parent_mon, :process, ^parent, _reason} ->
+          exit(:normal)
       end
 
       Process.flag(:max_heap_size, %{size: heap_words, kill: true, error_logger: true})
