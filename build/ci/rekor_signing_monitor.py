@@ -431,19 +431,21 @@ class ExternalSource:
         return "external-" + hashlib.sha256(f"{self.spec}\n{run_id}".encode()).hexdigest()[:32]
 
     def runs(self, since):
-        """Its runs on the configured branch. A running run has no ledger yet to show its ref, so it
-        keeps an entry pending only while the source has no tag of the branch's name."""
+        """Its runs on the configured branch, once that branch is known to the workflow: a mistyped
+        branch would otherwise match no run and leave the source silently unmonitored."""
+        branch = urllib.parse.quote(self.branch, safe="")
+        history = self.guarded(lambda: any(self.explains(run) for run in self.github.pages(
+            f"actions/workflows/{self.workflow}/runs?branch={branch}", "workflow_runs")),
+            "checking its configured branch")
+        if not history:
+            raise MonitorFailure(f"{self.label}: its workflow has no run on its configured branch")
+
         def collect():
-            found, tagged = [], None
+            found = []
             for run in self.github.runs(self.workflow, since):
                 if not self.explains(run):
                     continue
                 started, ended = run_window(run)
-                if ended is None:
-                    if tagged is None:
-                        tagged = any(tag.get("name") == self.branch for tag in self.github.pages("tags"))
-                    if tagged:
-                        continue
                 found.append({"id": run["id"], "key": self.run_key(run["id"]), "label": self.label,
                               "external": True, "source": self, "started": started, "ended": ended})
             return found

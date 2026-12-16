@@ -102,7 +102,6 @@ class World:
         self.graphql_requests = 0
         self.artifact_accepts = []
         self.failing_paths = {}
-        self.external_tags = set()
 
     def add_entry(self, payload, key_pub=None, when=NOW - timedelta(hours=3)):
         digest = hashlib.sha256(payload).hexdigest()
@@ -121,8 +120,6 @@ class World:
     def add_run(self, workflow, run_id, start, end, ledger=None, ref="refs/heads/staging", attempts=(True,),
                 repository=REPOSITORY, event="push", head_repository=None):
         runs = (self.runs if repository == REPOSITORY else self.external_runs).setdefault(workflow, [])
-        if repository == EXTERNAL_REPOSITORY and ref.startswith("refs/tags/"):
-            self.external_tags.add(ref.removeprefix("refs/tags/"))
         suite = f"synthetic-suite-{run_id}"
         prefix, name = ref.split("/", 2)[1:]
         deployment = {"originalEnvironment": "release", "ref": {"prefix": f"refs/{prefix}/", "name": name}}
@@ -230,12 +227,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith(prefix + "/actions/workflows/"):
             # Like GitHub: newest first, `created=>=T` drops runs created before T, paged.
             runs = runs_by_workflow.get(path.split("/")[-2], [])
+            if "branch" in query:
+                runs = [run for run in runs if run["head_branch"] == query["branch"][0]]
             if "created" in query:
                 since = monitor.parse_time(query["created"][0].removeprefix(">="))
                 runs = [run for run in runs if monitor.parse_time(run["created_at"]) >= since]
             return self.reply(200, {"workflow_runs": self.page(runs, query)})
-        if path == f"/repos/{EXTERNAL_REPOSITORY}/tags":
-            return self.reply(200, self.page([{"name": name} for name in sorted(world.external_tags)], query))
         if path.startswith(prefix + "/labels/"):
             name = urllib.parse.unquote(path.split("/")[-1])
             return self.reply(200, {"name": name}) if name in world.labels else self.reply(404, {})
@@ -389,6 +386,11 @@ class MonitorTest(unittest.TestCase):
         if status == 0:
             out.replace(self.state)
         return status
+
+    def add_external_history(self):
+        """A long-ended run of the external workflow on its configured branch, outside every scan window."""
+        self.world.add_run(EXTERNAL_WORKFLOW, 4242420000, NOW - timedelta(days=400), NOW - timedelta(days=400),
+                           ref="refs/heads/main", repository=EXTERNAL_REPOSITORY)
 
     def run_with_external_source(self, now=NOW, sources=EXTERNAL_SOURCES, token=READ_TOKEN):
         return self.run_monitor(now=now, extra_environ={"SIGNING_LEDGER_EXTRA_SOURCES": sources,
@@ -958,7 +960,9 @@ class MonitorTest(unittest.TestCase):
                 (4242424204, "refs/heads/feature", None, "push", EXTERNAL_REPOSITORY, "reported"),
                 # A tag push reports the tag as its head branch; only the ledger's ref tells them apart.
                 (4242424209, "refs/tags/main", ended, "push", EXTERNAL_REPOSITORY, "reported"),
-                (4242424210, "refs/tags/main", None, "push", EXTERNAL_REPOSITORY, "reported"),
+                # A push of a branch called main in another repository is not this source's branch.
+                (4242424211, "refs/heads/main", ended, "push", "example-fork/signer-fork", "reported"),
+                (4242424212, "refs/heads/main", None, "push", "example-fork/signer-fork", "reported"),
                 # GitHub names repositories case-insensitively.
                 (4242424205, "refs/heads/main", ended, "workflow_dispatch", EXTERNAL_REPOSITORY.upper(), "explained"),
                 # A pull request's head branch can be called main, from a fork or the repository itself.
@@ -968,7 +972,7 @@ class MonitorTest(unittest.TestCase):
             with self.subTest(ref=ref, ended=end is not None, event=event, head_repository=head_repository):
                 self.state.write_bytes(checkpoint)
                 self.world.external_runs.clear()
-                self.world.external_tags.clear()
+                self.add_external_history()
                 # The ledger records GITHUB_WORKFLOW_REF, which carries the run's full ref.
                 sign = [{"event": "sign", "payload_sha256": entry["payload_sha256"],
                          "workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/{EXTERNAL_WORKFLOW}@{ref}"}]
@@ -994,6 +998,7 @@ class MonitorTest(unittest.TestCase):
 
     def test_an_external_source_the_monitor_cannot_read_fails_the_scan(self):
         self.world.add_entry(b"signed by an external source")
+        self.add_external_history()
         before = self.state.read_text()
         for case, sources, token, access, expected in [
                 ("no token", EXTERNAL_SOURCES, "", True, "SIGNING_LEDGER_READ_TOKEN is not set"),
@@ -1015,7 +1020,10 @@ class MonitorTest(unittest.TestCase):
                 ("lock branch component", f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}@x.lock/main", READ_TOKEN, True,
                  "entry 1 is not"),
                 ("this repository", f"{EXTERNAL_SOURCES}\n{REPOSITORY.upper()}:release.yml@staging", READ_TOKEN, True,
-                 "entry 2 names this repository")]:
+                 "entry 2 names this repository"),
+                # A mistyped branch would otherwise match no run and leave the source unmonitored.
+                ("branch the workflow never ran on", f"{EXTERNAL_REPOSITORY}:{EXTERNAL_WORKFLOW}@mian", READ_TOKEN,
+                 True, "external source #1: its workflow has no run on its configured branch")]:
             with self.subTest(case):
                 self.world.external_access = access
                 self.assertEqual(self.run_with_external_source(sources=sources, token=token), 1)
@@ -1026,6 +1034,7 @@ class MonitorTest(unittest.TestCase):
 
     def test_no_output_names_an_external_source(self):
         unexplained = self.world.add_entry(b"explained by the external source later")
+        self.add_external_history()
         output = io.StringIO()
         with contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
             self.assertEqual(self.run_with_external_source(), 0)

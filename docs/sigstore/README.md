@@ -127,12 +127,12 @@ and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (
   than this one. Only runs of that workflow on that branch of that repository can explain an
   entry: runs on any other branch, runs whose head repository is another (a fork), and
   `pull_request` or `pull_request_target` runs are ignored, since a pull request's head branch
-  can carry the configured name. A run's head branch can also be a tag of the same name, so
-  only the ledger lines whose recorded `workflow` (`GITHUB_WORKFLOW_REF`) is
+  can carry the configured name. A run's head branch can also be a tag of the same name, and
+  GitHub's run data cannot tell the two apart while a run is in progress, so **the source
+  repository must forbid creating a tag named like the configured branch** (a tag ruleset).
+  Once a run ends, only its ledger lines whose recorded `workflow` (`GITHUB_WORKFLOW_REF`) is
   `owner/repo/.github/workflows/workflow.yml@refs/heads/branch` explain an entry or feed the
-  canary. A run still in progress has no ledger yet, so it keeps an entry pending only while the
-  repository has no tag of the branch's name (read with the `Metadata` permission); otherwise
-  the entry is reported until the run's ledger explains it.
+  canary.
 - `SIGNING_LEDGER_READ_TOKEN`: a fine-grained personal access token with read-only `Actions`
   permission (and the `Metadata` read it implies) on exactly those repositories. It is sent only
   to `api.github.com` for those repositories, never to this repository and never to an
@@ -146,7 +146,9 @@ checkpoint artifact never name the source: it is called `external source #N`, it
 ledger lines. The checkpoint keys its runs by a hash of the source and run ID, not by the run
 ID. Reordering the list renumbers the sources in later messages.
 
-A malformed entry, an entry naming this repository, a secret with no entry, a list with no
+A malformed entry, an entry naming this repository, a secret with no entry, a branch on which
+the workflow has never run (a mistyped branch; the token cannot read branches, so a source must
+have run once on its branch before it is listed), a list with no
 `SIGNING_LEDGER_READ_TOKEN`, or a token that is rejected or
 cannot read a source's runs or ledgers fails the run (issue and Discord post), the same as an
 unreachable log: an external source is never skipped, so its entries are neither left
