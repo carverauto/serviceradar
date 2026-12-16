@@ -408,6 +408,7 @@ class ExternalSource:
     def __init__(self, number, repository, workflow, branch, http, api):
         self.label = f"external source #{number}"
         self.spec = source_identity(repository, workflow, branch)
+        self.key = "external-source-" + hashlib.sha256(self.spec.encode()).hexdigest()[:32]
         self.repository = repository
         self.workflow = workflow
         self.branch = branch
@@ -560,7 +561,8 @@ def blind_spots(matches, runs, ledgers, log_id, first_time):
                 continue
             if line["log_index"] not in seen:
                 missing.append({"run_id": run["key"], "run": run["label"], "log_index": line["log_index"],
-                                "subject": None if run["external"] else line.get("subject")})
+                                "subject": None if run["external"] else line.get("subject"),
+                                "source": run["source"].key if run["external"] else None})
     return missing
 
 
@@ -677,9 +679,13 @@ def run(args, environ, now):
         decided[uuid] = {"status": "explained" if source == "ledger" else "acknowledged", "reason": reason}
         if uuid in by_uuid:
             github.close_issue(by_uuid[uuid]["number"], f"Explained by {reason}.")
+    labels = {source.key: source.label for source in external}
+
     def describe(item):
         subject = f" ({item['subject']})" if item.get("subject") else ""
-        return f"ledgered log index {item['log_index']}{subject} from {item['run']}"
+        run = (labels.get(item["source"], "an external source no longer configured") if item.get("source")
+               else item["run"])
+        return f"ledgered log index {item['log_index']}{subject} from {run}"
 
     canary_lines = {key: f"{describe(item)} not seen" for key, item in sorted(findings.items())}
     title = "Rekor signing monitor is blind to ledgered entries"
