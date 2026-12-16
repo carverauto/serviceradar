@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Watch ServiceRadar's self-hosted Rekor log for release-key signatures no signing run explains.
 
-The log (https://rekor.serviceradar.cloud) holds only ServiceRadar's entries, so every run reads
-all of them, recomputes the RFC 6962 root and compares it with the signed tree head, which must
+Every run reads the entire log (https://rekor.serviceradar.cloud), recomputes the RFC 6962
+root and compares it with the signed tree head, which must
 verify under the pinned docs/sigstore/rekor.pub. That proves the log is append-only between runs
 without consistency proofs. Every `hashedrekord` entry signed by the release key (docs/cosign.pub)
 in the whole log is then decided, once; the decision is kept in the checkpoint state, so an entry

@@ -82,8 +82,7 @@ would then fail.
 ### The signing monitor
 
 `.github/workflows/rekor-signing-monitor.yml` runs every hour on `arc-runner-set`
-(`build/ci/rekor_signing_monitor.py`). The log holds only ServiceRadar's entries, so each run
-reads all of them (46 entries, about 280 KB, one second on 2026-11-18), recomputes the RFC 6962
+(`build/ci/rekor_signing_monitor.py`). Each run reads the entire log, recomputes the RFC 6962
 root, and checks it against the signed tree head, which must verify under `rekor.pub`. The
 previous run's checkpoint (kept as the `rekor-signing-monitor-state` artifact) must be a prefix
 of the log, and `/api/v1/log/publicKey` must still return `rekor.pub`. Every entry in the log
@@ -115,17 +114,29 @@ dispatched run on `staging` is used. The daily scheduled job watch reports the m
 last successful scan (such a run that kept its checkpoint; a self-test keeps none) is older than
 three hours.
 
+Every run judges every release-key entry in the log, including those made before the first
+monitor run, and keeps each decision in its checkpoint. The first run is dispatched by hand with `bootstrap: true`,
+and a dispatch with `self_test: true` proves the alert path. Acknowledge a benign entry (for
+example a signature made by hand) in `rekor-acknowledged-entries.json` in a reviewed PR, with
+its UUID, log index, the run or event that made it, and why it is benign.
+
+The release checksum (`SHA256SUMS.sigstore.json`) is still logged through the public-good
+signing config, not the self-hosted log, so it is outside this monitor; the OpenBao audit watch
+covers every release-key signing call regardless of log.
+
 #### Signing ledgers from other repositories
 
 A signing workflow in another repository, including a private one, can sign with the release key
 and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (`ledger-sign`,
 `ledger-logged`, `ledger-reused`) and uploads it as an artifact whose name starts with
-`signing-ledger-`. The monitor reads it through two repository secrets, both optional:
+`signing-ledger-`. To enable external monitoring, set both repository secrets:
 
 - `SIGNING_LEDGER_EXTRA_SOURCES`: one entry per line, each `owner/repo:workflow.yml@branch`
   (for example `example-org/private-repo:publish-image.yml@main`), naming a repository other
-  than this one. Only runs of that workflow on that branch of that repository can explain an
-  entry: runs on any other branch, runs whose head repository is another (a fork), and
+  than this one. Blank lines are ignored. Each source must be unique. Repository names
+  are case-insensitive, while workflow filenames and branches must match exactly.
+  Only runs of that workflow on that branch of that repository can explain an entry.
+  Runs on any other branch, runs whose head repository is another (a fork), and
   `pull_request` or `pull_request_target` runs are ignored, since a pull request's head branch
   can carry the configured name. A run's head branch can also be a tag of the same name, and
   GitHub's run data cannot tell the two apart while a run is in progress, so **the source
@@ -138,33 +149,23 @@ and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (
   to `api.github.com` for those repositories, never to this repository and never to an
   artifact's download redirect; this repository's own runs are still read with `github.token`.
 
-Such a source's runs are judged exactly as this repository's: the same integrated-time window,
-in-progress runs keep an entry pending, the same 90-day ledger retention, and the blindness
-canary. Because this repository is public, its logs, step summary, issues, Discord posts and
-checkpoint artifact never name the source: it is called `external source #N`, its position in
+The same timing, retention and canary rules apply to all eligible runs.
+Public logs, step summaries, issues, Discord posts and the checkpoint artifact identify
+each configured source as `external source #N`, its position in
 `SIGNING_LEDGER_EXTRA_SOURCES` counting from 1, and the canary omits the image subject of its
-ledger lines. The checkpoint keys its runs by a hash of the source and run ID, not by the run
-ID. Reordering the list renumbers the sources in later messages.
+ledger lines. The checkpoint hashes source identities and run keys independently of the token,
+so rotation preserves continuity. Anyone who knows an exact source string can check a guess
+against a stored source hash. Canary messages use the current list position or say the source
+is no longer configured.
 
-A malformed entry, an entry naming this repository, a secret with no entry, a list with no
-`SIGNING_LEDGER_READ_TOKEN`, or a token that is rejected or
-cannot read a source's runs or ledgers fails the run (issue and Discord post), the same as an
-unreachable log: an external source is never skipped, so its entries are neither left
-unexplained nor explained without a ledger. The error names the entry number or the source
-number and the HTTP status, never the entry's text. With the list unset the token is unused.
+An unset or empty list leaves the token unused. A nonempty list with only whitespace, a
+malformed or duplicate entry, or an entry naming this repository fails the scan. A missing
+or rejected token or a failure to read a source's runs or ledgers also fails the scan. The
+monitor opens an issue and posts to Discord without echoing the entry. Read errors identify
+the source by number and include the HTTP status when available.
 The token cannot read branches, so a wrong or renamed branch is not checked up front. It is not
 silent either: the source's real signatures then match no eligible run and are reported as
 unexplained, so a misconfiguration can only raise alerts, never explain an entry.
-
-Every run judges every release-key entry in the log, including those made before the first
-monitor run, and keeps each decision in its checkpoint. The first run is dispatched by hand with `bootstrap: true`,
-and a dispatch with `self_test: true` proves the alert path. Acknowledge a benign entry (for
-example a signature made by hand) in `rekor-acknowledged-entries.json` in a reviewed PR, with
-its UUID, log index, the run or event that made it, and why it is benign.
-
-The release checksum (`SHA256SUMS.sigstore.json`) is still logged through the public-good
-signing config, not the self-hosted log, so it is outside this monitor; the OpenBao audit watch
-covers every release-key signing call regardless of log.
 
 ### Operating the self-hosted log
 
