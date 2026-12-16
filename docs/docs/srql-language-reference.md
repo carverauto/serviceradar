@@ -538,7 +538,7 @@ Sortable fields include `availability`, `hostname`, `ip`, `first_seen` /
 0 when absent). `rollup_stats:inventory_summary` reports `available`,
 `unavailable`, and `unknown` from the `device_inventory_counts` keys of those
 names; a missing key is 0. There is no `cpe` filter on
-`in:devices`; query `in:endpoint_packages` or `in:cve_matches`.
+`in:devices`; query `in:endpoint_packages`.
 
 Control tokens: `include_inactive:true` returns devices regardless of lifecycle
 state; `include_deleted:true` includes soft-deleted records and records marked
