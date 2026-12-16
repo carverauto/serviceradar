@@ -278,10 +278,6 @@ fn parses_assessment_entity_aliases() {
             Entity::EndpointVulnerabilityAssessments,
         ),
         (
-            "endpoint_vulnerability_matches",
-            Entity::EndpointVulnerabilityAssessments,
-        ),
-        (
             "vulnerability_matches",
             Entity::EndpointVulnerabilityAssessments,
         ),

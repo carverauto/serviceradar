@@ -433,7 +433,7 @@ fields; using a field that the entity does not support returns an
 | `otel_services` | — | Catalog of OTel `service.name` values that reported logs, traces or metrics (not monitored service checks; see `services`). Requires at least one of `observability.logs.view`, `observability.traces.view`, `observability.metrics.view`. |
 | `composite_results` | `composite_check_results`, `composite_verdicts` | Composite-check evaluations. Row queries return per-device verdicts; `stats:count()` groups by check / verdict / vantage (`input_*`). |
 | `endpoint_packages` | `endpoint_package`, `packages`, `endpoint_inventory` | Current and historical endpoint software inventory (installed packages, CPE arrays) |
-| `endpoint_vulnerability_assessments` | `endpoint_vulnerability_assessment`, `package_vulnerabilities`, `endpoint_vulnerability_matches`, `vulnerability_matches`, `cve_matches`, `advisory_matches` | Stable device/package/CVE assessments, including candidates and resolved history. |
+| `endpoint_vulnerability_assessments` | `endpoint_vulnerability_assessment`, `package_vulnerabilities`, `vulnerability_matches`, `cve_matches`, `advisory_matches` | Stable device/package/CVE assessments, including candidates and resolved history. |
 
 > The engine also exposes specialized entities — device graph (`device_graph`),
 > topology graph (`graph`, alias `graph_dql`), device updates (`device_updates`),
@@ -538,7 +538,7 @@ Sortable fields include `availability`, `hostname`, `ip`, `first_seen` /
 0 when absent). `rollup_stats:inventory_summary` reports `available`,
 `unavailable`, and `unknown` from the `device_inventory_counts` keys of those
 names; a missing key is 0. There is no `cpe` filter on
-`in:devices`; query `in:endpoint_packages` or `in:cve_matches`.
+`in:devices`; query `in:endpoint_packages`.
 
 Control tokens: `include_inactive:true` returns devices regardless of lifecycle
 state; `include_deleted:true` includes soft-deleted records and records marked
@@ -1387,7 +1387,6 @@ maintained count tables, not ad hoc `GROUP BY`.
 | `kev` | | KEV overlay |
 | `exploit_available` | | Exploit flag |
 | `cvss_score` / `severity` | | Aggregated advisory priority |
-| `cpe` | `coordinate_value` | Correlated raw match evidence, when present |
 | `epss_score` / `due_date` / `ransomware_use` | | Lifted from assessment metadata |
 | `last_seen_at` | `last_seen`, `time` | When the assessment was last confirmed (sort and `time:`). For an active assessment, the later of its last change and its device's latest vulnerability evaluation; for an assessment the latest check stopped producing (unconfirmed or resolved), its own time or the last confirmation recorded when it stopped being produced |
 | `last_changed_at` | `last_changed` | When the assessment row was last written: created, changed, resolved, or marked unconfirmed (sort only) |

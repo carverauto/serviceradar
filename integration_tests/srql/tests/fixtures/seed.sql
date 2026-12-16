@@ -1,10 +1,9 @@
 -- Canonical SRQL device fixture rows (OCSF v1.7.0 aligned).
--- Assessments, matches, and inventory packages reference endpoint_packages.
+-- Assessments and inventory packages reference endpoint_packages.
 -- Postgres requires every referencing table in the same TRUNCATE statement,
 -- even when a referencing table is already empty. ocsf_devices is referenced
 -- by device_agent_availability and the virtualization_* tables, so CASCADE.
-TRUNCATE endpoint_vulnerability_assessments, endpoint_vulnerability_matches,
-    endpoint_inventory_packages, endpoint_packages;
+TRUNCATE endpoint_vulnerability_assessments, endpoint_inventory_packages, endpoint_packages;
 TRUNCATE endpoint_inventory_scans;
 TRUNCATE endpoint_vulnerability_device_evaluations;
 TRUNCATE endpoint_inventory_current_package_counts;
@@ -512,112 +511,6 @@ FROM base;
 WITH base AS (
     SELECT NOW() AS now_ts
 )
-INSERT INTO endpoint_vulnerability_matches (
-    id,
-    device_uid,
-    agent_id,
-    inventory_package_ref,
-    endpoint_package_ref,
-    advisory_ref,
-    provider,
-    feed_key,
-    advisory_id,
-    cve_id,
-    coordinate_type,
-    coordinate_value,
-    version_evidence,
-    confidence,
-    status,
-    severity,
-    cvss_score,
-    kev,
-    exploit_available,
-    evidence,
-    first_seen_at,
-    last_seen_at,
-    metadata
-)
-SELECT
-    'dddddddd-1111-4111-8111-111111111111'::uuid,
-    'device-alpha',
-    'agent-1',
-    '11111111-1111-4111-8111-111111111111'::uuid,
-    'aaaaaaaa-1111-4111-8111-111111111111'::uuid,
-    'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'cpe',
-    'cpe:2.3:a:nginx:nginx:1.24.0:*:*:*:*:*:*:*',
-    '{"installed":"1.24.0-2ubuntu7"}'::jsonb,
-    'high',
-    'active',
-    'critical',
-    9.8,
-    TRUE,
-    TRUE,
-    '{"matcher":"cpe"}'::jsonb,
-    base.now_ts - INTERVAL '1 day',
-    base.now_ts - INTERVAL '20 minutes',
-    '{"due_date":"2026-02-01","epss_score":0.84,"ransomware_use":"unknown"}'::jsonb
-FROM base
-UNION ALL
-SELECT
-    'dddddddd-2222-4222-8222-222222222222'::uuid,
-    'device-gamma',
-    'agent-3',
-    NULL::uuid,
-    'aaaaaaaa-2222-4222-8222-222222222222'::uuid,
-    'bbbbbbbb-2222-4222-8222-222222222222'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'cpe',
-    'cpe:2.3:a:openssl:openssl:3.0.13:*:*:*:*:*:*:*',
-    '{"installed":"3.0.13-0ubuntu3.5"}'::jsonb,
-    'high',
-    'active',
-    'critical',
-    9.8,
-    TRUE,
-    TRUE,
-    '{"matcher":"cpe","regression_child":1}'::jsonb,
-    base.now_ts - INTERVAL '3 hours',
-    base.now_ts - INTERVAL '3 hours',
-    '{}'::jsonb
-FROM base
-UNION ALL
-SELECT
-    'dddddddd-3333-4333-8333-333333333333'::uuid,
-    'device-gamma',
-    'agent-3',
-    NULL::uuid,
-    'aaaaaaaa-2222-4222-8222-222222222222'::uuid,
-    'bbbbbbbb-2222-4222-8222-222222222222'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'purl',
-    'pkg:generic/curl@8.5.0',
-    '{"installed":"3.0.13-0ubuntu3.5"}'::jsonb,
-    'medium',
-    'active',
-    'critical',
-    9.8,
-    TRUE,
-    TRUE,
-    '{"matcher":"purl","regression_child":2}'::jsonb,
-    base.now_ts - INTERVAL '3 hours',
-    base.now_ts - INTERVAL '3 hours',
-    '{}'::jsonb
-FROM base;
-
-WITH base AS (
-    SELECT NOW() AS now_ts
-)
 INSERT INTO endpoint_vulnerability_assessments (
     id,
     device_uid,
@@ -656,7 +549,6 @@ INSERT INTO endpoint_vulnerability_assessments (
     cvss_score,
     kev,
     exploit_available,
-    supporting_match_ids,
     supporting_assertion_ids,
     evidence,
     transition_reason,
@@ -704,7 +596,6 @@ SELECT
     9.8,
     TRUE,
     TRUE,
-    ARRAY['dddddddd-1111-4111-8111-111111111111'::uuid],
     ARRAY[]::uuid[],
     '{"authority":"ubuntu"}'::jsonb,
     'assessment_created',
@@ -753,10 +644,6 @@ SELECT
     9.8,
     TRUE,
     TRUE,
-    ARRAY[
-        'dddddddd-2222-4222-8222-222222222222'::uuid,
-        'dddddddd-3333-4333-8333-333333333333'::uuid
-    ],
     ARRAY[]::uuid[],
     '{}'::jsonb,
     'assessment_created',
@@ -805,7 +692,6 @@ SELECT
     5.0,
     FALSE,
     FALSE,
-    ARRAY[]::uuid[],
     ARRAY[]::uuid[],
     '{}'::jsonb,
     'active:confirmed:affected:to:resolved:confirmed:fixed',

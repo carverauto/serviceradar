@@ -4,7 +4,6 @@
 DROP TABLE IF EXISTS device_agent_availability;
 DROP TABLE IF EXISTS endpoint_vulnerability_device_evaluations;
 DROP TABLE IF EXISTS endpoint_vulnerability_assessments;
-DROP TABLE IF EXISTS endpoint_vulnerability_matches;
 DROP TABLE IF EXISTS endpoint_inventory_packages;
 DROP TABLE IF EXISTS endpoint_packages;
 DROP TABLE IF EXISTS endpoint_inventory_scans;
@@ -178,37 +177,6 @@ CREATE TABLE endpoint_inventory_packages (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE endpoint_vulnerability_matches (
-    id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    device_uid              TEXT        NOT NULL,
-    agent_id                TEXT,
-    scan_ref                UUID,
-    inventory_package_ref   UUID,
-    endpoint_package_ref    UUID        NOT NULL REFERENCES endpoint_packages(id) ON DELETE SET NULL,
-    advisory_ref            UUID        NOT NULL,
-    provider                TEXT        NOT NULL,
-    feed_key                TEXT        NOT NULL,
-    advisory_id             TEXT        NOT NULL,
-    cve_id                  TEXT,
-    coordinate_type         TEXT        NOT NULL,
-    coordinate_value        TEXT        NOT NULL,
-    version_evidence        JSONB       NOT NULL DEFAULT '{}',
-    confidence              TEXT        NOT NULL DEFAULT 'medium',
-    status                  TEXT        NOT NULL DEFAULT 'active',
-    severity                TEXT,
-    cvss_score              DOUBLE PRECISION,
-    fixed_version           TEXT,
-    kev                     BOOLEAN     NOT NULL DEFAULT FALSE,
-    exploit_available       BOOLEAN     NOT NULL DEFAULT FALSE,
-    evidence                JSONB       NOT NULL DEFAULT '{}',
-    first_seen_at           TIMESTAMPTZ NOT NULL,
-    last_seen_at            TIMESTAMPTZ NOT NULL,
-    resolved_at             TIMESTAMPTZ,
-    metadata                JSONB       NOT NULL DEFAULT '{}',
-    inserted_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
 CREATE TABLE endpoint_vulnerability_device_evaluations (
     device_uid              TEXT        PRIMARY KEY,
     evaluated_at            TIMESTAMPTZ NOT NULL
@@ -257,7 +225,6 @@ CREATE TABLE endpoint_vulnerability_assessments (
     cvss_vector             TEXT,
     kev                     BOOLEAN     NOT NULL DEFAULT FALSE,
     exploit_available       BOOLEAN     NOT NULL DEFAULT FALSE,
-    supporting_match_ids    UUID[]      NOT NULL DEFAULT '{}',
     supporting_assertion_ids UUID[]     NOT NULL DEFAULT '{}',
     evidence                JSONB       NOT NULL DEFAULT '{}',
     transition_reason       TEXT,

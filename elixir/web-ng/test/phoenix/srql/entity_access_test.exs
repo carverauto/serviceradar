@@ -260,9 +260,6 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
     assert EntityAccess.permission_for_entity("cve_matches") ==
              EntityAccess.permission_for_entity("endpoint_vulnerability_assessments")
 
-    assert EntityAccess.permission_for_entity("endpoint_vulnerability_matches") ==
-             EntityAccess.permission_for_entity("endpoint_vulnerability_assessments")
-
     assert EntityAccess.permission_for_entity("package_vulnerabilities") ==
              EntityAccess.permission_for_entity("endpoint_vulnerability_assessments")
 
@@ -603,7 +600,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
   end
 
   describe "retired advisory feed SRQL surface" do
-    test "removed advisory and coordinate entities are forbidden by RBAC, absent from Catalog, and rejected by the Rust parser" do
+    test "removed advisory, coordinate and match entities are forbidden by RBAC, absent from Catalog, and rejected by the Rust parser" do
       devices = %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
       catalog_ids = MapSet.new(Catalog.entities(), & &1.id)
       structured_entities = Catalog.structured()["entities"]
@@ -616,6 +613,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
             advisory_coordinates
             advisory_cpes
             cpe_coordinates
+            endpoint_vulnerability_matches
           ) do
         assert :unknown = EntityAccess.permission_for_entity(entity)
         assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", devices)
@@ -626,36 +624,24 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
       end
     end
 
-    test "advisory_ref is rejected while supporting-match coordinate filters keep translating" do
+    test "assessment filters on retired advisory and match evidence are not offered and are rejected" do
       advisory_ref = "bbbbbbbb-1111-4111-8111-111111111111"
       assessments = Catalog.entity("endpoint_vulnerability_assessments")
 
-      refute "advisory_ref" in assessments.filter_fields
-      refute "advisory_ref" in assessments.exact_fields
-
-      for query <- [
-            "in:endpoint_vulnerability_assessments advisory_ref:#{advisory_ref}",
-            "in:endpoint_vulnerability_assessments !advisory_ref:#{advisory_ref}",
-            "in:endpoint_vulnerability_matches advisory_ref:#{advisory_ref}"
+      for {field, value} <- [
+            {"advisory_ref", advisory_ref},
+            {"cpe", "%example:widget%"},
+            {"cpes", "%example:widget%"},
+            {"coordinate_type", "cpe"},
+            {"coordinate_value", "%example:widget%"},
+            {"confidence", "high"}
           ] do
-        assert {:error, _reason} = Native.translate(query, nil, nil, nil, "legacy")
+        refute field in assessments.filter_fields, field
+        refute field in assessments.exact_fields, field
+
+        query = "in:endpoint_vulnerability_assessments #{field}:#{value}"
+        assert {:error, _reason} = Native.translate(query, nil, nil, nil, "legacy"), query
       end
-
-      assert {:ok, json} =
-               Native.translate(
-                 "in:endpoint_vulnerability_matches coordinate_type:cpe cpe:%haxx:curl% confidence:high",
-                 nil,
-                 nil,
-                 nil,
-                 "legacy"
-               )
-
-      assert %{"sql" => sql} = Jason.decode!(json)
-      assert sql =~ "EXISTS (SELECT 1 FROM endpoint_vulnerability_matches supporting_match"
-      assert sql =~ "supporting_match.id = ANY(a.supporting_match_ids)"
-      refute sql =~ "advisory_package_assertions"
-      refute sql =~ "vulnerability_advisories"
-      refute sql =~ "advisory_coordinates"
     end
   end
 end

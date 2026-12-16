@@ -1114,11 +1114,13 @@ defmodule ServiceRadar.Observability.DataRetentionWorker do
     case EndpointInventoryRetention.prune_resolved_vulnerabilities(
            retention_days: endpoint_inventory_retention_days(config)
          ) do
-      {:ok, %{assessments: assessments, matches: matches}} ->
-        assessments + matches
+      {:ok, deleted} ->
+        deleted
 
       {:error, error} ->
-        Logger.warning("Failed to prune resolved vulnerability records: #{format_error(error)}")
+        Logger.warning(
+          "Failed to prune resolved vulnerability assessments: #{format_error(error)}"
+        )
 
         0
     end

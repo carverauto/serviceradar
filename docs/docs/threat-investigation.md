@@ -102,9 +102,8 @@ There is no `in:devices cpe:`. Installed CPEs are on packages. There is no
 Do not mix these up:
 
 1. **Assessment** - `in:endpoint_vulnerability_assessments` (aliases
-   `package_vulnerabilities`, `cve_matches`, `vulnerability_matches`,
-   `advisory_matches`, and the legacy `endpoint_vulnerability_matches`). One
-   stable device/package/CVE decision from local checks against
+   `package_vulnerabilities`, `cve_matches`, `vulnerability_matches`, and
+   `advisory_matches`). One stable device/package/CVE decision from local checks against
    [vulnerability data](./endpoint-software-security.md#vulnerability-service). All candidate, confirmed, and resolved states are returned
    unless you filter them.
 2. **Installed software** - `in:endpoint_packages`. `cpe:` here is array
@@ -150,10 +149,8 @@ in:vulnerability_matches status:active assessment:confirmed disposition:affected
 
 Rows include the applicability decision, authority, freshness, device, package
 name/version, fixed version, CVSS, KEV, and `epss_score` / `due_date` when
-present. A `cpe:` filter searches the match evidence of earlier releases, which
-newer assessments do not have. `time:` filters
-`last_seen_at`. Row browsing and an unqualified `stats:count()` include every
-lifecycle state; that raw count is the number of persisted audit/state rows,
+present. `time:` filters `last_seen_at`. Row browsing and an unqualified
+`stats:count()` include every lifecycle state; that raw count is the number of persisted audit/state rows,
 not current exposures. Exposure rows and counts require all three filters:
 `status:active assessment:confirmed disposition:affected`.
 

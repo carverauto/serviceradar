@@ -197,7 +197,6 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         "endpoint_vulnerability_assessments"
         | "endpoint_vulnerability_assessment"
         | "package_vulnerabilities"
-        | "endpoint_vulnerability_matches"
         | "vulnerability_matches"
         | "cve_matches"
         | "advisory_matches" => Ok(Entity::EndpointVulnerabilityAssessments),

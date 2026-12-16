@@ -412,13 +412,12 @@ from an outbox written in the same database transaction.
 Only an active, confirmed, affected assessment is actionable. The Software tab
 lists those under "Packages to update" and "Vulnerabilities", and candidates under
 "Vulnerabilities" marked "Not certain". Resolved assessments are not on the tab; query them
-with `in:cve_matches status:resolved`. Raw match and event rows remain evidence
-and audit context, not the primary remediation workflow.
+with `in:cve_matches status:resolved`. Event rows remain audit context, not the
+primary remediation workflow.
 
-Resolved assessments and their match evidence are kept for the number of days
-set under **Settings -> Endpoint Inventory** (30 by default), the same time as
-old scans, and are then deleted. Evidence that an active assessment still uses
-is kept. When a device is deleted or merged into another one, its assessments are
+Resolved assessments are kept for the number of days set under
+**Settings -> Endpoint Inventory** (30 by default), the same time as old scans,
+and are then deleted. When a device is deleted or merged into another one, its assessments are
 resolved.
 
 ## Security Views
