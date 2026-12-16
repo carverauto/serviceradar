@@ -21,7 +21,10 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   ))
 
   # Parser aliases from rust/srql/src/parser/entity.rs plus catalog ids.
+  @provider_permissions ~w(observability.cases.view observability.recommendations.view)
   @permission_entities %{
+    "observability.cases.view" => ~w(cases),
+    "observability.recommendations.view" => ~w(recommendations),
     "plugins.view" => ~w(plugin_fleet plugin_fleets),
     "declarative_checks.view" => ~w(declarative_check_results declarative_results declarative_verdicts),
     "settings.audit.view" => ~w(security_events),
@@ -208,6 +211,14 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
 
       :unknown ->
         {:error, :forbidden}
+
+      {:ok, permission} when permission in @provider_permissions ->
+        with %{user: %{id: id}} when is_binary(id) and id != "" <- scope,
+             true <- CoreRBAC.Catalog.holds?(permission_set(scope), permission) do
+          {:ok, nil}
+        else
+          _ -> {:error, :forbidden}
+        end
 
       {:ok, permission} ->
         cond do

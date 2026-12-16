@@ -2247,6 +2247,21 @@ fn anomaly_search_refuses_unavailable_fields_and_unimplemented_aggregations() {
 }
 
 #[test]
+fn embedded_provider_limits_are_bounded_even_without_a_global_limit() {
+    let mut config = AppConfig::embedded(String::new());
+    for (query, expected) in [("in:cases", 20), ("in:recommendations limit:100", 100)] {
+        let response = translate_request(&config, request_for(query)).unwrap();
+        assert_eq!(response.pagination.limit, Some(expected));
+    }
+    assert!(translate_request(&config, request_for("in:cases limit:101")).is_err());
+
+    config.max_limit = 5;
+    let response = translate_request(&config, request_for("in:cases")).unwrap();
+    assert_eq!(response.pagination.limit, Some(5));
+    assert!(translate_request(&config, request_for("in:cases limit:6")).is_err());
+}
+
+#[test]
 fn provider_reads_keep_host_cursors_and_history_out_of_sql() {
     let mut req = request_for(
         "in:recommendations history:true case_id:0001 revision:3 confidence:>=0.75 time:last_7d",

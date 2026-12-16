@@ -580,6 +580,24 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
       label: "Observability",
       permissions: [
         %{
+          key: "observability.cases.view",
+          section: "observability",
+          resource: "observability.cases",
+          action: "view",
+          label: "View cases",
+          description: "Read cases and their available evidence through SRQL",
+          default_roles: []
+        },
+        %{
+          key: "observability.recommendations.view",
+          section: "observability",
+          resource: "observability.recommendations",
+          action: "view",
+          label: "View recommendations",
+          description: "Read recommendations and their available evidence through SRQL",
+          default_roles: []
+        },
+        %{
           key: "observability.logs.view",
           section: "observability",
           resource: "observability.logs",

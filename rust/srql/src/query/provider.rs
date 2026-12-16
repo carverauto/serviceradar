@@ -81,7 +81,11 @@ pub(super) fn translate(
     ast: QueryAst,
 ) -> Result<TranslateResponse> {
     let recommendations = ast.entity == Entity::Recommendations;
-    let max = config.max_limit.min(100);
+    // Embedded SRQL uses zero for an unbounded global limit.
+    let max = match config.max_limit {
+        1..=99 => config.max_limit,
+        _ => 100,
+    };
     let limit = request.limit.or(ast.limit).unwrap_or(20.min(max));
     if !(1..=max).contains(&limit)
         || ast.limit.is_some_and(|n| n > max)
