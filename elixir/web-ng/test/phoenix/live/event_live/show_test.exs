@@ -15,7 +15,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   alias ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher
   alias ServiceRadar.Observability.StatefulAlertRule
   alias ServiceRadarWebNG.Accounts.Scope
-  alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
+  alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
 
   @device_uid "sr:5bf1b6f6-0e7c-43ac-b883-a13447199d85"
   @event_id "00000000-0000-0000-0000-0000000009a1"
