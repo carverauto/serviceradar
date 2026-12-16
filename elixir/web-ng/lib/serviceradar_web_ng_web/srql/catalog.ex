@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.Security.SecurityEvent
+  alias ServiceRadarWebNG.SRQL.Provider
   alias ServiceRadarWebNGWeb.CompositeChecks.Catalog, as: CompositeCatalog
 
   require Logger
@@ -2895,16 +2896,49 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     composite_checks = CompositeCatalog.enabled_with_verdicts(scope: scope)
     declarative_checks = enabled_declarative_checks_with_verdicts(scope: scope)
 
-    case {composite_checks, declarative_checks} do
-      {[], []} ->
+    providers = provider_entities(scope)
+
+    case {composite_checks, declarative_checks, providers} do
+      {[], [], []} ->
         structured()
 
       _ ->
-        @entities
+        (@entities ++ providers)
         |> with_composite_checks(composite_checks)
         |> with_declarative_checks(declarative_checks)
         |> structured_from_entities()
     end
+  end
+
+  @doc "Scoped additions only. Never store these in the process-independent static catalog."
+  def provider_entities(scope) do
+    scope |> Provider.discover() |> Enum.map(&provider_entity/1)
+  end
+
+  defp provider_entity({id, %{"fields" => fields, "history" => history}}) do
+    filters = Enum.filter(~w(id case_id device_uid status priority action confidence), &(&1 in fields))
+    sources = if "sources" in fields, do: ~w(source_kind source_id), else: []
+    versions = if history, do: ~w(history revision), else: []
+    groups = Enum.filter(~w(status action), &(&1 in fields))
+    controls = if groups == [], do: ~w(time: limit:), else: ~w(time: limit: stats:)
+
+    %{
+      id: id,
+      label: String.capitalize(id),
+      default_filter_field: "case_id",
+      filter_fields: filters ++ sources ++ versions,
+      numeric_fields: Enum.filter(filters, &(&1 == "confidence")),
+      known_values: if(history, do: %{"history" => ["true"]}, else: %{}),
+      read_options: %{
+        "result_fields" => fields,
+        "history" => history,
+        "control_tokens" => controls,
+        "operators" => [":"],
+        "field_operators" => if("confidence" in fields, do: %{"confidence" => ~w(: > >= < <=)}, else: %{}),
+        "count_by" => groups,
+        "max_limit" => 100
+      }
+    }
   end
 
   def structured do
@@ -3241,6 +3275,11 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
   end
 
   def default_filter_op(_entity, _field), do: "contains"
+
+  defp structured_entity(%{read_options: options} = entity) do
+    {id, metadata} = structured_entity(Map.delete(entity, :read_options))
+    {id, Map.merge(metadata, options)}
+  end
 
   defp structured_entity(%{} = entity) do
     fields = %{

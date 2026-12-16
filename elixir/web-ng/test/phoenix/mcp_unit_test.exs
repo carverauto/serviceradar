@@ -242,6 +242,20 @@ defmodule ServiceRadarWebNG.McpUnitTest do
     end)
   end
 
+  test "lookup_srql_docs serves optional case and recommendation reads" do
+    assert {:ok, result} = Docs.lookup("recommendations", :unused)
+    text = result["text"]
+
+    assert text =~ "in:recommendations confidence:>=0.8 limit:10"
+    assert text =~ "in:cases case_id:example-42 history:true time:last_7d"
+    assert text =~ "revision:2"
+    assert text =~ "does not make recommendations available"
+    assert text =~ "fields.filter"
+    assert text =~ "result_fields"
+    assert text =~ "output-only"
+    refute text =~ "commercial"
+  end
+
   test "lookup_srql_docs finds grammar for operators and cookbook for tasks" do
     with_stub_catalog(fn ->
       assert {:ok, time} = Docs.lookup("time:", :unused)

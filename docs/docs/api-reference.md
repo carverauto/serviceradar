@@ -127,10 +127,10 @@ SRQL entity names, grouped fields, control tokens, and operators. Browser
 editors use it for completions and validation hints instead of embedding their
 own field lists.
 
-The endpoint uses the same authentication options as the rest of the API. It
-also returns `ETag` and `Cache-Control: private, max-age=300, must-revalidate`
-headers, so clients can send `If-None-Match` and reuse a cached catalog when the
-server responds with `304 Not Modified`.
+The endpoint uses the same authentication options as the rest of the API. The
+body is scoped to the caller. The response returns `ETag` and
+`Cache-Control: private, no-cache`. Send `If-None-Match` and reuse a stored
+catalog only when the server responds with `304 Not Modified`.
 
 ```bash
 curl https://your-serviceradar-host/api/srql/catalog \

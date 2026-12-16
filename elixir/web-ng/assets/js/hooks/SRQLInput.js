@@ -83,7 +83,7 @@ export default {
     this.form?.addEventListener("submit", this.onSubmit)
     window.addEventListener("phx:srql:catalog-stale", this.onCatalogStale)
 
-    this.loadCatalog()
+    this.loadCatalog({force: true})
   },
 
   // LiveView re-morphs the input and can reattach list=/datalist from server HTML;
@@ -249,11 +249,11 @@ export default {
     } else if (state.slot === "field") {
       candidates = this.fieldSlotCandidates(state)
     } else if (state.slot === "op") {
-      candidates = (this.catalog.operators || []).map(value => ({value, label: value, detail: "Operator", slot: "op"}))
+      candidates = this.operatorsFor(state).map(value => ({value, label: value, detail: "Operator", slot: "op"}))
     } else if (state.slot === "value") {
       candidates = this.valueCandidates(state)
     } else if (state.slot === "control") {
-      const controls = unique(["in:", ...(this.catalog.control_tokens || [])]).map(value => ({
+      const controls = unique(["in:", ...this.controlsFor(state)]).map(value => ({
         value,
         label: value,
         detail: "Control",
@@ -306,6 +306,16 @@ export default {
     return text.slice(valuePrefixOffset(text))
   },
 
+  controlsFor(state) {
+    return this.catalog.entities?.[state.entity]?.control_tokens || this.catalog.control_tokens || []
+  },
+
+  operatorsFor(state, position = state.activeRange?.start ?? 0) {
+    const entity = this.catalog.entities?.[state.entity]
+    const field = nearestField(state.tokens, position)
+    return entity?.field_operators?.[field?.text] || entity?.operators || this.catalog.operators || []
+  },
+
   fieldsForEntity(entityId) {
     if (!entityId) return allFields(this.catalog.entities || {})
 
@@ -316,6 +326,7 @@ export default {
 
   sortableFieldsForEntity(entityId) {
     const entity = this.catalog.entities?.[entityId]
+    if (entity?.control_tokens && !entity.control_tokens.includes("sort:")) return []
     const defaultSortField = entity?.default_sort?.field
 
     return unique([
@@ -484,7 +495,7 @@ export default {
       if (enumValues.length > 0) return enumValues
       return this.fieldsForEntity(this.state.entity)
     }
-    if (token.kind === "op") return this.catalog.operators || []
+    if (token.kind === "op") return this.operatorsFor(this.state, token.start)
     if (token.kind === "value") {
       const field = nearestField(this.state.tokens, token.start)
       const enumValues = field ? this.enumValues(this.state.entity, baseFieldName(field.text)) : []
@@ -495,7 +506,7 @@ export default {
       if (token.text === "in:") return Object.keys(this.catalog.entities || {})
       if (token.text === "where") return this.fieldsForEntity(this.state.entity)
       if (token.text === "time:") return TIME_VALUES
-      return this.catalog.control_tokens || []
+      return this.controlsFor(this.state)
     }
     return []
   },
@@ -537,14 +548,15 @@ export default {
     }
 
     if (token.kind === "field") return Boolean(this.state.entity) && !this.fieldsForEntity(this.state.entity).includes(baseFieldName(token.text))
-    if (token.kind === "op") return !(this.catalog.operators || []).includes(token.text)
+    if (token.kind === "op") return !this.operatorsFor(this.state, token.start).includes(token.text)
     if (token.kind === "value" && isSortDirectionContext(this.state.tokens, token.start)) {
       return !SORT_DIRECTIONS.includes(token.text.toLowerCase())
     }
 
     if (token.kind === "control") {
-      const controls = new Set(["in:", "where", ...(this.catalog.control_tokens || [])])
-      return !controls.has(token.text)
+      const controls = new Set(["in:", ...this.controlsFor(this.state)])
+      if (controls.has(token.text)) return false
+      return token.text !== "status:" || !this.fieldsForEntity(this.state.entity).includes("status")
     }
 
     return false

@@ -459,6 +459,11 @@ fields; using a field that the entity does not support returns an
 >
 > `in:graph_cypher` (openCypher against Apache AGE) was retired with AGE and
 > now returns an error that names `in:graph` as its replacement.
+>
+> Optional `in:cases` and `in:recommendations` are not in the table above.
+> They appear only in a caller's catalog when a provider is enabled and that
+> caller is granted the entity. See
+> [Scoped SRQL read adapters](https://github.com/carverauto/serviceradar/blob/staging/docs/srql-provider-reads.md).
 
 ## Filterable fields by entity
 
