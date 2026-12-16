@@ -1047,6 +1047,22 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(state["decisions"][entry["uuid"]]["status"], "reported")
         self.assertEqual(self.titles(), [f"Unexplained release-key signature in Rekor: {entry['uuid']}"])
 
+    def test_a_reordered_source_list_renames_an_outstanding_canary_finding(self):
+        self.world.add_run(EXTERNAL_WORKFLOW, 4242424303, NOW - timedelta(hours=8), NOW - timedelta(hours=3), [
+            self.canary_line(98, NOW - timedelta(hours=5))
+            | {"workflow": f"{EXTERNAL_REPOSITORY}/.github/workflows/{EXTERNAL_WORKFLOW}@refs/heads/main"}],
+            ref="refs/heads/main", repository=EXTERNAL_REPOSITORY)
+        self.assertEqual(self.run_with_external_source(), 0)
+        self.assertIn("log index 98 from external source #1", self.world.discord[-1])
+        # Another source is listed first: the same run is now external source #2.
+        reordered = f"{EXTERNAL_REPOSITORY}:other-signer.yml@main\n{EXTERNAL_SOURCES}"
+        self.assertEqual(self.run_with_external_source(now=NOW + timedelta(hours=1), sources=reordered), 0)
+        self.assertIn("log index 98 from external source #2", self.world.discord[-1])
+        self.assertNotIn("external source #1", self.world.discord[-1])
+        canary = next(issue for issue in self.world.issues if "blind" in issue["title"])
+        self.assertEqual(canary["state"], "open")
+        self.assertEqual(len([issue for issue in self.world.issues if "blind" in issue["title"]]), 1)
+
     def test_no_output_names_an_external_source(self):
         unexplained = self.world.add_entry(b"explained by the external source later")
         output = io.StringIO()

@@ -647,7 +647,8 @@ def run(args, environ, now):
     blind = blind_spots(matches, canary_runs, ledgers, log_id, first_time)
     findings = state.get("canary_findings", {})
     for item in blind:
-        findings.setdefault(f"{item['run_id']}:{item['log_index']}", item)
+        key = f"{item['run_id']}:{item['log_index']}"
+        findings[key] = findings.get(key, {}) | item
     resolved = {match["log_index"] for match in matches} | {item["log_index"] for item in acknowledged_items}
     cleared = {key: item for key, item in findings.items() if item["log_index"] in resolved}
     findings = {key: item for key, item in findings.items() if item["log_index"] not in resolved}
