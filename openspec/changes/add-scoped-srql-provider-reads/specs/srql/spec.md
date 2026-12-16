@@ -9,7 +9,7 @@ SRQL SHALL compile cases and recommendations through its existing parser into bo
 - **AND** neither JSON nor Arrow execution sends SQL or raw query text to the adapter
 
 #### Scenario: An invalid plan cannot reach an executor
-- **WHEN** a request includes an unknown field, arbitrary destination, unsupported aggregate, ambiguous entity or oversized window
+- **WHEN** a request includes an unknown field, a filter on `sources:` or `source_revision:`, `source_kind:` or `source_id:` without a declared `sources` field, an arbitrary destination, an unsupported aggregate, an ambiguous entity or an oversized window
 - **THEN** the host rejects it without executing any backend
 
 #### Scenario: An optional service is absent
@@ -41,8 +41,8 @@ SRQL SHALL return the latest revision of each provider record by default and SHA
 - **AND** each revision is authorized against all of its own sources on every page
 
 #### Scenario: One revision is requested
-- **WHEN** a caller adds `revision:3` to a history query
-- **THEN** only that revision is returned when it is retained and visible
+- **WHEN** a caller adds `revision:3` and an explicit `time:` window to a history query on `in:cases`, or also an exact `id:` on `in:recommendations`
+- **THEN** at most that one revision is returned when it is retained, visible and updated within the window
 
 #### Scenario: History is malformed or unsupported
 - **WHEN** `history:true` lacks exactly one exact `case_id`, includes an aggregate, uses another token value, or targets a provider without history support
@@ -84,6 +84,14 @@ SRQL SHALL expose only permitted capabilities in scoped discovery and provide de
 - **WHEN** the scope, entity, read mode, filters, time specification, ordering or snapshot changes, or the cursor is tampered with
 - **THEN** the cursor is rejected as incompatible
 - **AND** a cursor past its expiry is rejected as expired
+
+#### Scenario: Page size changes between pages
+- **WHEN** a caller follows a valid cursor with a different `limit` than the previous page
+- **THEN** the cursor is accepted and the next page continues after the last returned row with the new page size
+
+#### Scenario: A previous page is requested
+- **WHEN** a provider request carries `direction: "prev"`
+- **THEN** the host rejects it before contacting the adapter
 
 #### Scenario: Existing cursors are unaffected
 - **WHEN** a caller pages any existing SQL, graph or fleet entity

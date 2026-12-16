@@ -48,10 +48,14 @@ entries of `{source_kind, source_id, source_revision}`. It is the record's
 evidence. `reasons` is a bounded list of at most 16 text values explaining
 the policy verdict. `model_version` is bounded text. All other fields are
 bounded text. Missing values stay null. Reject filters on unsupported
-fields. Allow exact id, case_id, revision, source, device, status, priority
-and action filters, confidence comparisons, and time windows on updated_at.
-Reject free text, arbitrary expressions, joins and writes. A source kind
-and ID supplied together must match the same entry in `sources`. Keep a
+fields. The filter keys are exact `id:`, `case_id:`, `revision:`,
+`status:`, `priority:`, `device_uid:`, `action:`, `source_kind:` and
+`source_id:`, comparisons on `confidence:`, and `time:` windows on
+updated_at. `source_kind:` and `source_id:` are virtual keys that match
+entries in `sources` and are available only when the provider declares
+`sources`. Reject `source_revision:`, any filter on `sources:` itself,
+free text, arbitrary expressions, joins and writes. A source kind and ID
+supplied together must match the same entry in `sources`. Keep a
 single row per record revision even with many sources. Never infer an
 event class or confidence from a recommendation.
 
@@ -68,23 +72,26 @@ latest mode.
 handling of a `history` key. History mode requires exactly one exact
 `case_id:` value on both entities. It returns every retained revision of
 that case, or of the recommendations attached to it, whose updated_at lies
-in the window. An optional exact `revision:` narrows the result to one
-revision. History rejects aggregates, `id:` lists, multiple case IDs and
+in the window. An optional exact `revision:` keeps only rows with that
+revision number inside the active window. It identifies at most one row
+on `in:cases`, and on `in:recommendations` when paired with an exact
+`id:`. History rejects aggregates, `id:` lists, multiple case IDs and
 any other value for the token.
 
 ```
 in:cases case_id:"case-0001"
 in:recommendations status:open time:last_7d limit:20
 in:cases history:true case_id:"case-0001" time:last_30d
-in:recommendations history:true case_id:"case-0001" revision:3
-in:recommendations action:review stats:"count() by action"
+in:recommendations history:true case_id:"case-0001" id:"rec-0001" revision:3 time:last_30d
+in:recommendations action:review stats:"count() as total by action"
 ```
 
 Both modes use a default of 20 and maximum of 100 rows. Lists and history
 default to a 24-hour window and allow at most 30 days. An exact id or
 case_id lookup in latest mode may omit time and then has no window. Sort by
 updated_at descending, then id and revision descending. Support bounded
-counts by status and by recommendation action, in latest mode only.
+counts by status and by recommendation action, in latest mode only,
+using the standard `stats:"count() as <alias> by <field>"` syntax.
 
 Outcomes stay distinct and are identical in JSON, Arrow and MCP:
 
@@ -110,13 +117,16 @@ adapter for a snapshot. It signs a forward-only cursor that carries the
 snapshot reference, the last row's ordering key (updated_at, id, revision),
 the resolved UTC interval, the principal and scope, an expiry, and a digest
 of entity, read mode, canonical filters, canonical time specification,
-ordering and page size. On a continuation page the executor recomputes
+and ordering. Page size is not bound, so a caller may request a different
+page size on each continuation. On a continuation page the executor recomputes
 the digest from the newly translated plan and compares it with the
 cursor. It compares the canonical time specification, never the interval
 Rust just re-resolved. It then executes with the frozen interval from the
 cursor. A changed query, scope, entity or read mode, a tampered or
 foreign cursor, or a snapshot the provider no longer holds is rejected as
-an incompatible cursor. Authorization is rechecked on every page.
+an incompatible cursor. A request with `direction: "prev"` on a provider
+plan is rejected before the adapter is called. Authorization is rechecked
+on every page.
 
 ### 4. Trusted execution boundary
 
@@ -153,7 +163,10 @@ history mode in scoped discovery. Keep the builder and MCP grammar aligned
 with the Rust field catalog. Mark optional entities as conditional in
 static documentation. MCP reads both entities only through the existing
 `execute_srql` tool and scoped discovery, so it inherits the scoped
-executor and its outcomes. No case-specific MCP tool is added, and the
+executor and its outcomes. `execute_srql` gains an optional `cursor`
+argument, forwarded to `Access.execute_query/2`, so MCP clients can
+redeem the next cursor it returns. Callers that omit it are unaffected.
+No case-specific MCP tool is added, and the
 static MCP tool list does not change when a provider is enabled. A case
 read grants no recommendation access. Render returned prose as untrusted
 data. The contract confers no authority to run an action.

@@ -21,7 +21,8 @@ destinations.
   time interval, so relative and default windows stay stable across pages.
 - Apply the same contract to JSON, Arrow, query builder, catalog and MCP.
   MCP clients read both entities only through the existing `execute_srql`
-  tool and scoped discovery. No new MCP tool is added.
+  tool and scoped discovery. `execute_srql` gains an optional `cursor`
+  argument for continuation pages. No new MCP tool is added.
 - Keep the provider implementation, data collection, storage, analysis and
   action execution outside this change. No provider is bundled or enabled
   by installing ServiceRadar.
