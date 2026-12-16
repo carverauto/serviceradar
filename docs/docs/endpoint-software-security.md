@@ -399,8 +399,7 @@ and the pages say so.
 ### Plugins that publish advisories
 
 Core no longer keeps its own advisory database. Advisory batches that plugins
-and add-ons submit are dropped, and core logs the reason. Data of earlier
-releases stays in the database and is not updated.
+and add-ons submit are dropped, and core logs the reason.
 
 ## Assessments
 

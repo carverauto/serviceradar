@@ -601,4 +601,61 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
                EntityAccess.authorize("in:horizon_paths limit:1 in:horizon_bgp", traces_only)
     end
   end
+
+  describe "retired advisory feed SRQL surface" do
+    test "removed advisory and coordinate entities are forbidden by RBAC, absent from Catalog, and rejected by the Rust parser" do
+      devices = %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
+      catalog_ids = MapSet.new(Catalog.entities(), & &1.id)
+      structured_entities = Catalog.structured()["entities"]
+
+      for entity <- ~w(
+            vulnerability_advisories
+            vulnerability_advisory
+            advisories
+            cves
+            advisory_coordinates
+            advisory_cpes
+            cpe_coordinates
+          ) do
+        assert :unknown = EntityAccess.permission_for_entity(entity)
+        assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", devices)
+        refute MapSet.member?(catalog_ids, entity)
+        refute Map.has_key?(structured_entities, entity)
+        assert Catalog.entity(entity).filter_fields == []
+        assert {:error, _reason} = Native.parse_ast("in:#{entity} limit:1")
+      end
+    end
+
+    test "advisory_ref is rejected while supporting-match coordinate filters keep translating" do
+      advisory_ref = "bbbbbbbb-1111-4111-8111-111111111111"
+      assessments = Catalog.entity("endpoint_vulnerability_assessments")
+
+      refute "advisory_ref" in assessments.filter_fields
+      refute "advisory_ref" in assessments.exact_fields
+
+      for query <- [
+            "in:endpoint_vulnerability_assessments advisory_ref:#{advisory_ref}",
+            "in:endpoint_vulnerability_assessments !advisory_ref:#{advisory_ref}",
+            "in:endpoint_vulnerability_matches advisory_ref:#{advisory_ref}"
+          ] do
+        assert {:error, _reason} = Native.translate(query, nil, nil, nil, "legacy")
+      end
+
+      assert {:ok, json} =
+               Native.translate(
+                 "in:endpoint_vulnerability_matches coordinate_type:cpe cpe:%haxx:curl% confidence:high",
+                 nil,
+                 nil,
+                 nil,
+                 "legacy"
+               )
+
+      assert %{"sql" => sql} = Jason.decode!(json)
+      assert sql =~ "EXISTS (SELECT 1 FROM endpoint_vulnerability_matches supporting_match"
+      assert sql =~ "supporting_match.id = ANY(a.supporting_match_ids)"
+      refute sql =~ "advisory_package_assertions"
+      refute sql =~ "vulnerability_advisories"
+      refute sql =~ "advisory_coordinates"
+    end
+  end
 end
