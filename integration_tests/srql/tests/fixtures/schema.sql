@@ -225,7 +225,6 @@ CREATE TABLE endpoint_vulnerability_assessments (
     cvss_vector             TEXT,
     kev                     BOOLEAN     NOT NULL DEFAULT FALSE,
     exploit_available       BOOLEAN     NOT NULL DEFAULT FALSE,
-    supporting_assertion_ids UUID[]     NOT NULL DEFAULT '{}',
     evidence                JSONB       NOT NULL DEFAULT '{}',
     transition_reason       TEXT,
     metadata                JSONB       NOT NULL DEFAULT '{}',
