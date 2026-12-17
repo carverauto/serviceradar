@@ -129,11 +129,12 @@ covers every release-key signing call regardless of log.
 A signing workflow in another repository, including a private one, can sign with the release key
 and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (`ledger-sign`,
 `ledger-logged`, `ledger-reused`) and uploads it as an artifact whose name starts with
-`signing-ledger-`. To enable external monitoring, set both repository secrets:
+`signing-ledger-`. To enable external monitoring, set either or both source lists and the read
+token as repository secrets.
 
 - `SIGNING_LEDGER_EXTRA_SOURCES`: one entry per line, each `owner/repo:workflow.yml@branch`
   (for example `example-org/private-repo:publish-image.yml@main`), naming a repository other
-  than this one. Blank lines are ignored. Each source must be unique. Repository names
+  than this one. Blank lines are ignored. Each source must be unique across both lists. Repository names
   are case-insensitive, while workflow filenames and branches must match exactly.
   Only runs of that workflow on that branch of that repository can explain an entry.
   Runs on any other branch, runs whose head repository is another (a fork), and
@@ -144,6 +145,9 @@ and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (
   Once a run ends, only its ledger lines whose recorded `workflow` (`GITHUB_WORKFLOW_REF`) is
   `owner/repo/.github/workflows/workflow.yml@refs/heads/branch` explain an entry or feed the
   canary.
+- `SIGNING_LEDGER_ADDITIONAL_SOURCES` (optional): a second list in the same format. Use this
+  to register more workflows without replacing the original secret. The monitor appends this
+  list after the original entries. Keep an authoritative copy of each list before updating it.
 - `SIGNING_LEDGER_READ_TOKEN`: a fine-grained personal access token with read-only `Actions`
   permission (and the `Metadata` read it implies) on exactly those repositories. It is sent only
   to `api.github.com` for those repositories, never to this repository and never to an
@@ -152,16 +156,17 @@ and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (
 The same timing, retention and canary rules apply to all eligible runs.
 Public logs, step summaries, issues, Discord posts and the checkpoint artifact identify
 each configured source as `external source #N`, its position in
-`SIGNING_LEDGER_EXTRA_SOURCES` counting from 1, and the canary omits the image subject of its
+the combined lists counting from 1, and the canary omits the image subject of its
 ledger lines. The checkpoint hashes source identities and run keys independently of the token,
 so rotation preserves continuity. Anyone who knows an exact source string can check a guess
 against a stored source hash. Canary messages use the current list position or say the source
 is no longer configured.
 
-An unset or empty list leaves the token unused. A nonempty list with only whitespace, a
-malformed or duplicate entry, or an entry naming this repository fails the scan. A missing
-or rejected token or a failure to read a source's runs or ledgers also fails the scan. The
-monitor opens an issue and posts to Discord without echoing the entry. Read errors identify
+When both lists are unset or empty, the token goes unused. A whitespace-only value in either
+list fails the scan, even if the other list is valid. A malformed or duplicate entry or an
+entry naming this repository also fails the scan. With any sources configured, the scan
+fails if the token is missing or rejected or the monitor cannot read a source's runs or ledgers.
+The monitor opens an issue and posts to Discord without echoing the entry. Read errors identify
 the source by number and include the HTTP status when available.
 The token cannot read branches, so a wrong or renamed branch is not checked up front. It is not
 silent either: the source's real signatures then match no eligible run and are reported as

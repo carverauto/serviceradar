@@ -14,8 +14,8 @@ a ledger explained stays explained after that run and its ledger artifact age ou
     listed in docs/sigstore/rekor-acknowledged-entries.json;
   * unexplained otherwise: one GitHub issue per entry UUID and a Discord post.
 
-The signing workflows are SIGNING_WORKFLOWS in this repository plus any listed in the
-SIGNING_LEDGER_EXTRA_SOURCES secret, read with SIGNING_LEDGER_READ_TOKEN (see ExternalSource).
+The monitor reads this repository's SIGNING_WORKFLOWS with its own token. For external
+workflows and token scope, see "Signing ledgers from other repositories" in docs/sigstore/README.md.
 
 An issue whose entry later becomes explained is closed. The blindness canary alerts when a
 ledgered entry from a run that ended more than two scan intervals ago is not among the entries
@@ -62,7 +62,7 @@ SIGNING_WORKFLOWS = (
 LEDGER_ARTIFACT_PREFIX = "signing-ledger-"
 # Signing workflows in other repositories, possibly private, read with their own token. Both come
 # from secrets: such a source is named in no output of this public monitor, only by its position.
-EXTRA_SOURCES_ENV = "SIGNING_LEDGER_EXTRA_SOURCES"
+SOURCE_LISTS = ("SIGNING_LEDGER_EXTRA_SOURCES", "SIGNING_LEDGER_ADDITIONAL_SOURCES")
 READ_TOKEN_ENV = "SIGNING_LEDGER_READ_TOKEN"
 EXTRA_SOURCE = re.compile(
     r"(?P<repository>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100})"
@@ -400,7 +400,7 @@ def failure_kind(error):
 class ExternalSource:
     """One signing workflow in another repository, read only with the read token.
 
-    Every output names it only by its label, its position in the secret list. Its runs are keyed in
+    Every output names it only by its position in the combined lists. Its runs are keyed in
     the checkpoint by a hash of the source and run id, because a public repository's artifacts are
     downloadable by anyone; ledger subjects are withheld, as they can name the source's images.
     """
@@ -470,29 +470,33 @@ def valid_branch(branch):
 
 def external_sources(environ, http_factory, api):
     """The configured external signing sources; a malformed list or a missing token is a failure."""
-    text = environ.get(EXTRA_SOURCES_ENV, "")
+    entries = []
+    for name in SOURCE_LISTS:
+        text = environ.get(name, "")
+        items = [line.strip() for line in text.split("\n") if line.strip()]
+        if text and not items:
+            raise MonitorFailure(f"{name} is set but lists no entry")
+        entries.extend(items)
     own = environ.get("GITHUB_REPOSITORY", "").lower()
     sources, seen = [], {}
-    for number, item in enumerate((line.strip() for line in text.split("\n") if line.strip()), start=1):
+    for number, item in enumerate(entries, start=1):
         match = EXTRA_SOURCE.fullmatch(item)
         repository = match and match["repository"]
         if not match or repository.split("/")[1] in (".", "..") or not valid_branch(match["branch"]):
             # Never echo the entry: it names what the secret keeps private.
-            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} is not owner/repo:workflow.yml@branch")
+            raise MonitorFailure(f"external source entry {number} is not owner/repo:workflow.yml@branch")
         if repository.lower() == own:
-            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} names this repository, read with github.token")
+            raise MonitorFailure(f"external source entry {number} names this repository, read with github.token")
         identity = source_identity(repository, match["workflow"], match["branch"])
         if identity in seen:
-            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} entry {number} repeats entry {seen[identity]}")
+            raise MonitorFailure(f"external source entry {number} repeats entry {seen[identity]}")
         seen[identity] = number
         sources.append((number, repository, match["workflow"], match["branch"]))
     if not sources:
-        if text:
-            raise MonitorFailure(f"{EXTRA_SOURCES_ENV} is set but lists no entry")
         return []
     token = environ.get(READ_TOKEN_ENV, "")
     if not token:
-        raise MonitorFailure(f"{EXTRA_SOURCES_ENV} is set but {READ_TOKEN_ENV} is not set")
+        raise MonitorFailure(f"external sources configured but {READ_TOKEN_ENV} is not set")
     http = http_factory(token)
     return [ExternalSource(number, repository, workflow, branch, http, api)
             for number, repository, workflow, branch in sources]
