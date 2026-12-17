@@ -47,6 +47,9 @@ from pathlib import Path
 
 REKOR_URL = "https://rekor.serviceradar.cloud"
 GITHUB_API = "https://api.github.com"
+# Keep retired CUDA publishers discoverable through LEDGER_RETENTION. Only
+# runs with a verified release deployment on an admitted branch count.
+CUDA_SIGNING_WORKFLOWS = ("publish-media-worker-cuda.yml", "publish-camera-vlm-cuda.yml")
 # Every workflow that signs with hashivault://cosign-release writes a signing ledger.
 SIGNING_WORKFLOWS = (
     "release.yml",
@@ -55,9 +58,7 @@ SIGNING_WORKFLOWS = (
     "native-addons.yml",
     "external-wasm-plugin.yml",
     "publish-dockerfile-image.yml",
-    # The media-worker CUDA workflow has left this repository. It stays listed so the
-    # signatures its earlier runs made remain explained until LEDGER_RETENTION passes.
-    "publish-media-worker-cuda.yml",
+    *CUDA_SIGNING_WORKFLOWS,
 )
 LEDGER_ARTIFACT_PREFIX = "signing-ledger-"
 # Signing workflows in other repositories, possibly private, read with their own token. Both come
@@ -511,7 +512,7 @@ def signing_runs(github, since, is_relevant=None, cuda_no_release=None, external
             started, ended = run_window(run)
             candidate = {"id": run["id"], "key": str(run["id"]), "label": run.get("html_url") or run["id"],
                          "external": False, "source": github, "started": started, "ended": ended}
-            if workflow == "publish-media-worker-cuda.yml":
+            if workflow in CUDA_SIGNING_WORKFLOWS:
                 branch = run.get("head_branch") or ""
                 if not re.fullmatch(r"staging|test/demo-test-[0-9]+", branch):
                     continue
