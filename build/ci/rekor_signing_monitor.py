@@ -14,8 +14,8 @@ a ledger explained stays explained after that run and its ledger artifact age ou
     listed in docs/sigstore/rekor-acknowledged-entries.json;
   * unexplained otherwise: one GitHub issue per entry UUID and a Discord post.
 
-The signing workflows are SIGNING_WORKFLOWS in this repository plus any listed in the
-SIGNING_LEDGER_EXTRA_SOURCES and SIGNING_LEDGER_ADDITIONAL_SOURCES secrets, read with SIGNING_LEDGER_READ_TOKEN (see ExternalSource).
+The monitor reads this repository's SIGNING_WORKFLOWS with its own token. For external
+workflows and token scope, see "Signing ledgers from other repositories" in docs/sigstore/README.md.
 
 An issue whose entry later becomes explained is closed. The blindness canary alerts when a
 ledgered entry from a run that ended more than two scan intervals ago is not among the entries
@@ -400,7 +400,7 @@ def failure_kind(error):
 class ExternalSource:
     """One signing workflow in another repository, read only with the read token.
 
-    Every output names it only by its label, its position in the secret list. Its runs are keyed in
+    Every output names it only by its position in the combined lists. Its runs are keyed in
     the checkpoint by a hash of the source and run id, because a public repository's artifacts are
     downloadable by anyone; ledger subjects are withheld, as they can name the source's images.
     """
