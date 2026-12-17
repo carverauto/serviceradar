@@ -469,7 +469,8 @@ class MonitorTest(unittest.TestCase):
         for run_id, workflow, ref, attempts in [
                 (7, "release.yml", "refs/tags/v1", (True,)),
                 (8, "publish-media-worker-cuda.yml", "refs/heads/staging", (False, True)),
-                (9, "publish-media-worker-cuda.yml", "refs/heads/test/demo-test-12", (True, False))]:
+                (9, "publish-media-worker-cuda.yml", "refs/heads/test/demo-test-12", (True, False)),
+                (10, "publish-camera-vlm-cuda.yml", "refs/heads/staging", (True,))]:
             entry = self.world.add_entry(f"synthetic payload {run_id}".encode())
             entries[entry["uuid"]] = run_id
             self.world.add_run(workflow, run_id, NOW - timedelta(hours=4), NOW - timedelta(hours=2),
@@ -487,7 +488,7 @@ class MonitorTest(unittest.TestCase):
                 self.assertIn(str(run_id), state["canary_checked"])
         self.assertEqual(self.world.issues, [])
         self.assertEqual(self.world.blob_requests_with_auth, 0, "the GitHub token followed the artifact redirect")
-        # Once both completed CUDA runs are checked and all signatures are explained,
+        # Once all completed CUDA runs are checked and all signatures are explained,
         # a subsequent scan does not re-query GraphQL deployment evidence.
         self.world.graphql_requests = 0
         self.assertEqual(self.run_monitor(), 0)
@@ -506,6 +507,9 @@ class MonitorTest(unittest.TestCase):
         self.world.add_run(workflow, 16, start, NOW - timedelta(hours=2),
                            [{"event": "sign", "payload_sha256": entry["payload_sha256"]}],
                            ref="refs/tags/staging")
+        self.world.add_run("publish-camera-vlm-cuda.yml", 17, start, NOW - timedelta(hours=2),
+                           [{"event": "sign", "payload_sha256": entry["payload_sha256"]}],
+                           ref="refs/heads/staging", attempts=(False,))
         self.world.add_run(workflow, 15, start, None, ref="refs/heads/staging", attempts=(False, False))
         self.assertEqual(self.run_monitor(), 0)
         self.assertEqual(self.titles(), [f"Unexplained release-key signature in Rekor: {entry['uuid']}"])
