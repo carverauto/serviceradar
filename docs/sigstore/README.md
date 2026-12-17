@@ -129,7 +129,7 @@ covers every release-key signing call regardless of log.
 A signing workflow in another repository, including a private one, can sign with the release key
 and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (`ledger-sign`,
 `ledger-logged`, `ledger-reused`) and uploads it as an artifact whose name starts with
-`signing-ledger-`. To enable external monitoring, set both repository secrets:
+`signing-ledger-`. To enable external monitoring, set a source list and the read token as repository secrets:
 
 - `SIGNING_LEDGER_EXTRA_SOURCES`: one entry per line, each `owner/repo:workflow.yml@branch`
   (for example `example-org/private-repo:publish-image.yml@main`), naming a repository other
@@ -144,6 +144,10 @@ and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (
   Once a run ends, only its ledger lines whose recorded `workflow` (`GITHUB_WORKFLOW_REF`) is
   `owner/repo/.github/workflows/workflow.yml@refs/heads/branch` explain an entry or feed the
   canary.
+- `SIGNING_LEDGER_ADDITIONAL_SOURCES` (optional): a second list in the same format. Use this
+  to register more workflows without replacing the original secret. The monitor appends this
+  list after the original entries. A duplicate across lists or a nonempty list containing only
+  whitespace fails the scan. Keep an authoritative copy of each list before updating it.
 - `SIGNING_LEDGER_READ_TOKEN`: a fine-grained personal access token with read-only `Actions`
   permission (and the `Metadata` read it implies) on exactly those repositories. It is sent only
   to `api.github.com` for those repositories, never to this repository and never to an
@@ -152,7 +156,7 @@ and the self-hosted log. It writes its ledger with `scripts/cosign_receipt.py` (
 The same timing, retention and canary rules apply to all eligible runs.
 Public logs, step summaries, issues, Discord posts and the checkpoint artifact identify
 each configured source as `external source #N`, its position in
-`SIGNING_LEDGER_EXTRA_SOURCES` counting from 1, and the canary omits the image subject of its
+the combined lists counting from 1, and the canary omits the image subject of its
 ledger lines. The checkpoint hashes source identities and run keys independently of the token,
 so rotation preserves continuity. Anyone who knows an exact source string can check a guess
 against a stored source hash. Canary messages use the current list position or say the source

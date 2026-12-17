@@ -1024,6 +1024,20 @@ class MonitorTest(unittest.TestCase):
                 self.assertEqual(self.state.read_text(), before)
         self.assertEqual(self.titles(), ["Rekor signing monitor run failed"])
 
+    def test_invalid_second_list_cannot_advance_a_valid_checkpoint(self):
+        before = self.state.read_text()
+        for additional, expected in [(EXTERNAL_SOURCES, "entry 2 repeats entry 1"),
+                                     ("  \n", "lists no entry")]:
+            with self.subTest(additional=additional):
+                self.assertEqual(self.run_monitor(extra_environ={
+                    "SIGNING_LEDGER_EXTRA_SOURCES": EXTERNAL_SOURCES,
+                    "SIGNING_LEDGER_ADDITIONAL_SOURCES": additional,
+                    "SIGNING_LEDGER_READ_TOKEN": READ_TOKEN,
+                }), 1)
+                self.assertIn(expected, self.world.discord[-1])
+                self.assertNotIn(EXTERNAL_REPOSITORY, self.world.discord[-1])
+                self.assertEqual(self.state.read_text(), before)
+
     def test_a_ledger_of_another_workflow_file_does_not_explain_an_external_entry(self):
         # Workflow file names are case-sensitive: Quokka-image.yml is not the configured file.
         entry = self.world.add_entry(b"signed by a differently named workflow")
@@ -1055,8 +1069,11 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(self.run_with_external_source(), 0)
         self.assertIn("log index 98 from external source #1", self.world.discord[-1])
         # Another source is listed first: the same run is now external source #2.
-        reordered = f"{EXTERNAL_REPOSITORY}:other-signer.yml@main\n{EXTERNAL_SOURCES}"
-        self.assertEqual(self.run_with_external_source(now=NOW + timedelta(hours=1), sources=reordered), 0)
+        self.assertEqual(self.run_monitor(now=NOW + timedelta(hours=1), extra_environ={
+            "SIGNING_LEDGER_EXTRA_SOURCES": f"{EXTERNAL_REPOSITORY}:other-signer.yml@main",
+            "SIGNING_LEDGER_ADDITIONAL_SOURCES": EXTERNAL_SOURCES,
+            "SIGNING_LEDGER_READ_TOKEN": READ_TOKEN,
+        }), 0)
         self.assertIn("log index 98 from external source #2", self.world.discord[-1])
         self.assertNotIn("external source #1", self.world.discord[-1])
         canary = next(issue for issue in self.world.issues if "blind" in issue["title"])
