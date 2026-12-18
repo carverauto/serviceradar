@@ -18,27 +18,36 @@ manual updates or deletions of Oban jobs are required.
    warehouse saturation under simultaneous work before scaling. Publication
    remains session-locked across the deployment.
 3. Set EXPOSURE_RECOVERY_MODE=isolated on core and roll again. Verify the
-   elected cron leader has the same mode. Every minute the preparation
-   queue runs a bounded recovery pass. It moves up to 1000 pending jobs per
+   elected cron leader has the same mode. Cron requests a recovery pass
+   every minute on the preparation queue. An unfinished pass prevents
+   another from being queued. Each pass moves up to 1000 pending jobs per
    worker, preserving schedules and attempts. Running jobs finish in place.
    Repeat checks past the last old writer and a retry cycle. A skipped or
    locked job can move on a later pass.
 4. A matched comparison waiting solely on snapshot recovery parks by
-   device. Each pass rotates up to 500 due waits and defers their next
-   inspection by at least two minutes. New inputs, generation changes and
-   daily scans trigger reassessment. A wake or an open wait does not prove
+   device unless an aborted generation still needs repair verification.
+   Each pass rotates up to 500 due waits and sets their next sweep time
+   two minutes ahead. Reassessment runs when inputs change, a relevant
+   generation completes or aborts, a new daily scan starts, or the last
+   match is more than a day old.
+   Publisher page updates alone leave the wait in place. If a group read
+   times out, device workers recheck waits individually before querying
+   the warehouse. A wake or an open wait does not prove
    readiness. Require a fresh successful comparison after settlement.
 
 ## Verify progress
 
-Run these read-only queries before and after rollout. Compare multiple
-samples. Require a new refresh completion and a new completed publication
-while comparisons remain queued. Check for job errors and rising due age.
+After migration, run these read-only queries before and after enabling
+isolation. Compare multiple samples. While comparisons remain queued,
+require a new refresh completion and a new generation with status
+`complete`. A publisher job can finish without publishing. Check for
+job errors and rising due age.
 Oban pruning may remove completed jobs between samples.
 
 ```sql
 SELECT queue, worker, state, count(*),
-       min(scheduled_at) FILTER (WHERE scheduled_at <= now()) AS oldest_due,
+       min(scheduled_at) FILTER (WHERE state IN ('available', 'scheduled', 'retryable')
+                                 AND scheduled_at <= now()) AS oldest_due,
        max(completed_at) AS last_completion
 FROM platform.oban_jobs
 WHERE worker IN ('ServiceRadar.Inventory.ExposureReconciliationWorker',
