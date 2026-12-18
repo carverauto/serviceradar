@@ -16,6 +16,11 @@ defmodule ServiceRadar.Repo.Migrations.AddExposureSnapshotWaits do
     execute(
       "CREATE INDEX exposure_snapshot_wait_due ON platform.exposure_snapshot_waits (due_at,device_ord)"
     )
+
+    execute("""
+    CREATE INDEX exposure_snapshot_generation_scope
+    ON platform.exposure_snapshot_generations (((control->>'scope')::bigint), id)
+    """)
   end
 
   def down do
@@ -28,5 +33,7 @@ defmodule ServiceRadar.Repo.Migrations.AddExposureSnapshotWaits do
       DROP TABLE platform.exposure_snapshot_waits;
     END $$
     """)
+
+    execute("DROP INDEX platform.exposure_snapshot_generation_scope")
   end
 end
