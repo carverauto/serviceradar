@@ -346,7 +346,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotScopes do
   end
 
   @doc """
-  Returns a scope to pending after lock contention only if the job still owns it.
+  If the job still owns the scope, returns it to pending with attempts unchanged.
   The scope was already due. Advancing `not_before` would hide a covering
   generation completed since the last `fulfilled_since_request?/1` check.
   """
