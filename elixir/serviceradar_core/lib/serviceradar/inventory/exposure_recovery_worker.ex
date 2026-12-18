@@ -99,7 +99,7 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
     AS version, f.repairing OR COALESCE(s.repairing, false) AS repairing
   FROM unnest($1::bigint[]) t(ord)
   CROSS JOIN (#{@settlement} FROM platform.exposure_snapshot_generations g
-    WHERE g.control->>'scope' IS NULL) f
+    WHERE (g.control->>'scope')::bigint IS NULL) f
   LEFT JOIN (#{@settlement}, (g.control->>'scope')::bigint AS scope
     FROM platform.exposure_snapshot_generations g
     WHERE (g.control->>'scope')::bigint = ANY($1::bigint[]) GROUP BY 4) s ON s.scope=t.ord
@@ -161,18 +161,20 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
     # summarizes the fleet and scoped generations once under a short timeout;
     # a group that cannot be read wakes its devices to recheck individually.
     ordinals =
-      Repo.query!(
-        """
-        WITH page AS (
-          SELECT device_ord FROM platform.exposure_snapshot_waits
-          WHERE due_at<=now() OR $1 ORDER BY due_at,device_ord LIMIT 500 FOR UPDATE SKIP LOCKED
-        )
-        UPDATE platform.exposure_snapshot_waits w SET due_at=now()+interval '2 minutes'
-        FROM page WHERE page.device_ord=w.device_ord RETURNING w.device_ord
-        """,
-        [direction == :reverse]
-      ).rows
-      |> Enum.map(&hd/1)
+      Enum.map(
+        Repo.query!(
+          """
+          WITH page AS (
+            SELECT device_ord FROM platform.exposure_snapshot_waits
+            WHERE due_at<=now() OR $1 ORDER BY due_at,device_ord LIMIT 500 FOR UPDATE SKIP LOCKED
+          )
+          UPDATE platform.exposure_snapshot_waits w SET due_at=now()+interval '2 minutes'
+          FROM page WHERE page.device_ord=w.device_ord RETURNING w.device_ord
+          """,
+          [direction == :reverse]
+        ).rows,
+        &hd/1
+      )
 
     ordinals
     |> Enum.chunk_every(50)
