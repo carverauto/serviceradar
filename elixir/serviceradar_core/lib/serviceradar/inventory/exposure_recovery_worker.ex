@@ -129,23 +129,22 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
     :ok
   end
 
-  @unchanged """
-  SELECT w.device_ord FROM platform.exposure_snapshot_waits w
-  JOIN platform.exposure_reconciliation_checks c USING (device_ord)
-  JOIN v USING (device_ord)
-  WHERE w.version = v.version
+  @held """
+  SELECT w.device_ord, COALESCE(w.version = v.version
     AND c.status='matched' AND (c.control->>'started_at')::timestamp=w.comparison_started_at
     AND c.checked_at >= now()-interval '1 day'
     AND NOT EXISTS (SELECT FROM platform.exposure_reconciliation_checks f
-      WHERE f.device_ord=0 AND (f.control->>'started_at')::timestamp > w.comparison_started_at)
+      WHERE f.device_ord=0 AND (f.control->>'started_at')::timestamp > w.comparison_started_at),
+    false)
+  FROM platform.exposure_snapshot_waits w
+  JOIN platform.exposure_reconciliation_checks c USING (device_ord)
+  LEFT JOIN v USING (device_ord)
+  WHERE w.device_ord = ANY($1::bigint[])
   """
 
-  defp unchanged(ordinals) do
-    Repo.query!("WITH v AS (#{@versions}) #{@unchanged}", [ordinals]).rows
-    |> MapSet.new(&hd/1)
-  end
+  defp states(ordinals), do: Repo.query!("WITH v AS (#{@versions}) #{@held}", [ordinals]).rows
 
-  def held?(ordinal), do: MapSet.member?(unchanged([ordinal]), ordinal)
+  def held?(ordinal), do: states([ordinal]) == [[ordinal, true]]
 
   defp sweep(direction) do
     # Commit the rotation first, so a slow or failed version read leaves the
@@ -167,43 +166,57 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
 
     ordinals
     |> Enum.chunk_every(50)
-    |> Enum.each(fn group ->
-      case held(direction, group) do
-        {:ok, held} -> Enum.each(group -- MapSet.to_list(held), &wake(direction, &1))
-        :inconclusive -> :ok
-      end
-    end)
+    |> Enum.each(&wake_changed(direction, &1))
 
     length(ordinals)
   end
 
-  defp held(:reverse, _group), do: {:ok, MapSet.new()}
+  defp wake_changed(:reverse, group), do: Enum.each(group, &wake(:reverse, &1))
 
-  defp held(:forward, group) do
-    {:ok, unchanged(group)}
+  defp wake_changed(:forward, group) do
+    case changed(group) do
+      {:ok, ordinals} -> Enum.each(ordinals, &wake(:forward, &1))
+      {:error, error} -> split(group, error)
+    end
+  end
+
+  defp changed(group) do
+    {:ok, for([ord, false] <- states(group), do: ord)}
   rescue
     error in [DBConnection.ConnectionError] ->
-      log_inconclusive(group, error)
+      {:error, error}
 
     error in [Postgrex.Error] ->
       if error.postgres[:code] == :query_canceled,
-        do: log_inconclusive(group, error),
+        do: {:error, error},
         else: reraise(error, __STACKTRACE__)
   end
 
-  defp log_inconclusive(group, error) do
+  defp split([ordinal], error) do
     Logger.warning(
-      "Exposure wait version read deferred for #{length(group)} devices: #{Exception.message(error)}"
+      "Exposure wait version read deferred for device #{ordinal}: #{Exception.message(error)}"
     )
+  end
 
-    :inconclusive
+  defp split(group, _error) do
+    {left, right} = Enum.split(group, div(length(group), 2))
+    wake_changed(:forward, left)
+    wake_changed(:forward, right)
   end
 
   defp wake(direction, ord) do
     {:ok, _} =
       Repo.transaction(fn ->
-        job = Oban.insert!(ExposureReconciliationWorker.new(%{"device_ord" => ord}))
-        if direction == :reverse and not job.conflict? and is_integer(job.id), do: clear(ord)
+        waiting =
+          Repo.query!(
+            "SELECT 1 FROM platform.exposure_snapshot_waits WHERE device_ord=$1 FOR UPDATE",
+            [ord]
+          ).rows
+
+        if waiting != [] do
+          job = Oban.insert!(ExposureReconciliationWorker.new(%{"device_ord" => ord}))
+          if direction == :reverse and not job.conflict? and is_integer(job.id), do: clear(ord)
+        end
       end)
   end
 end

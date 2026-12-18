@@ -192,7 +192,7 @@ defmodule ServiceRadar.Inventory.ExposureReconciliationWorker do
   end
 
   defp finish_comparison(ordinal, comparison) do
-    control = Map.merge(control(ordinal), comparison)
+    control = Map.merge(control(ordinal), Map.delete(comparison, "recovery_version"))
 
     if comparison["matches"] do
       record(ordinal, "matched", Map.put(control, "repairs", []))
