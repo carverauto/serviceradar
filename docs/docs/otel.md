@@ -405,7 +405,7 @@ conformance harness below.
 
 The repo ships a conformance harness that sends a known workload through telemetrygen
 (5 error traces with 3 child spans each, 10 log records, 6 Sum metric data points named
-`gen`) and verifies every signal landed in CNPG:
+`gen`) and, when `PSQL_DSN` is set, verifies every signal landed in CNPG.
 
 The first two examples below send telemetry to the hosted demo collector, which requires
 authorization. Without it, set `OTLP_ENDPOINT` to your own deployment's collector.

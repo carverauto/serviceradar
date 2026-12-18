@@ -329,7 +329,6 @@ summary:focus-visible {
   color: var(--sr-color-brand);
 }
 
-/* Primary button: Live demo. */
 .navbar__items--right > .navbar__link[href*='demo.serviceradar'] {
   padding: 0.75rem 1.15rem;
   border-radius: var(--sr-radius-button);
