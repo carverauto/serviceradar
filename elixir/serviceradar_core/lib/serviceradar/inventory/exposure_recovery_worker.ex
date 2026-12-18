@@ -68,8 +68,16 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
   @versions """
   SELECT t.ord AS device_ord, jsonb_build_array(
     (SELECT jsonb_build_array(o.lifecycle_seq, o.tombstoned,
-      (SELECT md5(string_agg(md5(concat(a.id, ':', a.last_exposure_publication)), '' ORDER BY a.id))
-       FROM platform.endpoint_vulnerability_assessments a WHERE a.device_uid=o.uid),
+      (SELECT md5(string_agg(md5(concat(a.id, ':', a.last_exposure_publication, ':',
+         jsonb_build_array(a.last_transition_seq,
+           platform.exposure_assessment_actionable(a.status, a.assessment, a.disposition),
+           v.ordinal, a.source_scope, a.severity, a.cvss_score, a.kev, a.exploit_available,
+           COALESCE(btrim(a.fixed_version), '') <> ''))), '' ORDER BY a.id))
+       FROM platform.endpoint_vulnerability_assessments a
+       LEFT JOIN platform.exposure_package_version_ordinals v
+         ON v.package_identity_key = a.package_identity_key
+         AND v.installed_version = COALESCE(a.installed_version, '')
+       WHERE a.device_uid=o.uid),
       (SELECT md5(string_agg(md5(concat_ws(':', w.package_identity_key, w.cve_id, w.payload)), ''
          ORDER BY w.package_identity_key, w.cve_id))
        FROM platform.exposure_fact_watermarks w WHERE w.device_uid=o.uid),

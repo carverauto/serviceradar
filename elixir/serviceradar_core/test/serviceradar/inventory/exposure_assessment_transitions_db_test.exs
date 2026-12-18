@@ -1302,6 +1302,34 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
              Repo.query!("SELECT 1 FROM platform.exposure_snapshot_waits WHERE device_ord=$1", [
                scope
              ]).rows
+
+    assessment = fn change ->
+      Repo.query!(
+        "UPDATE platform.endpoint_vulnerability_assessments SET #{change} WHERE device_uid=$1",
+        [ctx.device_uid]
+      )
+
+      Repo.query!(
+        "SELECT last_exposure_publication FROM platform.endpoint_vulnerability_assessments WHERE device_uid=$1",
+        [ctx.device_uid]
+      ).rows
+    end
+
+    retained = assessment.("disposition='not_affected'")
+    token = DirectSession.run(&ExposureRecoveryWorker.version(&1, scope))
+
+    Repo.query!(
+      """
+      INSERT INTO platform.exposure_snapshot_waits(device_ord,comparison_started_at,version)
+      SELECT device_ord, (control->>'started_at')::timestamp, $2
+      FROM platform.exposure_reconciliation_checks WHERE device_ord=$1
+      """,
+      [scope, token]
+    )
+
+    assert ExposureRecoveryWorker.held?(scope)
+    assert assessment.("installed_version='9.9.9-example'") == retained
+    refute ExposureRecoveryWorker.held?(scope)
   end
 
   test "mixed queue handoff preserves scheduled jobs and retains waits on conflict", ctx do
