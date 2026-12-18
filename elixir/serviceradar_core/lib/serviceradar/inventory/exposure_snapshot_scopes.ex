@@ -37,9 +37,8 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotScopes do
   end
 
   defp pend(scope) do
-    # Resetting a row a live publisher holds is safe: the publisher owns its
-    # pass through the session advisory lock, so no second pass can claim the
-    # re-pended row until the holder exits, and id-keyed completion still lands.
+    # Fresh demand keeps the row id but clears the claim. If the session
+    # loses its lock, another job can claim this row before the first exits.
     Repo.query!(
       """
       INSERT INTO #{@table} (scope_ord, status, attempts, not_before, error, updated_at)
@@ -341,6 +340,25 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotScopes do
       WHERE id = $1 AND status = 'publishing'
       """,
       [id]
+    )
+
+    :ok
+  end
+
+  @doc """
+  Returns a scope to pending after lock contention only if the job still owns it.
+  The scope was already due. Advancing `not_before` would hide a covering
+  generation completed since the last `fulfilled_since_request?/1` check.
+  """
+  def requeue(id, job_id) do
+    Repo.query!(
+      """
+      UPDATE #{@table}
+      SET status = 'pending', generation_id = NULL, claimed_by = NULL,
+          lease_expires_at = NULL, updated_at = now()
+      WHERE id = $1 AND status = 'publishing' AND claimed_by = $2
+      """,
+      [id, job_id]
     )
 
     :ok

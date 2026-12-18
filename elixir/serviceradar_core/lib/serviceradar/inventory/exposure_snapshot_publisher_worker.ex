@@ -4,7 +4,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
   Replaces the per-device `ExposureSnapshotWorker` Oban fan-out, whose waiting
   jobs returned `{:snooze, 5}` millions of times against one deployment-wide
-  serial lock. One execution takes the session lock once, adopts orphaned
+  serial lock. One execution acquires the session lock, adopts orphaned
   scopes and legacy-format queue rows, publishes due scopes oldest-first
   through the `ExposureSnapshotWorker` engine (completing without a
   generation any scope a newer complete generation already fulfilled), and
@@ -15,8 +15,10 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
   Uniqueness covers available/scheduled only: an executing row left by a
   crashed run never blocks the next ensure. The session advisory lock is the
-  serializing mutex — a run that finds it held exits quietly because the
-  running drain already covers the table.
+  serializing mutex. A run that finds it held at startup exits quietly.
+  If the engine reports `:exposure_snapshot_lock_held` mid-drain, the worker
+  calls `ServiceRadar.Inventory.ExposureSnapshotScopes.requeue/2` and stops
+  without charging a failure or claiming another scope.
   """
 
   use Oban.Worker,
@@ -99,14 +101,15 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
     end
   end
 
-  defp drain(session, job_id, completed) do
+  @doc false
+  def drain(session, job_id, completed) do
     case Scopes.claim(job_id) do
       :none ->
         emit_drained(completed)
         :ok
 
       {:ok, %{id: id, scope_ord: scope}} ->
-        case drive_scope(session, id, scope) do
+        case drive_scope(session, job_id, id, scope) do
           :ok -> drain(session, job_id, completed + 1)
           {:exit, reason} -> exit_drain(completed, reason)
         end
@@ -138,16 +141,16 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   # publication: complete it without a generation, serial order unchanged.
   # Nil scopes never report fulfilled (the query excludes them), so global
   # re-publication always publishes.
-  defp drive_scope(session, id, scope) do
+  defp drive_scope(session, job_id, id, scope) do
     if Scopes.fulfilled_since_request?(id) do
       Scopes.complete_fulfilled(id)
       :ok
     else
-      drive_scope(session, id, scope, 0)
+      drive_scope(session, job_id, id, scope, 0)
     end
   end
 
-  defp drive_scope(session, id, scope, waits) do
+  defp drive_scope(session, job_id, id, scope, waits) do
     case Engine.publish_scope(session, scope) do
       {:ok, generation_id} ->
         Scopes.track_generation(id, generation_id)
@@ -162,7 +165,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
       {:defer, :wait} when waits < 3 ->
         case wait_while(&pipeline_busy?/0, pipeline_budget_ms()) do
           :ok ->
-            drive_scope(session, id, scope, waits + 1)
+            drive_scope(session, job_id, id, scope, waits + 1)
 
           :timeout ->
             Scopes.release(id)
@@ -171,6 +174,11 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
       {:defer, :wait} ->
         Scopes.release(id)
+        {:exit, :quiet}
+
+      {:error, :exposure_snapshot_lock_held} ->
+        # Postgrex can reconnect without the original backend's session lock.
+        :ok = Scopes.requeue(id, job_id)
         {:exit, :quiet}
 
       {:error, reason} ->

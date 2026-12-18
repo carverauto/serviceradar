@@ -117,6 +117,57 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
   end
 
   @tag sandbox: :unboxed
+  test "a publisher that loses the session lock returns its claim and stops", %{base: base} do
+    assert :ok = Scopes.request(base)
+    assert :ok = Scopes.request(base + 1)
+    backdate_scope_request(base)
+    backdate_scope_request(base + 1)
+
+    # A new backend has taken the advisory lock after the old reader disconnected.
+    assert :ok =
+             DirectSession.run(fn owner ->
+               [[true]] = Postgrex.query!(owner, "SELECT pg_try_advisory_lock(74526, 0)", []).rows
+
+               assert :ok =
+                        DirectSession.run(fn stale -> PublisherWorker.drain(stale, base, 0) end)
+
+               assert [[0, "pending", nil, nil, true], [0, "pending", nil, nil, true]] =
+                        Repo.query!(
+                          """
+                          SELECT attempts, status, claimed_by, error,
+                                 not_before < now() - interval '30 seconds'
+                          FROM platform.exposure_snapshot_scopes
+                          WHERE scope_ord IN ($1, $2) ORDER BY scope_ord
+                          """,
+                          [base, base + 1]
+                        ).rows
+
+               assert {:ok, %{scope_ord: ^base}} = Scopes.claim(base + 1)
+               :ok
+             end)
+  end
+
+  @tag sandbox: :unboxed
+  test "a stale publisher's requeue leaves a replacement claim intact", %{base: base} do
+    assert :ok = Scopes.request(base)
+    assert {:ok, %{id: id, scope_ord: ^base}} = Scopes.claim(base)
+
+    # Fresh demand re-pends the row and another publisher claims it.
+    assert :ok = Scopes.request(base)
+    assert {:ok, %{id: ^id}} = Scopes.claim(base + 1)
+
+    assert :ok = Scopes.requeue(id, base)
+
+    assert [["publishing", claimed_by]] =
+             Repo.query!(
+               "SELECT status, claimed_by FROM platform.exposure_snapshot_scopes WHERE id = $1",
+               [id]
+             ).rows
+
+    assert claimed_by == base + 1
+  end
+
+  @tag sandbox: :unboxed
   test "an orphaned scope whose generation completed is marked complete", %{base: base} do
     generation = create_generation(base, "complete")
 
