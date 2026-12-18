@@ -44,9 +44,12 @@ consumers. Keep additive state until no waits or stranded rows remain.
 ## Verification
 
 Use synthetic work on a disposable database with slow publication. Derive
-oldest due age, completed refreshes, comparisons per unchanged device, parked
-counts by reason and publisher progress from existing Oban job rows and
-control state; add no production instrumentation. Exercise multiple workers,
+oldest due age, completed refreshes, parked counts by reason and publisher
+progress from existing Oban job rows and control state; add no production
+instrumentation. Job attempts and the latest recorded check cannot count
+warehouse comparisons, so count digest reads per device with a test-only
+observer at the warehouse boundary and require no repeat read while an
+unchanged device waits. Exercise multiple workers,
 restarts, mixed versions, failed writes and rollback. A shrinking backlog
 alone is insufficient. Require a scheduled refresh and a publication to
 complete while comparisons remain queued, then verify resumed device

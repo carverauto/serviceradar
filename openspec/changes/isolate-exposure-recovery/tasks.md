@@ -11,5 +11,5 @@
 ## 3. Verify progress
 
 - [ ] 3.1 Document rollout, rollback and how to read progress from existing Oban job rows and control state.
-- [ ] 3.2 Prove maintenance and publication progress under synthetic backlog and eventual recovery without missing work.
+- [ ] 3.2 Prove maintenance and publication progress under synthetic backlog and eventual recovery without missing work. Use a test-only warehouse observer to prove unchanged waits issue no repeat digest reads.
 - [ ] 3.3 On one replica, prove preparation completes during a publisher drain that outlasts the deferral interval over many blocked scopes.
