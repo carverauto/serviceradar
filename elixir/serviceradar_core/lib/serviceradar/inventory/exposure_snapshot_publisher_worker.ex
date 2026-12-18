@@ -180,8 +180,13 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
       when reason in [:exposure_snapshot_lock_held, :not_connected, :connection_dead] ->
         stop_disconnected(id, job_id)
 
-      {:error, {:exposure_recovery_read, {:error, reason}}}
-      when reason in [:not_connected, :connection_dead] ->
+      {:error, {operation, {:error, reason}}}
+      when operation in [
+             :exposure_recovery_read,
+             :exposure_recovery_stream,
+             :exposure_recovery_publish
+           ] and
+             reason in [:not_connected, :connection_dead] ->
         stop_disconnected(id, job_id)
 
       {:error, reason} ->
