@@ -82,7 +82,7 @@ defmodule ServiceRadar.EventWriter.ExposureSnapshotEnvelope do
     end
   end
 
-  @doc "Split a bounded source page before publishing or reserving receiver work."
+  @doc "Split one lane's ordered batch into size-limited envelopes before publishing or reserving receiver work."
   def split(generation, lane, receipt, phase, records) when length(records) <= @max_records do
     split(generation, lane, receipt, phase, records, [])
   end
