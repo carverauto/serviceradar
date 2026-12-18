@@ -10,12 +10,14 @@ Increasing concurrency would also increase pressure on the warehouse.
 
 ## What Changes
 
-- Give reconciliation and snapshot publication separate bounded Oban queues.
-  Keep routine device refresh and unrelated maintenance independent of both.
+- Give reconciliation, publication preparation and the snapshot publisher
+  separate bounded Oban queues. Keep routine device refresh and unrelated
+  maintenance independent of all three.
 - Park matching devices awaiting snapshot recovery durably. Resume bounded
   batches when the prerequisite changes. Preserve every repair obligation.
 - Adopt outstanding jobs during rolling upgrades and provide a rollback path.
-- Report queue age, waiting reasons and progress without per-device labels.
+- Verify progress from existing Oban job rows and control state. No new
+  production instrumentation.
 
 ## Impact
 

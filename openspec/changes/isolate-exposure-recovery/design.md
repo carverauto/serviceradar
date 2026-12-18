@@ -1,8 +1,11 @@
 ## Execution
 
 Route the daily scan and device comparisons to exposure_reconciliation.
-Route publication preparation and the singleton snapshot publisher to
-exposure_publication. Start with one slot per queue per core replica.
+Route the singleton snapshot publisher to exposure_publication and
+publication preparation to exposure_preparation. Start with one slot per
+queue per core replica. Preparation never shares a slot with the publisher
+drain, so a drain that re-encounters scopes still preparing cannot starve
+the preparation that unblocks them, even on a single replica.
 Keep the publication session lock, generation fencing, outbox ordering,
 per-device locks and uniqueness across queues. Audit direct inserts, cron
 overrides and finalization backstops. Keep the periodic wake-up lightweight
@@ -40,9 +43,13 @@ consumers. Keep additive state until no waits or stranded rows remain.
 
 ## Verification
 
-Use synthetic work on a disposable database with slow publication. Compare
+Use synthetic work on a disposable database with slow publication. Derive
 oldest due age, completed refreshes, comparisons per unchanged device, parked
-counts by reason and publisher progress. Exercise multiple workers, restarts,
-mixed versions, failed writes and rollback. A shrinking backlog alone is
-insufficient. Require a scheduled refresh and a publication to complete
-while comparisons remain queued, then verify resumed device readiness.
+counts by reason and publisher progress from existing Oban job rows and
+control state; add no production instrumentation. Exercise multiple workers,
+restarts, mixed versions, failed writes and rollback. A shrinking backlog
+alone is insufficient. Require a scheduled refresh and a publication to
+complete while comparisons remain queued, then verify resumed device
+readiness. On one replica, run a publisher drain longer than the deferral
+interval over many scopes that need preparation, and require every queued
+preparation to complete and its scope to publish.
