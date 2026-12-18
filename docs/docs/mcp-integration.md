@@ -67,6 +67,8 @@ one- or two-service image pin, keep using `image.digests.*` (digests of the
 
 ### Demo overlay
 
+The hosted demo requires authorization. [Request a guided demo](https://serviceradar.cloud/request-demo) to see ServiceRadar. A guided demo does not grant MCP access.
+
 `helm/serviceradar/values-demo.yaml` sets `webNg.mcpEnabled: "true"` so
 carverauto `demo` (Authentik SSO at `https://demo.serviceradar.cloud/mcp`)
 stays on across Image Updater write-back. Do not put that flag only in
