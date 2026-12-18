@@ -589,15 +589,24 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
   end
 
   test "snapshot receipts never wait for another page to fill a warehouse batch" do
-    for suffix <- ["start", "cve.1", "device-2.1", "end"] do
+    route = fn subject ->
       message = %Message{
         data: "",
-        metadata: %{subject: "exposure.snapshots.42." <> suffix},
+        metadata: %{subject: subject},
         acknowledger: {Pipeline, :ack_ref, %{}}
       }
 
-      assert %Message{batcher: :exposure_snapshots, batch_mode: :flush} =
-               Pipeline.handle_message(:default, message, %{})
+      Pipeline.handle_message(:default, message, %{})
+    end
+
+    assert %Message{batcher: :exposure_snapshots, batch_mode: :bulk, batch_key: recovery_key} =
+             route.("exposure.delivery.recovery.2.example")
+
+    for suffix <- ["start", "cve.1", "device-2.1", "end"] do
+      assert %Message{batcher: :exposure_snapshots, batch_mode: :flush, batch_key: key} =
+               route.("exposure.snapshots.42." <> suffix)
+
+      refute key == recovery_key
     end
   end
 

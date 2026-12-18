@@ -226,8 +226,12 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   # A page is already a bounded batch. The next page on its lane cannot
   # arrive until this receipt advances, so waiting for bulk flush stalls it.
-  defp flush_snapshot(message, "exposure.snapshots." <> _),
-    do: Message.put_batch_mode(message, :flush)
+  # Keep buffered delivery recovery copies out of the receipt batch.
+  defp flush_snapshot(message, "exposure.snapshots." <> _) do
+    message
+    |> Message.put_batch_key(:snapshot)
+    |> Message.put_batch_mode(:flush)
+  end
 
   defp flush_snapshot(message, _subject), do: message
 
