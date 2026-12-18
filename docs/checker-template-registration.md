@@ -215,6 +215,10 @@ The core service has been updated with the following changes in `/home/mfreeman/
 
 ### API Usage
 
+Use your deployment's hostname in all API examples and set `TOKEN` to a bearer
+token authorized for that deployment's admin API. Use `demo.serviceradar.cloud`
+only if ServiceRadar has granted you admin API access to the hosted demo.
+
 **Without Config (Uses Template):**
 ```bash
 curl -X POST https://demo.serviceradar.cloud/api/admin/edge-packages \
