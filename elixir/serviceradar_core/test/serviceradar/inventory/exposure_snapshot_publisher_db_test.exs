@@ -120,6 +120,8 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
   test "a publisher that loses the session lock returns its claim and stops", %{base: base} do
     assert :ok = Scopes.request(base)
     assert :ok = Scopes.request(base + 1)
+    backdate_scope_request(base)
+    backdate_scope_request(base + 1)
 
     # A new backend has taken the advisory lock after the old reader disconnected.
     assert :ok =
@@ -129,10 +131,12 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
                assert :ok =
                         DirectSession.run(fn stale -> PublisherWorker.drain(stale, base, 0) end)
 
-               assert [[0, "pending", nil, nil], [0, "pending", nil, nil]] =
+               assert [[0, "pending", nil, nil, true], [0, "pending", nil, nil, true]] =
                         Repo.query!(
                           """
-                          SELECT attempts, status, claimed_by, error FROM platform.exposure_snapshot_scopes
+                          SELECT attempts, status, claimed_by, error,
+                                 not_before < now() - interval '30 seconds'
+                          FROM platform.exposure_snapshot_scopes
                           WHERE scope_ord IN ($1, $2) ORDER BY scope_ord
                           """,
                           [base, base + 1]
