@@ -1414,6 +1414,9 @@ if config_env() == :prod do
     shutdown_grace_period: oban_shutdown_grace_period_ms,
     queues: [
       default: String.to_integer(System.get_env("OBAN_QUEUE_DEFAULT") || "10"),
+      exposure_preparation: 1,
+      exposure_publication: 1,
+      exposure_reconciliation: 1,
       maintenance: String.to_integer(System.get_env("OBAN_QUEUE_MAINTENANCE") || "2"),
       # StatefulAlertEngine.RecoveryWorker's queue. Kept in step with
       # serviceradar_core's runtime.exs; without it the recovery scan never runs here.
