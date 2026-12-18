@@ -76,8 +76,8 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {"* * * * *", ExposureDeviceRefreshWorker, queue: :maintenance},
       {"* * * * *", ExposureSnapshotMaintenanceWorker, queue: :maintenance},
       {"17 5 * * *", ExposureTerminalCompactionWorker, queue: :maintenance},
-      {"17 * * * *", ExposurePublicationPrepareWorker, queue: :maintenance},
-      {"37 4 * * *", ExposureReconciliationWorker, queue: :maintenance},
+      {"17 * * * *", ExposurePublicationPrepareWorker, []},
+      {"37 4 * * *", ExposureReconciliationWorker, []},
       {env_or_default(fetch, "SERVICERADAR_OBSERVABILITY_RETENTION_CRON", "17 3 * * *"),
        DataRetentionWorker, queue: :maintenance},
       {env_or_default(fetch, "ALERT_RETENTION_CRON", "15 * * * *"), AlertsRetentionWorker,
@@ -112,10 +112,19 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
        priority: 0,
        unique: [period: :infinity, states: [:available, :scheduled]]}
     ] ++
+      recovery_entries(fetch) ++
       object_store_retention_entries(fetch) ++
       capacity_forecasting_entries(fetch) ++
       ProductionSchedule.cron_entries(fetch) ++
       DispatchSchedule.cron_entries(fetch)
+  end
+
+  defp recovery_entries(fetch) do
+    if fetch.("EXPOSURE_RECOVERY_MODE", "legacy") == "isolated" do
+      [{"* * * * *", ServiceRadar.Inventory.ExposureRecoveryWorker, queue: :exposure_preparation}]
+    else
+      []
+    end
   end
 
   defp object_store_retention_entries(fetch) do

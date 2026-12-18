@@ -202,8 +202,10 @@ fixture preparation and initial full-table checks are excluded from elapsed time
 This does not measure source publication, snapshot rebuilding or mismatch repair
 throughput.
 
-The timed run uses the default Oban instance, Basic engine, database peer,
-default stager and production `maintenance` concurrency of two. The fleet job
+Leave `EXPOSURE_RECOVERY_MODE` unset for this benchmark. The timed run uses
+the default Oban instance, Basic engine, database peer, default stager and
+legacy `maintenance` concurrency of two. Its results do not qualify
+[isolated recovery queues](exposure-recovery-queues.md) under load. The fleet job
 admits its own per-device jobs. It does not call `perform/1`, drain the queue or
 change production queues during the measurement. Deadline or any job error is
 an explicit failure. The result is not a pass until every scope has a fresh

@@ -25,10 +25,21 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotScopes do
 
   @doc "Records demand for a scope (nil for fleet-wide) and ensures the publisher."
   def request(scope) when is_nil(scope) or (is_integer(scope) and scope >= 1) do
+    pend(scope)
+    ensure_publisher()
+  end
+
+  @doc "Like `request/1`, but raises when the publisher job cannot be inserted."
+  def request!(scope) when is_nil(scope) or (is_integer(scope) and scope >= 1) do
+    pend(scope)
+    Oban.insert!(ExposureSnapshotPublisherWorker.new(%{}))
+    :ok
+  end
+
+  defp pend(scope) do
     # Resetting a row a live publisher holds is safe: the publisher owns its
     # pass through the session advisory lock, so no second pass can claim the
     # re-pended row until the holder exits, and id-keyed completion still lands.
-
     Repo.query!(
       """
       INSERT INTO #{@table} (scope_ord, status, attempts, not_before, error, updated_at)
@@ -40,8 +51,6 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotScopes do
       """,
       [scope]
     )
-
-    ensure_publisher()
   end
 
   @doc "Ensures one publisher job; a no-op while one is pending or scheduled."

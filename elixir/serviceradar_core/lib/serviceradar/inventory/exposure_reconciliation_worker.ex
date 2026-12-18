@@ -17,6 +17,7 @@ defmodule ServiceRadar.Inventory.ExposureReconciliationWorker do
   alias ServiceRadar.Inventory.ExposurePublicationPrepareWorker
   alias ServiceRadar.Inventory.ExposureReadiness
   alias ServiceRadar.Inventory.ExposureReconciliationComparison, as: Comparison
+  alias ServiceRadar.Inventory.ExposureRecoveryWorker, as: Recovery
   alias ServiceRadar.Inventory.ExposureSnapshotFinalizer
   alias ServiceRadar.Inventory.ExposureSnapshotRepairs, as: Repairs
   alias ServiceRadar.Inventory.ExposureSnapshotScopes, as: Scopes
@@ -25,6 +26,12 @@ defmodule ServiceRadar.Inventory.ExposureReconciliationWorker do
 
   @table "platform.exposure_reconciliation_checks"
   @lock_base 320_102_347_440_128
+
+  @impl Oban.Worker
+  def new(args, opts) do
+    queue = Recovery.queue(:exposure_reconciliation)
+    super(args, Keyword.put(opts, :queue, queue))
+  end
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args} = job) do
@@ -109,6 +116,14 @@ defmodule ServiceRadar.Inventory.ExposureReconciliationWorker do
   defp reconcile(session, ordinal) do
     ensure(ordinal)
 
+    if Recovery.isolated?() and Recovery.held?(ordinal) do
+      :ok
+    else
+      compare(session, ordinal)
+    end
+  end
+
+  defp compare(session, ordinal) do
     result =
       with :ok <- settle(ordinal) do
         case Comparison.run(session, ordinal) do
@@ -121,8 +136,17 @@ defmodule ServiceRadar.Inventory.ExposureReconciliationWorker do
 
     # A successful finish already checked and emitted readiness in its source view.
     # Deferred or failed work still refreshes the readiness metrics here.
-    if result != :ok, do: ExposureReadiness.status(ordinal)
-    result
+    case result do
+      {:ok, :parked} ->
+        :ok
+
+      :ok ->
+        Recovery.clear(ordinal)
+
+      other ->
+        ExposureReadiness.status(ordinal)
+        other
+    end
   end
 
   defp settle(ordinal) do
@@ -168,7 +192,7 @@ defmodule ServiceRadar.Inventory.ExposureReconciliationWorker do
   end
 
   defp finish_comparison(ordinal, comparison) do
-    control = Map.merge(control(ordinal), comparison)
+    control = Map.merge(control(ordinal), Map.delete(comparison, "recovery_version"))
 
     if comparison["matches"] do
       record(ordinal, "matched", Map.put(control, "repairs", []))
@@ -178,6 +202,11 @@ defmodule ServiceRadar.Inventory.ExposureReconciliationWorker do
           record(ordinal, "matched", Map.put(control, "mismatch_pending", false))
           emit(:matched)
           :ok
+
+        {:ok, %{reasons: [:snapshot_recovery]}}
+        when is_list(:erlang.map_get("recovery_version", comparison)) ->
+          emit(:deferred)
+          Recovery.park(ordinal, comparison, ExposureReadiness.replacement_required?(ordinal))
 
         {:ok, %{reasons: reasons}} ->
           if ExposureReadiness.replacement_required?(ordinal) or :comparison_pending in reasons,

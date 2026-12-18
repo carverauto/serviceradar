@@ -38,6 +38,12 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   @default_pipeline_budget_ms 300_000
 
   @impl Oban.Worker
+  def new(args, opts) do
+    queue = ServiceRadar.Inventory.ExposureRecoveryWorker.queue(:exposure_publication)
+    super(args, Keyword.put(opts, :queue, queue))
+  end
+
+  @impl Oban.Worker
   def perform(%Oban.Job{id: id}) do
     if Destination.enabled?() do
       DirectSession.run(fn session ->
