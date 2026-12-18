@@ -57,14 +57,15 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
   @settlement """
   SELECT max(g.id) FILTER (WHERE g.status='complete') AS complete,
     max(g.id) FILTER (WHERE g.status='aborted') AS aborted,
-    COALESCE(array_agg(g.id) FILTER (WHERE g.status='aborted'
-      AND jsonb_array_length(g.control->'repairs')>0), '{}') AS repairing
+    COALESCE(bool_or(g.status='aborted' AND jsonb_array_length(g.control->'repairs')>0), false)
+      AS repairing
   """
 
   # Read the same token in the comparison snapshot and at wake time. The source
   # part digests every input the device comparison reads, one row hash each.
-  # The settlement part changes only when a generation settles or an aborted
-  # repair set drains, not while a publisher records and clears pages.
+  # The settlement part changes only when a generation settles, not while a
+  # publisher records and clears pages. Outstanding aborted repairs stay on the
+  # verified recovery path, so a device never waits passively on them.
   @versions """
   SELECT t.ord AS device_ord, jsonb_build_array(
     (SELECT jsonb_build_array(o.lifecycle_seq, o.tombstoned,
@@ -94,9 +95,8 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
          CROSS JOIN LATERAL (VALUES ('cve', (body->>'cve_ord')::bigint),
            ('package', (body->>'pkgver_ord')::bigint)) k(kind, ordinal))))
      FROM platform.device_fleet_ordinals o WHERE o.ordinal=t.ord),
-    jsonb_build_array(GREATEST(f.complete, s.complete), GREATEST(f.aborted, s.aborted),
-      (SELECT jsonb_agg(r ORDER BY r) FROM unnest(f.repairing || COALESCE(s.repairing, '{}')) r)))
-    AS version
+    jsonb_build_array(GREATEST(f.complete, s.complete), GREATEST(f.aborted, s.aborted)))
+    AS version, f.repairing OR COALESCE(s.repairing, false) AS repairing
   FROM unnest($1::bigint[]) t(ord)
   CROSS JOIN (#{@settlement} FROM platform.exposure_snapshot_generations g
     WHERE g.control->>'scope' IS NULL) f
@@ -106,8 +106,10 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
   """
 
   def version(reader, ordinal) do
-    [[_, token]] = Postgrex.query!(reader, @versions, [[ordinal]]).rows
-    token
+    case Postgrex.query!(reader, @versions, [[ordinal]]).rows do
+      [[_, token, false]] -> token
+      [[_, _token, true]] -> nil
+    end
   end
 
   def park(ordinal, comparison, replacement?) do
@@ -138,7 +140,7 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
   end
 
   @held """
-  SELECT w.device_ord, COALESCE(w.version = v.version
+  SELECT w.device_ord, COALESCE(w.version = v.version AND NOT v.repairing
     AND c.status='matched' AND (c.control->>'started_at')::timestamp=w.comparison_started_at
     AND c.checked_at >= now()-interval '1 day'
     AND NOT EXISTS (SELECT FROM platform.exposure_reconciliation_checks f
