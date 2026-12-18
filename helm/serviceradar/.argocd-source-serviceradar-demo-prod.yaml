@@ -10,7 +10,7 @@ helm:
     value: "20261218090000"
     forcestring: true
   - name: image.digests.core
-    value: sha256:7b3a4e35024acb7f5ca6cd6d8729983264a6b5b77679c8d81fc1aa612df26da2
+    value: sha256:754216e94b509e65a6be103bf2358639ebb1345e3f0f8168743ca3cffba3edb4
     forcestring: true
   - name: core.extraEnv.EXPOSURE_RECOVERY_MODE
     value: isolated
