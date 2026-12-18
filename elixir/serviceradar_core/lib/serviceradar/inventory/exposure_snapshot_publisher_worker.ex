@@ -271,8 +271,8 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
     end
   end
 
-  # Only a fully drained generation with no pending repairs is stepped: the
-  # scan runs once per drain, and repair dispatch stays on the tick's cadence.
+  # Recheck the drain before each page so repair dispatch stays on the
+  # maintenance tick's cadence.
   defp steppable?(%{
          "status" => "finalizing",
          "receipts" => receipts,
