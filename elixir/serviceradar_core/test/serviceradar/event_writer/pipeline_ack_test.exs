@@ -588,6 +588,19 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
                     %{action: :nack, result: :error, subject_class: "falco"}}
   end
 
+  test "snapshot receipts never wait for another page to fill a warehouse batch" do
+    for suffix <- ["start", "cve.1", "device-2.1", "end"] do
+      message = %Message{
+        data: "",
+        metadata: %{subject: "exposure.snapshots.42." <> suffix},
+        acknowledger: {Pipeline, :ack_ref, %{}}
+      }
+
+      assert %Message{batcher: :exposure_snapshots, batch_mode: :flush} =
+               Pipeline.handle_message(:default, message, %{})
+    end
+  end
+
   # A stream whose subject has no routing rule still gets a consumer, so its
   # messages arrive, fall through to the Default processor, and are acked and
   # dropped without an error anywhere. MTR and ad-hoc scan results shipped that

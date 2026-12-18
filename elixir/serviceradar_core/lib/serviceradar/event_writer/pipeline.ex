@@ -221,7 +221,15 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     message
     |> Map.put(:metadata, updated_metadata)
     |> Message.put_batcher(batcher)
+    |> flush_snapshot(base_subject)
   end
+
+  # A page is already a bounded batch. The next page on its lane cannot
+  # arrive until this receipt advances, so waiting for bulk flush stalls it.
+  defp flush_snapshot(message, "exposure.snapshots." <> _),
+    do: Message.put_batch_mode(message, :flush)
+
+  defp flush_snapshot(message, _subject), do: message
 
   defp normalize_subject(subject) when is_binary(subject), do: subject
   defp normalize_subject(_), do: ""

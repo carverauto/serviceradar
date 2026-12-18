@@ -117,6 +117,33 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
   end
 
   @tag sandbox: :unboxed
+  test "a disconnected broker stops the drain without exhausting or advancing demand", %{
+    base: base
+  } do
+    assert {:error, :not_connected} = ServiceRadar.NATS.Connection.get()
+    assert :ok = Scopes.request(base)
+    assert :ok = Scopes.request(base + 1)
+    backdate_scope_request(base + 1)
+    create_generation(base + 1, "complete")
+
+    Repo.query!(
+      "UPDATE platform.exposure_snapshot_scopes SET attempts = 9 WHERE scope_ord = $1",
+      [base]
+    )
+
+    assert :ok = PublisherWorker.perform(%Oban.Job{id: base, args: %{}})
+
+    assert [["pending", 9, nil], ["pending", 0, nil]] =
+             Repo.query!(
+               """
+               SELECT status, attempts, claimed_by FROM platform.exposure_snapshot_scopes
+               WHERE scope_ord IN ($1, $2) ORDER BY scope_ord
+               """,
+               [base, base + 1]
+             ).rows
+  end
+
+  @tag sandbox: :unboxed
   test "a publisher that loses the session lock returns its claim and stops", %{base: base} do
     assert :ok = Scopes.request(base)
     assert :ok = Scopes.request(base + 1)

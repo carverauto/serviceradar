@@ -16,7 +16,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   Uniqueness covers available/scheduled only: an executing row left by a
   crashed run never blocks the next ensure. The session advisory lock is the
   serializing mutex. A run that finds it held at startup exits quietly.
-  If the engine reports `:exposure_snapshot_lock_held` mid-drain, the worker
+  If the engine loses the session lock or NATS connection mid-drain, the worker
   calls `ServiceRadar.Inventory.ExposureSnapshotScopes.requeue/2` and stops
   without charging a failure or claiming another scope.
   """
@@ -176,10 +176,13 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
         Scopes.release(id)
         {:exit, :quiet}
 
-      {:error, :exposure_snapshot_lock_held} ->
-        # Postgrex can reconnect without the original backend's session lock.
-        :ok = Scopes.requeue(id, job_id)
-        {:exit, :quiet}
+      {:error, reason}
+      when reason in [:exposure_snapshot_lock_held, :not_connected, :connection_dead] ->
+        stop_disconnected(id, job_id)
+
+      {:error, {:exposure_recovery_read, {:error, reason}}}
+      when reason in [:not_connected, :connection_dead] ->
+        stop_disconnected(id, job_id)
 
       {:error, reason} ->
         case Scopes.fail(id, reason) do
@@ -189,6 +192,13 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
           {:error, error} -> {:exit, {:error, error}}
         end
     end
+  end
+
+  # Losing the session lock or broker affects every subsequent scope. Leave
+  # the due request for a healthy publisher, including during pod shutdown.
+  defp stop_disconnected(id, job_id) do
+    :ok = Scopes.requeue(id, job_id)
+    {:exit, :quiet}
   end
 
   @doc """
