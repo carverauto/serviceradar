@@ -99,7 +99,8 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
     end
   end
 
-  defp drain(session, job_id, completed) do
+  @doc false
+  def drain(session, job_id, completed) do
     case Scopes.claim(job_id) do
       :none ->
         emit_drained(completed)
@@ -171,6 +172,12 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
       {:defer, :wait} ->
         Scopes.release(id)
+        {:exit, :quiet}
+
+      {:error, :exposure_snapshot_lock_held} ->
+        # A reconnect can lose the session lock mid-drain. Another publisher
+        # owns the pipeline now. Leave the scope due without spending a retry.
+        :ok = Scopes.requeue(id)
         {:exit, :quiet}
 
       {:error, reason} ->

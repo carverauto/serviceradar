@@ -117,6 +117,33 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
   end
 
   @tag sandbox: :unboxed
+  test "a publisher that loses the session lock returns its claim and stops", %{base: base} do
+    assert :ok = Scopes.request(base)
+    assert :ok = Scopes.request(base + 1)
+
+    # A new backend has taken the advisory lock after the old reader disconnected.
+    assert :ok =
+             DirectSession.run(fn owner ->
+               [[true]] = Postgrex.query!(owner, "SELECT pg_try_advisory_lock(74526, 0)", []).rows
+
+               assert :ok =
+                        DirectSession.run(fn stale -> PublisherWorker.drain(stale, base, 0) end)
+
+               assert [[0, "pending", nil, nil], [0, "pending", nil, nil]] =
+                        Repo.query!(
+                          """
+                          SELECT attempts, status, claimed_by, error FROM platform.exposure_snapshot_scopes
+                          WHERE scope_ord IN ($1, $2) ORDER BY scope_ord
+                          """,
+                          [base, base + 1]
+                        ).rows
+
+               assert {:ok, %{scope_ord: ^base}} = Scopes.claim(base + 1)
+               :ok
+             end)
+  end
+
+  @tag sandbox: :unboxed
   test "an orphaned scope whose generation completed is marked complete", %{base: base} do
     generation = create_generation(base, "complete")
 
