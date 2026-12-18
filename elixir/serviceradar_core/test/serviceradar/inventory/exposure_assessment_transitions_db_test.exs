@@ -1280,8 +1280,22 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
 
     complete.(blocked)
     refute ExposureRecoveryWorker.held?(scope)
+
+    {:error, woken} =
+      Repo.transaction(fn ->
+        ExposureRecoveryWorker.handoff(:forward)
+
+        Repo.rollback(
+          Repo.query!(
+            "SELECT queue, args FROM platform.oban_jobs WHERE worker=$1 AND args->>'device_ord'=$2 AND state='available'",
+            ["ServiceRadar.Inventory.ExposureReconciliationWorker", to_string(scope)]
+          ).rows
+        )
+      end)
+
+    assert [["exposure_reconciliation", args]] = woken
     reconciliation_queries!([stored], dimensions)
-    assert :ok = ExposureReconciliationWorker.perform(job)
+    assert :ok = ExposureReconciliationWorker.perform(%Oban.Job{args: args})
     assert {:ok, %{ready: true, generation: ^blocked}} = ExposureReadiness.status(scope)
 
     assert [] ==

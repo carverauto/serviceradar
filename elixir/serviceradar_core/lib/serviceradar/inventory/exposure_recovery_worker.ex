@@ -147,9 +147,9 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
   def held?(ordinal), do: states([ordinal]) == [[ordinal, true]]
 
   defp sweep(direction) do
-    # Commit the rotation first, so a slow or failed version read leaves the
-    # page backed off and later waits reachable. Each group summarizes the
-    # fleet and scoped generations once.
+    # Commit the rotation first, so later waits stay reachable. Each group
+    # summarizes the fleet and scoped generations once under a short timeout;
+    # a group that cannot be read wakes its devices to recheck individually.
     ordinals =
       Repo.query!(
         """
@@ -174,34 +174,34 @@ defmodule ServiceRadar.Inventory.ExposureRecoveryWorker do
   defp wake_changed(:reverse, group), do: Enum.each(group, &wake(:reverse, &1))
 
   defp wake_changed(:forward, group) do
-    case changed(group) do
-      {:ok, ordinals} -> Enum.each(ordinals, &wake(:forward, &1))
-      {:error, error} -> split(group, error)
-    end
+    Enum.each(changed(group), &wake(:forward, &1))
   end
 
   defp changed(group) do
-    {:ok, for([ord, false] <- states(group), do: ord)}
+    {:ok, ordinals} =
+      Repo.transaction(fn ->
+        Repo.query!("SET LOCAL statement_timeout = '10s'")
+        for [ord, false] <- states(group), do: ord
+      end)
+
+    ordinals
   rescue
     error in [DBConnection.ConnectionError] ->
-      {:error, error}
+      inconclusive(group, error)
 
     error in [Postgrex.Error] ->
       if error.postgres[:code] == :query_canceled,
-        do: {:error, error},
+        do: inconclusive(group, error),
         else: reraise(error, __STACKTRACE__)
   end
 
-  defp split([ordinal], error) do
+  defp inconclusive(group, error) do
     Logger.warning(
-      "Exposure wait version read deferred for device #{ordinal}: #{Exception.message(error)}"
+      "Exposure wait version read deferred to #{length(group)} device rechecks: " <>
+        Exception.message(error)
     )
-  end
 
-  defp split(group, _error) do
-    {left, right} = Enum.split(group, div(length(group), 2))
-    wake_changed(:forward, left)
-    wake_changed(:forward, right)
+    group
   end
 
   defp wake(direction, ord) do
