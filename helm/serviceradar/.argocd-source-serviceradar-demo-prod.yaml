@@ -12,3 +12,6 @@ helm:
   - name: image.digests.core
     value: sha256:d7b0866d04449feab4f6e6d92cc7ee8495eec174c106a9977951130121bde84f
     forcestring: true
+  - name: core.extraEnv.EXPOSURE_RECOVERY_MODE
+    value: isolated
+    forcestring: true
