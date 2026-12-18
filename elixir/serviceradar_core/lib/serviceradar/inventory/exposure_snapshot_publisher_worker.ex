@@ -107,7 +107,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
         :ok
 
       {:ok, %{id: id, scope_ord: scope}} ->
-        case drive_scope(session, id, scope) do
+        case drive_scope(session, job_id, id, scope) do
           :ok -> drain(session, job_id, completed + 1)
           {:exit, reason} -> exit_drain(completed, reason)
         end
@@ -139,16 +139,16 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   # publication: complete it without a generation, serial order unchanged.
   # Nil scopes never report fulfilled (the query excludes them), so global
   # re-publication always publishes.
-  defp drive_scope(session, id, scope) do
+  defp drive_scope(session, job_id, id, scope) do
     if Scopes.fulfilled_since_request?(id) do
       Scopes.complete_fulfilled(id)
       :ok
     else
-      drive_scope(session, id, scope, 0)
+      drive_scope(session, job_id, id, scope, 0)
     end
   end
 
-  defp drive_scope(session, id, scope, waits) do
+  defp drive_scope(session, job_id, id, scope, waits) do
     case Engine.publish_scope(session, scope) do
       {:ok, generation_id} ->
         Scopes.track_generation(id, generation_id)
@@ -163,7 +163,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
       {:defer, :wait} when waits < 3 ->
         case wait_while(&pipeline_busy?/0, pipeline_budget_ms()) do
           :ok ->
-            drive_scope(session, id, scope, waits + 1)
+            drive_scope(session, job_id, id, scope, waits + 1)
 
           :timeout ->
             Scopes.release(id)
@@ -177,7 +177,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
       {:error, :exposure_snapshot_lock_held} ->
         # A reconnect can lose the session lock mid-drain. Another publisher
         # owns the pipeline now. Leave the scope due without spending a retry.
-        :ok = Scopes.requeue(id)
+        :ok = Scopes.requeue(id, job_id)
         {:exit, :quiet}
 
       {:error, reason} ->

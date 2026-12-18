@@ -144,6 +144,26 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
   end
 
   @tag sandbox: :unboxed
+  test "a stale publisher's requeue leaves a replacement claim intact", %{base: base} do
+    assert :ok = Scopes.request(base)
+    assert {:ok, %{id: id, scope_ord: ^base}} = Scopes.claim(base)
+
+    # Fresh demand re-pends the row and another publisher claims it.
+    assert :ok = Scopes.request(base)
+    assert {:ok, %{id: ^id}} = Scopes.claim(base + 1)
+
+    assert :ok = Scopes.requeue(id, base)
+
+    assert [["publishing", claimed_by]] =
+             Repo.query!(
+               "SELECT status, claimed_by FROM platform.exposure_snapshot_scopes WHERE id = $1",
+               [id]
+             ).rows
+
+    assert claimed_by == base + 1
+  end
+
+  @tag sandbox: :unboxed
   test "an orphaned scope whose generation completed is marked complete", %{base: base} do
     generation = create_generation(base, "complete")
 

@@ -346,6 +346,21 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotScopes do
     :ok
   end
 
+  @doc "Re-pends a scope only while the given job still holds its claim."
+  def requeue(id, job_id) do
+    Repo.query!(
+      """
+      UPDATE #{@table}
+      SET status = 'pending', generation_id = NULL, claimed_by = NULL,
+          lease_expires_at = NULL, not_before = now(), updated_at = now()
+      WHERE id = $1 AND status = 'publishing' AND claimed_by = $2
+      """,
+      [id, job_id]
+    )
+
+    :ok
+  end
+
   @doc "Records which generation is publishing a claimed scope."
   def track_generation(id, generation_id) do
     Repo.query!(
