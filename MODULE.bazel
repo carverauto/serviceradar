@@ -2207,17 +2207,17 @@ http_file(
 
 http_file(
     name = "alpine_3_24_postgresql_common_apk",
-    sha256 = "749d8a88b56c84b415372655435600c749345113e21ce8fe9964f7e22345cbff",
+    sha256 = "a7fe8f52b265d64c50902477fbebc7da6b672245d8f5855d48c4405576aa5b46",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/postgresql-common-1.3-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/postgresql-common-1.3-r1.apk",
     ],
 )
 
 http_file(
     name = "alpine_3_24_postgresql_common_apk_arm64",
-    sha256 = "ecddbd6272f5034f30d78ff59634c07f862a13a2ad3d29078c0e7985b827fc73",
+    sha256 = "9ea28ae06f340c4cd7cbe095baf83ae9cb6758500e61a3a9fe6f83bf8a0336d4",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/postgresql-common-1.3-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/postgresql-common-1.3-r1.apk",
     ],
 )
 
