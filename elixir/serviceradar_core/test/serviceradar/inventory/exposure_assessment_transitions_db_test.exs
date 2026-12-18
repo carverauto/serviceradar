@@ -1230,9 +1230,43 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
     job = %Oban.Job{args: %{"device_ord" => scope}}
     owner = self()
     observe = fn -> send(owner, :warehouse_read) end
+
+    publishers = fn ->
+      Repo.query!(
+        "SELECT count(*) FROM platform.oban_jobs WHERE worker=$1 AND state IN ('available','scheduled')",
+        ["ServiceRadar.Inventory.ExposureSnapshotPublisherWorker"]
+      ).rows
+    end
+
+    idle_publishers = publishers.()
     reconciliation_queries!([stored], dimensions, [], observe)
     assert :ok = ExposureReconciliationWorker.perform(job)
     assert_received :warehouse_read
+    assert ExposureRecoveryWorker.held?(scope)
+    assert publishers.() == idle_publishers
+
+    page = fn pending ->
+      {:ok, :ok} =
+        ExposureSnapshotState.change(blocked, fn current ->
+          {:ok, Map.put(current, "pending", pending), :ok}
+        end)
+    end
+
+    page.(%{"facts" => %{"hash" => "example-page", "state" => "settled", "repairs" => []}})
+    assert ExposureRecoveryWorker.held?(scope)
+    page.(%{})
+    assert ExposureRecoveryWorker.held?(scope)
+
+    shared = fn change ->
+      Repo.query!(
+        "UPDATE platform.exposure_dimension_state SET payload = payload #{change} WHERE kind = 'package' AND ordinal = $1",
+        [payload["pkgver_ord"]]
+      )
+    end
+
+    shared.("|| '{\"example_probe\": 1}'::jsonb")
+    refute ExposureRecoveryWorker.held?(scope)
+    shared.("- 'example_probe'")
     assert ExposureRecoveryWorker.held?(scope)
     assert {:ok, %{ready: false, reasons: [:snapshot_recovery]}} = ExposureReadiness.status(scope)
 
