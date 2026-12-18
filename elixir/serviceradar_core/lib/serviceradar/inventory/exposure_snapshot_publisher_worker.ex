@@ -36,6 +36,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
   @lock_namespace 74_526
   @wait_check_ms 5_000
+  @scan_interval_ms 500
   @default_completion_budget_ms 600_000
   @default_pipeline_budget_ms 300_000
 
@@ -209,7 +210,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   @doc """
   Loop-control settle: advances one scope whose generation the pass just
   published, without waiting for the maintenance tick. A drained generation
-  is finalized inline; anything still moving reports `:wait`, and the caller
+  returns `:advanced` after a clean page. Blocked work reports `:wait`, and the caller
   re-checks with the remaining budget while the tick backstop converges
   whatever outlives it. Returns `:done` when the scope reached a terminal
   row state.
@@ -248,12 +249,15 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
       :done ->
         :ok
 
-      :wait ->
-        if System.monotonic_time(:millisecond) - started >= budget_ms do
+      state when state in [:advanced, :wait] ->
+        remaining = budget_ms - (System.monotonic_time(:millisecond) - started)
+        delay = if state == :advanced, do: @scan_interval_ms, else: @wait_check_ms
+
+        if remaining <= delay do
           Scopes.release(id)
           {:exit, :quiet}
         else
-          Process.sleep(@wait_check_ms)
+          Process.sleep(delay)
           await_settlement(id, generation_id, budget_ms, started)
         end
     end
@@ -274,7 +278,10 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   defp steppable?(_generation), do: false
 
   defp settle_step(id, generation_id) do
-    case Finalizer.step(generation_id) do
+    case Finalizer.step_with_progress(generation_id) do
+      :advanced ->
+        :advanced
+
       :ok ->
         case State.get(generation_id) do
           {:ok, %{"status" => "complete"}} ->
