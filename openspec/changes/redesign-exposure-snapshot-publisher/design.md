@@ -36,10 +36,9 @@ New `ExposureSnapshotPublisherWorker` (`queue: :maintenance`, `max_attempts: 20`
 singleton unique on `[:worker]` over incomplete states — the maintenance-worker
 pattern). One execution:
 
-1. Takes one `DirectSession` and the session advisory lock once. Oban
-   uniqueness dedupes available/scheduled ensures, and the lock serializes
-   runs: a pass that finds the lock held exits quietly because the running
-   drain already covers the table.
+1. Acquires the session advisory lock on a `DirectSession`. Oban uniqueness
+   dedupes available/scheduled ensures. For contention at startup or during
+   publication, see the `ExposureSnapshotPublisherWorker` module documentation.
 2. Adopts orphans: `publishing` rows whose lease expired. If their generation
    is complete, marks the scope complete with no republish. If it is still
    `publishing`, aborts the generation with its recorded owner and

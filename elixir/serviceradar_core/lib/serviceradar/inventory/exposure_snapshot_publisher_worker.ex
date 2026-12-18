@@ -4,7 +4,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
   Replaces the per-device `ExposureSnapshotWorker` Oban fan-out, whose waiting
   jobs returned `{:snooze, 5}` millions of times against one deployment-wide
-  serial lock. One execution takes the session lock once, adopts orphaned
+  serial lock. One execution acquires the session lock, adopts orphaned
   scopes and legacy-format queue rows, publishes due scopes oldest-first
   through the `ExposureSnapshotWorker` engine (completing without a
   generation any scope a newer complete generation already fulfilled), and
@@ -15,8 +15,10 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
   Uniqueness covers available/scheduled only: an executing row left by a
   crashed run never blocks the next ensure. The session advisory lock is the
-  serializing mutex — a run that finds it held exits quietly because the
-  running drain already covers the table.
+  serializing mutex. A run that finds it held at startup exits quietly.
+  If the engine reports `:exposure_snapshot_lock_held` mid-drain, the worker
+  calls `ServiceRadar.Inventory.ExposureSnapshotScopes.requeue/2` and stops
+  without charging a failure or claiming another scope.
   """
 
   use Oban.Worker,
@@ -175,8 +177,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
         {:exit, :quiet}
 
       {:error, :exposure_snapshot_lock_held} ->
-        # A reconnect can lose the session lock mid-drain. Another publisher
-        # owns the pipeline now. Leave the scope due without spending a retry.
+        # Postgrex can reconnect without the original backend's session lock.
         :ok = Scopes.requeue(id, job_id)
         {:exit, :quiet}
 
