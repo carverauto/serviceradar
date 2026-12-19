@@ -167,7 +167,7 @@ permissions planned for audit and evidence export.
 ### D10. Optional block receipt status in web-ng
 
 The capability request also accepts the versioned lookup `integrity.evidence.coverage.v1`.
-Only this lookup is needed for the recording UI. Grant web-ng publish on the exact
+The receipt badge needs only this lookup. Grant web-ng publish on the exact
 capabilities subject and subscribe on `integrity.replies.coverage.v1.*`. Give the
 recording reader the inverse routes. The last token is 18 random bytes encoded as
 unpadded base64url. Reserve these routes from wildcard clients. The broader export
