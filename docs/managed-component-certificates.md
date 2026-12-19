@@ -193,6 +193,12 @@ adopted infrastructure certificates are refused (`static identity grants
 unavailable`) rather than granted their stored grant, and no session is
 disconnected for its grant; host-enrolled components are unaffected.
 
+The authorizer applies the [recording event restrictions](nvr-runtime.md#recording-block-events)
+when issuing a grant without rewriting stored permissions. After an upgrade,
+the hub scan reconnects each affected session once because the new publish
+deny changes its grant name. Grants whose publish patterns do not intersect
+the recording namespace keep their names.
+
 When core and the chart's NATS are enabled, Helm mounts the public certificate
 inventory on core and sets the three paths below. Core can adopt eligible
 certificates even with broker authorization callout disabled. On a non-hosted

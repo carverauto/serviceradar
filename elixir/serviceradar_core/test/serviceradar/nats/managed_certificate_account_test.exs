@@ -7,6 +7,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
   """
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.NATS.CertificateAuthorizationToken, as: Token
   alias ServiceRadar.NATS.ManagedCertificateAuthorization, as: Authorizer
   alias ServiceRadar.NATS.ManagedCertificateConfiguration, as: Configuration
@@ -235,6 +236,46 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
       assert user["nats"]["sub"]["allow"] == [pattern]
       assert Enum.sort(user["nats"]["sub"]["deny"]) == Enum.sort(expected)
     end
+  end
+
+  # Only core relays recording catalog events, and a downstream receipt consumer
+  # records every event it reads from CAMERA_RECORDING_EVENTS. An edge site's
+  # leaf grant (">") or another managed wildcard grant must not reach the
+  # namespace, while core's static block keeps its literal subject.
+  test "only core's grant may publish recording catalog events" do
+    Application.put_env(:serviceradar, :nats_account_name, "EDGE")
+    event = "camera.recording.blocks.v1"
+    leaf = ManagedComponentNatsPermissions.for_component(%{component_type: "nats-leaf"})
+
+    for {type, permissions, kept} <- [
+          {"nats-leaf", leaf, "metrics.example.cpu"},
+          {"agent", %{publish: ["camera.*.blocks.v1", "metrics.example.>"], subscribe: []},
+           "metrics.example.cpu"}
+        ] do
+      granted = authorize_request("EDGE", component_type: type, permissions: permissions)
+      user = verify_response(granted.claims["nats"]["jwt"], granted.issuer_nkey)
+      refute may_publish?(user, event), type
+      refute may_publish?(user, "camera.recording.other.v2"), type
+      assert may_publish?(user, kept), type
+    end
+
+    {:ok, static_users} =
+      StaticIdentityGrants.parse("""
+      - user: "CN=example-core,OU=Kubernetes,O=ExampleOrg,L=Example City,ST=EX,C=US"
+        publish:
+          allow: ["camera.recording.blocks.v1"]
+        subscribe:
+          allow: ["_INBOX.>"]
+      """)
+
+    core =
+      authorize_request("EDGE",
+        certificate: subject_certificate(@builtin_subject),
+        component_type: "core",
+        static_users: static_users
+      )
+
+    assert may_publish?(verify_response(core.claims["nats"]["jwt"], core.issuer_nkey), event)
   end
 
   test "grant names match the Go local-leaf callout golden vectors" do
@@ -727,13 +768,32 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
       ],
       revocations: [],
       nats_permissions: %{
-        fingerprint => %{
-          publish: ["metrics.example.>"],
-          subscribe: [Keyword.get(opts, :subscription, "events.example.>")]
-        }
+        fingerprint =>
+          Keyword.get_lazy(opts, :permissions, fn ->
+            %{
+              publish: ["metrics.example.>"],
+              subscribe: [Keyword.get(opts, :subscription, "events.example.>")]
+            }
+          end)
       }
     }
   end
+
+  # The broker's publish check on a signed user grant: some allow pattern
+  # matches the subject and no deny pattern does.
+  defp may_publish?(%{"nats" => %{"pub" => pub}}, subject) do
+    matches? = &subject_matches?(String.split(&1, "."), String.split(subject, "."))
+    Enum.any?(Map.get(pub, "allow", []), matches?) and not Enum.any?(pub["deny"], matches?)
+  end
+
+  defp subject_matches?([">"], [_ | _]), do: true
+  defp subject_matches?(["*" | pattern], [_ | subject]), do: subject_matches?(pattern, subject)
+
+  defp subject_matches?([token | pattern], [token | subject]),
+    do: subject_matches?(pattern, subject)
+
+  defp subject_matches?([], []), do: true
+  defp subject_matches?(_pattern, _subject), do: false
 
   defp verify_response(token, issuer_nkey) do
     [header, body, signature] = String.split(token, ".")
