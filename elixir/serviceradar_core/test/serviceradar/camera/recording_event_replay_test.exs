@@ -26,6 +26,8 @@ defmodule ServiceRadar.Camera.RecordingEventReplayTest do
           {%{"from" => "2026-12-01"}, "invalid_window"},
           {%{"from" => 1_764_547_200}, "invalid_window"},
           {%{"to" => "2027-03-01T00:00:01Z"}, "window_too_large"},
+          {%{"to" => "2026-12-08T00:00:00.0000001Z"}, "invalid_window_precision"},
+          {%{"from" => "2026-12-01T00:00:00.1234567+00:00"}, "invalid_window_precision"},
           {%{"limit" => 0}, "invalid_limit"},
           {%{"limit" => 501}, "invalid_limit"},
           {%{"limit" => "10"}, "invalid_limit"},

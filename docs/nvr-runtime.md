@@ -945,7 +945,9 @@ responder the request gets the NATS "no responders" status. In Helm only
   request, including a retry after a timeout.
 - `event_type` is `block.cataloged` or `block.archive_verified`.
 - `from` (inclusive) and `to` (exclusive) are RFC 3339 times with an offset, at
-  most 90 days apart. They select catalog entries by catalog time: the seal
+  most 90 days apart, with at most six fractional digits (microseconds, the
+  catalog's precision); a finer time is refused with
+  `invalid_window_precision` rather than rounded. They select catalog entries by catalog time: the seal
   time (`sealed_at`, the `occurred_at` of `block.cataloged`) or the time the
   catalog recorded the archive copy (`archived_at`). The `occurred_at` and
   `verified_at` of `block.archive_verified` can differ from `archived_at`, so
@@ -971,15 +973,21 @@ count them toward the page.
 The consumer's recovery cursor is the earliest stream sequence whose
 processing is not durably complete, counting events delivered but not yet
 acknowledged or handed off, such as events a consumer holds pending while its
-profile is disabled. While waiting for a page, keep checking for a gap: if the
-stream's first sequence passes the recovery cursor, events not yet processed
-were discarded, so stop waiting and restart the affected window from its
-start. Messages the stream discards after their processing is durably complete
-are not a gap. Errors are `{"error": "<code>"}`:
+profile is disabled. A gap is the stream's first sequence passing the recovery
+cursor: events not yet processed were discarded. When recovery starts for a
+gap, record the gap as an outstanding obligation that only the replay
+discharges, and move the recovery cursor to the stream's first retained
+sequence, which becomes the baseline for detecting further loss; the discarded
+sequences themselves can never be processed, so they must not hold the cursor
+back. While waiting for a page, keep checking: if the first sequence passes
+the recovery cursor again, newly discarded events not yet processed were
+lost, so add them to the obligation, move the baseline the same way, and
+restart the affected window from its start. Messages the stream discards
+after their processing is durably complete are not a gap. Errors are `{"error": "<code>"}`:
 
 | Code | Meaning |
 | --- | --- |
-| `invalid_request`, `invalid_request_id`, `invalid_event_type`, `invalid_window`, `invalid_limit`, `invalid_cursor` | Fix the request. |
+| `invalid_request`, `invalid_request_id`, `invalid_event_type`, `invalid_window`, `invalid_window_precision`, `invalid_limit`, `invalid_cursor` | Fix the request. |
 | `window_too_large` | Split the window into spans of at most 90 days. |
 | `busy` | The outbox already holds 500 or more events. Retry after the relay drains them, for example after a few seconds. |
 | `recording_events_disabled` | Core serves the subject but capture is paused in the database. Nothing was queued. |
@@ -1006,7 +1014,8 @@ the catalog: the same request queues the same events again. Deduplicate by
 A consumer detects lost events by comparing its recovery cursor with the
 stream: when the stream's first sequence (`state.first_seq` in `STREAM.INFO`)
 is greater than the recovery cursor, the events in between are gone, even if
-the consumer had already received some of them. Their catalog times are not bounded by the messages around the gap:
+the consumer had already received some of them, and recovery starts as
+described above. Their catalog times are not bounded by the messages around the gap:
 stream order is publication order, so an entry sealed or archived earlier can
 be published after a later one (after an outbox backlog, or as a replay), and
 an empty stream has no remaining message at all. A lost event can describe an
@@ -1021,9 +1030,10 @@ deduplicates by `catalog_entry_id` and `event_type`.
 
 Keep reading from the stream's first sequence while the replay runs, pace the
 requests against consumption, and check for a gap while waiting for each page,
-as described above; on a gap, restart the affected window at once. When the
-last span is done, check `STREAM.INFO` once more: recovery is complete only if
-the first sequence has not passed the recovery cursor.
+as described above; on a new gap, restart the affected window at once. When
+the last span is done, check `STREAM.INFO` once more: recovery is complete,
+and the obligation is discharged, only if the first sequence has not passed
+the recovery cursor set when the last gap was recorded.
 
 ## Signed receipt status on the recording timeline
 

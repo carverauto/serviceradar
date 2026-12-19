@@ -52,6 +52,7 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
   @busy_depth 500
   @retry_ms 5_000
   @first_id "00000000-0000-0000-0000-000000000000"
+  @sub_microsecond ~r/\.\d{7}/
 
   @page """
   WITH page AS (
@@ -203,14 +204,20 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
       {:ok, from, to}
     else
       false -> {:error, :window_too_large}
+      {:error, :invalid_window_precision} = error -> error
       _ -> {:error, :invalid_window}
     end
   end
 
   defp timestamp(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
-      {:ok, datetime, _offset} -> {:ok, DateTime.to_unix(datetime, :microsecond)}
-      _ -> :error
+      {:ok, datetime, _offset} ->
+        if Regex.match?(@sub_microsecond, value),
+          do: {:error, :invalid_window_precision},
+          else: {:ok, DateTime.to_unix(datetime, :microsecond)}
+
+      _ ->
+        :error
     end
   end
 
