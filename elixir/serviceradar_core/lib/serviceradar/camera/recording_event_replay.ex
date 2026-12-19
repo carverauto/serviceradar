@@ -186,7 +186,7 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
 
   defp request_id(id) when is_binary(id) and byte_size(id) == 36 do
     case Ecto.UUID.cast(id) do
-      {:ok, uuid} -> {:ok, String.downcase(uuid)}
+      {:ok, _uuid} -> {:ok, id}
       :error -> {:error, :invalid_request_id}
     end
   end

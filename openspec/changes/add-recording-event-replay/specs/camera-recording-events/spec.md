@@ -22,15 +22,15 @@ Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing
 #### Scenario: Consumer recovers discarded events
 - **GIVEN** the stream discarded events the consumer had not processed
 - **WHEN** the consumer requests a replay from the earliest catalog time that may be affected, or from the start of retained catalog history when it has no reliable lower bound, in spans of at most 90 days, and follows `next_cursor` until it is null while consuming the stream, requesting each page only after durably handling as many distinct (`catalog_entry_id`, `event_type`) pairs carrying that page's `replay_request_id` as the reply reported queued, counting each pair once even when redelivered or already applied, with a new `request_id` for every request including retries
-- **AND** when recovery starts it records the original gap as an outstanding obligation that only the replay discharges, and moves its recovery cursor, the earliest sequence whose processing is not durably complete including deliveries it holds unacknowledged, to the stream's first retained sequence as the baseline for further loss
-- **AND** while waiting for a page it checks whether the stream's first sequence passed that recovery cursor, adding newly discarded unprocessed events to the obligation, moving the baseline again and restarting the affected window at once, and not when the stream discarded events whose processing was durably complete
+- **AND** when recovery starts it records the original gap as an outstanding obligation that only the replay discharges, and moves its recovery cursor, the earliest sequence whose processing is not durably complete including deliveries it holds unacknowledged, to the stream's first retained sequence, after which the cursor advances as processing completes
+- **AND** while waiting for a page it checks whether the stream's first sequence passed the current recovery cursor, adding newly discarded unprocessed events to the obligation, moving the cursor again and restarting the affected window at once, and not when the stream discarded events whose processing was durably complete
 - **THEN** every sealed, non-quarantined entry in the window is queued again with the payload the trigger builds and `"replay": true`
 - **AND** the events are published on `camera.recording.blocks.v1` with new message IDs
-- **AND** after the last page the consumer rechecks the stream's first sequence, and recovery is complete and the obligation discharged only when it has not passed the recovery cursor set at the last recorded gap
+- **AND** after the last page the consumer rechecks the stream's first sequence, and recovery is complete and the obligation discharged only when it has not passed the current recovery cursor
 
 #### Scenario: Page identity
 - **WHEN** a request carries `request_id` R
-- **THEN** every event it queues carries `replay_request_id` R and the reply echoes R
+- **THEN** every event it queues carries `replay_request_id` R exactly as sent, in any letter case, and the reply echoes R unchanged
 - **AND** a request without a well-formed UUID `request_id` is answered with `invalid_request_id` and queues nothing
 
 #### Scenario: Window finer than catalog precision

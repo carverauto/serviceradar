@@ -784,11 +784,12 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       {"block.archive_verified", archived_at, archived_at}
     ]
 
-    # Each run queues the same events again under its own request id;
-    # consumers deduplicate them.
+    # Each run queues the same events again under its own request id, kept
+    # exactly as sent; consumers deduplicate them.
     replays =
-      for _run <- 1..2, {event_type, first, last} <- windows do
-        id = Ecto.UUID.generate()
+      for case_of <- [&String.downcase/1, &String.upcase/1],
+          {event_type, first, last} <- windows do
+        id = case_of.(Ecto.UUID.generate())
         request = window(event_type, first, last, %{"request_id" => id})
 
         assert %{"request_id" => ^id, "queued" => 2, "next_cursor" => nil} =
