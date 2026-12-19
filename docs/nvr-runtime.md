@@ -829,7 +829,8 @@ and [StatefulSet storage semantics](https://kubernetes.io/docs/concepts/workload
 In Helm, `cameraRecordingEvents.enabled` defaults to `nvr.enabled`. Apply the
 database migration before starting core. The core coordinator enables capture
 independently of EventWriter. Enabling capture records new catalog and archive
-transitions without replaying earlier ones. Disabling capture pauses delivery
+transitions without replaying earlier ones; a consumer can request earlier
+ones with a [replay request](#replaying-recording-block-events). Disabling capture pauses delivery
 and preserves queued rows. Outside Helm, `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
 defaults to `SERVICERADAR_CAMERA_RECORDING_ENABLED` (off if unset).
 `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES`,
@@ -862,8 +863,9 @@ Media content, object keys and storage credentials stay out of the event.
 The migration fills missing `run_id` values from `clock_epoch` for
 non-quarantined blocks of any age. If capture is enabled during repair,
 the migration queues one `block.cataloged` event per repaired sealed entry
-with a new `Nats-Msg-Id` and the original seal time. It does not replay
-`block.archive_verified` events.
+with a new `Nats-Msg-Id` and the original seal time. It does not queue
+`block.archive_verified` events; a consumer that needs them sends a
+[replay request](#replaying-recording-block-events).
 
 The transactional outbox retries with the same `Nats-Msg-Id` until JetStream
 acknowledges the expected stream. Delivery is at least once. Persist consumer
