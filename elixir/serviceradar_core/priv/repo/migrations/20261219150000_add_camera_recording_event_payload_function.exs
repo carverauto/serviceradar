@@ -7,13 +7,19 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventPayloadFunction do
 
   The function returns NULL unless the entry is sealed, attached to a frozen
   block, not quarantined, and recording events are enabled. For
-  `block.archive_verified` it also requires the entry to be verified. The
+  `block.archive_verified` the entry must be verified, or its verified copy
+  must have been deleted (`deleting` or `deleted`) with its archive receipt
+  still on record; such an event takes both times from the receipt's
+  `verified_at`, because `archive_state_at` is then the deletion time. The
   trigger keeps the transition rules: `block.cataloged` on insert or when the
   entry first gets a block, `block.archive_verified` when the archive state
-  becomes verified. The payloads are unchanged.
+  becomes verified, so it only ever builds verified payloads, which are
+  unchanged. Replay also rebuilds the events of deleted copies.
+
+  The migration indexes `archived_at` over the archive states replay selects.
 
   `down/0` restores the trigger function from `AddCameraRecordingEventOutbox`
-  and drops the payload function.
+  and drops the payload function and the index.
   """
 
   use Ecto.Migration
@@ -40,7 +46,8 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventPayloadFunction do
         RETURN NULL;
       END IF;
 
-      IF kind = 'block.archive_verified' AND entry.archive_state IS DISTINCT FROM 'verified' THEN
+      IF kind = 'block.archive_verified' AND
+         coalesce(entry.archive_state NOT IN ('verified', 'deleting', 'deleted'), true) THEN
         RETURN NULL;
       END IF;
 
@@ -83,6 +90,18 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventPayloadFunction do
         AND r.block_key = entry.block_key AND r.archive_binding_id = entry.archive_binding_id
         AND (r.recording_block_id IS NULL OR r.recording_block_id = entry.recording_block_id);
 
+      IF entry.archive_state <> 'verified' THEN
+        IF verified_time IS NULL THEN
+          RETURN NULL;
+        END IF;
+
+        RETURN event || jsonb_build_object(
+          'event_type', 'block.archive_verified', 'receipt_sha256', receipt_digest,
+          'occurred_at', to_char(verified_time, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+          'verified_at', to_char(verified_time, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+        );
+      END IF;
+
       RETURN event || jsonb_build_object(
         'event_type', 'block.archive_verified', 'receipt_sha256', receipt_digest,
         'occurred_at', to_char(coalesce(entry.archive_state_at, entry.archived_at, verified_time),
@@ -115,9 +134,17 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventPayloadFunction do
     END;
     $$
     """)
+
+    execute("""
+    CREATE INDEX camera_recording_catalog_archive_replay_index
+    ON platform.camera_recording_catalog (archived_at)
+    WHERE archive_state IN ('verified', 'deleting', 'deleted')
+    """)
   end
 
   def down do
+    execute("DROP INDEX platform.camera_recording_catalog_archive_replay_index")
+
     execute("""
     CREATE OR REPLACE FUNCTION platform.capture_camera_recording_event() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$

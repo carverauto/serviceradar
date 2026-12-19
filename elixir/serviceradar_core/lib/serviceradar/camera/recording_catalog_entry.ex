@@ -107,6 +107,10 @@ defmodule ServiceRadar.Camera.RecordingCatalogEntry do
         name: "camera_recording_catalog_archive_verified_index",
         where: "archive_state = 'verified'"
 
+      index [:archived_at],
+        name: "camera_recording_catalog_archive_replay_index",
+        where: "archive_state IN ('verified', 'deleting', 'deleted')"
+
       index [:archive_binding_id],
         name: "camera_recording_catalog_archive_binding_index",
         where: "archive_binding_id IS NOT NULL"

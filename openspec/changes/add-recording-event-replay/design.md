@@ -12,8 +12,12 @@ events and need no second publisher.
 ### D2. One payload function
 `platform.camera_recording_event_payload(entry, kind)` builds both event types
 and applies the gates (sealed, attached to a block, not quarantined, verified
-for `block.archive_verified`, capture enabled). The catalog trigger keeps only
-the transition rules and calls the function. Replay calls the same function,
+for `block.archive_verified`, capture enabled). A copy deleted after
+verification still yields `block.archive_verified` when its archive receipt
+remains, timed by the receipt's `verified_at`, since `archive_state_at` then
+records the deletion; without a receipt the event cannot be rebuilt. The
+catalog trigger keeps only the transition rules and calls the function, and
+only on the transition to verified, so live payloads are unchanged. Replay calls the same function,
 so a replayed event cannot drift from a live one. Replayed payloads reflect the
 entry's current catalog values.
 

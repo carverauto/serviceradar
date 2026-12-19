@@ -952,7 +952,11 @@ A successful reply is `{"queued": 120, "next_cursor": "..."}`. Repeat the
 request with `next_cursor` until it is null, keeping the consumer reading the
 stream throughout: request the next page only after the consumer has processed
 the events the previous page queued, because the stream discards the oldest
-events once it is full, replayed ones included. Errors are `{"error": "<code>"}`:
+events once it is full, replayed ones included. While waiting for a page,
+keep checking for a gap: if the stream's first sequence passes the next
+sequence the consumer would read, unread events were discarded, so stop
+waiting and restart the affected window from its start. Messages the stream
+discards after the consumer has read them are not a gap. Errors are `{"error": "<code>"}`:
 
 | Code | Meaning |
 | --- | --- |
@@ -968,8 +972,12 @@ events and arrive on `camera.recording.blocks.v1`, in stream order, mixed with
 live events. Each replayed payload is built by the same database function as
 the live event, from the entry's current catalog values, and adds
 `"replay": true`; live events omit the field. Only sealed, non-quarantined
-entries are replayed, and `block.archive_verified` only for entries whose
-archive copy is verified. A replayed event has a new `Nats-Msg-Id`, so the
+entries are replayed. `block.archive_verified` is replayed for entries whose
+archive copy is verified, and for copies deleted after verification
+(`deleting` or `deleted`) whose archive receipt is still on record; for a
+deleted copy both `occurred_at` and `verified_at` are the receipt's
+verification time. A deleted copy with no receipt on record cannot be
+reconstructed, and replay skips it. A replayed event has a new `Nats-Msg-Id`, so the
 broker does not deduplicate it against the original. Replaying never changes
 the catalog: the same request queues the same events again. Deduplicate by
 `catalog_entry_id` and `event_type`.
@@ -990,12 +998,11 @@ reliable lower bound, to the current time, split into spans of at most 90
 days. Overlap with events already processed is harmless because the consumer
 deduplicates by `catalog_entry_id` and `event_type`.
 
-Keep reading from the stream's first sequence while the replay runs, and pace
-the requests against consumption as described above. When the last span is
-done, check `STREAM.INFO` again: if the first sequence has passed the
-consumer's position during recovery, events were discarded again, and the
-replay must be repeated for the affected window before recovery counts as
-complete.
+Keep reading from the stream's first sequence while the replay runs, pace the
+requests against consumption, and check for a gap while waiting for each page,
+as described above; on a gap, restart the affected window at once. When the
+last span is done, check `STREAM.INFO` once more: recovery is complete only if
+the first sequence has not passed an event the consumer had not yet read.
 
 ## Signed receipt status on the recording timeline
 

@@ -17,14 +17,21 @@ Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` with a `max_age` read 
 - **THEN** the chart refuses to render and Core refuses to boot, naming the setting
 
 ### Requirement: Recording event replay from the catalog
-Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing recording block events from `platform.camera_recording_catalog` through the recording event outbox. A request MUST name one event type and a window of at most 90 days, and SHALL queue at most 500 events, returning the number queued and a cursor for the next page or null. Entries SHALL be selected by seal time (`sealed_at`) for `block.cataloged` and by the catalog's archive time (`archived_at`) for `block.archive_verified`. Core SHALL subscribe to the subject only while recording events are enabled in its configuration. Each queued payload MUST be built by the same database function as the catalog trigger, under the same gates, and MUST add `"replay": true`. Core MUST handle requests one at a time and MUST refuse a request with `busy` while the outbox holds 500 or more events. Replay MUST NOT modify catalog entries.
+Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing recording block events from `platform.camera_recording_catalog` through the recording event outbox. A request MUST name one event type and a window of at most 90 days, and SHALL queue at most 500 events, returning the number queued and a cursor for the next page or null. Entries SHALL be selected by seal time (`sealed_at`) for `block.cataloged` and by the catalog's archive time (`archived_at`) for `block.archive_verified`. Core SHALL subscribe to the subject only while recording events are enabled in its configuration. Each queued payload MUST be built by the same database function as the catalog trigger, under the same gates, and MUST add `"replay": true`. Replay SHALL also queue `block.archive_verified` for an entry whose verified archive copy was later deleted (`deleting` or `deleted`) while its archive receipt remains, with `occurred_at` and `verified_at` set to the receipt's verification time; such an entry without a receipt cannot be reconstructed and SHALL be skipped. Core MUST handle requests one at a time and MUST refuse a request with `busy` while the outbox holds 500 or more events. Replay MUST NOT modify catalog entries.
 
 #### Scenario: Consumer recovers discarded events
 - **GIVEN** the stream discarded events the consumer had not processed
 - **WHEN** the consumer requests a replay from the earliest catalog time that may be affected, or from the start of retained catalog history when it has no reliable lower bound, in spans of at most 90 days, and follows `next_cursor` until it is null while consuming the stream, requesting each page only after consuming the previous one
+- **AND** while waiting for a page it checks whether the stream's first sequence passed the next sequence it would read, restarting the affected window at once when unread events were discarded, and not when the stream discarded events it had already read
 - **THEN** every sealed, non-quarantined entry in the window is queued again with the payload the trigger builds and `"replay": true`
 - **AND** the events are published on `camera.recording.blocks.v1` with new message IDs
-- **AND** the consumer rechecks the stream's first sequence after the last page and replays again if events were discarded during recovery
+- **AND** after the last page the consumer rechecks the stream's first sequence, and recovery is complete only when no unread event was discarded
+
+#### Scenario: Deleted archive copy
+- **GIVEN** an entry whose archive copy was verified and later deleted
+- **WHEN** a `block.archive_verified` replay window contains its `archived_at`
+- **THEN** the event is queued with the receipt's digest and with `occurred_at` and `verified_at` equal to the receipt's verification time when the receipt is still on record
+- **AND** nothing is queued for the entry when no receipt is on record
 
 #### Scenario: Repeated replay
 - **WHEN** the same replay request is sent twice
