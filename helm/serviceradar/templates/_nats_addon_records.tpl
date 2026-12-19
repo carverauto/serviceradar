@@ -17,6 +17,9 @@ edge leaf credentials, which core mints, are outside it.
   * Only core publishes recording catalog events (camera.recording.>). Every
     other built-in identity whose publish allow patterns reach the namespace,
     the operator tools pod and the legacy certificate included, is denied it.
+    JetStream requests on CAMERA_RECORDING_EVENTS are left to core, the tools
+    pod (stream maintenance) and the recording reader's scoped grant; the
+    legacy certificate is denied them as the guarded identities are.
 
   * Recording event replay requests (camera.rpc.recording.replay.v1) are
     sent only by the recording reader and received only by core. Every other
@@ -89,8 +92,9 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- $builtin := include "serviceradar.natsBuiltinUsers" . | fromYamlArray -}}
 {{- $unguarded := list (printf "CN=serviceradar-core%s" $suffix) (printf "CN=serviceradar-tools%s" $suffix) "O=ServiceRadar" -}}
 {{- $guard := list -}}
+{{- $recordingStreamApi := list -}}
 {{- range $stream := list "ADDON_RECORDS" "ADDON_RETURNS" "VANTAGE_STREAM_METADATA" "CAMERA_RECORDING_EVENTS" -}}
-  {{- $guard = concat $guard (list
+  {{- $streamGuard := list
         (printf "$JS.API.STREAM.*.%s" $stream)
         (printf "$JS.API.STREAM.*.*.%s" $stream)
         (printf "$JS.API.CONSUMER.*.%s" $stream)
@@ -100,7 +104,11 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
         (printf "$JS.API.DIRECT.GET.%s" $stream)
         (printf "$JS.API.DIRECT.GET.%s.>" $stream)
         (printf "$JS.ACK.%s.>" $stream)
-        (printf "$JS.ACK.*.*.%s.>" $stream)) -}}
+        (printf "$JS.ACK.*.*.%s.>" $stream) -}}
+  {{- $guard = concat $guard $streamGuard -}}
+  {{- if eq $stream "CAMERA_RECORDING_EVENTS" -}}
+    {{- $recordingStreamApi = $streamGuard -}}
+  {{- end -}}
 {{- end -}}
 {{- $guard = append $guard "addons.returns.>" -}}
 {{- $reservedInboxes := list "_INBOX.serviceradar.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) -}}
@@ -180,6 +188,18 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
   {{- if and $reaches (not (has $user.user $unguarded)) -}}
     {{- $_ := set $publish "deny" (concat (default (list) $publish.deny) $guard) -}}
     {{- $_ := set $user "publish" $publish -}}
+  {{- end -}}
+  {{- /* No identity but core and the operator tools pod, which keeps them for
+         stream maintenance, may manage, read or acknowledge the recording
+         event stream; this covers the otherwise unguarded legacy certificate. */ -}}
+  {{- if not (has $user.user (list $core (printf "CN=serviceradar-tools%s" $suffix))) -}}
+    {{- range $allow := default (list) $publish.allow -}}
+      {{- range $denied := $recordingStreamApi -}}
+        {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $denied) -}}
+          {{- $_ := set $publish "deny" (uniq (append (default (list) $publish.deny) $denied)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
   {{- end -}}
   {{- range $allow := default (list) (default (dict) $user.subscribe).allow -}}
     {{- if and (hasPrefix "_INBOX." (toString $allow)) (ne (toString $allow) "_INBOX.>") -}}

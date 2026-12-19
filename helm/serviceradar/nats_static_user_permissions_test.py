@@ -204,6 +204,34 @@ class RecordingEventPublisherTest(unittest.TestCase):
                     )
                     self.assertEqual(publishers, expected)
 
+    def test_only_core_the_reader_and_operators_reach_the_recording_stream_api(self):
+        """JetStream request subjects of the pinned nats-server
+        (server/jetstream_api.go) that act on CAMERA_RECORDING_EVENTS. The
+        operator tools pod keeps them for stream maintenance."""
+        operators = ["CN=serviceradar-core", "CN=serviceradar-tools"]
+        reader = ["CN=serviceradar-integrity-forwarder"]
+        users = render_static_users({"cameraRecordingEvents.enabled": True})
+        for subject, extra in (
+            ("$JS.API.STREAM.UPDATE.CAMERA_RECORDING_EVENTS", []),
+            ("$JS.API.STREAM.DELETE.CAMERA_RECORDING_EVENTS", []),
+            ("$JS.API.STREAM.PURGE.CAMERA_RECORDING_EVENTS", []),
+            ("$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS", reader),
+            ("$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS", reader),
+            ("$JS.API.STREAM.MSG.DELETE.CAMERA_RECORDING_EVENTS", []),
+            ("$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS", []),
+            ("$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS.camera.recording.blocks.v1", []),
+            ("$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.reader.camera.recording.>", reader),
+            ("$JS.API.CONSUMER.DURABLE.CREATE.CAMERA_RECORDING_EVENTS.probe", []),
+            ("$JS.API.CONSUMER.DELETE.CAMERA_RECORDING_EVENTS.reader", []),
+            ("$JS.API.CONSUMER.MSG.NEXT.CAMERA_RECORDING_EVENTS.reader", reader),
+            ("$JS.ACK.CAMERA_RECORDING_EVENTS.reader.1.7.7.1700000000000000000.0", reader),
+        ):
+            with self.subTest(subject=subject):
+                publishers = sorted(
+                    user["user"].split(",")[0] for user in users if may_publish(user, subject)
+                )
+                self.assertEqual(publishers, sorted(operators + extra))
+
 
 class RumBeaconAndPolicyPermissionsTest(unittest.TestCase):
     def test_rum_collectors_and_core_hold_expected_rum_permissions(self):

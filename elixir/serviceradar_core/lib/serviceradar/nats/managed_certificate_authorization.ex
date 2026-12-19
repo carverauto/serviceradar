@@ -21,7 +21,9 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
 
   A stored grant whose publish allow reaches `camera.recording.>` is denied
   that namespace, and one whose subscribe allow reaches it is denied recording
-  reads. Only core's static grant publishes recording catalog events.
+  reads. Only core's static grant publishes recording catalog events. A stored
+  grant whose publish allow reaches a JetStream request on
+  CAMERA_RECORDING_EVENTS is denied it as well.
 
   Every grant names the permissions it carries (`Token.grant_name/2`), and the
   broker reports that name for the session. The presented-certificate scan
@@ -58,6 +60,23 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   @grant_kicks_per_scan 64
   @grant_retry_ms 300_000
   @subject "$SYS.REQ.USER.AUTH"
+
+  # JetStream requests on CAMERA_RECORDING_EVENTS: stream info, update, purge,
+  # delete and message get/delete, direct get, consumer management and pulls,
+  # and acknowledgements in both ack subject forms. Only core and the recording
+  # reader use them, under static grants.
+  @recording_stream_api [
+    "$JS.API.STREAM.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.STREAM.*.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.CAMERA_RECORDING_EVENTS.>",
+    "$JS.API.CONSUMER.*.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.*.CAMERA_RECORDING_EVENTS.>",
+    "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS",
+    "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS.>",
+    "$JS.ACK.CAMERA_RECORDING_EVENTS.>",
+    "$JS.ACK.*.*.CAMERA_RECORDING_EVENTS.>"
+  ]
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -343,7 +362,8 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   # effective deny list changes the grant digest and forces stale grants to refresh.
   # Only the forwarder requests recording event replay and only core answers it:
   # a managed publisher could enqueue replays, and a managed subscriber could
-  # answer one with a forged reply.
+  # answer one with a forged reply. A managed publisher that reaches the hub's
+  # JetStream API is also denied every request on CAMERA_RECORDING_EVENTS.
   defp restrict_recording_access(permissions) do
     recordings = "camera.recording.>"
     forwarder_inbox = "_INBOX.serviceradar-integrity-forwarder.>"
@@ -360,7 +380,10 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
 
     permissions
     |> add_deny(:subscribe_deny, subscribe_excluded)
-    |> add_deny(:publish_deny, intersecting(permissions.publish, [recordings, replay]))
+    |> add_deny(
+      :publish_deny,
+      intersecting(permissions.publish, [recordings, replay | @recording_stream_api])
+    )
   end
 
   defp intersecting(allow, subjects) do

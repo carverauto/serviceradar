@@ -920,6 +920,13 @@ edge leaves, the operator tools pod and the legacy `O=ServiceRadar` certificate
 from directly publishing false catalog events that
 a downstream receipt consumer would record permanently.
 
+JetStream requests on `CAMERA_RECORDING_EVENTS` (stream info, update, purge
+and delete, message get and delete, direct get, consumer management and pulls,
+and acknowledgements) are limited the same way. Only core, the operator tools
+pod for stream maintenance, and the forwarder's scoped grant can send them; a
+managed grant or another built-in identity whose publish permissions would
+reach them is denied them.
+
 ### Replaying recording block events
 
 The stream discards events by age and size, and the outbox forgets an event

@@ -194,7 +194,11 @@ unavailable`) rather than granted their stored grant, and no session is
 disconnected for its grant; host-enrolled components are unaffected.
 
 The authorizer applies the [recording event restrictions](nvr-runtime.md#recording-block-events)
-when issuing a grant without rewriting stored permissions. If an upgrade
+when issuing a grant without rewriting stored permissions. They include the
+JetStream requests on `CAMERA_RECORDING_EVENTS`: a stored grant whose publish
+allow reaches one, such as a managed leaf's `>`, is denied it. A leaf can
+reach the hub's JetStream API, because the hub checks leaf traffic only
+against the leaf's grant. If an upgrade
 changes a grant's effective publish or subscribe permissions, its name changes
 and the hub scan forces the affected session to reconnect once.
 
