@@ -967,8 +967,10 @@ full, replayed ones included. Count each distinct `catalog_entry_id` and
 is durable, even when the consumer had already applied that event earlier and
 treats it as a duplicate; a second delivery of the same pair does not count
 again. Events from another request, such as an earlier attempt that timed out,
-carry a different `replay_request_id`; handle them as duplicates and do not
-count them toward the page.
+carry a different `replay_request_id`. Process them like any other delivery,
+with the same durable deduplication by `catalog_entry_id` and `event_type`
+(the earlier attempt may have committed, and its event may be the first
+delivery of that entry), but do not count them toward the current page.
 
 The consumer's recovery cursor is the earliest stream sequence whose
 processing is not durably complete, counting events delivered but not yet
@@ -1025,16 +1027,21 @@ for entries sealed or archived long before. Replay each event type over a
 conservative window instead: from the earliest catalog time that may be
 affected, counting historical repairs and earlier replays published during the
 gap, or from the start of the retained catalog history when there is no
-reliable lower bound, to the current time, split into spans of at most 90
-days. Overlap with events already processed is harmless because the consumer
+reliable lower bound, up to the time recovery starts plus a margin larger
+than any recorder clock offset, for example one day, split into spans of at
+most 90 days. The margin matters because `archived_at` is stamped by the
+recorder's clock: an archive event from a recorder running ahead can carry an
+`archived_at` later than the consumer's current time, and a window ending at
+the current time would miss it. `to` may lie in the future. Overlap with events already processed is harmless because the consumer
 deduplicates by `catalog_entry_id` and `event_type`.
 
 Keep reading from the stream's first sequence while the replay runs, pace the
 requests against consumption, and check for a gap while waiting for each page,
 as described above; on a new gap, restart the affected window at once. When
-the last span is done, check `STREAM.INFO` once more: recovery is complete,
-and the obligation is discharged, only if the first sequence has not passed
-the current recovery cursor. Ordinary discards of events already durably
+the last span is done, covering the whole range up to the time recovery started
+plus the margin, check `STREAM.INFO` once more: recovery is complete, and the
+obligation is discharged, only if the first sequence has not passed the
+current recovery cursor. Ordinary discards of events already durably
 processed do not prevent completion.
 
 ## Signed receipt status on the recording timeline
