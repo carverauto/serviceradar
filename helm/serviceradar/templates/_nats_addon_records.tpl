@@ -189,10 +189,10 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
     {{- $_ := set $publish "deny" (concat (default (list) $publish.deny) $guard) -}}
     {{- $_ := set $user "publish" $publish -}}
   {{- end -}}
-  {{- /* No identity but core and the operator tools pod, which keeps them for
-         stream maintenance, may manage, read or acknowledge the recording
-         event stream; this covers the otherwise unguarded legacy certificate. */ -}}
-  {{- if not (has $user.user (list $core (printf "CN=serviceradar-tools%s" $suffix))) -}}
+  {{- /* The guard above already covers the recording event stream for guarded
+         identities; the otherwise unguarded legacy certificate is denied the
+         same requests, leaving them to core and the operator tools pod. */ -}}
+  {{- if eq $user.user "O=ServiceRadar" -}}
     {{- range $allow := default (list) $publish.allow -}}
       {{- range $denied := $recordingStreamApi -}}
         {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $denied) -}}
