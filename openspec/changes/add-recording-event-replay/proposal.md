@@ -28,7 +28,8 @@ delivered again, never silently lost.
   function, `platform.camera_recording_event_payload`.
 - **Grants.** Only the recording-event forwarder identity may send replay
   requests and only Core may receive them. Every other built-in identity and
-  every managed certificate whose patterns reach the subject is denied it.
+  every managed certificate whose publish or subscription patterns reach the
+  subject is denied it.
 
 ## Impact
 

@@ -17,7 +17,7 @@ Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` with a `max_age` read 
 - **THEN** the chart refuses to render and Core refuses to boot, naming the setting
 
 ### Requirement: Recording event replay from the catalog
-Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing recording block events from `platform.camera_recording_catalog` through the recording event outbox. A request MUST name one event type and a window of at most 90 days, and SHALL queue at most 500 events, returning the number queued and a cursor for the next page or null. Entries SHALL be selected by seal time for `block.cataloged` and by archive verification time for `block.archive_verified`. Each queued payload MUST be built by the same database function as the catalog trigger, under the same gates, and MUST add `"replay": true`. Core MUST handle requests one at a time and MUST refuse a request with `busy` while the outbox holds 500 or more events. Replay MUST NOT modify catalog entries.
+Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing recording block events from `platform.camera_recording_catalog` through the recording event outbox. A request MUST name one event type and a window of at most 90 days, and SHALL queue at most 500 events, returning the number queued and a cursor for the next page or null. Entries SHALL be selected by seal time (`sealed_at`) for `block.cataloged` and by the catalog's archive time (`archived_at`) for `block.archive_verified`. Core SHALL subscribe to the subject only while recording events are enabled in its configuration. Each queued payload MUST be built by the same database function as the catalog trigger, under the same gates, and MUST add `"replay": true`. Core MUST handle requests one at a time and MUST refuse a request with `busy` while the outbox holds 500 or more events. Replay MUST NOT modify catalog entries.
 
 #### Scenario: Consumer recovers discarded events
 - **GIVEN** the stream discarded events the consumer had not processed
@@ -30,16 +30,25 @@ Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing
 - **THEN** the same events are queued twice and no catalog entry changes
 
 #### Scenario: Excluded entries
-- **WHEN** a window contains a quarantined entry, or capture is disabled
-- **THEN** no event is queued for the quarantined entry, and a request while capture is disabled is answered with `recording_events_disabled`
+- **WHEN** a window contains a quarantined entry
+- **THEN** no event is queued for the quarantined entry
+
+#### Scenario: Recording events disabled
+- **WHEN** recording events are disabled in Core's configuration
+- **THEN** Core does not subscribe to the replay subject and the chart grants no identity access to it
+- **AND** when the responder is running but capture is disabled in the database, a request is answered with `recording_events_disabled` and nothing is queued
 
 #### Scenario: Window too large or outbox busy
 - **WHEN** a request spans more than 90 days, or the outbox already holds 500 or more events
 - **THEN** Core answers `window_too_large` or `busy` and queues nothing
 
 ### Requirement: Replay request grants
-The chart SHALL allow only the recording-event forwarder identity to publish `camera.rpc.recording.replay.v1` and only Core to subscribe to it. Every other built-in identity, and every managed certificate whose subscription patterns reach the subject, MUST be denied it, so no other identity can answer a replay request.
+The chart SHALL allow only the recording-event forwarder identity to publish `camera.rpc.recording.replay.v1` and only Core to subscribe to it. Every other built-in identity whose patterns reach the subject MUST be denied it, and every managed certificate MUST be denied publishing the subject when its publish patterns reach it and subscribing when its subscription patterns reach it, so no other identity can request a replay or answer one.
 
 #### Scenario: Wildcard subscriber
 - **WHEN** a built-in identity or managed certificate holds a subscription pattern that covers the replay subject
 - **THEN** its grant denies the replay subject
+
+#### Scenario: Wildcard managed publisher
+- **WHEN** a managed certificate holds a publish pattern that covers the replay subject
+- **THEN** its grant denies publishing the replay subject

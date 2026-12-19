@@ -880,8 +880,10 @@ comes first. Set `cameraRecordingEvents.maxAge` in Helm, or
 `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE` outside Helm, to whole seconds
 or to days with a `d` suffix (`45d`). The value must be at least 120 seconds,
 the stream's duplicate window; Core refuses to boot with anything else. Core
-applies a changed retention to the existing stream in place when it starts,
-without losing stored events.
+applies a changed retention to the existing stream in place when it starts.
+Raising the retention keeps every stored event. Lowering it makes events older
+than the new retention eligible for immediate discard, so a consumer that has
+not read them yet must [replay them](#replaying-recording-block-events).
 
 At the default sizes the byte cap usually binds before the age does. An event
 takes roughly 1.3 KiB in the stream, so 64 MiB holds about 50,000 events. A
@@ -902,9 +904,10 @@ message by stream sequence with `STREAM.MSG.GET` (for example,
 consumer, and send [replay requests](#replaying-recording-block-events). Configure the reader to receive replies under
 `_INBOX.serviceradar-integrity-forwarder.>`. Built-in and managed wildcard
 subscribers are excluded from recording traffic that their subscriptions
-would otherwise reach, including deliveries to the forwarder inbox. These
-subscription restrictions remain in force while capture is paused.
-Access to Vantage stream metadata requires separate enrollment under `addonRecords.consumers`.
+would otherwise reach, including deliveries to the forwarder inbox, and
+managed wildcard publishers cannot send replay requests. These
+subscription restrictions remain in force while capture is paused. Access to
+Vantage stream metadata requires separate enrollment under `addonRecords.consumers`.
 
 Only core may publish under `camera.recording.>`, and its static grant allows
 only `camera.recording.blocks.v1` within that namespace when recording events
@@ -936,10 +939,11 @@ responder the request gets the NATS "no responders" status. In Helm only
 
 - `event_type` is `block.cataloged` or `block.archive_verified`.
 - `from` (inclusive) and `to` (exclusive) are RFC 3339 times with an offset, at
-  most 90 days apart. They select catalog entries by the time the event
-  describes: the seal time (the `occurred_at` of `block.cataloged`) or the
-  archive verification time (normally the `verified_at` of
-  `block.archive_verified`).
+  most 90 days apart. They select catalog entries by catalog time: the seal
+  time (`sealed_at`, the `occurred_at` of `block.cataloged`) or the time the
+  catalog recorded the archive copy (`archived_at`). The `occurred_at` and
+  `verified_at` of `block.archive_verified` can differ from `archived_at`, so
+  do not derive an archive window from those fields alone.
 - `limit` is optional, from 1 to 500, and defaults to 500.
 - `cursor` is optional. Pass the previous reply's `next_cursor`, unchanged, with
   the same `event_type`, `from` and `to`.
@@ -952,7 +956,7 @@ request with `next_cursor` until it is null. Errors are `{"error": "<code>"}`:
 | `invalid_request`, `invalid_event_type`, `invalid_window`, `invalid_limit`, `invalid_cursor` | Fix the request. |
 | `window_too_large` | Split the window into spans of at most 90 days. |
 | `busy` | The outbox already holds 500 or more events. Retry after the relay drains them, for example after a few seconds. |
-| `recording_events_disabled` | Capture is paused. Nothing was queued. |
+| `recording_events_disabled` | Core serves the subject but capture is paused in the database. Nothing was queued. |
 | `unavailable` | The database could not be read. Retry later. |
 
 Core handles one request at a time, and `busy` keeps replays from holding back
@@ -970,9 +974,16 @@ the catalog: the same request queues the same events again. Deduplicate by
 A consumer detects lost events by comparing its cursor with the stream: when
 the stream's first sequence (`state.first_seq` in `STREAM.INFO`) is greater
 than the next sequence the consumer would read, the events in between are
-gone. Replay each event type for the window from the time of the last event
-the consumer processed to the `occurred_at` of the stream's first remaining
-message, then continue reading from the first sequence.
+gone. Their catalog times are not bounded by the messages around the gap:
+stream order is publication order, so an entry sealed or archived earlier can
+be published after a later one (after an outbox backlog, or as a replay), and
+an empty stream has no remaining message at all. Replay each event type over
+a conservative window instead: from before the last event the consumer
+processed, by at least the longest outbox backlog it could have missed (or from
+the last time it knows it had every event), to the current time, split into
+spans of at most 90 days. Overlap with events already processed is harmless
+because the consumer deduplicates by `catalog_entry_id` and `event_type`. Then
+continue reading from the first sequence.
 
 ## Signed receipt status on the recording timeline
 

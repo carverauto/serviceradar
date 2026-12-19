@@ -540,10 +540,13 @@ spec:
           value: {{ .maxBytes | quote }}
         - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS
           value: {{ .replicas | quote }}
-        {{- with $.Values.cameraRecordingEvents.maxAge }}
+        {{- $maxAgeValue := $.Values.cameraRecordingEvents.maxAge }}
+        {{- if not (kindIs "invalid" $maxAgeValue) }}
         {{- /* Core reads whole seconds, or days with a d suffix. A number from a
-             values file arrives as a float, so render it as an integer. */}}
-        {{- $maxAge := ternary (int64 .) . (kindIs "float64" .) | toString }}
+             values file arrives as a float, so render a whole one as an integer
+             and leave a fractional one for the format check to refuse. */}}
+        {{- $wholeFloat := and (kindIs "float64" $maxAgeValue) (eq $maxAgeValue (float64 (int64 $maxAgeValue))) }}
+        {{- $maxAge := ternary (int64 $maxAgeValue) $maxAgeValue $wholeFloat | toString }}
         {{- if not (regexMatch "^[1-9][0-9]*d?$" $maxAge) }}
         {{- fail "cameraRecordingEvents.maxAge must be whole seconds or days with a d suffix, such as 45d" }}
         {{- end }}

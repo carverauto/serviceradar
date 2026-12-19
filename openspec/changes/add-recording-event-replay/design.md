@@ -26,8 +26,9 @@ request as an event. The responder therefore serves
 
 ### D4. Windows by event time, paged by cursor
 `block.cataloged` entries are selected by `sealed_at` (the event's
-`occurred_at`), `block.archive_verified` entries by `archived_at` (the archive
-verification time). Both columns have partial indexes covering the replayed
+`occurred_at`), `block.archive_verified` entries by `archived_at` (when the
+catalog recorded the archive copy; the event's `occurred_at` and `verified_at`
+can differ from it). Both columns have partial indexes covering the replayed
 rows. Pages are ordered by `(time, id)`; the opaque cursor encodes the last
 pair, and must lie inside the request's window.
 

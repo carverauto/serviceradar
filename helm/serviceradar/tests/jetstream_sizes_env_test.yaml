@@ -121,6 +121,22 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: cameraRecordingEvents.maxAge must be at least 120 seconds
+  - it: refuses a zero recording event retention instead of keeping Core's default
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxAge: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: cameraRecordingEvents.maxAge must be whole seconds or days
+  - it: refuses a fractional recording event retention instead of truncating it
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxAge: 120.5
+    asserts:
+      - failedTemplate:
+          errorPattern: cameraRecordingEvents.maxAge must be whole seconds or days
   - it: cannot enable a decommissioned recording stream through Core environment maps
     template: templates/core.yaml
     set:
