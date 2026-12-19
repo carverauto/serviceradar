@@ -25,6 +25,7 @@ defmodule ServiceRadar.Camera.RelayHealthEventRouterTest do
              )
 
     assert_receive {:record_event, attrs}
+    assert {attrs.status_id, attrs.status} == {2, "Failure"}
     assert attrs.log_name == RelayHealthEventRouter.session_failure_log_name()
     assert attrs.message =~ "record_chunk"
     assert attrs.message =~ "pipeline_write_failed"
@@ -54,6 +55,7 @@ defmodule ServiceRadar.Camera.RelayHealthEventRouterTest do
              )
 
     assert_receive {:record_event, attrs}
+    assert {attrs.status_id, attrs.status} == {2, "Failure"}
     assert attrs.log_name == RelayHealthEventRouter.gateway_saturation_log_name()
     assert attrs.metadata["relay_health_kind"] == "gateway_saturation_denial"
     assert attrs.metadata["limit_kind"] == "gateway"
@@ -82,7 +84,7 @@ defmodule ServiceRadar.Camera.RelayHealthEventRouterTest do
 
     assert_receive {:record_event, attrs}
     assert attrs.log_name == RelayHealthEventRouter.viewer_idle_log_name()
-    assert attrs.status == "Success"
+    assert {attrs.status_id, attrs.status} == {1, "Success"}
     assert attrs.metadata["relay_health_kind"] == "viewer_idle_termination"
     assert attrs.metadata["termination_kind"] == "viewer_idle"
     assert attrs.status_detail == "viewer idle timeout"
