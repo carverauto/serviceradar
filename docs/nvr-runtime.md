@@ -930,13 +930,18 @@ responder the request gets the NATS "no responders" status. In Helm only
 `serviceradar-integrity-forwarder` may send it and only Core may answer it.
 
 ```json
-{"event_type": "block.cataloged",
+{"request_id": "0b1e3c5a-7d2f-4e6a-9c8b-1a2b3c4d5e6f",
+ "event_type": "block.cataloged",
  "from": "2026-12-01T00:00:00Z",
  "to": "2026-12-08T00:00:00Z",
  "limit": 500,
  "cursor": null}
 ```
 
+- `request_id` is a UUID the consumer generates for each request, in the
+  36-character form. Core copies it into every event that request queues as
+  `replay_request_id` and echoes it in the reply. Use a new one for every
+  request, including a retry after a timeout.
 - `event_type` is `block.cataloged` or `block.archive_verified`.
 - `from` (inclusive) and `to` (exclusive) are RFC 3339 times with an offset, at
   most 90 days apart. They select catalog entries by catalog time: the seal
@@ -948,19 +953,28 @@ responder the request gets the NATS "no responders" status. In Helm only
 - `cursor` is optional. Pass the previous reply's `next_cursor`, unchanged, with
   the same `event_type`, `from` and `to`.
 
-A successful reply is `{"queued": 120, "next_cursor": "..."}`. Repeat the
-request with `next_cursor` until it is null, keeping the consumer reading the
-stream throughout: request the next page only after the consumer has processed
-the events the previous page queued, because the stream discards the oldest
-events once it is full, replayed ones included. While waiting for a page,
-keep checking for a gap: if the stream's first sequence passes the next
-sequence the consumer would read, unread events were discarded, so stop
-waiting and restart the affected window from its start. Messages the stream
-discards after the consumer has read them are not a gap. Errors are `{"error": "<code>"}`:
+A successful reply is
+`{"request_id": "0b1e3c5a-...", "queued": 120, "next_cursor": "..."}`. Repeat
+the request with `next_cursor` until it is null, keeping the consumer reading
+the stream throughout: request the next page only after the consumer has
+processed `queued` events carrying the page's `replay_request_id`, because the
+stream discards the oldest events once it is full, replayed ones included.
+Events from another request, such as an earlier attempt that timed out, carry
+a different `replay_request_id`; process them as duplicates and do not count
+them toward the page.
+
+The consumer's recovery cursor is the earliest stream sequence whose
+processing is not durably complete, counting events delivered but not yet
+acknowledged or handed off, such as events a consumer holds pending while its
+profile is disabled. While waiting for a page, keep checking for a gap: if the
+stream's first sequence passes the recovery cursor, events not yet processed
+were discarded, so stop waiting and restart the affected window from its
+start. Messages the stream discards after their processing is durably complete
+are not a gap. Errors are `{"error": "<code>"}`:
 
 | Code | Meaning |
 | --- | --- |
-| `invalid_request`, `invalid_event_type`, `invalid_window`, `invalid_limit`, `invalid_cursor` | Fix the request. |
+| `invalid_request`, `invalid_request_id`, `invalid_event_type`, `invalid_window`, `invalid_limit`, `invalid_cursor` | Fix the request. |
 | `window_too_large` | Split the window into spans of at most 90 days. |
 | `busy` | The outbox already holds 500 or more events. Retry after the relay drains them, for example after a few seconds. |
 | `recording_events_disabled` | Core serves the subject but capture is paused in the database. Nothing was queued. |
@@ -971,7 +985,8 @@ live events. Queued events go through the outbox and the relay like live
 events and arrive on `camera.recording.blocks.v1`, in stream order, mixed with
 live events. Each replayed payload is built by the same database function as
 the live event, from the entry's current catalog values, and adds
-`"replay": true`; live events omit the field. Only sealed, non-quarantined
+`"replay": true` with the request's `replay_request_id`; live events omit
+both fields. Only sealed, non-quarantined
 entries are replayed. `block.archive_verified` is replayed for entries whose
 archive copy is verified, and for copies deleted after verification
 (`deleting` or `deleted`) whose archive receipt is still on record; for a
@@ -982,10 +997,10 @@ broker does not deduplicate it against the original. Replaying never changes
 the catalog: the same request queues the same events again. Deduplicate by
 `catalog_entry_id` and `event_type`.
 
-A consumer detects lost events by comparing its cursor with the stream: when
-the stream's first sequence (`state.first_seq` in `STREAM.INFO`) is greater
-than the next sequence the consumer would read, the events in between are
-gone. Their catalog times are not bounded by the messages around the gap:
+A consumer detects lost events by comparing its recovery cursor with the
+stream: when the stream's first sequence (`state.first_seq` in `STREAM.INFO`)
+is greater than the recovery cursor, the events in between are gone, even if
+the consumer had already received some of them. Their catalog times are not bounded by the messages around the gap:
 stream order is publication order, so an entry sealed or archived earlier can
 be published after a later one (after an outbox backlog, or as a replay), and
 an empty stream has no remaining message at all. A lost event can describe an
@@ -1002,7 +1017,7 @@ Keep reading from the stream's first sequence while the replay runs, pace the
 requests against consumption, and check for a gap while waiting for each page,
 as described above; on a gap, restart the affected window at once. When the
 last span is done, check `STREAM.INFO` once more: recovery is complete only if
-the first sequence has not passed an event the consumer had not yet read.
+the first sequence has not passed the recovery cursor.
 
 ## Signed receipt status on the recording timeline
 

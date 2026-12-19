@@ -9,8 +9,10 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
   `camera.rpc.recording.replay.v1` names one event type and a time window. The
   responder inserts one outbox row per matching catalog entry, built by
   `platform.camera_recording_event_payload`, the function the catalog trigger
-  uses, plus `"replay": true`. The relay then publishes those rows like any
-  other event, each under a new message ID.
+  uses, plus `"replay": true` and the request's consumer-chosen `request_id`
+  as `replay_request_id`, so a consumer can tell when it has processed a page.
+  The relay then publishes those rows like any other event, each under a new
+  message ID.
 
   The subject is outside `camera.recording.>` on purpose: the stream captures
   that namespace, so a request published there would be stored as an event and
@@ -71,7 +73,7 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
   ),
   queued AS (
     INSERT INTO platform.camera_recording_event_outbox(payload)
-    SELECT payload || jsonb_build_object('replay', true)
+    SELECT payload || jsonb_build_object('replay', true, 'replay_request_id', $7::text)
     FROM events
     WHERE payload IS NOT NULL
     ORDER BY position, id
@@ -160,11 +162,13 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
 
   defp decode(body) do
     with {:ok, %{} = fields} <- decode_json(body),
+         {:ok, request_id} <- request_id(fields["request_id"]),
          {:ok, kind} <- event_type(fields["event_type"]),
          {:ok, from, to} <- window(fields["from"], fields["to"]),
          {:ok, limit} <- limit(Map.get(fields, "limit")),
          {:ok, cursor} <- cursor(Map.get(fields, "cursor"), from, to) do
-      {:ok, %{kind: kind, from: from, to: to, limit: limit, cursor: cursor}}
+      {:ok,
+       %{request_id: request_id, kind: kind, from: from, to: to, limit: limit, cursor: cursor}}
     end
   end
 
@@ -174,6 +178,15 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
       _ -> {:error, :invalid_request}
     end
   end
+
+  defp request_id(id) when is_binary(id) and byte_size(id) == 36 do
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} -> {:ok, String.downcase(uuid)}
+      :error -> {:error, :invalid_request_id}
+    end
+  end
+
+  defp request_id(_), do: {:error, :invalid_request_id}
 
   defp event_type(kind) when is_map_key(@queries, kind), do: {:ok, kind}
   defp event_type(_), do: {:error, :invalid_event_type}
@@ -229,14 +242,22 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
     end
   end
 
-  defp queue(%{kind: kind, from: from, to: to, limit: limit, cursor: {position, id}}) do
+  defp queue(%{
+         request_id: request_id,
+         kind: kind,
+         from: from,
+         to: to,
+         limit: limit,
+         cursor: {position, id}
+       }) do
     params = [
       naive(from),
       naive(to),
       naive(position),
       Ecto.UUID.dump!(id),
       limit,
-      kind
+      kind,
+      request_id
     ]
 
     case Repo.query(Map.fetch!(@queries, kind), params, timeout: 30_000) do
@@ -251,7 +272,7 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
           scanned: scanned
         )
 
-        {:ok, %{"queued" => queued, "next_cursor" => next}}
+        {:ok, %{"request_id" => request_id, "queued" => queued, "next_cursor" => next}}
 
       {:error, reason} ->
         Logger.warning("Recording event replay failed", reason: inspect(reason))

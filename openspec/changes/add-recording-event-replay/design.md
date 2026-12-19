@@ -44,9 +44,13 @@ relay batches.
 
 ### D6. Replays are marked, not deduplicated
 Replayed rows get new outbox IDs and therefore new `Nats-Msg-Id` values. The
-payload gains `"replay": true`, an additive field under `schema_version` 1;
-live events omit it. Consumers already deduplicate across restarts by
-`catalog_entry_id` and `event_type`.
+payload gains `"replay": true` and `replay_request_id`, additive fields under
+`schema_version` 1; live events omit both. The consumer generates the request
+ID for each request, including retries, and Core echoes it in the reply, so
+the consumer knows a page is processed when it has handled `queued` events
+carrying that ID, even while events from an earlier attempt still arrive.
+Consumers already deduplicate across restarts by `catalog_entry_id` and
+`event_type`.
 
 ### D7. Retention default in Core
 `max_age` defaults to 30 days in `RecordingEventRelay`, not in the chart. The

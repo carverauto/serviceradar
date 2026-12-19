@@ -776,18 +776,29 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     clear_queued_events(ctx)
     catalog = catalog_rows(entries)
 
+    refute Enum.any?(originals, &Map.has_key?(&1, "replay_request_id"))
     sealed = Enum.map(entries, & &1.sealed_at)
-    cataloged = window("block.cataloged", Enum.min(sealed, DateTime), Enum.max(sealed, DateTime))
-    verified = window("block.archive_verified", archived_at, archived_at)
 
-    for _run <- 1..2 do
-      assert %{"queued" => 2, "next_cursor" => nil} = RecordingEventReplay.replay(cataloged)
-      assert %{"queued" => 2, "next_cursor" => nil} = RecordingEventReplay.replay(verified)
-    end
+    windows = [
+      {"block.cataloged", Enum.min(sealed, DateTime), Enum.max(sealed, DateTime)},
+      {"block.archive_verified", archived_at, archived_at}
+    ]
 
-    # Each run queues the same events again; consumers deduplicate them.
-    replays = Enum.map(originals, &Map.put(&1, "replay", true))
-    assert Enum.sort(queued_events(ctx)) == Enum.sort(replays ++ replays)
+    # Each run queues the same events again under its own request id;
+    # consumers deduplicate them.
+    replays =
+      for _run <- 1..2, {event_type, first, last} <- windows do
+        id = Ecto.UUID.generate()
+        request = window(event_type, first, last, %{"request_id" => id})
+
+        assert %{"request_id" => ^id, "queued" => 2, "next_cursor" => nil} =
+                 RecordingEventReplay.replay(request)
+
+        for %{"event_type" => ^event_type} = original <- originals,
+            do: Map.merge(original, %{"replay" => true, "replay_request_id" => id})
+      end
+
+    assert Enum.sort(queued_events(ctx)) == Enum.sort(List.flatten(replays))
     assert catalog_rows(entries) == catalog
   end
 
@@ -823,13 +834,19 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
              )
 
     cataloged =
-      Map.new(queued_events(ctx), &{&1["catalog_entry_id"], Map.delete(&1, "event_type")})
+      Map.new(
+        queued_events(ctx),
+        &{&1["catalog_entry_id"], Map.drop(&1, ["event_type", "replay_request_id"])}
+      )
 
     clear_queued_events(ctx)
+    request_id = Ecto.UUID.generate()
 
     assert %{"queued" => 1, "next_cursor" => nil} =
              RecordingEventReplay.replay(
-               window("block.archive_verified", archived_at, archived_at)
+               window("block.archive_verified", archived_at, archived_at, %{
+                 "request_id" => request_id
+               })
              )
 
     # The deletion time is not when the copy was verified; the receipt is.
@@ -838,6 +855,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert event ==
              Map.merge(cataloged[kept.id], %{
                "event_type" => "block.archive_verified",
+               "replay_request_id" => request_id,
                "receipt_sha256" => digest,
                "occurred_at" => "2026-11-18T04:00:00.123000Z",
                "verified_at" => "2026-11-18T04:00:00.123000Z"
@@ -3967,7 +3985,8 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
   # A replay request whose window holds exactly the instants first..last.
   defp window(event_type, first, last, fields \\ %{}) do
-    fields
+    %{"request_id" => Ecto.UUID.generate()}
+    |> Map.merge(fields)
     |> Map.merge(%{
       "event_type" => event_type,
       "from" => DateTime.to_iso8601(first),

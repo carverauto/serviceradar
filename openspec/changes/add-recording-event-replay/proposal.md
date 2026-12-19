@@ -21,9 +21,10 @@ delivered again, never silently lost.
   Sizing guidance for `maxBytes` is documented, because at the default sizes
   the byte cap is reached before the age.
 - **Replay.** Core answers `camera.rpc.recording.replay.v1` requests. A request
-  names one event type and a window of at most 90 days. Core re-queues up to
+  carries a consumer-generated request ID and names one event type and a
+  window of at most 90 days. Core re-queues up to
   500 outbox events per request from the catalog, built by the same database
-  function as the trigger, marked `"replay": true`, and returns a cursor for
+  function as the trigger, marked `"replay": true` with the request ID, and returns a cursor for
   the next page. The trigger, replay and any later backfill share one payload
   function, `platform.camera_recording_event_payload`.
 - **Grants.** Only the recording-event forwarder identity may send replay
