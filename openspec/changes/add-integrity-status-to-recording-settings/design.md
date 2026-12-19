@@ -120,7 +120,7 @@ like the coverage reply routes.
 | --- | --- |
 | Receipt status not enabled in web-ng | "Receipt status is not enabled in web-ng" and a docs link; no claim about the connector |
 | No reply / invalid reply | "Status unavailable" |
-| `awaiting_pairing` | Pairing pending, with the manage link |
+| `awaiting_pairing` | Pairing pending, with a manage link only if it meets D2 |
 | Any source `stalled` | Stalled source, error class, stuck since |
 | `test` profile | A test-environment notice; never "Secured" |
 

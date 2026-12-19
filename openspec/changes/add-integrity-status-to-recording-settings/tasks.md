@@ -4,7 +4,7 @@
 - [ ] 1.3 Document the status lookup next to the coverage lookup in the chart's add-on provisioning guidance.
 
 ## 2. web-ng
-- [ ] 2.1 Add a status lookup client beside `ServiceRadarWebNG.CameraRecordingEvidence` that builds the request, validates the reply binding, size and the v1 `warnings` and `error_class` sets from design D2, and returns an explicit unavailable result on any failure.
+- [ ] 2.1 Add a status lookup client beside `ServiceRadarWebNG.CameraRecordingEvidence` that builds the request, validates reply binding and size, returns an explicit unavailable result for missing or invalid replies, and maps unknown `warnings` and `error_class` values to "other" as defined in design D2.
 - [ ] 2.2 Add the read-only Integrity tab to `/settings/recording` (gated by `settings.recording.view`), with async loading, superseded-reply discard, and a visible refresh plus a Refresh action that together issue at most one request per 30 seconds (Refresh disabled, showing when the next check is allowed, until then).
 - [ ] 2.3 Render the states in design D5, including stalled sources and the test-profile notice, with no credential inputs.
 

@@ -40,7 +40,7 @@ web-ng SHALL obtain Integrity status with one `integrity.connector.status.v1` re
 - **THEN** no request is issued and the tab shows when the next check is allowed
 
 #### Scenario: Closed enumerations only
-- **WHEN** a reply carries a warning outside `alarm_path_missing`, `recovery_key_missing`, `recovery_wrap_missing`, `anchoring_degraded`, `append_stalled`, or an error class outside `profile_not_enabled`, `not_enrolled`, `revoked`, `quarantined`, `spool_full`, `transport`, `unanswered`, `protocol`, `key_backend`, `invalid_source_event`, `other`
+- **WHEN** a reply carries a warning or error class outside its closed v1 set in `add-integrity-status-to-recording-settings` design D2
 - **THEN** the tab renders it as "other" and never renders free text from the reply
 
 #### Scenario: Untrusted manage link
