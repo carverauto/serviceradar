@@ -4,6 +4,7 @@ alias Geolix.Adapter.MMDB2
 alias Oban.Plugins.Cron
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
+alias ServiceRadar.Camera.RecordingEventRelay
 alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.EventWriter.Config
 alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
@@ -654,6 +655,26 @@ config :serviceradar_core, ExposureTransitionRelay,
       ExposureTransitionRelay.default_max_bytes()
     )
 
+config :serviceradar_core, RecordingEventRelay,
+  enabled:
+    System.get_env(
+      "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
+      System.get_env("SERVICERADAR_CAMERA_RECORDING_ENABLED", "false")
+    ) == "true",
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES",
+      67_108_864
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
+      1
+    ),
+  # Event retention: whole seconds, or days with a d suffix. Unset or blank
+  # means 30 days; an invalid value fails boot naming the variable.
+  max_age_seconds: RecordingEventRelay.max_age_seconds_from_env!()
+
 # The NATS bucket collectors read Zen rule bundles from. Unset or blank means a
 # 1 MiB cap and one replica (the chart sets the datasvc bucket's replica count);
 # an invalid value fails boot naming the variable.
@@ -703,23 +724,6 @@ config :serviceradar_core, RuleBucket,
 config :serviceradar_core,
        ServiceRadar.Analytics.StarRocks,
        ServiceRadar.Analytics.StarRocks.Env.config()
-
-config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
-  enabled:
-    System.get_env(
-      "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
-      System.get_env("SERVICERADAR_CAMERA_RECORDING_ENABLED", "false")
-    ) == "true",
-  max_bytes:
-    StateBucketSizing.bytes_from_env!(
-      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES",
-      67_108_864
-    ),
-  replicas:
-    StateBucketSizing.replicas_from_env!(
-      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
-      1
-    )
 
 config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
   max_bytes:

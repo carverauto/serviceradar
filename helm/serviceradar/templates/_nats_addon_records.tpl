@@ -18,6 +18,10 @@ edge leaf credentials, which core mints, are outside it.
     other built-in identity whose publish allow patterns reach the namespace,
     the operator tools pod and the legacy certificate included, is denied it.
 
+  * Recording event replay requests (camera.rpc.recording.replay.v1) are
+    sent only by the recording reader and received only by core. Every other
+    built-in identity whose allow patterns reach the subject is denied it.
+
   * The guard keeps built-in identities from operating on ADDON_RECORDS and
     ADDON_RETURNS through the JetStream API (creating, deleting, pulling from
     or acking consumers, purging, reading stored messages, managing either
@@ -104,7 +108,21 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- $evidence := eq (include "serviceradar.recordingEvidenceEnabled" .) "true" -}}
 {{- $request := "integrity.rpc.evidence.capabilities.v1" -}}
 {{- $response := "integrity.replies.coverage.v1.*" -}}
+{{- $replay := "camera.rpc.recording.replay.v1" -}}
+{{- $core := printf "CN=serviceradar-core%s" $suffix -}}
 {{- range $user := $builtin -}}
+  {{- /* Only core answers recording event replay requests and only the
+         recording reader sends them. A wildcard subscriber could otherwise
+         answer a request with a forged reply. */ -}}
+  {{- if ne $user.user $core -}}
+    {{- range $grant := list $user.publish $user.subscribe -}}
+      {{- range $allow := default (list) $grant.allow -}}
+        {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $replay) -}}
+          {{- $_ := set $grant "deny" (uniq (append (default (list) $grant.deny) $replay)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
   {{- /* Only web-ng and the scoped reader participate in receipt queries.
          Exclude broad built-in grants in both directions. */ -}}
   {{- if and $evidence (ne $user.user (printf "CN=serviceradar-web-ng%s" $suffix)) -}}
@@ -261,6 +279,7 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
     {{- $_ := set $reader.publish "allow" (append $reader.publish.allow $response) -}}
   {{- end -}}
   {{- $_ := set $reader.publish "allow" (concat $reader.publish.allow (list
+    $replay
     "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS"
     "$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS"
     "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.>"

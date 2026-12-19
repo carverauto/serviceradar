@@ -1,0 +1,50 @@
+# Design: recording event retention and catalog replay
+
+## Decisions
+
+### D1. Replay rebuilds events from the catalog, not from the stream
+The stream is a bounded buffer; the catalog is the system of record. Raising
+`max_age` narrows the gap but cannot close it, because the byte cap and any
+outage longer than the retention still lose events. Replay re-queues outbox
+rows, so replayed events take the same relay, PubAck and ordering path as live
+events and need no second publisher.
+
+### D2. One payload function
+`platform.camera_recording_event_payload(entry, kind)` builds both event types
+and applies the gates (sealed, attached to a block, not quarantined, verified
+for `block.archive_verified`, capture enabled). The catalog trigger keeps only
+the transition rules and calls the function. Replay calls the same function,
+so a replayed event cannot drift from a live one. Replayed payloads reflect the
+entry's current catalog values.
+
+### D3. Subject outside the stream's namespace
+`CAMERA_RECORDING_EVENTS` captures `camera.recording.>`. A request published
+there would be stored as an event and acknowledged by JetStream, so the
+requester would read a PubAck instead of a reply and consumers would read the
+request as an event. The responder therefore serves
+`camera.rpc.recording.replay.v1`.
+
+### D4. Windows by event time, paged by cursor
+`block.cataloged` entries are selected by `sealed_at` (the event's
+`occurred_at`), `block.archive_verified` entries by `archived_at` (the archive
+verification time). Both columns have partial indexes covering the replayed
+rows. Pages are ordered by `(time, id)`; the opaque cursor encodes the last
+pair, and must lie inside the request's window.
+
+### D5. Bounded and serialized
+One coordinator process answers requests one at a time. A request spans at most
+90 days and queues at most 500 rows. While the outbox holds 500 or more rows the
+request is refused with `busy`, so a replay delays live events by at most a few
+relay batches.
+
+### D6. Replays are marked, not deduplicated
+Replayed rows get new outbox IDs and therefore new `Nats-Msg-Id` values. The
+payload gains `"replay": true`, an additive field under `schema_version` 1;
+live events omit it. Consumers already deduplicate across restarts by
+`catalog_entry_id` and `event_type`.
+
+### D7. Retention default in Core
+`max_age` defaults to 30 days in `RecordingEventRelay`, not in the chart. The
+chart passes `cameraRecordingEvents.maxAge` only when set and keeps it
+authoritative over `core.extraEnv`. Values below the two-minute duplicate
+window are refused at render and at boot, because JetStream rejects them.

@@ -344,12 +344,15 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
 
   # Admission and the active-session scan both call decision/3. Changing the
   # effective deny list changes the grant digest and forces stale grants to refresh.
+  # Only core answers recording event replay requests: a managed subscriber on
+  # the replay subject could answer one with a forged reply.
   defp restrict_recording_reads(permissions) do
     recordings = "camera.recording.>"
     forwarder_inbox = "_INBOX.serviceradar-integrity-forwarder.>"
+    replay = ServiceRadar.Camera.RecordingEventReplay.subject()
 
     excluded =
-      Enum.filter([recordings, forwarder_inbox], fn subject ->
+      Enum.filter([recordings, forwarder_inbox, replay], fn subject ->
         Enum.any?(
           permissions.subscribe,
           &Config.nats_filters_intersect?(&1, subject)
@@ -357,7 +360,10 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
       end)
 
     # Pull deliveries can carry the original subject to an inbox subscriber.
-    excluded = if excluded == [forwarder_inbox], do: [recordings, forwarder_inbox], else: excluded
+    excluded =
+      if forwarder_inbox in excluded and recordings not in excluded,
+        do: [recordings | excluded],
+        else: excluded
 
     case excluded do
       [] -> permissions

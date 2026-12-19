@@ -300,6 +300,12 @@ _INBOX.media-worker
       - "exposure.dimensions.package"
       - "falco.>"
       - "serviceradar.horizon.>"
+      {{- /* Recording event replay requests
+           (Camera.RecordingEventReplay). Core answers on the requester's
+           inbox; only the recording-event forwarder may send them. */}}
+      {{- if eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" }}
+      - "camera.rpc.recording.replay.v1"
+      {{- end }}
       - "$JS.API.>"
       - "$JS.ACK.>"
       - "_INBOX.>"

@@ -832,8 +832,9 @@ independently of EventWriter. Enabling capture records new catalog and archive
 transitions without replaying earlier ones. Disabling capture pauses delivery
 and preserves queued rows. Outside Helm, `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
 defaults to `SERVICERADAR_CAMERA_RECORDING_ENABLED` (off if unset).
-`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES` and
-`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS` configure the stream limits.
+`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES`,
+`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS` and
+`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE` configure the stream limits.
 
 Both JSON event types use `schema_version: 1` and publish on
 `camera.recording.blocks.v1`. Match external metadata by `camera_source_id`,
@@ -871,17 +872,32 @@ is two minutes. Monitor the
 `[:serviceradar, :camera, :recording_event_outbox]` telemetry event for depth and
 oldest age in seconds. A backlog older than ten minutes triggers degraded health.
 
-`CAMERA_RECORDING_EVENTS` retains up to seven days on disk, discarding the oldest
-messages at `cameraRecordingEvents.maxBytes`. Size it for the block rate and
-the longest expected consumer outage. See the
+`CAMERA_RECORDING_EVENTS` keeps each event for 30 days by default and discards
+the oldest events once it reaches `cameraRecordingEvents.maxBytes`, whichever
+comes first. Set `cameraRecordingEvents.maxAge` in Helm, or
+`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE` outside Helm, to whole seconds
+or to days with a `d` suffix (`45d`). The value must be at least 120 seconds,
+the stream's duplicate window; Core refuses to boot with anything else. Core
+applies a changed retention to the existing stream in place when it starts,
+without losing stored events.
+
+At the default sizes the byte cap usually binds before the age does. An event
+takes roughly 1.3 KiB in the stream, so 64 MiB holds about 50,000 events. A
+stream produces one `block.cataloged` per block and, when archived, one
+`block.archive_verified`. A block lasts at most 270 seconds or 12 MiB of media,
+whichever is shorter, so one stream produces at least 320 blocks a day, and
+about 6,900 a day at 8 Mbit/s. To hold `D` days, set `maxBytes` to about
+`streams x blocks per day x events per block x D x 1.3 KiB`. Events the stream
+has discarded can be [replayed from the catalog](#replaying-recording-block-events).
+See the
 [JetStream profile runbook](nats-jetstream-profile-runbook.md#recording-stream-reservation)
 for Helm defaults and decommissioning.
 
 With recording events enabled in Helm, the mTLS identity
 `serviceradar-integrity-forwarder` can read recording stream info, retrieve a
 message by stream sequence with `STREAM.MSG.GET` (for example,
-`get_raw_message(stream_seq)`), or read and acknowledge messages through a pull
-consumer. Configure the reader to receive replies under
+`get_raw_message(stream_seq)`), read and acknowledge messages through a pull
+consumer, and send [replay requests](#replaying-recording-block-events). Configure the reader to receive replies under
 `_INBOX.serviceradar-integrity-forwarder.>`. Built-in and managed wildcard
 subscribers are excluded from recording traffic that their subscriptions
 would otherwise reach, including deliveries to the forwarder inbox. These
@@ -895,6 +911,66 @@ identities direct publication there, even with wildcard grants. This prevents
 edge leaves, the operator tools pod and the legacy `O=ServiceRadar` certificate
 from directly publishing false catalog events that
 a downstream receipt consumer would record permanently.
+
+### Replaying recording block events
+
+The stream discards events by age and size, and the outbox forgets an event
+once JetStream acknowledges it. The recording catalog keeps every entry, so a
+consumer that falls behind, such as the receipt connector while its profile is
+not yet enabled, can have Core queue the events again from the catalog.
+
+Send a request on `camera.rpc.recording.replay.v1` and read the reply from your
+inbox. Core serves the subject whenever recording events are enabled; with no
+responder the request gets the NATS "no responders" status. In Helm only
+`serviceradar-integrity-forwarder` may send it and only Core may answer it.
+
+```json
+{"event_type": "block.cataloged",
+ "from": "2026-12-01T00:00:00Z",
+ "to": "2026-12-08T00:00:00Z",
+ "limit": 500,
+ "cursor": null}
+```
+
+- `event_type` is `block.cataloged` or `block.archive_verified`.
+- `from` (inclusive) and `to` (exclusive) are RFC 3339 times with an offset, at
+  most 90 days apart. They select catalog entries by the time the event
+  describes: the seal time (the `occurred_at` of `block.cataloged`) or the
+  archive verification time (normally the `verified_at` of
+  `block.archive_verified`).
+- `limit` is optional, from 1 to 500, and defaults to 500.
+- `cursor` is optional. Pass the previous reply's `next_cursor`, unchanged, with
+  the same `event_type`, `from` and `to`.
+
+A successful reply is `{"queued": 120, "next_cursor": "..."}`. Repeat the
+request with `next_cursor` until it is null. Errors are `{"error": "<code>"}`:
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_request`, `invalid_event_type`, `invalid_window`, `invalid_limit`, `invalid_cursor` | Fix the request. |
+| `window_too_large` | Split the window into spans of at most 90 days. |
+| `busy` | The outbox already holds 500 or more events. Retry after the relay drains them, for example after a few seconds. |
+| `recording_events_disabled` | Capture is paused. Nothing was queued. |
+| `unavailable` | The database could not be read. Retry later. |
+
+Core handles one request at a time, and `busy` keeps replays from holding back
+live events. Queued events go through the outbox and the relay like live
+events and arrive on `camera.recording.blocks.v1`, in stream order, mixed with
+live events. Each replayed payload is built by the same database function as
+the live event, from the entry's current catalog values, and adds
+`"replay": true`; live events omit the field. Only sealed, non-quarantined
+entries are replayed, and `block.archive_verified` only for entries whose
+archive copy is verified. A replayed event has a new `Nats-Msg-Id`, so the
+broker does not deduplicate it against the original. Replaying never changes
+the catalog: the same request queues the same events again. Deduplicate by
+`catalog_entry_id` and `event_type`.
+
+A consumer detects lost events by comparing its cursor with the stream: when
+the stream's first sequence (`state.first_seq` in `STREAM.INFO`) is greater
+than the next sequence the consumer would read, the events in between are
+gone. Replay each event type for the window from the time of the last event
+the consumer processed to the `occurred_at` of the stream's first remaining
+message, then continue reading from the first sequence.
 
 ## Signed receipt status on the recording timeline
 

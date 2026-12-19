@@ -20,8 +20,55 @@ defmodule ServiceRadar.Camera.RecordingEventRelay do
   @subjects ["camera.recording.>"]
   @batch 100
   @table "platform.camera_recording_event_outbox"
+  @max_age_env "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE"
+  @default_max_age_seconds 30 * 86_400
+  # JetStream refuses a max_age shorter than the stream's duplicate window.
+  @duplicate_window_seconds 120
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @doc "How long the stream keeps an event when no retention is configured."
+  @spec default_max_age_seconds() :: pos_integer()
+  def default_max_age_seconds, do: @default_max_age_seconds
+
+  @doc """
+  Reads the stream retention from `#{@max_age_env}`.
+
+  A missing or blank value yields `default_max_age_seconds/0`. Otherwise the
+  value is a whole number of seconds, or of days with a `d` suffix (`45d`), of
+  at least #{@duplicate_window_seconds} seconds, the stream's duplicate window.
+  Any other value raises an `ArgumentError` naming the variable, so boot fails.
+  """
+  @spec max_age_seconds_from_env!() :: pos_integer()
+  def max_age_seconds_from_env! do
+    value = System.get_env(@max_age_env, "")
+
+    case parse_max_age(String.trim(value)) do
+      {:ok, seconds} -> seconds
+      :error -> invalid_max_age!(value)
+    end
+  end
+
+  defp parse_max_age(""), do: {:ok, @default_max_age_seconds}
+
+  defp parse_max_age(value) do
+    case Integer.parse(value) do
+      {days, "d"} -> covers_duplicate_window(days * 86_400)
+      {seconds, ""} -> covers_duplicate_window(seconds)
+      _ -> :error
+    end
+  end
+
+  defp covers_duplicate_window(seconds) when seconds >= @duplicate_window_seconds,
+    do: {:ok, seconds}
+
+  defp covers_duplicate_window(_seconds), do: :error
+
+  defp invalid_max_age!(value) do
+    raise ArgumentError,
+          "#{@max_age_env} must be a whole number of seconds, or of days with a d suffix, " <>
+            "of at least #{@duplicate_window_seconds} seconds, got: #{inspect(value)}"
+  end
 
   @impl true
   def init(_opts) do
@@ -157,8 +204,8 @@ defmodule ServiceRadar.Camera.RecordingEventRelay do
       "subjects" => @subjects,
       "retention" => "limits",
       "storage" => "file",
-      "max_age" => 604_800_000_000_000,
-      "duplicate_window" => 120_000_000_000,
+      "max_age" => Keyword.get(opts, :max_age_seconds, @default_max_age_seconds) * 1_000_000_000,
+      "duplicate_window" => @duplicate_window_seconds * 1_000_000_000,
       "discard" => "old",
       "max_bytes" => Keyword.fetch!(opts, :max_bytes),
       "num_replicas" => Keyword.fetch!(opts, :replicas),

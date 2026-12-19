@@ -540,6 +540,19 @@ spec:
           value: {{ .maxBytes | quote }}
         - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS
           value: {{ .replicas | quote }}
+        {{- with $.Values.cameraRecordingEvents.maxAge }}
+        {{- /* Core reads whole seconds, or days with a d suffix. A number from a
+             values file arrives as a float, so render it as an integer. */}}
+        {{- $maxAge := ternary (int64 .) . (kindIs "float64" .) | toString }}
+        {{- if not (regexMatch "^[1-9][0-9]*d?$" $maxAge) }}
+        {{- fail "cameraRecordingEvents.maxAge must be whole seconds or days with a d suffix, such as 45d" }}
+        {{- end }}
+        {{- if and (not (hasSuffix "d" $maxAge)) (lt (int64 $maxAge) 120) }}
+        {{- fail "cameraRecordingEvents.maxAge must be at least 120 seconds, the stream's duplicate window" }}
+        {{- end }}
+        - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE
+          value: {{ $maxAge | quote }}
+        {{- end }}
         {{- end }}
         {{- range $id := list "metrics" "k8s_inventory" "analytics_predictions" "mtr_results" "scan_results" "trivy_reports" }}
         {{- $js := index $coreJs $id }}
@@ -986,7 +999,8 @@ spec:
         {{- $recordingEnv := list
           "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED"
           "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES"
-          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS" }}
+          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS"
+          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE" }}
         {{- with $coreVals.extraEnv }}
         {{- range $name, $value := . }}
         {{- if not (has $name $recordingEnv) }}

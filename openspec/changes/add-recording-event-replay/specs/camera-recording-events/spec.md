@@ -1,0 +1,45 @@
+## ADDED Requirements
+
+### Requirement: Configurable recording event retention
+Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` with a `max_age` read from `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE`, given as whole seconds or as days with a `d` suffix, and SHALL default to 30 days when the value is unset or blank. Core MUST refuse to boot on a malformed value or one shorter than the stream's duplicate window. The chart SHALL pass `cameraRecordingEvents.maxAge` only when set, MUST keep it authoritative over `core.extraEnv` and `core.extraEnvValueFrom`, and MUST NOT carry its own default. Core SHALL apply a changed retention to an existing stream in place.
+
+#### Scenario: Default retention
+- **WHEN** Core starts with no retention configured
+- **THEN** the stream keeps events for 30 days
+
+#### Scenario: Longer retention on an existing stream
+- **GIVEN** the stream exists with a seven-day `max_age` and stored events
+- **WHEN** Core starts with `cameraRecordingEvents.maxAge: 45d`
+- **THEN** Core updates the stream's `max_age` to 45 days in place, keeping its other limits and stored events
+
+#### Scenario: Retention shorter than the duplicate window
+- **WHEN** the configured retention is less than 120 seconds
+- **THEN** the chart refuses to render and Core refuses to boot, naming the setting
+
+### Requirement: Recording event replay from the catalog
+Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing recording block events from `platform.camera_recording_catalog` through the recording event outbox. A request MUST name one event type and a window of at most 90 days, and SHALL queue at most 500 events, returning the number queued and a cursor for the next page or null. Entries SHALL be selected by seal time for `block.cataloged` and by archive verification time for `block.archive_verified`. Each queued payload MUST be built by the same database function as the catalog trigger, under the same gates, and MUST add `"replay": true`. Core MUST handle requests one at a time and MUST refuse a request with `busy` while the outbox holds 500 or more events. Replay MUST NOT modify catalog entries.
+
+#### Scenario: Consumer recovers discarded events
+- **GIVEN** the stream discarded events the consumer had not processed
+- **WHEN** the consumer requests a replay for the window it lost and follows `next_cursor` until it is null
+- **THEN** every sealed, non-quarantined entry in the window is queued again with the payload the trigger builds and `"replay": true`
+- **AND** the events are published on `camera.recording.blocks.v1` with new message IDs
+
+#### Scenario: Repeated replay
+- **WHEN** the same replay request is sent twice
+- **THEN** the same events are queued twice and no catalog entry changes
+
+#### Scenario: Excluded entries
+- **WHEN** a window contains a quarantined entry, or capture is disabled
+- **THEN** no event is queued for the quarantined entry, and a request while capture is disabled is answered with `recording_events_disabled`
+
+#### Scenario: Window too large or outbox busy
+- **WHEN** a request spans more than 90 days, or the outbox already holds 500 or more events
+- **THEN** Core answers `window_too_large` or `busy` and queues nothing
+
+### Requirement: Replay request grants
+The chart SHALL allow only the recording-event forwarder identity to publish `camera.rpc.recording.replay.v1` and only Core to subscribe to it. Every other built-in identity, and every managed certificate whose subscription patterns reach the subject, MUST be denied it, so no other identity can answer a replay request.
+
+#### Scenario: Wildcard subscriber
+- **WHEN** a built-in identity or managed certificate holds a subscription pattern that covers the replay subject
+- **THEN** its grant denies the replay subject

@@ -29,16 +29,19 @@ tests:
       cameraRecordingEvents.enabled: true
       cameraRecordingEvents.maxBytes: 32Mi
       cameraRecordingEvents.replicas: 2
+      cameraRecordingEvents.maxAge: 45d
       core.extraEnv:
         SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED: "false"
         SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES: "1"
         SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS: "1"
+        SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE: "1"
         OTHER_SETTING: kept
       core.extraEnvValueFrom: &sources
         SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED: &source
           configMapKeyRef: {name: other, key: setting}
         SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES: *source
         SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS: *source
+        SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE: *source
         OTHER_SOURCE: *source
     documentSelector:
       path: kind
@@ -74,6 +77,50 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS, value: "2"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE, value: "45d"}
+          count: 1
+  - it: leaves recording event retention to Core's default when maxAge is unset
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE}
+          any: true
+  - it: renders a retention in seconds as whole seconds
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxAge: 3888000
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE, value: "3888000"}
+  - it: refuses a recording event retention Core would refuse at boot
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxAge: 30days
+    asserts:
+      - failedTemplate:
+          errorPattern: cameraRecordingEvents.maxAge must be whole seconds or days
+  - it: refuses a recording event retention shorter than the duplicate window
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxAge: 60
+    asserts:
+      - failedTemplate:
+          errorPattern: cameraRecordingEvents.maxAge must be at least 120 seconds
   - it: cannot enable a decommissioned recording stream through Core environment maps
     template: templates/core.yaml
     set:

@@ -358,7 +358,11 @@ replica count.
 The chart budgets one replica of `CAMERA_RECORDING_EVENTS` by default, even
 with capture disabled and when rendered by GitOps. The default
 `cameraRecordingEvents.maxBytes` is 3 MiB on `tenant-2g`, 32 MiB on `medium`
-and 64 MiB elsewhere. Keep the existing size and replica count while paused.
+and 64 MiB elsewhere. Events older than `cameraRecordingEvents.maxAge` (30 days
+unless set) are discarded too; at these sizes the byte cap is normally reached
+first. The [recording runtime guide](nvr-runtime.md#recording-block-events)
+explains how to size the stream and how a consumer replays discarded events.
+Keep the existing size and replica count while paused.
 After removing the stream from NATS, set
 `cameraRecordingEvents.decommissioned: true` with capture disabled to release
 the reservation.
