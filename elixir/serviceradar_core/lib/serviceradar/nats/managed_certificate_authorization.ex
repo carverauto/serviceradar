@@ -366,8 +366,8 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   end
 
   # Only core relays recording catalog events (`Camera.RecordingEventRelay`),
-  # under its static grant. A downstream consumer records every event in
-  # CAMERA_RECORDING_EVENTS permanently, so a stored grant whose publish allow
+  # under its static grant. A downstream receipt consumer records every event
+  # in CAMERA_RECORDING_EVENTS permanently, so a stored grant whose publish allow
   # reaches the namespace, such as an edge leaf's ">", is denied all of it.
   defp restrict_recording_publishes(permissions) do
     recordings = "camera.recording.>"
