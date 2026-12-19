@@ -12,7 +12,8 @@ reachable from web-ng.
 ## Goals / Non-goals
 
 Goals:
-- Show, in one view, whether Integrity is configured, healthy and keeping up.
+- Show, in one view, whether receipt status is enabled in web-ng and whether the
+  connector is healthy and keeping up.
 - Make a stuck source visible within minutes, not when someone opens a camera.
 - Point the operator to where Integrity is managed.
 
@@ -27,10 +28,12 @@ Non-goals:
 
 ### D1. One read-only tab, one lookup
 
-The tab issues one `integrity.connector.status.v1` request when it is opened, on
-an explicit Refresh, and at most once every 30 seconds while it stays visible.
-The request runs asynchronously; a reply that belongs to a superseded request is
-discarded. Disconnected mount performs no lookup and no database read.
+The tab issues one `integrity.connector.status.v1` request when it is opened and
+then refreshes while it stays visible. It also offers a Refresh action. No
+trigger, including Refresh, issues more than one request per 30 seconds: Refresh
+stays disabled, and says when the next check is allowed, until 30 seconds after
+the previous request. The request runs asynchronously; a reply that belongs to a
+superseded request is discarded. Disconnected mount performs no lookup and no database read.
 
 ### D2. Wire contract
 
@@ -53,7 +56,7 @@ Reply, at most 8192 bytes:
   "profile": "production",
   "request_sha256": "<lowercase SHA-256 of the exact request bytes>",
   "state": "ready",
-  "warnings": ["alarm_path_missing"],
+  "warnings": ["alarm_path_missing", "append_stalled"],
   "last_receipt_at": "2026-01-01T00:00:00Z",
   "spool": {"depth": 0, "oldest_age_secs": 0},
   "retention_months": 36,
@@ -76,7 +79,15 @@ Reply, at most 8192 bytes:
   `degraded_spool`, `ready`, `suspended`, `quarantined`, `revoked`.
 - `warnings` and `error_class` are closed enumerations. The reply carries no free
   error text, so no upstream message, path or identifier reaches the browser.
-  Unknown values render as "other".
+  The exhaustive v1 sets are:
+  - `warnings`: `alarm_path_missing`, `recovery_key_missing`,
+    `recovery_wrap_missing`, `anchoring_degraded`, `append_stalled`.
+    `anchoring_degraded` carries no age.
+  - `error_class`: `profile_not_enabled`, `not_enrolled`, `revoked`,
+    `quarantined`, `spool_full`, `transport`, `unanswered`, `protocol`,
+    `key_backend`, `invalid_source_event`, `other`.
+
+  Any value outside its set renders as "other".
 - `sources` lists at most 32 entries. A source `state` is `flowing`, `idle`,
   `stalled` or `gap`.
 - `manage_url` is optional and must be an `https` URL; any other value is
@@ -107,7 +118,7 @@ like the coverage reply routes.
 
 | Condition | Tab shows |
 | --- | --- |
-| Receipt status not enabled in web-ng | "Integrity is not configured" and a docs link |
+| Receipt status not enabled in web-ng | "Receipt status is not enabled in web-ng" and a docs link; no claim about the connector |
 | No reply / invalid reply | "Status unavailable" |
 | `awaiting_pairing` | Pairing pending, with the manage link |
 | Any source `stalled` | Stalled source, error class, stuck since |

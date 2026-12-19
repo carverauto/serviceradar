@@ -21,7 +21,7 @@ where Integrity is managed.
 
 - Add a read-only **Integrity** tab to `/settings/recording`, gated by the
   existing `settings.recording.view` permission. It shows:
-  - whether Integrity is configured, and whether it runs the `test` or
+  - whether receipt status is enabled in web-ng, and whether the connector runs the `test` or
     `production` profile;
   - the connector state (for example awaiting pairing, ready, suspended or
     revoked) and any warnings;
