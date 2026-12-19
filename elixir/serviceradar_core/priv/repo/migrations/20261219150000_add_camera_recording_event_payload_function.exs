@@ -17,10 +17,11 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventPayloadFunction do
   unchanged. Replay also rebuilds the events of copies verified once and since
   deleted, lost or re-archived.
 
-  The migration indexes `archived_at` over the entries replay selects.
+  `AddCameraRecordingArchiveReplayIndex` indexes `archived_at` over the
+  entries replay selects.
 
   `down/0` restores the trigger function from `AddCameraRecordingEventOutbox`
-  and drops the payload function and the index.
+  and drops the payload function.
   """
 
   use Ecto.Migration
@@ -135,17 +136,9 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventPayloadFunction do
     END;
     $$
     """)
-
-    execute("""
-    CREATE INDEX camera_recording_catalog_archive_replay_index
-    ON platform.camera_recording_catalog (archived_at)
-    WHERE archive_state = 'verified' OR nvr_archive_receipt_id IS NOT NULL
-    """)
   end
 
   def down do
-    execute("DROP INDEX platform.camera_recording_catalog_archive_replay_index")
-
     execute("""
     CREATE OR REPLACE FUNCTION platform.capture_camera_recording_event() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
