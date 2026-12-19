@@ -361,6 +361,36 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     end
   end
 
+  test "prod recording event retention defaults to 30 days and reads seconds or days" do
+    retention = fn ->
+      read_prod_config()[:serviceradar_core][ServiceRadar.Camera.RecordingEventRelay][
+        :max_age_seconds
+      ]
+    end
+
+    variable = "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE"
+
+    for {value, seconds} <- [
+          {nil, 2_592_000},
+          {"  ", 2_592_000},
+          {"45d", 3_888_000},
+          {"7200", 7_200},
+          {"9223372036", 9_223_372_036},
+          {"106751d", 9_223_286_400}
+        ] do
+      with_env(variable, value)
+      assert retention.() == seconds, "#{variable}=#{inspect(value)}"
+    end
+
+    # Malformed, shorter than the stream's two-minute duplicate window, or longer
+    # than signed 64-bit nanoseconds hold, all of which JetStream refuses.
+    for value <- ["60", "0d", "30days", "-1", "9223372037", "106752d"] do
+      with_env(variable, value)
+      error = catch_error(read_prod_config())
+      assert Exception.message(error) =~ variable
+    end
+  end
+
   test "prod EventWriter consumes edge records from the stream the gateway publishes to" do
     edge_record = Enum.find(read_prod_event_writer_streams(), &(&1.name == "EDGE_RECORD"))
 

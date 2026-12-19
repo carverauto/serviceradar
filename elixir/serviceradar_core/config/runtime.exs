@@ -8,6 +8,7 @@ alias Cluster.Strategy.Kubernetes.DNS
 alias Geolix.Adapter.MMDB2
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
+alias ServiceRadar.Camera.RecordingEventRelay
 alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.Edge.RemoteAccessSSHCACommandSigner
 alias ServiceRadar.EventWriter.Config
@@ -1284,22 +1285,7 @@ if config_env() == :prod do
         ExposureTransitionRelay.default_max_bytes()
       )
 
-  # The NATS bucket collectors read Zen rule bundles from. Unset or blank means a
-  # 1 MiB cap and one replica (the chart sets the datasvc bucket's replica count);
-  # an invalid value fails boot naming the variable.
-  config :serviceradar_core, RuleBucket,
-    max_bytes:
-      StateBucketSizing.bytes_from_env!(
-        "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_MAX_BYTES",
-        RuleBucket.default_max_bytes()
-      ),
-    replicas:
-      StateBucketSizing.replicas_from_env!(
-        "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_REPLICAS",
-        RuleBucket.default_replicas()
-      )
-
-  config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
+  config :serviceradar_core, RecordingEventRelay,
     enabled:
       System.get_env(
         "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
@@ -1314,6 +1300,24 @@ if config_env() == :prod do
       StateBucketSizing.replicas_from_env!(
         "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
         1
+      ),
+    # Event retention: whole seconds, or days with a d suffix. Unset or blank
+    # means 30 days; an invalid value fails boot naming the variable.
+    max_age_seconds: RecordingEventRelay.max_age_seconds_from_env!()
+
+  # The NATS bucket collectors read Zen rule bundles from. Unset or blank means a
+  # 1 MiB cap and one replica (the chart sets the datasvc bucket's replica count);
+  # an invalid value fails boot naming the variable.
+  config :serviceradar_core, RuleBucket,
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_MAX_BYTES",
+        RuleBucket.default_max_bytes()
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_REPLICAS",
+        RuleBucket.default_replicas()
       )
 
   config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
@@ -2139,17 +2143,22 @@ if config_env() == :prod do
 
     config :serviceradar_core, :event_writer_enabled, true
   end
+
+  # Outbound mail.
+  #
+  # The adapter is derived from the environment in exactly one place -
+  # `ServiceRadar.OutboundMail.RuntimeConfig` - so this release and
+  # `serviceradar_core_elx` cannot resolve different mailers from the same
+  # variables. With nothing set it still resolves to `Swoosh.Adapters.Test`,
+  # which is what it did before; the difference is that
+  # `ServiceRadar.OutboundMail.diagnose/0` now names that state instead of
+  # letting every send report success.
 end
 
-# Outbound mail.
-#
-# The adapter is derived from the environment in exactly one place -
-# `ServiceRadar.OutboundMail.RuntimeConfig` - so this release and
-# `serviceradar_core_elx` cannot resolve different mailers from the same
-# variables. With nothing set it still resolves to `Swoosh.Adapters.Test`,
-# which is what it did before; the difference is that
-# `ServiceRadar.OutboundMail.diagnose/0` now names that state instead of
-# letting every send report success.
+# Overrides the compile-time `false` in config.exs: an API adapter with no
+# HTTP client raises on every send, and config.exs cannot know which adapter
+# this deployment picked because it is chosen here. `Req` is already a
+# dependency, so this costs nothing when the adapter needs no HTTP client.
 if config_env() == :prod do
   mailer_env = System.get_env()
 
@@ -2157,10 +2166,6 @@ if config_env() == :prod do
          ServiceRadar.Mailer,
          ServiceRadar.OutboundMail.RuntimeConfig.mailer_config(mailer_env)
 
-  # Overrides the compile-time `false` in config.exs: an API adapter with no
-  # HTTP client raises on every send, and config.exs cannot know which adapter
-  # this deployment picked because it is chosen here. `Req` is already a
-  # dependency, so this costs nothing when the adapter needs no HTTP client.
   config :swoosh, :api_client, Swoosh.ApiClient.Req
   config :swoosh, local: ServiceRadar.OutboundMail.RuntimeConfig.local?(mailer_env)
 end

@@ -77,8 +77,8 @@ Core SHALL create and reconcile `AUDIT_CHANGE_EVENTS` (subjects `audit.changes.v
 - **THEN** core creates it with a positive `max_bytes` and the owner metadata
 
 ### Requirement: Integrity forwarder NATS identity
-The chart SHALL define a static NATS user `CN=serviceradar-integrity-forwarder` allowed to create, read and acknowledge consumers on `CAMERA_RECORDING_EVENTS` and `AUDIT_CHANGE_EVENTS`, subscribe to `integrity.rpc.evidence.>`, and publish `_INBOX.>`, with no other core-subject grants, and core SHALL be allowed to publish `camera.recording.>` and `audit.>`.
+The chart SHALL define a static NATS user `CN=serviceradar-integrity-forwarder` allowed to create, read and acknowledge consumers on `CAMERA_RECORDING_EVENTS` and `AUDIT_CHANGE_EVENTS`, subscribe to `integrity.rpc.evidence.>`, and publish `_INBOX.>`, with no other core-subject grants except the conditional replay grant specified by `add-recording-event-replay`. Core SHALL be allowed to publish `camera.recording.>` and `audit.>`.
 
 #### Scenario: Permission rendering
 - **WHEN** the chart is rendered with the integrity forwarder enabled
-- **THEN** the static user permissions test confirms the forwarder's consumer grants on both streams and the absence of other core-subject grants
+- **THEN** the static user permissions test confirms the forwarder's consumer grants on both streams and the absence of core-subject grants beyond those permitted above

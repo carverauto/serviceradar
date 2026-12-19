@@ -23,6 +23,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingDisposition
   alias ServiceRadar.Camera.RecordingEventRelay
+  alias ServiceRadar.Camera.RecordingEventReplay
   alias ServiceRadar.Camera.RecordingGap
   alias ServiceRadar.Camera.RecordingHealth
   alias ServiceRadar.Camera.RecordingHold
@@ -759,6 +760,235 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     # Running it again repairs nothing and announces nothing twice.
     assert :ok = BackfillRecordingCatalogRunIds.repair(Repo, 1)
     assert [[^cataloged]] = events.()
+  end
+
+  test "replay re-queues the events the catalog trigger emitted, marked as replays, and leaves the catalog unchanged",
+       ctx do
+    capture_recording_events(ctx)
+    binding = register_binding(ctx)
+    archived_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
+    entries = for index <- 0..1, do: archived_entry(ctx, binding, archived_at, index)
+
+    # The trigger's own events are the oracle: a block.cataloged and a
+    # block.archive_verified for each entry. Then the relay has delivered them.
+    originals = queued_events(ctx)
+    assert length(originals) == 4
+    clear_queued_events(ctx)
+    catalog = catalog_rows(entries)
+
+    refute Enum.any?(originals, &Map.has_key?(&1, "replay_request_id"))
+    sealed = Enum.map(entries, & &1.sealed_at)
+
+    windows = [
+      {"block.cataloged", Enum.min(sealed, DateTime), Enum.max(sealed, DateTime)},
+      {"block.archive_verified", archived_at, archived_at}
+    ]
+
+    # Each run queues the same events again under its own request id, kept
+    # exactly as sent; consumers deduplicate them.
+    replays =
+      for case_of <- [&String.downcase/1, &String.upcase/1],
+          {event_type, first, last} <- windows do
+        id = case_of.(Ecto.UUID.generate())
+        request = window(event_type, first, last, %{"request_id" => id})
+
+        assert %{"request_id" => ^id, "queued" => 2, "next_cursor" => nil} =
+                 RecordingEventReplay.replay(request)
+
+        for %{"event_type" => ^event_type} = original <- originals,
+            do: Map.merge(original, %{"replay" => true, "replay_request_id" => id})
+      end
+
+    assert Enum.sort(queued_events(ctx)) == Enum.sort(List.flatten(replays))
+    assert catalog_rows(entries) == catalog
+  end
+
+  test "replay rebuilds the verification of a deleted or lost archive copy from its receipt",
+       ctx do
+    capture_recording_events(ctx)
+    binding = register_binding(ctx)
+    verified_at = ~U[2026-11-18 04:00:00.123000Z]
+
+    later_states = [
+      deleted:
+        "archive_state = 'deleted', archive_deleted_reason = 'object_retention', " <>
+          "archive_state_at = '2026-12-01 00:00:00'",
+      missing: "archive_state = 'missing', archive_state_at = '2026-12-01 00:00:00'"
+    ]
+
+    for {{state, assignments}, offset} <- Enum.with_index(later_states) do
+      archived_at =
+        DateTime.utc_now() |> DateTime.shift(second: offset) |> DateTime.truncate(:microsecond)
+
+      [kept, unreceipted] =
+        for index <- [2 * offset, 2 * offset + 1],
+            do: archived_entry(ctx, binding, archived_at, index)
+
+      receipt(ctx, binding, kept, verified_at, 700)
+
+      %{rows: [[digest]]} =
+        Repo.query!(
+          "SELECT receipt_sha256 FROM platform.camera_nvr_archive_receipts r JOIN platform.camera_recording_catalog c ON c.nvr_archive_receipt_id = r.id WHERE c.id = $1",
+          [Ecto.UUID.dump!(kept.id)]
+        )
+
+      for entry <- [kept, unreceipted], do: change_row(entry, assignments)
+
+      clear_queued_events(ctx)
+      sealed = Enum.map([kept, unreceipted], & &1.sealed_at)
+
+      assert %{"queued" => 2} =
+               RecordingEventReplay.replay(
+                 window("block.cataloged", Enum.min(sealed, DateTime), Enum.max(sealed, DateTime))
+               )
+
+      cataloged =
+        Map.new(
+          queued_events(ctx),
+          &{&1["catalog_entry_id"], Map.drop(&1, ["event_type", "replay_request_id"])}
+        )
+
+      clear_queued_events(ctx)
+      request_id = Ecto.UUID.generate()
+
+      # Without a receipt the verification cannot be rebuilt.
+      assert %{"queued" => 1, "next_cursor" => nil} =
+               RecordingEventReplay.replay(
+                 window("block.archive_verified", archived_at, archived_at, %{
+                   "request_id" => request_id
+                 })
+               ),
+             "#{state}"
+
+      # The later transition is not when the copy was verified; the receipt is.
+      assert [event] = queued_events(ctx)
+
+      assert event ==
+               Map.merge(cataloged[kept.id], %{
+                 "event_type" => "block.archive_verified",
+                 "replay_request_id" => request_id,
+                 "receipt_sha256" => digest,
+                 "occurred_at" => "2026-11-18T04:00:00.123000Z",
+                 "verified_at" => "2026-11-18T04:00:00.123000Z"
+               }),
+             "#{state}"
+
+      clear_queued_events(ctx)
+    end
+  end
+
+  test "replay pages by cursor and skips quarantined entries, disabled capture and a full outbox",
+       ctx do
+    capture_recording_events(ctx)
+    binding = register_binding(ctx)
+    archived_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    [first, quarantined, last] =
+      for index <- 0..2, do: archived_entry(ctx, binding, archived_at, index)
+
+    change_row(
+      quarantined,
+      "local_state = 'quarantined', quarantine_reason = 'unattributable', " <>
+        "quarantine_receipt = '{}'::jsonb, quarantined_bytes = 7, archive_state = 'failed_terminal'"
+    )
+
+    clear_queued_events(ctx)
+    request = window("block.cataloged", first.sealed_at, last.sealed_at, %{"limit" => 1})
+
+    assert %{"queued" => 1, "next_cursor" => cursor} = RecordingEventReplay.replay(request)
+    assert [%{"catalog_entry_id" => first_id}] = queued_events(ctx)
+    assert first_id == first.id
+
+    # A cursor belongs to its window.
+    assert %{"error" => "invalid_cursor"} =
+             request
+             |> Jason.decode!()
+             |> Map.merge(%{"cursor" => cursor, "from" => DateTime.to_iso8601(last.sealed_at)})
+             |> Jason.encode!()
+             |> RecordingEventReplay.replay()
+
+    continue = fn cursor ->
+      request |> Jason.decode!() |> Map.put("cursor", cursor) |> Jason.encode!()
+    end
+
+    assert %{"queued" => 1, "next_cursor" => cursor} =
+             RecordingEventReplay.replay(continue.(cursor))
+
+    assert %{"queued" => 0, "next_cursor" => nil} = RecordingEventReplay.replay(continue.(cursor))
+    assert Enum.map(queued_events(ctx), & &1["catalog_entry_id"]) == [first.id, last.id]
+
+    Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = false")
+
+    assert %{"error" => "recording_events_disabled"} =
+             RecordingEventReplay.replay(
+               window("block.cataloged", first.sealed_at, last.sealed_at)
+             )
+
+    Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+
+    Repo.query!(
+      """
+      INSERT INTO platform.camera_recording_event_outbox(payload)
+      SELECT jsonb_build_object('camera_source_id', $1::text, 'filler', n)
+      FROM generate_series(1, 500) AS n
+      """,
+      [ctx.source.id]
+    )
+
+    assert %{"error" => "busy"} = RecordingEventReplay.replay(request)
+    assert length(queued_events(ctx)) == 502
+  end
+
+  test "pausing capture while a replay page is being queued waits for the page instead of emptying it",
+       ctx do
+    capture_recording_events(ctx)
+    binding = register_binding(ctx)
+    archived_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
+    [first, last] = for index <- 0..1, do: archived_entry(ctx, binding, archived_at, index)
+    clear_queued_events(ctx)
+
+    handler = {__MODULE__, make_ref()}
+    parent = self()
+    event = Repo.config() |> Keyword.fetch!(:telemetry_prefix) |> Kernel.++([:query])
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        event,
+        fn _event, _measurements, metadata, _config ->
+          if self() == parent and metadata.query =~ "camera_recording_event_settings AS s" do
+            spawn(fn ->
+              Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = false")
+              send(parent, :capture_paused)
+            end)
+
+            receive do
+              :capture_paused -> send(parent, :capture_paused)
+            after
+              1_000 -> :ok
+            end
+          end
+        end,
+        nil
+      )
+
+    reply =
+      RecordingEventReplay.replay(window("block.cataloged", first.sealed_at, last.sealed_at))
+
+    :ok = :telemetry.detach(handler)
+
+    assert %{"queued" => 2, "next_cursor" => nil} = reply
+
+    assert Enum.sort(Enum.map(queued_events(ctx), & &1["catalog_entry_id"])) ==
+             Enum.sort([first.id, last.id])
+
+    assert_receive :capture_paused, 5_000
+
+    assert %{"error" => "recording_events_disabled"} =
+             RecordingEventReplay.replay(
+               window("block.cataloged", first.sealed_at, last.sealed_at)
+             )
   end
 
   test "freeze_and_catalog seals and catalogs in one transaction, retries idempotently, refuses conflicts and missing Core authority, and quarantines unattributable blocks",
@@ -3776,6 +4006,60 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     end)
 
     change_row(entry, "nvr_archive_receipt_id = '#{receipt.id}'")
+  end
+
+  # Turns event capture on for one test and removes the events it queues.
+  defp capture_recording_events(ctx) do
+    %{rows: [[previous]]} =
+      Repo.query!("SELECT enabled FROM platform.camera_recording_event_settings")
+
+    source = ctx.source.id
+
+    on_exit(fn ->
+      Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = $1", [previous])
+
+      Repo.query!(
+        "DELETE FROM platform.camera_recording_event_outbox WHERE payload->>'camera_source_id' = $1",
+        [source]
+      )
+    end)
+
+    Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+  end
+
+  defp queued_events(ctx) do
+    List.flatten(
+      Repo.query!(
+        "SELECT payload FROM platform.camera_recording_event_outbox WHERE payload->>'camera_source_id' = $1 ORDER BY id",
+        [ctx.source.id]
+      ).rows
+    )
+  end
+
+  defp clear_queued_events(ctx) do
+    Repo.query!(
+      "DELETE FROM platform.camera_recording_event_outbox WHERE payload->>'camera_source_id' = $1",
+      [ctx.source.id]
+    )
+  end
+
+  defp catalog_rows(entries) do
+    Repo.query!(
+      "SELECT to_jsonb(c) FROM platform.camera_recording_catalog c WHERE id = ANY($1) ORDER BY id",
+      [Enum.map(entries, &Ecto.UUID.dump!(&1.id))]
+    ).rows
+  end
+
+  # A replay request whose window holds exactly the instants first..last.
+  defp window(event_type, first, last, fields \\ %{}) do
+    %{"request_id" => Ecto.UUID.generate()}
+    |> Map.merge(fields)
+    |> Map.merge(%{
+      "event_type" => event_type,
+      "from" => DateTime.to_iso8601(first),
+      "to" => last |> DateTime.add(1, :microsecond) |> DateTime.to_iso8601()
+    })
+    |> Jason.encode!()
   end
 
   # Changes a catalog entry without the actions, which do not allow every change.

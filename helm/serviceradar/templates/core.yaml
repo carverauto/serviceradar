@@ -540,6 +540,26 @@ spec:
           value: {{ .maxBytes | quote }}
         - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS
           value: {{ .replicas | quote }}
+        {{- $maxAgeValue := $.Values.cameraRecordingEvents.maxAge }}
+        {{- if not (kindIs "invalid" $maxAgeValue) }}
+        {{- /* Core reads whole seconds, or days with a d suffix. A number from a
+             values file arrives as a float, so render a whole one as an integer
+             and leave a fractional one for the format check to refuse. */}}
+        {{- $wholeFloat := and (kindIs "float64" $maxAgeValue) (eq $maxAgeValue (float64 (int64 $maxAgeValue))) }}
+        {{- $maxAge := ternary (int64 $maxAgeValue) $maxAgeValue $wholeFloat | toString }}
+        {{- if not (regexMatch "^[1-9][0-9]{0,9}d?$" $maxAge) }}
+        {{- fail "cameraRecordingEvents.maxAge must be whole seconds or days with a d suffix, such as 45d" }}
+        {{- end }}
+        {{- $maxAgeSeconds := ternary (mul (int64 (trimSuffix "d" $maxAge)) 86400) (int64 $maxAge) (hasSuffix "d" $maxAge) }}
+        {{- if lt $maxAgeSeconds 120 }}
+        {{- fail "cameraRecordingEvents.maxAge must be at least 120 seconds, the stream's duplicate window" }}
+        {{- end }}
+        {{- if gt $maxAgeSeconds 9223372036 }}
+        {{- fail "cameraRecordingEvents.maxAge must be at most 9223372036 seconds (106751d), the longest age JetStream holds" }}
+        {{- end }}
+        - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE
+          value: {{ $maxAge | quote }}
+        {{- end }}
         {{- end }}
         {{- range $id := list "metrics" "k8s_inventory" "analytics_predictions" "mtr_results" "scan_results" "trivy_reports" }}
         {{- $js := index $coreJs $id }}
@@ -986,7 +1006,8 @@ spec:
         {{- $recordingEnv := list
           "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED"
           "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES"
-          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS" }}
+          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS"
+          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE" }}
         {{- with $coreVals.extraEnv }}
         {{- range $name, $value := . }}
         {{- if not (has $name $recordingEnv) }}

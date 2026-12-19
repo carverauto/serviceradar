@@ -222,14 +222,16 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
     assert Enum.sort(Map.keys(session)) == [:expires_at, :fingerprint]
   end
 
-  test "managed wildcard grants protect live recordings and pull deliveries" do
+  test "managed wildcard grants protect live recordings, pull deliveries and replay requests" do
     Application.put_env(:serviceradar, :nats_account_name, "EDGE")
     inbox = "_INBOX.serviceradar-integrity-forwarder.>"
+    replay = "camera.rpc.recording.replay.v1"
 
     for {pattern, expected} <- [
-          {">", ["camera.recording.>", inbox]},
+          {">", ["camera.recording.>", inbox, replay]},
           {"_INBOX.>", ["camera.recording.>", inbox]},
-          {"*.recording.*.v1", ["camera.recording.>"]}
+          {"*.recording.*.v1", ["camera.recording.>"]},
+          {"camera.rpc.>", [replay]}
         ] do
       allowed = authorize_request("EDGE", subscription: pattern)
       user = verify_response(allowed.claims["nats"]["jwt"], allowed.issuer_nkey)
@@ -276,6 +278,23 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
       )
 
     assert may_publish?(verify_response(core.claims["nats"]["jwt"], core.issuer_nkey), event)
+  end
+
+  test "managed publish grants that reach the replay subject cannot request replays" do
+    Application.put_env(:serviceradar, :nats_account_name, "EDGE")
+    replay = "camera.rpc.recording.replay.v1"
+
+    for {pattern, expected} <- [
+          {">", ["camera.recording.>", replay]},
+          {"camera.rpc.>", [replay]},
+          {"camera.*.recording.replay.*", ["camera.recording.>", replay]},
+          {"camera.recording.>", ["camera.recording.>"]},
+          {"metrics.example.>", []}
+        ] do
+      allowed = authorize_request("EDGE", permissions: %{publish: [pattern], subscribe: []})
+      user = verify_response(allowed.claims["nats"]["jwt"], allowed.issuer_nkey)
+      assert user["nats"]["pub"] == %{"allow" => [pattern], "deny" => expected}
+    end
   end
 
   test "grant names match the Go local-leaf callout golden vectors" do

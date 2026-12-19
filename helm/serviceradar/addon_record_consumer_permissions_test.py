@@ -70,9 +70,14 @@ class ConsumerEntryTest(unittest.TestCase):
                 covers(pattern, "camera.recording.blocks.v1")
                 for pattern in collector["subscribe"]["deny"]
             ))
+            core = chart_subject("serviceradar-core")
+            replay = "camera.rpc.recording.replay.v1"
             for subject, user in users.items():
                 self.assertEqual(subject == identity, may(user, "subscribe", inbox), subject)
                 self.assertFalse(may(user, "subscribe", "camera.recording.blocks.v1"), subject)
+                # Only core answers replay requests, and only the reader sends them.
+                self.assertEqual(subject == core, may(user, "subscribe", replay), subject)
+                self.assertEqual(subject == identity, may(user, "publish", replay), subject)
             for verb in ("INFO", "MSG.GET"):
                 self.assertTrue(may_publish(reader, f"$JS.API.STREAM.{verb}.CAMERA_RECORDING_EVENTS"))
                 self.assertEqual(enrolled, may_publish(reader, f"$JS.API.STREAM.{verb}.VANTAGE_STREAM_METADATA"))

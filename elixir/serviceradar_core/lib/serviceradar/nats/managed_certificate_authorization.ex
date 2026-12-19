@@ -331,10 +331,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
           {:deny, "static identity grants unavailable"}
 
         static_permissions ->
-          permissions =
-            static_permissions ||
-              stored |> restrict_recording_reads() |> restrict_recording_publishes()
-
+          permissions = static_permissions || restrict_recording_access(stored)
           {:allow, Map.put(permissions, :expires_at, Token.grant_expiry(not_after))}
       end
     else
@@ -344,40 +341,38 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
 
   # Admission and the active-session scan both call decision/3. Changing the
   # effective deny list changes the grant digest and forces stale grants to refresh.
-  defp restrict_recording_reads(permissions) do
+  # Only the forwarder requests recording event replay and only core answers it:
+  # a managed publisher could enqueue replays, and a managed subscriber could
+  # answer one with a forged reply.
+  defp restrict_recording_access(permissions) do
     recordings = "camera.recording.>"
     forwarder_inbox = "_INBOX.serviceradar-integrity-forwarder.>"
+    replay = ServiceRadar.Camera.RecordingEventReplay.subject()
 
-    excluded =
-      Enum.filter([recordings, forwarder_inbox], fn subject ->
-        Enum.any?(
-          permissions.subscribe,
-          &Config.nats_filters_intersect?(&1, subject)
-        )
-      end)
+    subscribe_excluded =
+      intersecting(permissions.subscribe, [recordings, forwarder_inbox, replay])
 
     # Pull deliveries can carry the original subject to an inbox subscriber.
-    excluded = if excluded == [forwarder_inbox], do: [recordings, forwarder_inbox], else: excluded
+    subscribe_excluded =
+      if forwarder_inbox in subscribe_excluded and recordings not in subscribe_excluded,
+        do: [recordings | subscribe_excluded],
+        else: subscribe_excluded
 
-    case excluded do
-      [] -> permissions
-      _ -> Map.update(permissions, :subscribe_deny, excluded, &Enum.uniq(&1 ++ excluded))
-    end
+    permissions
+    |> add_deny(:subscribe_deny, subscribe_excluded)
+    |> add_deny(:publish_deny, intersecting(permissions.publish, [recordings, replay]))
   end
 
-  # Only core relays recording catalog events (`Camera.RecordingEventRelay`),
-  # under its static grant. A downstream receipt consumer records every event
-  # in CAMERA_RECORDING_EVENTS permanently, so a stored grant whose publish allow
-  # reaches the namespace, such as an edge leaf's ">", is denied all of it.
-  defp restrict_recording_publishes(permissions) do
-    recordings = "camera.recording.>"
-
-    if Enum.any?(permissions.publish, &Config.nats_filters_intersect?(&1, recordings)) do
-      Map.update(permissions, :publish_deny, [recordings], &Enum.uniq(&1 ++ [recordings]))
-    else
-      permissions
-    end
+  defp intersecting(allow, subjects) do
+    Enum.filter(subjects, fn subject ->
+      Enum.any?(allow, &Config.nats_filters_intersect?(&1, subject))
+    end)
   end
+
+  defp add_deny(permissions, _key, []), do: permissions
+
+  defp add_deny(permissions, key, excluded),
+    do: Map.update(permissions, key, excluded, &Enum.uniq(&1 ++ excluded))
 
   defp callout_static(%{static_users_loaded: true} = state, request) do
     &static_grant(state.static_users, state.snapshot, &1, {:der, request.certificate_der})
