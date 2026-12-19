@@ -151,8 +151,7 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
   def handle_info(_message, state), do: {:noreply, state}
 
   @doc """
-  Answers one replay request body with the reply map: `queued` and
-  `next_cursor`, or an `error` code.
+  Returns `request_id`, `queued` and `next_cursor` on success or an `error` code.
   """
   @spec replay(binary()) :: map()
   def replay(body) do

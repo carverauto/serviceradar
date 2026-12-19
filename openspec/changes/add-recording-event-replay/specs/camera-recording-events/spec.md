@@ -5,7 +5,7 @@ Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` with a `max_age` read 
 
 #### Scenario: Default retention
 - **WHEN** Core starts with no retention configured
-- **THEN** the stream keeps events for 30 days
+- **THEN** Core sets the stream's `max_age` to 30 days and enforces the configured byte limit
 
 #### Scenario: Longer retention on an existing stream
 - **GIVEN** the stream exists with a seven-day `max_age` and stored events
@@ -24,7 +24,7 @@ Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing
 - **WHEN** the consumer requests a replay from the earliest catalog time that may be affected, or from the start of retained catalog history when it has no reliable lower bound, up to the time the most recent gap was detected plus a margin larger than any recorder clock offset (a future `to` is accepted), in spans of at most 90 days, and follows `next_cursor` until it is null while consuming the stream, requesting each page only after durably handling as many distinct (`catalog_entry_id`, `event_type`) pairs carrying that page's `replay_request_id` as the reply reported queued, counting each pair once even when redelivered or already applied, with a new `request_id` for every request including retries, while processing every delivery, including those of earlier or timed-out requests, with durable deduplication by (`catalog_entry_id`, `event_type`) and never discarding one for carrying another request ID
 - **AND** when recovery starts it records the original gap as an outstanding obligation that only the replay discharges, and moves its recovery cursor, the earliest sequence whose processing is not durably complete including deliveries it holds unacknowledged, to the stream's first retained sequence, after which the cursor advances as processing completes
 - **AND** while waiting for a page it checks whether the stream's first sequence passed the current recovery cursor, adding newly discarded unprocessed events to the obligation, moving the cursor again, moving the window's upper bound to the current time plus the margin and restarting the affected window at once, and not when the stream discarded events whose processing was durably complete
-- **THEN** every sealed, non-quarantined entry in the window is queued again with the payload the trigger builds and `"replay": true`
+- **THEN** each entry eligible for the requested event type in the window is queued again with the payload the trigger builds and `"replay": true`
 - **AND** the events are published on `camera.recording.blocks.v1` with new message IDs
 - **AND** after the last page of the span that reaches the latest upper bound, set by the most recent gap, the consumer rechecks the stream's first sequence, and recovery is complete and the obligation discharged only when it has not passed the current recovery cursor
 

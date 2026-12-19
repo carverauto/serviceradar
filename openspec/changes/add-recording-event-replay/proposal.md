@@ -39,7 +39,8 @@ delivered again, never silently lost.
   `max_age`.
 - Affected code: `ServiceRadar.Camera.RecordingEventRelay`, the new
   `ServiceRadar.Camera.RecordingEventReplay`, a migration that adds the payload
-  function and rewrites the catalog trigger to call it, both `runtime.exs`
+  function and rewrites the catalog trigger to call it, a separate migration
+  that builds the archive replay index concurrently, both `runtime.exs`
   files, `ServiceRadar.NATS.ManagedCertificateAuthorization`, and the chart's
   core environment and NATS static users.
-- Consumers see an additive `replay` field on replayed events only.
+- Consumers see the additive `replay` and `replay_request_id` fields on replayed events only.

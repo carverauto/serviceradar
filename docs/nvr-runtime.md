@@ -827,7 +827,7 @@ and [StatefulSet storage semantics](https://kubernetes.io/docs/concepts/workload
 ## Recording block events
 
 In Helm, `cameraRecordingEvents.enabled` defaults to `nvr.enabled`. Apply the
-database migration before starting core. The core coordinator enables capture
+database migrations before starting core. The core coordinator enables capture
 independently of EventWriter. Enabling capture records new catalog and archive
 transitions without replaying earlier ones; a consumer can request earlier
 ones with a [replay request](#replaying-recording-block-events). Disabling capture pauses delivery
@@ -856,9 +856,10 @@ The publisher truncates `camera_name` and
 Media content, object keys and storage credentials stay out of the event.
 
 - `block.cataloged` uses the block seal time as `occurred_at`.
-- `block.archive_verified` uses the archive transition time as `occurred_at`
+- `block.archive_verified` normally uses the archive transition time as `occurred_at`
   and adds `verified_at` and `receipt_sha256`. A null digest means there was
-  no matching receipt for that block and archive binding.
+  no matching receipt for that block and archive binding. See the
+  [replay rules](#replaying-recording-block-events) for historical verification times.
 
 The migration fills missing `run_id` values from `clock_epoch` for
 non-quarantined blocks of any age. If capture is enabled during repair,
@@ -879,8 +880,9 @@ the oldest events once it reaches `cameraRecordingEvents.maxBytes`, whichever
 comes first. Set `cameraRecordingEvents.maxAge` in Helm, or
 `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE` outside Helm, to whole seconds
 or to days with a `d` suffix (`45d`). The value must be at least 120 seconds,
-the stream's duplicate window, and at most 9223372036 seconds (`106751d`), the
-longest age JetStream holds; Core refuses to boot with anything else. Core
+the stream's duplicate window. The maximum is 9223372036 seconds or, in
+whole days, `106751d`. A blank environment variable selects the default.
+Invalid values prevent Core from starting. Core
 applies a changed retention to the existing stream in place when it starts.
 Raising the retention keeps every stored event. Lowering it makes events older
 than the new retention eligible for immediate discard, so a consumer that has
@@ -995,7 +997,7 @@ after their processing is durably complete are not a gap. Errors are `{"error": 
 | `window_too_large` | Split the window into spans of at most 90 days. |
 | `busy` | The outbox already holds 500 or more events. Retry after the relay drains them, for example after a few seconds. |
 | `recording_events_disabled` | Core serves the subject but capture is paused in the database. Nothing was queued. |
-| `unavailable` | The database could not be read. Retry later. |
+| `unavailable` | The database query or outbox insert failed. Retry later. |
 
 Core handles one request at a time, and `busy` keeps replays from holding back
 live events. Queued events go through the outbox and the relay like live
@@ -1003,10 +1005,10 @@ events and arrive on `camera.recording.blocks.v1`, in stream order, mixed with
 live events. Each replayed payload is built by the same database function as
 the live event, from the entry's current catalog values, and adds
 `"replay": true` with the request's `replay_request_id`; live events omit
-both fields. Only sealed, non-quarantined
-entries are replayed. `block.archive_verified` is replayed for entries whose
+both fields. Replay requires a sealed, non-quarantined catalog entry
+attached to a recording block. `block.archive_verified` is replayed for entries whose
 archive copy is verified, and for entries in any other archive state (deleted,
-missing, re-archiving or failed, for example) whose archive receipt is still
+missing, re-archiving or failed, for example) whose matching archive receipt is still
 on record, proving the copy was verified once; for those both `occurred_at`
 and `verified_at` are the receipt's verification time. An entry that is not
 verified and has no receipt on record cannot be reconstructed, and replay
