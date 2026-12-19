@@ -175,6 +175,8 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
         {:error, code} -> Repo.rollback(code)
       end
     end)
+  rescue
+    _error in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
   end
 
   defp decode(body) do
