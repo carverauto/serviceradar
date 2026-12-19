@@ -19,6 +19,10 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   the static list has been read once, an infrastructure certificate is refused
   rather than granted the stored permissions the list replaces.
 
+  A stored grant whose publish allow reaches `camera.recording.>` is denied
+  that namespace, and one whose subscribe allow reaches it is denied recording
+  reads. Only core's static grant publishes recording catalog events.
+
   Every grant names the permissions it carries (`Token.grant_name/2`), and the
   broker reports that name for the session. The presented-certificate scan
   disconnects a session whose name differs from the grant its certificate would
@@ -41,6 +45,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   alias ServiceRadar.Edge.ComponentCertificateAuthority, as: Authority
   alias ServiceRadar.Edge.ManagedCertificateLifecycle
   alias ServiceRadar.Edge.ManagedComponent
+  alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.NATS.CertificateAuthorizationToken, as: Token
   alias ServiceRadar.NATS.ManagedCertificateConfiguration, as: Configuration
   alias ServiceRadar.NATS.StaticIdentityGrants
@@ -326,7 +331,10 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
           {:deny, "static identity grants unavailable"}
 
         static_permissions ->
-          permissions = static_permissions || restrict_recording_reads(stored)
+          permissions =
+            static_permissions ||
+              stored |> restrict_recording_reads() |> restrict_recording_publishes()
+
           {:allow, Map.put(permissions, :expires_at, Token.grant_expiry(not_after))}
       end
     else
@@ -344,7 +352,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
       Enum.filter([recordings, forwarder_inbox], fn subject ->
         Enum.any?(
           permissions.subscribe,
-          &ServiceRadar.EventWriter.Config.nats_filters_intersect?(&1, subject)
+          &Config.nats_filters_intersect?(&1, subject)
         )
       end)
 
@@ -354,6 +362,20 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
     case excluded do
       [] -> permissions
       _ -> Map.update(permissions, :subscribe_deny, excluded, &Enum.uniq(&1 ++ excluded))
+    end
+  end
+
+  # Only core relays recording catalog events (`Camera.RecordingEventRelay`),
+  # under its static grant. A downstream consumer records every event in
+  # CAMERA_RECORDING_EVENTS permanently, so a stored grant whose publish allow
+  # reaches the namespace, such as an edge leaf's ">", is denied all of it.
+  defp restrict_recording_publishes(permissions) do
+    recordings = "camera.recording.>"
+
+    if Enum.any?(permissions.publish, &Config.nats_filters_intersect?(&1, recordings)) do
+      Map.update(permissions, :publish_deny, [recordings], &Enum.uniq(&1 ++ [recordings]))
+    else
+      permissions
     end
   end
 

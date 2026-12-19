@@ -885,7 +885,11 @@ consumer. Configure the reader to receive replies under
 `_INBOX.serviceradar-integrity-forwarder.>`. Built-in and managed wildcard
 subscribers are excluded from recording traffic that their subscriptions
 would otherwise reach, including deliveries to the forwarder inbox. These
-subscription restrictions remain in force while capture is paused. Access to
+subscription restrictions remain in force while capture is paused. Only core
+may publish under `camera.recording.>`: every other built-in identity and every
+managed certificate grant, including an edge site's leaf, whose publish
+permissions would reach that namespace is denied it, so an edge site cannot
+inject catalog events that a receipt consumer would record. Access to
 Vantage stream metadata requires separate enrollment under `addonRecords.consumers`.
 
 ## Signed receipt status on the recording timeline

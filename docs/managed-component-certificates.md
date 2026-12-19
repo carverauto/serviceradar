@@ -193,6 +193,13 @@ adopted infrastructure certificates are refused (`static identity grants
 unavailable`) rather than granted their stored grant, and no session is
 disconnected for its grant; host-enrolled components are unaffected.
 
+Core alone publishes recording catalog events, under its static grant. A
+stored grant whose publish permissions reach `camera.recording.>`, such as a
+managed leaf's `>`, is granted with that namespace added to its publish deny
+list; a stored grant whose subscribe permissions reach it is denied recording
+reads the same way. The change alters the grant name, so the hub scan
+reconnects each affected session once after an upgrade.
+
 When core and the chart's NATS are enabled, Helm mounts the public certificate
 inventory on core and sets the three paths below. Core can adopt eligible
 certificates even with broker authorization callout disabled. On a non-hosted

@@ -184,6 +184,27 @@ class NormalizedLogSubjectTest(unittest.TestCase):
                 self.assertTrue(may_publish(users[name], subject))
 
 
+class RecordingEventPublisherTest(unittest.TestCase):
+    """Core relays recording catalog events and a downstream receipt consumer
+    records each one, so no other identity, open ones included, may publish
+    anywhere under camera.recording."""
+
+    def test_only_core_may_publish_recording_catalog_events(self):
+        renderings = dict(RENDERINGS, **{"recording events enabled": {"cameraRecordingEvents.enabled": True}})
+        for rendering, values in renderings.items():
+            enabled = values.get("cameraRecordingEvents.enabled", False)
+            users = render_static_users(values)
+            for subject, expected in (
+                ("camera.recording.blocks.v1", ["CN=serviceradar-core"] if enabled else []),
+                ("camera.recording.synthetic.v2", []),
+            ):
+                with self.subTest(rendering=rendering, subject=subject):
+                    publishers = sorted(
+                        user["user"].split(",")[0] for user in users if may_publish(user, subject)
+                    )
+                    self.assertEqual(publishers, expected)
+
+
 class RumBeaconAndPolicyPermissionsTest(unittest.TestCase):
     def test_rum_collectors_and_core_hold_expected_rum_permissions(self):
         users = {user["user"].split(",")[0]: user for user in render_static_users()}

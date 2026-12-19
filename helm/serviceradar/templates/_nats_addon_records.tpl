@@ -14,6 +14,10 @@ edge leaf credentials, which core mints, are outside it.
   * Recording events and the recording reader's inbox are excluded from
     wildcard built-in subscriptions, even when publication is paused.
 
+  * Only core publishes recording catalog events (camera.recording.>). Every
+    other built-in identity whose publish allow patterns reach the namespace,
+    the operator tools pod and the legacy certificate included, is denied it.
+
   * The guard keeps built-in identities from operating on ADDON_RECORDS and
     ADDON_RETURNS through the JetStream API (creating, deleting, pulling from
     or acking consumers, purging, reading stored messages, managing either
@@ -125,6 +129,15 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
       {{- $_ := set $sub "deny" (uniq (concat (default (list) $sub.deny) (list $recordings $forwarderInbox))) -}}
     {{- else if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $recordings) -}}
       {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $recordings)) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- /* Only core publishes recording catalog events, and a downstream
+         receipt consumer records each one permanently. */ -}}
+  {{- if ne $user.user (printf "CN=serviceradar-core%s" $suffix) -}}
+    {{- range $allow := default (list) (default (dict) $user.publish).allow -}}
+      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $recordings) -}}
+        {{- $_ := set $user.publish "deny" (uniq (append (default (list) $user.publish.deny) $recordings)) -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
   {{- if not (has $user.user $unguarded) -}}
