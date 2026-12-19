@@ -16,11 +16,12 @@ for `block.archive_verified`, capture enabled). An entry in any other archive
 state still yields `block.archive_verified` when its archive receipt remains,
 proving the copy was verified once, timed by the receipt's `verified_at`,
 since `archive_state_at` then records a later transition; without a receipt
-the event cannot be rebuilt. The
-catalog trigger keeps only the transition rules and calls the function, and
-only on the transition to verified, so live payloads are unchanged. Replay calls the same function,
-so a replayed event cannot drift from a live one. Replayed payloads reflect the
-entry's current catalog values.
+the event cannot be rebuilt.
+
+The catalog trigger calls the function for `block.cataloged` on insertion
+or initial block attachment. It requests `block.archive_verified` only on
+insertion in the verified state or a transition to that state. Replay uses
+the same function with the entry's current catalog values.
 
 ### D3. Subject outside the stream's namespace
 `CAMERA_RECORDING_EVENTS` captures `camera.recording.>`. A request published

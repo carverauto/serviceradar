@@ -997,7 +997,7 @@ after their processing is durably complete are not a gap. Errors are `{"error": 
 | `window_too_large` | Split the window into spans of at most 90 days. |
 | `busy` | The outbox already holds 500 or more events. Retry after the relay drains them, for example after a few seconds. |
 | `recording_events_disabled` | Core serves the subject but capture is paused in the database. Nothing was queued. |
-| `unavailable` | The database query or outbox insert failed. Retry later. |
+| `unavailable` | Core could not confirm the replay transaction. Retry the same page with a new `request_id` and process deliveries from either attempt. |
 
 Core handles one request at a time, and `busy` keeps replays from holding back
 live events. Queued events go through the outbox and the relay like live
