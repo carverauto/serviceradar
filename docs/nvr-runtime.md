@@ -949,7 +949,10 @@ responder the request gets the NATS "no responders" status. In Helm only
   the same `event_type`, `from` and `to`.
 
 A successful reply is `{"queued": 120, "next_cursor": "..."}`. Repeat the
-request with `next_cursor` until it is null. Errors are `{"error": "<code>"}`:
+request with `next_cursor` until it is null, keeping the consumer reading the
+stream throughout: request the next page only after the consumer has processed
+the events the previous page queued, because the stream discards the oldest
+events once it is full, replayed ones included. Errors are `{"error": "<code>"}`:
 
 | Code | Meaning |
 | --- | --- |
@@ -977,13 +980,22 @@ than the next sequence the consumer would read, the events in between are
 gone. Their catalog times are not bounded by the messages around the gap:
 stream order is publication order, so an entry sealed or archived earlier can
 be published after a later one (after an outbox backlog, or as a replay), and
-an empty stream has no remaining message at all. Replay each event type over
-a conservative window instead: from before the last event the consumer
-processed, by at least the longest outbox backlog it could have missed (or from
-the last time it knows it had every event), to the current time, split into
-spans of at most 90 days. Overlap with events already processed is harmless
-because the consumer deduplicates by `catalog_entry_id` and `event_type`. Then
-continue reading from the first sequence.
+an empty stream has no remaining message at all. A lost event can describe an
+entry of any age: the `run_id` repair above and earlier replays queue events
+for entries sealed or archived long before. Replay each event type over a
+conservative window instead: from the earliest catalog time that may be
+affected, counting historical repairs and earlier replays published during the
+gap, or from the start of the retained catalog history when there is no
+reliable lower bound, to the current time, split into spans of at most 90
+days. Overlap with events already processed is harmless because the consumer
+deduplicates by `catalog_entry_id` and `event_type`.
+
+Keep reading from the stream's first sequence while the replay runs, and pace
+the requests against consumption as described above. When the last span is
+done, check `STREAM.INFO` again: if the first sequence has passed the
+consumer's position during recovery, events were discarded again, and the
+replay must be repeated for the affected window before recovery counts as
+complete.
 
 ## Signed receipt status on the recording timeline
 

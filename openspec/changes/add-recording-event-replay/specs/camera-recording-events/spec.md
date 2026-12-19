@@ -21,9 +21,10 @@ Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing
 
 #### Scenario: Consumer recovers discarded events
 - **GIVEN** the stream discarded events the consumer had not processed
-- **WHEN** the consumer requests a replay for the window it lost and follows `next_cursor` until it is null
+- **WHEN** the consumer requests a replay from the earliest catalog time that may be affected, or from the start of retained catalog history when it has no reliable lower bound, in spans of at most 90 days, and follows `next_cursor` until it is null while consuming the stream, requesting each page only after consuming the previous one
 - **THEN** every sealed, non-quarantined entry in the window is queued again with the payload the trigger builds and `"replay": true`
 - **AND** the events are published on `camera.recording.blocks.v1` with new message IDs
+- **AND** the consumer rechecks the stream's first sequence after the last page and replays again if events were discarded during recovery
 
 #### Scenario: Repeated replay
 - **WHEN** the same replay request is sent twice
