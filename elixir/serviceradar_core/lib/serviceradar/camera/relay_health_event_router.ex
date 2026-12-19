@@ -20,7 +20,6 @@ defmodule ServiceRadar.Camera.RelayHealthEventRouter do
   @default_category_uid 1
   @default_activity_id 1
   @default_type_uid 100_801
-  @default_status_id 1
 
   @spec session_failure_log_name() :: String.t()
   def session_failure_log_name, do: @session_failure_log_name
@@ -88,6 +87,7 @@ defmodule ServiceRadar.Camera.RelayHealthEventRouter do
     {severity_id, severity, log_level} = severity_for_kind(kind)
     metadata = event_metadata(kind, context)
     status_detail = status_detail(kind, metadata)
+    {status_id, status} = event_status(kind)
 
     %{
       time: DateTime.truncate(DateTime.utc_now(), :microsecond),
@@ -99,8 +99,8 @@ defmodule ServiceRadar.Camera.RelayHealthEventRouter do
       severity_id: severity_id,
       severity: severity,
       message: event_message(kind, metadata),
-      status_id: @default_status_id,
-      status: status_name(kind),
+      status_id: status_id,
+      status: status,
       status_code: status_code(kind),
       status_detail: status_detail,
       metadata: metadata,
@@ -217,8 +217,8 @@ defmodule ServiceRadar.Camera.RelayHealthEventRouter do
   defp log_name(:gateway_saturation_denial), do: @gateway_saturation_log_name
   defp log_name(:viewer_idle_termination), do: @viewer_idle_log_name
 
-  defp status_name(:viewer_idle_termination), do: "Success"
-  defp status_name(_kind), do: "Failure"
+  defp event_status(:viewer_idle_termination), do: {1, "Success"}
+  defp event_status(_kind), do: {2, "Failure"}
 
   defp status_code(:session_failure), do: "camera_relay_session_failed"
   defp status_code(:gateway_saturation_denial), do: "camera_relay_gateway_saturation_denied"
