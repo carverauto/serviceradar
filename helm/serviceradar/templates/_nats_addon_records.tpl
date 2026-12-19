@@ -25,8 +25,8 @@ edge leaf credentials, which core mints, are outside it.
     allow patterns, literal or wildcard, intersects a guarded subject is
     denied all of them; one that cannot reach them keeps its permissions
     unchanged. Core, the operator tools pod and the legacy organization-wide
-    O=ServiceRadar certificate stay unrestricted by design, as they are for
-    every other subject. The guard does not hide records from ServiceRadar's
+    O=ServiceRadar certificate are exempt from this add-on stream guard.
+    The guard does not hide records from ServiceRadar's
     own services that already observe broad subject spaces (the gateway's ">"
     subscription, "_INBOX.>" subscribers) or that may manage other streams.
   * A consumer entry names a client certificate CN (`identity`), rendered with
