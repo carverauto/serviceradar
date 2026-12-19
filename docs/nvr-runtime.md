@@ -920,12 +920,14 @@ edge leaves, the operator tools pod and the legacy `O=ServiceRadar` certificate
 from directly publishing false catalog events that
 a downstream receipt consumer would record permanently.
 
-JetStream requests on `CAMERA_RECORDING_EVENTS` (stream info, update, purge
-and delete, message get and delete, direct get, consumer management and pulls,
-and acknowledgements) are limited the same way. Only core, the operator tools
-pod for stream maintenance, and the forwarder's scoped grant can send them; a
-managed grant or another built-in identity whose publish permissions would
-reach them is denied them.
+Core and the operator tools pod retain JetStream maintenance access to
+`CAMERA_RECORDING_EVENTS`. The forwarder has only the reader permissions
+described above, including creating and inspecting pull consumers. The chart
+and managed certificate authorizer block other identities, including the
+legacy `O=ServiceRadar` certificate and managed leaves, from managing this
+stream, reading or deleting messages, operating consumers or acknowledging
+deliveries through JetStream. These restrictions cover requests targeting
+this stream. They do not limit sources, mirrors or RePublish on other streams.
 
 ### Replaying recording block events
 

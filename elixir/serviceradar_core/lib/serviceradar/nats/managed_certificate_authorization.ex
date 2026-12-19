@@ -61,10 +61,8 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   @grant_retry_ms 300_000
   @subject "$SYS.REQ.USER.AUTH"
 
-  # JetStream requests on CAMERA_RECORDING_EVENTS: stream info, update, purge,
-  # delete and message get/delete, direct get, consumer management and pulls,
-  # and acknowledgements in both ack subject forms. Only core and the recording
-  # reader use them, under static grants.
+  # Match the recording stream guard in _nats_addon_records.tpl. The hub
+  # checks inbound leaf requests against the grant, including both ACK forms.
   @recording_stream_api [
     "$JS.API.STREAM.*.CAMERA_RECORDING_EVENTS",
     "$JS.API.STREAM.*.*.CAMERA_RECORDING_EVENTS",
