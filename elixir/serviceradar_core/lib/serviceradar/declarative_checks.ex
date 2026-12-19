@@ -129,15 +129,17 @@ defmodule ServiceRadar.DeclarativeChecks do
     normalized_attrs = coerce_check_attrs(check_attrs, @create_key_map)
     ctx = build_changeset_context(opts, false)
 
-    run_in_tx(fn ->
-      with {:ok, created} <-
-             DeclarativeCheck
-             |> Ash.Changeset.for_create(:create, normalized_attrs, actor: actor, context: ctx)
-             |> Ash.create(actor: actor),
-           {:ok, _bound} <- maybe_upsert_bindings(created, bindings, opts) do
-        {:ok, created}
-      end
-    end)
+    notify_after_commit(
+      run_in_tx(fn ->
+        with {:ok, created, notifications} <-
+               DeclarativeCheck
+               |> Ash.Changeset.for_create(:create, normalized_attrs, actor: actor, context: ctx)
+               |> Ash.create(actor: actor, return_notifications?: true),
+             {:ok, _bound} <- maybe_upsert_bindings(created, bindings, opts) do
+          {:ok, {created, notifications}}
+        end
+      end)
+    )
   end
 
   @doc """
@@ -157,22 +159,26 @@ defmodule ServiceRadar.DeclarativeChecks do
     ctx = build_changeset_context(opts, confirm_detach?)
 
     with {:ok, %DeclarativeCheck{} = existing} <- resolve_check(slug_or_check, opts) do
-      run_in_tx(fn ->
-        changeset =
-          existing
-          |> Ash.Changeset.for_update(:update, normalized_attrs, actor: actor, context: ctx)
-          |> Ash.Changeset.set_argument(:confirm_detach, confirm_detach?)
+      # `confirm_detach` is an action argument, so it goes in with the params: setting it on
+      # the changeset after `for_update/4` has validated it is refused, and every update failed.
+      params = Map.put(normalized_attrs, :confirm_detach, confirm_detach?)
 
-        case Ash.update(changeset, actor: actor) do
-          {:ok, updated} ->
-            with {:ok, _bound} <- maybe_upsert_bindings(updated, bindings, opts) do
-              {:ok, updated}
-            end
+      notify_after_commit(
+        run_in_tx(fn ->
+          changeset =
+            Ash.Changeset.for_update(existing, :update, params, actor: actor, context: ctx)
 
-          {:error, err} ->
-            {:error, normalize_update_error(err)}
-        end
-      end)
+          case Ash.update(changeset, actor: actor, return_notifications?: true) do
+            {:ok, updated, notifications} ->
+              with {:ok, _bound} <- maybe_upsert_bindings(updated, bindings, opts) do
+                {:ok, {updated, notifications}}
+              end
+
+            {:error, err} ->
+              {:error, normalize_update_error(err)}
+          end
+        end)
+      )
     end
   end
 
@@ -494,6 +500,16 @@ defmodule ServiceRadar.DeclarativeChecks do
       err
     end
   end
+
+  # Notifications raised inside `run_in_tx/1` are not sent by Ash: the transaction is ours, not
+  # Ash's. Without this, `ScheduleNotifier` never ran for a created or updated check, so it got
+  # no schedule refresh and no `StatefulAlertRule` (carverauto/serviceradar#7521).
+  defp notify_after_commit({:ok, {record, notifications}}) do
+    Ash.Notifier.notify(notifications)
+    {:ok, record}
+  end
+
+  defp notify_after_commit({:error, _} = error), do: error
 
   defp run_in_tx(fun) when is_function(fun, 0) do
     if is_pid(Process.whereis(Repo)) do
