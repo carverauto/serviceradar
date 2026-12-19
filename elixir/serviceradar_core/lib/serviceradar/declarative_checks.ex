@@ -47,7 +47,10 @@ defmodule ServiceRadar.DeclarativeChecks do
     "parameter_overrides" => :parameter_overrides
   }
 
-  @update_key_map Map.delete(@create_key_map, "slug")
+  # The update action accepts neither: the slug names the check, and `schema_version` is fixed
+  # at 1. A full document sent back on update carries both, and passing them on failed with
+  # `NoSuchInput`.
+  @update_key_map Map.drop(@create_key_map, ["slug", "schema_version"])
 
   @doc """
   Lists `DeclarativeCheck` definitions ordered by `slug`, optionally filtered by
