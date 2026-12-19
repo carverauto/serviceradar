@@ -54,8 +54,9 @@ redelivered or already applied pair once, even while events from an earlier
 attempt still arrive. Those earlier events are processed with the same durable
 deduplication, never dropped for their request ID, since a timed-out request
 may have committed. Because recorders stamp `archived_at` with their own
-clock, a recovery window extends past the time recovery starts by a margin
-larger than any recorder clock offset.
+clock, a recovery window extends past the time the most recent gap was
+detected by a margin larger than any recorder clock offset; each new gap moves
+that bound, and recovery completes only once coverage reaches the latest one.
 Consumers already deduplicate across restarts by `catalog_entry_id` and
 `event_type`.
 

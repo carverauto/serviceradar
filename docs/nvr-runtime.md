@@ -984,7 +984,8 @@ must not hold the cursor back. From then on the cursor advances as processing
 completes, always naming the current earliest unfinished sequence. While
 waiting for a page, keep checking: if the first sequence passes the current
 recovery cursor, newly discarded events not yet processed were
-lost, so add them to the obligation, move the cursor the same way, and
+lost, so add them to the obligation, move the cursor the same way, move the
+required upper bound to the current time plus the margin described below, and
 restart the affected window from its start. Messages the stream discards
 after their processing is durably complete are not a gap. Errors are `{"error": "<code>"}`:
 
@@ -1027,8 +1028,9 @@ for entries sealed or archived long before. Replay each event type over a
 conservative window instead: from the earliest catalog time that may be
 affected, counting historical repairs and earlier replays published during the
 gap, or from the start of the retained catalog history when there is no
-reliable lower bound, up to the time recovery starts plus a margin larger
-than any recorder clock offset, for example one day, split into spans of at
+reliable lower bound, up to the required upper bound: the time the most
+recent gap was detected plus a margin larger than any recorder clock offset,
+for example one day, split into spans of at
 most 90 days. The margin matters because `archived_at` is stamped by the
 recorder's clock: an archive event from a recorder running ahead can carry an
 `archived_at` later than the consumer's current time, and a window ending at
@@ -1037,9 +1039,9 @@ deduplicates by `catalog_entry_id` and `event_type`.
 
 Keep reading from the stream's first sequence while the replay runs, pace the
 requests against consumption, and check for a gap while waiting for each page,
-as described above; on a new gap, restart the affected window at once. When
-the last span is done, covering the whole range up to the time recovery started
-plus the margin, check `STREAM.INFO` once more: recovery is complete, and the
+as described above; on a new gap, move the required upper bound and restart
+the affected window at once. When the last span is done, covering the whole
+range up to the latest required upper bound, check `STREAM.INFO` once more: recovery is complete, and the
 obligation is discharged, only if the first sequence has not passed the
 current recovery cursor. Ordinary discards of events already durably
 processed do not prevent completion.
