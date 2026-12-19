@@ -844,7 +844,10 @@ and `contiguous_with_previous`. Use `timeline_start_us`, `timeline_end_us`,
 
 `recorder_id` is the recorder claim ID. The payload includes `policy_mode`
 and a `codec` label of `h264` or `other`. Treat `clock_epoch` as opaque text.
-Missing `run_id` and `clock_epoch` values remain null. Values exceeding 128 bytes
+A sealed block always carries `run_id` and `clock_epoch`, and `run_id` is the
+run's clock epoch whether a recorder or the reconciler cataloged the block.
+Only a quarantined entry can lack them; missing values remain null. Values
+exceeding 128 bytes
 are sent as null with the corresponding `run_id_oversized` or
 `clock_epoch_oversized` flag set. The publisher truncates `camera_name` and
 `stream_name` to 80 characters and may clear both to fit the 4 KiB JSON limit.
