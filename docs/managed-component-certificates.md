@@ -193,8 +193,11 @@ adopted infrastructure certificates are refused (`static identity grants
 unavailable`) rather than granted their stored grant, and no session is
 disconnected for its grant; host-enrolled components are unaffected.
 
+The hub checks incoming leaf traffic against the leaf's grant, so a leaf
+with a wildcard publish grant (`>`) can reach the hub's JetStream API.
 The authorizer applies the [recording event restrictions](nvr-runtime.md#recording-block-events)
-when issuing a grant without rewriting stored permissions. If an upgrade
+at issuance, adding only the JetStream denies that overlap the stored publish
+allow list. Stored permissions remain unchanged. If an upgrade
 changes a grant's effective publish or subscribe permissions, its name changes
 and the hub scan forces the affected session to reconnect once.
 

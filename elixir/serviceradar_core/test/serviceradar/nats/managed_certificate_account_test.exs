@@ -13,6 +13,21 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
   alias ServiceRadar.NATS.ManagedCertificateConfiguration, as: Configuration
   alias ServiceRadar.NATS.StaticIdentityGrants
 
+  # The JetStream request patterns acting on CAMERA_RECORDING_EVENTS that a
+  # managed grant reaching them is denied.
+  @recording_stream_api [
+    "$JS.API.STREAM.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.STREAM.*.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.CAMERA_RECORDING_EVENTS.>",
+    "$JS.API.CONSUMER.*.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.*.CAMERA_RECORDING_EVENTS.>",
+    "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS",
+    "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS.>",
+    "$JS.ACK.CAMERA_RECORDING_EVENTS.>",
+    "$JS.ACK.*.*.CAMERA_RECORDING_EVENTS.>"
+  ]
+
   @builtin_subject [
     {{2, 5, 4, 6}, ~c"US"},
     {{2, 5, 4, 8}, {:utf8String, "EX"}},
@@ -285,7 +300,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
     replay = "camera.rpc.recording.replay.v1"
 
     for {pattern, expected} <- [
-          {">", ["camera.recording.>", replay]},
+          {">", ["camera.recording.>", replay | @recording_stream_api]},
           {"camera.rpc.>", [replay]},
           {"camera.*.recording.replay.*", ["camera.recording.>", replay]},
           {"camera.recording.>", ["camera.recording.>"]},
@@ -295,6 +310,63 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
       user = verify_response(allowed.claims["nats"]["jwt"], allowed.issuer_nkey)
       assert user["nats"]["pub"] == %{"allow" => [pattern], "deny" => expected}
     end
+  end
+
+  # A managed grant that reaches the hub's JetStream API could otherwise update,
+  # purge or delete CAMERA_RECORDING_EVENTS, read its events, or create, drain
+  # and acknowledge consumers on it. Subjects are the request forms of the
+  # pinned nats-server (`server/jetstream_api.go`).
+  test "managed grants cannot operate on the recording event stream through JetStream" do
+    Application.put_env(:serviceradar, :nats_account_name, "EDGE")
+    leaf = ManagedComponentNatsPermissions.for_component(%{component_type: "nats-leaf"})
+    js = %{publish: ["$JS.API.>", "$JS.ACK.>", "metrics.example.>"], subscribe: []}
+
+    stream_requests = [
+      "$JS.API.STREAM.UPDATE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.DELETE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.PURGE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.MSG.DELETE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS",
+      "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS.camera.recording.blocks.v1",
+      "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.probe.camera.recording.>",
+      "$JS.API.CONSUMER.DURABLE.CREATE.CAMERA_RECORDING_EVENTS.probe",
+      "$JS.API.CONSUMER.DELETE.CAMERA_RECORDING_EVENTS.example_reader",
+      "$JS.API.CONSUMER.MSG.NEXT.CAMERA_RECORDING_EVENTS.example_reader",
+      "$JS.ACK.CAMERA_RECORDING_EVENTS.example_reader.1.7.7.1700000000000000000.0"
+    ]
+
+    for {type, permissions} <- [{"nats-leaf", leaf}, {"agent", js}] do
+      granted = authorize_request("EDGE", component_type: type, permissions: permissions)
+      user = verify_response(granted.claims["nats"]["jwt"], granted.issuer_nkey)
+
+      for subject <- stream_requests,
+          do: refute(may_publish?(user, subject), "#{type} #{subject}")
+
+      for subject <- ["$JS.API.STREAM.INFO.events", "$JS.API.CONSUMER.CREATE.events"],
+          do: assert(may_publish?(user, subject), "#{type} #{subject}")
+    end
+
+    {:ok, static_users} =
+      StaticIdentityGrants.parse("""
+      - user: "CN=example-core,OU=Kubernetes,O=ExampleOrg,L=Example City,ST=EX,C=US"
+        publish:
+          allow: ["$JS.API.>", "$JS.ACK.>"]
+        subscribe:
+          allow: ["_INBOX.>"]
+      """)
+
+    core =
+      authorize_request("EDGE",
+        certificate: subject_certificate(@builtin_subject),
+        component_type: "core",
+        static_users: static_users
+      )
+
+    core_user = verify_response(core.claims["nats"]["jwt"], core.issuer_nkey)
+    for subject <- stream_requests, do: assert(may_publish?(core_user, subject), subject)
   end
 
   test "grant names match the Go local-leaf callout golden vectors" do
