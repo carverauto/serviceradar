@@ -828,9 +828,9 @@ and [StatefulSet storage semantics](https://kubernetes.io/docs/concepts/workload
 
 In Helm, `cameraRecordingEvents.enabled` defaults to `nvr.enabled`. Apply the
 database migration before starting core. The core coordinator enables capture
-independently of EventWriter. Capture applies to new catalog and archive
-transitions, with no backfill. Disabling capture pauses delivery and preserves
-queued rows. Outside Helm, `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
+independently of EventWriter. Enabling capture records new catalog and archive
+transitions without replaying earlier ones. Disabling capture pauses delivery
+and preserves queued rows. Outside Helm, `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
 defaults to `SERVICERADAR_CAMERA_RECORDING_ENABLED` (off if unset).
 `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES` and
 `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS` configure the stream limits.
@@ -844,9 +844,12 @@ and `contiguous_with_previous`. Use `timeline_start_us`, `timeline_end_us`,
 
 `recorder_id` is the recorder claim ID. The payload includes `policy_mode`
 and a `codec` label of `h264` or `other`. Treat `clock_epoch` as opaque text.
-Missing `run_id` and `clock_epoch` values remain null. Values exceeding 128 bytes
-are sent as null with the corresponding `run_id_oversized` or
-`clock_epoch_oversized` flag set. The publisher truncates `camera_name` and
+The catalog stores the run's clock epoch as both `run_id` and `clock_epoch`
+for every sealed block, whether a recorder or the reconciler cataloged it.
+Only quarantined entries can lack these values. In event payloads, missing
+values remain null. Values exceeding 128 bytes are sent as null with the
+corresponding `run_id_oversized` or `clock_epoch_oversized` flag set.
+The publisher truncates `camera_name` and
 `stream_name` to 80 characters and may clear both to fit the 4 KiB JSON limit.
 Media content, object keys and storage credentials stay out of the event.
 
@@ -854,6 +857,12 @@ Media content, object keys and storage credentials stay out of the event.
 - `block.archive_verified` uses the archive transition time as `occurred_at`
   and adds `verified_at` and `receipt_sha256`. A null digest means there was
   no matching receipt for that block and archive binding.
+
+The migration fills missing `run_id` values from `clock_epoch` for
+non-quarantined blocks of any age. If capture is enabled during repair,
+the migration queues one `block.cataloged` event per repaired sealed entry
+with a new `Nats-Msg-Id` and the original seal time. It does not replay
+`block.archive_verified` events.
 
 The transactional outbox retries with the same `Nats-Msg-Id` until JetStream
 acknowledges the expected stream. Delivery is at least once. Persist consumer

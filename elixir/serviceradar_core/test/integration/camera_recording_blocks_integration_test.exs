@@ -34,6 +34,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Repo
+  alias ServiceRadar.Repo.Migrations.BackfillRecordingCatalogRunIds
   alias ServiceRadar.Test.CameraRelayFixtures, as: Fixtures
   alias ServiceRadarRecordingMetadata.Descriptor
 
@@ -46,6 +47,13 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   @moduletag :integration
   @moduletag sandbox: :unboxed
   @moduletag :tmp_dir
+
+  @run_id_backfill_path Path.expand(
+                          "../../priv/repo/migrations/20261219120000_backfill_recording_catalog_run_ids.exs",
+                          __DIR__
+                        )
+  @external_resource @run_id_backfill_path
+  Code.require_file(@run_id_backfill_path)
 
   setup %{tmp_dir: directory} do
     recovery = Fixtures.recording_recovery_gate(directory)
@@ -689,6 +697,68 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     assert {:ok, 1} = RecordingEventRelay.deliver(fetch.(), request: accept)
     assert [] = fetch.()
+  end
+
+  test "the run_id backfill repairs a reconciler adoption and announces it again exactly once",
+       ctx do
+    %{rows: [[previous]]} =
+      Repo.query!("SELECT enabled FROM platform.camera_recording_event_settings")
+
+    block_id = ctx.block.id
+
+    on_exit(fn ->
+      Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = $1", [previous])
+
+      Repo.query!(
+        "DELETE FROM platform.camera_recording_event_outbox WHERE payload->>'block_id' = $1",
+        [block_id]
+      )
+    end)
+
+    Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+    assert {:ok, :released} = RecorderOwnership.release(ctx.owner, ctx.claim, ctx.opts)
+
+    assert {:ok, entry} =
+             RecordingBlocks.freeze_historical(
+               ctx.block,
+               Fixtures.recording_descriptor(ctx.block),
+               %{policy_storage: :local_only},
+               ctx.opts
+             )
+
+    events = fn ->
+      Repo.query!(
+        "SELECT payload FROM platform.camera_recording_event_outbox WHERE payload->>'block_id' = $1 ORDER BY id",
+        [block_id]
+      ).rows
+    end
+
+    # The catalog trigger's own event for this entry is the expected payload.
+    assert [[cataloged]] = events.()
+    assert cataloged["run_id"] == @clock["clock_epoch"]
+
+    # Recreate what the reconciler wrote before the fix: no run, and its event
+    # already relayed out of the outbox.
+    Repo.query!("UPDATE platform.camera_recording_catalog SET run_id = NULL WHERE id = $1", [
+      Ecto.UUID.dump!(entry.id)
+    ])
+
+    Repo.query!(
+      "DELETE FROM platform.camera_recording_event_outbox WHERE payload->>'block_id' = $1",
+      [block_id]
+    )
+
+    # A batch of one makes the run take a second, empty batch before it stops.
+    assert :ok = BackfillRecordingCatalogRunIds.repair(Repo, 1)
+
+    {:ok, repaired} = Ash.get(RecordingCatalogEntry, entry.id, ctx.opts)
+    assert repaired.run_id == @clock["clock_epoch"]
+    assert is_nil(repaired.anchor_id)
+    assert [[^cataloged]] = events.()
+
+    # Running it again repairs nothing and announces nothing twice.
+    assert :ok = BackfillRecordingCatalogRunIds.repair(Repo, 1)
+    assert [[^cataloged]] = events.()
   end
 
   test "freeze_and_catalog seals and catalogs in one transaction, retries idempotently, refuses conflicts and missing Core authority, and quarantines unattributable blocks",
@@ -1621,6 +1691,11 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert %DateTime{} = sealed_block.reconciled_at
     assert sealed_block.reconciliation_detail["source"] == "historical_freeze"
     assert adopted_entry.recording_block_id == sealed_block.id
+    # The reconciler supplies no run: the block's run is its clock epoch, as on the
+    # live path, but no first unit was observed to anchor at.
+    assert adopted_entry.run_id == @clock["clock_epoch"]
+    assert is_nil(adopted_entry.anchor_id)
+    refute adopted_entry.contiguous_with_previous
     assert adopted_entry.local_state == :present
     assert adopted_entry.archive_state == :not_required
     assert RecordingCatalogEntry.playable?(adopted_entry) == true
@@ -1935,6 +2010,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     assert adopted_rotated.block_key == next_key
     assert adopted_rotated.storage_id == pred.storage_id
+    assert adopted_rotated.run_id == @clock["clock_epoch"]
     assert adopted_rotated.local_state == :present
     assert RecordingCatalogEntry.playable?(adopted_rotated) == true
 
@@ -2405,7 +2481,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
                assert event["event_type"] == "block.archive_verified"
                assert event["receipt_sha256"] == receipt_0.receipt_sha256
-               assert Map.fetch!(event, "run_id") == nil
+               assert Map.fetch!(event, "run_id") == @clock["clock_epoch"]
                assert event["occurred_at"] != DateTime.to_iso8601(entry_0.sealed_at)
                assert wire_bytes <= 4096
                refute event["run_id_oversized"]
