@@ -22,7 +22,8 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
   `block.cataloged`, `archived_at` for `block.archive_verified`. The same gates
   as the trigger apply: the entry is sealed, attached to a block and not
   quarantined, it is verified for `block.archive_verified`, and recording events
-  are enabled. Replay also rebuilds `block.archive_verified` for a copy that was
+  are enabled; the settings row stays share-locked until the page is queued,
+  so capture cannot be paused between admission and insertion. Replay also rebuilds `block.archive_verified` for a copy that was
   verified once, whatever its archive state now, while its archive receipt
   remains, timed by the receipt. Replaying never changes a catalog entry, so running the same
   request again queues the same events again; consumers deduplicate by
@@ -99,10 +100,12 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
   }
 
   @admission """
-  SELECT coalesce((SELECT bool_or(enabled) FROM platform.camera_recording_event_settings), false),
+  SELECT s.enabled,
          (SELECT count(*) FROM (
             SELECT 1 FROM platform.camera_recording_event_outbox LIMIT $1
           ) AS queued)
+  FROM platform.camera_recording_event_settings AS s
+  FOR SHARE OF s
   """
 
   @doc "The request/reply subject this responder serves."
@@ -156,12 +159,22 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
   @spec replay(binary()) :: map()
   def replay(body) do
     with {:ok, request} <- decode(body),
-         :ok <- admit(),
-         {:ok, reply} <- queue(request) do
+         {:ok, reply} <- admit_and_queue(request) do
       reply
     else
       {:error, code} -> %{"error" => Atom.to_string(code)}
     end
+  end
+
+  defp admit_and_queue(request) do
+    Repo.transaction(fn ->
+      with :ok <- admit(),
+           {:ok, reply} <- queue(request) do
+        reply
+      else
+        {:error, code} -> Repo.rollback(code)
+      end
+    end)
   end
 
   defp decode(body) do
@@ -245,9 +258,9 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
 
   defp admit do
     case Repo.query(@admission, [@busy_depth], log: false) do
-      {:ok, %{rows: [[false, _depth]]}} -> {:error, :recording_events_disabled}
       {:ok, %{rows: [[true, depth]]}} when depth >= @busy_depth -> {:error, :busy}
       {:ok, %{rows: [[true, _depth]]}} -> :ok
+      {:ok, %{rows: _disabled}} -> {:error, :recording_events_disabled}
       {:error, _} -> {:error, :unavailable}
     end
   end

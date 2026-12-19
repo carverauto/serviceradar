@@ -939,6 +939,58 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert length(queued_events(ctx)) == 502
   end
 
+  test "pausing capture while a replay page is being queued waits for the page instead of emptying it",
+       ctx do
+    capture_recording_events(ctx)
+    binding = register_binding(ctx)
+    archived_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
+    [first, last] = for index <- 0..1, do: archived_entry(ctx, binding, archived_at, index)
+    clear_queued_events(ctx)
+
+    handler = {__MODULE__, make_ref()}
+    parent = self()
+    event = Repo.config() |> Keyword.fetch!(:telemetry_prefix) |> Kernel.++([:query])
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        event,
+        fn _event, _measurements, metadata, _config ->
+          if self() == parent and metadata.query =~ "camera_recording_event_settings AS s" do
+            spawn(fn ->
+              Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = false")
+              send(parent, :capture_paused)
+            end)
+
+            receive do
+              :capture_paused -> send(parent, :capture_paused)
+            after
+              1_000 -> :ok
+            end
+          end
+        end,
+        nil
+      )
+
+    reply =
+      RecordingEventReplay.replay(window("block.cataloged", first.sealed_at, last.sealed_at))
+
+    :ok = :telemetry.detach(handler)
+
+    assert %{"queued" => 2, "next_cursor" => nil} = reply
+
+    assert Enum.sort(Enum.map(queued_events(ctx), & &1["catalog_entry_id"])) ==
+             Enum.sort([first.id, last.id])
+
+    assert_receive :capture_paused, 5_000
+
+    assert %{"error" => "recording_events_disabled"} =
+             RecordingEventReplay.replay(
+               window("block.cataloged", first.sealed_at, last.sealed_at)
+             )
+  end
+
   test "freeze_and_catalog seals and catalogs in one transaction, retries idempotently, refuses conflicts and missing Core authority, and quarantines unattributable blocks",
        ctx do
     descriptor = Fixtures.recording_descriptor(ctx.block)
