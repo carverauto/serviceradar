@@ -22,8 +22,9 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
   `block.cataloged`, `archived_at` for `block.archive_verified`. The same gates
   as the trigger apply: the entry is sealed, attached to a block and not
   quarantined, it is verified for `block.archive_verified`, and recording events
-  are enabled. Replay also rebuilds `block.archive_verified` for a copy deleted
-  after verification while its archive receipt remains, timed by the receipt. Replaying never changes a catalog entry, so running the same
+  are enabled. Replay also rebuilds `block.archive_verified` for a copy that was
+  verified once, whatever its archive state now, while its archive receipt
+  remains, timed by the receipt. Replaying never changes a catalog entry, so running the same
   request again queues the same events again; consumers deduplicate by
   `catalog_entry_id` and `event_type`.
 
@@ -90,7 +91,10 @@ defmodule ServiceRadar.Camera.RecordingEventReplay do
     "block.archive_verified" =>
       @page
       |> String.replace(":position", "archived_at")
-      |> String.replace(":verified", "AND c.archive_state IN ('verified', 'deleting', 'deleted')")
+      |> String.replace(
+        ":verified",
+        "AND (c.archive_state = 'verified' OR c.nvr_archive_receipt_id IS NOT NULL)"
+      )
   }
 
   @admission """

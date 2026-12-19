@@ -802,64 +802,78 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert catalog_rows(entries) == catalog
   end
 
-  test "replay rebuilds the verification of a deleted archive copy from its receipt", ctx do
+  test "replay rebuilds the verification of a deleted or lost archive copy from its receipt",
+       ctx do
     capture_recording_events(ctx)
     binding = register_binding(ctx)
-    archived_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
     verified_at = ~U[2026-11-18 04:00:00.123000Z]
 
-    [kept, unreceipted] = for index <- 0..1, do: archived_entry(ctx, binding, archived_at, index)
-    receipt(ctx, binding, kept, verified_at, 700)
-
-    %{rows: [[digest]]} =
-      Repo.query!(
-        "SELECT receipt_sha256 FROM platform.camera_nvr_archive_receipts r JOIN platform.camera_recording_catalog c ON c.nvr_archive_receipt_id = r.id WHERE c.id = $1",
-        [Ecto.UUID.dump!(kept.id)]
-      )
-
-    for entry <- [kept, unreceipted] do
-      change_row(
-        entry,
+    later_states = [
+      deleted:
         "archive_state = 'deleted', archive_deleted_reason = 'object_retention', " <>
-          "archive_state_at = '2026-12-01 00:00:00'"
-      )
+          "archive_state_at = '2026-12-01 00:00:00'",
+      missing: "archive_state = 'missing', archive_state_at = '2026-12-01 00:00:00'"
+    ]
+
+    for {{state, assignments}, offset} <- Enum.with_index(later_states) do
+      archived_at =
+        DateTime.utc_now() |> DateTime.shift(second: offset) |> DateTime.truncate(:microsecond)
+
+      [kept, unreceipted] =
+        for index <- [2 * offset, 2 * offset + 1],
+            do: archived_entry(ctx, binding, archived_at, index)
+
+      receipt(ctx, binding, kept, verified_at, 700)
+
+      %{rows: [[digest]]} =
+        Repo.query!(
+          "SELECT receipt_sha256 FROM platform.camera_nvr_archive_receipts r JOIN platform.camera_recording_catalog c ON c.nvr_archive_receipt_id = r.id WHERE c.id = $1",
+          [Ecto.UUID.dump!(kept.id)]
+        )
+
+      for entry <- [kept, unreceipted], do: change_row(entry, assignments)
+
+      clear_queued_events(ctx)
+      sealed = Enum.map([kept, unreceipted], & &1.sealed_at)
+
+      assert %{"queued" => 2} =
+               RecordingEventReplay.replay(
+                 window("block.cataloged", Enum.min(sealed, DateTime), Enum.max(sealed, DateTime))
+               )
+
+      cataloged =
+        Map.new(
+          queued_events(ctx),
+          &{&1["catalog_entry_id"], Map.drop(&1, ["event_type", "replay_request_id"])}
+        )
+
+      clear_queued_events(ctx)
+      request_id = Ecto.UUID.generate()
+
+      # Without a receipt the verification cannot be rebuilt.
+      assert %{"queued" => 1, "next_cursor" => nil} =
+               RecordingEventReplay.replay(
+                 window("block.archive_verified", archived_at, archived_at, %{
+                   "request_id" => request_id
+                 })
+               ),
+             "#{state}"
+
+      # The later transition is not when the copy was verified; the receipt is.
+      assert [event] = queued_events(ctx)
+
+      assert event ==
+               Map.merge(cataloged[kept.id], %{
+                 "event_type" => "block.archive_verified",
+                 "replay_request_id" => request_id,
+                 "receipt_sha256" => digest,
+                 "occurred_at" => "2026-11-18T04:00:00.123000Z",
+                 "verified_at" => "2026-11-18T04:00:00.123000Z"
+               }),
+             "#{state}"
+
+      clear_queued_events(ctx)
     end
-
-    clear_queued_events(ctx)
-    sealed = Enum.map([kept, unreceipted], & &1.sealed_at)
-
-    assert %{"queued" => 2} =
-             RecordingEventReplay.replay(
-               window("block.cataloged", Enum.min(sealed, DateTime), Enum.max(sealed, DateTime))
-             )
-
-    cataloged =
-      Map.new(
-        queued_events(ctx),
-        &{&1["catalog_entry_id"], Map.drop(&1, ["event_type", "replay_request_id"])}
-      )
-
-    clear_queued_events(ctx)
-    request_id = Ecto.UUID.generate()
-
-    assert %{"queued" => 1, "next_cursor" => nil} =
-             RecordingEventReplay.replay(
-               window("block.archive_verified", archived_at, archived_at, %{
-                 "request_id" => request_id
-               })
-             )
-
-    # The deletion time is not when the copy was verified; the receipt is.
-    assert [event] = queued_events(ctx)
-
-    assert event ==
-             Map.merge(cataloged[kept.id], %{
-               "event_type" => "block.archive_verified",
-               "replay_request_id" => request_id,
-               "receipt_sha256" => digest,
-               "occurred_at" => "2026-11-18T04:00:00.123000Z",
-               "verified_at" => "2026-11-18T04:00:00.123000Z"
-             })
   end
 
   test "replay pages by cursor and skips quarantined entries, disabled capture and a full outbox",

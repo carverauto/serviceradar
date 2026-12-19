@@ -24,6 +24,8 @@ defmodule ServiceRadar.Camera.RecordingEventRelay do
   @default_max_age_seconds 30 * 86_400
   # JetStream refuses a max_age shorter than the stream's duplicate window.
   @duplicate_window_seconds 120
+  # JetStream holds max_age as signed 64-bit nanoseconds.
+  @max_max_age_seconds div(9_223_372_036_854_775_807, 1_000_000_000)
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -36,7 +38,8 @@ defmodule ServiceRadar.Camera.RecordingEventRelay do
 
   A missing or blank value yields `default_max_age_seconds/0`. Otherwise the
   value is a whole number of seconds, or of days with a `d` suffix (`45d`), of
-  at least #{@duplicate_window_seconds} seconds, the stream's duplicate window.
+  at least #{@duplicate_window_seconds} seconds, the stream's duplicate window,
+  and at most #{@max_max_age_seconds} seconds, the longest age JetStream holds.
   Any other value raises an `ArgumentError` naming the variable, so boot fails.
   """
   @spec max_age_seconds_from_env!() :: pos_integer()
@@ -53,21 +56,22 @@ defmodule ServiceRadar.Camera.RecordingEventRelay do
 
   defp parse_max_age(value) do
     case Integer.parse(value) do
-      {days, "d"} -> covers_duplicate_window(days * 86_400)
-      {seconds, ""} -> covers_duplicate_window(seconds)
+      {days, "d"} -> within_stream_limits(days * 86_400)
+      {seconds, ""} -> within_stream_limits(seconds)
       _ -> :error
     end
   end
 
-  defp covers_duplicate_window(seconds) when seconds >= @duplicate_window_seconds,
-    do: {:ok, seconds}
+  defp within_stream_limits(seconds)
+       when seconds >= @duplicate_window_seconds and seconds <= @max_max_age_seconds,
+       do: {:ok, seconds}
 
-  defp covers_duplicate_window(_seconds), do: :error
+  defp within_stream_limits(_seconds), do: :error
 
   defp invalid_max_age!(value) do
     raise ArgumentError,
           "#{@max_age_env} must be a whole number of seconds, or of days with a d suffix, " <>
-            "of at least #{@duplicate_window_seconds} seconds, got: #{inspect(value)}"
+            "from #{@duplicate_window_seconds} to #{@max_max_age_seconds} seconds, got: #{inspect(value)}"
   end
 
   @impl true

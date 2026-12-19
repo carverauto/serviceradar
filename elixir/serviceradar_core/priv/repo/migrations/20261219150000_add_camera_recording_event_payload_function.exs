@@ -7,16 +7,17 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventPayloadFunction do
 
   The function returns NULL unless the entry is sealed, attached to a frozen
   block, not quarantined, and recording events are enabled. For
-  `block.archive_verified` the entry must be verified, or its verified copy
-  must have been deleted (`deleting` or `deleted`) with its archive receipt
-  still on record; such an event takes both times from the receipt's
-  `verified_at`, because `archive_state_at` is then the deletion time. The
-  trigger keeps the transition rules: `block.cataloged` on insert or when the
-  entry first gets a block, `block.archive_verified` when the archive state
+  `block.archive_verified` the entry must be verified, or, in any other archive
+  state, its archive receipt must still be on record, proving the copy was
+  verified once; such an event takes both times from the receipt's
+  `verified_at`, because `archive_state_at` then records a later transition.
+  The trigger keeps the transition rules: `block.cataloged` on insert or when
+  the entry first gets a block, `block.archive_verified` when the archive state
   becomes verified, so it only ever builds verified payloads, which are
-  unchanged. Replay also rebuilds the events of deleted copies.
+  unchanged. Replay also rebuilds the events of copies verified once and since
+  deleted, lost or re-archived.
 
-  The migration indexes `archived_at` over the archive states replay selects.
+  The migration indexes `archived_at` over the entries replay selects.
 
   `down/0` restores the trigger function from `AddCameraRecordingEventOutbox`
   and drops the payload function and the index.
@@ -46,8 +47,8 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventPayloadFunction do
         RETURN NULL;
       END IF;
 
-      IF kind = 'block.archive_verified' AND
-         coalesce(entry.archive_state NOT IN ('verified', 'deleting', 'deleted'), true) THEN
+      IF kind = 'block.archive_verified' AND entry.archive_state IS DISTINCT FROM 'verified' AND
+         entry.nvr_archive_receipt_id IS NULL THEN
         RETURN NULL;
       END IF;
 
@@ -138,7 +139,7 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventPayloadFunction do
     execute("""
     CREATE INDEX camera_recording_catalog_archive_replay_index
     ON platform.camera_recording_catalog (archived_at)
-    WHERE archive_state IN ('verified', 'deleting', 'deleted')
+    WHERE archive_state = 'verified' OR nvr_archive_receipt_id IS NOT NULL
     """)
   end
 

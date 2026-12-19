@@ -3404,7 +3404,7 @@ cameraRecordingEvents:
   maxBytes: null
   replicas: 1
   # How long the stream keeps an event: whole seconds, or days with a d suffix
-  # ("45d"), at least 120 seconds. null keeps Core's default of 30 days.
+  # ("45d"), from 120 seconds to 106751d. null keeps Core's default of 30 days.
   maxAge: null
 
 nvr:

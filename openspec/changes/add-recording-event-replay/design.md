@@ -12,10 +12,11 @@ events and need no second publisher.
 ### D2. One payload function
 `platform.camera_recording_event_payload(entry, kind)` builds both event types
 and applies the gates (sealed, attached to a block, not quarantined, verified
-for `block.archive_verified`, capture enabled). A copy deleted after
-verification still yields `block.archive_verified` when its archive receipt
-remains, timed by the receipt's `verified_at`, since `archive_state_at` then
-records the deletion; without a receipt the event cannot be rebuilt. The
+for `block.archive_verified`, capture enabled). An entry in any other archive
+state still yields `block.archive_verified` when its archive receipt remains,
+proving the copy was verified once, timed by the receipt's `verified_at`,
+since `archive_state_at` then records a later transition; without a receipt
+the event cannot be rebuilt. The
 catalog trigger keeps only the transition rules and calls the function, and
 only on the transition to verified, so live payloads are unchanged. Replay calls the same function,
 so a replayed event cannot drift from a live one. Replayed payloads reflect the
@@ -47,8 +48,10 @@ Replayed rows get new outbox IDs and therefore new `Nats-Msg-Id` values. The
 payload gains `"replay": true` and `replay_request_id`, additive fields under
 `schema_version` 1; live events omit both. The consumer generates the request
 ID for each request, including retries, and Core echoes it in the reply, so
-the consumer knows a page is processed when it has handled `queued` events
-carrying that ID, even while events from an earlier attempt still arrive.
+the consumer knows a page is processed when it has durably handled `queued`
+distinct (`catalog_entry_id`, `event_type`) pairs carrying that ID, counting a
+redelivered or already applied pair once, even while events from an earlier
+attempt still arrive.
 Consumers already deduplicate across restarts by `catalog_entry_id` and
 `event_type`.
 

@@ -879,7 +879,8 @@ the oldest events once it reaches `cameraRecordingEvents.maxBytes`, whichever
 comes first. Set `cameraRecordingEvents.maxAge` in Helm, or
 `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE` outside Helm, to whole seconds
 or to days with a `d` suffix (`45d`). The value must be at least 120 seconds,
-the stream's duplicate window; Core refuses to boot with anything else. Core
+the stream's duplicate window, and at most 9223372036 seconds (`106751d`), the
+longest age JetStream holds; Core refuses to boot with anything else. Core
 applies a changed retention to the existing stream in place when it starts.
 Raising the retention keeps every stored event. Lowering it makes events older
 than the new retention eligible for immediate discard, so a consumer that has
@@ -957,11 +958,15 @@ A successful reply is
 `{"request_id": "0b1e3c5a-...", "queued": 120, "next_cursor": "..."}`. Repeat
 the request with `next_cursor` until it is null, keeping the consumer reading
 the stream throughout: request the next page only after the consumer has
-processed `queued` events carrying the page's `replay_request_id`, because the
-stream discards the oldest events once it is full, replayed ones included.
-Events from another request, such as an earlier attempt that timed out, carry
-a different `replay_request_id`; process them as duplicates and do not count
-them toward the page.
+durably handled `queued` distinct events carrying the page's
+`replay_request_id`, because the stream discards the oldest events once it is
+full, replayed ones included. Count each distinct `catalog_entry_id` and
+`event_type` pair seen with that `replay_request_id` once, after its handling
+is durable, even when the consumer had already applied that event earlier and
+treats it as a duplicate; a second delivery of the same pair does not count
+again. Events from another request, such as an earlier attempt that timed out,
+carry a different `replay_request_id`; handle them as duplicates and do not
+count them toward the page.
 
 The consumer's recovery cursor is the earliest stream sequence whose
 processing is not durably complete, counting events delivered but not yet
@@ -988,11 +993,12 @@ the live event, from the entry's current catalog values, and adds
 `"replay": true` with the request's `replay_request_id`; live events omit
 both fields. Only sealed, non-quarantined
 entries are replayed. `block.archive_verified` is replayed for entries whose
-archive copy is verified, and for copies deleted after verification
-(`deleting` or `deleted`) whose archive receipt is still on record; for a
-deleted copy both `occurred_at` and `verified_at` are the receipt's
-verification time. A deleted copy with no receipt on record cannot be
-reconstructed, and replay skips it. A replayed event has a new `Nats-Msg-Id`, so the
+archive copy is verified, and for entries in any other archive state (deleted,
+missing, re-archiving or failed, for example) whose archive receipt is still
+on record, proving the copy was verified once; for those both `occurred_at`
+and `verified_at` are the receipt's verification time. An entry that is not
+verified and has no receipt on record cannot be reconstructed, and replay
+skips it. A replayed event has a new `Nats-Msg-Id`, so the
 broker does not deduplicate it against the original. Replaying never changes
 the catalog: the same request queues the same events again. Deduplicate by
 `catalog_entry_id` and `event_type`.

@@ -121,6 +121,34 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: cameraRecordingEvents.maxAge must be at least 120 seconds
+  - it: refuses a recording event retention in seconds longer than JetStream holds
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxAge: "9223372037"
+    asserts:
+      - failedTemplate:
+          errorPattern: cameraRecordingEvents.maxAge must be at most 9223372036 seconds
+  - it: refuses a recording event retention in days longer than JetStream holds
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxAge: 106752d
+    asserts:
+      - failedTemplate:
+          errorPattern: cameraRecordingEvents.maxAge must be at most 9223372036 seconds
+  - it: renders the longest recording event retention JetStream holds
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxAge: 106751d
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE, value: "106751d"}
   - it: refuses a zero recording event retention instead of keeping Core's default
     template: templates/core.yaml
     set:

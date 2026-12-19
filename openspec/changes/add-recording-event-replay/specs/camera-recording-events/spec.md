@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Configurable recording event retention
-Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` with a `max_age` read from `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE`, given as whole seconds or as days with a `d` suffix, and SHALL default to 30 days when the value is unset or blank. Core MUST refuse to boot on a malformed value or one shorter than the stream's duplicate window. The chart SHALL pass `cameraRecordingEvents.maxAge` only when set, MUST keep it authoritative over `core.extraEnv` and `core.extraEnvValueFrom`, and MUST NOT carry its own default. Core SHALL apply a changed retention to an existing stream in place.
+Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` with a `max_age` read from `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE`, given as whole seconds or as days with a `d` suffix, and SHALL default to 30 days when the value is unset or blank. Core MUST refuse to boot on a malformed value, one shorter than the stream's duplicate window, or one longer than 9223372036 seconds, the longest `max_age` JetStream holds in signed 64-bit nanoseconds. The chart SHALL pass `cameraRecordingEvents.maxAge` only when set, MUST keep it authoritative over `core.extraEnv` and `core.extraEnvValueFrom`, and MUST NOT carry its own default. Core SHALL apply a changed retention to an existing stream in place.
 
 #### Scenario: Default retention
 - **WHEN** Core starts with no retention configured
@@ -12,16 +12,16 @@ Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` with a `max_age` read 
 - **WHEN** Core starts with `cameraRecordingEvents.maxAge: 45d`
 - **THEN** Core updates the stream's `max_age` to 45 days in place, keeping its other limits and stored events
 
-#### Scenario: Retention shorter than the duplicate window
-- **WHEN** the configured retention is less than 120 seconds
+#### Scenario: Retention outside the stream's limits
+- **WHEN** the configured retention is less than 120 seconds or more than 9223372036 seconds
 - **THEN** the chart refuses to render and Core refuses to boot, naming the setting
 
 ### Requirement: Recording event replay from the catalog
-Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing recording block events from `platform.camera_recording_catalog` through the recording event outbox. A request MUST carry a consumer-generated `request_id` UUID in its 36-character form, MUST name one event type and a window of at most 90 days, and SHALL queue at most 500 events, returning the `request_id`, the number queued and a cursor for the next page or null. A malformed or missing `request_id` SHALL be refused with `invalid_request_id`. Entries SHALL be selected by seal time (`sealed_at`) for `block.cataloged` and by the catalog's archive time (`archived_at`) for `block.archive_verified`. Core SHALL subscribe to the subject only while recording events are enabled in its configuration. Each queued payload MUST be built by the same database function as the catalog trigger, under the same gates, and MUST add `"replay": true` and the request's `request_id` as `replay_request_id`; live events MUST carry neither field. Replay SHALL also queue `block.archive_verified` for an entry whose verified archive copy was later deleted (`deleting` or `deleted`) while its archive receipt remains, with `occurred_at` and `verified_at` set to the receipt's verification time; such an entry without a receipt cannot be reconstructed and SHALL be skipped. Core MUST handle requests one at a time and MUST refuse a request with `busy` while the outbox holds 500 or more events. Replay MUST NOT modify catalog entries.
+Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing recording block events from `platform.camera_recording_catalog` through the recording event outbox. A request MUST carry a consumer-generated `request_id` UUID in its 36-character form, MUST name one event type and a window of at most 90 days, and SHALL queue at most 500 events, returning the `request_id`, the number queued and a cursor for the next page or null. A malformed or missing `request_id` SHALL be refused with `invalid_request_id`. Entries SHALL be selected by seal time (`sealed_at`) for `block.cataloged` and by the catalog's archive time (`archived_at`) for `block.archive_verified`. Core SHALL subscribe to the subject only while recording events are enabled in its configuration. Each queued payload MUST be built by the same database function as the catalog trigger, under the same gates, and MUST add `"replay": true` and the request's `request_id` as `replay_request_id`; live events MUST carry neither field. Replay SHALL also queue `block.archive_verified` for an entry in any archive state other than verified whose archive receipt remains, proving the copy was verified once, with `occurred_at` and `verified_at` set to the receipt's verification time; such an entry without a receipt cannot be reconstructed and SHALL be skipped. Core MUST handle requests one at a time and MUST refuse a request with `busy` while the outbox holds 500 or more events. Replay MUST NOT modify catalog entries.
 
 #### Scenario: Consumer recovers discarded events
 - **GIVEN** the stream discarded events the consumer had not processed
-- **WHEN** the consumer requests a replay from the earliest catalog time that may be affected, or from the start of retained catalog history when it has no reliable lower bound, in spans of at most 90 days, and follows `next_cursor` until it is null while consuming the stream, requesting each page only after processing as many events carrying that page's `replay_request_id` as the reply reported queued, with a new `request_id` for every request including retries
+- **WHEN** the consumer requests a replay from the earliest catalog time that may be affected, or from the start of retained catalog history when it has no reliable lower bound, in spans of at most 90 days, and follows `next_cursor` until it is null while consuming the stream, requesting each page only after durably handling as many distinct (`catalog_entry_id`, `event_type`) pairs carrying that page's `replay_request_id` as the reply reported queued, counting each pair once even when redelivered or already applied, with a new `request_id` for every request including retries
 - **AND** while waiting for a page it checks whether the stream's first sequence passed its recovery cursor, the earliest sequence whose processing is not durably complete including deliveries it holds unacknowledged, restarting the affected window at once when such events were discarded, and not when the stream discarded events whose processing was durably complete
 - **THEN** every sealed, non-quarantined entry in the window is queued again with the payload the trigger builds and `"replay": true`
 - **AND** the events are published on `camera.recording.blocks.v1` with new message IDs
@@ -32,8 +32,8 @@ Core SHALL answer replay requests on `camera.rpc.recording.replay.v1` by queuing
 - **THEN** every event it queues carries `replay_request_id` R and the reply echoes R
 - **AND** a request without a well-formed UUID `request_id` is answered with `invalid_request_id` and queues nothing
 
-#### Scenario: Deleted archive copy
-- **GIVEN** an entry whose archive copy was verified and later deleted
+#### Scenario: Archive copy verified once
+- **GIVEN** an entry whose archive copy was verified and later deleted, lost or re-archived
 - **WHEN** a `block.archive_verified` replay window contains its `archived_at`
 - **THEN** the event is queued with the receipt's digest and with `occurred_at` and `verified_at` equal to the receipt's verification time when the receipt is still on record
 - **AND** nothing is queued for the entry when no receipt is on record
