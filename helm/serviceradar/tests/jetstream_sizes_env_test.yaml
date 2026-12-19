@@ -64,6 +64,11 @@ tests:
           count: 1
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE}
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: {name: OTHER_SETTING, value: kept}
       - contains:
           path: spec.template.spec.containers[0].env
