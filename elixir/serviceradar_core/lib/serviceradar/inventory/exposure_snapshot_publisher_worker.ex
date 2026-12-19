@@ -36,6 +36,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
   @lock_namespace 74_526
   @wait_check_ms 5_000
+  @scan_interval_ms 500
   @default_completion_budget_ms 600_000
   @default_pipeline_budget_ms 300_000
 
@@ -102,15 +103,18 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   end
 
   @doc false
-  def drain(session, job_id, completed) do
+  def drain(session, job_id, completed),
+    do: drain(session, job_id, completed, System.monotonic_time(:millisecond))
+
+  defp drain(session, job_id, completed, ready_at) do
     case Scopes.claim(job_id) do
       :none ->
         emit_drained(completed)
         :ok
 
       {:ok, %{id: id, scope_ord: scope}} ->
-        case drive_scope(session, job_id, id, scope) do
-          :ok -> drain(session, job_id, completed + 1)
+        case drive_scope(session, job_id, id, scope, ready_at) do
+          {:ok, ready_at} -> drain(session, job_id, completed + 1, ready_at)
           {:exit, reason} -> exit_drain(completed, reason)
         end
 
@@ -141,31 +145,31 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   # publication: complete it without a generation, serial order unchanged.
   # Nil scopes never report fulfilled (the query excludes them), so global
   # re-publication always publishes.
-  defp drive_scope(session, job_id, id, scope) do
+  defp drive_scope(session, job_id, id, scope, ready_at) do
     if Scopes.fulfilled_since_request?(id) do
       Scopes.complete_fulfilled(id)
-      :ok
+      {:ok, ready_at}
     else
-      drive_scope(session, job_id, id, scope, 0)
+      drive_scope(session, job_id, id, scope, 0, ready_at)
     end
   end
 
-  defp drive_scope(session, job_id, id, scope, waits) do
+  defp drive_scope(session, job_id, id, scope, waits, ready_at) do
     case Engine.publish_scope(session, scope) do
       {:ok, generation_id} ->
         Scopes.track_generation(id, generation_id)
-        await_settlement(id, generation_id)
+        await_settlement(id, generation_id, ready_at)
 
       {:defer, :preparing} ->
         with :ok <- Scopes.defer_preparing(id),
              {:ok, _} <- %{} |> ExposurePublicationPrepareWorker.new() |> Oban.insert() do
-          :ok
+          {:ok, ready_at}
         end
 
       {:defer, :wait} when waits < 3 ->
         case wait_while(&pipeline_busy?/0, pipeline_budget_ms()) do
           :ok ->
-            drive_scope(session, job_id, id, scope, waits + 1)
+            drive_scope(session, job_id, id, scope, waits + 1, ready_at)
 
           :timeout ->
             Scopes.release(id)
@@ -191,9 +195,9 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
       {:error, reason} ->
         case Scopes.fail(id, reason) do
-          :ok -> :ok
-          {:failed, _} -> :ok
-          {:dead, _} -> :ok
+          :ok -> {:ok, ready_at}
+          {:failed, _} -> {:ok, ready_at}
+          {:dead, _} -> {:ok, ready_at}
           {:error, error} -> {:exit, {:error, error}}
         end
     end
@@ -209,7 +213,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   @doc """
   Loop-control settle: advances one scope whose generation the pass just
   published, without waiting for the maintenance tick. A drained generation
-  is finalized inline; anything still moving reports `:wait`, and the caller
+  returns `:advanced` after a clean page. Blocked work reports `:wait`, and the caller
   re-checks with the remaining budget while the tick backstop converges
   whatever outlives it. Returns `:done` when the scope reached a terminal
   row state.
@@ -233,34 +237,42 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
 
   # The old tick-driven wait, bounded the same way: re-check until the scope
   # settles, then release quietly on an exhausted budget so the backstop has
-  # a path back while work remains.
-  defp await_settlement(id, generation_id),
+  # a path back while work remains. No check starts before `ready_at`, and
+  # the returned deadline carries the scan pacing into the next scope.
+  @doc false
+  def await_settlement(id, generation_id, ready_at),
     do:
       await_settlement(
         id,
         generation_id,
         completion_budget_ms(),
-        System.monotonic_time(:millisecond)
+        System.monotonic_time(:millisecond),
+        ready_at
       )
 
-  defp await_settlement(id, generation_id, budget_ms, started) do
+  defp await_settlement(id, generation_id, budget_ms, started, ready_at) do
+    Process.sleep(max(ready_at - System.monotonic_time(:millisecond), 0))
+    checked = System.monotonic_time(:millisecond)
+
     case settle_scope(id, generation_id) do
       :done ->
-        :ok
+        {:ok, checked + @scan_interval_ms}
 
-      :wait ->
-        if System.monotonic_time(:millisecond) - started >= budget_ms do
+      state when state in [:advanced, :wait] ->
+        remaining = budget_ms - (System.monotonic_time(:millisecond) - started)
+        delay = if state == :advanced, do: @scan_interval_ms, else: @wait_check_ms
+
+        if remaining <= delay do
           Scopes.release(id)
           {:exit, :quiet}
         else
-          Process.sleep(@wait_check_ms)
-          await_settlement(id, generation_id, budget_ms, started)
+          await_settlement(id, generation_id, budget_ms, started, checked + delay)
         end
     end
   end
 
-  # Only a fully drained generation with no pending repairs is stepped: the
-  # scan runs once per drain, and repair dispatch stays on the tick's cadence.
+  # Recheck the drain before each page so repair dispatch stays on the
+  # maintenance tick's cadence.
   defp steppable?(%{
          "status" => "finalizing",
          "receipts" => receipts,
@@ -274,7 +286,10 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
   defp steppable?(_generation), do: false
 
   defp settle_step(id, generation_id) do
-    case Finalizer.step(generation_id) do
+    case Finalizer.step_with_progress(generation_id) do
+      :advanced ->
+        :advanced
+
       :ok ->
         case State.get(generation_id) do
           {:ok, %{"status" => "complete"}} ->

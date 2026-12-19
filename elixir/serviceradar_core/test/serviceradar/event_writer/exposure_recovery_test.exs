@@ -3,12 +3,40 @@ defmodule ServiceRadar.EventWriter.ExposureRecoveryTest do
 
   alias ServiceRadar.EventWriter.ExposureRecovery
   alias ServiceRadar.EventWriter.ExposureSnapshotEnvelope, as: Snapshot
+  alias ServiceRadar.Inventory.ExposureSnapshotFinalizer, as: Finalizer
   alias ServiceRadar.Inventory.ExposureSnapshotWorker
   alias ServiceRadar.Inventory.ExposureTransitionRelay
   alias ServiceRadar.TestSupport.ExposureBroker
 
   @moduletag :db_free
   @moduletag :tmp_dir
+
+  test "only a committed forward scan without repairs signals more immediate work" do
+    cursor = [7, 12, 4]
+    next = [7, 13, 1]
+    current = %{"status" => "finalizing", "cursor" => cursor, "repairs" => [], "pending" => %{}}
+
+    assert {:ok, %{"cursor" => ^next, "status" => "finalizing"} = advanced, :advanced} =
+             Finalizer.advance_cursor(current, cursor, next, [])
+
+    repairs = [%{"id" => 23}]
+
+    assert {:ok, %{"repairs" => ^repairs, "cursor" => ^next} = blocked,
+            {:error, :exposure_snapshot_finalization_pending}} =
+             Finalizer.advance_cursor(current, cursor, next, repairs)
+
+    for {state, start, finish} <- [
+          {advanced, cursor, next},
+          {current, cursor, cursor},
+          {current, cursor, [6, 99, 8]},
+          {blocked, next, [8, 1, 1]},
+          {%{current | "status" => "aborted"}, cursor, next},
+          {%{current | "pending" => %{"device-1" => %{}}}, cursor, next}
+        ] do
+      assert {:error, :exposure_snapshot_finalizer_changed} =
+               Finalizer.advance_cursor(state, start, finish, [])
+    end
+  end
 
   test "mixed source pages pack full receipts without changing lane order or losing the tail" do
     rows =

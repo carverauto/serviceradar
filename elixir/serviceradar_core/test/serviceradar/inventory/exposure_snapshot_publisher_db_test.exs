@@ -503,6 +503,45 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
              ).rows
   end
 
+  # The publisher is bounded at two scans per second across scope boundaries:
+  # a scope that settles right after the previous scope's last check still
+  # waits out the 500 ms interval instead of scanning immediately.
+  @tag sandbox: :unboxed
+  test "consecutive scope settlements keep the two-per-second scan bound", %{base: base} do
+    [first, second] =
+      for scope <- [base, base + 1] do
+        generation = create_generation(scope, "complete")
+
+        [[id]] =
+          Repo.query!(
+            """
+            INSERT INTO platform.exposure_snapshot_scopes
+              (scope_ord, status, generation_id, claimed_by, lease_expires_at)
+            VALUES ($1, 'publishing', $2, 12345, now() + interval '1 minute')
+            RETURNING id
+            """,
+            [scope, generation]
+          ).rows
+
+        {id, generation}
+      end
+
+    started = System.monotonic_time(:millisecond)
+    {first_id, first_generation} = first
+    {second_id, second_generation} = second
+
+    assert {:ok, ready_at} = PublisherWorker.await_settlement(first_id, first_generation, started)
+    assert {:ok, _} = PublisherWorker.await_settlement(second_id, second_generation, ready_at)
+
+    assert System.monotonic_time(:millisecond) - started >= 500
+
+    assert [["complete"], ["complete"]] =
+             Repo.query!(
+               "SELECT status FROM platform.exposure_snapshot_scopes WHERE id = ANY($1) ORDER BY id",
+               [[first_id, second_id]]
+             ).rows
+  end
+
   defp create_generation(scope, status) do
     owner = Ecto.UUID.generate()
     [[snapshot]] = Repo.query!("SELECT pg_current_snapshot()::text", []).rows
