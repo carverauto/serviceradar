@@ -157,6 +157,46 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     end
   end
 
+  test "established structured device keys resolve alone and conflict with each other" do
+    standalone = %{
+      "logs" => [
+        %{"resource_attributes" => %{"serviceradar.device_uid" => @uid}},
+        %{"resource_attributes" => Jason.encode!(%{"serviceradar" => %{"device" => %{"uid" => @uid}}})},
+        %{"attributes" => %{"service_radar" => %{"device_uid" => @uid}}, "resource_attributes" => %{"id" => @id}}
+      ],
+      "events" => [
+        %{"unmapped" => %{"device_uid" => @uid}},
+        %{"metadata" => %{"serviceradar" => %{"device_uid" => @uid}}},
+        %{"metadata" => %{"serviceradar" => %{"device" => %{"uid" => @uid}}}, "unmapped" => %{"uid" => @other}}
+      ]
+    }
+
+    for {entity, rows} <- standalone do
+      query = reader(%{"in:devices" => {[@device], nil}, "in:alerts" => {[], nil}})
+      assert {:ok, %{"results" => results}} = ResourceContext.execute(plan(entity), source(rows), query)
+      assert Enum.map(results, & &1["resource_context"]["subject"]["uid"]) == [@uid, @uid, @uid]
+      assert_received {:read, "in:devices uid:(" <> _ = statement, _}
+      refute statement =~ @other
+    end
+
+    conflicts = %{
+      "logs" => [
+        %{"resource_attributes" => %{"serviceradar.device_uid" => @uid}, "attributes" => %{"device_uid" => @other}},
+        %{"resource_attributes" => %{"serviceradar" => %{"device" => %{"uid" => @other}}, "device_id" => @uid}}
+      ],
+      "events" => [
+        %{"unmapped" => %{"device_uid" => @other}, "device" => %{"uid" => @uid}},
+        %{"metadata" => %{"serviceradar" => %{"device_uid" => @other}, "service_radar" => %{"device_uid" => @uid}}}
+      ]
+    }
+
+    for {entity, rows} <- conflicts do
+      assert {:ok, %{"results" => results}} = ResourceContext.execute(plan(entity), source(rows), reader(%{}))
+      assert Enum.map(results, & &1["resource_context"]["reason"]) == List.duplicate("conflicting_references", 2)
+      refute_received {:read, "in:devices " <> _, _}
+    end
+  end
+
   test "internal inventory filter is executable and binds both identifiers" do
     assert {:ok, plan} =
              "in:devices uid:(#{@uid},#{@other}) limit:200"

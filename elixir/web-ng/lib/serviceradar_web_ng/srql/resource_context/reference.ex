@@ -5,7 +5,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
   """
 
   @device ~r/\Asr:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
-  @log_keys ~w(service_radar.device_uid service_radar.device.uid service_radar.device_id serviceradar.device_id serviceradar.device.uid device_id device_uid)
+  @device_keys ~w(serviceradar.device.uid serviceradar.device_uid service_radar.device_uid service_radar.device.uid serviceradar.device_id service_radar.device_id device_id device_uid)
   @narrow_keys ~w(guest_id guest_type vmid guest_provider_ref virtual_machine_id)
 
   def uuid(value) when is_binary(value) and byte_size(value) == 36 do
@@ -26,7 +26,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
 
   def extract("logs", row) do
     attrs = Enum.map(~w(resource_attributes attributes), &document(row[&1]))
-    direct(Enum.flat_map(attrs, &(&1 |> Map.take(@log_keys) |> Map.values())), attrs)
+    direct(Enum.flat_map(attrs, &values(&1, @device_keys)), attrs)
   end
 
   def extract("events", row) do
@@ -38,17 +38,9 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
     group = document(diagnostics["group_values"])
     legacy = document(unmapped["group_values"])
 
-    refs = [
-      group["device"],
-      legacy["device"],
-      device["uid"],
-      row["device_uid"],
-      row["device_id"],
-      meta["device_uid"],
-      meta["device_id"],
-      service["device_uid"],
-      service["device_id"]
-    ]
+    refs =
+      [group["device"], legacy["device"], device["uid"], row["device_uid"], row["device_id"], unmapped["device_uid"]] ++
+        values(meta, @device_keys)
 
     direct(refs, [row, meta, unmapped, service, diagnostics, group, legacy, device])
   end
@@ -68,6 +60,12 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
         direct([uid], [])
     end
   end
+
+  defp values(doc, keys), do: Enum.flat_map(keys, &[doc[&1], path(doc, String.split(&1, "."))])
+
+  defp path(value, []), do: value
+  defp path(map, [key | rest]) when is_map(map), do: path(map[key], rest)
+  defp path(_, _), do: nil
 
   defp direct(values, documents) do
     refs = values |> Enum.reject(&is_nil/1) |> Enum.uniq()
