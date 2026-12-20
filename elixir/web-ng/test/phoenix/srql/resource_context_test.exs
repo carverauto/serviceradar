@@ -66,7 +66,15 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     ]
 
     alert = %{"id" => @id, "event_id" => @second, "triggered_at" => @at, "device_uid" => @other}
-    query = reader(%{"in:devices" => {[@device], nil}, "in:alerts" => {[alert], nil}})
+
+    query =
+      reader(%{
+        "in:devices" => {[@device], nil},
+        "in:alerts" => {[alert], nil},
+        "in:device_availability_history" => {[], nil},
+        "in:anomaly_episodes" => {[], nil}
+      })
+
     translation = plan("events")
     scope = translation["_scope"]
     assert {:ok, page} = ResourceContext.execute(translation, source(rows), query)
@@ -87,7 +95,12 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     assert %{"resolution" => "unresolved", "source_links" => %{"alerts" => %{"items" => [%{"id" => @id}]}}} = second
     refute Map.has_key?(second, "subject")
     assert_received {:read, "in:devices " <> _, %{scope: ^scope}}
-    assert_received {:read, "in:alerts " <> _, %{scope: ^scope}}
+    assert_received {:read, "in:alerts event_id:" <> _, %{scope: ^scope}}
+    assert_received {:read, "in:alerts device_uid:" <> _, %{scope: ^scope}}
+    assert_received {:read, "in:device_availability_history " <> _, %{scope: ^scope}}
+    assert_received {:read, "in:anomaly_episodes " <> _, %{scope: ^scope}}
+    assert first["evidence"]["alerts"]["reasons"] == ["window_clipped"]
+    refute Map.has_key?(second, "evidence")
     refute_received {:read, _, _}
   end
 

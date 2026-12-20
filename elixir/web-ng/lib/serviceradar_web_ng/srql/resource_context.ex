@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.ResourceContext.Batch
+  alias ServiceRadarWebNG.SRQL.ResourceContext.Evidence
   alias ServiceRadarWebNG.SRQL.ResourceContext.Guests
   alias ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlerts
   alias ServiceRadarWebNG.SRQL.ResourceContext.Reference
@@ -72,17 +73,26 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
         |> Map.merge(%{
           "version" => 1,
           "checked_at" => SRQL.encode_result_value(page.checked),
-          "source_at" => source_time(row[@time_keys[page.entity]])
+          "source_at" => Evidence.timestamp(row[@time_keys[page.entity]])
         })
         |> attach(links[Reference.uuid(row["id"])])
       end)
 
-    contexts = bounded(contexts)
+    contexts = contexts |> Evidence.attach(rows, page) |> bounded()
+
+    coverage =
+      for context <- contexts,
+          {key, family} <- Map.get(context, "evidence", %{}),
+          do: {key, family["coverage"], family["reasons"]}
 
     :telemetry.execute(
       [:serviceradar, :srql, :resource_context],
       %{duration: System.monotonic_time() - started, rows: length(rows)},
-      %{entity: page.entity, outcomes: Enum.frequencies_by(contexts, &(&1["reason"] || &1["resolution"]))}
+      %{
+        entity: page.entity,
+        evidence: Enum.frequencies(coverage),
+        outcomes: Enum.frequencies_by(contexts, &(&1["reason"] || &1["resolution"]))
+      }
     )
 
     results = Enum.zip_with(rows, contexts, &Map.put(&1, "resource_context", &2))
@@ -95,17 +105,35 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
     if byte_size(Jason.encode!(contexts)) <= 65_536 do
       contexts
     else
-      Enum.map(contexts, &compact/1)
+      # Reserve an equal share for every row, including array separators.
+      allowance = div(65_534, length(contexts)) - 1
+      Enum.map(contexts, &compact(&1, allowance))
     end
   end
 
-  defp compact(context) do
-    minimal = context |> Map.take(~w(version source_at checked_at)) |> Map.merge(gap(:incomplete, "byte_limit"))
-
-    if context["source_links"] do
-      attach(minimal, %{"coverage" => "partial", "reasons" => ["byte_limit"], "items" => []})
+  defp compact(context, allowance) do
+    if byte_size(Jason.encode!(context)) <= allowance do
+      context
     else
-      minimal
+      # Drop the oldest reference from the largest remaining list. Identity
+      # and coverage alone fit even at the maximum page size.
+      paths =
+        for group <- ~w(evidence source_links),
+            {key, %{"items" => [_ | _] = items}} <- Map.get(context, group, %{}),
+            do: {length(items), [group, key]}
+
+      {_, path} = Enum.max(paths)
+
+      context
+      |> update_in(path, fn family ->
+        %{
+          family
+          | "items" => Enum.drop(family["items"], -1),
+            "coverage" => "partial",
+            "reasons" => Enum.uniq(["byte_limit" | family["reasons"]])
+        }
+      end)
+      |> compact(allowance)
     end
   end
 
@@ -232,13 +260,4 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
   end
 
   defp observed(_, _), do: :error
-
-  defp source_time(value) when is_binary(value) and byte_size(value) <= 40 do
-    case DateTime.from_iso8601(value) do
-      {:ok, at, _} -> if String.ends_with?(value, "Z"), do: value, else: SRQL.encode_result_value(at)
-      _ -> nil
-    end
-  end
-
-  defp source_time(_), do: nil
 end
