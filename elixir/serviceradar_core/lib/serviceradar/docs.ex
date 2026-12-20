@@ -2,12 +2,11 @@ defmodule ServiceRadar.Docs do
   @moduledoc """
   Product docs search for assistants and API clients (OpenSpec add-docs-retrieval).
 
-  Every release ships the published docs as bundles that
-  `ServiceRadar.Docs.BundleLoader` installs into the shared `platform.doc_bundles`
-  and `platform.doc_chunks` tables. Docs are public reference data: they hold no
-  tenant data and need no SRQL permission to read. These functions are the one
-  implementation behind the MCP tools (`search_docs`, `docs_outline`,
-  `read_doc_section`) and the docs search API.
+  `ServiceRadar.Docs.BundleLoader` installs published docs into the shared
+  `platform.doc_bundles` and `platform.doc_chunks` tables. Docs are public
+  reference data and contain no tenant data. The MCP tools `search_docs`,
+  `docs_outline` and `read_doc_section` use this module without requiring
+  SRQL permissions.
 
     * `search/2` ranks chunks across every installed source. With
       `expand: :section` each hit is replaced by its whole section.

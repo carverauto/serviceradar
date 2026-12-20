@@ -2,10 +2,8 @@ defmodule ServiceRadar.Docs.Bundle do
   @moduledoc """
   Reads a docs bundle: a tar holding `manifest.json` and `chunks.ndjson`.
 
-  The bundle is built at release time by `//docs:docs_bundle` (and, for the developer
-  portal, by `mix docs.bundle` in carverauto/developer). Reading verifies the
-  manifest against the chunks so a truncated or edited file is refused before it can
-  replace installed docs.
+  Reading verifies the manifest against the chunks so a truncated or edited
+  file is refused before it can replace installed docs.
   """
 
   @format 1

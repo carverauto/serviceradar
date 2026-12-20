@@ -3,19 +3,20 @@ defmodule ServiceRadar.Docs.BundleLoader do
   Installs the docs bundles shipped in the core-elx image into CNPG.
 
   Runs once per core start, after startup migrations, in a temporary task so it never
-  blocks startup. For each bundle whose `sha256` differs from the stored one it takes
-  a transaction-scoped advisory lock for that source and, in one transaction:
+  blocks startup. Each replica takes a transaction-scoped advisory lock for the
+  source before comparing checksums. If the checksums match, it refreshes the
+  version and commit and clears prior errors, preserving `loaded_at` and all chunks.
+  If they differ or the source is new, the loader performs three steps atomically.
 
     1. upserts chunks by `(source, chunk_key)`, keeping a stored embedding only when
        the chunk's `content_hash` is unchanged;
     2. deletes keys the bundle no longer contains;
     3. records the bundle in `platform.doc_bundles`.
 
-  Replicas starting together queue on the lock; the first loads and the rest find
-  the checksum already stored and skip. A downgrade ships a different checksum, so
-  the older docs load the same way. A failed load rolls back, leaves the previous
-  docs searchable, records the error on the bundle row and reports an unhealthy
-  `docs-search` core health check instead of crashing.
+  A downgrade with a different checksum installs the older docs the same way.
+  A failed load leaves the previous docs searchable and makes the `docs-search`
+  core health check unhealthy. When the source is known, the loader also records
+  the error on its bundle row.
   """
 
   alias ServiceRadar.Docs.Bundle

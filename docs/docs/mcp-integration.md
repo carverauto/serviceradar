@@ -370,7 +370,7 @@ CNPG without contacting [the published site](https://docs.serviceradar.cloud).
    characters. If `truncated` is true, check `omitted_node_ids` for nodes
    that did not fit in full. You can read individual subsections separately.
 
-By default, core-elx loads the product docs bundled with its image from
+By default, core-elx loads any docs bundles it finds in
 `/usr/share/serviceradar/docs_bundles` at startup. Set
 `SERVICERADAR_DOCS_BUNDLE_DIR` to change the directory or
 `SERVICERADAR_DOCS_BUNDLE_LOADER_ENABLED=false` to skip loading.
@@ -402,7 +402,9 @@ Every initialize, tool call, denial, and auth failure is recorded on
 **Settings → Audit → Events** as `mcp_session_initialized`, `mcp_tool_called`,
 `mcp_tool_denied`, or `mcp_auth_failed`. OAuth consent, token issue, refresh,
 grant revoke, IdP-session denial, and SLO revoke add `mcp_oauth_*` events.
-Result payloads and IdP tokens are not stored.
+For `search_docs`, the audit event records an argument digest and omits the
+question text, even when the tool rejects the query. Result payloads and
+IdP tokens are not stored.
 
 ## Related
 
