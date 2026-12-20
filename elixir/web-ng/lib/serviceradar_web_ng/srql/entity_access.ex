@@ -177,10 +177,14 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
 
   A missing scope on a mapped entity is forbidden by default. LiveView,
   HTTP, and MCP execution paths use this default and pass the principal
-  explicitly. The helper's `optional_scope: true` option permits a nil
-  scope for standard entities, but is not used by those execution paths;
-  provider-backed entities (`cases`, `recommendations`) always require an
-  authenticated user scope with an explicit grant.
+  explicitly. Other callers can allow a nil scope with `optional_scope: true`
+  except in two cases:
+
+  * Log, event and alert queries with a `context:` key require both
+    `devices.view` and the source entity's view permission, including when
+    the query uses the `activity` or `alert` alias.
+  * Provider-backed entities (`cases`, `recommendations`) require an
+    authenticated user scope with an explicit grant.
   """
   @spec authorize(term(), term(), keyword()) :: :ok | {:error, :forbidden}
   def authorize(query, scope, opts \\ []) do
@@ -193,14 +197,11 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   @doc """
   Like `authorize/3`, but also returns the permitted signal set.
 
-  `{:ok, nil}` for every entity that is not signal-scoped. For
+  Returns `{:ok, nil}` for authorized queries on entities without signal scoping. For
   `otel_services` it is `{:ok, signals}` with the subset of `logs`, `traces`,
   `metrics` the caller may view, or `{:error, :forbidden}` when the caller
   holds none of them. A nil scope admitted by `optional_scope: true` gets
   `{:ok, nil}` -- no set -- so SRQL rejects an `otel_services` query from it.
-  Provider-backed entities (`cases`, `recommendations`) ignore
-  `optional_scope: true` and return `{:error, :forbidden}` without a user
-  scope and explicit grant.
   """
   @spec authorize_signals(term(), term(), keyword()) ::
           {:ok, permitted_signals()} | {:error, :forbidden}

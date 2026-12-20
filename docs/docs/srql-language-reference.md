@@ -1099,7 +1099,9 @@ in:horizon_isp_accountability asn:64512 target_id:tgt-1 first_blame_tier:isp_tra
 | `resolved_by` | Who resolved the alert |
 | `escalation_reason` | Escalation reason |
 
-Sortable fields: `triggered_at` / `timestamp`, `severity`, `status`, `title`.
+Sort alerts by `triggered_at` (alias `timestamp`), `severity`, `status`, or `title`.
+To break ties by descending alert ID, use exactly `sort:triggered_at:desc,id:desc`
+or `sort:timestamp:desc,id:desc`. Other sort combinations ignore `id`.
 
 ### cpu_metrics
 
