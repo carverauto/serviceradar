@@ -38,6 +38,8 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   # Boomerang rt.si format: UUID + "-" + base36(round(session.start / 1000))
   @session_id_regex ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}-[0-9a-zA-Z]{1,16}\z/
 
+  @embedded_url_regex ~r/(?::|%(?:25)*3a)(?:\/|%(?:25)*2f){2}|https?(?::|%(?:25)*3a)(?:\/|%(?:25)*2f)/i
+
   @doc """
   Validates the Boomerang `rt.si` session ID format (`UUID-base36`). The nil
   UUID is reserved for malformed input and is never valid.
@@ -271,7 +273,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
         end
 
       %{
-        "path" => view.path,
+        "path" => String.slice(view.path, 0, @max_path_length),
         "first_seen_at" => format_timestamp(view.first_seen_at),
         "dwell_seconds" => dwell_seconds
       }
@@ -315,15 +317,18 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
         |> to_string()
         |> String.trim()
 
-      cond do
-        cleaned == "" -> nil
-        String.starts_with?(cleaned, "/") -> String.slice(cleaned, 0, @max_path_length)
-        true -> String.slice("/" <> cleaned, 0, @max_path_length)
-      end
+      if cleaned != "", do: "/" <> (cleaned |> drop_embedded_url() |> String.replace_prefix("/", ""))
     end
   end
 
   defp sanitize_path(_), do: nil
+
+  defp drop_embedded_url(path) do
+    case Regex.split(@embedded_url_regex, path, parts: 2) do
+      [path] -> path
+      [before_url, _url] -> before_url |> String.split("/") |> Enum.drop(-1) |> Enum.join("/")
+    end
+  end
 
   defp sanitize_device_type(value) when is_binary(value) do
     device_type = value |> String.trim() |> String.downcase()

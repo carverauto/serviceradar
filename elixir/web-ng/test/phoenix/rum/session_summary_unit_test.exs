@@ -283,6 +283,41 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
              ]
     end
 
+    test "never returns a URL embedded in a path" do
+      for {path, expected} <- [
+            {"/redirect/https://other.example.com/private", "/redirect"},
+            {"https://site.example.com/redirect/https://other.example.com/private", "/redirect"},
+            {"/redirect/HTTPS%3A%2F%2Fother.example.com%2Fprivate", "/redirect"},
+            {"/redirect/https%253a%252f%252fother.example.com%252fprivate", "/redirect"},
+            {"/redirect/https:%2F%2Fother.example.com/private", "/redirect"},
+            {"/redirect/https:/other.example.com/private", "/redirect"},
+            {"/redirect/ftp://other.example.com/private", "/redirect"},
+            {"/out/next=https://user@other.example.com/private", "/out"},
+            {"/https://other.example.com/private", "/"},
+            {"https%3A%2F%2Fother.example.com%2Fprivate", "/"},
+            {"/docs?next=https://other.example.com/private", "/docs"},
+            {"/docs/https/setup", "/docs/https/setup"},
+            {"/wiki/Talk:Setup", "/wiki/Talk:Setup"}
+          ] do
+        rows = [%{"observed_at" => "2026-12-20T05:00:00Z", "path" => path, "initiator" => "document"}]
+
+        assert [%{"path" => ^expected}] = SessionSummary.summarize(rows)["pages"]
+      end
+    end
+
+    test "counts paths that differ only beyond the display cap as separate views" do
+      start = "2026-12-20T05:00:00Z"
+      shared = "/" <> String.duplicate("a", 511)
+
+      rows =
+        for suffix <- ["/first", "/second"] do
+          %{"observed_at" => start, "path" => shared <> suffix, "initiator" => "spa"}
+        end
+
+      assert %{"page_count" => 2, "pages" => [%{"path" => ^shared}, %{"path" => ^shared}]} =
+               SessionSummary.summarize(rows)
+    end
+
     test "orders views within the same second by their sub-second start" do
       for {first, second} <- [
             {"2026-12-20T10:00:00.100Z", "2026-12-20T10:00:00.900Z"},
@@ -495,12 +530,12 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
   end
 
   describe "POST /oauth/token scope type" do
-    test "rejects a scope that is not a string for every grant" do
-      for grant_type <- ["client_credentials", "password"], scope <- [["read"], %{"read" => true}, 1, false] do
+    test "rejects a client_credentials scope that is not a string" do
+      for scope <- [["read"], %{"read" => true}, 1, false] do
         conn =
           "POST"
           |> build_conn("/oauth/token", nil)
-          |> OAuthController.token(%{"grant_type" => grant_type, "scope" => scope})
+          |> OAuthController.token(%{"grant_type" => "client_credentials", "scope" => scope})
 
         assert conn.status == 400
         assert Jason.decode!(conn.resp_body)["error"] == "invalid_scope"

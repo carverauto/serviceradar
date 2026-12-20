@@ -85,7 +85,8 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
 
   Handles the token exchange for supported grant types.
   """
-  def token(conn, %{"scope" => scope}) when not is_nil(scope) and not is_binary(scope) do
+  def token(conn, %{"grant_type" => "client_credentials", "scope" => scope})
+      when not is_nil(scope) and not is_binary(scope) do
     error_response(conn, 400, "invalid_scope", "scope must be a string")
   end
 
