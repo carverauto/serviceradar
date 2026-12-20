@@ -781,7 +781,25 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "message",
         "short_message"
       ],
-      exact_fields: ["episode_uid", "source_event_id"],
+      exact_fields: ~w(
+        id
+        class_uid
+        category_uid
+        type_uid
+        activity_id
+        severity_id
+        status_id
+        source
+        source_type
+        addon_id
+        uid
+        device_uid
+        device_id
+        source_device_uid
+        service_radar_device_uid
+        episode_uid
+        source_event_id
+      ),
       downsample: false
     },
     %{
@@ -1574,7 +1592,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "agent_uid",
         "event_id"
       ],
-      exact_fields: ["event_id"],
+      exact_fields: ["id", "event_id"],
       downsample: false
     },
     %{
@@ -1615,6 +1633,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "ingest_partition"
       ],
       numeric_fields: ["severity_number"],
+      exact_fields: ~w(id severity_number device_id uid source_device_uid gateway_id agent_id),
       # Canonical normalized OTel severity texts (see log_promotion_parser.ex).
       known_values: %{
         "severity_text" => ["FATAL", "ERROR", "WARN", "INFO", "DEBUG"]

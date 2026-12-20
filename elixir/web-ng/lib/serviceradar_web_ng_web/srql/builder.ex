@@ -253,7 +253,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     }
 
     if Map.get(state, "context") == "resource" and mode == :row and Catalog.resource_source?(config.id) do
-      {Map.put(normalized, "context", "resource"), stripped}
+      {Map.merge(normalized, %{"context" => "resource", "filters" => Enum.map(filters, &form_filter(config, &1))}),
+       stripped}
     else
       {normalized, stripped}
     end
@@ -266,23 +267,16 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   defp maybe_add_context(tokens, _, _, _), do: tokens
 
   defp validate_context_round_trip("resource", tokens, state) do
-    config = Catalog.entity(state["entity"])
-
-    if Enum.sort(["context:resource" | tokens]) == Enum.sort(tokenize(build(state))) and
-         Enum.all?(state["filters"], &form_filter?(config, &1)) do
-      {:ok, state}
-    else
-      {:error, :unsupported_context_shape}
-    end
+    if Enum.sort(["context:resource" | tokens]) == Enum.sort(tokenize(build(state))),
+      do: {:ok, state},
+      else: {:error, :unsupported_context_shape}
   end
 
   defp validate_context_round_trip(_, _, state), do: {:ok, state}
 
-  defp form_filter?(config, filter) do
-    field = Map.get(filter, "field", "")
-
-    Map.get(filter, "op") in Catalog.filter_ops(config, field) and
-      (field not in Map.get(config, :boolean_fields, []) or Map.get(filter, "value") in ~w(true false))
+  defp form_filter(config, %{"field" => field, "op" => op} = filter) do
+    ops = Catalog.filter_ops(config, field)
+    if op in ops, do: filter, else: %{filter | "op" => hd(ops)}
   end
 
   defp split_context(tokens) do

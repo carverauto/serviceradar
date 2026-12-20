@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadarSRQL.Native
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQLComponents
 
@@ -54,13 +55,42 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert {:ok, %{"context" => "resource"}} =
              Builder.parse(~s(in:logs context:resource message:"disk full" sort:timestamp:asc limit:5))
 
-    assert {:ok, %{"context" => "resource"}} =
-             Builder.parse("in:logs context:resource severity_number:>=4 sort:timestamp:desc limit:5")
 
     assert {:error, _} = Builder.parse("in:devices context:resource")
     assert {:error, _} = Builder.parse("in:logs context:other")
     assert {:ok, state} = Builder.parse(~s(in:events message:"context:resource"))
     refute Map.has_key?(state, "context")
+  end
+
+  test "resource context operators follow native filter support across edits" do
+    translate = &Native.translate(&1, nil, nil, nil, "legacy")
+
+    for query <- [
+          "in:logs context:resource severity_number:>=4 sort:timestamp:desc limit:5",
+          "in:events context:resource severity_id:%4% sort:time:desc limit:5",
+          "in:alerts context:resource !id:%abc% sort:timestamp:desc limit:5"
+        ] do
+      assert {:error, _} = translate.(query)
+      assert {:error, _} = Builder.parse(query)
+    end
+
+    for query <- [
+          "in:logs context:resource severity_number:4 sort:timestamp:desc limit:5",
+          "in:events context:resource !severity_id:4 sort:time:desc limit:5",
+          "in:alerts context:resource title:%disk% sort:timestamp:desc limit:5"
+        ] do
+      assert {:ok, state} = Builder.parse(query)
+      assert {:ok, _} = state |> Builder.build() |> translate.()
+    end
+
+    assert {:ok, state} = Builder.parse("in:logs context:resource message:%4% sort:timestamp:desc limit:5")
+    numeric = Builder.update(state, %{"filters" => [%{"field" => "severity_number", "op" => "contains", "value" => "4"}]})
+    assert Builder.build(numeric) =~ " severity_number:4 "
+    assert {:ok, _} = numeric |> Builder.build() |> translate.()
+
+    text = Builder.update(numeric, %{"filters" => [%{"field" => "message", "op" => "gte", "value" => "disk"}]})
+    assert Builder.build(text) =~ " message:%disk% "
+    assert {:ok, _} = text |> Builder.build() |> translate.()
   end
 
   test "literal audit search offers only the operators it can emit" do
