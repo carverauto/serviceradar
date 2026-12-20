@@ -9,7 +9,7 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
 ## What Changes
 
 - **[Docs bundle](specs/docs-retrieval/spec.md#requirement-release-docs-bundle).**
-  - A Bazel target builds a chunked bundle from the published docs (`docs/docs` only, never the internal runbooks elsewhere under `docs/`) at the release commit.
+  - A Bazel target builds a chunked bundle from the published docs at the release commit. Page content comes from `docs/docs` only, never the internal runbooks elsewhere under `docs/`. The sidebar definition is read as navigation metadata.
   - The release ships it in the core image and attaches it to the GitHub release.
   - The build fails if a chunk's URL is missing from the published site, or if a chunk matches the internal-content denylist.
 - **[Developer portal as a second source](specs/docs-retrieval/spec.md#requirement-developer-portal-bundle).**
@@ -28,7 +28,7 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
   - A new MCP tool, [`search_docs`](specs/mcp/spec.md), uses it.
   - So does `POST /api/v1/docs/search` for service clients holding a `docs.search`-only credential. The serviceradar.cloud assistant uses this route.
   - `lookup_srql_docs` stays.
-- **[Docs tree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation).** This follows PageIndex's idea without its library. Bundles keep the sidebar and heading tree, with page summaries taken from frontmatter. Search can return whole sections, and MCP gains `docs_outline` and `read_doc_section`, so clients can walk the tree with their own model. No LLM runs at build or query time on our side.
+- **[Docs tree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation).** This follows PageIndex's idea without its library. Bundles keep the sidebar and heading tree, including pages the sidebar lists in several places, with page summaries taken from frontmatter. Search can return whole sections, and MCP gains `docs_outline` and `read_doc_section`, so clients can walk the tree with their own model. No LLM runs at build or query time on our side.
 - **Out of scope:** an in-product assistant UI and an LLM chat endpoint (a later change), and search over tenant data.
 
 ## Impact
@@ -38,5 +38,5 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
 - **Depends on:**
   - [refactor-product-documentation](../refactor-product-documentation/proposal.md), which removes internal and customer-specific pages from `docs/docs`. The bundle must not ship before that lands.
   - The scoped single-route credential mechanism from [#7536](https://github.com/carverauto/serviceradar/issues/7536), reused for `docs.search`.
-- **Affected code:** `docs/BUILD.bazel` (bundle target), `docker/images/cnpg_image.bzl` and `MODULE.bazel` (pg_textsearch build, developer bundle pin), core-elx image contents, `serviceradar_core` (docs tables, loader, search action, embedding job, embeddings settings and credential usage), `web-ng` (MCP tool, API route, scoped credential), `.github/workflows/release.yml` and `docs-pages.yml` (release asset, URL check), `build/ci/detect_docs_only.py` and its tests (`docs/docs/**` and the denylist become build inputs), and the workflow `paths:` filters derived from it.
+- **Affected code:** `docs/BUILD.bazel` (bundle target), `docs/sidebars.ts` (items move to `docs/sidebars.json`), `docker/images/cnpg_image.bzl` and `MODULE.bazel` (pg_textsearch build, developer bundle pin), core-elx image contents, `serviceradar_core` (docs tables, loader, search action, embedding job, embeddings settings and credential usage), `web-ng` (MCP tool, API route, scoped credential), `.github/workflows/release.yml` and `docs-pages.yml` (release asset, URL check), `build/ci/detect_docs_only.py` and its tests (`docs/docs/**`, `docs/sidebars.json` and the denylist become build inputs), and the workflow `paths:` filters derived from it.
 - **Other repos:** `carverauto/developer` (bundle task and release asset); serviceradar-web consumes the search API.

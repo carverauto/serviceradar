@@ -34,19 +34,21 @@ A bundle is a tar file with two members:
   - `heading_path`.
   - `body`: plain text, with MDX/JSX components removed and code blocks kept.
   - `content_hash`.
+  - `node_id`, `parent_id`, `position`, `sidebar_placements` and, for page nodes, `summary`. See [Docs tree and section reads](#docs-tree-and-section-reads).
 
 Chunks split at headings and target roughly 300-500 tokens. Long sections split at paragraph boundaries, and each piece is a numbered segment of that section. A typical bundle holds a few thousand chunks and a few MB.
 
 ### Building the serviceradar docs bundle
 
-`//docs:docs_bundle` is a hermetic Bazel genrule over `docs/docs/**` only:
+`//docs:docs_bundle` is a hermetic Bazel genrule. All page content comes from `docs/docs/**`. The only other inputs are build metadata: the sidebar and the denylist.
+- It reads the sidebar from `docs/sidebars.json`. The sidebar items move there from `docs/sidebars.ts`, which imports them, so the site and the bundle share one definition and the builder needs no Node.
 - It resolves each page's published URL the same way Docusaurus does: frontmatter `slug`, `id`, then the path, under `routeBasePath`.
 - It skips pages marked `draft: true` or `unlisted: true`.
-- It fails if any chunk matches the internal-content denylist in `docs/assistant-denylist.txt`. The list covers internal hostnames, the `demo` namespace, lab addresses and personal usernames. This guards against the kind of content `refactor-product-documentation` is cleaning up.
+- It fails if any chunk, including its summary and sidebar labels, matches the internal-content denylist in `docs/assistant-denylist.txt`. The list covers internal hostnames, the `demo` namespace, lab addresses and personal usernames. This guards against the kind of content `refactor-product-documentation` is cleaning up.
 
 `docs-pages.yml` already builds the site on pull requests. It also builds the bundle and fails if any bundle URL is missing from the built `sitemap.xml`. That keeps citations from going stale without putting Node into Bazel.
 
-`docs/docs/**` and the denylist become inputs to the core-elx image, so a change to them is no longer docs-only. Both are added to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`, and the workflow `paths:` filters derived from it are regenerated. Pull requests that edit published docs then run full CI, which is the cost of shipping those docs in an image. Existing exceptions in `BUILD_INPUT_PATTERNS` still apply.
+`docs/docs/**`, `docs/sidebars.json` and the denylist become inputs to the core-elx image, so a change to them is no longer docs-only. All three are added to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`, and the workflow `paths:` filters derived from it are regenerated. Pull requests that edit published docs then run full CI, which is the cost of shipping those docs in an image. Existing exceptions in `BUILD_INPUT_PATTERNS` still apply.
 
 The release changes in three places:
 - The core-elx image includes the bundle under `priv/docs_bundles/`. That puts it in the same Bazel image graph that `release.yml` already builds, signs and promotes, so no separate docs workflow is needed.
@@ -69,6 +71,7 @@ The tables hold deployment-wide reference data in the `platform` schema, followi
 `platform.doc_chunks` has these columns:
 - `id`, `source`, `chunk_key` (unique together with `source`).
 - `url`, `title`, `heading_path`, `body`, `content_hash`.
+- `node_id`, `parent_id`, `position`, `sidebar_placements`, `summary`.
 - `embedding vector(1024)` (nullable) and `embedding_model` (nullable).
 - `updated_at`.
 
@@ -98,9 +101,10 @@ ParadeDB `pg_search` ranks well, but it is AGPL. That is a problem for an image 
 
 PageIndex (VectifyAI) showed that answers improve when retrieval follows a document's table of contents and reads whole sections, instead of matching isolated fragments. PageIndex builds that tree with an LLM and walks it with an LLM agent, so every question costs several model calls. It also runs as a Python service that keeps its index on disk. We take the idea, not the library. Our docs already have a tree (the Docusaurus sidebar plus headings), so it costs nothing to build. MCP clients bring their own model to walk it.
 
-- **Tree in the bundle.** Each chunk records `node_id` (stable: the URL plus heading anchor), `parent_id`, `position` and its page's sidebar path. Each page node carries the page's frontmatter `description` as its summary, falling back to the first paragraph. No LLM runs at build time. The loader stores these on `platform.doc_chunks`.
-- **Section expansion.** `ServiceRadar.Docs.search/2` takes `expand: :section`. Each hit is replaced by the full section it belongs to: the hit's heading node plus its child nodes, deduplicated across hits and capped at 4,000 characters per section. The site assistant uses this, so it reads whole sections in a single model call per turn.
-- **Outline and section reads.** `ServiceRadar.Docs.outline/1` returns the tree for one source, or for one page and its descendants: node IDs, titles, summaries and URLs, without bodies. `ServiceRadar.Docs.read_section/1` returns one node with its descendants' text, capped at 8,000 characters, with a `truncated` flag and the IDs of the child nodes left out.
+- **Tree in the bundle.** Each chunk records `node_id` (stable: the URL plus heading anchor, shared by all segments of a section), `parent_id` (the enclosing heading or page, empty for a page node) and `position` (document order within the page). Each page node carries the page's frontmatter `description` as its summary, falling back to the first paragraph. No LLM runs at build time. The loader stores these on `platform.doc_chunks`.
+- **Sidebar placements.** The sidebar can list a page more than once: Cloud Quickstart is under both Start Here and Deploy. Each chunk therefore records `sidebar_placements`, a list with the category path and sidebar order of every place its page appears. Placements are metadata on a single set of chunks, so a page listed twice is still stored, indexed and embedded once. A page missing from the sidebar has an empty list. The developer portal fills the same field from its own navigation.
+- **Section expansion.** `ServiceRadar.Docs.search/2` takes `expand: :section`. Each hit is replaced by the full section it belongs to: the hit's heading node plus its child nodes, deduplicated across hits and capped at 4,000 characters per section. An expanded hit has the same fields as an ordinary one, with the section's own `node_id` and URL. The 4,000-character cap replaces the 2,000-character cap on ordinary hits. The site assistant uses this, so it reads whole sections in a single model call per turn.
+- **Outline and section reads.** `ServiceRadar.Docs.outline/1` returns the tree for one source, or for one page and its descendants: node IDs, titles, summaries and URLs, without bodies. A source outline shows a page under each of its sidebar placements with the same node ID, and lists pages without a placement at the top level. `ServiceRadar.Docs.read_section/1` returns one node with its descendants' text, capped at 8,000 characters, with a `truncated` flag and the IDs of the child nodes left out.
 
 ### Optional embeddings
 
@@ -122,9 +126,10 @@ For demo, the candidate model is the Qwen3-Embedding-4B already deployed (scaled
 ### Search surfaces
 
 The search action is `ServiceRadar.Docs.search/2`. Its inputs are a query of at most 500 characters and a limit of at most 10. It always searches every installed source. Each hit returns:
+- `node_id`, which `read_section/1` accepts.
 - `source`, `title`, `heading_path`.
 - `url`, `score`.
-- `text`: the chunk body, capped at 2,000 characters.
+- `text`: the chunk body, capped at 2,000 characters, or the whole section, capped at 4,000 characters, with `expand: :section`.
 
 Surfaces:
 - **MCP `search_docs`:** available to any authenticated MCP user, because docs are public. It doesn't require SRQL permissions, and it shares the MCP rate limits and audit logging. The MCP instructions point docs questions to it and keep `lookup_srql_docs` for SRQL syntax.

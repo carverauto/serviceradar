@@ -5,7 +5,7 @@ The MCP server SHALL expose a read-only `search_docs` tool backed by `ServiceRad
 
 #### Scenario: Docs question from an MCP client
 - **WHEN** an MCP client calls `search_docs` with "how do I install the edge agent"
-- **THEN** it receives ranked passages with published docs URLs it can cite
+- **THEN** it receives ranked passages with published docs URLs it can cite and node IDs it can pass to `read_doc_section`
 
 #### Scenario: User without SRQL permissions
 - **WHEN** an authenticated MCP user who lacks `observability.metrics.view` calls `search_docs`

@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Release docs bundle
-Each release SHALL build a docs bundle from `docs/docs` at the release commit and from no other path. The bundle SHALL hold a manifest (source, version, commit, format, chunk count, checksum) and heading-based chunks, each with a key, published URL, title, heading path and plain-text body. A chunk key SHALL combine the URL, heading anchor and segment number within the section, SHALL be unique within the bundle, and SHALL be identical across builds of the same input. The core-elx image SHALL include the bundle, and the GitHub release SHALL carry it as a required asset. The build SHALL skip pages marked draft or unlisted, and SHALL fail when a chunk matches the internal-content denylist. CI SHALL treat the bundle's inputs as build inputs, not as docs-only paths.
+Each release SHALL build a docs bundle at the release commit, with page content from `docs/docs` and from no other path. It SHALL read the sidebar definition the published site uses, as navigation metadata only. The bundle SHALL hold a manifest (source, version, commit, format, chunk count, checksum) and heading-based chunks, each with a key, published URL, title, heading path and plain-text body. A chunk key SHALL combine the URL, heading anchor and segment number within the section, SHALL be unique within the bundle, and SHALL be identical across builds of the same input. The core-elx image SHALL include the bundle, and the GitHub release SHALL carry it as a required asset. The build SHALL skip pages marked draft or unlisted, and SHALL fail when a chunk, including its summary and sidebar labels, matches the internal-content denylist. CI SHALL treat the bundle's inputs as build inputs, not as docs-only paths.
 
 #### Scenario: Internal runbook outside docs/docs
 - **WHEN** a release is built
-- **THEN** no file outside `docs/docs`, such as `docs/spire-migration-runbook.md`, appears in the bundle
+- **THEN** no page content from outside `docs/docs`, such as `docs/spire-migration-runbook.md`, appears in the bundle
 
 #### Scenario: Denylisted content
 - **WHEN** a published page contains an internal hostname or lab address on the denylist
@@ -68,7 +68,7 @@ When an OpenAI-compatible embeddings endpoint is configured, a background job SH
 - **THEN** queries use BM25 only until the job has re-embedded the chunks
 
 ### Requirement: Docs search API
-`ServiceRadar.Docs.search/2` SHALL accept a query of at most 500 characters and a limit of at most 10, and SHALL search every installed source. It SHALL return source, title, heading path, URL, score and text capped at 2,000 characters for each hit. `POST /api/v1/docs/search` SHALL accept only OAuth client-credentials tokens whose sole scope is `docs.search`. A `docs.search` token SHALL be refused on every other route. The route SHALL be rate limited per client. Docs tables SHALL hold no tenant data.
+`ServiceRadar.Docs.search/2` SHALL accept a query of at most 500 characters and a limit of at most 10, and SHALL search every installed source. It SHALL return node ID, source, title, heading path, URL, score and text for each hit. `ServiceRadar.Docs.read_section/1` SHALL accept the returned node ID. Text SHALL be capped at 2,000 characters for an ordinary hit and at 4,000 characters for a section-expanded hit. `POST /api/v1/docs/search` SHALL accept only OAuth client-credentials tokens whose sole scope is `docs.search`. A `docs.search` token SHALL be refused on every other route. The route SHALL be rate limited per client. Docs tables SHALL hold no tenant data.
 
 #### Scenario: Docs token used elsewhere
 - **WHEN** a `docs.search` token calls `/api/query` or `/mcp`
@@ -79,19 +79,27 @@ When an OpenAI-compatible embeddings endpoint is configured, a background job SH
 - **THEN** the request is rejected with a validation error
 
 ### Requirement: Docs tree navigation
-Bundles SHALL record each chunk's stable node ID, parent node, position and sidebar path. Each page SHALL carry its frontmatter description, or its first paragraph, as its summary. `ServiceRadar.Docs.outline/1` SHALL return the tree for a source or a page, without bodies. `ServiceRadar.Docs.read_section/1` SHALL return a node and its descendants' text, capped at 8,000 characters, with a truncation flag and the IDs of omitted children. No LLM SHALL run to build the tree.
+Bundles SHALL record each chunk's stable node ID, parent node, position within the page and every sidebar placement of its page. A page with several placements SHALL be stored and searched once. Each page SHALL carry its frontmatter description, or its first paragraph, as its summary. `ServiceRadar.Docs.outline/1` SHALL return the tree for a source or a page, without bodies, and SHALL show a page under each of its sidebar placements with the same node ID. `ServiceRadar.Docs.read_section/1` SHALL return a node and its descendants' text, capped at 8,000 characters, with a truncation flag and the IDs of omitted children. No LLM SHALL run to build the tree.
 
 #### Scenario: Agent walks the tree
 - **WHEN** a client reads the outline for the serviceradar docs and then reads the RUM instrumentation section by its node ID
 - **THEN** it receives the section's full text with its published URL
+
+#### Scenario: Page listed twice in the sidebar
+- **WHEN** the sidebar lists one page under two categories
+- **THEN** the source outline shows it under both with the same node ID, and search returns each of its chunks at most once
 
 #### Scenario: Oversized section
 - **WHEN** a requested section exceeds 8,000 characters
 - **THEN** the response is truncated, sets the truncation flag and lists the omitted child node IDs
 
 ### Requirement: Section-expanded search
-`ServiceRadar.Docs.search/2` SHALL accept `expand: :section`, which replaces each hit with its full section (the hit's heading node and its children), deduplicated across hits and capped at 4,000 characters per section.
+`ServiceRadar.Docs.search/2` SHALL accept `expand: :section`, which replaces each hit with its full section (the hit's heading node and its children), deduplicated across hits and capped at 4,000 characters per section. An expanded hit SHALL carry the node ID and URL of the section it returns.
 
 #### Scenario: Two hits in one section
 - **WHEN** two top hits fall under the same heading
-- **THEN** the expanded results contain that section once
+- **THEN** the expanded results contain that section once, with its node ID
+
+#### Scenario: Section longer than an ordinary hit
+- **WHEN** an expanded hit's section is 3,000 characters long
+- **THEN** its full text is returned
