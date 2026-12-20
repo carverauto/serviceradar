@@ -2580,7 +2580,7 @@ fn linked_events_use_one_bounded_identity_set_on_both_backends() {
     let config = test_config();
     let ids = [uuid::Uuid::from_u128(17), uuid::Uuid::from_u128(29)];
     let mut req = request_for(&format!(
-        "in:events id:({},{}) time:last_24h limit:200",
+        "in:events id:({},{}) time:[2026-06-01T12:00:00Z,2026-06-02T12:00:00Z] limit:200",
         ids[0], ids[1]
     ));
     let plain = translate_request(&config, req.clone()).unwrap();
@@ -2594,10 +2594,23 @@ fn linked_events_use_one_bounded_identity_set_on_both_backends() {
         .collect();
     assert_eq!(bound, ids);
     assert!(plain.sql.contains(" OR "));
+    for bound in ["2026-06-01T12:00:00+00:00", "2026-06-02T12:00:00+00:00"] {
+        assert!(
+            plain
+                .params
+                .iter()
+                .any(|param| matches!(param, BindParam::Timestamptz(value) if value == bound)),
+            "{bound}: {:?}",
+            plain.params
+        );
+    }
     req.mode = Some("starrocks".to_string());
     let warehouse = translate_request(&config, req).unwrap();
     for id in ids {
         assert!(warehouse.sql.contains(&id.to_string()), "{}", warehouse.sql);
+    }
+    for bound in ["'2026-06-01T12:00:00Z'", "'2026-06-02T12:00:00Z'"] {
+        assert!(warehouse.sql.contains(bound), "{}", warehouse.sql);
     }
     let too_many = vec![ids[0].to_string(); 21].join(",");
     for values in ["invalid", &too_many] {

@@ -16,7 +16,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     "uid" => @uid,
     "is_active" => true,
     "last_seen_time" => @at,
-    "is_available" => false,
+    "is_available" => true,
+    "availability" => "unavailable",
     "availability_changed_at" => @at,
     "availability_conflict" => false
   }
@@ -90,6 +91,23 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     refute_received {:read, _, _}
   end
 
+  test "availability is reported only for a decided canonical state" do
+    rows = [%{"device_uid" => @uid}]
+
+    for {state, expected} <- [{"available", true}, {"unavailable", false}, {"unknown", nil}] do
+      device = Map.merge(@device, %{"availability" => state, "is_available" => true})
+      query = reader(%{"in:devices" => {[device], nil}})
+
+      assert {:ok, %{"results" => [%{"resource_context" => %{"subject" => subject}}]}} =
+               ResourceContext.execute(plan("events"), source(rows), query)
+
+      assert subject["uid"] == @uid
+      assert subject["available"] == expected
+      assert Map.has_key?(subject, "observed_at") == not is_nil(expected)
+      assert_received {:read, "in:devices " <> _, _}
+    end
+  end
+
   test "rechecks both permissions before reading and propagates source errors" do
     for revoked <- ~w(devices.view observability.events.view) do
       request = Map.put(plan("events", @permissions -- [revoked]), "_query", "in:events context:resource")
@@ -132,7 +150,12 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
              ResourceContext.execute(plan("alerts"), rows, query)
 
     assert_received {:read, statement, _}
-    assert statement == "in:events id:(#{@id}) time:last_24h limit:200"
+    assert [_, lower, upper] = Regex.run(~r/\Ain:events id:\(#{@id}\) time:\[(\S+),(\S+)\] limit:200\z/, statement)
+    assert {:ok, lower, 0} = DateTime.from_iso8601(lower)
+    assert {:ok, upper, 0} = DateTime.from_iso8601(upper)
+    assert DateTime.diff(upper, lower) == 86_400
+    assert upper.microsecond == {0, 0}
+    assert DateTime.diff(DateTime.utc_now(), upper) in 0..5
     assert_received {:read, "in:devices " <> _, _}
     refute_received {:read, _, _}
   end
@@ -199,6 +222,17 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
 
       refute_received {:read, "in:devices " <> _, _}
     end
+  end
+
+  test "serialized strings nested inside a typed document are not identity documents" do
+    rows = [
+      %{"attributes" => %{"serviceradar" => Jason.encode!(%{"device_uid" => @uid})}},
+      %{"resource_attributes" => %{"service_radar" => Jason.encode!(%{"device" => %{"uid" => @uid}})}}
+    ]
+
+    assert {:ok, %{"results" => results}} = ResourceContext.execute(plan("logs"), source(rows), reader(%{}))
+    assert Enum.map(results, & &1["resource_context"]["reason"]) == ["missing_reference", "missing_reference"]
+    refute_received {:read, _, _}
   end
 
   test "a guest marker beside a nested collector reference never resolves the collector" do

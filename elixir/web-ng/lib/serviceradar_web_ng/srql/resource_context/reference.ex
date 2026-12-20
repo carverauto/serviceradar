@@ -73,10 +73,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
 
   defp walk(value, [], parents), do: {value, parents}
 
-  defp walk(value, [key | rest], parents) do
-    map = document(value)
-    walk(map[key], rest, [map | parents])
-  end
+  defp walk(map, [key | rest], parents) when is_map(map), do: walk(map[key], rest, [map | parents])
+  defp walk(_, _, parents), do: {nil, parents}
 
   defp direct(values, documents) do
     refs = values |> Enum.reject(&is_nil/1) |> Enum.uniq()

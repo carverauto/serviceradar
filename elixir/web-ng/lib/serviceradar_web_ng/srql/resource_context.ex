@@ -132,7 +132,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
     if ids == [] do
       %{}
     else
-      case Batch.read(statement(kind, Enum.join(ids, ",")), page) do
+      case Batch.read(statement(kind, Enum.join(ids, ","), page.checked), page) do
         {:ok, %{"results" => rows, "pagination" => %{"next_cursor" => nil}}} when length(rows) <= 200 ->
           Enum.group_by(rows, &key(kind, &1))
 
@@ -148,8 +148,14 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
     end
   end
 
-  defp statement(:device, ids), do: "in:devices uid:(#{ids}) limit:200"
-  defp statement(:event, ids), do: "in:events id:(#{ids}) time:last_24h limit:200"
+  defp statement(:device, ids, _checked), do: "in:devices uid:(#{ids}) limit:200"
+
+  defp statement(:event, ids, checked) do
+    upper = DateTime.truncate(checked, :second)
+    lower = DateTime.add(upper, -86_400, :second)
+    "in:events id:(#{ids}) time:[#{DateTime.to_iso8601(lower)},#{DateTime.to_iso8601(upper)}] limit:200"
+  end
+
   defp key(:device, row), do: row["uid"]
   defp key(:event, row), do: Reference.uuid(row["id"])
 
@@ -191,9 +197,9 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
   end
 
   defp availability(subject, device, checked) do
-    with %{"availability_conflict" => false, "is_available" => state} when is_boolean(state) <- device,
+    with %{"availability_conflict" => false, "availability" => state} when state in ~w(available unavailable) <- device,
          {:ok, at} <- observed(device["availability_changed_at"], checked) do
-      Map.merge(subject, %{"available" => state, "observed_at" => at})
+      Map.merge(subject, %{"available" => state == "available", "observed_at" => at})
     else
       _ -> subject
     end
