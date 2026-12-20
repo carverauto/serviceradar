@@ -233,10 +233,10 @@ ready generation is never written again, so a branch's unmerged migrations get t
 generation and never reach the schema another branch clones. Capacity, retention and lease
 length live in `build/schema_template/policy.json`; `cleanup_generations` reclaims only
 generations idle past retention with no live lease and no connections. Contract and recovery:
-[docs/ci-schema-templates.md](docs/ci-schema-templates.md).
+[docs/ci-schema-templates.md](../../../docs/ci-schema-templates.md).
 
 For the retired singleton and rollback prerequisites, see
 [the SRQL fixture runbook](../../../docs/agent-runbooks.md#srql-fixture-integration-tests).
 
 Step order, run-id and credential rules, the BazelCI merge-tree caveat and cleanup checks:
-[docs/agent-runbooks.md](docs/agent-runbooks.md).
+[docs/agent-runbooks.md](../../../docs/agent-runbooks.md).

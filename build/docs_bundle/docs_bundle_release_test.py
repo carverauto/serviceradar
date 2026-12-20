@@ -27,9 +27,17 @@ class ReleaseDocsBundleTest(unittest.TestCase):
         # Pages under docs/docs publish at /docs/<id>; internal runbooks beside them
         # (docs/spire-migration-runbook.md and the like) never reach the bundle.
         self.assertTrue(all(url.startswith(BASE) for url in self.pages))
-        self.assertNotIn(BASE + "spire-migration-runbook", self.pages)
-        self.assertNotIn(BASE + "ci-schema-templates", self.pages)
-        self.assertNotIn(BASE + "Integration-assessment", self.pages)
+        for page in (
+            "spire-migration-runbook",
+            "causal-engine-integration-points",
+            "Integration-assessment",
+            "unblock-capabilities",
+            "armis-dire-e2e",
+            "arrow-swift-verification",
+            "ci-schema-templates",
+        ):
+            with self.subTest(page=page):
+                self.assertNotIn(BASE + page, self.pages)
         self.assertIn(BASE + "rum-instrumentation", self.pages)
         # The builder runs with --require-sidebar: every bundled page is in the sidebar.
         self.assertEqual([url for url, page in self.pages.items() if not page["sidebar_placements"]], [])
