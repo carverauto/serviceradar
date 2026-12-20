@@ -3291,19 +3291,34 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     entity_id |> entity() |> default_filter_op(field)
   end
 
-  def default_filter_op(%{} = entity, field) when is_binary(field) do
-    exact? =
-      field in Map.get(entity, :boolean_fields, []) or
-        field in Map.get(entity, :numeric_fields, []) or
-        field in Map.get(entity, :timestamp_fields, []) or
-        field in address_fields(entity) or
-        field in exact_fields(entity) or
-        field in default_exact_fields(entity)
-
-    if exact?, do: "equals", else: "contains"
-  end
+  def default_filter_op(%{} = entity, field) when is_binary(field), do: entity |> filter_ops(field) |> hd()
 
   def default_filter_op(_entity, _field), do: "contains"
+
+  @doc """
+  Operators the visual builder offers for a field, in display order.
+
+  Addresses match exactly by default; `contains` on an address is a substring
+  match (10.0.0.1 also matching 110.0.0.1), so it stays available but is not
+  first.
+  """
+  def filter_ops(entity_id, field) when is_binary(entity_id), do: entity_id |> entity() |> filter_ops(field)
+
+  def filter_ops(%{} = entity, field) do
+    cond do
+      field in Map.get(entity, :boolean_fields, []) or field in exact_fields(entity) ->
+        ~w(equals not_equals)
+
+      field in Map.get(entity, :numeric_fields, []) or field in Map.get(entity, :timestamp_fields, []) ->
+        ~w(equals not_equals gt gte lt lte)
+
+      field in address_fields(entity) or field in default_exact_fields(entity) ->
+        ~w(equals not_equals contains not_contains)
+
+      true ->
+        ~w(contains not_contains equals not_equals)
+    end
+  end
 
   defp structured_entity(%{read_options: options} = entity) do
     {id, metadata} = structured_entity(Map.delete(entity, :read_options))

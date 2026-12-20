@@ -10,13 +10,13 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
 
   test "resource context survives filter edits and is offered only with both permissions" do
     scope = %{permissions: MapSet.new(~w(devices.view observability.events.view))}
-    assert {:ok, state} = Builder.parse(~s(in:activity CONTEXT:"Resource" time:last_1h limit:7))
+    assert {:ok, state} = Builder.parse(~s(in:activity CONTEXT:"Resource" time:last_1h sort:time:asc limit:7))
     filters = [%{"field" => "severity", "op" => "equals", "value" => "High"}]
     updated = Builder.update(state, %{"filters" => filters})
     query = Builder.build(updated)
     assert query =~ "in:events context:resource time:last_1h"
     assert query =~ "severity:"
-    assert query =~ "limit:7"
+    assert query =~ "sort:time:asc limit:7"
     assert {:ok, ^updated} = Builder.parse(query)
 
     render = fn current ->
@@ -41,13 +41,21 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
           "in:logs context:resource sort:timestamp:asc sort:severity_number:desc",
           "in:logs context:resource sort:timestamp:asc,severity_number:desc",
           ~s(in:logs context:resource message:"disk,full"),
-          ~s(in:logs context:resource !message:"disk,full")
+          ~s(in:logs context:resource !message:"disk,full"),
+          "in:logs context:resource limit:1",
+          "in:events context:resource sort:time:desc",
+          "in:events context:resource severity_id:>=4 sort:time:desc limit:5",
+          "in:logs context:resource severity_number:%4% sort:timestamp:desc limit:5",
+          "in:alerts context:resource !event_id:%abc% sort:timestamp:desc limit:5"
         ] do
       assert {:error, _} = Builder.parse(query)
     end
 
     assert {:ok, %{"context" => "resource"}} =
              Builder.parse(~s(in:logs context:resource message:"disk full" sort:timestamp:asc limit:5))
+
+    assert {:ok, %{"context" => "resource"}} =
+             Builder.parse("in:logs context:resource severity_number:>=4 sort:timestamp:desc limit:5")
 
     assert {:error, _} = Builder.parse("in:devices context:resource")
     assert {:error, _} = Builder.parse("in:logs context:other")

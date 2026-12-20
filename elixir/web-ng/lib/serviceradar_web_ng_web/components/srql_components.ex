@@ -1001,6 +1001,15 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
     append_query_hint(label, uri)
   end
 
+  defp filter_op_label("equals"), do: "equals"
+  defp filter_op_label("not_equals"), do: "does not equal"
+  defp filter_op_label("contains"), do: "contains"
+  defp filter_op_label("not_contains"), do: "does not contain"
+  defp filter_op_label("gt"), do: "greater than"
+  defp filter_op_label("gte"), do: "at least"
+  defp filter_op_label("lt"), do: "less than"
+  defp filter_op_label("lte"), do: "at most"
+
   defp table_header_label("_sparkline"), do: "Trend"
   defp table_header_label(col), do: col
 
@@ -1099,9 +1108,6 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
     series_fields = Map.get(config, :series_fields, [])
     value_fields = Map.get(config, :value_fields, [])
     boolean_fields = Map.get(config, :boolean_fields, [])
-    numeric_fields = Map.get(config, :numeric_fields, [])
-    comparison_fields = numeric_fields ++ Map.get(config, :timestamp_fields, [])
-    address_fields = Catalog.address_fields(config)
     # Mode-aware allowlist so chart mode cannot offer tag/near/geo/etc.
     filter_fields = Builder.filter_fields_for(assigns.builder) || config.filter_fields || []
 
@@ -1114,10 +1120,6 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
       |> assign(:series_fields, series_fields)
       |> assign(:value_fields, value_fields)
       |> assign(:boolean_fields, boolean_fields)
-      |> assign(:exact_fields, Catalog.exact_fields(config))
-      |> assign(:default_exact_fields, Catalog.default_exact_fields(config))
-      |> assign(:comparison_fields, comparison_fields)
-      |> assign(:address_fields, address_fields)
       |> assign(:filter_fields, filter_fields)
 
     ~H"""
@@ -1274,11 +1276,6 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                   <div class="flex flex-col gap-3">
                     <%= for {filter, idx} <- Enum.with_index(Map.get(@builder, "filters", [])) do %>
                       <% is_bool_field = (filter["field"] || "") in @boolean_fields %>
-                      <% is_comparison_field =
-                        (filter["field"] || "") in @comparison_fields %>
-                      <% is_default_exact_field =
-                        (filter["field"] || "") in @address_fields or
-                          (filter["field"] || "") in @default_exact_fields %>
                       <div class="flex items-center gap-3">
                         <.query_builder_pill label="Filter">
                           <%= if @filter_fields == [] do %>
@@ -1303,108 +1300,18 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                             </.ui_inline_select>
                           <% end %>
 
-                          <%= if is_bool_field or (filter["field"] || "") in @exact_fields do %>
-                            <.ui_inline_select
-                              name={"builder[filters][#{idx}][op]"}
-                              disabled={not @supported}
-                              class="text-xs text-sr-muted"
-                            >
-                              <option
-                                value="equals"
-                                selected={(filter["op"] || "equals") == "equals"}
-                              >
-                                equals
+                          <% ops = Catalog.filter_ops(@config, filter["field"] || "") %>
+                          <.ui_inline_select
+                            name={"builder[filters][#{idx}][op]"}
+                            disabled={not @supported}
+                            class="text-xs text-sr-muted"
+                          >
+                            <%= for op <- ops do %>
+                              <option value={op} selected={(filter["op"] || hd(ops)) == op}>
+                                {filter_op_label(op)}
                               </option>
-                              <option value="not_equals" selected={filter["op"] == "not_equals"}>
-                                does not equal
-                              </option>
-                            </.ui_inline_select>
-                          <% else %>
-                            <%= if is_comparison_field do %>
-                              <.ui_inline_select
-                                name={"builder[filters][#{idx}][op]"}
-                                disabled={not @supported}
-                                class="text-xs text-sr-muted"
-                              >
-                                <option
-                                  value="equals"
-                                  selected={(filter["op"] || "equals") == "equals"}
-                                >
-                                  equals
-                                </option>
-                                <option value="not_equals" selected={filter["op"] == "not_equals"}>
-                                  does not equal
-                                </option>
-                                <option value="gt" selected={filter["op"] == "gt"}>
-                                  greater than
-                                </option>
-                                <option value="gte" selected={filter["op"] == "gte"}>
-                                  at least
-                                </option>
-                                <option value="lt" selected={filter["op"] == "lt"}>
-                                  less than
-                                </option>
-                                <option value="lte" selected={filter["op"] == "lte"}>
-                                  at most
-                                </option>
-                              </.ui_inline_select>
-                            <% else %>
-                              <%= if is_default_exact_field do %>
-                                <%!-- Addresses match exactly by default; `contains` on an
-                                      address is a substring match (10.0.0.1 also matching
-                                      110.0.0.1), so it stays available but is not first. --%>
-                                <.ui_inline_select
-                                  name={"builder[filters][#{idx}][op]"}
-                                  disabled={not @supported}
-                                  class="text-xs text-sr-muted"
-                                >
-                                  <option
-                                    value="equals"
-                                    selected={(filter["op"] || "equals") == "equals"}
-                                  >
-                                    equals
-                                  </option>
-                                  <option value="not_equals" selected={filter["op"] == "not_equals"}>
-                                    does not equal
-                                  </option>
-                                  <option value="contains" selected={filter["op"] == "contains"}>
-                                    contains
-                                  </option>
-                                  <option
-                                    value="not_contains"
-                                    selected={filter["op"] == "not_contains"}
-                                  >
-                                    does not contain
-                                  </option>
-                                </.ui_inline_select>
-                              <% else %>
-                                <.ui_inline_select
-                                  name={"builder[filters][#{idx}][op]"}
-                                  disabled={not @supported}
-                                  class="text-xs text-sr-muted"
-                                >
-                                  <option
-                                    value="contains"
-                                    selected={(filter["op"] || "contains") == "contains"}
-                                  >
-                                    contains
-                                  </option>
-                                  <option
-                                    value="not_contains"
-                                    selected={filter["op"] == "not_contains"}
-                                  >
-                                    does not contain
-                                  </option>
-                                  <option value="equals" selected={filter["op"] == "equals"}>
-                                    equals
-                                  </option>
-                                  <option value="not_equals" selected={filter["op"] == "not_equals"}>
-                                    does not equal
-                                  </option>
-                                </.ui_inline_select>
-                              <% end %>
                             <% end %>
-                          <% end %>
+                          </.ui_inline_select>
 
                           <%= if is_bool_field do %>
                             <%!-- Boolean fields get a dropdown with true/false --%>

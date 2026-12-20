@@ -266,13 +266,24 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   defp maybe_add_context(tokens, _, _, _), do: tokens
 
   defp validate_context_round_trip("resource", tokens, state) do
-    case tokens -- tokenize(build(state)) do
-      [] -> {:ok, state}
-      lossy -> {:error, {:unsupported_tokens, lossy}}
+    config = Catalog.entity(state["entity"])
+
+    if Enum.sort(["context:resource" | tokens]) == Enum.sort(tokenize(build(state))) and
+         Enum.all?(state["filters"], &form_filter?(config, &1)) do
+      {:ok, state}
+    else
+      {:error, :unsupported_context_shape}
     end
   end
 
   defp validate_context_round_trip(_, _, state), do: {:ok, state}
+
+  defp form_filter?(config, filter) do
+    field = Map.get(filter, "field", "")
+
+    Map.get(filter, "op") in Catalog.filter_ops(config, field) and
+      (field not in Map.get(config, :boolean_fields, []) or Map.get(filter, "value") in ~w(true false))
+  end
 
   defp split_context(tokens) do
     case Enum.split_with(tokens, &(token_key(&1) == "context")) do

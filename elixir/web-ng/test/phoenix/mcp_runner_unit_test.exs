@@ -104,7 +104,9 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
 
       assert is_binary(cursor)
       next = %{arguments: %{query: query, cursor: cursor}}
-      assert {:ok, %{"pagination" => %{"limit" => 20}}} = Runner.execute_srql(next, allowed)
+      assert {:ok, %{"pagination" => %{"limit" => 20} = page}} = Runner.execute_srql(next, allowed)
+      assert is_binary(page["prev_cursor"])
+      refute page["next_cursor"] == cursor
 
       for revoked <- [caller.([permission]), caller.(["devices.view"])] do
         assert {:ok, restricted} = Runner.get_srql_catalog(lookup, revoked)
