@@ -65,20 +65,11 @@ keeps the previous chart's defaults, which then drift from the images. For a
 one- or two-service image pin, keep using `image.digests.*` (digests of the
 `v<chart-version>` images) as usual.
 
-### Demo overlay
-
-The hosted demo requires authorization. [Request a guided demo](https://serviceradar.cloud/request-demo) to see ServiceRadar. A guided demo does not grant MCP access.
-
-`helm/serviceradar/values-demo.yaml` sets `webNg.mcpEnabled: "true"` so
-carverauto `demo` (Authentik SSO at `https://demo.serviceradar.cloud/mcp`)
-stays on across Image Updater write-back. Do not put that flag only in
-`.argocd-source-serviceradar-demo-prod.yaml`; write-back replaces the
-parameter list.
-
 ### Argo CD
 
-If the Application uses `valueFiles: [values-demo.yaml]` (demo does), put
-`mcpEnabled` in that overlay file. A live `kubectl patch` of
+If an Argo CD Application renders the chart from a values file, put
+`webNg.mcpEnabled` in that file. Parameters that an image updater writes back
+can replace the Application's parameter list, and a live `kubectl patch` of
 `spec.source.helm.parameters` does not reach Helm.
 
 ## Enable on Docker Compose
@@ -107,8 +98,7 @@ CNPG or NATS.
 
 ## Check that it is on
 
-Replace the host with yours (`demo.serviceradar.cloud`,
-`serviceradar.k8s-farm.carverauto.dev`, `localhost`, …).
+Replace `<host>` with your hostname, such as `serviceradar.example.com` or `localhost`.
 
 ```bash
 curl -sS https://<host>/.well-known/oauth-protected-resource
@@ -232,7 +222,7 @@ as HTTP transport; do not add a Bearer header if you are using OAuth login.
 
 1. The client opens `/oauth/authorize` with PKCE S256.
 2. Redirect to `/users/log-in` if you are not signed in.
-3. Sign in (Enterprise SSO on demo, local password on Compose / farm01).
+3. Sign in (Enterprise SSO where configured, otherwise local password).
 4. ServiceRadar consent page → Approve.
 5. Browser returns to the client's loopback callback
    (`http://127.0.0.1:<port>/...`) or `https://antigravity.google/oauth-callback`.

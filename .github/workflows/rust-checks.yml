@@ -45,6 +45,7 @@ on:
       # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
       - 'docs/sigstore/**/*.md'
+      - 'docs/docs/**/*.md'
       - 'openspec/changes/parallelize-core-integration-tests/benchmark.md'
       - 'third_party/**/*.md'
       - '**/vendor/**/*.md'
@@ -70,6 +71,7 @@ on:
       # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
       - 'docs/sigstore/**/*.md'
+      - 'docs/docs/**/*.md'
       - 'openspec/changes/parallelize-core-integration-tests/benchmark.md'
       - 'third_party/**/*.md'
       - '**/vendor/**/*.md'

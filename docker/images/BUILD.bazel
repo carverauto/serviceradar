@@ -228,6 +228,14 @@ declare_multiarch_image_index(
 
 # elixir core-elx ------------------------------------------------------------
 
+# Keep the bundle path independent of the versioned Elixir release directory.
+pkg_tar(
+    name = "core_elx_docs_bundles_layer",
+    files = {"//docs:docs_bundle": "serviceradar-docs.tar"},
+    mode = "0644",
+    package_dir = "/usr/share/serviceradar/docs_bundles",
+)
+
 declare_elixir_release_container_with_debs_amd64(
     name = "core_elx_image_amd64",
     base = select({
@@ -243,6 +251,7 @@ declare_elixir_release_container_with_debs_amd64(
         "MIX_ENV": "prod",
     },
     extra_tars = [
+        ":core_elx_docs_bundles_layer",
         ":sshca_signer_layer_amd64",
         ":statfs_layer_amd64",
         ":web_ng_ca_bundle_layer_amd64",

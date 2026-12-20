@@ -328,6 +328,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 *installables,
                 "serviceradar-agent-release-manifest.json", "serviceradar-agent-release-manifest.sig",
                 "SHA256SUMS", "SHA256SUMS.sigstore.json",
+                "docs-bundle-9.8.7.tar",
                 *(f"{name}.sha256" for name in installables),
             )
         ]
@@ -348,6 +349,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             ("failure", common + [common[0]], missing),
             ("failure", without("SHA256SUMS"), missing),
             ("failure", without("SHA256SUMS.sigstore.json"), missing),
+            ("failure", without("docs-bundle-9.8.7.tar"), missing),
             ("failure", without("serviceradar-agent_9.8.7_amd64.deb.sha256"), unchecked),
             ("failure", without("terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz"), missing),
             ("failure", without("terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz.sha256"), unchecked),

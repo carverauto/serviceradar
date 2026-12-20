@@ -1,0 +1,28 @@
+# Internal content that must never reach the docs bundle shipped in releases and
+# searched by assistants (//docs:docs_bundle, build/docs_bundle/docs_bundle.py).
+#
+# One Python regular expression per line, matched case-insensitively against every
+# chunk's body, title, headings, page summary and URL, and against every sidebar label.
+# A match fails the build and names the page. Fix the page; do not loosen a pattern to
+# let one page through.
+
+# Internal hostnames. registry.carverauto.dev serves the public Helm chart and images,
+# and serviceradar.carverauto.dev/ is the prefix of the chart's Kubernetes label keys.
+(?<![\w.-])(?!registry\.carverauto\.dev)(?!serviceradar\.carverauto\.dev/)[\w-]+(?:\.[\w-]+)*\.carverauto\.dev\b
+\bstaging\.serviceradar\.cloud\b
+\boperator\.serviceradar\.cloud\b
+
+# The demo environment's Kubernetes namespace and overlays.
+(?:\s-n|--namespace)[ =]+demo\b
+\bnamespace:\s*["']?demo\b
+\bnamespace\s+`demo`
+\bvalues-demo\.ya?ml\b
+\bserviceradar-demo-prod\b
+
+# Lab networks and hosts.
+\b192\.168\.2\.\d{1,3}\b
+\b192\.168\.6\.\d{1,3}\b
+\b(?:dusk01|farm01|donbot|roberto)\b
+
+# Personal usernames, including in home directory paths.
+\bmfreeman\b

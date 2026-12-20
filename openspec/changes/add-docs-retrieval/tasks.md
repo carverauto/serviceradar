@@ -1,12 +1,12 @@
 ## 1. Approval and prerequisites
-- [x] 1.1 Get approval for the proposal and reconcile the superseded ParadeDB requirement in `update-cnpg-pg18-and-search-extension-strategy`.
+- [x] 1.1 Get approval for the proposal, including overriding the ParadeDB BM25 path. Reconcile `update-cnpg-pg18-and-search-extension-strategy` before archiving either change.
 - [ ] 1.2 Land `refactor-product-documentation` so `docs/docs` contains no internal or customer-specific pages.
 
 ## 2. Docs bundle
-- [ ] 2.1 Add `docs/assistant-denylist.txt` and `//docs:docs_bundle`. The target takes page content from `docs/docs` only, resolves Docusaurus URLs, skips draft and unlisted pages, chunks by heading with numbered segments and writes the manifest. Test URL resolution, the skips, denylist failures, and that a section split into several chunks gets unique keys that are identical across builds.
-- [ ] 2.2 Build the bundle in `docs-pages.yml` and fail on URLs missing from the built `sitemap.xml`.
-- [ ] 2.3 Include the bundle in the core-elx image. Upload `docs-bundle-<version>.tar` in `release.yml` and add it to the required release assets.
-- [ ] 2.4 In the same change as 2.3, add `docs/docs/**`, `docs/sidebars.json` and `docs/assistant-denylist.txt` to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`. Regenerate the workflow `paths:` filters with `--print-github-paths`. Update `detect_docs_only_test.py` and pass `//build/contracts:docs_only_ci_contract_test`.
+- [x] 2.1 Add `docs/assistant-denylist.txt` and `//docs:docs_bundle`. The target takes page content from `docs/docs` only, resolves Docusaurus URLs, skips draft and unlisted pages, chunks by heading with numbered segments and writes the manifest. Test URL resolution, the skips, denylist failures, and that a section split into several chunks gets unique keys that are identical across builds.
+- [x] 2.2 Build the bundle in `docs-pages.yml` and fail on URLs missing from the built `sitemap.xml`.
+- [x] 2.3 Include the bundle in the core-elx image. Upload `docs-bundle-<version>.tar` in `release.yml` and add it to the required release assets.
+- [x] 2.4 In the same change as 2.3, add `docs/docs/**`, `docs/sidebars.json` and `docs/assistant-denylist.txt` to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`. Regenerate the workflow `paths:` filters with `--print-github-paths`. Update `detect_docs_only_test.py` and pass `//build/contracts:docs_only_ci_contract_test`.
 
 ## 3. Developer portal (carverauto/developer)
 - [ ] 3.1 Add `mix docs.bundle`, which uses the portal's content loader and routes, and attach its output to developer releases.
@@ -35,6 +35,6 @@
 - [ ] 7.3 Follow-up: an in-product assistant built on `ServiceRadar.Docs.search/2`.
 
 ## 8. Docs tree
-- [ ] 8.1 Move the sidebar items to `docs/sidebars.json`, imported by `docs/sidebars.ts`, before 2.4. Record node ID, parent, position, sidebar placements and page summary in both bundle builders and in `platform.doc_chunks`. Test stable node IDs across rebuilds, the summary fallback, a denylisted sidebar label failing the build, and a page with two placements producing one set of chunks.
+- [ ] 8.1 (Product bundle complete. Developer portal bundle and database storage pending.) Move the sidebar items to `docs/sidebars.json`, imported by `docs/sidebars.ts`, before 2.4. Record node ID, parent, position, sidebar placements and page summary in both bundle builders and in `platform.doc_chunks`. Test stable node IDs across rebuilds, the summary fallback, a denylisted sidebar label failing the build, and a page with two placements producing one set of chunks.
 - [ ] 8.2 Add `ServiceRadar.Docs.outline/1`, `read_section/1` and `expand: :section` with the caps and deduplication. Test truncation, duplicate hits in one section, a section between 2,000 and 4,000 characters returned whole, and a page with two placements in the outline.
 - [ ] 8.3 Add the `docs_outline` and `read_doc_section` MCP tools and update the MCP instructions. Test passing a node ID from ordinary and expanded `search_docs` hits to `read_doc_section`.

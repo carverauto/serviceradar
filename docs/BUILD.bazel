@@ -32,3 +32,38 @@ sh_test(
     name = "lint",
     srcs = ["lint_placeholder.sh"],
 )
+
+# Published pages: the only page content the docs bundle may contain. Internal runbooks
+# and plans elsewhere under docs/ never reach it.
+filegroup(
+    name = "published_pages",
+    srcs = glob(["docs/**/*.md"]) + glob(
+        ["docs/**/*.mdx"],
+        allow_empty = True,
+    ),
+)
+
+# Both the core-elx image and the release publisher use this output so the
+# embedded bundle and the downloadable asset are byte-identical.
+genrule(
+    name = "docs_bundle",
+    srcs = [
+        ":published_pages",
+        # Named again so the command can locate the pages directory.
+        "docs/intro.md",
+        "assistant-denylist.txt",
+        "sidebars.json",
+        "//:VERSION",
+    ],
+    outs = ["docs_bundle.tar"],
+    cmd = " ".join([
+        "$(execpath //build/docs_bundle:docs_bundle) build",
+        "--docs-dir $$(dirname $(execpath docs/intro.md))",
+        "--sidebars $(execpath sidebars.json)",
+        "--denylist $(execpath assistant-denylist.txt)",
+        "--version-file $(execpath //:VERSION)",
+        "--out $@",
+    ]),
+    tools = ["//build/docs_bundle"],
+    visibility = ["//visibility:public"],
+)

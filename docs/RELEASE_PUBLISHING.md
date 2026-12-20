@@ -235,6 +235,8 @@ Before the GitHub release becomes public, verify that it contains:
   [Release Checksums](#release-checksums))
 - `serviceradar-agent-release-manifest.json`
 - `serviceradar-agent-release-manifest.sig`
+- `docs-bundle-<version>.tar`, the docs search bundle the core-elx image also
+  ships (`//docs:docs_bundle`)
 - `serviceradar-native-addon-index.json`
 - `serviceradar-wasm-plugin-index.json`
 - `serviceradar-source-security.tar.gz`
@@ -247,16 +249,17 @@ Before the GitHub release becomes public, verify that it contains:
 ### Release Checksums
 
 `//build/release:publish_packages` writes the checksum files in the same
-process that uploads the packages. It hashes each file from the path it is
-about to upload: the Bazel outputs for Linux packages and runtime archives, and
-the handoff files for the macOS and Windows installers, after their bytes have
-been checked against their provenance. Nothing is downloaded again to compute a
-checksum.
+process that uploads the packages. It hashes each file directly from its
+upload path, including the Bazel outputs for Linux packages, runtime archives
+and the docs bundle. Before upload, it checks the macOS and Windows installers
+against their provenance and validates the docs manifest's source, format and
+release version. The chunk count and SHA-256 must match `chunks.ndjson` inside
+the bundle.
 
 | Asset | Contents |
 | --- | --- |
 | `<asset name>.sha256` | One `sha256sum` line, `<hex digest>  <asset name>`, for one `.deb`, `.rpm`, `.pkg`, `.msi` or agent runtime `.tar.gz` |
-| `SHA256SUMS` | The same line for every one of those files and for each installer's `.provenance.json`, sorted by name |
+| `SHA256SUMS` | The same line for every one of those files, for each installer's `.provenance.json` and for `docs-bundle-<version>.tar`, sorted by name |
 | `SHA256SUMS.sigstore.json` | Sigstore bundle with the Cosign release key's signature over `SHA256SUMS` |
 
 The sidecar name is a contract with installers that discover a release. The
@@ -277,9 +280,10 @@ The publisher refuses to continue in three places:
 2. After the uploads, it reads the release back and requires each planned file
    to be stored exactly once. Where GitHub reports a digest of the stored
    bytes, that digest must equal the local one.
-3. The `Verify uploaded release assets via GitHub API` step requires
-   `SHA256SUMS`, `SHA256SUMS.sigstore.json` and a non-empty sidecar for every
-   installable on the draft.
+3. The `Verify uploaded release assets via GitHub API` step checks that the
+   draft contains exactly one non-empty copy of the docs bundle, `SHA256SUMS`
+   and `SHA256SUMS.sigstore.json`. It also requires a non-empty checksum
+   sidecar for each installable.
 
 A failure in any of them leaves the release as a draft.
 
