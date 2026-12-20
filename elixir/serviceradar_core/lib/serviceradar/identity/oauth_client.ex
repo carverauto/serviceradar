@@ -40,7 +40,7 @@ defmodule ServiceRadar.Identity.OAuthClient do
   - Client secrets are bcrypt hashed (never stored in plain text)
   - Only the first 8 characters (prefix) are stored for identification
   - Clients can be revoked at any time
-  - Optional expiration dates are supported
+  - Personal clients can be created with an expiration date
   - Usage tracking for auditing
   """
 
@@ -390,7 +390,7 @@ defmodule ServiceRadar.Identity.OAuthClient do
       allow_nil? false
       default ["read"]
       public? true
-      description "Granted scopes (read, write, admin, mcp)"
+      description "Granted OAuth2 scopes"
     end
 
     # Status
