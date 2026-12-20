@@ -140,6 +140,84 @@ defmodule ServiceRadar.Identity.OAuthClient.Credentials do
   end
 
   @doc """
+  Creates a new web-property-bound `rum.session_summary` OAuth client and
+  returns `{:ok, client, raw_secret}`.
+
+  Options:
+  - `:name` - Required. Display name for the client
+  - `:description` - Optional description
+  - `:expires_at` - Optional expiration datetime
+  - `:scope` or `:actor` - Required authorization context
+  """
+  @spec create_web_property_client(Ecto.UUID.t(), Ecto.UUID.t(), keyword()) ::
+          {:ok, OAuthClient.t(), raw_secret :: String.t()}
+          | {:error, term()}
+  def create_web_property_client(web_property_id, user_id, opts) do
+    {raw_secret, _prefix} = generate_secret()
+    name = Keyword.fetch!(opts, :name)
+
+    params = %{
+      web_property_id: web_property_id,
+      user_id: user_id,
+      name: name,
+      description: Keyword.get(opts, :description),
+      expires_at: Keyword.get(opts, :expires_at),
+      client_secret: raw_secret
+    }
+
+    case OAuthClient
+         |> Ash.Changeset.for_create(:create_for_web_property, params)
+         |> Ash.create(auth_opts(opts)) do
+      {:ok, client} ->
+        {:ok, client, raw_secret}
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  @doc """
+  Rotates the secret of an active web-property-bound OAuth client, incrementing
+  its `secret_version` so previously issued tokens are invalidated immediately.
+  """
+  @spec rotate_web_property_client(OAuthClient.t(), keyword()) ::
+          {:ok, OAuthClient.t(), raw_secret :: String.t()}
+          | {:error, term()}
+  def rotate_web_property_client(%OAuthClient{} = client, opts) do
+    {raw_secret, _prefix} = generate_secret()
+
+    case client
+         |> Ash.Changeset.for_update(:rotate_for_web_property, %{client_secret: raw_secret})
+         |> Ash.update(auth_opts(opts)) do
+      {:ok, updated} ->
+        {:ok, updated, raw_secret}
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  @doc """
+  Revokes a web-property-bound OAuth client so neither its secret nor any
+  previously issued tokens can be used.
+  """
+  @spec revoke_web_property_client(OAuthClient.t(), keyword()) ::
+          {:ok, OAuthClient.t()} | {:error, term()}
+  def revoke_web_property_client(%OAuthClient{} = client, opts) do
+    client
+    |> Ash.Changeset.for_update(:revoke_for_web_property, %{})
+    |> Ash.update(auth_opts(opts))
+  end
+
+  defp auth_opts(opts) do
+    cond do
+      Keyword.has_key?(opts, :scope) -> [scope: Keyword.fetch!(opts, :scope)]
+      Keyword.has_key?(opts, :actor) -> [actor: Keyword.fetch!(opts, :actor)]
+      true -> raise KeyError, key: :scope, term: opts
+    end
+  end
+
+  @doc """
   Validates a client_id and client_secret pair and returns the client if valid.
 
   This is used during the OAuth2 token endpoint to validate credentials

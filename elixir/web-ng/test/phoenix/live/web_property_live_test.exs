@@ -9,9 +9,11 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLiveTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Inventory.WebProperty
   alias ServiceRadar.Inventory.WebPropertyBinding
   alias ServiceRadar.Monitoring.ServiceCheck
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.AccountsFixtures
 
   @moduletag :web_ng_shared_fixture_db
@@ -164,9 +166,135 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLiveTest do
 
     {:ok, show_view, _html} = live(conn, ~p"/websites/#{wp.id}")
     assert has_element?(show_view, "#rum-site-key-value", wp.rum_site_key)
+    assert has_element?(show_view, "#website-rum-session-clients-panel")
     refute has_element?(show_view, "#edit-website-button")
     refute has_element?(show_view, "#delete-website-button")
     refute has_element?(show_view, "#rotate-rum-site-key-button")
     refute has_element?(show_view, "#add-binding-form")
+    refute has_element?(show_view, "#create-rum-session-client-form")
+  end
+
+  test "operator can create, rotate, and revoke RUM session-summary credentials from /websites/:id with audit entries",
+       %{conn: conn} do
+    prev_async = Application.get_env(:serviceradar_core, :audit_writer_async?)
+    Application.put_env(:serviceradar_core, :audit_writer_async?, false)
+
+    on_exit(fn ->
+      if is_nil(prev_async) do
+        Application.delete_env(:serviceradar_core, :audit_writer_async?)
+      else
+        Application.put_env(:serviceradar_core, :audit_writer_async?, prev_async)
+      end
+    end)
+
+    sys = SystemActor.system(:web_property_live_rum_client_test)
+    unique = System.unique_integer([:positive])
+
+    {:ok, wp} =
+      WebProperty
+      |> Ash.Changeset.for_create(:create, %{
+        name: "Assistant Site #{unique}",
+        canonical_origin: "https://assistant-#{unique}.example.com"
+      })
+      |> Ash.create(actor: sys)
+
+    operator = AccountsFixtures.user_fixture(%{role: :operator})
+    conn = log_in_user(conn, operator)
+
+    {:ok, show_view, _html} = live(conn, ~p"/websites/#{wp.id}")
+    assert has_element?(show_view, "#create-rum-session-client-form")
+
+    # Create bound credential
+    show_view
+    |> form("#create-rum-session-client-form", %{
+      rum_client: %{
+        name: "Public Assistant #{unique}",
+        description: "Tailor docs responses"
+      }
+    })
+    |> render_submit()
+
+    assert has_element?(show_view, "#rum-session-client-secret-banner")
+    {:ok, [client]} = OAuthClient.list_by_web_property(wp.id, actor: sys)
+    assert client.scopes == ["rum.session_summary"]
+    assert client.secret_version == 1
+    assert has_element?(show_view, "#revealed-rum-client-id", to_string(client.id))
+    assert has_element?(show_view, "#rum-session-client-#{client.id}", "Public Assistant #{unique}")
+    assert has_element?(show_view, "#rum-session-client-#{client.id}", "v1")
+
+    created_secret =
+      show_view
+      |> element("#revealed-rum-client-secret")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.text()
+      |> String.trim()
+
+    assert String.starts_with?(created_secret, "sr_")
+
+    # Rotate secret
+    show_view |> element("#rotate-rum-client-#{client.id}") |> render_click()
+
+    {:ok, [rotated]} = OAuthClient.list_by_web_property(wp.id, actor: sys)
+    assert rotated.secret_version == 2
+    assert has_element?(show_view, "#rum-session-client-#{client.id}", "v2")
+
+    rotated_secret =
+      show_view
+      |> element("#revealed-rum-client-secret")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.text()
+      |> String.trim()
+
+    assert String.starts_with?(rotated_secret, "sr_")
+    assert rotated_secret != created_secret
+
+    # Revoke credential
+    show_view |> element("#revoke-rum-client-#{client.id}") |> render_click()
+
+    {:ok, [revoked]} = OAuthClient.list_by_web_property(wp.id, actor: sys)
+    assert revoked.enabled == false
+    assert revoked.revoked_at
+    assert has_element?(show_view, "#rum-session-client-#{client.id}", "Revoked")
+    refute has_element?(show_view, "#rotate-rum-client-#{client.id}")
+    refute has_element?(show_view, "#revoke-rum-client-#{client.id}")
+
+    # Verify durable OCSF audit entries were persisted for create, rotate, and revoke,
+    # and never contain raw secrets.
+    audit_bodies = persisted_rum_client_audit_bodies(client.id)
+    assert length(audit_bodies) >= 3
+
+    for secret <- [created_secret, rotated_secret] do
+      refute Enum.any?(audit_bodies, &String.contains?(&1, secret))
+    end
+
+    decoded_events = Enum.map(audit_bodies, &Jason.decode!/1)
+    assert Enum.all?(decoded_events, &(&1["log_name"] == "rum_session_summary_oauth_client"))
+    actions = MapSet.new(decoded_events, &get_in(&1, ["unmapped", "action"]))
+    assert MapSet.member?(actions, "created")
+    assert MapSet.member?(actions, "rotate_secret")
+    assert MapSet.member?(actions, "revoked")
+    versions = MapSet.new(decoded_events, &get_in(&1, ["unmapped", "details", "secret_version"]))
+    assert MapSet.member?(versions, 1)
+    assert MapSet.member?(versions, 2)
+  end
+
+  defp persisted_rum_client_audit_bodies(client_id) do
+    id_str = to_string(client_id)
+
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT args->>'body'
+        FROM platform.oban_jobs
+        WHERE worker = 'ServiceRadar.NATS.DurablePublishWorker'
+          AND args->>'subject' = 'logs.internal.audit'
+          AND args->>'body' LIKE $1
+        """,
+        ["%#{id_str}%"]
+      )
+
+    Enum.map(rows, fn [body] -> body end)
   end
 end

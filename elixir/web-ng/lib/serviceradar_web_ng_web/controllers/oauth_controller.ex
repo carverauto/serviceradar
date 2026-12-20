@@ -318,6 +318,10 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
         # bypass runs with a nil actor otherwise); previously `actor` was only
         # used below for record_use, so valid credentials were rejected.
         case OAuthClient.authenticate(uuid, client_secret, actor: actor) do
+          {:ok, %OAuthClient{web_property_id: web_property_id} = client}
+          when is_binary(web_property_id) ->
+            issue_web_property_client_token(conn, client, params, actor)
+
           {:ok, client} ->
             # Validate and filter requested scopes
             requested_scopes = parse_scopes(params["scope"])
@@ -357,6 +361,44 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
   end
 
   defp scope_to_atom(scope), do: ServiceRadarWebNG.Api.OauthScopes.to_atom(scope)
+
+  defp issue_web_property_client_token(conn, client, params, actor) do
+    rum_scope = OAuthClient.rum_session_summary_scope()
+    requested_scopes = parse_scopes(params["scope"])
+
+    cond do
+      client.scopes != [rum_scope] ->
+        error_response(conn, 403, "unauthorized_client", "Client scope configuration is invalid")
+
+      requested_scopes != [] and requested_scopes != [rum_scope] ->
+        error_response(conn, 400, "invalid_scope", "Requested scope is not permitted for this client")
+
+      true ->
+        ip = get_client_ip(conn)
+        OAuthClient.record_use(client, %{last_used_ip: ip}, actor: actor)
+
+        case Guardian.create_rum_session_summary_token(client, ttl: {@default_ttl_seconds, :second}) do
+          {:ok, token, _full_claims} ->
+            conn
+            |> put_resp_content_type("application/json")
+            |> put_resp_header("cache-control", "no-store")
+            |> put_resp_header("pragma", "no-cache")
+            |> send_resp(
+              200,
+              Jason.encode!(%{
+                access_token: token,
+                token_type: "Bearer",
+                expires_in: @default_ttl_seconds,
+                scope: rum_scope
+              })
+            )
+
+          {:error, reason} ->
+            Logger.error("Failed to create RUM session summary token: #{inspect(reason)}")
+            error_response(conn, 500, "server_error", "Failed to generate access token")
+        end
+    end
+  end
 
   defp issue_token(conn, client, scopes) do
     # Load the user for the token

@@ -510,6 +510,23 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
           conn
         end
 
+      {:error, :invalid_token_type} = error ->
+        if match?({:ok, _}, Guardian.verify_rum_session_summary_token(token)) do
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(
+            403,
+            Jason.encode!(%{
+              error: "insufficient_scope",
+              message: "Token scope does not permit this API action"
+            })
+          )
+          |> halt()
+        else
+          log_session_failure(conn, elem(error, 1))
+          assign(conn, :current_scope, Scope.for_user(nil))
+        end
+
       {:error, reason} ->
         log_session_failure(conn, reason)
         assign(conn, :current_scope, Scope.for_user(nil))

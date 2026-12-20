@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   use Guardian, otp_app: :serviceradar_web_ng
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.Hooks
   alias ServiceRadarWebNG.Auth.TokenRevocation
@@ -35,6 +36,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   @default_idle_timeout_seconds 60 * 60
   @default_absolute_timeout_seconds 30 * 24 * 60 * 60
   @default_api_token_ttl {1, :hour}
+  @rum_session_summary_token_type "rum_session_summary"
 
   @doc """
   Returns the subject identifier for a user.
@@ -45,6 +47,11 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   @impl Guardian
   def subject_for_token(%User{id: id}, _claims) do
     {:ok, "user:#{id}"}
+  end
+
+  def subject_for_token(%OAuthClient{id: id, web_property_id: web_property_id}, _claims)
+      when is_binary(web_property_id) do
+    {:ok, "oauth_client:#{id}"}
   end
 
   def subject_for_token(_, _) do
@@ -103,6 +110,22 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
 
     # Extension point for Permit integration
     claims = Hooks.enrich_claims(claims, user)
+
+    {:ok, claims}
+  end
+
+  def build_claims(claims, %OAuthClient{web_property_id: web_property_id} = client, _opts)
+      when is_binary(web_property_id) do
+    scope = OAuthClient.rum_session_summary_scope()
+
+    claims =
+      claims
+      |> Map.put("typ", @rum_session_summary_token_type)
+      |> Map.put("client_id", to_string(client.id))
+      |> Map.put("web_property_id", to_string(web_property_id))
+      |> Map.put("secret_version", client.secret_version || 1)
+      |> Map.put("scope", scope)
+      |> Map.put("scopes", [scope])
 
     {:ok, claims}
   end
@@ -211,6 +234,28 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
     extra = Keyword.get(opts, :claims, %{})
 
     encode_and_sign(user, extra, token_type: "api", scopes: scopes, ttl: ttl)
+  end
+
+  @doc """
+  Creates a narrow, non-user bearer token for a web-property-bound
+  `rum.session_summary` OAuth client.
+
+  Uses the dedicated `typ: "rum_session_summary"` token type and
+  `sub: "oauth_client:<id>"` subject so `verify_token/1,2` (used by `/mcp`,
+  `/api/query`, `/api/srql/*`, and every other API route) rejects it before any
+  RBAC or scope check runs.
+  """
+  def create_rum_session_summary_token(%OAuthClient{web_property_id: web_property_id} = client, opts \\ [])
+      when is_binary(web_property_id) do
+    ttl = Keyword.get(opts, :ttl, @default_api_token_ttl)
+    encode_and_sign(client, %{}, token_type: @rum_session_summary_token_type, ttl: ttl)
+  end
+
+  @doc """
+  Verifies a `rum_session_summary` bearer token and returns its claims.
+  """
+  def verify_rum_session_summary_token(token) when is_binary(token) do
+    decode_and_verify(token, %{}, token_type: @rum_session_summary_token_type)
   end
 
   @doc """

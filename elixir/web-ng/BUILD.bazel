@@ -604,6 +604,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/controllers/api/oauth_scope_authorization_db_test.exs",
         "test/phoenix/controllers/api/proxmox_console_session_controller_test.exs",
         "test/phoenix/controllers/api/remote_access_desktop_target_controller_test.exs",
+        "test/phoenix/controllers/api/rum_session_summary_db_test.exs",
         "test/phoenix/controllers/api/validation_run_controller_test.exs",
         "test/phoenix/controllers/dashboard_package_asset_controller_test.exs",
         "test/phoenix/controllers/error_html_test.exs",

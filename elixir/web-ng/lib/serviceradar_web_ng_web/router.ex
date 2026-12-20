@@ -23,6 +23,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.RateLimit.Bodies
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
   alias ServiceRadarWebNGWeb.Plugs.RequireOauthScope
+  alias ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth
   alias ServiceRadarWebNGWeb.Plugs.SecurityHeaders
   alias ServiceRadarWebNGWeb.Settings.ShellHook
 
@@ -253,6 +254,22 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(McpRequirePermission)
     plug(RateLimit, bucket: :mcp, subject: :ip_and_actor, response_mode: :json)
     plug(McpAshContext)
+  end
+
+  # Scoped read-only RUM session summary endpoint for web-property-bound
+  # `rum.session_summary` OAuth clients. Deliberately excludes session auth,
+  # API keys, user access tokens, and coarse OAuth scopes; rate-limited per
+  # bound OAuth client after authentication.
+  pipeline :rum_session_summary_api do
+    plug(:accepts, ["json"])
+    plug(SecurityHeaders)
+    plug(RumSessionSummaryAuth)
+
+    plug(RateLimit,
+      bucket: :rum_session_summary,
+      subject: :oauth_client,
+      response_mode: :json
+    )
   end
 
   pipeline :dev_routes do
@@ -801,6 +818,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/remote-access/desktop-targets/:id/disable", RemoteAccessDesktopTargetController, :admin_disable)
 
     post("/topology/route-analysis", TopologyController, :route_analysis)
+  end
+
+  scope "/api/v1/rum", ServiceRadarWebNGWeb.Api do
+    pipe_through(:rum_session_summary_api)
+
+    post("/session-summary", RumSessionSummaryController, :show)
   end
 
   # Ad-hoc scan API for external tools (API key or bearer token auth)

@@ -42,36 +42,70 @@ defmodule ServiceRadar.Identity.OAuthClient do
   use Ash.Resource,
     domain: ServiceRadar.Identity,
     data_layer: AshPostgres.DataLayer,
+    notifiers: [ServiceRadar.Identity.OAuthClientNotifier],
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.Identity.AccessCredentialChanges
   alias ServiceRadar.Identity.Constants
+  alias ServiceRadar.Identity.OAuthClient.Changes.RotateSecret
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
+  @rum_session_summary_scope "rum.session_summary"
   @api_credentials_check {ActorHasPermission,
                           permission: Constants.api_credentials_manage_permission()}
+  @web_property_read_check {ActorHasPermission, permission: "devices.view"}
+  @web_property_manage_check {ActorHasPermission, permission: "settings.networks.manage"}
 
   @client_create_fields [:name, :description, :scopes, :expires_at, :user_id]
+  @web_property_client_create_fields [
+    :name,
+    :description,
+    :expires_at,
+    :user_id,
+    :web_property_id
+  ]
   @client_update_fields [:name, :description, :expires_at]
   @client_usage_fields [:last_used_ip]
   @client_self_manage_actions [:update, :record_use, :revoke, :disable, :enable, :destroy]
+  @web_property_manage_actions [
+    :create_for_web_property,
+    :rotate_for_web_property,
+    :revoke_for_web_property
+  ]
+
+  @doc "Canonical OAuth2 scope for web-property-bound RUM session-summary credentials."
+  @spec rum_session_summary_scope() :: String.t()
+  def rum_session_summary_scope, do: @rum_session_summary_scope
 
   postgres do
     table "oauth_clients"
     repo ServiceRadar.Repo
     schema "platform"
+
+    check_constraints do
+      check_constraint :scopes, "oauth_clients_web_property_scope_check",
+        message:
+          "web-property-bound clients must only hold rum.session_summary and unbound clients cannot hold it"
+
+      check_constraint :secret_version, "oauth_clients_secret_version_positive",
+        message: "must be at least 1"
+    end
   end
 
   code_interface do
     define :get_by_id, action: :by_id, args: [:id]
     define :get_by_prefix, action: :by_prefix, args: [:prefix]
     define :list_by_user, action: :by_user, args: [:user_id]
+    define :list_by_web_property, action: :by_web_property, args: [:web_property_id]
     define :list_active, action: :active
     define :authenticate, action: :authenticate, args: [:client_id, :client_secret]
     define :create
+    define :create_for_web_property
     define :update
     define :record_use
+    define :rotate_for_web_property
     define :revoke
+    define :revoke_for_web_property
     define :disable
     define :enable
     define :destroy
@@ -93,7 +127,13 @@ defmodule ServiceRadar.Identity.OAuthClient do
 
     read :by_user do
       argument :user_id, :uuid, allow_nil?: false
-      filter expr(user_id == ^arg(:user_id))
+      filter expr(user_id == ^arg(:user_id) and is_nil(web_property_id))
+    end
+
+    read :by_web_property do
+      argument :web_property_id, :uuid, allow_nil?: false
+      filter expr(web_property_id == ^arg(:web_property_id))
+      prepare build(sort: [inserted_at: :desc])
     end
 
     read :active do
@@ -112,7 +152,13 @@ defmodule ServiceRadar.Identity.OAuthClient do
       argument :client_id, :uuid, allow_nil?: false
       argument :client_secret, :string, allow_nil?: false, sensitive?: true
       get? true
-      filter expr(id == ^arg(:client_id) and enabled == true and is_nil(revoked_at))
+
+      filter expr(
+               id == ^arg(:client_id) and
+                 enabled == true and
+                 is_nil(revoked_at) and
+                 (is_nil(expires_at) or expires_at > now())
+             )
 
       prepare fn query, _context ->
         Ash.Query.after_action(query, fn _query, results ->
@@ -145,6 +191,43 @@ defmodule ServiceRadar.Identity.OAuthClient do
         description "The raw client secret to hash and store"
       end
 
+      validate fn changeset, _context ->
+        scopes = Ash.Changeset.get_attribute(changeset, :scopes) || []
+
+        if @rum_session_summary_scope in scopes do
+          {:error,
+           field: :scopes,
+           message: "rum.session_summary is only permitted on web-property-bound clients"}
+        else
+          :ok
+        end
+      end
+
+      change fn changeset, _context ->
+        AccessCredentialChanges.init_secret(changeset,
+          argument: :client_secret,
+          hash_attribute: :secret_hash,
+          prefix_attribute: :secret_prefix,
+          hash_fun: &Bcrypt.hash_pwd_salt/1
+        )
+      end
+    end
+
+    create :create_for_web_property do
+      description "Create a web-property-bound RUM session-summary OAuth client"
+      accept @web_property_client_create_fields
+
+      argument :client_secret, :string do
+        allow_nil? false
+        sensitive? true
+        description "The raw client secret to hash and store"
+      end
+
+      validate present(:web_property_id)
+
+      change set_attribute(:scopes, [@rum_session_summary_scope])
+      change set_attribute(:secret_version, 1)
+
       change fn changeset, _context ->
         AccessCredentialChanges.init_secret(changeset,
           argument: :client_secret,
@@ -166,6 +249,21 @@ defmodule ServiceRadar.Identity.OAuthClient do
       change atomic_update(:use_count, expr(use_count + 1))
     end
 
+    update :rotate_for_web_property do
+      description "Atomically rotate the secret of an active web-property-bound OAuth client"
+      accept []
+
+      argument :client_secret, :string do
+        allow_nil? false
+        sensitive? true
+        description "The new raw client secret to hash and store"
+      end
+
+      filter expr(not is_nil(web_property_id) and is_nil(revoked_at) and enabled == true)
+      change RotateSecret
+      change atomic_update(:secret_version, expr(secret_version + 1))
+    end
+
     update :revoke do
       description "Revoke this client"
       # Non-atomic: uses function change to set multiple attributes
@@ -174,6 +272,14 @@ defmodule ServiceRadar.Identity.OAuthClient do
       change fn changeset, _context ->
         AccessCredentialChanges.revoke(changeset)
       end
+    end
+
+    update :revoke_for_web_property do
+      description "Revoke a web-property-bound OAuth client"
+      accept []
+      filter expr(not is_nil(web_property_id))
+      change set_attribute(:enabled, false)
+      change atomic_update(:revoked_at, expr(now()))
     end
 
     update :disable do
@@ -207,6 +313,28 @@ defmodule ServiceRadar.Identity.OAuthClient do
     # the read policy so it short-circuits.
     bypass action(:authenticate) do
       authorize_if always()
+    end
+
+    # Web-property-bound RUM session-summary clients are managed from
+    # `/websites/:id` by operators holding `settings.networks.manage` (and
+    # listed for viewers holding `devices.view`). Their actions filter on
+    # `not is_nil(web_property_id)` so they cannot touch personal API clients,
+    # and the DB check constraint prevents personal clients from ever holding
+    # `rum.session_summary`.
+    bypass action(:by_web_property) do
+      authorize_if @web_property_read_check
+    end
+
+    policy action(:by_web_property) do
+      forbid_if always()
+    end
+
+    bypass action(@web_property_manage_actions) do
+      authorize_if @web_property_manage_check
+    end
+
+    policy action(@web_property_manage_actions) do
+      forbid_if always()
     end
 
     # Users can read their own clients
@@ -315,6 +443,19 @@ defmodule ServiceRadar.Identity.OAuthClient do
       description "User who owns this client"
     end
 
+    attribute :web_property_id, :uuid do
+      allow_nil? true
+      public? true
+      description "Optional WebProperty binding for scoped rum.session_summary clients"
+    end
+
+    attribute :secret_version, :integer do
+      allow_nil? false
+      default 1
+      public? true
+      description "Monotonically incremented on each secret rotation to invalidate prior tokens"
+    end
+
     create_timestamp :inserted_at
     update_timestamp :updated_at
   end
@@ -324,6 +465,13 @@ defmodule ServiceRadar.Identity.OAuthClient do
       source_attribute :user_id
       destination_attribute :id
       allow_nil? false
+      public? true
+    end
+
+    belongs_to :web_property, ServiceRadar.Inventory.WebProperty do
+      source_attribute :web_property_id
+      destination_attribute :id
+      allow_nil? true
       public? true
     end
   end
