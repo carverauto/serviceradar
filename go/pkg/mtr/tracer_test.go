@@ -204,25 +204,37 @@ func TestWaitForOutstandingProbes_ReturnsWhenPendingSetClears(t *testing.T) {
 		},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	// The context never ends on its own, so a return can only come from the
+	// pending set clearing.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	tracer.probeUpdateCh = make(chan struct{}, 1)
 
+	done := make(chan struct{})
 	go func() {
-		time.Sleep(20 * time.Millisecond)
-		tracer.probesMu.Lock()
-		delete(tracer.probes, 1)
-		tracer.probesMu.Unlock()
-		tracer.signalProbeStateChanged()
+		tracer.waitForOutstandingProbes(ctx)
+		close(done)
 	}()
 
-	startedAt := time.Now()
-	tracer.waitForOutstandingProbes(ctx)
-	elapsed := time.Since(startedAt)
+	select {
+	case <-done:
+		t.Fatal("wait returned while a probe was still outstanding")
+	case <-time.After(20 * time.Millisecond):
+	}
 
-	if elapsed >= 150*time.Millisecond {
-		t.Fatalf("expected outstanding probe wait to stop early, took %s", elapsed)
+	tracer.probesMu.Lock()
+	delete(tracer.probes, 1)
+	tracer.probesMu.Unlock()
+	tracer.signalProbeStateChanged()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("wait did not return after the pending set cleared")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("context ended before the wait returned: %v", ctx.Err())
 	}
 }
 
