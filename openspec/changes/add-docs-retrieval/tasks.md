@@ -1,5 +1,5 @@
 ## 1. Approval and prerequisites
-- [ ] 1.1 Get approval for the proposal, including overriding the ParadeDB BM25 path. Reconcile `update-cnpg-pg18-and-search-extension-strategy` before archiving either change.
+- [x] 1.1 Get approval for the proposal and reconcile the superseded ParadeDB requirement in `update-cnpg-pg18-and-search-extension-strategy`.
 - [ ] 1.2 Land `refactor-product-documentation` so `docs/docs` contains no internal or customer-specific pages.
 
 ## 2. Docs bundle
@@ -13,7 +13,9 @@
 - [ ] 3.2 Pin the developer bundle in `MODULE.bazel` (`http_file` with `sha256`) and pack it with the product bundle.
 
 ## 4. CNPG
-- [ ] 4.1 Build `pg_textsearch` from a pinned release in `cnpg_image.bzl` with the ABI check. Add the extension migration.
+- [x] 4.1a Build `pg_textsearch` from a pinned release in `cnpg_image.bzl` with the ABI check.
+- [ ] 4.1b Publish the image and roll out the digest pins and preload settings per the [CNPG rollout](design.md#bm25-with-pg_textsearch).
+- [ ] 4.1c Add the [conditional extension migration](specs/cnpg/spec.md).
 - [ ] 4.2 On staging CNPG, prove that BM25 indexes survive a standby switchover without a rebuild. Block launch if they don't.
 
 ## 5. Core

@@ -2,14 +2,14 @@
 
 The public docs are `docs/docs` (Docusaurus, published to docs.serviceradar.cloud by `docs-pages.yml`). Only `docs/docs` supplies page content. The site sidebar supplies navigation metadata. Internal runbooks and plans elsewhere under `docs/` must never ship in the bundle. The developer portal (`carverauto/developer`) keeps its docs in `priv/content/docs/v2`.
 
-Releases are tag-gated in `release.yml`, which builds every image with Bazel. CNPG runs our own image (PostgreSQL 18 with TimescaleDB, AGE, PostGIS and pgvector 0.8). It has no BM25 extension today. The MCP server (AshAi, `/mcp`) offers `lookup_srql_docs`, an in-memory keyword lookup over the SRQL manuals.
+Releases are tag-gated in `release.yml`, which builds every image with Bazel. CNPG runs our own image (PostgreSQL 18 with TimescaleDB, AGE, PostGIS and pgvector 0.8). The existing deployment pins predate the BM25 layer. The MCP server (AshAi, `/mcp`) offers `lookup_srql_docs`, an in-memory keyword lookup over the SRQL manuals.
 
 ## Goals and non-goals
 
 **Goals:**
 - Every release carries searchable docs that match its version, with no network needed at runtime.
 - One search implementation serves MCP, service clients and a future in-product assistant.
-- Good keyword ranking (BM25) everywhere, and better recall where an embedding model is available.
+- Keyword ranking everywhere, and better recall where an embedding model is available.
 
 **Non-goals:**
 - An in-product chat UI or LLM endpoint.
@@ -84,18 +84,18 @@ Other replicas see the stored checksum and skip the load. A downgrade ships a di
 
 ### BM25 with pg_textsearch
 
-`pg_textsearch` is built from source in `cnpg_image.bzl` the same way TimescaleDB and AGE are: pinned to a release tag and checked by `check_extension_abi.py`. A migration creates the extension and a BM25 index on `doc_chunks.body` with the English text config. Titles get a separate BM25 index, and the two scores are combined with a fixed title weight.
+`pg_textsearch` is built from source in `cnpg_image.bzl` the same way TimescaleDB and AGE are: pinned to a release tag and checked by `check_extension_abi.py`. The [conditional migration](specs/cnpg/spec.md) creates a BM25 index on `doc_chunks.body` with the English text config. Titles get a separate BM25 index, and the two scores are combined with a fixed title weight.
 
 Reasons for pg_textsearch:
 - It is PostgreSQL-licensed and reached v1.0 GA.
 - It comes from the vendor of the TimescaleDB we already ship.
 - It runs inside the database we already operate.
 
-ParadeDB `pg_search` ranks well, but it is AGPL. That is a problem for an image customers run, and it was never added to the image. Postgres built-in `ts_rank_cd` is not BM25, so it is not used.
+ParadeDB `pg_search` ranks well, but it is AGPL. That is a problem for an image customers run, and it was never added to the image.
 
 **Risk:** reports disagree on whether pg_textsearch indexes replicate through WAL to physical standbys. CNPG failover depends on that, so the task list proves it on a replica switchover before launch.
 
-`pg_textsearch` is required, like the other extensions in our CNPG image. There is no second ranking mode. The image that contains it must be running before the migration that creates the extension.
+Publish the image under a new tag before updating the digest pins in Helm, Docker Compose, the SRQL fixture cluster and the localhost environment. Only add `pg_textsearch` to `shared_preload_libraries` where the selected image contains the library. PostgreSQL cannot start otherwise. Until rollout, use the [keyword fallback](specs/docs-retrieval/spec.md#requirement-bm25-docs-search).
 
 ### Docs tree and section reads
 
@@ -116,12 +116,12 @@ An Oban job embeds every chunk whose `embedding` is null or whose `embedding_mod
 
 At query time:
 1. The query is embedded with a 2-second timeout.
-2. The top 50 vector results and the top 50 BM25 results are merged by reciprocal rank fusion (k = 60).
-3. If no endpoint is configured, the model doesn't match, or the call fails, the query uses BM25 only.
+2. The top 50 vector results and the top 50 keyword results are merged by reciprocal rank fusion (k = 60).
+3. If no endpoint is configured, the model doesn't match, or the call fails, the query uses keyword ranking alone.
 
 Embeddings are computed in each installation, not at build time, so CI needs no model and a bundle never depends on one.
 
-For demo, the candidate model is the Qwen3-Embedding-4B already deployed (scaled to zero) in the `llm` namespace, served through the shared GPU gateway once it offers an `embeddings` operation. Until then, demo runs BM25 only.
+For demo, the candidate model is the Qwen3-Embedding-4B already deployed (scaled to zero) in the `llm` namespace, served through the shared GPU gateway once it offers an `embeddings` operation. Until then, demo uses keyword ranking alone.
 
 ### Search surfaces
 
