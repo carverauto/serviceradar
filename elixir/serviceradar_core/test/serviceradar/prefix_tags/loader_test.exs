@@ -297,10 +297,12 @@ defmodule ServiceRadar.PrefixTags.LoaderTest do
     release = make_ref()
 
     slow_runner = fn state, target ->
+      test_ref = Process.monitor(test_pid)
       send(test_pid, {:reload_started, target, self()})
 
       receive do
         ^release -> {state, :ok}
+        {:DOWN, ^test_ref, :process, _pid, _reason} -> exit(:shutdown)
       end
     end
 

@@ -207,10 +207,12 @@ defmodule ServiceRadar.Observability.AnomalyConfigRuntimeTest do
     release = make_ref()
 
     slow_anomaly_fetcher = fn _actor ->
+      test_ref = Process.monitor(test_pid)
       send(test_pid, {:fetch_started, self()})
 
       receive do
         ^release -> {:ok, updated_settings}
+        {:DOWN, ^test_ref, :process, _pid, _reason} -> exit(:shutdown)
       end
     end
 

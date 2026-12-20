@@ -662,7 +662,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SweepCompilerTargetsTest do
       lab = group(%{id: "sg-expiring", name: "expiring", target_query: @lab_query})
       # Each compile names the instant it runs at, so the hit inside the TTL and
       # the miss at its end do not depend on how fast the runner is.
-      cached_at = System.monotonic_time(:millisecond)
+      cached_at = System.monotonic_time(:millisecond) + to_timeout(hour: 1)
 
       compile_at =
         &SweepCompiler.compile_groups([lab], %{}, query_page_fn: query_page_fn, now_ms: &1)
