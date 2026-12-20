@@ -1589,9 +1589,22 @@ fn alert_link_candidates_break_trigger_time_ties_by_id() {
         "{sql}"
     );
 
+    let (sql, _) =
+        alerts::to_sql_and_params(&plan_for("in:alerts sort:timestamp:desc,id:desc")).unwrap();
+    assert!(
+        sql.contains(r#"ORDER BY "alerts"."triggered_at" DESC, "alerts"."id" DESC"#),
+        "{sql}"
+    );
+
     for query in [
         "in:alerts sort:id:desc",
         "in:alerts sort:triggered_at:desc,id:asc",
+        "in:alerts sort:triggered_at:asc,id:desc",
+        "in:alerts sort:severity:desc,id:desc",
+        "in:alerts sort:status:asc,id:desc",
+        "in:alerts sort:title:desc,id:desc",
+        "in:alerts sort:triggered_at:desc,severity:desc,id:desc",
+        "in:alerts sort:triggered_at:desc,id:desc,severity:desc",
     ] {
         let (sql, _) = alerts::to_sql_and_params(&plan_for(query)).unwrap();
         assert!(!sql.contains(r#""alerts"."id" DESC"#), "{sql}");
