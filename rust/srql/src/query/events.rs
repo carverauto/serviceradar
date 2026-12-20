@@ -171,7 +171,15 @@ fn has_count_stats(plan: &QueryPlan) -> Result<bool> {
 
 fn ensure_entity(plan: &QueryPlan) -> Result<()> {
     match plan.entity {
-        Entity::Events | Entity::SecurityFindings | Entity::ScanActivity | Entity::DnsActivity => {
+        Entity::Events => Ok(()),
+        Entity::SecurityFindings | Entity::ScanActivity | Entity::DnsActivity => {
+            if plan.filters.iter().any(|filter| {
+                filter.field == "id" && matches!(filter.op, crate::parser::FilterOp::In)
+            }) {
+                return Err(ServiceError::InvalidRequest(
+                    "id lists are only supported for events".into(),
+                ));
+            }
             Ok(())
         }
         _ => Err(ServiceError::InvalidRequest(

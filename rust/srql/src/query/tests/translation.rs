@@ -2612,6 +2612,12 @@ fn linked_events_use_one_bounded_identity_set_on_both_backends() {
     for bound in ["'2026-06-01T12:00:00Z'", "'2026-06-02T12:00:00Z'"] {
         assert!(warehouse.sql.contains(bound), "{}", warehouse.sql);
     }
+    for entity in ["security_findings", "scan_activity", "dns_activity"] {
+        let list = request_for(&format!("in:{entity} id:({},{})", ids[0], ids[1]));
+        assert!(translate_request(&config, list).is_err(), "{entity}");
+        let scalar = request_for(&format!("in:{entity} id:{}", ids[0]));
+        assert!(translate_request(&config, scalar).is_ok(), "{entity}");
+    }
     let too_many = vec![ids[0].to_string(); 21].join(",");
     for values in ["invalid", &too_many] {
         assert!(

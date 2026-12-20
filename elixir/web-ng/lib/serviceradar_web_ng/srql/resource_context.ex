@@ -197,7 +197,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
   end
 
   defp availability(subject, device, checked) do
-    with %{"availability_conflict" => false, "availability" => state} when state in ~w(available unavailable) <- device,
+    with %{"availability_conflict" => false, "availability_state" => state} <- device,
+         true <- state in ~w(available unavailable),
          {:ok, at} <- observed(device["availability_changed_at"], checked) do
       Map.merge(subject, %{"available" => state == "available", "observed_at" => at})
     else

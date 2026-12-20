@@ -17,7 +17,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     "is_active" => true,
     "last_seen_time" => @at,
     "is_available" => true,
-    "availability" => "unavailable",
+    "availability_state" => "unavailable",
     "availability_changed_at" => @at,
     "availability_conflict" => false
   }
@@ -94,8 +94,15 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
   test "availability is reported only for a decided canonical state" do
     rows = [%{"device_uid" => @uid}]
 
-    for {state, expected} <- [{"available", true}, {"unavailable", false}, {"unknown", nil}] do
-      device = Map.merge(@device, %{"availability" => state, "is_available" => true})
+    for {state, conflict, expected} <- [
+          {"available", false, true},
+          {"unavailable", false, false},
+          {"unknown", false, nil},
+          {"available", true, nil}
+        ] do
+      device =
+        Map.merge(@device, %{"availability_state" => state, "availability_conflict" => conflict, "is_available" => true})
+
       query = reader(%{"in:devices" => {[device], nil}})
 
       assert {:ok, %{"results" => [%{"resource_context" => %{"subject" => subject}}]}} =
