@@ -127,49 +127,6 @@ The installer retains the existing launchd service and configuration layout.
 Configure enrollment before expecting the agent to connect to ServiceRadar.
 Apply subsequent macOS versions by installing their signed packages.
 
-## CI signing setup
-
-The macOS release job uses an ephemeral `macos-15` ARM64 runner. It checks out the
-release commit, validates its metadata and ingestion gate, and builds the native
-agent and installer through Bazel before accessing Apple signing credentials.
-
-Configure these secrets in the protected GitHub `release` environment:
-
-| Secret | Value |
-| --- | --- |
-| `MACOS_APPLICATION_CERTIFICATE_P12` | Base64-encoded Developer ID Application certificate and private key in PKCS#12 format |
-| `MACOS_INSTALLER_CERTIFICATE_P12` | Base64-encoded Developer ID Installer certificate and private key in PKCS#12 format |
-| `MACOS_CERTIFICATE_PASSWORD` | Password protecting both PKCS#12 exports |
-| `MACOS_APPLICATION_SIGN_IDENTITY` | Full Developer ID Application identity name, including team ID |
-| `MACOS_INSTALLER_SIGN_IDENTITY` | Full Developer ID Installer identity name, including team ID |
-| `MACOS_NOTARY_KEY_P8` | Base64-encoded App Store Connect API private key authorized for notarization |
-| `MACOS_NOTARY_KEY_ID` | App Store Connect API key ID |
-| `MACOS_NOTARY_ISSUER_ID` | App Store Connect issuer ID |
-
-Reuse the organization's existing Developer ID certificates. Export only the two
-required identities, protect the exports with a strong password, and transfer
-them directly into the release environment's secret store. Do not commit
-certificates, private keys, passwords, or real account identifiers.
-
-The job creates an isolated temporary keychain, imports the identities, and stores
-the notarization profile in that keychain. Credentials are used only by the local
-signing process; they are not Bazel action inputs or cached artifacts. The keychain
-and temporary credential files are deleted when the signing step exits.
-
-Pull requests have a separate unsigned macOS package check. It builds and inspects
-the actual ARM64 installer without release credentials or a signing keychain. Its
-artifact is explicitly named `.unsigned.pkg` and cannot satisfy release publication.
-
-The Linux publisher receives the verified macOS package and its provenance from
-the same workflow run when the macOS job succeeds. Release finalization for
-any other macOS job result is defined in `docs/RELEASE_PUBLISHING.md`.
-
-Draft retries build all package inputs from the immutable release commit. A newer
-workflow commit must not substitute its Linux binaries into an older release.
-For tags predating this platform pipeline, dispatch the original workflow with
-its workflow ref set to that tag. Released versions are not replaced; a source
-change requires a new release.
-
 Apple installer signatures and the ServiceRadar Ed25519 agent manifest serve
 different purposes. Apple validates the macOS installation package. ServiceRadar
 uses its signed manifest to authenticate Linux managed-runtime updates. See

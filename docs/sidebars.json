@@ -98,6 +98,11 @@
         },
         {
           "type": "doc",
+          "id": "migrating-off-spire",
+          "label": "Migrating off SPIRE"
+        },
+        {
+          "type": "doc",
           "id": "auth-configuration",
           "label": "Authentication"
         },
@@ -148,6 +153,11 @@
           "label": "Agent Release Management"
         },
         {
+          "type": "doc",
+          "id": "agent-platform-packages",
+          "label": "Agent Packages"
+        },
+        {
           "type": "category",
           "label": "Native Add-ons",
           "items": [
@@ -175,6 +185,11 @@
               "type": "doc",
               "id": "workload-identity",
               "label": "Workload Identity"
+            },
+            {
+              "type": "doc",
+              "id": "edge-direct-leaf",
+              "label": "Direct OTLP to an Edge Leaf"
             }
           ]
         },
@@ -324,6 +339,11 @@
           "type": "doc",
           "id": "netflow",
           "label": "NetFlow"
+        },
+        {
+          "type": "doc",
+          "id": "flow-collector-scaling",
+          "label": "Flow Collector Scaling"
         },
         {
           "type": "doc",

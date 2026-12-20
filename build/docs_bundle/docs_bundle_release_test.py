@@ -28,7 +28,11 @@ class ReleaseDocsBundleTest(unittest.TestCase):
         # (docs/spire-migration-runbook.md and the like) never reach the bundle.
         self.assertTrue(all(url.startswith(BASE) for url in self.pages))
         self.assertNotIn(BASE + "spire-migration-runbook", self.pages)
+        self.assertNotIn(BASE + "ci-schema-templates", self.pages)
+        self.assertNotIn(BASE + "Integration-assessment", self.pages)
         self.assertIn(BASE + "rum-instrumentation", self.pages)
+        # The builder runs with --require-sidebar: every bundled page is in the sidebar.
+        self.assertEqual([url for url, page in self.pages.items() if not page["sidebar_placements"]], [])
 
     def test_pages_carry_their_sidebar_placements(self) -> None:
         # The navigation readers see on the site, written out by hand: a page listed twice

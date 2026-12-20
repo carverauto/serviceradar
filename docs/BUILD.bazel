@@ -34,7 +34,8 @@ sh_test(
 )
 
 # Published pages: the only page content the docs bundle may contain. Internal runbooks
-# and plans elsewhere under docs/ never reach it.
+# and plans elsewhere under docs/ never reach it. Every published page must be in
+# sidebars.json (--require-sidebar), so internal notes cannot land in docs/docs unnoticed.
 filegroup(
     name = "published_pages",
     srcs = glob(["docs/**/*.md"]) + glob(
@@ -62,6 +63,7 @@ genrule(
         "--sidebars $(execpath sidebars.json)",
         "--denylist $(execpath assistant-denylist.txt)",
         "--version-file $(execpath //:VERSION)",
+        "--require-sidebar",
         "--out $@",
     ]),
     tools = ["//build/docs_bundle"],
