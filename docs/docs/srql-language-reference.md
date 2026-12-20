@@ -218,9 +218,12 @@ in:events time:last_1h context:resource limit:10
 Each row includes a version 1 `resource_context`. Check `resolution` before
 using `subject.uid`. A `resolved` row identifies one explicit device UID in
 active inventory at `checked_at`. Its availability, when present, describes
-current state. It can differ from the state at `source_at`. Guest references
-never fall back to the collector. For `unresolved`, `ambiguous` or `incomplete`
-rows, inspect `reason`.
+current state. It can differ from the state at `source_at`. For `unresolved`,
+`ambiguous` or `incomplete` rows, inspect `reason`.
+
+Guest references never fall back to the collector. When an alert's grouping
+metadata identifies a guest, SRQL leaves the subject unresolved with
+`reason: unsupported_reference` and skips the linked event lookup.
 
 For an alert with no device UID, SRQL can follow its exact `event_id` once
 with events access. The lookup covers the 24 hours ending at `checked_at`
