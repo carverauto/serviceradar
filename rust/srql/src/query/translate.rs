@@ -17,10 +17,25 @@ use crate::{
     parser::{self, Entity},
 };
 
-pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<TranslateResponse> {
-    let ast = parser::parse(&request.query)?;
+const RESOURCE_PAGE_LIMIT: i64 = 20;
+
+pub fn translate_request(
+    config: &AppConfig,
+    mut request: QueryRequest,
+) -> Result<TranslateResponse> {
+    let mut ast = parser::parse(&request.query)?;
     if matches!(ast.entity, Entity::Cases | Entity::Recommendations) {
         return super::provider::translate(config, &request, ast);
+    }
+    let context = ast.context.take();
+    if context.is_some() {
+        request.limit = Some(
+            request
+                .limit
+                .or(ast.limit)
+                .unwrap_or(config.default_limit)
+                .min(RESOURCE_PAGE_LIMIT),
+        );
     }
     let plan = build_query_plan(config, &request, ast)?;
     let viz = viz::meta_for_plan(&plan);
@@ -196,6 +211,21 @@ pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<Tr
         offset_cursors(config, &plan)?
     };
 
+    // Keep executable SQL inside the read model so consumers cannot
+    // accidentally run a projection as a plain SQL request.
+    let (read_model, sql, params) = match context {
+        Some(parser::QueryContext::Resource) => (
+            Some(serde_json::json!({
+                "kind": "resource_context",
+                "version": 1,
+                "entity": plan.entity,
+                "source": {"sql": sql, "params": params}
+            })),
+            String::new(),
+            Vec::new(),
+        ),
+        None => (read_model, sql, params),
+    };
     Ok(TranslateResponse {
         read_model,
         sql,

@@ -114,6 +114,9 @@ defmodule ServiceRadarWebNG.SRQL do
 
         {:ok, permitted_signals} ->
           cond do
+            entity == "dashboards" and Readers.query_key?(query, "context") ->
+              {:error, "context:resource requires a logs, events or alerts row query"}
+
             entity == "dashboards" ->
               {:ok, unpaged_response(dashboard_search_rows(scope, query, limit))}
 

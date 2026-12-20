@@ -335,6 +335,15 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
              ServiceRadarWebNG.SRQL.query("in:not_a_real_entity_zzz", %{scope: devices})
   end
 
+  test "dashboard discovery refuses a top-level context modifier before reading" do
+    scope = %Scope{user: nil, permissions: MapSet.new()}
+
+    for query <- ["in:dashboards context:resource title:%ZZC%", "in:dashboards title:%ZZC% Context:Resource"] do
+      assert {:error, "context:resource requires a logs, events or alerts row query"} =
+               ServiceRadarWebNG.SRQL.query(query, %{scope: scope})
+    end
+  end
+
   test "authorize without optional_scope forbids a missing scope" do
     assert {:error, :forbidden} = EntityAccess.authorize("in:devices", nil)
     assert :ok = EntityAccess.authorize("in:devices", nil, optional_scope: true)

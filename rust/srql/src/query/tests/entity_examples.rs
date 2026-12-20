@@ -1552,10 +1552,21 @@ fn alert_event_id_binds_the_trigger_uuid_for_rows_and_groups() {
                 .any(|p| matches!(p, BindParam::Uuid(v) if v.to_string() == id))
         );
 
+        let list_plan = plan_for(&format!("in:alerts event_id:({id},{other}){suffix}"));
+        let (_, list_params) = alerts::to_sql_and_params(&list_plan).unwrap();
+        let bound: Vec<_> = list_params
+            .iter()
+            .filter_map(|p| match p {
+                BindParam::Uuid(v) => Some(v.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bound, [id, other]);
+
         for invalid_filter in [
             "event_id:invalid".to_string(),
             format!("event_id:%{id}%"),
-            format!("event_id:({id},{other})"),
+            format!("event_id:({id},invalid)"),
             format!("event_id:>{id}"),
         ] {
             assert!(

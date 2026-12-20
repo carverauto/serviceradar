@@ -127,8 +127,41 @@ fn build_query(plan: &QueryPlan) -> Result<AlertsQuery<'static>> {
     Ok(query)
 }
 
+fn originating_event_ids(filter: &Filter) -> Result<Vec<Uuid>> {
+    let values = filter.value.as_list()?;
+    if !(1..=20).contains(&values.len()) {
+        return Err(ServiceError::InvalidRequest(
+            "event_id requires 1 to 20 UUIDs".into(),
+        ));
+    }
+    values
+        .iter()
+        .map(|value| {
+            Uuid::parse_str(value)
+                .map_err(|_| ServiceError::InvalidRequest("event_id must be a valid UUID".into()))
+        })
+        .collect()
+}
+
 fn apply_filter<'a>(mut query: AlertsQuery<'a>, filter: &Filter) -> Result<AlertsQuery<'a>> {
     match filter.field.as_str() {
+        "event_id" if matches!(filter.op, crate::parser::FilterOp::In) => {
+            // Use scalar UUID binds across both executors. Group the ORs
+            // inside one predicate so other filters still apply to every ID.
+            type Predicate = Box<
+                dyn BoxableExpression<
+                        AlertsTable,
+                        Pg,
+                        SqlType = diesel::sql_types::Nullable<diesel::sql_types::Bool>,
+                    >,
+            >;
+            let ids = originating_event_ids(filter)?;
+            let mut matches: Predicate = Box::new(col_event_id.eq(ids[0]));
+            for id in &ids[1..] {
+                matches = Box::new(matches.or(col_event_id.eq(*id)));
+            }
+            query = query.filter(matches);
+        }
         "id" | "event_id" => {
             let value = filter.value.as_scalar()?;
             let uuid = Uuid::parse_str(value).map_err(|_| {
@@ -224,6 +257,14 @@ fn collect_text_params(params: &mut Vec<BindParam>, filter: &Filter) -> Result<(
 
 fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter) -> Result<()> {
     match filter.field.as_str() {
+        "event_id" if matches!(filter.op, crate::parser::FilterOp::In) => {
+            params.extend(
+                originating_event_ids(filter)?
+                    .into_iter()
+                    .map(BindParam::Uuid),
+            );
+            Ok(())
+        }
         "id" | "event_id" => {
             let value = filter.value.as_scalar()?;
             let uuid = Uuid::parse_str(value).map_err(|_| {

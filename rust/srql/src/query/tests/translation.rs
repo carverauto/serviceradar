@@ -2383,3 +2383,194 @@ fn provider_rejects_ambiguous_or_unbounded_queries() {
     ast_over_limit.limit = Some(10);
     assert!(translate_request(&test_config(), ast_over_limit).is_err());
 }
+
+#[test]
+fn resource_context_preserves_source_pages_and_binds() {
+    let config = test_config();
+    for (source, canonical, mode) in [
+        ("activity", "events", None),
+        ("alert", "alerts", None),
+        ("logs", "logs", None),
+        ("events", "events", Some("starrocks")),
+        ("logs", "logs", Some("starrocks_raw")),
+    ] {
+        let base = format!("in:{source} time:[2025-02-10T04:00:00Z,2025-02-10T04:30:00Z]");
+        let mut cursor = None;
+        for page in 0..2 {
+            let translate = |suffix: &str| {
+                let mut req = request_for(&format!("{base} {suffix}"));
+                req.mode = mode.map(str::to_owned);
+                req.cursor = cursor.clone();
+                translate_request(&config, req).unwrap()
+            };
+            let plain = translate("limit:20");
+            let projected = translate("limit:120 CONTEXT:\"Resource\"");
+            assert!(plain.read_model.is_none() && !plain.sql.is_empty());
+            assert!(projected.sql.is_empty() && projected.params.is_empty());
+            assert_eq!(
+                projected.read_model.unwrap(),
+                serde_json::json!({
+                    "kind":"resource_context", "version":1, "entity":canonical,
+                    "source":{"sql":plain.sql, "params":plain.params}
+                })
+            );
+            assert_eq!(projected.pagination.limit, Some(20));
+            assert_eq!(
+                projected.pagination.next_cursor,
+                plain.pagination.next_cursor
+            );
+            assert_eq!(
+                projected.pagination.prev_cursor,
+                plain.pagination.prev_cursor
+            );
+            assert_eq!(projected.pagination.prev_cursor.is_some(), page == 1);
+            cursor = Some(projected.pagination.next_cursor.unwrap());
+        }
+    }
+}
+
+#[test]
+fn resource_context_respects_smaller_limits_and_requires_scoped_execution() {
+    let mut config = test_config();
+    config.default_limit = 8;
+    let mut req = request_for("context:resource in:events");
+    let ast = parser::parse(&req.query).unwrap();
+    assert!(build_query_plan(&config, &req, ast).is_err());
+    for (limit, expected) in [(None, 8), (Some(3), 3), (Some(100), 20)] {
+        req.limit = limit;
+        assert_eq!(
+            translate_request(&config, req.clone())
+                .unwrap()
+                .pagination
+                .limit,
+            Some(expected)
+        );
+    }
+    config.max_limit = 4;
+    assert_eq!(
+        translate_request(&config, req).unwrap().pagination.limit,
+        Some(4)
+    );
+}
+
+#[test]
+fn resource_context_rejects_ambiguous_and_non_row_requests() {
+    let literal = parser::parse(r#"in:logs body:"context:resource""#).unwrap();
+    assert!(literal.context.is_none());
+    assert_eq!(
+        literal.filters[0].value.as_scalar().unwrap(),
+        "context:resource"
+    );
+    for query in [
+        "in:logs context:resource context:resource",
+        "in:events context:unknown",
+        "in:alerts context:(resource)",
+        "in:devices context:resource",
+        "in:logs in:events context:resource",
+        "in:events context:resource stats:count()",
+        "in:logs bucket:1m context:resource",
+        "in:alerts context:resource rollup_stats:severity",
+        "in:logs context:resource fields:id",
+        "in:events mode:stream context:resource",
+    ] {
+        assert!(parser::parse(query).is_err(), "{query}");
+    }
+}
+
+#[test]
+fn resource_context_originating_alerts_use_bounded_uuid_binds() {
+    let config = test_config();
+    let ids: Vec<_> = (1..=21)
+        .map(uuid::Uuid::from_u128)
+        .map(|id| id.to_string())
+        .collect();
+    let translate = |values: &str, suffix: &str| {
+        translate_request(
+            &config,
+            request_for(&format!(
+                "in:alerts status:open event_id:({values}){suffix}"
+            )),
+        )
+    };
+    let event_comparison = r#""alerts"."event_id" = $"#;
+    for suffix in ["", " stats:count() as n by severity"] {
+        for n in [1, 2, 20] {
+            let response = translate(&ids[..n].join(","), suffix).unwrap();
+            let bound: Vec<_> = response
+                .params
+                .iter()
+                .filter_map(|param| match param {
+                    BindParam::Uuid(value) => Some(value.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bound, ids[..n]);
+            assert!(!response.sql.contains(&ids[0]));
+
+            let (_, after_where) = response.sql.split_once(" WHERE ").unwrap();
+            let (predicate, _) = after_where.split_once(" ORDER BY ").unwrap();
+            let conjuncts = top_level_operands(strip_outer_parens(predicate), " AND ");
+            assert!(
+                conjuncts
+                    .iter()
+                    .all(|conjunct| top_level_operands(conjunct, " OR ").len() == 1),
+                "{predicate}"
+            );
+            assert!(
+                conjuncts.contains(&r#"("alerts"."status" = $1)"#),
+                "{predicate}"
+            );
+            let event_conjuncts: Vec<_> = conjuncts
+                .iter()
+                .filter(|conjunct| conjunct.contains(event_comparison))
+                .collect();
+            assert_eq!(event_conjuncts.len(), 1, "{predicate}");
+            assert_eq!(
+                event_conjuncts[0].matches(event_comparison).count(),
+                n,
+                "{predicate}"
+            );
+            assert!(!event_conjuncts[0].contains(" AND "), "{predicate}");
+        }
+    }
+    assert!(translate(&ids.join(","), "").is_err());
+    assert!(translate(&format!("{},invalid", ids[0]), "").is_err());
+    assert!(translate("", "").is_err());
+}
+
+fn strip_outer_parens(expr: &str) -> &str {
+    let Some(inner) = expr.strip_prefix('(').and_then(|e| e.strip_suffix(')')) else {
+        return expr;
+    };
+    let mut depth = 0i32;
+    for ch in inner.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return expr;
+        }
+    }
+    inner
+}
+
+fn top_level_operands<'a>(expr: &'a str, separator: &str) -> Vec<&'a str> {
+    let mut depth = 0i32;
+    let mut start = 0;
+    let mut operands = Vec::new();
+    for (index, ch) in expr.char_indices() {
+        if depth == 0 && index >= start && expr[index..].starts_with(separator) {
+            operands.push(&expr[start..index]);
+            start = index + separator.len();
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    operands.push(&expr[start..]);
+    operands
+}
