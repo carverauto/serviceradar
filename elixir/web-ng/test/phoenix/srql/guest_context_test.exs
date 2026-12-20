@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.ResourceContext
 
   @moduletag :db_free
@@ -14,8 +15,24 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
   @peer_id "31c387ac-6744-4227-b92e-fc967c4784ec"
   @key "proxmox:guest_disk:#{@target}:qemu:73"
   @event %{
-    "metadata" => %{"service_radar" => %{"signal_schema" => %{"producer_id" => "proxmox-inventory"}}},
+    "metadata" => %{
+      "service_radar" => %{
+        "plugin_id" => "proxmox-inventory",
+        "agent_id" => "agent-a",
+        "partition_id" => "partition-a",
+        "source_type" => "proxmox-inventory",
+        "signal_schema" => %{"producer_id" => "proxmox-inventory"}
+      }
+    },
     "unmapped" => %{"condition_key" => @key}
+  }
+  @assignment "6a0f1c52-93d4-4d1e-8b77-2f5c0e9ab314"
+  @fleet_row %{
+    "assignment_id" => @assignment,
+    "observed_assignment_id" => @assignment,
+    "plugin_id" => "proxmox-inventory",
+    "agent_uid" => "agent-a",
+    "partition_id" => "partition-a"
   }
 
   defp at(age), do: DateTime.utc_now() |> DateTime.shift(second: -age) |> SRQL.encode_result_value()
@@ -57,9 +74,23 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     {:ok, host: host, peer: peer, guest: guest, devices: devices}
   end
 
+  defp stamped(event \\ @event, changes) do
+    update_in(event, ["metadata", "service_radar"], &Map.merge(&1, changes))
+  end
+
+  defp fleet(:truncated, _), do: :truncated
+
+  defp fleet(rows, statement) do
+    assert {:ok, %{"read_model" => %{"entity" => "plugin_fleet"} = plan}} =
+             statement |> ServiceRadarSRQL.Native.translate(nil, nil, nil, nil) |> SRQL.decode_translation()
+
+    FleetQuery.apply_plan(rows, plan)
+  end
+
   defp project(data, events \\ [@event]) do
     parent = self()
-    scope = %Scope{permissions: MapSet.new(~w(devices.view observability.events.view))}
+    permissions = Map.get(data, :permissions, ~w(devices.view observability.events.view))
+    scope = %Scope{permissions: MapSet.new(permissions)}
 
     query = fn stmt, opts ->
       send(parent, {:query, stmt, opts})
@@ -68,6 +99,9 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
         cond do
           String.starts_with?(stmt, "in:devices ") ->
             data.devices
+
+          String.starts_with?(stmt, "in:plugin_fleet ") ->
+            fleet(Map.get(data, :fleet, [@fleet_row]), stmt)
 
           String.starts_with?(stmt, "in:virtualization_hosts cluster_id") ->
             Map.get(data, :members, [data.host, data.peer])
@@ -195,6 +229,72 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     end
 
     refute_received {:query, _, _}
+  end
+
+  test "a declared source without one matching host-stamped plugin never selects a guest", d do
+    d = Map.put(d, :permissions, ~w(devices.view observability.events.view plugins.view))
+    {_, undeclared} = pop_in(@event, ["metadata", "service_radar", "plugin_id"])
+
+    events = [
+      undeclared,
+      stamped(undeclared, %{"addon_id" => "proxmox-inventory"}),
+      stamped(%{"addon_id" => "proxmox-inventory"}),
+      stamped(%{"plugin_id" => "example-check"}),
+      stamped(%{"plugin_id" => String.upcase(@assignment)}),
+      stamped(%{"plugin_id" => @assignment, "agent_id" => nil}),
+      stamped(%{"plugin_id" => @assignment, "partition_id" => ""}),
+      stamped(%{"source_type" => "example-check"}),
+      stamped(%{"source_type" => nil, "signal_schema" => nil})
+    ]
+
+    for context <- project(d, events) do
+      assert %{"resolution" => "unresolved", "reason" => "unsupported_reference"} = context
+      refute Map.has_key?(context, "collection_target")
+    end
+
+    refute_received {:query, _, _}
+  end
+
+  test "one bounded fleet read confirms every assignment on the page", d do
+    second = Ecto.UUID.generate()
+    permissions = ~w(devices.view observability.events.view plugins.view)
+    data = Map.merge(d, %{permissions: permissions, fleet: [@fleet_row, %{@fleet_row | "assignment_id" => second}]})
+    events = for id <- [@assignment, second], _ <- 1..10, do: stamped(%{"plugin_id" => id})
+
+    assert [%{"resolution" => "resolved", "subject" => %{"uid" => @guest}}] = data |> project(events) |> Enum.uniq()
+
+    assert_received {:query, "in:plugin_fleet " <> _ = statement, %{limit: 21, scope: scope, deadline: deadline}}
+    assert statement =~ @assignment and statement =~ second
+    assert scope.permissions == MapSet.new(permissions)
+    assert_received {:query, "in:virtualization_hosts " <> _, %{deadline: ^deadline}}
+    refute_received {:query, "in:plugin_fleet " <> _, _}
+  end
+
+  test "an assignment stays unresolved without plugin access and reads no inventory", d do
+    assert [%{"resolution" => "unresolved", "reason" => "unsupported_reference"} = context] =
+             project(d, [stamped(%{"plugin_id" => @assignment})])
+
+    refute Map.has_key?(context, "subject")
+    refute Map.has_key?(context, "collection_target")
+    refute_received {:query, _, _}
+  end
+
+  test "an assignment needs one fleet row for the same plugin, agent and partition", d do
+    for {rows, reason} <- [
+          {[%{@fleet_row | "plugin_id" => "example-check"}], "conflicting_references"},
+          {[%{@fleet_row | "agent_uid" => "agent-b"}], "conflicting_references"},
+          {[%{@fleet_row | "partition_id" => "partition-b"}], "conflicting_references"},
+          {[@fleet_row, @fleet_row], "multiple_matches"},
+          {[%{@fleet_row | "assignment_id" => nil}], "no_match"},
+          {[], "no_match"},
+          {:truncated, "truncated_inventory"}
+        ] do
+      data = Map.merge(d, %{fleet: rows, permissions: ~w(devices.view observability.events.view plugins.view)})
+      assert [%{"reason" => ^reason} = context] = project(data, [stamped(%{"plugin_id" => @assignment})])
+      refute Map.has_key?(context, "subject")
+      refute Map.has_key?(context, "collection_target")
+      refute_received {:query, "in:virtualization" <> _, _}
+    end
   end
 
   test "only unmapped, metadata and top-level condition keys select a guest", d do

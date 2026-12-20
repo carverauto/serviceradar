@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   scopes the search, but only the guest device can supply subject state.
   """
   alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.ResourceContext.Batch
   alias ServiceRadarWebNG.SRQL.ResourceContext.Reference
 
@@ -14,6 +15,38 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   @shared {:ambiguous, "shared_identity"}
   @stale {:stale, "expired_identity"}
   @truncated {:incomplete, "truncated_inventory"}
+
+  def attest(refs, page) do
+    ids = for {:guest, _, {:assignment, id, _}} <- refs, uniq: true, do: id
+    fleet = assignments(ids, page)
+
+    Enum.map(refs, fn
+      {:guest, key, producer} -> with :ok <- attested(producer, fleet), do: {:guest, key}
+      other -> other
+    end)
+  end
+
+  defp assignments([], _), do: {:ok, []}
+
+  defp assignments(ids, page) do
+    case EntityAccess.authorize("in:plugin_fleet", page.scope) do
+      :ok -> read(page, "plugin_fleet assignment_id", ids, 21)
+      _ -> {:unresolved, "unsupported_reference"}
+    end
+  end
+
+  defp attested(:plugin, _), do: :ok
+
+  defp attested({:assignment, id, {agent, partition}}, {:ok, rows}) do
+    with {:ok, row} <- one(Enum.filter(rows, &(&1["assignment_id"] == id))) do
+      case row do
+        %{"plugin_id" => "proxmox-inventory", "agent_uid" => ^agent, "partition_id" => ^partition} -> :ok
+        _ -> @conflict
+      end
+    end
+  end
+
+  defp attested(_, gap), do: gap
 
   def lookup(refs, page) do
     keys = for {:guest, key} <- refs, uniq: true, do: key

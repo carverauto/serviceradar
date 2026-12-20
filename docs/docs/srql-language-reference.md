@@ -228,6 +228,13 @@ against current inventory on that host (`host_guest`) or its cluster
 can make it different from the collector. The binding describes the time of
 the check and makes no claim about earlier placement.
 
+The event must come from the Proxmox inventory plugin. SRQL checks the producer
+recorded by the platform, never the source an event declares for itself. When
+that producer is a plugin assignment, SRQL confirms its plugin, agent and
+partition with one `plugin_fleet` read per page, which requires `plugins.view`.
+Without that permission, SRQL skips the read and these guests stay unresolved with
+`reason: unsupported_reference`. Other references need no plugin access.
+
 Host membership and guest observations must be at most five minutes old.
 A stopped guest can have a known runtime even when availability is unknown.
 A collector's reachability never supplies the guest's availability.

@@ -76,8 +76,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
     documents = Enum.uniq(maps)
 
     if is_map(service) and Enum.any?(documents, &narrower?/1) do
-      producer = object(service["signal_schema"])["producer_id"]
-      guest(Enum.uniq(Enum.reject([service["source_type"], producer], &is_nil/1)), sources, documents, refs)
+      guest(producer(service), sources, documents, refs)
     else
       direct(refs, documents)
     end
@@ -102,7 +101,24 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
 
   def device?(value), do: is_binary(value) and Regex.match?(@device, value)
 
-  defp guest(["proxmox-inventory"], sources, documents, refs) do
+  defp producer(%{"plugin_id" => id} = service) do
+    declared = for claim <- [service["source_type"], object(service["signal_schema"])["producer_id"]], claim, do: claim
+    owner = {service["agent_id"], service["partition_id"]}
+
+    cond do
+      not is_nil(service["addon_id"]) or Enum.uniq(declared) != ["proxmox-inventory"] -> nil
+      id == "proxmox-inventory" -> :plugin
+      is_binary(id) and uuid(id) == id and Enum.all?(Tuple.to_list(owner), &present?/1) -> {:assignment, id, owner}
+      true -> nil
+    end
+  end
+
+  defp producer(_), do: nil
+  defp present?(value), do: is_binary(value) and value != ""
+
+  defp guest(nil, _, _, _), do: {:unresolved, "unsupported_reference"}
+
+  defp guest(producer, sources, documents, refs) do
     keys = values(documents, "condition_key")
 
     with [key] when is_binary(key) <- keys,
@@ -116,7 +132,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
          true <- values(documents, "vmid") in [[], [number], [String.to_integer(number)]],
          true <- values(documents, "guest_type") in [[], [type], [kind]],
          true <- Enum.all?(~w(guest_id guest_provider_ref virtual_machine_id), &(values(documents, &1) == [])) do
-      {:guest, {target, kind, String.to_integer(number)}}
+      {:guest, {target, kind, String.to_integer(number)}, producer}
     else
       _ when length(keys) > 1 -> {:ambiguous, "conflicting_references"}
       {:ambiguous, _} = conflict -> conflict
@@ -125,7 +141,6 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
     end
   end
 
-  defp guest(_, _, _, _), do: {:unresolved, "unsupported_reference"}
   defp values(docs, key), do: for(doc <- docs, Map.has_key?(doc, key), uniq: true, do: doc[key])
 
   defp narrower?(doc) do

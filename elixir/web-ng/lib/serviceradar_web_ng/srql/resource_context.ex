@@ -53,7 +53,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
   defp enrich(%{"results" => rows, "schema" => %{"columns" => columns}} = response, page, limit)
        when length(rows) <= limit do
     started = System.monotonic_time()
-    refs = rows |> Enum.map(&Reference.extract(page.entity, &1)) |> follow_events(page)
+    refs = rows |> Enum.map(&Reference.extract(page.entity, &1)) |> follow_events(page) |> Guests.attest(page)
     guests = Guests.lookup(refs, page)
     devices = lookup(refs ++ Guests.devices(guests), :device, page)
 
