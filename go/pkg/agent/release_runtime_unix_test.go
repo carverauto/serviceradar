@@ -574,9 +574,7 @@ func TestValidateSetuidReleaseRuntimeRoot(t *testing.T) {
 
 	accepted := []string{
 		"",
-		"   ",
 		defaultReleaseRuntimeRoot,
-		defaultReleaseRuntimeRoot + "/",
 	}
 	for _, root := range accepted {
 		got, err := validateSetuidReleaseRuntimeRoot(root)
@@ -589,6 +587,9 @@ func TestValidateSetuidReleaseRuntimeRoot(t *testing.T) {
 	}
 
 	rejected := []string{
+		"   ",
+		defaultReleaseRuntimeRoot + "/",
+		" " + defaultReleaseRuntimeRoot,
 		"/tmp/pwnroot",
 		"/var/lib/serviceradar",
 		"/var/lib/serviceradar/agent/../evil",

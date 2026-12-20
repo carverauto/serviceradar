@@ -189,18 +189,8 @@ func resolveActivationRuntimeRoot(configured string) (string, error) {
 }
 
 func validateSetuidReleaseRuntimeRoot(configured string) (string, error) {
-	if containsControlChars(configured) {
+	if configured != "" && configured != defaultReleaseRuntimeRoot {
 		return "", fmt.Errorf("%w: %q", errReleaseRuntimeRootUnsafe, configured)
-	}
-	trimmed := strings.TrimSpace(configured)
-	if trimmed == "" {
-		return defaultReleaseRuntimeRoot, nil
-	}
-	if filepath.Clean(trimmed) != defaultReleaseRuntimeRoot {
-		return "", fmt.Errorf("%w: %q", errReleaseRuntimeRootUnsafe, trimmed)
-	}
-	if strings.TrimRight(trimmed, string(filepath.Separator)) != defaultReleaseRuntimeRoot {
-		return "", fmt.Errorf("%w: %q", errReleaseRuntimeRootUnsafe, trimmed)
 	}
 	return defaultReleaseRuntimeRoot, nil
 }
