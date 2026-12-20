@@ -420,6 +420,16 @@ tests:
             name: SERVICERADAR_CONTROL_PLANE_INTEGRITY_GENERATION
             value: "2"
 
+  - it: rejects a quoted integrity enabled flag
+    set:
+      webNg.controlPlaneRuntime.integrity.enabled: "false"
+      webNg.controlPlaneRuntime.integrity.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.integrity.generation: "1"
+      webNg.controlPlaneRuntime.integrity.existingSecret: serviceradar-control-plane-integrity-access
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.controlPlaneRuntime.integrity.enabled must be a boolean (true or false), got string "false"
+
   - it: rejects integrity read-grant without existingSecret
     set:
       webNg.controlPlaneRuntime.integrity.enabled: true

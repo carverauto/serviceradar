@@ -1254,8 +1254,6 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRuntimeRouterTest do
           integrity: [token: reused, deployment_ref: @deployment_ref, generation: "1"]
         )
 
-        refute ControlPlaneRuntimeAccess.integrity_enabled?()
-
         conn =
           :post
           |> conn("/v1/media/workers/read-grants", Jason.encode!(%{job_id: Ecto.UUID.generate()}))
@@ -1272,8 +1270,6 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRuntimeRouterTest do
     end
 
     test "authenticates :integrity workload credential exclusively for read-grants and rejects ambiguous headers" do
-      assert ControlPlaneRuntimeAccess.integrity_enabled?()
-
       Application.put_env(
         :serviceradar_web_ng,
         :control_plane_media_worker_grants_test_response,
@@ -1298,31 +1294,59 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRuntimeRouterTest do
                        %{purpose: :integrity, deployment_ref: @deployment_ref, generation: 1}, %{"catalog_entry_id" => _},
                        _opts}
 
-      # Ambiguous dual generation headers are rejected.
-      dual_conn =
-        :post
-        |> conn("/v1/media/workers/read-grants", payload)
-        |> put_req_header("content-type", "application/json")
-        |> put_req_header(@authorization_header, "Bearer " <> @integrity_token)
-        |> put_req_header(@deployment_header, @deployment_ref)
-        |> put_req_header(@integrity_generation_header, "1")
-        |> put_req_header(@media_worker_generation_header, "1")
-        |> ControlPlaneRuntimeRouter.call([])
+      # A second purpose's generation header makes the request ambiguous for either credential.
+      for {competing_header, competing_token} <- [
+            {@media_worker_generation_header, @media_worker_token},
+            {@generation_header, @media_token},
+            {@entitlement_generation_header, @entitlement_token}
+          ],
+          token <- [@integrity_token, competing_token] do
+        dual_conn =
+          :post
+          |> conn("/v1/media/workers/read-grants", payload)
+          |> put_req_header("content-type", "application/json")
+          |> put_req_header(@authorization_header, "Bearer " <> token)
+          |> put_req_header(@deployment_header, @deployment_ref)
+          |> put_req_header(@integrity_generation_header, "1")
+          |> put_req_header(competing_header, "1")
+          |> ControlPlaneRuntimeRouter.call([])
 
-      assert dual_conn.status == 401
-      refute_received {:media_worker_read_grant_requested, _, _, _}
+        assert dual_conn.status == 401
+        refute_received {:media_worker_read_grant_requested, _, _, _}
+      end
 
-      # :integrity token cannot access non-read-grant worker routes or account/media/entitlement routes.
-      other_worker_conn =
-        :post
-        |> conn("/v1/media/workers/other", payload)
-        |> put_req_header("content-type", "application/json")
-        |> put_req_header(@authorization_header, "Bearer " <> @integrity_token)
-        |> put_req_header(@deployment_header, @deployment_ref)
-        |> put_req_header(@integrity_generation_header, "1")
-        |> ControlPlaneRuntimeRouter.call([])
+      for {path, add_headers} <- [
+            {"/v1/media/installation", &media_headers/1},
+            {"/v1/storage/entitlement", &entitlement_headers/1}
+          ] do
+        ambiguous_conn =
+          :get
+          |> conn(path)
+          |> add_headers.()
+          |> put_req_header(@integrity_generation_header, "1")
+          |> ControlPlaneRuntimeRouter.call([])
 
-      assert other_worker_conn.status == 401
+        assert ambiguous_conn.status == 401
+      end
+
+      # :integrity token cannot access any other worker, media, or entitlement route.
+      for {method, path, generation_header} <- [
+            {:post, "/v1/media/workers/other", @integrity_generation_header},
+            {:post, "/v1/media/workers/other", @media_worker_generation_header},
+            {:get, "/v1/media/installation", @generation_header},
+            {:get, "/v1/storage/entitlement", @entitlement_generation_header}
+          ] do
+        other_route_conn =
+          method
+          |> conn(path, payload)
+          |> put_req_header("content-type", "application/json")
+          |> put_req_header(@authorization_header, "Bearer " <> @integrity_token)
+          |> put_req_header(@deployment_header, @deployment_ref)
+          |> put_req_header(generation_header, "1")
+          |> ControlPlaneRuntimeRouter.call([])
+
+        assert other_route_conn.status == 401
+      end
 
       reset_conn =
         :post

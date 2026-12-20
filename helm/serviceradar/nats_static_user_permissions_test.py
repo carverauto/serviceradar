@@ -233,6 +233,52 @@ class RecordingEventPublisherTest(unittest.TestCase):
                 self.assertEqual(publishers, sorted(operators + extra))
 
 
+class RecordingEvidencePermissionsTest(unittest.TestCase):
+    """Receipt lookups and bundle exports are separate opt-in request/reply
+    routes from web-ng to the integrity forwarder. No other identity, open ones
+    included, may send, answer or observe an enabled route."""
+
+    WEB_NG = "CN=serviceradar-web-ng"
+    FORWARDER = "CN=serviceradar-integrity-forwarder"
+    RECEIPT = ("integrity.rpc.evidence.capabilities.v1", "integrity.replies.coverage.v1.Zk3x9")
+    BUNDLE = ("integrity.rpc.evidence.bundle.v1", "_INBOX.integrity-export.Zk3x9")
+
+    RECORDING_ON = {"cameraRecordingEvents.enabled": True}
+    RECEIPT_ON = dict(RECORDING_ON, **{"webNg.recordingEvidence.enabled": True})
+    EXPORT_ON = dict(RECEIPT_ON, **{"webNg.recordingEvidence.exportEnabled": True})
+
+    def holders(self, users, direction, subject):
+        return sorted(user["user"].split(",")[0] for user in users if may(user, direction, subject))
+
+    def test_an_enabled_route_is_reached_only_by_its_two_ends(self):
+        for values, (request, reply), repliers in (
+            (self.RECEIPT_ON, self.RECEIPT, [self.FORWARDER]),
+            (self.EXPORT_ON, self.RECEIPT, [self.FORWARDER]),
+            # web-ng already publishes to every inbox.
+            (self.EXPORT_ON, self.BUNDLE, [self.FORWARDER, self.WEB_NG]),
+        ):
+            users = render_static_users(values)
+            with self.subTest(values=values, request=request):
+                self.assertEqual(self.holders(users, "publish", request), [self.WEB_NG])
+                self.assertEqual(self.holders(users, "subscribe", request), [self.FORWARDER])
+                self.assertEqual(self.holders(users, "publish", reply), repliers)
+                self.assertEqual(self.holders(users, "subscribe", reply), [self.WEB_NG])
+
+    def test_a_disabled_route_is_granted_to_neither_end(self):
+        for values, (request, reply) in (
+            ({}, self.RECEIPT),
+            ({}, self.BUNDLE),
+            (self.RECORDING_ON, self.RECEIPT),
+            (self.RECORDING_ON, self.BUNDLE),
+            (self.RECEIPT_ON, self.BUNDLE),
+        ):
+            users = render_static_users(values)
+            with self.subTest(values=values, request=request):
+                self.assertNotIn(self.WEB_NG, self.holders(users, "publish", request))
+                self.assertNotIn(self.FORWARDER, self.holders(users, "subscribe", request))
+                self.assertNotIn(self.FORWARDER, self.holders(users, "publish", reply))
+
+
 class RumBeaconAndPolicyPermissionsTest(unittest.TestCase):
     def test_rum_collectors_and_core_hold_expected_rum_permissions(self):
         users = {user["user"].split(",")[0]: user for user in render_static_users()}

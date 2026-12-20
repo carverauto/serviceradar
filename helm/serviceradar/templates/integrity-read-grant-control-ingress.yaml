@@ -4,7 +4,9 @@
 {{- $webNg := default (dict) .Values.webNg -}}
 {{- $controlPlaneRuntime := default (dict) $webNg.controlPlaneRuntime -}}
 {{- $controlPlaneIntegrity := default (dict) $controlPlaneRuntime.integrity -}}
-{{- if and (default false $controlPlaneIntegrity.enabled) (default (dict) .Values.networkPolicy).enabled }}
+{{- $ingress := default (dict) $controlPlaneIntegrity.ingress -}}
+{{- $podSelector := default (dict "matchLabels" (dict "app" "serviceradar-integrity-connector")) $ingress.podSelector -}}
+{{- if and (eq (include "serviceradar.integrityReadGrantEnabled" .) "true") (default (dict) .Values.networkPolicy).enabled }}
 {{- $controlPlanePort := int (default 4001 $controlPlaneRuntime.port) }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -23,8 +25,11 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels:
-              app: serviceradar-integrity-connector
+            {{- toYaml $podSelector | nindent 12 }}
+          {{- with $ingress.namespaceSelector }}
+          namespaceSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
       ports:
         - protocol: TCP
           port: {{ $controlPlanePort }}

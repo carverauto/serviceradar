@@ -146,9 +146,6 @@ _INBOX.media-worker
       {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
       - "integrity.replies.coverage.v1.*"
       {{- end }}
-      {{- if eq (include "serviceradar.recordingEvidenceExportEnabled" .) "true" }}
-      - "_INBOX.integrity-export.*"
-      {{- end }}
       - "$JS.API.>"
       - "$JS.ACK.>"
       - "_INBOX.>"

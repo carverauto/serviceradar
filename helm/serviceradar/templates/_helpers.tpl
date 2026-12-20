@@ -244,6 +244,11 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- $enabled -}}
 {{- end -}}
 
+{{- define "serviceradar.integrityReadGrantEnabled" -}}
+{{- $runtime := default (dict) (default (dict) .Values.webNg).controlPlaneRuntime -}}
+{{- include "serviceradar.strictBool" (dict "name" "webNg.controlPlaneRuntime.integrity.enabled" "value" (default (dict) $runtime.integrity).enabled "default" false) -}}
+{{- end -}}
+
 {{- define "serviceradar.recordingEvidenceExportEnabled" -}}
 {{- $config := default (dict) (default (dict) .Values.webNg).recordingEvidence -}}
 {{- $enabled := eq (include "serviceradar.strictBool" (dict "name" "webNg.recordingEvidence.exportEnabled" "value" $config.exportEnabled "default" false)) "true" -}}

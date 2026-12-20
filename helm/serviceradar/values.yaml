@@ -1761,6 +1761,13 @@ webNg:
       # Never supply token bytes in values or extraEnv.
       existingSecret: ""
       secretKey: "integrity-token"
+      # Clients admitted to the control-plane port when networkPolicy.enabled.
+      # A client must match both selectors.
+      ingress:
+        # Empty selects pods labeled app: serviceradar-integrity-connector.
+        podSelector: {}
+        # Empty selects the release namespace only.
+        namespaceSelector: {}
   # Storage-workload-only HTTPS listener. Its Service is private and separate
   # from account/media administration and every public web route.
   archiveStorage:

@@ -20,11 +20,6 @@ defmodule ServiceRadarWebNG.ControlPlaneRuntimeAccess do
     match?({:ok, _, _}, media_worker_installation())
   end
 
-  @doc "Whether the dedicated `:integrity` read-grant purpose is validly configured."
-  def integrity_enabled? do
-    match?({:ok, _, _}, integrity_installation())
-  end
-
   @doc "Authenticates one purpose and returns only its installed identity."
   def authenticate(:account, token, nil) do
     with true <- valid_token?(runtime_token(), token),

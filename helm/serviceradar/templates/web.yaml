@@ -26,7 +26,7 @@
 {{- $controlPlaneMediaWorker := default (dict) $controlPlaneRuntime.mediaWorker -}}
 {{- $controlPlaneMediaWorkerEnabled := default false $controlPlaneMediaWorker.enabled -}}
 {{- $controlPlaneIntegrity := default (dict) $controlPlaneRuntime.integrity -}}
-{{- $controlPlaneIntegrityEnabled := default false $controlPlaneIntegrity.enabled -}}
+{{- $controlPlaneIntegrityEnabled := eq (include "serviceradar.integrityReadGrantEnabled" .) "true" -}}
 {{- $controlPlaneEntitlements := default (dict) $controlPlaneRuntime.entitlements -}}
 {{- $controlPlaneEntitlementsEnabled := default false $controlPlaneEntitlements.enabled -}}
 {{- $controlPlaneListenerEnabled := or $controlPlaneRuntimeEnabled $controlPlaneMediaEnabled $controlPlaneEntitlementsEnabled $controlPlaneMediaWorkerEnabled $controlPlaneIntegrityEnabled -}}
@@ -36,8 +36,8 @@
 {{- $controlPlaneEntitlementsSecretKey := default "token" $controlPlaneEntitlements.tokenSecretKey -}}
 {{- $controlPlaneMediaWorkerSecretName := coalesce $controlPlaneMediaWorker.existingSecret $controlPlaneMediaWorker.existingSecretName "" -}}
 {{- $controlPlaneMediaWorkerSecretKey := coalesce $controlPlaneMediaWorker.secretKey $controlPlaneMediaWorker.tokenSecretKey "media-worker-token" -}}
-{{- $controlPlaneIntegritySecretName := coalesce $controlPlaneIntegrity.existingSecret $controlPlaneIntegrity.existingSecretName "" -}}
-{{- $controlPlaneIntegritySecretKey := coalesce $controlPlaneIntegrity.secretKey $controlPlaneIntegrity.tokenSecretKey "integrity-token" -}}
+{{- $controlPlaneIntegritySecretName := $controlPlaneIntegrity.existingSecret -}}
+{{- $controlPlaneIntegritySecretKey := default "integrity-token" $controlPlaneIntegrity.secretKey -}}
 {{- $archiveStorage := default (dict) $webNg.archiveStorage -}}
 {{- $archiveReader := default (dict) .Values.archiveReader -}}
 {{- if or (hasKey (default (dict) $webNg.extraEnv) "VMS_ARCHIVE_READER_CONFIG") (hasKey (default (dict) $webNg.extraEnvValueFrom) "VMS_ARCHIVE_READER_CONFIG") -}}

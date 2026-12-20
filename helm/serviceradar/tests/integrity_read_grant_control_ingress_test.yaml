@@ -31,8 +31,40 @@ tests:
           path: spec.podSelector.matchLabels.app
           value: serviceradar-web-ng
       - equal:
-          path: spec.ingress[0].from[0].podSelector.matchLabels.app
-          value: serviceradar-integrity-connector
+          path: spec.ingress[0].from
+          value:
+            - podSelector:
+                matchLabels:
+                  app: serviceradar-integrity-connector
       - equal:
           path: spec.ingress[0].ports[0].port
           value: 4101
+  - it: requires both configured selectors for a connector in another namespace
+    set:
+      webNg.controlPlaneRuntime.integrity:
+        enabled: true
+        ingress:
+          podSelector:
+            matchLabels:
+              example.com/role: grant-client
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: example-connectors
+      networkPolicy.enabled: true
+    asserts:
+      - equal:
+          path: spec.ingress[0].from
+          value:
+            - podSelector:
+                matchLabels:
+                  example.com/role: grant-client
+              namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: example-connectors
+  - it: rejects a quoted enabled flag
+    set:
+      webNg.controlPlaneRuntime.integrity.enabled: "false"
+      networkPolicy.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.controlPlaneRuntime.integrity.enabled must be a boolean (true or false), got string "false"
