@@ -383,12 +383,14 @@ defmodule ServiceRadar.DocsSearchIntegrationTest do
         [source]
       )
 
+      retention_id = "#{netflow}#flow-retention"
+
       chunks =
         source
         |> current_chunks()
         |> Enum.reject(&(&1["node_id"] == snmp))
         |> Enum.map(fn
-          %{"node_id" => "#{netflow}#flow-retention"} = chunk ->
+          %{"node_id" => ^retention_id} = chunk ->
             %{chunk | "body" => "Records are kept for ninety days.", "content_hash" => "changed"}
 
           chunk ->
