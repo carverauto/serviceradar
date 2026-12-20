@@ -186,15 +186,54 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
       ],
       "events" => [
         %{"unmapped" => %{"device_uid" => @other}, "device" => %{"uid" => @uid}},
-        %{"metadata" => %{"serviceradar" => %{"device_uid" => @other}, "service_radar" => %{"device_uid" => @uid}}}
+        %{"metadata" => %{"serviceradar" => %{"device_uid" => @other}, "service_radar" => %{"device_uid" => @uid}}},
+        %{"device" => %{"uid" => @uid}, "unmapped" => %{"device_id" => @other}}
       ]
     }
 
     for {entity, rows} <- conflicts do
       assert {:ok, %{"results" => results}} = ResourceContext.execute(plan(entity), source(rows), reader(%{}))
-      assert Enum.map(results, & &1["resource_context"]["reason"]) == List.duplicate("conflicting_references", 2)
+
+      assert Enum.map(results, & &1["resource_context"]["reason"]) ==
+               List.duplicate("conflicting_references", length(rows))
+
       refute_received {:read, "in:devices " <> _, _}
     end
+  end
+
+  test "a guest marker beside a nested collector reference never resolves the collector" do
+    guests = %{
+      "logs" => [
+        %{"resource_attributes" => %{"serviceradar" => %{"device_uid" => @uid, "guest_id" => 12}}},
+        %{"attributes" => Jason.encode!(%{"serviceradar" => %{"device" => %{"uid" => @uid, "vmid" => 101}}})}
+      ],
+      "events" => [
+        %{"metadata" => %{"serviceradar" => %{"device_uid" => @uid, "guest_id" => 12}}},
+        %{"device" => %{"uid" => @uid, "virtual_machine_id" => "vm-01"}},
+        %{"unmapped" => %{"service_radar" => %{"device" => %{"uid" => @uid, "guest_type" => "qemu"}}}}
+      ]
+    }
+
+    for {entity, rows} <- guests do
+      assert {:ok, %{"results" => results}} = ResourceContext.execute(plan(entity), source(rows), reader(%{}))
+
+      assert Enum.map(results, & &1["resource_context"]["reason"]) ==
+               List.duplicate("unsupported_reference", length(rows))
+
+      refute Enum.any?(results, &Map.has_key?(&1["resource_context"], "subject"))
+      refute_received {:read, "in:devices " <> _, _}
+    end
+
+    linked = %{"id" => @id, "metadata" => %{"serviceradar" => %{"device_uid" => @uid, "guest_id" => 12}}}
+    query = reader(%{"in:events" => {[linked], nil}})
+
+    assert {:ok, %{"results" => [%{"resource_context" => context}]}} =
+             ResourceContext.execute(plan("alerts"), source([%{"event_id" => @id}]), query)
+
+    assert context["reason"] == "unsupported_reference"
+    refute Map.has_key?(context, "subject")
+    assert_received {:read, "in:events " <> _, _}
+    refute_received {:read, "in:devices " <> _, _}
   end
 
   test "internal inventory filter is executable and binds both identifiers" do
