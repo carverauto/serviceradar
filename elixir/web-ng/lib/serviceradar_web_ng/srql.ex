@@ -37,6 +37,7 @@ defmodule ServiceRadarWebNG.SRQL do
   alias ServiceRadarWebNG.SRQL.GraphQuery
   alias ServiceRadarWebNG.SRQL.Native
   alias ServiceRadarWebNG.SRQL.Provider
+  alias ServiceRadarWebNG.SRQL.ResourceContext
   alias ServiceRadarWebNG.SRQL.VulnerabilityNotice
 
   require Logger
@@ -53,7 +54,8 @@ defmodule ServiceRadarWebNG.SRQL do
       "limit" => Map.get(opts, :limit),
       "cursor" => Map.get(opts, :cursor),
       "direction" => Map.get(opts, :direction),
-      "scope" => Map.get(opts, :scope)
+      "scope" => Map.get(opts, :scope),
+      deadline: Map.get(opts, :deadline)
     })
   end
 
@@ -95,7 +97,8 @@ defmodule ServiceRadarWebNG.SRQL do
           limit,
           cursor,
           direction,
-          Map.get(request, "scope") || Map.get(request, :scope)
+          Map.get(request, "scope") || Map.get(request, :scope),
+          statement_deadline(request)
         )
 
       {:error, reason} ->
@@ -103,9 +106,13 @@ defmodule ServiceRadarWebNG.SRQL do
     end
   end
 
-  defp execute_query(query, limit, cursor, direction, scope) do
+  defp statement_deadline(%{deadline: deadline}) when is_integer(deadline), do: deadline
+  defp statement_deadline(_), do: nil
+
+  defp execute_query(query, limit, cursor, direction, scope, statement_deadline) do
     entity = EntityAccess.extract_entity(query)
     start_time = System.monotonic_time()
+    deadline = statement_deadline || System.monotonic_time(:millisecond) + srql_query_timeout_ms()
 
     result =
       case EntityAccess.authorize_signals(query, scope) do
@@ -134,6 +141,8 @@ defmodule ServiceRadarWebNG.SRQL do
                        &translate(query, limit, cursor, direction, &1, permitted_signals)
                      ) do
                 translation
+                |> Map.put("_deadline", deadline)
+                |> Map.put("_statement_deadline", statement_deadline)
                 |> Map.put("_query", query)
                 |> Map.put("_scope", scope)
                 |> execute_backend(mode)
@@ -201,6 +210,10 @@ defmodule ServiceRadarWebNG.SRQL do
 
   defp execute_read_model(_, _), do: {:error, :unsupported_read_model}
 
+  defp execute_backend(%{"read_model" => %{"kind" => "resource_context"}} = translation, mode) do
+    ResourceContext.execute(translation, &execute_backend(&1, mode))
+  end
+
   defp execute_backend(%{"read_model" => %{"kind" => "provider"} = plan} = translation, _mode) do
     with {:ok, %Postgrex.Result{columns: columns, rows: rows} = result, translated} <-
            execute_read_model(plan, translation) do
@@ -216,8 +229,9 @@ defmodule ServiceRadarWebNG.SRQL do
 
   defp execute_backend(%{"sql" => sql} = translation, mode)
        when is_binary(sql) and mode in ["starrocks", "starrocks_raw"] do
-    with :ok <- CatalogAllowlist.assert_sql_executable(sql) do
-      case StarRocksQuery.execute(sql) do
+    with :ok <- CatalogAllowlist.assert_sql_executable(sql),
+         {:ok, opts} <- statement_opts(translation) do
+      case StarRocksQuery.execute(sql, opts) do
         {:ok, result} ->
           shape = warehouse_shape(Map.get(translation, "_query"), mode)
 
@@ -282,7 +296,8 @@ defmodule ServiceRadarWebNG.SRQL do
     |> decode_params()
     |> case do
       {:ok, params} ->
-        with {:ok, result} <- run_sql(sql, params) do
+        with {:ok, opts} <- statement_opts(translation),
+             {:ok, result} <- run_sql(sql, params, Keyword.get(opts, :timeout, srql_query_timeout_ms())) do
           build_response(translation, result)
         end
 
@@ -300,7 +315,7 @@ defmodule ServiceRadarWebNG.SRQL do
     |> Map.get("params", [])
     |> decode_params()
     |> case do
-      {:ok, params} -> run_sql(sql, params)
+      {:ok, params} -> run_sql(sql, params, srql_query_timeout_ms())
       {:error, reason} -> {:error, reason}
     end
   end
@@ -310,10 +325,8 @@ defmodule ServiceRadarWebNG.SRQL do
   end
 
   @sobelow_skip ["SQL.Query"]
-  defp run_sql(sql, params) do
+  defp run_sql(sql, params, timeout_ms) do
     with :ok <- ensure_read_only_sql(sql) do
-      timeout_ms = srql_query_timeout_ms()
-
       run_transaction(
         fn ->
           statement_timeout = "#{timeout_ms}ms"
@@ -391,6 +404,17 @@ defmodule ServiceRadarWebNG.SRQL do
     "SELECT set_config('statement_timeout', $1, true), " <>
       "set_config('plan_cache_mode', 'force_custom_plan', true), " <>
       "set_config('jit', 'off', true)"
+  end
+
+  defp statement_opts(translation) do
+    case translation["_statement_deadline"] do
+      nil ->
+        {:ok, []}
+
+      deadline ->
+        remaining = deadline - System.monotonic_time(:millisecond)
+        if remaining > 0, do: {:ok, [timeout: min(remaining, srql_query_timeout_ms())]}, else: {:error, :deadline}
+    end
   end
 
   defp srql_query_timeout_ms do

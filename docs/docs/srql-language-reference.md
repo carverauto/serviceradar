@@ -203,6 +203,37 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
   `sort:uid:asc` after another `sort:` key, and any `stats:`, `rollup_stats:`,
   or `bucket:` query, keeps offset cursors. Cursors stay opaque either way.
 
+## Resource context
+
+Add `context:resource` to a scoped Web-NG JSON row query for `logs`, `events`
+or `alerts`. Each page requires access to the source and `devices.view`.
+The page limit is capped at 20. Source fields, row order and cursors are
+preserved at that limit. Aggregations, field selection, streaming and Arrow
+output are unsupported.
+
+```srql
+in:events time:last_1h context:resource limit:10
+```
+
+Each row includes a version 1 `resource_context`. Check `resolution` before
+using `subject.uid`. A `resolved` row identifies one explicit device UID in
+active inventory at `checked_at`. Its availability, when present, describes
+current state. It can differ from the state at `source_at`. For `unresolved`,
+`ambiguous` or `incomplete` rows, inspect `reason`.
+
+Guest references never fall back to the collector. When an alert's grouping
+metadata identifies a guest, SRQL leaves the subject unresolved with
+`reason: unsupported_reference` and skips the linked event lookup.
+
+For an alert with no device UID, SRQL can follow its exact `event_id` once
+with events access. The lookup covers the 24 hours ending at `checked_at`
+rounded down to the second, regardless of the alert query's time range.
+
+For an event, `resource_context.source_links.alerts` can contain up to three
+alerts triggered by that event, newest first, even when no device resolves.
+Check `coverage` before treating empty `items` as evidence of no matches.
+Without alerts access, the link family is omitted.
+
 ## Aggregation with `stats`
 
 `stats:` collapses rows into summary values.
@@ -559,7 +590,7 @@ is deleted after a grace period, unless the query asks for it with
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
-| `id` | | Event identifier |
+| `id` | | Event UUID. Use `id:(uuid1,uuid2)` to match any of 1 to 20 UUIDs across both telemetry backends. |
 | `device_id` | `uid`, `device_uid`, `source_device_uid` | Associated device |
 | `class_uid` | | OCSF class UID |
 | `category_uid` | | OCSF category UID |

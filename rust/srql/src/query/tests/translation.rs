@@ -2574,3 +2574,54 @@ fn top_level_operands<'a>(expr: &'a str, separator: &str) -> Vec<&'a str> {
     operands.push(&expr[start..]);
     operands
 }
+
+#[test]
+fn linked_events_use_one_bounded_identity_set_on_both_backends() {
+    let config = test_config();
+    let ids = [uuid::Uuid::from_u128(17), uuid::Uuid::from_u128(29)];
+    let mut req = request_for(&format!(
+        "in:events id:({},{}) time:[2026-06-01T12:00:00Z,2026-06-02T12:00:00Z] limit:200",
+        ids[0], ids[1]
+    ));
+    let plain = translate_request(&config, req.clone()).unwrap();
+    let bound: Vec<_> = plain
+        .params
+        .iter()
+        .filter_map(|v| match v {
+            BindParam::Uuid(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bound, ids);
+    assert!(plain.sql.contains(" OR "));
+    for bound in ["2026-06-01T12:00:00+00:00", "2026-06-02T12:00:00+00:00"] {
+        assert!(
+            plain
+                .params
+                .iter()
+                .any(|param| matches!(param, BindParam::Timestamptz(value) if value == bound)),
+            "{bound}: {:?}",
+            plain.params
+        );
+    }
+    req.mode = Some("starrocks".to_string());
+    let warehouse = translate_request(&config, req).unwrap();
+    for id in ids {
+        assert!(warehouse.sql.contains(&id.to_string()), "{}", warehouse.sql);
+    }
+    for bound in ["'2026-06-01T12:00:00Z'", "'2026-06-02T12:00:00Z'"] {
+        assert!(warehouse.sql.contains(bound), "{}", warehouse.sql);
+    }
+    for entity in ["security_findings", "scan_activity", "dns_activity"] {
+        let list = request_for(&format!("in:{entity} id:({},{})", ids[0], ids[1]));
+        assert!(translate_request(&config, list).is_err(), "{entity}");
+        let scalar = request_for(&format!("in:{entity} id:{}", ids[0]));
+        assert!(translate_request(&config, scalar).is_ok(), "{entity}");
+    }
+    let too_many = vec![ids[0].to_string(); 21].join(",");
+    for values in ["invalid", &too_many] {
+        assert!(
+            translate_request(&config, request_for(&format!("in:events id:({values})"))).is_err()
+        );
+    }
+}
