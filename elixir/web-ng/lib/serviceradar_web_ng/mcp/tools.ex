@@ -60,6 +60,65 @@ defmodule ServiceRadarWebNG.Mcp.Tools do
       run(&Runner.lookup_srql_docs/2)
     end
 
+    action :search_docs, :map do
+      description("""
+      Search the ServiceRadar docs shipped with this release for how to install,
+      configure, or use ServiceRadar. Returns ranked hits with node_id, source, title, heading_path, published url, score, and text.
+      Pass expand "section" to get each hit's whole section instead of one chunk.
+      Pass a hit's node_id to read_doc_section for the full section, or to
+      docs_outline for its headings. Cite the url. Needs no SRQL permission.
+      """)
+
+      argument :query, :string do
+        allow_nil?(false)
+        description("Natural-language question or keywords, at most 500 characters")
+      end
+
+      argument :limit, :integer do
+        allow_nil?(true)
+        description("Maximum hits, 1 to 10 (default 5)")
+      end
+
+      argument :expand, :string do
+        allow_nil?(true)
+        description("section to return whole sections (up to 4,000 characters each), or none (default)")
+      end
+
+      run(&Runner.search_docs/2)
+    end
+
+    action :docs_outline, :map do
+      description("""
+      Table of contents of the installed docs, without bodies. Pass a source
+      (for example serviceradar-docs) for its sidebar categories and pages,
+      or a page or section node_id from search_docs or an earlier outline for the
+      headings below it. Then read a node with read_doc_section.
+      """)
+
+      argument :id, :string do
+        allow_nil?(false)
+        description("A docs source name, or a page or section node_id")
+      end
+
+      run(&Runner.docs_outline/2)
+    end
+
+    action :read_doc_section, :map do
+      description("""
+      Read one docs page or section by node_id (from search_docs or docs_outline):
+      its text and its subsections' text, up to 8,000 characters, with the published
+      url. When truncated is true, omitted_node_ids lists the subsections that did
+      not fit; read them separately.
+      """)
+
+      argument :node_id, :string do
+        allow_nil?(false)
+        description("Page or section node_id, for example https://docs.serviceradar.cloud/docs/rum#install")
+      end
+
+      run(&Runner.read_doc_section/2)
+    end
+
     action :get_srql_catalog, :map do
       description("""
       Field lists, enums, and control tokens for SRQL entities (same data as

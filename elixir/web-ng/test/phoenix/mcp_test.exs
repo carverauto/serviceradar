@@ -303,6 +303,184 @@ defmodule ServiceRadarWebNGWeb.McpTest do
     assert second.status == 429
   end
 
+  describe "docs tools" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      source = "mcp-docs-#{System.unique_integer([:positive])}"
+      page = "https://docs.example.test/#{source}/docs/rum"
+
+      chunks = [
+        docs_chunk(page, "", "RUM instrumentation", ["RUM instrumentation"], "Measure page loads with gorillabeacon.",
+          parent: "",
+          position: 0,
+          summary: "Real user monitoring.",
+          placements: [%{"path" => ["Observability", "RUM"], "order" => 1}]
+        ),
+        docs_chunk(
+          page,
+          "install",
+          "Install the snippet",
+          ["RUM instrumentation", "Install the snippet"],
+          "Add the gorillabeacon snippet to every page of the website.",
+          parent: page,
+          position: 1
+        ),
+        docs_chunk(
+          page,
+          "sampling",
+          "Sampling",
+          ["RUM instrumentation", "Install the snippet", "Sampling"],
+          "Set the gorillabeacon sample rate to 0.1 on busy websites.",
+          parent: "#{page}#install",
+          position: 2
+        )
+      ]
+
+      path = write_docs_bundle!(tmp_dir, source, chunks)
+      assert {:ok, ^source, :loaded} = ServiceRadar.Docs.BundleLoader.load(path)
+
+      %{docs_source: source, docs_page: page}
+    end
+
+    test "search_docs hits read back through read_doc_section without SRQL permissions",
+         %{owner: owner, docs_page: page} do
+      user = restrict_user(viewer_user_fixture(), ["settings.mcp.manage"])
+
+      {:ok, client, secret} =
+        Credentials.create_client(user.id,
+          name: "MCP Docs #{System.unique_integer([:positive])}",
+          scopes: ["read", "mcp"],
+          actor: owner
+        )
+
+      %{"results" => [%{"node_id" => hit_id, "url" => url} | _]} =
+        call_tool!(client, secret, "search_docs", %{"query" => "gorillabeacon snippet website"})
+
+      assert hit_id == "#{page}#install"
+      assert url == hit_id
+
+      assert %{"node_id" => ^hit_id, "text" => text, "truncated" => false} =
+               call_tool!(client, secret, "read_doc_section", %{"node_id" => hit_id})
+
+      assert text =~ "Add the gorillabeacon snippet"
+      assert text =~ "### Sampling"
+
+      %{"results" => [%{"node_id" => section_id, "text" => section_text}]} =
+        call_tool!(client, secret, "search_docs", %{"query" => "gorillabeacon website", "expand" => "section"})
+
+      assert section_id in [page, "#{page}#install"]
+      assert section_text =~ "sample rate"
+      assert %{"node_id" => ^section_id} = call_tool!(client, secret, "read_doc_section", %{"node_id" => section_id})
+
+      assert %{"children" => [%{"node_id" => ^hit_id, "children" => [%{"node_id" => sampling}]}]} =
+               call_tool!(client, secret, "docs_outline", %{"id" => page})
+
+      assert sampling == "#{page}#sampling"
+    end
+
+    test "docs_outline lists a source's sidebar", %{client: client, secret: secret, docs_source: source, docs_page: page} do
+      assert %{
+               "type" => "source",
+               "children" => [
+                 %{"type" => "category", "label" => "Observability", "children" => [%{"node_id" => ^page}]}
+               ]
+             } = call_tool!(client, secret, "docs_outline", %{"id" => source})
+    end
+
+    test "search_docs rejects an over-long query and unknown nodes are errors", %{client: client, secret: secret} do
+      for {tool, args, expected} <- [
+            {"search_docs", %{"query" => String.duplicate("a", 501)}, "500 characters"},
+            {"search_docs", %{"query" => "gorillabeacon", "limit" => 11}, "1 to 10"},
+            {"read_doc_section", %{"node_id" => "https://docs.example.test/none"}, "not found"}
+          ] do
+        body = json_response(post(authed(client, secret), "/mcp", tool_call(tool, args)), 200)
+        assert body["result"]["isError"], "expected #{tool} #{inspect(args)} to fail"
+        assert Enum.any?(body["result"]["content"], &String.contains?(&1["text"] || "", expected))
+      end
+    end
+
+    test "search_docs calls are audited", %{client: client, secret: secret} do
+      call_tool!(client, secret, "search_docs", %{"query" => "gorillabeacon"})
+      Events.flush()
+
+      assert SecurityEvent
+             |> Ash.read!(actor: SystemActor.system(:mcp_test), authorize?: false)
+             |> Enum.any?(fn event ->
+               event.kind == :mcp_tool_called and event.details["tool"] == "search_docs" and
+                 event.details["query"] == "gorillabeacon"
+             end)
+    end
+
+    test "search_docs calls count against the mcp bucket", %{client: client, secret: secret, owner: owner} do
+      previous = Application.get_env(:serviceradar_core, RateLimiter)
+      buckets = Map.put(Keyword.get(previous || [], :buckets, %{}), :mcp, limit: 1, window_seconds: 60)
+      Application.put_env(:serviceradar_core, RateLimiter, Keyword.put(previous || [], :buckets, buckets))
+
+      on_exit(fn ->
+        if is_nil(previous),
+          do: Application.delete_env(:serviceradar_core, RateLimiter),
+          else: Application.put_env(:serviceradar_core, RateLimiter, previous)
+      end)
+
+      RateLimiter.clear(:mcp, {@ip, owner.id})
+      on_exit(fn -> RateLimiter.clear(:mcp, {@ip, owner.id}) end)
+
+      first = post(authed(client, secret), "/mcp", tool_call("search_docs", %{"query" => "gorillabeacon"}))
+      assert first.status == 200
+      second = post(authed(client, secret), "/mcp", tool_call("search_docs", %{"query" => "gorillabeacon"}))
+      assert second.status == 429
+    end
+  end
+
+  defp call_tool!(client, secret, tool, args) do
+    body = json_response(post(authed(client, secret), "/mcp", tool_call(tool, args)), 200)
+    refute body["result"]["isError"], "#{tool} failed: #{inspect(body)}"
+    body["result"]["content"] |> hd() |> Map.fetch!("text") |> Jason.decode!()
+  end
+
+  # A bundle in the release format (manifest.json + chunks.ndjson), as //docs:docs_bundle writes it.
+  defp docs_chunk(page, anchor, title, heading_path, body, opts) do
+    node_id = if anchor == "", do: page, else: "#{page}##{anchor}"
+
+    %{
+      "chunk_key" => "#{page}##{anchor}:1",
+      "url" => node_id,
+      "title" => title,
+      "heading_path" => heading_path,
+      "body" => body,
+      "content_hash" => :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower),
+      "node_id" => node_id,
+      "parent_id" => Keyword.fetch!(opts, :parent),
+      "position" => Keyword.fetch!(opts, :position),
+      "sidebar_placements" => Keyword.get(opts, :placements, []),
+      "summary" => Keyword.get(opts, :summary)
+    }
+  end
+
+  defp write_docs_bundle!(dir, source, chunks) do
+    ndjson = Enum.map_join(chunks, "", &(Jason.encode!(&1) <> "\n"))
+
+    manifest = %{
+      "source" => source,
+      "version" => "1.0.0",
+      "commit" => nil,
+      "format" => 1,
+      "chunk_count" => length(chunks),
+      "sha256" => :sha256 |> :crypto.hash(ndjson) |> Base.encode16(case: :lower)
+    }
+
+    path = Path.join(dir, "#{source}.tar")
+
+    :ok =
+      :erl_tar.create(String.to_charlist(path), [
+        {~c"manifest.json", Jason.encode!(manifest)},
+        {~c"chunks.ndjson", ndjson}
+      ])
+
+    path
+  end
+
   defmodule QueryProbe do
     @moduledoc false
     import ExUnit.Assertions
