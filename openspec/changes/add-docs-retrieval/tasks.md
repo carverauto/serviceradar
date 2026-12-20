@@ -19,10 +19,10 @@
 - [ ] 4.2 On staging CNPG, prove that BM25 indexes survive a standby switchover without a rebuild. Block launch if they don't.
 
 ## 5. Core
-- [ ] 5.1 Add migrations for `platform.doc_bundles` and `platform.doc_chunks`, with BM25 indexes on body and title and a nullable `vector(1024)` with an HNSW index.
+- [ ] 5.1 Add migrations for `platform.doc_bundles` and `platform.doc_chunks`, with [conditional BM25 indexes](specs/cnpg/spec.md) on body and title and a nullable `vector(1024)` with an HNSW index.
 - [ ] 5.2 Add `ServiceRadar.Docs.BundleLoader`: an advisory-locked, per-source transaction, upsert and delete by chunk key, embeddings kept on an unchanged hash, a health warning on failure. Test every segment of a split section being stored, concurrent replicas, downgrade, a failed load keeping the old docs, and an unchanged checksum skipping the load.
-- [ ] 5.3 Add `ServiceRadar.Docs.search/2` with BM25 ranking, title weighting, input caps, a node ID on each hit and the 2,000-character cap on ordinary hits. Test ranking on a fixture bundle with both sources.
-- [ ] 5.4 Add the embeddings endpoint settings, with the token in `platform.network_credential_secrets` behind a restrictive foreign key and included in the credential-usage inventory, guarded-deletion checks and usage links. Add the Oban embedding job (batches, backoff, re-embed on model change) and reciprocal rank fusion with a 2-second query-embedding timeout. Test that BM25-only results are unchanged with no endpoint, and that a credential in use can't be deleted.
+- [ ] 5.3 Add `ServiceRadar.Docs.search/2` with [keyword ranking and fallback](specs/docs-retrieval/spec.md#requirement-bm25-docs-search), title weighting, input caps, a node ID on each hit and the 2,000-character cap on ordinary hits. Test ranking on a fixture bundle with both sources.
+- [ ] 5.4 Add the embeddings endpoint settings, with the token in `platform.network_credential_secrets` behind a restrictive foreign key and included in the credential-usage inventory, guarded-deletion checks and usage links. Add the Oban embedding job (batches, backoff, re-embed on model change) and reciprocal rank fusion with a 2-second query-embedding timeout. Test that keyword-only results are unchanged with no endpoint, and that a credential in use can't be deleted.
 
 ## 6. Surfaces
 - [ ] 6.1 Add the `search_docs` MCP tool and update the MCP instructions. Test node IDs in results, access without SRQL permissions, rate limits and audit entries.
