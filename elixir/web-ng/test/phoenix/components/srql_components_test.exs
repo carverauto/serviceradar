@@ -33,21 +33,18 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
 
   test "unsupported projections stay in the text editor" do
     for suffix <- ~w[context:resource fields:id stats:count() mode:stream bucket:1m in:logs time:last_13h] do
-      assert {:error, _} = Builder.parse("in:events context:resource " <> suffix)
+      assert {:error, _} = Builder.parse("in:events context:resource sort:time:desc limit:5 " <> suffix)
     end
 
     for query <- [
-          "in:events context:resource time:last_1h time:last_7d",
-          "in:events context:resource limit:5 limit:10",
-          "in:logs context:resource sort:timestamp:asc sort:severity_number:desc",
-          "in:logs context:resource sort:timestamp:asc,severity_number:desc",
-          ~s(in:logs context:resource message:"disk,full"),
-          ~s(in:logs context:resource !message:"disk,full"),
+          "in:events context:resource time:last_1h time:last_7d sort:time:desc limit:5",
+          "in:events context:resource sort:time:desc limit:5 limit:10",
+          "in:logs context:resource sort:timestamp:asc sort:severity_number:desc limit:5",
+          "in:logs context:resource sort:timestamp:asc,severity_number:desc limit:5",
+          ~s(in:logs context:resource message:"disk,full" sort:timestamp:desc limit:5),
+          ~s(in:logs context:resource !message:"disk,full" sort:timestamp:desc limit:5),
           "in:logs context:resource limit:1",
-          "in:events context:resource sort:time:desc",
-          "in:events context:resource severity_id:>=4 sort:time:desc limit:5",
-          "in:logs context:resource severity_number:%4% sort:timestamp:desc limit:5",
-          "in:alerts context:resource !event_id:%abc% sort:timestamp:desc limit:5"
+          "in:events context:resource sort:time:desc"
         ] do
       assert {:error, _} = Builder.parse(query)
     end
@@ -55,42 +52,58 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert {:ok, %{"context" => "resource"}} =
              Builder.parse(~s(in:logs context:resource message:"disk full" sort:timestamp:asc limit:5))
 
-
     assert {:error, _} = Builder.parse("in:devices context:resource")
     assert {:error, _} = Builder.parse("in:logs context:other")
     assert {:ok, state} = Builder.parse(~s(in:events message:"context:resource"))
     refute Map.has_key?(state, "context")
   end
 
-  test "resource context operators follow native filter support across edits" do
-    translate = &Native.translate(&1, nil, nil, nil, "legacy")
+  test "resource context edits only filters and sorts that native SRQL supports" do
+    source_sql = fn query ->
+      assert {:ok, json} = Native.translate(query, nil, nil, nil, "legacy")
+      json |> Jason.decode!() |> get_in(["read_model", "source", "sql"])
+    end
 
     for query <- [
-          "in:logs context:resource severity_number:>=4 sort:timestamp:desc limit:5",
-          "in:events context:resource severity_id:%4% sort:time:desc limit:5",
-          "in:alerts context:resource !id:%abc% sort:timestamp:desc limit:5"
+          "in:logs context:resource message:%disk% sort:timestamp:desc limit:5",
+          "in:events context:resource !severity:%low% sort:time:asc limit:5",
+          "in:alerts context:resource title:%disk% sort:title:asc limit:5"
         ] do
-      assert {:error, _} = translate.(query)
+      assert {:ok, state} = Builder.parse(query)
+      assert source_sql.(Builder.build(state)) =~ ~r/ilike/i
+    end
+
+    assert source_sql.("in:logs context:resource severity_text:%ERR% sort:timestamp:desc limit:5") =~ "= "
+    refute source_sql.("in:logs context:resource severity_text:%ERR% sort:timestamp:desc limit:5") =~ ~r/ilike/i
+
+    for query <- [
+          "in:logs context:resource severity_text:%ERR% sort:timestamp:desc limit:5",
+          "in:events context:resource event_id:abc sort:time:desc limit:5",
+          "in:logs context:resource severity_number:>=4 sort:timestamp:desc limit:5",
+          "in:events context:resource severity_id:4 sort:time:desc limit:5",
+          "in:alerts context:resource !event_id:abc sort:timestamp:desc limit:5",
+          "in:logs context:resource sort:time:asc limit:5"
+        ] do
       assert {:error, _} = Builder.parse(query)
     end
 
-    for query <- [
-          "in:logs context:resource severity_number:4 sort:timestamp:desc limit:5",
-          "in:events context:resource !severity_id:4 sort:time:desc limit:5",
-          "in:alerts context:resource title:%disk% sort:timestamp:desc limit:5"
-        ] do
-      assert {:ok, state} = Builder.parse(query)
-      assert {:ok, _} = state |> Builder.build() |> translate.()
-    end
-
     assert {:ok, state} = Builder.parse("in:logs context:resource message:%4% sort:timestamp:desc limit:5")
-    numeric = Builder.update(state, %{"filters" => [%{"field" => "severity_number", "op" => "contains", "value" => "4"}]})
-    assert Builder.build(numeric) =~ " severity_number:4 "
-    assert {:ok, _} = numeric |> Builder.build() |> translate.()
+    stale = Builder.update(state, %{"filters" => [%{"field" => "severity", "op" => "gte", "value" => "4"}]})
+    assert Builder.build(stale) =~ " severity:%4% "
+    assert source_sql.(Builder.build(stale)) =~ ~r/ilike/i
 
-    text = Builder.update(numeric, %{"filters" => [%{"field" => "message", "op" => "gte", "value" => "disk"}]})
-    assert Builder.build(text) =~ " message:%disk% "
-    assert {:ok, _} = text |> Builder.build() |> translate.()
+    unsupported = Builder.update(state, %{"filters" => [%{"field" => "severity_number", "op" => "equals", "value" => "4"}]})
+    assert Builder.build(unsupported) =~ "severity_number:4"
+    refute Builder.build(unsupported) =~ "context:"
+
+    assert {:ok, events} = Builder.parse("in:events context:resource sort:time:asc limit:5")
+    refute Builder.build(Builder.update(events, %{"entity" => "logs"})) =~ "context:"
+    assert {:ok, alerts} = Builder.parse("in:alerts context:resource sort:title:asc limit:5")
+    refute Builder.build(Builder.update(alerts, %{"entity" => "events"})) =~ "context:"
+
+    html = render_component(&SRQLComponents.srql_query_builder/1, builder: state, current_scope: nil)
+    assert html =~ ~s(value="service_name")
+    refute html =~ ~s(value="body")
   end
 
   test "literal audit search offers only the operators it can emit" do

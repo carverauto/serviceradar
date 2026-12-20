@@ -102,12 +102,20 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   Filter field options for the current builder state (mode-aware).
   Returns a list, or `nil` when the entity does not constrain fields.
   """
+  def filter_fields_for(%{"context" => "resource", "entity" => entity}), do: Catalog.resource_builder(entity).filters
+
   def filter_fields_for(%{} = state) do
     entity = Map.get(state, "entity", "devices")
     Catalog.filter_fields(entity, mode(state))
   end
 
   def filter_fields_for(_), do: nil
+
+  def filter_ops_for(%{"context" => "resource"}, _field), do: Catalog.resource_filter_ops()
+  def filter_ops_for(state, field), do: Catalog.filter_ops(Map.get(state, "entity", "devices"), field)
+
+  def sort_fields_for(%{"context" => "resource", "entity" => entity}), do: Catalog.resource_builder(entity).sorts
+  def sort_fields_for(_), do: nil
 
   def parse(query) when is_binary(query) do
     tokens =
@@ -252,13 +260,24 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       "filters" => filters
     }
 
-    if Map.get(state, "context") == "resource" and mode == :row and Catalog.resource_source?(config.id) do
-      {Map.merge(normalized, %{"context" => "resource", "filters" => Enum.map(filters, &form_filter(config, &1))}),
-       stripped}
+    if Map.get(state, "context") == "resource" and mode == :row do
+      {put_resource_context(normalized, Catalog.resource_builder(config.id)), stripped}
     else
       {normalized, stripped}
     end
   end
+
+  defp put_resource_context(%{"sort_field" => sort, "filters" => filters} = state, %{sorts: sorts, filters: fields}) do
+    if sort in sorts and Enum.all?(filters, &(&1["field"] in fields)) do
+      ops = Catalog.resource_filter_ops()
+      filters = Enum.map(filters, &if(&1["op"] in ops, do: &1, else: %{&1 | "op" => hd(ops)}))
+      Map.merge(state, %{"context" => "resource", "filters" => filters})
+    else
+      state
+    end
+  end
+
+  defp put_resource_context(state, nil), do: state
 
   defp maybe_add_context(tokens, %{"context" => "resource"}, entity, :row) do
     if Catalog.resource_source?(entity), do: tokens ++ ["context:resource"], else: tokens
@@ -273,11 +292,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   end
 
   defp validate_context_round_trip(_, _, state), do: {:ok, state}
-
-  defp form_filter(config, %{"field" => field, "op" => op} = filter) do
-    ops = Catalog.filter_ops(config, field)
-    if op in ops, do: filter, else: %{filter | "op" => hd(ops)}
-  end
 
   defp split_context(tokens) do
     case Enum.split_with(tokens, &(token_key(&1) == "context")) do

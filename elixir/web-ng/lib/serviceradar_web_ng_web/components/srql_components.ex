@@ -1300,7 +1300,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                             </.ui_inline_select>
                           <% end %>
 
-                          <% ops = Catalog.filter_ops(@config, filter["field"] || "") %>
+                          <% ops = Builder.filter_ops_for(@builder, filter["field"] || "") %>
                           <.ui_inline_select
                             name={"builder[filters][#{idx}][op]"}
                             disabled={not @supported}
@@ -1382,13 +1382,23 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                 <div class="flex items-center gap-4 pt-2">
                   <div class="text-xs text-sr-muted font-medium">Sort</div>
                   <.query_builder_pill label="Sort">
-                    <.ui_inline_input
-                      type="text"
-                      name="builder[sort_field]"
-                      value={@builder["sort_field"] || ""}
-                      class="w-44"
-                      disabled={not @supported}
-                    />
+                    <%= if sorts = Builder.sort_fields_for(@builder) do %>
+                      <.ui_inline_select name="builder[sort_field]" disabled={not @supported}>
+                        <%= for field <- sorts do %>
+                          <option value={field} selected={@builder["sort_field"] == field}>
+                            {field}
+                          </option>
+                        <% end %>
+                      </.ui_inline_select>
+                    <% else %>
+                      <.ui_inline_input
+                        type="text"
+                        name="builder[sort_field]"
+                        value={@builder["sort_field"] || ""}
+                        class="w-44"
+                        disabled={not @supported}
+                      />
+                    <% end %>
                     <.ui_inline_select name="builder[sort_dir]" disabled={not @supported}>
                       <option value="desc" selected={(@builder["sort_dir"] || "desc") == "desc"}>
                         desc
