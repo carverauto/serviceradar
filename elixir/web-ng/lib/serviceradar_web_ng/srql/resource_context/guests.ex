@@ -4,7 +4,6 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   scopes the search, but only the guest device can supply subject state.
   """
   alias ServiceRadarWebNG.SRQL
-  alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.ResourceContext.Batch
   alias ServiceRadarWebNG.SRQL.ResourceContext.Reference
 
@@ -29,18 +28,20 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   defp assignments([], _), do: {:ok, []}
 
   defp assignments(ids, page) do
-    case EntityAccess.authorize("in:plugin_fleet", page.scope) do
-      :ok -> read(page, "plugin_fleet assignment_id", ids, 21)
-      _ -> {:unresolved, "unsupported_reference"}
+    case Batch.read(ids, %{page | query: page.assignments}) do
+      {:ok, rows} -> {:ok, rows}
+      {:error, :forbidden} -> {:unresolved, "unsupported_reference"}
+      {:error, :deadline} -> {:incomplete, "deadline"}
+      _ -> {:incomplete, "inventory_unavailable"}
     end
   end
 
   defp attested(:plugin, _), do: :ok
 
   defp attested({:assignment, id, {agent, partition}}, {:ok, rows}) do
-    with {:ok, row} <- one(Enum.filter(rows, &(&1["assignment_id"] == id))) do
+    with {:ok, row} <- one(Enum.filter(rows, &(&1.id == id))) do
       case row do
-        %{"plugin_id" => "proxmox-inventory", "agent_uid" => ^agent, "partition_id" => ^partition} -> :ok
+        %{plugin_id: "proxmox-inventory", agent_uid: ^agent, partition_id: ^partition} -> :ok
         _ -> @conflict
       end
     end

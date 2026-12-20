@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Filter.Runtime
+  alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNG.SRQL.FleetQuery
@@ -27,13 +29,7 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     "unmapped" => %{"condition_key" => @key}
   }
   @assignment "6a0f1c52-93d4-4d1e-8b77-2f5c0e9ab314"
-  @fleet_row %{
-    "assignment_id" => @assignment,
-    "observed_assignment_id" => @assignment,
-    "plugin_id" => "proxmox-inventory",
-    "agent_uid" => "agent-a",
-    "partition_id" => "partition-a"
-  }
+  @owner %{id: @assignment, plugin_id: "proxmox-inventory", agent_uid: "agent-a", partition_id: "partition-a"}
 
   defp at(age), do: DateTime.utc_now() |> DateTime.shift(second: -age) |> SRQL.encode_result_value()
 
@@ -78,15 +74,6 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     update_in(event, ["metadata", "service_radar"], &Map.merge(&1, changes))
   end
 
-  defp fleet(:truncated, _), do: :truncated
-
-  defp fleet(rows, statement) do
-    assert {:ok, %{"read_model" => %{"entity" => "plugin_fleet"} = plan}} =
-             statement |> ServiceRadarSRQL.Native.translate(nil, nil, nil, nil) |> SRQL.decode_translation()
-
-    FleetQuery.apply_plan(rows, plan)
-  end
-
   defp project(data, events \\ [@event]) do
     parent = self()
     permissions = Map.get(data, :permissions, ~w(devices.view observability.events.view))
@@ -99,9 +86,6 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
         cond do
           String.starts_with?(stmt, "in:devices ") ->
             data.devices
-
-          String.starts_with?(stmt, "in:plugin_fleet ") ->
-            fleet(Map.get(data, :fleet, [@fleet_row]), stmt)
 
           String.starts_with?(stmt, "in:virtualization_hosts cluster_id") ->
             Map.get(data, :members, [data.host, data.peer])
@@ -126,6 +110,11 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
       {:ok, %{"results" => if(cursor, do: [], else: rows), "pagination" => %{"next_cursor" => cursor}}}
     end
 
+    assignments = fn ids, opts ->
+      send(parent, {:assignments, ids, opts})
+      Map.get(data, :assignments, {:ok, [@owner]})
+    end
+
     assert {:ok, plan} =
              "in:events context:resource limit:20"
              |> ServiceRadarSRQL.Native.translate(nil, nil, nil, nil)
@@ -133,7 +122,10 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
 
     request = Map.merge(plan, %{"_scope" => scope, "_deadline" => System.monotonic_time(:millisecond) + 3000})
     source = fn _ -> {:ok, %{"results" => events, "schema" => %{"columns" => ["metadata", "unmapped"]}}} end
-    assert {:ok, %{"results" => rows}} = ResourceContext.execute(request, source, query)
+
+    assert {:ok, %{"results" => rows}} =
+             ResourceContext.execute(request, source, query, Map.get(data, :reader, assignments))
+
     Enum.map(rows, & &1["resource_context"])
   end
 
@@ -253,43 +245,56 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     end
 
     refute_received {:query, _, _}
+    refute_received {:assignments, _, _}
   end
 
-  test "one bounded fleet read confirms every assignment on the page", d do
+  test "one exact read confirms every assignment on the page", d do
     second = Ecto.UUID.generate()
     permissions = ~w(devices.view observability.events.view plugins.view)
-    data = Map.merge(d, %{permissions: permissions, fleet: [@fleet_row, %{@fleet_row | "assignment_id" => second}]})
+    data = Map.merge(d, %{permissions: permissions, assignments: {:ok, [@owner, %{@owner | id: second}]}})
     events = for id <- [@assignment, second], _ <- 1..10, do: stamped(%{"plugin_id" => id})
 
     assert [%{"resolution" => "resolved", "subject" => %{"uid" => @guest}}] = data |> project(events) |> Enum.uniq()
 
-    assert_received {:query, "in:plugin_fleet " <> _ = statement, %{limit: 21, scope: scope, deadline: deadline}}
-    assert statement =~ @assignment and statement =~ second
+    assert_received {:assignments, ids, %{scope: scope, deadline: deadline}}
+    assert Enum.sort(ids) == Enum.sort([@assignment, second])
     assert scope.permissions == MapSet.new(permissions)
     assert_received {:query, "in:virtualization_hosts " <> _, %{deadline: ^deadline}}
-    refute_received {:query, "in:plugin_fleet " <> _, _}
+    refute_received {:assignments, _, _}
+    refute_received {:query, "in:plugin_fleet" <> _, _}
+  end
+
+  test "the assignment read filters exact IDs and selects only their identity" do
+    records = for id <- [@assignment, Ecto.UUID.generate()], do: struct(PluginAssignment, %{@owner | id: id})
+    query = FleetQuery.assignments_query([@assignment])
+
+    assert {:ok, [%{id: @assignment}]} = Runtime.filter_matches(ServiceRadar.Plugins, records, query.filter)
+    assert Enum.sort(query.select) == ~w(agent_uid id partition_id plugin_id)a
+    assert_raise FunctionClauseError, fn -> FleetQuery.assignments_query(List.duplicate(@assignment, 21)) end
   end
 
   test "an assignment stays unresolved without plugin access and reads no inventory", d do
     assert [%{"resolution" => "unresolved", "reason" => "unsupported_reference"} = context] =
-             project(d, [stamped(%{"plugin_id" => @assignment})])
+             project(Map.put(d, :reader, &FleetQuery.assignments/2), [stamped(%{"plugin_id" => @assignment})])
 
     refute Map.has_key?(context, "subject")
     refute Map.has_key?(context, "collection_target")
     refute_received {:query, _, _}
   end
 
-  test "an assignment needs one fleet row for the same plugin, agent and partition", d do
-    for {rows, reason} <- [
-          {[%{@fleet_row | "plugin_id" => "example-check"}], "conflicting_references"},
-          {[%{@fleet_row | "agent_uid" => "agent-b"}], "conflicting_references"},
-          {[%{@fleet_row | "partition_id" => "partition-b"}], "conflicting_references"},
-          {[@fleet_row, @fleet_row], "multiple_matches"},
-          {[%{@fleet_row | "assignment_id" => nil}], "no_match"},
-          {[], "no_match"},
-          {:truncated, "truncated_inventory"}
+  test "an assignment needs one row for the same plugin, agent and partition", d do
+    for {result, reason} <- [
+          {{:ok, [%{@owner | plugin_id: "example-check"}]}, "conflicting_references"},
+          {{:ok, [%{@owner | agent_uid: "agent-b"}]}, "conflicting_references"},
+          {{:ok, [%{@owner | partition_id: "partition-b"}]}, "conflicting_references"},
+          {{:ok, [@owner, @owner]}, "multiple_matches"},
+          {{:ok, [%{@owner | id: Ecto.UUID.generate()}]}, "no_match"},
+          {{:ok, []}, "no_match"},
+          {{:error, :forbidden}, "unsupported_reference"},
+          {{:error, :deadline}, "deadline"},
+          {{:error, :reader_error}, "inventory_unavailable"}
         ] do
-      data = Map.merge(d, %{fleet: rows, permissions: ~w(devices.view observability.events.view plugins.view)})
+      data = Map.put(d, :assignments, result)
       assert [%{"reason" => ^reason} = context] = project(data, [stamped(%{"plugin_id" => @assignment})])
       refute Map.has_key?(context, "subject")
       refute Map.has_key?(context, "collection_target")

@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNG.ExtensionFleetDbTest do
   alias ServiceRadarWebNG.Plugins.AddonFleet
   alias ServiceRadarWebNG.Plugins.PluginFleet
   alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNG.SRQL.FleetQuery
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -381,6 +382,56 @@ defmodule ServiceRadarWebNG.ExtensionFleetDbTest do
     assert {:ok, %{payload: payload}} = SRQL.query_arrow(query, %{scope: scope})
     assert byte_size(payload) > 0
     assert {:error, :forbidden} = SRQL.query(query, %{scope: %Scope{permissions: MapSet.new(["devices.view"])}})
+  end
+
+  test "an exact assignment read never loads the rest of the fleet", %{scope: scope} do
+    plugin_id = "example-exact-" <> Ecto.UUID.generate()
+    package_id = Ecto.UUID.generate()
+    [wanted, superseded, other] = ids = for _ <- 1..3, do: Ecto.UUID.generate()
+    SQL.query!(Repo, "INSERT INTO platform.plugins (plugin_id, name) VALUES ($1, 'Example Exact')", [plugin_id])
+
+    SQL.query!(
+      Repo,
+      "INSERT INTO platform.plugin_packages (id, plugin_id, name, version, entrypoint, outputs, status) VALUES ($1::text::uuid, $2, 'Example Exact', '1.0.0', 'run_check', 'serviceradar.plugin_result.v1', 'approved')",
+      [package_id, plugin_id]
+    )
+
+    for id <- ids do
+      SQL.query!(
+        Repo,
+        "INSERT INTO platform.plugin_assignments (id, agent_uid, partition_id, plugin_id, plugin_package_id, enabled, params) VALUES ($1::text::uuid, 'agent-exact', 'partition-a', $2, $3::text::uuid, $4, $5)",
+        [id, plugin_id, package_id, id == wanted, %{"token" => "synthetic-secret"}]
+      )
+    end
+
+    parent = self()
+    handler = "exact-assignments-" <> plugin_id
+
+    :telemetry.attach(
+      handler,
+      [:service_radar, :repo, :query],
+      fn _, _, %{source: source, result: result}, _ ->
+        if self() == parent, do: send(parent, {:read, source, result})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    assert {:ok, rows} = FleetQuery.assignments([wanted, superseded], %{scope: scope})
+
+    assert Enum.sort_by(rows, & &1.id) ==
+             [wanted, superseded]
+             |> Enum.sort()
+             |> Enum.map(&%{id: &1, plugin_id: plugin_id, agent_uid: "agent-exact", partition_id: "partition-a"})
+
+    refute Enum.any?(rows, &(&1.id == other))
+    assert_received {:read, "plugin_assignments", {:ok, %{num_rows: 2}}}
+    refute_received {:read, _, _}
+
+    denied = %{scope: %Scope{permissions: MapSet.new(["devices.view"])}}
+    assert {:error, :forbidden} = FleetQuery.assignments([wanted], denied)
+    refute_received {:read, _, _}
   end
 
   test "plugin summaries are one per plugin and every one of more than 100 plugins is reachable by page", %{

@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
 
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNG.SRQL.EntityAccess
+  alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.ResourceContext.Batch
   alias ServiceRadarWebNG.SRQL.ResourceContext.Guests
   alias ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlerts
@@ -13,7 +14,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
 
   @time_keys %{"events" => "time", "logs" => "timestamp", "alerts" => "triggered_at"}
 
-  def execute(translation, run_source, query \\ &SRQL.query/2)
+  def execute(translation, run_source, query \\ &SRQL.query/2, assignments \\ &FleetQuery.assignments/2)
 
   def execute(
         %{
@@ -29,7 +30,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
           "pagination" => %{"limit" => limit}
         } = translation,
         run_source,
-        query
+        query,
+        assignments
       )
       when is_map_key(@time_keys, entity) and is_binary(sql) and sql != "" and is_list(params) and limit in 1..20 do
     source = translation |> Map.delete("read_model") |> Map.put("sql", sql) |> Map.put("params", params)
@@ -40,6 +42,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
         entity: entity,
         scope: scope,
         query: query,
+        assignments: assignments,
         checked: DateTime.utc_now(),
         deadline: min(deadline, System.monotonic_time(:millisecond) + 2000)
       }
@@ -48,7 +51,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
     end
   end
 
-  def execute(_, _, _), do: {:error, :unsupported_read_model}
+  def execute(_, _, _, _), do: {:error, :unsupported_read_model}
 
   defp enrich(%{"results" => rows, "schema" => %{"columns" => columns}} = response, page, limit)
        when length(rows) <= limit do

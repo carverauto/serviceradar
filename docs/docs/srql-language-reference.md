@@ -231,7 +231,7 @@ the check and makes no claim about earlier placement.
 The event must come from the Proxmox inventory plugin. SRQL checks the producer
 recorded by the platform, never the source an event declares for itself. When
 that producer is a plugin assignment, SRQL confirms its plugin, agent and
-partition with one `plugin_fleet` read per page, which requires `plugins.view`.
+partition with one read of those assignments per page, which requires `plugins.view`.
 Without that permission, SRQL skips the read and these guests stay unresolved with
 `reason: unsupported_reference`. Other references need no plugin access.
 
