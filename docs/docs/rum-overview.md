@@ -85,21 +85,16 @@ website only and grants no general API, SRQL or MCP access.
    Use Boomerang's `rt.si` value (UUID followed by a hyphen and a base-36 suffix).
    The token selects the website.
 
-The response includes `session_started_at`, `page_count`, `device_type`,
-`entry_referrer_origin` and `pages`. It lists up to 50 distinct page views
-in the last 24 hours, oldest first. `session_started_at` is the time of the
-first view in that window. Each page has a sanitized `path`,
-`first_seen_at` and `dwell_seconds`. Dwell measures the gap to the next listed
-view, capped at 1,800 seconds, and is `null` on the final view.
+The response has a single field, `paths`: up to 50 distinct sanitized paths
+viewed in the last 24 hours, in first-seen order. Duplicate beacons and repeat
+views collapse to their first-seen position. No dwell, device type, referrer,
+timestamps, IP address, geo, ASN, user agent, full URL, query string, trace ID
+or timing fields are returned.
 
-The endpoint groups beacons before redacting and shortening paths. Two
-views can therefore have the same displayed path and timestamp. Preserve
-the order of `pages` and use `page_count` for the number of views returned.
-
-Unknown and malformed IDs both return HTTP 200 with an empty `pages` array,
-zero `page_count` and `null` for the other fields. The default limit is 120
-requests per minute per client (HTTP 429). If the query fails or exceeds its
-read budget, the endpoint returns HTTP 503.
+Unknown, cross-property and malformed IDs all return HTTP 200 with
+`{"paths":[]}`. The default limit is 120 requests per minute per client
+(HTTP 429). If the query fails or exceeds its read budget, the endpoint returns
+HTTP 503.
 
 **Rotate Secret** immediately invalidates the previous secret and issued
 tokens. Save the new secret when shown and exchange it for a fresh token.
