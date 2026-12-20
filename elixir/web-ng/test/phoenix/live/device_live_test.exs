@@ -4099,19 +4099,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
   defp refresh_assigns(view), do: :sys.get_state(view.pid).socket.assigns
 
   # Polls the rendered page for up to ten seconds.
-  defp eventually_hostname?(view, hostname, attempts \\ 200) do
+  defp eventually_hostname?(view, hostname) do
+    poll_hostname(view, hostname, System.monotonic_time(:millisecond) + 10_000)
+  end
+
+  defp poll_hostname(view, hostname, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
     render(view)
 
     cond do
       current_hostname(view) == hostname ->
         true
 
-      attempts == 0 ->
+      remaining <= 0 ->
         false
 
       true ->
-        Process.sleep(50)
-        eventually_hostname?(view, hostname, attempts - 1)
+        Process.sleep(min(50, remaining))
+        poll_hostname(view, hostname, deadline)
     end
   end
 

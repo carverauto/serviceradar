@@ -145,14 +145,20 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocationTest do
   end
 
   # Polls for up to five seconds until the supervisor registers a new process.
-  defp await_restart(old_pid, attempts \\ 500) do
+  defp await_restart(old_pid) do
+    poll_restart(old_pid, System.monotonic_time(:millisecond) + 5_000)
+  end
+
+  defp poll_restart(old_pid, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
     case Process.whereis(TokenRevocation) do
       pid when is_pid(pid) and pid != old_pid ->
         pid
 
-      _ when attempts > 0 ->
-        Process.sleep(10)
-        await_restart(old_pid, attempts - 1)
+      _ when remaining > 0 ->
+        Process.sleep(min(10, remaining))
+        poll_restart(old_pid, deadline)
 
       other ->
         other
