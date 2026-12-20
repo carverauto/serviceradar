@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Homepage
   alias ServiceRadarWebNGWeb.Plugs.ApiAuth
+  alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
 
   require Logger
@@ -428,6 +429,13 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   The token is stored under "user_token" key by `log_in_user/3`.
   """
   def fetch_current_scope_for_user(conn, _opts) do
+    case RejectRumSessionSummaryToken.call(conn, []) do
+      %{halted: true} = rejected -> rejected
+      conn -> assign_current_scope(conn)
+    end
+  end
+
+  defp assign_current_scope(conn) do
     # If another plug (ex: gateway proxy auth) already established a user scope,
     # don't override it.
     case conn.assigns[:current_scope] do

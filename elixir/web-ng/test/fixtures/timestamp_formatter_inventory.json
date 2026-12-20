@@ -464,6 +464,14 @@
     "reason": null
   },
   {
+    "path": "lib/serviceradar_web_ng/rum/session_summary.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "66ccb0a3893789d0274725536010753617587ec2d33adff72e8ce17ee7cedd02",
+    "classification": "canonical_machine",
+    "reason": "canonical UTC ISO-8601 JSON timestamps in RUM session summary API"
+  },
+  {
     "path": "lib/serviceradar_web_ng/srql.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
