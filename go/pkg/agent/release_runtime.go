@@ -18,6 +18,8 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +73,9 @@ var errReleaseActivationVersionInvalid = errors.New("release activation version 
 var errReleaseActivationCommandIDInvalid = errors.New("release activation command id is invalid")
 var errReleaseActivationCommandTypeInvalid = errors.New("release activation command type is invalid")
 var errReleaseActivationArgumentControlChars = errors.New("release activation arguments must not contain control characters")
+var errReleaseRuntimeRootUnsafe = errors.New("release runtime root is unsafe")
+var errReleasePathSegmentInvalid = errors.New("release path segment is invalid")
+var errReleaseTempNameExhausted = errors.New("could not allocate unique release temporary name")
 var errSystemctlRunnerRequired = errors.New("systemctl runner is required")
 
 type ReleaseActivationConfig struct {
@@ -109,24 +114,32 @@ func ActivateStagedRelease(cfg ReleaseActivationConfig) error {
 }
 
 func activateStagedRelease(cfg ReleaseActivationConfig, migrateHost func(string) error) error {
-	runtimeRoot := resolveReleaseRuntimeRoot(cfg.RuntimeRoot)
+	runtimeRoot, err := resolveActivationRuntimeRoot(cfg.RuntimeRoot)
+	if err != nil {
+		return err
+	}
 	execArgs, err := validateReleaseActivationExecArgs(cfg.Version, cfg.CommandID, cfg.CommandType)
 	if err != nil {
 		return err
 	}
 
-	versionDir, err := releaseVersionDir(runtimeRoot, execArgs.Version)
+	if _, err := releaseVersionDir(runtimeRoot, execArgs.Version); err != nil {
+		return err
+	}
+
+	rootDir, err := openReleaseRuntimeDir(runtimeRoot, isSetuidRoot())
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(versionDir); err != nil {
+	defer func() { _ = rootDir.Close() }()
+
+	if err := rootDir.verifyVersionDir(execArgs.Version); err != nil {
 		return fmt.Errorf("stat staged release version dir: %w", err)
 	}
 
-	currentPath := filepath.Join(runtimeRoot, releaseCurrentLinkName)
-	previousTarget, err := os.Readlink(currentPath)
+	previousTarget, err := rootDir.readCurrentLink()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, errReleaseCurrentLinkMissing) {
 			return errReleaseCurrentLinkMissing
 		}
 		return fmt.Errorf("read current release symlink: %w", err)
@@ -155,17 +168,41 @@ func activateStagedRelease(cfg ReleaseActivationConfig, migrateHost func(string)
 		RollbackAtUnix:  time.Now().UTC().Add(deadline).Unix(),
 	}
 
-	if err := writeJSONAtomically(filepath.Join(runtimeRoot, releaseActivationState), state); err != nil {
+	if err := rootDir.writeJSONAtomically(releaseActivationState, state); err != nil {
 		return fmt.Errorf("write release activation state: %w", err)
 	}
-	if err := os.Remove(filepath.Join(runtimeRoot, releaseActivationReport)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := rootDir.removeFileIfExists(releaseActivationReport); err != nil {
 		return fmt.Errorf("remove stale activation report: %w", err)
 	}
-	if err := switchReleaseCurrentSymlink(runtimeRoot, filepath.Join(releaseVersionsDirName, execArgs.Version)); err != nil {
+	if err := rootDir.switchCurrentSymlink(filepath.Join(releaseVersionsDirName, execArgs.Version)); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+func resolveActivationRuntimeRoot(configured string) (string, error) {
+	if isSetuidRoot() {
+		return validateSetuidReleaseRuntimeRoot(configured)
+	}
+	return resolveReleaseRuntimeRoot(configured), nil
+}
+
+func validateSetuidReleaseRuntimeRoot(configured string) (string, error) {
+	if containsControlChars(configured) {
+		return "", fmt.Errorf("%w: %q", errReleaseRuntimeRootUnsafe, configured)
+	}
+	trimmed := strings.TrimSpace(configured)
+	if trimmed == "" {
+		return defaultReleaseRuntimeRoot, nil
+	}
+	if filepath.Clean(trimmed) != defaultReleaseRuntimeRoot {
+		return "", fmt.Errorf("%w: %q", errReleaseRuntimeRootUnsafe, trimmed)
+	}
+	if strings.TrimRight(trimmed, string(filepath.Separator)) != defaultReleaseRuntimeRoot {
+		return "", fmt.Errorf("%w: %q", errReleaseRuntimeRootUnsafe, trimmed)
+	}
+	return defaultReleaseRuntimeRoot, nil
 }
 
 // migrateAgentServiceSharedRuntime installs a systemd drop-in before a managed release
@@ -629,23 +666,34 @@ func loadReleaseActivationState(runtimeRoot string) (*releaseActivationStateFile
 }
 
 func switchReleaseCurrentSymlink(runtimeRoot, target string) error {
-	root := resolveReleaseRuntimeRoot(runtimeRoot)
-	normalizedTarget, err := normalizeReleaseSymlinkTarget(target)
+	root, err := resolveActivationRuntimeRoot(runtimeRoot)
 	if err != nil {
 		return err
 	}
-	currentPath := filepath.Join(root, releaseCurrentLinkName)
-	tempPath := currentPath + ".new"
+	rootDir, err := openReleaseRuntimeDir(root, isSetuidRoot())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rootDir.Close() }()
 
-	_ = os.Remove(tempPath)
-	if err := os.Symlink(normalizedTarget, tempPath); err != nil {
-		return fmt.Errorf("create current release symlink: %w", err)
+	return rootDir.switchCurrentSymlink(target)
+}
+
+func isSafeReleasePathSegment(name string) bool {
+	return name != "" &&
+		name != "." &&
+		name != ".." &&
+		!strings.ContainsRune(name, '/') &&
+		!strings.ContainsRune(name, '\\') &&
+		!strings.ContainsRune(name, 0)
+}
+
+func randomReleaseTempName(prefix, suffix string) (string, error) {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("generate release temp name: %w", err)
 	}
-	if err := os.Rename(tempPath, currentPath); err != nil {
-		_ = os.Remove(tempPath)
-		return fmt.Errorf("publish current release symlink: %w", err)
-	}
-	return nil
+	return fmt.Sprintf(".%s.%s%s", prefix, hex.EncodeToString(buf[:]), suffix), nil
 }
 
 func normalizeReleaseSymlinkTarget(target string) (string, error) {
@@ -679,25 +727,4 @@ func normalizeExistingReleaseSymlinkTarget(runtimeRoot, target string) (string, 
 	}
 
 	return normalizeReleaseSymlinkTarget(target)
-}
-
-func writeJSONAtomically(path string, value interface{}) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	tempPath := path + ".tmp"
-	if err := os.WriteFile(tempPath, data, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		_ = os.Remove(tempPath)
-		return err
-	}
-	return nil
 }
