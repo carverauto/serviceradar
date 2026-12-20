@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Release docs bundle
-Each release SHALL build a docs bundle from `docs/docs` at the release commit and from no other path. The bundle SHALL hold a manifest (source, version, commit, format, chunk count, checksum) and heading-based chunks, each with a stable key, published URL, title, heading path and plain-text body. The core-elx image SHALL include the bundle, and the GitHub release SHALL carry it as a required asset. The build SHALL skip pages marked draft, unlisted or `assistant: false`, and SHALL fail when a chunk matches the internal-content denylist.
+Each release SHALL build a docs bundle from `docs/docs` at the release commit and from no other path. The bundle SHALL hold a manifest (source, version, commit, format, chunk count, checksum) and heading-based chunks, each with a key, published URL, title, heading path and plain-text body. A chunk key SHALL combine the URL, heading anchor and segment number within the section, SHALL be unique within the bundle, and SHALL be identical across builds of the same input. The core-elx image SHALL include the bundle, and the GitHub release SHALL carry it as a required asset. The build SHALL skip pages marked draft or unlisted, and SHALL fail when a chunk matches the internal-content denylist. CI SHALL treat the bundle's inputs as build inputs, not as docs-only paths.
 
 #### Scenario: Internal runbook outside docs/docs
 - **WHEN** a release is built
@@ -10,6 +10,14 @@ Each release SHALL build a docs bundle from `docs/docs` at the release commit an
 #### Scenario: Denylisted content
 - **WHEN** a published page contains an internal hostname or lab address on the denylist
 - **THEN** the bundle build fails and names the page
+
+#### Scenario: Long section
+- **WHEN** a section is split into several chunks
+- **THEN** each chunk has a distinct key, and installing the bundle stores all of them
+
+#### Scenario: Pull request edits only a published page
+- **WHEN** a pull request changes only a file under `docs/docs`
+- **THEN** full CI runs, because the file is part of the core-elx image
 
 #### Scenario: Stale citation
 - **WHEN** a docs pull request produces a bundle URL that is missing from the built site's `sitemap.xml`
@@ -38,29 +46,29 @@ After migrations, core SHALL load every shipped bundle whose checksum differs fr
 - **THEN** its stored embedding is kept
 
 ### Requirement: BM25 docs search
-Docs search SHALL rank chunks with BM25 through `pg_textsearch` indexes on body and title. If the extension is unavailable, search SHALL fall back to Postgres full-text ranking and report degraded ranking in health.
+Docs search SHALL rank chunks with BM25 through `pg_textsearch` indexes on body and title.
 
 #### Scenario: Keyword question
 - **WHEN** a client searches "configure RUM for a website"
 - **THEN** the top results include the RUM instrumentation docs, each with its published URL
 
-#### Scenario: Extension missing
-- **WHEN** the database lacks `pg_textsearch`
-- **THEN** search still returns results ranked by built-in full-text search and health reports degraded ranking
-
 ### Requirement: Optional embedding search
-When an OpenAI-compatible embeddings endpoint is configured, a background job SHALL embed every chunk whose embedding is missing or was produced by a different model, at 1,024 dimensions. Queries SHALL then combine vector and BM25 results by reciprocal rank fusion. Without an endpoint, with a model mismatch, or when the query embedding fails or exceeds 2 seconds, search SHALL use BM25 alone.
+When an OpenAI-compatible embeddings endpoint is configured, a background job SHALL embed every chunk whose embedding is missing or was produced by a different model, at 1,024 dimensions. Queries SHALL then combine vector and BM25 results by reciprocal rank fusion. Without an endpoint, with a model mismatch, or when the query embedding fails or exceeds 2 seconds, search SHALL use BM25 alone. The endpoint token SHALL be stored in the unified CNPG credential model and SHALL NOT come from Kubernetes Secrets, Helm values or environment variables.
 
 #### Scenario: No embedding endpoint
 - **WHEN** an air-gapped installation has no embeddings endpoint
 - **THEN** docs search works with BM25 only and makes no outbound request
+
+#### Scenario: Credential in use
+- **WHEN** an operator tries to delete the credential the embeddings settings reference
+- **THEN** the deletion is refused and the credential's usage view links to the embeddings settings
 
 #### Scenario: Model changed
 - **WHEN** the configured embedding model changes
 - **THEN** queries use BM25 only until the job has re-embedded the chunks
 
 ### Requirement: Docs search API
-`ServiceRadar.Docs.search/2` SHALL accept a query of at most 500 characters, an optional source filter, and a limit of at most 10. It SHALL return source, title, heading path, URL, score and text capped at 2,000 characters for each hit. `POST /api/v1/docs/search` SHALL accept only client-credentials tokens holding the `docs.search` scope. A `docs.search` token SHALL be refused on every other route. The route SHALL be rate limited per client. Docs tables SHALL hold no tenant data.
+`ServiceRadar.Docs.search/2` SHALL accept a query of at most 500 characters and a limit of at most 10, and SHALL search every installed source. It SHALL return source, title, heading path, URL, score and text capped at 2,000 characters for each hit. `POST /api/v1/docs/search` SHALL accept only client-credentials tokens holding the `docs.search` scope. A `docs.search` token SHALL be refused on every other route. The route SHALL be rate limited per client. Docs tables SHALL hold no tenant data.
 
 #### Scenario: Docs token used elsewhere
 - **WHEN** a `docs.search` token calls `/api/query` or `/mcp`

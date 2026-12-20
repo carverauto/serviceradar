@@ -29,22 +29,24 @@ A bundle is a tar file with two members:
   - `chunk_count`.
   - `sha256` of the chunks file.
 - `chunks.ndjson`. Each line has these fields:
-  - `chunk_key`: the URL plus heading anchor, stable across builds.
+  - `chunk_key`: the URL, heading anchor and segment number, for example `<url>#<anchor>:2`. Segments count from 1 in document order within a section, and a section that isn't split has only segment 1. Text before a page's first heading has an empty anchor. Keys are unique within a bundle, and the same input always yields the same keys.
   - `url` and `title`.
   - `heading_path`.
   - `body`: plain text, with MDX/JSX components removed and code blocks kept.
   - `content_hash`.
 
-Chunks split at headings and target roughly 300–500 tokens. Long sections split at paragraph boundaries. A typical bundle holds a few thousand chunks and a few MB.
+Chunks split at headings and target roughly 300–500 tokens. Long sections split at paragraph boundaries, and each piece is a numbered segment of that section. A typical bundle holds a few thousand chunks and a few MB.
 
 ### Building the serviceradar docs bundle
 
 `//docs:docs_bundle` is a hermetic Bazel genrule over `docs/docs/**` only:
 - It resolves each page's published URL the same way Docusaurus does: frontmatter `slug`, `id`, then the path, under `routeBasePath`.
-- It skips pages marked `draft: true`, `unlisted: true` or `assistant: false`.
+- It skips pages marked `draft: true` or `unlisted: true`.
 - It fails if any chunk matches the internal-content denylist in `docs/assistant-denylist.txt`. The list covers internal hostnames, the `demo` namespace, lab addresses and personal usernames. This guards against the kind of content `refactor-product-documentation` is cleaning up.
 
 `docs-pages.yml` already builds the site on pull requests. It also builds the bundle and fails if any bundle URL is missing from the built `sitemap.xml`. That keeps citations from going stale without putting Node into Bazel.
+
+`docs/docs/**` and the denylist become inputs to the core-elx image, so a change to them is no longer docs-only. Both are added to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`, and the workflow `paths:` filters derived from it are regenerated. Pull requests that edit published docs then run full CI, which is the cost of shipping those docs in an image. Changes elsewhere under `docs/` keep skipping it.
 
 The release changes in three places:
 - The core-elx image includes the bundle under `priv/docs_bundles/`. That puts it in the same Bazel image graph that `release.yml` already builds, signs and promotes, so no separate docs workflow is needed.
@@ -86,15 +88,17 @@ Reasons for pg_textsearch:
 - It comes from the vendor of the TimescaleDB we already ship.
 - It runs inside the database we already operate.
 
-ParadeDB `pg_search` ranks well, but it is AGPL. That is a problem for an image customers run, and it was never added to the image. Postgres built-in `ts_rank_cd` is not BM25. It is kept only as the fallback described below.
+ParadeDB `pg_search` ranks well, but it is AGPL. That is a problem for an image customers run, and it was never added to the image. Postgres built-in `ts_rank_cd` is not BM25, so it is not used.
 
 **Risk:** reports disagree on whether pg_textsearch indexes replicate through WAL to physical standbys. CNPG failover depends on that, so the task list proves it on a replica switchover before launch.
 
-**Fallback:** if `pg_textsearch` can't be created (for example, a deployment on another Postgres image), search falls back to `tsvector` and `ts_rank_cd` and reports degraded ranking in health. Search stays available either way.
+`pg_textsearch` is required, like the other extensions in our CNPG image. There is no second ranking mode. The image that contains it must be running before the migration that creates the extension.
 
 ### Optional embeddings
 
-Embeddings use an OpenAI-compatible embeddings endpoint, configured with a URL, a model id, a token from a Secret, and 1,024 dimensions. Embeddings are reduced to 1,024 dimensions so pgvector HNSW can index them.
+Embeddings use an OpenAI-compatible embeddings endpoint, configured with a URL, a model id, an optional token credential, and 1,024 dimensions. Embeddings are reduced to 1,024 dimensions so pgvector HNSW can index them.
+
+The token is a third-party integration credential, so it uses the unified CNPG credential model. It is stored encrypted in `platform.network_credential_secrets` and managed in the credentials settings area. The embeddings settings record references it directly through a restrictive foreign key, and that reference appears in the credential-usage inventory, the guarded-deletion checks and the usage links. Kubernetes Secrets, Helm values and environment variables never hold it. They stay reserved for ServiceRadar's own internal services.
 
 An Oban job embeds every chunk whose `embedding` is null or whose `embedding_model` differs from the configured model. It runs in batches, with rate limits and backoff. An HNSW index serves cosine queries.
 
@@ -109,7 +113,7 @@ For demo, the candidate model is the Qwen3-Embedding-4B already deployed (scaled
 
 ### Search surfaces
 
-The search action is `ServiceRadar.Docs.search/2`. Its inputs are a query of at most 500 characters, an optional source filter, and a limit of at most 10. Each hit returns:
+The search action is `ServiceRadar.Docs.search/2`. Its inputs are a query of at most 500 characters and a limit of at most 10. It always searches every installed source. Each hit returns:
 - `source`, `title`, `heading_path`.
 - `url`, `score`.
 - `text`: the chunk body, capped at 2,000 characters.
@@ -130,5 +134,4 @@ To roll back: the tables are additive, and turning off the tool and the route le
 
 ## Open questions
 
-- Should a self-hosted customer's in-product search show developer-portal results by default, or only on request?
 - Should the bundle also include the SRQL manuals that `lookup_srql_docs` uses, so `search_docs` covers them too?

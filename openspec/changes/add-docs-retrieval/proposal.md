@@ -22,7 +22,7 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
   - The CNPG image gains `pg_textsearch`, which is PostgreSQL-licensed and reached v1.0 GA.
   - Docs chunks get a BM25 index.
   - **This overrides** the ParadeDB (`pg_search`) production path chosen in `update-cnpg-pg18-and-search-extension-strategy`. ParadeDB is AGPL, which is a problem for an image we ship to customers, and it was never added to the image.
-- **[Optional hybrid search](specs/docs-retrieval/spec.md#requirement-optional-embedding-search).** When an OpenAI-compatible embeddings endpoint is configured, an Oban job embeds the chunks into pgvector and queries combine BM25 and vector results. Without an endpoint, search is BM25 only.
+- **[Optional hybrid search](specs/docs-retrieval/spec.md#requirement-optional-embedding-search).** When an OpenAI-compatible embeddings endpoint is configured, an Oban job embeds the chunks into pgvector and queries combine BM25 and vector results. Without an endpoint, search is BM25 only. The endpoint token is stored in the unified CNPG credential model.
 - **[Search surfaces](specs/docs-retrieval/spec.md#requirement-docs-search-api).**
   - An Ash action backs every surface.
   - A new MCP tool, [`search_docs`](specs/mcp/spec.md), uses it.
@@ -37,5 +37,5 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
 - **Depends on:**
   - [refactor-product-documentation](../refactor-product-documentation/proposal.md), which removes internal and customer-specific pages from `docs/docs`. The bundle must not ship before that lands.
   - The scoped single-route credential mechanism from [#7536](https://github.com/carverauto/serviceradar/issues/7536), reused for `docs.search`.
-- **Affected code:** `docs/BUILD.bazel` (bundle target), `docker/images/cnpg_image.bzl` and `MODULE.bazel` (pg_textsearch build, developer bundle pin), core-elx image contents, `serviceradar_core` (docs tables, loader, search action, embedding job), `web-ng` (MCP tool, API route, scoped credential), `.github/workflows/release.yml` and `docs-pages.yml` (release asset, URL check).
+- **Affected code:** `docs/BUILD.bazel` (bundle target), `docker/images/cnpg_image.bzl` and `MODULE.bazel` (pg_textsearch build, developer bundle pin), core-elx image contents, `serviceradar_core` (docs tables, loader, search action, embedding job, embeddings settings and credential usage), `web-ng` (MCP tool, API route, scoped credential), `.github/workflows/release.yml` and `docs-pages.yml` (release asset, URL check), `build/ci/detect_docs_only.py` and its tests (`docs/docs/**` and the denylist become build inputs), and the workflow `paths:` filters derived from it.
 - **Other repos:** `carverauto/developer` (bundle task and release asset); serviceradar-web consumes the search API.
