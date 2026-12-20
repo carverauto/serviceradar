@@ -53,7 +53,7 @@ DOCS_ONLY_DIFF = (
     "elixir/web-ng/assets/patches/README.md",
     "proto/README.md",
     ".agents/skills/example/SKILL.md",
-    "docs/docs/architecture.md",
+    "docs/spire-migration-runbook.md",
     "docs/package.json",
     "openspec/changes/example-change/tasks.md",
     "openspec/specs/example/spec.md",

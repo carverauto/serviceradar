@@ -5,11 +5,13 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 # from the root package without this.
 exports_files([
     "BUILD.bazel",
+    "assistant-denylist.txt",
     "cosign.pub",
     "lint_placeholder.sh",
     "sigstore/cutover.json",
     "sigstore/pre-cutover-first-party-digests.json",
     "sigstore/rekor.pub",
+    "sidebars.json",
 ])
 
 # Every accepted Rekor v1 public key, named <logID>.pub. Shipped in the web-ng image and
@@ -31,4 +33,42 @@ filegroup(
 sh_test(
     name = "lint",
     srcs = ["lint_placeholder.sh"],
+)
+
+# Published pages: the only page content the docs bundle may contain. Internal runbooks
+# and plans elsewhere under docs/ never reach it.
+filegroup(
+    name = "published_pages",
+    srcs = glob([
+        "docs/**/*.md",
+        "docs/**/*.mdx",
+    ]),
+    visibility = ["//build/docs_bundle:__pkg__"],
+)
+
+# The docs search bundle: shipped in the core-elx image, attached to each GitHub release
+# as docs-bundle-<version>.tar, and loaded into CNPG by ServiceRadar.Docs.BundleLoader.
+# Fails when a page, summary or sidebar label matches assistant-denylist.txt.
+genrule(
+    name = "docs_bundle",
+    srcs = [
+        ":published_pages",
+        # Named again so the command can locate the pages directory.
+        "docs/intro.md",
+        "assistant-denylist.txt",
+        "sidebars.json",
+        "//:VERSION",
+    ],
+    outs = ["docs_bundle.tar"],
+    cmd = " ".join([
+        "$(execpath //build/docs_bundle:docs_bundle) build",
+        "--docs-dir $$(dirname $(execpath docs/intro.md))",
+        "--sidebars $(execpath sidebars.json)",
+        "--denylist $(execpath assistant-denylist.txt)",
+        "--version-file $(execpath //:VERSION)",
+        "--source serviceradar-docs",
+        "--out $@",
+    ]),
+    tools = ["//build/docs_bundle:docs_bundle"],
+    visibility = ["//visibility:public"],
 )

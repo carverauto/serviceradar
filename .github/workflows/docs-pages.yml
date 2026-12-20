@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/docs-pages.yml"
       - "scripts/ci/install-sfw.sh"
+      - "build/docs_bundle/**"
       - "docs/**"
   # A pull request builds the site and stops. A broken link otherwise fails only
   # after merge, and every later staging commit then fails to publish.
@@ -17,6 +18,7 @@ on:
     paths:
       - ".github/workflows/docs-pages.yml"
       - "scripts/ci/install-sfw.sh"
+      - "build/docs_bundle/**"
       - "docs/**"
   workflow_dispatch:
 
@@ -55,6 +57,23 @@ jobs:
       - name: Build
         working-directory: docs
         run: sfw npm run build
+
+      # The release ships these docs as a search bundle (//docs:docs_bundle) whose
+      # citations must resolve on the published site. Same builder, run directly: it
+      # needs only the Python standard library.
+      - name: Check docs bundle URLs against the sitemap
+        run: |
+          set -euo pipefail
+          bundle="${RUNNER_TEMP}/docs_bundle.tar"
+          python3 build/docs_bundle/docs_bundle.py build \
+            --docs-dir docs/docs \
+            --sidebars docs/sidebars.json \
+            --denylist docs/assistant-denylist.txt \
+            --version-file VERSION \
+            --out "${bundle}"
+          python3 build/docs_bundle/docs_bundle.py check-sitemap \
+            --bundle "${bundle}" \
+            --sitemap docs/build/sitemap.xml
 
       - name: Configure GitHub Pages
         if: github.event_name != 'pull_request'

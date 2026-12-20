@@ -52,8 +52,7 @@ ServiceRadar supports several credential paths, but they are not equal.
 This is the enterprise default. The browser SSH console no longer asks operators to
 paste private keys for certificate sessions.
 
-1. The user signs in through ServiceRadar with OIDC SSO (Authentik in the
-   demo/lab environment). A local password login is deliberately ineligible for
+1. The user signs in through ServiceRadar with OIDC SSO. A local password login is deliberately ineligible for
    SSH certificate issuance, even if the account previously used SSO.
 2. The operator opens **Devices → Remote Access → SSH**. The form defaults to
    **SSO certificate** mode. Unix account names come from certificate policy via
@@ -257,7 +256,7 @@ Example account-bound policy:
 {
   "accounts": [
     {
-      "name": "mfreeman",
+      "name": "alice",
       "principals": ["srp_v1_6d8b1e49fbe24ad487ce2c5c"]
     }
   ],
@@ -278,7 +277,7 @@ Example account-bound policy:
     "vm-linux-01": {
       "accounts": [
         {
-          "name": "mfreeman",
+          "name": "alice",
           "principals": ["srp_v1_91c5f16df8aa4d90a6db2ed7"]
         }
       ],
@@ -361,118 +360,47 @@ to that target and account:
 ```bash
 sudo mkdir -p /etc/ssh/serviceradar/current/authorized-principals
 printf "srp_v1_6d8b1e49fbe24ad487ce2c5c\n" | \
-  sudo tee /etc/ssh/serviceradar/current/authorized-principals/mfreeman
-sudo chmod 0644 /etc/ssh/serviceradar/current/authorized-principals/mfreeman
+  sudo tee /etc/ssh/serviceradar/current/authorized-principals/alice
+sudo chmod 0644 /etc/ssh/serviceradar/current/authorized-principals/alice
 ```
 
-## Unix identity (FreeIPA)
+## Unix identity
 
 SSH certificates authenticate the *session*. They do not create Unix accounts.
-The account named in the browser form (for example `mfreeman`) must already
-exist on the target through FreeIPA (preferred), a local user, or another
-NSS/PAM source.
-
-**Decision:** FreeIPA is the fleet Unix IdM. It owns POSIX users/groups,
-**centralized sudo rules**, HBAC, host enrollment, and Kerberos. Prefer
-**2 VMs outside Kubernetes** for production FreeIPA (not Synology LDAP, not
-Authentik LDAP outpost as the sudo plane). Platform runbook:
-platform gitops `k8s/freeipa/README.md` (VM-primary; k8s StatefulSet is lab-only).
+The account named in the browser form (for example `alice`) must already exist
+on the target through a directory service such as FreeIPA, a local user, or
+another NSS/PAM source.
 
 ### Division of labor
 
 | System | Role |
 |--------|------|
-| **Authentik** | Human SSO into ServiceRadar (OIDC). RBAC groups for who may open remote access. Already deployed at `https://auth.carverauto.dev`. Optional LDAP Source from FreeIPA for user/group sync. |
+| **Identity provider** | Human SSO into ServiceRadar (OIDC or SAML). RBAC groups decide who may open remote access. |
 | **ServiceRadar SSH CA** | Issues short-lived OpenSSH user certificates bound to opaque principals and certificate policy accounts. |
-| **FreeIPA** | Enterprise Unix identity: POSIX accounts, **sudo rules**, HBAC, host enrollment. Hosts join FreeIPA and resolve `mfreeman` via SSSD. |
-| **Edge agent path** | All interactive traffic still tunnels browser → web-ng → agent-gateway → edge agent → target. FreeIPA does not open a second path around the agent. |
+| **Unix directory (for example FreeIPA)** | POSIX accounts, sudo rules, HBAC and host enrollment. Hosts resolve `alice` through SSSD or a similar NSS source. |
+| **Edge agent path** | All interactive traffic still tunnels browser → web-ng → agent-gateway → edge agent → target. The directory does not open a second path around the agent. |
 
-Authentik is not a FreeIPA replacement for sudo/HBAC/host join. Certificate
-policy still maps ServiceRadar opaque principals → the same POSIX account names
-FreeIPA provides.
+Certificate policy maps ServiceRadar opaque principals to the same POSIX
+account names the directory provides, so the username must match the
+directory `uid` and the certificate policy account name.
 
-Until FreeIPA is online, lab hosts may use local accounts (as on `dusk01` /
-`192.168.2.22`) with the same CA + `AuthorizedPrincipalsFile` layout.
+Manage privilege in the directory after clients enroll (for FreeIPA,
+`ipa sudorule-*`, `ipa hbacrule-*`, host groups and user groups) rather than
+scattering permanent sudoers files on each host.
 
+Hosts without a directory can use local accounts with the same CA and
+`AuthorizedPrincipalsFile` layout.
 
-### Authentik groups (Model A)
+### Testing enrollment
 
-Authentik is the source of truth for people. FreeIPA only receives users who are
-explicitly gated:
+Use a disposable host for end-to-end SSH certificate tests rather than a
+Kubernetes worker node, so an enrollment mistake cannot break the control
+plane. After enrollment:
 
-| Authentik group | Meaning |
-|-----------------|---------|
-| `unix-users` | May have a FreeIPA POSIX account and host login (HBAC). |
-| `unix-sudo` | Subset of Unix users who receive FreeIPA sudo rules. |
-
-Operator flow: create/invite user in Authentik → add to `unix-users` (and
-`unix-sudo` if needed) → run the provisioner in platform gitops
-`k8s/freeipa/PROVISIONING.md`. Username must match FreeIPA `uid` and the
-ServiceRadar certificate policy account name.
-
-### FreeIPA + sudo (summary)
-
-Manage privilege in IPA after clients enroll (`ipa sudorule-*`, `ipa hbacrule-*`,
-host groups / user groups). Do not scatter permanent sudoers on each host for
-fleet operators. See the platform FreeIPA README for install topology, client
-enrollment, Authentik LDAP Source, and example sudo/HBAC commands.
-
-### FreeIPA platform docs
-
-```text
-# platform gitops repo
-k8s/freeipa/README.md          # VM topology, sudo/HBAC, Authentik, checklist
-k8s/freeipa/argocd-application.yaml
-k8s/freeipa/base/              # optional lab StatefulSet only
-```
-
-## Lab target: dusk01 (192.168.2.22)
-
-Use a disposable lab host for end-to-end SSH certificate tests. Prefer
-**dusk01** (`192.168.2.22`) over Kubernetes worker nodes so enrollment mistakes
-cannot break the control plane.
-
-Demo certificate policy already includes target keys `192.168.2.22`, `dusk01`,
-and the inventory device UID when present, with Unix account `mfreeman` and an
-opaque principal of the form `srp_v1_...`.
-
-Enrollment (once per host, with the **public** CA key only):
-
-```bash
-# On an operator workstation with SSH to dusk01 as a sudo user:
-CA_PUB='ssh-ed25519 AAAA... serviceradar-demo-remote-access-ca-...'
-PRINCIPAL='srp_v1_...'   # from certificate-policy for this target/account
-
-ssh mfreeman@192.168.2.22 bash -s <<EOF
-set -euo pipefail
-sudo install -d -o root -g root -m 0755 /etc/ssh/serviceradar/current/authorized-principals
-printf '%s\n' "\$CA_PUB" | sudo tee /etc/ssh/serviceradar/current/trusted-user-ca-keys.pub >/dev/null
-printf '%s\n' "\$PRINCIPAL" | sudo tee /etc/ssh/serviceradar/current/authorized-principals/mfreeman >/dev/null
-sudo tee /etc/ssh/sshd_config.d/60-serviceradar-user-ca.conf >/dev/null <<'CONF'
-PubkeyAuthentication yes
-TrustedUserCAKeys /etc/ssh/serviceradar/current/trusted-user-ca-keys.pub
-AuthorizedPrincipalsFile /etc/ssh/serviceradar/current/authorized-principals/%u
-CONF
-sudo sshd -t && sudo systemctl reload ssh
-EOF
-```
-
-Derive the public key from the demo CA secret only in a secure temporary
-workspace (never commit the private key):
-
-```bash
-kubectl get secret -n demo serviceradar-ssh-ca -o jsonpath='{.data.ca-key}' \
-  | base64 -d > /tmp/sr-ca && chmod 600 /tmp/sr-ca
-ssh-keygen -y -f /tmp/sr-ca
-shred -u /tmp/sr-ca
-```
-
-UI test path after enrollment:
-
-1. Sign in to demo web-ng with Authentik SSO.
-2. Open the dusk01 inventory device → Remote Access → SSH.
-3. Confirm default mode is SSO certificate, account `mfreeman` (or policy
-   dropdown), no private-key paste fields.
+1. Sign in to ServiceRadar with SSO.
+2. Open the host's inventory device → Remote Access → SSH.
+3. Confirm the default mode is SSO certificate with the expected account (or
+   policy dropdown), and that there are no private-key paste fields.
 4. Connect. Expect a short-lived certificate session through the agent path.
 
 ## Ansible Enrollment
@@ -641,7 +569,7 @@ The policy file has this exact shape. Replace every example identifier and key w
           "ca_key_ids": ["serviceradar-user-ca-2026q2"],
           "accounts": [
             {
-              "name": "mfreeman",
+              "name": "alice",
               "principals": ["srp_v1_0123456789abcdefghijklmnop"]
             }
           ],

@@ -456,7 +456,7 @@ restore the old revision:
 ```bash
 scripts/prepare-flow-collector-rollback.sh \
   --release serviceradar \
-  --namespace demo \
+  --namespace serviceradar \
   --revision <legacy-helm-revision>
 ```
 
@@ -474,7 +474,7 @@ artifact directly:
 
 ```bash
 scripts/prepare-flow-collector-rollback.sh \
-  --namespace demo \
+  --namespace serviceradar \
   --prepare-only \
   --target-config /path/to/legacy-flow-collector.json
 ```

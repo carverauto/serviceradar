@@ -235,6 +235,8 @@ Before the GitHub release becomes public, verify that it contains:
   [Release Checksums](#release-checksums))
 - `serviceradar-agent-release-manifest.json`
 - `serviceradar-agent-release-manifest.sig`
+- `docs-bundle-<version>.tar`, the docs search bundle the core-elx image also
+  ships (`//docs:docs_bundle`)
 - `serviceradar-native-addon-index.json`
 - `serviceradar-wasm-plugin-index.json`
 - `serviceradar-source-security.tar.gz`
@@ -256,7 +258,7 @@ checksum.
 | Asset | Contents |
 | --- | --- |
 | `<asset name>.sha256` | One `sha256sum` line, `<hex digest>  <asset name>`, for one `.deb`, `.rpm`, `.pkg`, `.msi` or agent runtime `.tar.gz` |
-| `SHA256SUMS` | The same line for every one of those files and for each installer's `.provenance.json`, sorted by name |
+| `SHA256SUMS` | The same line for every one of those files, for each installer's `.provenance.json` and for `docs-bundle-<version>.tar`, sorted by name |
 | `SHA256SUMS.sigstore.json` | Sigstore bundle with the Cosign release key's signature over `SHA256SUMS` |
 
 The sidecar name is a contract with installers that discover a release. The

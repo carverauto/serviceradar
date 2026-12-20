@@ -30,7 +30,7 @@ Install/upgrade
   [Erlang distribution TLS runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/agent-runbooks.md#kubernetes-erlang-distribution-tls).
 - MCP (`/mcp`) is off by default. Enable with `--set webNg.mcpEnabled="true"`
   (the chart must template `SERVICERADAR_MCP_*` from that key; `extraEnv` cannot
-  shadow it). Demo overlay `values-demo.yaml` already turns it on. Client setup
+  shadow it). Client setup
   (Codex, Claude Code, Grok) is in [MCP Integration](./mcp-integration.md).
 
 OCI chart quick start
@@ -76,8 +76,6 @@ Optional public endpoint inventory
   Deployment together—do not create the SA by hand for normal installs.
 - Full IR workflow, Argo CD vs manual install notes, and RBAC details:
   [Kubernetes Public Endpoint Inventory](./k8s-public-endpoint-inventory.md).
-- Demo values (`values-demo.yaml`) enable it with `clusterId: demo` once the
-  `serviceradar-k8s-inventory` image is available for that release tag.
 
 NATS server logging
 - `nats.debug` and `nats.trace` (both default `false`) set `debug` and `trace` in the nats-server configuration. Debug logs RAFT and ping-timer activity continuously on every server, and trace also logs every protocol message, so turn them on only while diagnosing the NATS cluster.
@@ -203,7 +201,6 @@ Choose one exposure pattern:
 
 1. **Dedicated agent-gateway LoadBalancer.** Give the Service a dedicated DNS
    name, expose `50052` and `50053`, and point `webNg.gatewayAddress` at it.
-   This is the pattern the repository's demo overlay (`helm/serviceradar/values-demo.yaml`) uses.
 
    ```yaml
    webNg:
@@ -325,7 +322,7 @@ Important notes:
 - Edge hosts running `serviceradar-agent` outside Kubernetes need their own egress controls (host firewall/VPC/NACL). This policy only governs Kubernetes workloads.
 - External telemetry collectors have dedicated pod-scoped ingress policies. Use them for syslog, NetFlow, sFlow, SNMP traps, and BMP so opening a collector port does not also expose unrelated workloads. See [Kubernetes External Ingestion](./kubernetes-ingestion.md).
 - Plugins and integrations that call public services need explicit egress. For AlienVault OTX, allow `otx.alienvault.com` with an FQDN-aware policy. Its CDN addresses rotate, so a static `allowedCIDRs` entry requires ongoing DNS resolution and CIDR maintenance.
-- Control-plane notification webhooks (Discord, Slack, Teams, generic HTTPS) egress from the `core` pods. `webNg.obanQueues.notifications` defaults to 0, so web-ng does not run dispatch and does not publish the `notifications.*` firehose. Kubernetes NetworkPolicy cannot match FQDNs, so add the current CDN CIDR for each destination to `networkPolicy.egress.allowedCIDRs`. Discord incoming webhooks currently land on Cloudflare `162.159.128.0/18` (resolved 2026-08-13); if a Discord test send times out with `timeout contacting discord.com`, re-resolve `discord.com:443` and update that CIDR. The demo overlay (`values-demo.yaml`) already includes this range.
+- Control-plane notification webhooks (Discord, Slack, Teams, generic HTTPS) egress from the `core` pods. `webNg.obanQueues.notifications` defaults to 0, so web-ng does not run dispatch and does not publish the `notifications.*` firehose. Kubernetes NetworkPolicy cannot match FQDNs, so add the current CDN CIDR for each destination to `networkPolicy.egress.allowedCIDRs`. Discord incoming webhooks currently land on Cloudflare `162.159.128.0/18` (resolved 2026-08-13); if a Discord test send times out with `timeout contacting discord.com`, re-resolve `discord.com:443` and update that CIDR.
 
 Example:
 

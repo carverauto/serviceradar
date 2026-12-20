@@ -26,7 +26,8 @@ class DetectDocsOnlyPathTest(unittest.TestCase):
     def test_allowlist_matches(self):
         allowlisted = [
             "docs/README.md",
-            "docs/docs/dire-identity-model.md",
+            "docs/sidebars.ts",
+            "docs/spire-migration-runbook.md",
             "docs/architecture.md",
             "docs/package.json",
             "docs/package-lock.json",
@@ -85,6 +86,10 @@ class DetectDocsOnlyPathTest(unittest.TestCase):
             "docs/cosign.pub",
             "docs/sigstore/root.json",
             "docs/sigstore/targets/release.pub",
+            "docs/docs/dire-identity-model.md",
+            "docs/docs/guides/nested.mdx",
+            "docs/sidebars.json",
+            "docs/assistant-denylist.txt",
             "openspec/changes/parallelize-core-integration-tests/benchmark.md",
             "third_party/netprobe_corpora/README.md",
             "third_party/netprobe_ebpf_vendor/hashbrown/README.md",
@@ -104,7 +109,8 @@ class DetectDocsOnlyPathTest(unittest.TestCase):
     def test_exclusions_non_match(self):
         not_excluded = [
             "docs/README.md",
-            "docs/docs/dire-identity-model.md",
+            "docs/sidebars.ts",
+            "docs/spire-migration-runbook.md",
             "docs/package.json",
             "docs/package-lock.json",
             "openspec/specs/dire-formal-model.md",

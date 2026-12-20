@@ -57,6 +57,11 @@ BUILD_INPUT_PATTERNS = (
     "docs/lint_placeholder.sh",
     "docs/cosign.pub",
     "docs/sigstore/**",
+    # Published docs ship in the core-elx image as the docs search bundle
+    # (//docs:docs_bundle), so editing one rebuilds and retests that image.
+    "docs/docs/**",
+    "docs/sidebars.json",
+    "docs/assistant-denylist.txt",
     # Hashed by //build/contracts:ci_heavy_gate_contract_test.
     "openspec/changes/parallelize-core-integration-tests/benchmark.md",
     # Vendored sources: crates embed their own README.md through include_str!, and vendored
