@@ -386,17 +386,18 @@ defmodule ServiceRadarWebNG.ExtensionFleetDbTest do
 
   test "an exact assignment read never loads the rest of the fleet", %{scope: scope} do
     plugin_id = "example-exact-" <> Ecto.UUID.generate()
-    package_id = Ecto.UUID.generate()
     [wanted, superseded, other] = ids = for _ <- 1..3, do: Ecto.UUID.generate()
     SQL.query!(Repo, "INSERT INTO platform.plugins (plugin_id, name) VALUES ($1, 'Example Exact')", [plugin_id])
 
-    SQL.query!(
-      Repo,
-      "INSERT INTO platform.plugin_packages (id, plugin_id, name, version, entrypoint, outputs, status) VALUES ($1::text::uuid, $2, 'Example Exact', '1.0.0', 'run_check', 'serviceradar.plugin_result.v1', 'approved')",
-      [package_id, plugin_id]
-    )
+    for {id, version} <- Enum.zip(ids, ["1.0.0", "1.1.0", "1.2.0"]) do
+      package_id = Ecto.UUID.generate()
 
-    for id <- ids do
+      SQL.query!(
+        Repo,
+        "INSERT INTO platform.plugin_packages (id, plugin_id, name, version, entrypoint, outputs, status) VALUES ($1::text::uuid, $2, 'Example Exact', $3, 'run_check', 'serviceradar.plugin_result.v1', 'approved')",
+        [package_id, plugin_id, version]
+      )
+
       SQL.query!(
         Repo,
         "INSERT INTO platform.plugin_assignments (id, agent_uid, partition_id, plugin_id, plugin_package_id, enabled, params) VALUES ($1::text::uuid, 'agent-exact', 'partition-a', $2, $3::text::uuid, $4, $5)",
