@@ -69,7 +69,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   def update(%{} = state, %{} = params) do
     {next, _stripped} = update_meta(state, params)
-    next
+    if drops_resource_context?(state, next, params), do: state, else: next
   end
 
   @doc """
@@ -294,7 +294,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
         set = Enum.reject(filters, &(String.trim(&1["value"]) == ""))
 
         mode(state) == :row and state["sort_field"] in sorts and
-          Enum.all?(filters, &(&1["field"] in fields and String.match?(&1["value"], ~r/^[A-Za-z0-9 _.\/@-]*$/))) and
+          Enum.all?(filters, &(&1["field"] in fields and literal_value?(&1))) and
           Enum.uniq_by(set, & &1["field"]) == set
 
       nil ->
@@ -303,6 +303,11 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   end
 
   def resource_context_supported?(_), do: false
+
+  defp literal_value?(%{"op" => op, "value" => value}) do
+    String.match?(value, ~r/^[A-Za-z0-9 _.\/@-]*$/) and
+      (op in ~w(equals not_equals) or not String.contains?(value, "_"))
+  end
 
   @doc """
   Whether `next` would lose a resource context the user kept selected on the

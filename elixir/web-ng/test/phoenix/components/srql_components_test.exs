@@ -161,7 +161,9 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
           %{
             "0" => %{"field" => "message", "op" => "equals", "value" => "disk"},
             "1" => %{"field" => "message", "op" => "equals", "value" => "full"}
-          }
+          },
+          %{"0" => %{"field" => "message", "op" => "contains", "value" => "api_gateway"}},
+          %{"0" => %{"field" => "message", "op" => "not_contains", "value" => "api_gateway"}}
         ] do
       rejected = change.(socket, filters, "resource").assigns.srql
       assert rejected.draft == projected.draft
@@ -169,9 +171,50 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
       assert rejected.builder_mode_notice =~ "Edit this query in the text editor"
     end
 
+    assert {:ok, json} =
+             Native.translate("in:logs context:resource message:%api_gateway% sort:timestamp:desc limit:5", nil, nil, nil, "legacy")
+
+    pattern = Jason.decode!(json)["read_model"]["source"]
+    assert pattern["sql"] =~ ~r/ilike/i
+    assert Jason.encode!(pattern["params"]) =~ "%api_gateway%"
+
+    literal = change.(socket, %{"0" => %{"field" => "message", "op" => "equals", "value" => "api_gateway"}}, "resource")
+    assert literal.assigns.srql.draft =~ "context:resource"
+    assert literal.assigns.srql.draft =~ "message:api_gateway"
+
+    unrepresentable = %{"context" => "resource", "filters" => [%{"field" => "message", "op" => "equals", "value" => "can't"}]}
+    assert Builder.update(projected.builder, unrepresentable) == projected.builder
+    refute Map.has_key?(Builder.update(projected.builder, %{unrepresentable | "context" => ""}), "context")
+
     source_only = change.(socket, %{"0" => %{"field" => "message", "op" => "equals", "value" => "100%"}}, "").assigns.srql
     refute source_only.draft =~ "context:"
     assert source_only.draft =~ "message:100%"
+  end
+
+  test "an unsupported builder cannot run a replacement query" do
+    socket = Page.init(%Socket{}, "logs", default_limit: 20)
+
+    text_mode =
+      socket
+      |> Phoenix.Component.assign(:srql, %{socket.assigns.srql | draft: "in:logs context:resource message:%disk% limit:5"})
+      |> Page.handle_event("srql_builder_toggle", %{}, [])
+
+    refute text_mode.assigns.srql.builder_supported
+    assert Page.handle_event(text_mode, "srql_builder_run", %{}, fallback_path: "/observability").redirected == nil
+
+    applied = Page.handle_event(text_mode, "srql_builder_apply", %{}, [])
+    refute Page.handle_event(applied, "srql_builder_run", %{}, fallback_path: "/observability").redirected == nil
+
+    run_disabled = fn supported ->
+      (&SRQLComponents.srql_query_builder/1)
+      |> render_component(builder: Builder.default_state("logs", 20), supported: supported)
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(~s(button[phx-click="srql_builder_run"][disabled]))
+      |> Enum.count()
+    end
+
+    assert run_disabled.(false) == 1
+    assert run_disabled.(true) == 0
   end
 
   test "literal audit search offers only the operators it can emit" do

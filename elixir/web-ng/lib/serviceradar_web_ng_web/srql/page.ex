@@ -6,7 +6,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
-  @resource_context_edit_notice "Resource context accepts one plain value per listed field (letters, digits, spaces, _ . / @ -). Edit this query in the text editor."
+  @resource_context_edit_notice "Resource context accepts one plain value per listed field (letters, digits, spaces, . / @ -, and _ only with equals). Edit this query in the text editor."
 
   def init(socket, entity, opts \\ []) when is_binary(entity) do
     default_limit = Keyword.get(opts, :default_limit, 100)
@@ -426,7 +426,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
     fallback_path = Keyword.get(opts, :fallback_path) || "/"
     extra_params = normalize_extra_params(Keyword.get(opts, :extra_params, %{}))
 
-    if builder_available?(srql) do
+    if builder_available?(srql) and Map.get(srql, :builder_supported, true) and Map.get(srql, :builder_sync, true) do
       # Build query from current builder state
       builder = Map.get(srql, :builder, %{})
       query = builder |> Builder.build() |> sanitize_query()

@@ -1441,7 +1441,13 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                 </div>
 
                 <div class="flex items-center gap-3 pt-4 mt-4 border-t border-sr-line">
-                  <.ui_button variant="primary" size="sm" type="button" phx-click="srql_builder_run">
+                  <.ui_button
+                    variant="primary"
+                    size="sm"
+                    type="button"
+                    phx-click="srql_builder_run"
+                    disabled={not @supported or not @sync}
+                  >
                     Run Query
                   </.ui_button>
                 </div>
