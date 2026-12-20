@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.Security.SecurityEvent
+  alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.Provider
   alias ServiceRadarWebNGWeb.CompositeChecks.Catalog, as: CompositeCatalog
 
@@ -2885,6 +2886,31 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   def entities, do: @entities
 
+  @context_sources ~w(logs events alerts)
+  @context_option %{
+    "token" => "context:resource",
+    "output" => "json",
+    "shape" => "rows",
+    "field" => "resource_context",
+    "version" => 1,
+    "max_limit" => 20
+  }
+
+  def resource_source?(id), do: id in @context_sources
+
+  def resource_context(id, scope) when id in @context_sources do
+    if EntityAccess.authorize("in:#{id} context:resource", scope) == :ok, do: @context_option
+  end
+
+  def resource_context(_, _), do: nil
+
+  defp with_context(entity, options) do
+    case Map.get(options, entity.id) do
+      nil -> entity
+      option -> Map.put(entity, :read_options, %{"resource_context" => option})
+    end
+  end
+
   def completion_tokens, do: @completion_tokens
 
   @doc """
@@ -2898,12 +2924,15 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
     providers = provider_entities(scope)
 
+    options = for id <- @context_sources, option = resource_context(id, scope), into: %{}, do: {id, option}
+
     case {composite_checks, declarative_checks, providers} do
-      {[], [], []} ->
+      {[], [], []} when map_size(options) == 0 ->
         structured()
 
       _ ->
         (@entities ++ providers)
+        |> Enum.map(&with_context(&1, options))
         |> with_composite_checks(composite_checks)
         |> with_declarative_checks(declarative_checks)
         |> structured_from_entities()

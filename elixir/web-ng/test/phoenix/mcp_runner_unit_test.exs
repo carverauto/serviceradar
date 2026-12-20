@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Mcp.Runner
   alias ServiceRadarWebNG.TestSupport.McpSRQLTranslationProbe
+  alias ServiceRadarWebNGWeb.SRQL.Builder
 
   @moduletag :db_free
 
@@ -76,6 +77,42 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
         Application.put_env(:serviceradar_core, TopologyGraph, prev_graph)
       end
     end)
+  end
+
+  test "resource discovery and continued execution require source and inventory access" do
+    caller = fn grants -> %{context: %{scope: %Scope{permissions: MapSet.new(grants)}}} end
+
+    for entity <- ~w(events alerts logs) do
+      permission = "observability.#{entity}.view"
+      allowed = caller.([permission, "devices.view"])
+      lookup = %{arguments: %{entity: entity}}
+      assert {:ok, catalog} = Runner.get_srql_catalog(lookup, allowed)
+
+      assert %{
+               "token" => "context:resource",
+               "output" => "json",
+               "shape" => "rows",
+               "max_limit" => 20,
+               "field" => "resource_context",
+               "version" => 1
+             } = catalog["entities"][entity]["resource_context"]
+
+      query = entity |> Builder.default_state() |> Map.put("context", "resource") |> Builder.build()
+
+      assert {:ok, %{"pagination" => %{"limit" => 20, "next_cursor" => cursor}}} =
+               Runner.execute_srql(%{arguments: %{query: query}}, allowed)
+
+      assert is_binary(cursor)
+      next = %{arguments: %{query: query, cursor: cursor}}
+      assert {:ok, %{"pagination" => %{"limit" => 20}}} = Runner.execute_srql(next, allowed)
+
+      for revoked <- [caller.([permission]), caller.(["devices.view"])] do
+        assert {:ok, restricted} = Runner.get_srql_catalog(lookup, revoked)
+        refute restricted["entities"][entity]["resource_context"]
+        refute restricted["version"] == catalog["version"]
+        assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(next, revoked)
+      end
+    end
   end
 
   test "execute_srql uses an in-query limit unless the tool limit is explicitly set" do

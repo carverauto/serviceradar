@@ -156,6 +156,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
 
             <.srql_query_builder
               :if={Map.get(@srql, :builder_open, false)}
+              current_scope={@current_scope}
               supported={Map.get(@srql, :builder_supported, true)}
               sync={Map.get(@srql, :builder_sync, true)}
               builder={Map.get(@srql, :builder, %{})}
@@ -508,6 +509,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
 
           <.srql_query_builder
             :if={Map.get(@srql, :builder_open, false)}
+            current_scope={@current_scope}
             supported={Map.get(@srql, :builder_supported, true)}
             sync={Map.get(@srql, :builder_sync, true)}
             builder={Map.get(@srql, :builder, %{})}

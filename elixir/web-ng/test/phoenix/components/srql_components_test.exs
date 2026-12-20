@@ -8,6 +8,39 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
 
   @moduletag :db_free
 
+  test "resource context survives filter edits and is offered only with both permissions" do
+    scope = %{permissions: MapSet.new(~w(devices.view observability.events.view))}
+    assert {:ok, state} = Builder.parse(~s(in:activity CONTEXT:"Resource" time:last_1h limit:7))
+    filters = [%{"field" => "severity", "op" => "equals", "value" => "High"}]
+    updated = Builder.update(state, %{"filters" => filters})
+    query = Builder.build(updated)
+    assert query =~ "in:events context:resource time:last_1h"
+    assert query =~ "severity:"
+    assert query =~ "limit:7"
+    assert {:ok, ^updated} = Builder.parse(query)
+
+    render = fn current ->
+      render_component(&SRQLComponents.srql_query_builder/1, builder: updated, current_scope: current)
+    end
+
+    assert render.(scope) =~ "Resource context"
+    refute render.(%{permissions: MapSet.new(["observability.events.view"])}) =~ "Resource context"
+    refute render.(nil) =~ "Resource context"
+    refute Builder.build(Builder.update(updated, %{"entity" => "devices"})) =~ "context:"
+    refute Builder.build(Builder.update(updated, %{"context" => ""})) =~ "context:"
+  end
+
+  test "unsupported projections stay in the text editor" do
+    for suffix <- ~w[context:resource fields:id stats:count() mode:stream bucket:1m in:logs time:last_13h] do
+      assert {:error, _} = Builder.parse("in:events context:resource " <> suffix)
+    end
+
+    assert {:error, _} = Builder.parse("in:devices context:resource")
+    assert {:error, _} = Builder.parse("in:logs context:other")
+    assert {:ok, state} = Builder.parse(~s(in:events message:"context:resource"))
+    refute Map.has_key?(state, "context")
+  end
+
   test "literal audit search offers only the operators it can emit" do
     builder =
       "security_events"

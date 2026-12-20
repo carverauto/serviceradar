@@ -57,6 +57,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
     tokens =
       ["in:#{entity}"]
+      |> maybe_add_context(state, entity, mode)
       |> maybe_add_time(time)
       |> maybe_add_downsample(entity, time, bucket, agg, value_field, series)
       |> maybe_add_filters(entity, filters)
@@ -114,7 +115,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       |> String.trim()
       |> tokenize()
 
-    with {:ok, parts} <- parse_tokens(tokens),
+    with {:ok, context, tokens} <- split_context(tokens),
+         {:ok, parts} <- parse_tokens(tokens),
+         :ok <- validate_context_time(context, parts.time),
          :ok <- reject_unknown_tokens(tokens, parts),
          :ok <- validate_filter_fields(parts.entity, parts.filters),
          :ok <- validate_non_list_fields(parts.entity, parts.filters),
@@ -128,6 +131,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
            ) do
       case normalize_state_meta(%{
              "entity" => parts.entity,
+             "context" => context,
              "time" => parts.time,
              "bucket" => parts.bucket,
              "agg" => parts.agg,
@@ -249,8 +253,45 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       "filters" => filters
     }
 
-    {normalized, stripped}
+    if Map.get(state, "context") == "resource" and mode == :row and Catalog.resource_source?(config.id) do
+      {Map.put(normalized, "context", "resource"), stripped}
+    else
+      {normalized, stripped}
+    end
   end
+
+  defp maybe_add_context(tokens, %{"context" => "resource"}, entity, :row) do
+    if Catalog.resource_source?(entity), do: tokens ++ ["context:resource"], else: tokens
+  end
+
+  defp maybe_add_context(tokens, _, _, _), do: tokens
+
+  defp validate_context_time("resource", time) do
+    if normalize_time(time) == time, do: :ok, else: {:error, :unsupported_time}
+  end
+
+  defp validate_context_time(_, _), do: :ok
+
+  defp split_context(tokens) do
+    case Enum.split_with(tokens, &(token_key(&1) == "context")) do
+      {[], _} -> {:ok, nil, tokens}
+      {[token], rest} -> resource_tokens(String.downcase(token), rest)
+      _ -> {:error, :invalid_context}
+    end
+  end
+
+  defp resource_tokens(token, tokens) when token in ["context:resource", ~s(context:"resource")] do
+    with {["in:" <> source], rest} <- Enum.split_with(tokens, &(token_key(&1) == "in")),
+         entity = Map.get(%{"activity" => "events", "alert" => "alerts"}, source, source),
+         true <- Catalog.resource_source?(entity),
+         false <- Enum.any?(rest, &(token_key(&1) in ~w(bucket agg value_field series stats rollup_stats fields mode))) do
+      {:ok, "resource", ["in:#{entity}" | rest]}
+    else
+      _ -> {:error, :invalid_context}
+    end
+  end
+
+  defp resource_tokens(_, _), do: {:error, :invalid_context}
 
   # Drop filters whose field is illegal for the active mode. Unrestricted
   # entities (`filter_fields` empty → nil allowlist) keep every filter.

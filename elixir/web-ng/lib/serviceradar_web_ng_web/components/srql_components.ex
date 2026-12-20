@@ -1087,6 +1087,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   attr(:sync, :boolean, default: true)
   attr(:builder, :map, default: %{})
   attr(:mode_notice, :string, default: nil)
+  attr(:current_scope, :map, default: nil)
 
   def srql_query_builder(assigns) do
     assigns = assign_new(assigns, :builder, fn -> %{} end)
@@ -1107,6 +1108,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
     assigns =
       assigns
       |> assign(:entities, Catalog.entities())
+      |> assign(:context_option, Catalog.resource_context(entity, assigns[:current_scope]))
       |> assign(:config, config)
       |> assign(:supports_downsample, supports_downsample)
       |> assign(:series_fields, series_fields)
@@ -1452,6 +1454,22 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                       <.icon name="hero-plus" class="size-4" /> Add filter
                     </button>
                   </div>
+                </div>
+
+                <div :if={@context_option} class="flex items-center gap-3 pt-2">
+                  <.query_builder_pill label="Context">
+                    <.ui_inline_select name="builder[context]" disabled={not @supported}>
+                      <option value="" selected={@builder["context"] != "resource"}>
+                        Source only
+                      </option>
+                      <option value="resource" selected={@builder["context"] == "resource"}>
+                        Resource context
+                      </option>
+                    </.ui_inline_select>
+                  </.query_builder_pill>
+                  <span class="text-xs text-sr-muted">JSON rows only · up to {@context_option[
+                    "max_limit"
+                  ]} per page</span>
                 </div>
 
                 <div class="flex items-center gap-4 pt-2">
