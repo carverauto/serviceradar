@@ -50,7 +50,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth do
     end
   end
 
-  defp extract_bearer_token(conn) do
+  @doc "Returns the non-empty bearer token from the `authorization` header."
+  @spec extract_bearer_token(Plug.Conn.t()) :: {:ok, String.t()} | :error
+  def extract_bearer_token(conn) do
     case get_req_header(conn, "authorization") do
       ["Bearer " <> token] -> non_empty_token(token)
       ["bearer " <> token] -> non_empty_token(token)

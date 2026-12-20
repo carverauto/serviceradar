@@ -19,6 +19,9 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   return the identical empty summary payload. Malformed input is replaced by a
   nil-UUID sentinel longer than the collector's 128-byte `session_id` cap, so
   untrusted strings never reach the query parser and no stored row can match.
+
+  Returned paths replace each segment holding an IP address with `:ip` and each
+  segment holding a 16- or 32-digit hex trace or span ID with `:id`.
   """
 
   alias ServiceRadar.Inventory.WebProperty
@@ -39,6 +42,10 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   @session_id_regex ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}-[0-9a-zA-Z]{1,16}\z/
 
   @embedded_url_regex ~r/(?::|%(?:25)*3a)(?:\/|%(?:25)*2f){2}|https?(?::|%(?:25)*3a)(?:\/|%(?:25)*2f)/i
+
+  @trace_id_regex ~r/(?<![0-9a-z])(?:[0-9a-f]{32}|[0-9a-f]{16})(?![0-9a-z])/i
+  @ipv4_regex ~r/(?<![0-9a-z]|\d\.)\d{1,3}(?:\.\d{1,3}){3}(?![0-9a-z]|\.\d)/i
+  @ipv6_regex ~r/(?<![0-9a-z:])(?:[0-9a-f]{0,4}:){2,8}(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{0,4})(?![0-9a-z:])/i
 
   @doc """
   Validates the Boomerang `rt.si` session ID format (`UUID-base36`). The nil
@@ -77,10 +84,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
     with {:ok, web_property_id} <- cast_uuid(raw_web_property_id) do
       valid? = valid_session_id?(raw_session_id)
 
-      {query_session_id, max_pages} =
-        if valid?, do: {raw_session_id, @max_beacon_pages}, else: {@sentinel_session_id, 1}
-
-      query = fixed_query(web_property_id, query_session_id)
+      query = fixed_query(web_property_id, if(valid?, do: raw_session_id, else: @sentinel_session_id))
 
       request = %{
         "query" => query,
@@ -88,9 +92,9 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
         "scope" => internal_rum_scope()
       }
 
-      case collect_beacons(srql_module(opts), request, [], max_pages) do
-        {:ok, beacons} ->
-          {:ok, if(valid?, do: build_summary(beacons), else: empty_summary())}
+      case load_summary(srql_module(opts), request, valid?) do
+        {:ok, summary} ->
+          {:ok, summary}
 
         {:error, reason} ->
           Logger.warning("RUM session summary query failed web_property_id=#{web_property_id} reason=#{inspect(reason)}")
@@ -150,20 +154,39 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
 
   defp format_origin(_, _, _), do: nil
 
+  defp load_summary(srql, request, true) do
+    with {:ok, beacons} <- collect_beacons(srql, request, [], @max_beacon_pages) do
+      {:ok, build_summary(beacons)}
+    end
+  end
+
+  defp load_summary(srql, request, false) do
+    with {:ok, _beacons, _next_cursor} <- query_beacons(srql, request) do
+      {:ok, empty_summary()}
+    end
+  end
+
+  defp collect_beacons(_srql, _request, _collected, 0), do: {:error, :pagination_limit_exceeded}
+
   defp collect_beacons(srql, request, collected, pages_left) do
+    with {:ok, rows, next_cursor} <- query_beacons(srql, request) do
+      beacons = collected ++ rows
+
+      if is_nil(next_cursor) or views_complete?(beacons) do
+        {:ok, beacons}
+      else
+        collect_beacons(srql, Map.put(request, "cursor", next_cursor), beacons, pages_left - 1)
+      end
+    end
+  end
+
+  defp query_beacons(srql, request) do
     case srql.query_request(request) do
       {:ok, %{"results" => rows} = response} when is_list(rows) ->
-        beacons = collected ++ normalize_rows(rows)
-        next_cursor = get_in(response, ["pagination", "next_cursor"])
-
-        if is_nil(next_cursor) or pages_left == 1 or views_complete?(beacons) do
-          {:ok, beacons}
-        else
-          collect_beacons(srql, Map.put(request, "cursor", next_cursor), beacons, pages_left - 1)
-        end
+        {:ok, normalize_rows(rows), get_in(response, ["pagination", "next_cursor"])}
 
       {:ok, _other} ->
-        {:ok, collected}
+        {:error, :unexpected_response}
 
       {:error, reason} ->
         {:error, reason}
@@ -273,7 +296,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
         end
 
       %{
-        "path" => String.slice(view.path, 0, @max_path_length),
+        "path" => view.path |> redact_identifiers() |> String.slice(0, @max_path_length),
         "first_seen_at" => format_timestamp(view.first_seen_at),
         "dwell_seconds" => dwell_seconds
       }
@@ -328,6 +351,30 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
       [path] -> path
       [before_url, _url] -> before_url |> String.split("/") |> Enum.drop(-1) |> Enum.join("/")
     end
+  end
+
+  defp redact_identifiers(path) do
+    path |> String.split("/") |> Enum.map_join("/", &redact_segment/1)
+  end
+
+  defp redact_segment(segment) do
+    decoded = percent_decode(segment)
+
+    cond do
+      contains_ip?(decoded) -> ":ip"
+      Regex.match?(@trace_id_regex, decoded) -> ":id"
+      true -> segment
+    end
+  end
+
+  defp contains_ip?(value) do
+    [@ipv4_regex, @ipv6_regex]
+    |> Enum.flat_map(&Regex.scan(&1, value))
+    |> Enum.any?(fn [candidate] -> ip_literal?(candidate) end)
+  end
+
+  defp percent_decode(value) do
+    Regex.replace(~r/%(?:25)*([0-9a-f]{2})/i, value, fn _, hex -> <<String.to_integer(hex, 16)>> end)
   end
 
   defp sanitize_device_type(value) when is_binary(value) do

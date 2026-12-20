@@ -305,6 +305,46 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       end
     end
 
+    test "redacts IP addresses and trace or span IDs held in a path" do
+      trace_id = "0123456789abcdef0123456789abcdef"
+
+      for {path, expected} <- [
+            {"/observability/traces/#{trace_id}", "/observability/traces/:id"},
+            {"/observability/traces/#{String.upcase(trace_id)}/spans/0123456789abcdef",
+             "/observability/traces/:id/spans/:id"},
+            {"/traces/00-#{trace_id}-0123456789abcdef-01", "/traces/:id"},
+            {"/lookup/192.0.2.10", "/lookup/:ip"},
+            {"/lookup/192.0.2.10:8443/ports", "/lookup/:ip/ports"},
+            {"/lookup/192%2E0%2E2%2E10", "/lookup/:ip"},
+            {"/lookup/192%252E0%252E2%252E10", "/lookup/:ip"},
+            {"/lookup/192.0.2.0%2F24", "/lookup/:ip"},
+            {"/lookup/2001:db8::10", "/lookup/:ip"},
+            {"/lookup/2001%3Adb8%3A%3A10", "/lookup/:ip"},
+            {"/lookup/[2001:DB8:0:0:0:0:0:10]", "/lookup/:ip"},
+            {"/lookup/::ffff:192.0.2.10", "/lookup/:ip"},
+            {"/docs/edge-agent", "/docs/edge-agent"},
+            {"/docs/v1.2.3", "/docs/v1.2.3"},
+            {"/docs/oid/1.3.6.1.2.1", "/docs/oid/1.3.6.1.2.1"},
+            {"/blog/2026/12/20/feedface", "/blog/2026/12/20/feedface"},
+            {"/events/12:30:45", "/events/12:30:45"},
+            {"/docs/100%25-uptime%zz", "/docs/100%25-uptime%zz"}
+          ] do
+        rows = [%{"observed_at" => "2026-12-20T05:00:00Z", "path" => path, "initiator" => "document"}]
+
+        assert [%{"path" => ^expected}] = SessionSummary.summarize(rows)["pages"]
+      end
+    end
+
+    test "counts views of different traces in the same second separately" do
+      rows =
+        for trace_id <- [String.duplicate("0a", 16), String.duplicate("0b", 16)] do
+          %{"observed_at" => "2026-12-20T05:00:00Z", "path" => "/traces/#{trace_id}", "initiator" => "spa"}
+        end
+
+      assert %{"page_count" => 2, "pages" => [%{"path" => "/traces/:id"}, %{"path" => "/traces/:id"}]} =
+               SessionSummary.summarize(rows)
+    end
+
     test "counts paths that differ only beyond the display cap as separate views" do
       start = "2026-12-20T05:00:00Z"
       shared = "/" <> String.duplicate("a", 511)
@@ -495,13 +535,25 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       refute_received {:srql_request, _}
     end
 
-    test "terminates when a session never runs out of supplementary beacons" do
+    test "reports an error instead of a partial journey when the page budget runs out" do
       Process.put(
         :rum_session_summary_response,
         {:ok, %{"results" => [beacon(0, "/", "document")], "pagination" => %{"next_cursor" => "more"}}}
       )
 
-      assert {:ok, %{"page_count" => 1}} = fetch_session()
+      capture_log(fn -> assert {:error, :pagination_limit_exceeded} = fetch_session() end)
+    end
+
+    test "reports an error instead of a partial journey when a page has no rows list" do
+      Process.put(:rum_session_summary_response, fn
+        %{"cursor" => "next"} ->
+          {:ok, %{}}
+
+        _request ->
+          {:ok, %{"results" => [beacon(0, "/", "document")], "pagination" => %{"next_cursor" => "next"}}}
+      end)
+
+      capture_log(fn -> assert {:error, :unexpected_response} = fetch_session() end)
     end
 
     test "returns the error when a later page fails" do

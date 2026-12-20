@@ -181,13 +181,31 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
       bound_token
       |> bearer_json_conn()
       |> put_req_header("content-type", "application/vnd.api+json")
-      |> get("/api/v2/event-rules")
+      |> get("/api/v2/event-rules"),
+      bound_token |> bearer_json_conn() |> get("/api/docs/v1/admin/openapi.json"),
+      bound_token |> bearer_json_conn() |> post("/api/edge-packages/#{Ecto.UUID.generate()}/bundle", %{}),
+      bound_token |> bearer_json_conn() |> post("/api/admin/edge-packages/#{Ecto.UUID.generate()}/download", %{}),
+      bound_token |> bearer_json_conn() |> post("/api/v1/cli/auth/device", %{}),
+      bound_token |> bearer_json_conn() |> post("/api/security/csp-report", %{}),
+      bound_token |> bearer_json_conn() |> post("/api/notifications/callbacks/slack", %{}),
+      bound_token
+      |> bearer_json_conn()
+      |> put_req_header("accept", "text/html")
+      |> get("/api/notifications/actions/unknown"),
+      bound_token
+      |> bearer_json_conn()
+      |> post(
+        "/api/v1/automation/callback-grants/#{Ecto.UUID.generate()}/actions/remote_access.ssh_ca.bundle.read",
+        %{}
+      )
     ]
 
     for resp <- denied_responses do
       assert resp.status in [401, 403],
              "expected 401/403 for #{resp.method} #{resp.request_path}, got #{resp.status}"
     end
+
+    assert build_conn() |> get("/api/docs/v1/admin/openapi.json") |> json_response(200)
 
     # Coarse API tokens and user access tokens MUST be rejected by /api/v1/rum/session-summary.
     for scopes <- [["read"], ["write"], ["admin"], ["mcp"]] do
