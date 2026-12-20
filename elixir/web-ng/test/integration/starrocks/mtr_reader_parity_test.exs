@@ -1,9 +1,7 @@
 defmodule ServiceRadarWebNGWeb.DashboardLive.MtrReaderParityTest do
   @moduledoc """
-  Reader-level parity for the MTR warehouse readers: the same synthetic traces
-  and hops are seeded into a throwaway CNPG database and the StarRocks
-  warehouse, every `MtrData` reader is run against both, and the answers are
-  compared.
+  Reader-level parity for MTR and resource-context evidence. Both backends
+  use the same synthetic data and clock.
 
   This is the Elixir tier the extend-starrocks-to-all-telemetry issue asked
   for, chosen over extending the Rust harness (`//integration_tests/srql_parity`)
@@ -19,6 +17,9 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.MtrReaderParityTest do
 
   What is compared:
 
+  * Resource-context active-probe transitions for exact device UIDs. The
+    comparison uses normalized evidence from the native SRQL translation
+    on each backend. Inventory, alerts and anomaly episodes stay on CNPG.
   * `MtrData.list_traces/1`, `list_traces_paginated/1`, `trace_coverage/1`,
     `get_trace_detail/3` and `compare_windows/1` (which covers the Compare
     summary, timeline, route signatures and agent comparison), CNPG answer
@@ -37,15 +38,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.MtrReaderParityTest do
   seam) and the pending/bulk job listings (Ash reads of `AgentCommand`, not
   telemetry readers).
 
-  Runs only where both endpoints are configured: the SrqlParity workflow
-  dispatch in buildbuddy.yaml names this target with the same environment the
-  Rust harness gets. The env contract is that harness's own: the CNPG side is
-  `SRQL_PARITY_CNPG_ADMIN_URL` (a role that may CREATE/DROP DATABASE) with
-  `SRQL_PARITY_CNPG_CA_PEM` / `SRQL_PARITY_CNPG_SERVER_NAME` for TLS, and the
-  StarRocks side is `SRQL_PARITY_STARROCKS_HOST/_PORT/_USER/_PASSWORD/
-  _DATABASE` naming the fixed `srql_parity_*` warehouse database. A missing
-  variable fails the test rather than skipping it: a parity check that
-  silently skips protects nothing.
+  The SrqlParity action in `buildbuddy.yaml` defines the fixture environment
+  and passes the warehouse database to the native translator before BEAM
+  startup. The CNPG admin role must be able to create and drop a disposable
+  database. StarRocks uses a fixed `srql_parity_*` database and cleans up
+  fixture-owned objects. Missing fixture variables fail the test instead of
+  skipping it.
 
   All data here is synthetic: documentation-range addresses, private-use
   ASNs, invented agents, targets and devices, and timestamps derived from the
