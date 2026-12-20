@@ -9,7 +9,7 @@ Releases are tag-gated in `release.yml`, which builds every image with Bazel. CN
 **Goals:**
 - Every release carries searchable docs that match its version, with no network needed at runtime.
 - One search implementation serves MCP, service clients and a future in-product assistant.
-- Keyword ranking everywhere, and better recall where an embedding model is available.
+- Keyword search across installations, and better recall where an embedding model is available.
 
 **Non-goals:**
 - An in-product chat UI or LLM endpoint.
@@ -51,7 +51,7 @@ Chunks split at headings and target roughly 300-500 tokens. Long sections split 
 `docs/docs/**`, `docs/sidebars.json` and the denylist become inputs to the core-elx image, so a change to them is no longer docs-only. All three are added to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`, and the workflow `paths:` filters derived from it are regenerated. Pull requests that edit published docs then run full CI, which is the cost of shipping those docs in an image. Existing exceptions in `BUILD_INPUT_PATTERNS` still apply.
 
 The release changes in three places:
-- The core-elx image includes the bundle under `priv/docs_bundles/`. That puts it in the same Bazel image graph that `release.yml` already builds, signs and promotes, so no separate docs workflow is needed.
+- The core-elx image includes the bundle in the [loader directory](../../../docs/docs/mcp-integration.md#docs-search). That puts it in the same Bazel image graph that `release.yml` already builds, signs and promotes, so no separate docs workflow is needed.
 - `release.yml` uploads the bundle as a release asset, `docs-bundle-<version>.tar`, before publishing the draft release. It's added to the required-assets check.
 - `scripts/cut-release.sh` needs no change, because the bundle comes from the tagged commit.
 
@@ -63,28 +63,20 @@ The release changes in three places:
 
 The tables hold deployment-wide reference data in the `platform` schema, following the precedent of the provider and OUI datasets.
 
-`platform.doc_bundles` has these columns:
-- `source` (primary key).
-- `version`, `commit`, `sha256`.
-- `chunk_count` and `loaded_at`.
-
-`platform.doc_chunks` has these columns:
-- `id`, `source`, `chunk_key` (unique together with `source`).
-- `url`, `title`, `heading_path`, `body`, `content_hash`.
-- `node_id`, `parent_id`, `position`, `sidebar_placements`, `summary`.
-- `embedding vector(1024)` (nullable) and `embedding_model` (nullable).
-- `updated_at`.
+The [docs migration](../../../elixir/serviceradar_core/priv/repo/migrations/20261220090000_create_docs_search_tables.exs) defines the bundle metadata, load errors, chunks and indexes.
 
 After migrations, core runs `ServiceRadar.Docs.BundleLoader` under a transaction-scoped advisory lock. For each shipped bundle whose `sha256` differs from the stored one, it does the following in a single transaction:
 1. Upserts chunks by `(source, chunk_key)`. Changed rows keep their embedding only if `content_hash` is unchanged.
 2. Deletes keys missing from the bundle.
 3. Updates `doc_bundles`.
 
-Other replicas see the stored checksum and skip the load. A downgrade ships a different checksum, so the older docs load the same way. A failed load rolls back and leaves the previous docs searchable. It reports a health warning and does not block startup.
+Replicas that see the same checksum refresh version metadata and skip rewriting chunks. A downgrade ships a different checksum, so the older docs load the same way. A failed load rolls back and leaves the previous docs searchable. It reports a health warning and does not block startup.
 
 ### BM25 with pg_textsearch
 
 `pg_textsearch` is built from source in `cnpg_image.bzl` the same way TimescaleDB and AGE are: pinned to a release tag and checked by `check_extension_abi.py`. The [conditional migration](specs/cnpg/spec.md) creates a BM25 index on `doc_chunks.body` with the English text config. Titles get a separate BM25 index, and the two scores are combined with a fixed title weight.
+
+The migration can run before the image and preload rollout. The startup loader retries extension and index setup so upgrades can enable BM25 without another migration. See [keyword ranking](specs/docs-retrieval/spec.md#requirement-bm25-docs-search) for selection and fallback.
 
 Reasons for pg_textsearch:
 - It is PostgreSQL-licensed and reached v1.0 GA.

@@ -46,7 +46,7 @@ After migrations, core SHALL load every shipped bundle whose checksum differs fr
 - **THEN** its stored embedding is kept
 
 ### Requirement: BM25 docs search
-Docs search SHALL rank chunks with BM25 through `pg_textsearch` indexes on body and title when available. Until the [CNPG migration](../cnpg/spec.md) can create those indexes, search SHALL use `ts_rank_cd` and report a health warning.
+Docs search SHALL use BM25 when it detects preloaded `pg_textsearch` and both body and title indexes. Otherwise it SHALL use `ts_rank_cd` over the English text vectors and report a `docs-search` health warning. Both modes SHALL match any query term and rank by `body_score + 1.5 * title_score` before applying the result limit.
 
 #### Scenario: Keyword question
 - **WHEN** a client searches "configure RUM for a website"

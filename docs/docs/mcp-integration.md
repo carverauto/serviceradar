@@ -6,10 +6,9 @@ title: MCP Integration
 # Model Context Protocol (MCP)
 
 ServiceRadar exposes a [Model Context Protocol](https://modelcontextprotocol.io/)
-server from the web application using AshAi (`AshAi.Mcp.Router`). It is a
-read-only facade over the existing HTTP API: tools call the same functions as
-`POST /api/query`, `GET /api/devices`, and `GET /api/horizon/v1/intel/lookup`.
-They do not talk to CNPG or Ash behind those endpoints.
+server from the web application using AshAi (`AshAi.Mcp.Router`). Its read-only
+tools reuse the HTTP API's access checks for deployment data. The
+[docs tools](#docs-search) query the installed product documentation directly.
 
 The old Go `pkg/mcp` server is gone. This is not `hermes_mcp`. The URL is
 always `https://<host>/mcp`, never `/api/mcp`.
@@ -293,7 +292,7 @@ Use protocol revision `2025-03-26` if the client has not been updated for
 
 ## Tools (v1, read-only)
 
-| Tool | Same as |
+| Tool | Purpose or equivalent endpoint |
 | --- | --- |
 | `execute_srql` | `POST /api/query` (raw SRQL; the `query` argument is passed through, with optional `limit` and opaque `cursor`) |
 | `lookup_srql_docs` | Search grammar, cookbook, and catalog by short query (entity, operator, or task). Prefer this over dumping the catalog. |
@@ -302,9 +301,9 @@ Use protocol revision `2025-03-26` if the client has not been updated for
 | `get_device` | `GET /api/devices/:uid` (`uid` is a bound identifier, not SRQL) |
 | `horizon_intel_lookup` | `GET /api/horizon/v1/intel/lookup` (`asn`, `prefix`, and `ip` are bound identifiers, not SRQL; requires `observability.events.view`) |
 | `topology_blast_radius` | Bounded topology reasoning (`blast_radius` and `multi_hop_trace` query Dgraph; `shared_fate_spofs` and `customer_cone` call Horizon via `POST /api/horizon/v1/egress/shared-fate` and `POST /api/horizon/v1/egress/customer-cone`; requires `observability.events.view`) |
-| `search_docs` | Search the product docs shipped with this release. Returns ranked hits with `node_id`, title, heading path, published URL and text. `expand: "section"` returns each hit's whole section. Needs no SRQL permission. |
-| `docs_outline` | Table of contents for a docs source (`serviceradar-docs`) or for one page or section `node_id`, without bodies |
-| `read_doc_section` | Text of one page or section by `node_id`, with its subsections, up to 8,000 characters (`truncated` and `omitted_node_ids` say what was left out) |
+| `search_docs` | Search installed product docs by question or keyword. See [Docs search](#docs-search) for options. |
+| `docs_outline` | Pass a source or node ID as `id` to browse pages or headings without body text. |
+| `read_doc_section` | Read a page or section and its subsections by `node_id`. |
 
 For `topology_blast_radius`, `shared_fate_spofs` and `customer_cone` require a
 configured Horizon upstream that exposes the egress analysis endpoints and
@@ -350,27 +349,37 @@ expect the model to know SRQL from tool names alone.
 Example `lookup_srql_docs` queries: `devices`, `time:`, `ssh`, `stats`,
 `cpu`. The tool returns the matching sections only, not the whole catalog.
 
+For deployment data, RBAC matches the HTTP API. For example, a viewer sees
+what `GET /api/devices` would see.
+There is no SystemActor path and no `authorize?: false`.
+
 ### Docs search
 
-`search_docs`, `docs_outline` and `read_doc_section` read the published docs
-from [docs.serviceradar.cloud](https://docs.serviceradar.cloud) as they were at
-this release. Every release carries them as a docs bundle in the core-elx image
-(and as the `docs-bundle-<version>.tar` release asset), and core-elx installs
-the bundle into CNPG at startup, so no outbound request is made. Docs hold no
-tenant data, so these tools need only MCP access, not SRQL permissions.
+For installation, configuration and usage questions, MCP directs agents to
+`search_docs`. All three docs tools require MCP access (`settings.mcp.manage`)
+and work without SRQL permissions. They query public documentation stored in
+CNPG without contacting [the published site](https://docs.serviceradar.cloud).
 
-Search ranks with BM25 when the CNPG cluster loads the `pg_textsearch`
-extension (`shared_preload_libraries`), and with PostgreSQL full-text ranking
-otherwise. Without `pg_textsearch`, or when a bundle fails to load, the
-`docs-search` core health check reports a warning. A failed load leaves the
-previous docs searchable.
+1. Pass `query` (1-500 characters) and optionally `limit` (1-10, default 5)
+   to `search_docs`. Each ranked hit includes up to 2,000 characters of text
+   and a published `url` to cite. Set `expand` to `"section"` to include
+   subsections and combine overlapping hits, up to 4,000 characters per result.
+2. To browse, call `docs_outline` with `id` set to `serviceradar-docs` for
+   the sidebar or to a hit's `node_id` for the headings below it.
+3. Pass a `node_id` from either tool to `read_doc_section` for up to 8,000
+   characters. If `truncated` is true, check `omitted_node_ids` for nodes
+   that did not fit in full. You can read individual subsections separately.
 
-A typical agent flow is `search_docs`, then `read_doc_section` with a hit's
-`node_id` for the whole section, citing the returned URL. `docs_outline`
-browses the sidebar when a search misses.
+By default, core-elx loads the product docs bundled with its image from
+`/usr/share/serviceradar/docs_bundles` at startup. Set
+`SERVICERADAR_DOCS_BUNDLE_DIR` to change the directory or
+`SERVICERADAR_DOCS_BUNDLE_LOADER_ENABLED=false` to skip loading.
+The `docs-search` health check warns if the loader finds no bundles or a
+load fails. A failed update leaves the previous docs searchable.
 
-RBAC is the same as HTTP: a viewer sees what `GET /api/devices` would see.
-There is no SystemActor path and no `authorize?: false`.
+Search uses BM25 when it can detect preloaded `pg_textsearch` and both
+search indexes. Otherwise, PostgreSQL full-text ranking keeps search
+available and the health check reports a warning.
 
 ## Resources (SRQL teaching documents)
 
