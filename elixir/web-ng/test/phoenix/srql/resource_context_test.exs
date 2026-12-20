@@ -347,4 +347,47 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     refute Enum.any?(results, &Map.has_key?(&1["resource_context"], "subject"))
     refute_received {:read, _, _}
   end
+
+  test "each backend keeps the source cursor and requires fresh grants on continuation" do
+    for mode <- [nil, "starrocks"] do
+      translate = fn cursor ->
+        assert {:ok, plan} =
+                 "in:logs context:resource time:[2025-01-01T00:00:00Z,2025-01-02T00:00:00Z] limit:2"
+                 |> ServiceRadarSRQL.Native.translate(2, cursor, nil, mode)
+                 |> SRQL.decode_translation()
+
+        Map.merge(plan, %{
+          "_scope" => %Scope{permissions: MapSet.new(@permissions)},
+          "_deadline" => System.monotonic_time(:millisecond) + 2000
+        })
+      end
+
+      first = translate.(nil)
+      cursor = first["pagination"]["next_cursor"]
+      assert is_binary(cursor)
+      second = translate.(cursor)
+      refute first["read_model"]["source"] == second["read_model"]["source"]
+
+      for plan <- [first, second] do
+        pagination = plan["pagination"]
+
+        read = fn raw ->
+          assert raw["sql"] == plan["read_model"]["source"]["sql"]
+          assert raw["params"] == plan["read_model"]["source"]["params"]
+          {:ok, %{"results" => [%{}, %{}], "schema" => %{"columns" => []}, "pagination" => pagination}}
+        end
+
+        assert {:ok, %{"pagination" => ^pagination}} = ResourceContext.execute(plan, read, reader(%{}))
+      end
+
+      for permission <- ~w(devices.view observability.logs.view) do
+        revoked = put_in(second, ["_scope"], %Scope{permissions: MapSet.delete(MapSet.new(@permissions), permission)})
+
+        assert {:error, :forbidden} =
+                 ResourceContext.execute(revoked, fn _ -> flunk("read source after revocation") end, reader(%{}))
+      end
+
+      refute_received {:read, _, _}
+    end
+  end
 end
