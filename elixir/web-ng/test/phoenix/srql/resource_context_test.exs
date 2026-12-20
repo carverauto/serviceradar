@@ -350,9 +350,9 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
 
   test "each backend keeps the source cursor and requires fresh grants on continuation" do
     for mode <- [nil, "starrocks"] do
-      translate = fn cursor ->
+      translate = fn query, cursor ->
         assert {:ok, plan} =
-                 "in:logs context:resource time:[2025-01-01T00:00:00Z,2025-01-02T00:00:00Z] limit:2"
+                 query
                  |> ServiceRadarSRQL.Native.translate(2, cursor, nil, mode)
                  |> SRQL.decode_translation()
 
@@ -362,18 +362,26 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
         })
       end
 
-      first = translate.(nil)
-      cursor = first["pagination"]["next_cursor"]
-      assert is_binary(cursor)
-      second = translate.(cursor)
-      refute first["read_model"]["source"] == second["read_model"]["source"]
+      plain_query = "in:logs time:[2025-01-01T00:00:00Z,2025-01-02T00:00:00Z] limit:2"
+      context_query = "in:logs context:resource time:[2025-01-01T00:00:00Z,2025-01-02T00:00:00Z] limit:2"
 
-      for plan <- [first, second] do
-        pagination = plan["pagination"]
+      plain_first = translate.(plain_query, nil)
+      cursor = plain_first["pagination"]["next_cursor"]
+      assert is_binary(cursor)
+      plain_second = translate.(plain_query, cursor)
+      refute Map.take(plain_first, ["sql", "params"]) == Map.take(plain_second, ["sql", "params"])
+
+      first = translate.(context_query, nil)
+      second = translate.(context_query, first["pagination"]["next_cursor"])
+
+      for {plan, plain} <- [{first, plain_first}, {second, plain_second}] do
+        pagination = plain["pagination"]
+        assert plan["pagination"] == pagination
 
         read = fn raw ->
-          assert raw["sql"] == plan["read_model"]["source"]["sql"]
-          assert raw["params"] == plan["read_model"]["source"]["params"]
+          assert raw["sql"] == plain["sql"]
+          assert raw["params"] == plain["params"]
+          assert raw["pagination"] == pagination
           {:ok, %{"results" => [%{}, %{}], "schema" => %{"columns" => []}, "pagination" => pagination}}
         end
 
