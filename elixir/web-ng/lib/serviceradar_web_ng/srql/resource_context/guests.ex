@@ -228,7 +228,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
     with false <- Enum.any?(local, &offline?(hosts[&1["host_id"]])),
          {:ok, g} <- one(Enum.filter(local, &(&1["vmid"] == number))),
          :ok <- authoritative(g, checked),
-         true <- same_owner?(g, hd(group)) and g["guest_type"] == kind and Reference.device?(g["device_uid"]) do
+         true <- same_owner?(g, hd(group)) and g["guest_type"] == kind,
+         :ok <- identified(g["device_uid"]) do
       placement(g, group, hosts[g["host_id"]], guests)
     else
       flag when is_boolean(flag) -> @conflict
@@ -238,6 +239,9 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
 
   defp place({:ok, _}, gap, _, _, _), do: gap
   defp place(gap, _, _, _, _), do: gap
+
+  defp identified(nil), do: {:unresolved, "missing_reference"}
+  defp identified(uid), do: if(Reference.device?(uid), do: :ok, else: @invalid)
 
   defp placement(g, group, resident, guests) do
     uid = g["device_uid"]

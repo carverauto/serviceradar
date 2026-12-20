@@ -357,6 +357,21 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     end
   end
 
+  test "a guest without a usable device is unresolved unless its ownership or type conflicts", d do
+    for {changes, resolution, reason} <- [
+          {%{"device_uid" => nil}, "unresolved", "missing_reference"},
+          {%{"device_uid" => "sr:not-a-uuid"}, "unresolved", "invalid_reference"},
+          {%{"device_uid" => nil, "guest_type" => "container"}, "ambiguous", "conflicting_references"},
+          {%{"device_uid" => nil, "controller_id" => Ecto.UUID.generate()}, "ambiguous", "conflicting_references"}
+        ] do
+      assert [%{"resolution" => ^resolution, "reason" => ^reason, "collection_target" => %{"uid" => @target}} = context] =
+               project(%{d | guest: Map.merge(d.guest, changes)})
+
+      refute Map.has_key?(context, "subject")
+      refute Map.has_key?(context, "resident_host")
+    end
+  end
+
   test "offline hosts need a complete empty guest read with or without a device", d do
     for uid <- [nil, "sr:" <> Ecto.UUID.generate()] do
       offline = Map.merge(d.peer, %{"id" => Ecto.UUID.generate(), "status" => "offline", "device_uid" => uid})
