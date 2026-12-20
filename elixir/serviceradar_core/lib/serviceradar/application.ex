@@ -187,6 +187,9 @@ defmodule ServiceRadar.Application do
         # agent-gateway excluded via repo_enabled? false). Hosting-provider LPM
         # uses the `provider` trie (ProviderSource) — no cross-batch ETS cache.
         prefix_tags_loader_child(),
+        # Installs the docs bundles shipped in the image (core-elx only); a temporary
+        # task, so a failed load never blocks startup.
+        docs_bundle_loader_child(),
 
         # Horde registries (always started for registration support)
         registry_children(),
@@ -446,6 +449,13 @@ defmodule ServiceRadar.Application do
     if repo_enabled?() and
          Application.get_env(:serviceradar_core, :vulnerability_fleet_keeper_enabled, true) do
       ServiceRadar.VulnerabilityData.FleetKeeper
+    end
+  end
+
+  defp docs_bundle_loader_child do
+    if repo_enabled?() and
+         Application.get_env(:serviceradar_core, :docs_bundle_loader_enabled, false) do
+      ServiceRadar.Docs.BundleLoader
     end
   end
 
