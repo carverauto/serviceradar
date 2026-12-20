@@ -12,13 +12,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
 
   @moduletag :db_free
 
-  @empty_summary %{
-    "session_started_at" => nil,
-    "page_count" => 0,
-    "device_type" => nil,
-    "entry_referrer_origin" => nil,
-    "pages" => []
-  }
+  @empty_summary %{"paths" => []}
 
   defmodule FakeSRQL do
     @moduledoc false
@@ -62,48 +56,8 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
     end
   end
 
-  describe "referrer_origin/1" do
-    test "reduces http and https URLs to origin only" do
-      assert SessionSummary.referrer_origin("https://Search.Example.COM/results?q=secret#top") ==
-               "https://search.example.com"
-
-      assert SessionSummary.referrer_origin("https://user:pass@ref.example.com:443/a/b?k=v") ==
-               "https://ref.example.com"
-
-      assert SessionSummary.referrer_origin("http://ref.example.com:80/page") ==
-               "http://ref.example.com"
-
-      assert SessionSummary.referrer_origin("https://ref.example.com:8443/landing?utm=1") ==
-               "https://ref.example.com:8443"
-    end
-
-    test "returns nil for empty, relative, or non-http(s) referrers" do
-      for bad <- [nil, "", "   ", "/relative/path", "javascript:alert(1)", "data:text/html,hi", "ftp://example.com"] do
-        assert SessionSummary.referrer_origin(bad) == nil
-      end
-    end
-  end
-
-  describe "referrer_origin/1 with IP hosts" do
-    test "never returns an IPv4 or IPv6 address" do
-      for referrer <- [
-            "https://192.0.2.10/docs",
-            "http://192.0.2.10:8080/docs",
-            "https://user@192.0.2.10/",
-            "https://[2001:db8::10]/docs",
-            "http://[2001:DB8::10]:8080/docs",
-            "https://[::ffff:192.0.2.10]/"
-          ] do
-        assert SessionSummary.referrer_origin(referrer) == nil, "leaked #{referrer}"
-      end
-
-      assert SessionSummary.referrer_origin("https://192-0-2-10.example.com/") ==
-               "https://192-0-2-10.example.com"
-    end
-  end
-
   describe "summarize/1" do
-    test "deduplicates multi-beacon page views, caps dwell, preserves revisits, and scrubs forbidden fields" do
+    test "returns distinct paths in first-seen order, collapses duplicate beacons, and omits all forbidden fields" do
       t0 = "2026-12-20T05:00:00Z"
       t1 = "2026-12-20T05:00:45Z"
       t2 = "2026-12-20T06:00:45Z"
@@ -156,7 +110,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
           "device_type" => "desktop",
           "referrer" => "https://site.example.com/docs/horizon"
         },
-        # Revisit to first page 1 hour later -> dwell for /docs/edge-agent must be capped at 1800s
+        # Revisit to first page 1 hour later collapses to its first-seen position
         %{
           "observed_at" => t2,
           "path" => "/docs/horizon",
@@ -167,32 +121,18 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
 
       summary = SessionSummary.summarize(rows)
 
-      assert summary |> Map.keys() |> Enum.sort() == [
-               "device_type",
-               "entry_referrer_origin",
-               "page_count",
-               "pages",
-               "session_started_at"
-             ]
-
-      assert summary["session_started_at"] == "2026-12-20T05:00:00Z"
-      assert summary["page_count"] == 3
-      assert summary["device_type"] == "desktop"
-      assert summary["entry_referrer_origin"] == "https://search.example.com"
-
-      assert summary["pages"] == [
-               %{"path" => "/docs/horizon", "first_seen_at" => "2026-12-20T05:00:00Z", "dwell_seconds" => 45},
-               %{
-                 "path" => "/docs/edge-agent",
-                 "first_seen_at" => "2026-12-20T05:00:45Z",
-                 "dwell_seconds" => 1800
-               },
-               %{"path" => "/docs/horizon", "first_seen_at" => "2026-12-20T06:00:45Z", "dwell_seconds" => nil}
-             ]
+      assert summary == %{"paths" => ["/docs/horizon", "/docs/edge-agent"]}
+      assert Map.keys(summary) == ["paths"]
 
       encoded = Jason.encode!(summary)
 
       for forbidden <- [
+            "desktop",
+            "search.example.com",
+            "2026-12-20",
+            "dwell",
+            "device",
+            "referrer",
             "203.0.113.42",
             "Austin",
             "Example Telecom",
@@ -211,7 +151,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       end
     end
 
-    test "caps output to at most 50 distinct page views in ascending time order" do
+    test "caps output to at most 50 distinct paths in first-seen order" do
       base = ~U[2026-12-20 04:00:00Z]
 
       rows =
@@ -225,14 +165,10 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
 
       summary = SessionSummary.summarize(rows)
 
-      assert summary["page_count"] == 50
-      assert length(summary["pages"]) == 50
-      assert hd(summary["pages"])["path"] == "/page-1"
-      assert List.last(summary["pages"])["path"] == "/page-50"
-      assert List.last(summary["pages"])["dwell_seconds"] == nil
+      assert summary == %{"paths" => Enum.map(1..50, &"/page-#{&1}")}
     end
 
-    test "counts reloads of the same path as separate views and folds late beacons into their own view" do
+    test "collapses reloads and late beacons while keeping later distinct paths" do
       rows = [
         %{"observed_at" => "2026-12-20T05:00:00.250Z", "path" => "/pricing", "initiator" => "document"},
         %{"observed_at" => "2026-12-20T05:00:00.250Z", "path" => "/pricing", "initiator" => "spa_hard"},
@@ -242,11 +178,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
         %{"observed_at" => "2026-12-20T05:05:10.250Z", "path" => "/contact", "initiator" => "document"}
       ]
 
-      assert SessionSummary.summarize(rows)["pages"] == [
-               %{"path" => "/pricing", "first_seen_at" => "2026-12-20T05:00:00Z", "dwell_seconds" => 300},
-               %{"path" => "/pricing", "first_seen_at" => "2026-12-20T05:05:00Z", "dwell_seconds" => 10},
-               %{"path" => "/contact", "first_seen_at" => "2026-12-20T05:05:10Z", "dwell_seconds" => nil}
-             ]
+      assert SessionSummary.summarize(rows) == %{"paths" => ["/pricing", "/contact"]}
     end
 
     test "does not report XHR targets or an unload beacon's later path as visited pages" do
@@ -257,10 +189,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
         %{"observed_at" => "2026-12-20T05:00:20Z", "path" => "/about", "initiator" => "spa"}
       ]
 
-      assert SessionSummary.summarize(rows)["pages"] == [
-               %{"path" => "/docs", "first_seen_at" => "2026-12-20T05:00:00Z", "dwell_seconds" => 20},
-               %{"path" => "/about", "first_seen_at" => "2026-12-20T05:00:20Z", "dwell_seconds" => nil}
-             ]
+      assert SessionSummary.summarize(rows) == %{"paths" => ["/docs", "/about"]}
     end
 
     test "keeps distinct paths that share a stored start and folds their duplicate beacons" do
@@ -275,12 +204,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
         %{"observed_at" => "2026-12-20T05:00:09Z", "path" => "/pricing", "initiator" => "spa"}
       ]
 
-      assert SessionSummary.summarize(rows)["pages"] == [
-               %{"path" => "/docs", "first_seen_at" => start, "dwell_seconds" => 0},
-               %{"path" => "/about", "first_seen_at" => start, "dwell_seconds" => 0},
-               %{"path" => "/pricing", "first_seen_at" => start, "dwell_seconds" => 9},
-               %{"path" => "/pricing", "first_seen_at" => "2026-12-20T05:00:09Z", "dwell_seconds" => nil}
-             ]
+      assert SessionSummary.summarize(rows) == %{"paths" => ["/docs", "/about", "/pricing"]}
     end
 
     test "never returns a URL embedded in a path" do
@@ -301,7 +225,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
           ] do
         rows = [%{"observed_at" => "2026-12-20T05:00:00Z", "path" => path, "initiator" => "document"}]
 
-        assert [%{"path" => ^expected}] = SessionSummary.summarize(rows)["pages"]
+        assert %{"paths" => [^expected]} = SessionSummary.summarize(rows)
       end
     end
 
@@ -331,53 +255,36 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
           ] do
         rows = [%{"observed_at" => "2026-12-20T05:00:00Z", "path" => path, "initiator" => "document"}]
 
-        assert [%{"path" => ^expected}] = SessionSummary.summarize(rows)["pages"]
+        assert %{"paths" => [^expected]} = SessionSummary.summarize(rows)
       end
     end
 
-    test "counts views of different traces in the same second separately" do
-      rows =
+    test "collapses paths that redact or truncate to the same displayed path" do
+      start = "2026-12-20T05:00:00Z"
+      shared = "/" <> String.duplicate("a", 511)
+
+      trace_rows =
         for trace_id <- [String.duplicate("0a", 16), String.duplicate("0b", 16)] do
-          %{"observed_at" => "2026-12-20T05:00:00Z", "path" => "/traces/#{trace_id}", "initiator" => "spa"}
+          %{"observed_at" => start, "path" => "/traces/#{trace_id}", "initiator" => "spa"}
         end
 
-      assert %{"page_count" => 2, "pages" => [%{"path" => "/traces/:id"}, %{"path" => "/traces/:id"}]} =
-               SessionSummary.summarize(rows)
-    end
+      assert SessionSummary.summarize(trace_rows) == %{"paths" => ["/traces/:id"]}
 
-    test "counts views of different embedded URLs in the same second separately" do
-      start = "2026-12-20T05:00:00Z"
-
-      rows =
+      redirect_rows =
         for host <- ["a.example.com", "b.example.com"] do
           %{"observed_at" => start, "path" => "/redirect/https://#{host}/docs", "initiator" => "spa"}
         end
 
-      summary =
-        SessionSummary.summarize(
-          rows ++ [%{"observed_at" => "2026-12-20T05:00:09Z", "path" => "/docs", "initiator" => "spa"}]
-        )
+      assert SessionSummary.summarize(
+               redirect_rows ++ [%{"observed_at" => "2026-12-20T05:00:09Z", "path" => "/docs", "initiator" => "spa"}]
+             ) == %{"paths" => ["/redirect", "/docs"]}
 
-      assert summary["page_count"] == 3
-
-      assert summary["pages"] == [
-               %{"path" => "/redirect", "first_seen_at" => start, "dwell_seconds" => 0},
-               %{"path" => "/redirect", "first_seen_at" => start, "dwell_seconds" => 9},
-               %{"path" => "/docs", "first_seen_at" => "2026-12-20T05:00:09Z", "dwell_seconds" => nil}
-             ]
-    end
-
-    test "counts paths that differ only beyond the display cap as separate views" do
-      start = "2026-12-20T05:00:00Z"
-      shared = "/" <> String.duplicate("a", 511)
-
-      rows =
+      long_rows =
         for suffix <- ["/first", "/second"] do
           %{"observed_at" => start, "path" => shared <> suffix, "initiator" => "spa"}
         end
 
-      assert %{"page_count" => 2, "pages" => [%{"path" => ^shared}, %{"path" => ^shared}]} =
-               SessionSummary.summarize(rows)
+      assert SessionSummary.summarize(long_rows) == %{"paths" => [shared]}
     end
 
     test "orders views within the same second by their sub-second start" do
@@ -403,51 +310,8 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
             }
           ])
 
-        assert Enum.map(summary["pages"], & &1["path"]) == ["/z", "/a"]
-        assert summary["entry_referrer_origin"] == "https://search.example.com"
-        assert summary["device_type"] == "desktop"
-        assert summary["session_started_at"] == "2026-12-20T10:00:00Z"
+        assert summary == %{"paths" => ["/z", "/a"]}
       end
-    end
-
-    test "reports only coarse device categories" do
-      for {reported, expected} <- [
-            {"desktop", "desktop"},
-            {" Mobile ", "mobile"},
-            {"TABLET", "tablet"},
-            {"tv", "tv"},
-            {"console", "console"},
-            {"bot", "bot"},
-            {"4g", nil},
-            {"3g", nil},
-            {"slow-2g", nil},
-            {"wifi", nil},
-            {"https://site.example.com/?token=secret", nil},
-            {"", nil},
-            {nil, nil}
-          ] do
-        summary =
-          SessionSummary.summarize([
-            %{"observed_at" => "2026-12-20T05:00:00Z", "path" => "/", "device_type" => reported}
-          ])
-
-        assert summary["page_count"] == 1
-        assert summary["device_type"] == expected, "unexpected category for #{inspect(reported)}"
-      end
-    end
-
-    test "does not borrow a later page's internal referrer when entry view had no referrer" do
-      rows = [
-        %{"observed_at" => "2026-12-20T05:00:00Z", "path" => "/", "referrer" => ""},
-        %{
-          "observed_at" => "2026-12-20T05:00:20Z",
-          "path" => "/pricing",
-          "referrer" => "https://site.example.com/"
-        }
-      ]
-
-      summary = SessionSummary.summarize(rows)
-      assert summary["entry_referrer_origin"] == nil
     end
   end
 
@@ -502,8 +366,12 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       :ok
     end
 
-    test "reads past pages of supplementary beacons to reach later page views" do
-      first = [beacon(0, "/page-0", "document") | for(i <- 1..249, do: beacon(i, "/page-0", "interaction"))]
+    test "reads past pages of supplementary beacons and repeated paths to reach later distinct paths" do
+      first =
+        [beacon(0, "/page-0", "document")] ++
+          for(i <- 1..60, do: beacon(i, "/page-0", "document")) ++
+          for(i <- 61..249, do: beacon(i, "/page-0", "interaction"))
+
       second = for i <- 1..10, do: beacon(300 + i, "/page-#{i}", "document")
 
       Process.put(:rum_session_summary_response, fn
@@ -512,10 +380,10 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       end)
 
       assert {:ok, summary} = fetch_session()
-      assert Enum.map(summary["pages"], & &1["path"]) == for(i <- 0..10, do: "/page-#{i}")
+      assert summary == %{"paths" => for(i <- 0..10, do: "/page-#{i}")}
     end
 
-    test "stops reading once a later beacon closes the 50th page view" do
+    test "stops reading once a later beacon closes the 50th distinct path" do
       rows = for(i <- 1..50, do: beacon(i, "/page-#{i}", "document")) ++ [beacon(51, "/page-50", "interaction")]
 
       Process.put(
@@ -523,7 +391,8 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
         {:ok, %{"results" => rows, "pagination" => %{"next_cursor" => "more"}}}
       )
 
-      assert {:ok, %{"page_count" => 50}} = fetch_session()
+      assert {:ok, %{"paths" => paths}} = fetch_session()
+      assert length(paths) == 50
       assert_received {:srql_request, _}
       refute_received {:srql_request, _}
     end
@@ -538,7 +407,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       end)
 
       assert {:ok, summary} = fetch_session()
-      assert Enum.map(summary["pages"], & &1["path"]) == for(i <- 1..50, do: "/page-#{i}")
+      assert summary == %{"paths" => for(i <- 1..50, do: "/page-#{i}")}
       assert_received {:srql_request, _}
       assert_received {:srql_request, %{"cursor" => "next"}}
       refute_received {:srql_request, _}
