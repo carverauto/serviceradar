@@ -190,6 +190,40 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     refute_received {:query, _, _}
   end
 
+  test "only unmapped, metadata and top-level condition keys select a guest", d do
+    unkeyed = Map.put(@event, "unmapped", %{})
+
+    for event <- [@event, put_in(unkeyed, ["metadata", "condition_key"], @key), Map.put(unkeyed, "condition_key", @key)] do
+      assert [%{"resolution" => "resolved", "subject" => %{"uid" => @guest}}] = project(d, [event])
+    end
+  end
+
+  test "nested condition keys never select a guest or its collector but still conflict", d do
+    nested = fn event, key ->
+      group = %{"device" => @target, "condition_key" => key}
+
+      [
+        Map.put(event, "device", %{"uid" => @target, "condition_key" => key}),
+        Map.put(event, "observables", %{"device_uid" => @target, "condition_key" => key}),
+        put_in(event, ["unmapped", "group_values"], group),
+        put_in(event, ["metadata", "serviceradar"], %{"diagnostics" => %{"group_values" => group}}),
+        put_in(event, ["metadata", "service_radar", "condition_key"], key)
+      ]
+    end
+
+    only = nested.(Map.put(@event, "unmapped", %{}), @key)
+    conflicts = nested.(@event, "proxmox:guest_disk:#{@target}:qemu:74")
+
+    for {events, reason} <- [{only, "invalid_reference"}, {conflicts, "conflicting_references"}],
+        context <- project(d, events) do
+      assert context["reason"] == reason
+      refute Map.has_key?(context, "subject")
+      refute Map.has_key?(context, "collection_target")
+    end
+
+    refute_received {:query, _, _}
+  end
+
   test "ownership, freshness, uniqueness and completeness precede subject binding", d do
     for {changes, reason} <- [
           {%{host: %{d.host | "observed_at" => at(301)}}, "expired_identity"},

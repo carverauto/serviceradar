@@ -31,7 +31,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
   end
 
   def extract("events", row) do
-    service = object(document(row["metadata"])["service_radar"])
+    metadata = document(row["metadata"])
+    service = object(metadata["service_radar"])
 
     row
     |> typed([
@@ -41,7 +42,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
       {"observables", @device_keys}
     ])
     |> then(&[{row, ~w(device_uid device_id)} | &1])
-    |> scan(service)
+    |> scan(service, [row, metadata, document(row["unmapped"])])
   end
 
   def extract("alerts", row) do
@@ -64,7 +65,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
 
   defp typed(row, specs), do: Enum.map(specs, fn {field, keys} -> {document(row[field]), keys} end)
 
-  defp scan(specs, service \\ nil) do
+  defp scan(specs, service \\ nil, sources \\ []) do
     {refs, maps} =
       for {doc, keys} <- specs, key <- keys, reduce: {[], []} do
         {refs, maps} ->
@@ -76,7 +77,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
 
     if is_map(service) and Enum.any?(documents, &narrower?/1) do
       producer = object(service["signal_schema"])["producer_id"]
-      guest(Enum.uniq(Enum.reject([service["source_type"], producer], &is_nil/1)), documents, refs)
+      guest(Enum.uniq(Enum.reject([service["source_type"], producer], &is_nil/1)), sources, documents, refs)
     else
       direct(refs, documents)
     end
@@ -101,10 +102,11 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
 
   def device?(value), do: is_binary(value) and Regex.match?(@device, value)
 
-  defp guest(["proxmox-inventory"], documents, refs) do
+  defp guest(["proxmox-inventory"], sources, documents, refs) do
     keys = values(documents, "condition_key")
 
     with [key] when is_binary(key) <- keys,
+         [^key] <- values(sources, "condition_key"),
          ["proxmox", metric, "sr", id, type, number]
          when metric in ~w(guest_memory guest_disk guest_cpu) and type in ~w(qemu lxc) <- String.split(key, ":", parts: 7),
          target = "sr:" <> id,
@@ -123,7 +125,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
     end
   end
 
-  defp guest(_, _, _), do: {:unresolved, "unsupported_reference"}
+  defp guest(_, _, _, _), do: {:unresolved, "unsupported_reference"}
   defp values(docs, key), do: for(doc <- docs, Map.has_key?(doc, key), uniq: true, do: doc[key])
 
   defp narrower?(doc) do
