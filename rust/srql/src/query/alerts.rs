@@ -334,6 +334,15 @@ fn apply_ordering<'a>(mut query: AlertsQuery<'a>, order: &[OrderClause]) -> Aler
         query = query.order(col_triggered_at.desc());
     }
 
+    if let [first, second] = order
+        && matches!(first.field.as_str(), "triggered_at" | "timestamp")
+        && matches!(first.direction, OrderDirection::Desc)
+        && second.field == "id"
+        && matches!(second.direction, OrderDirection::Desc)
+    {
+        query = query.then_order_by(col_id.desc());
+    }
+
     query
 }
 
