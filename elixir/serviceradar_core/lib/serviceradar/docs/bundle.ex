@@ -83,7 +83,8 @@ defmodule ServiceRadar.Docs.Bundle do
          "chunk_count" => count
        })
        when (is_binary(version) or is_nil(version)) and (is_binary(commit) or is_nil(commit)) and
-              is_binary(sha256) and is_integer(count) and count >= 0 do
+              is_binary(sha256) and
+              is_integer(count) and count >= 0 do
     {:ok,
      %{
        source: source,
@@ -166,8 +167,7 @@ defmodule ServiceRadar.Docs.Bundle do
   defp valid_field?("sidebar_placements", %{"sidebar_placements" => placements}),
     do: is_list(placements) and Enum.all?(placements, &placement?/1)
 
-  defp valid_field?("summary", %{"summary" => summary}),
-    do: is_binary(summary) or is_nil(summary)
+  defp valid_field?("summary", %{"summary" => summary}), do: is_binary(summary) or is_nil(summary)
 
   defp valid_field?("summary", chunk), do: not page?(chunk)
   defp valid_field?(_field, _chunk), do: false
