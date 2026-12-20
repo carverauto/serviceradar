@@ -260,24 +260,32 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       "filters" => filters
     }
 
-    if Map.get(state, "context") == "resource" and mode == :row do
+    if Map.get(state, "context") == "resource" and resource_context_supported?(normalized) do
       {put_resource_context(normalized, Catalog.resource_builder(config.id)), stripped}
     else
       {normalized, stripped}
     end
   end
 
-  defp put_resource_context(%{"sort_field" => sort, "filters" => filters} = state, %{sorts: sorts, filters: fields}) do
-    if sort in sorts and Enum.all?(filters, &(&1["field"] in fields)) do
-      ops = Catalog.resource_filter_ops()
-      filters = Enum.map(filters, &if(&1["op"] in ops, do: &1, else: %{&1 | "op" => hd(ops)}))
-      Map.merge(state, %{"context" => "resource", "filters" => filters})
-    else
-      state
+  @doc """
+  Whether the builder can show this row state under `context:resource`:
+  the source supports it and every filter is one the context builder edits.
+  """
+  def resource_context_supported?(%{"entity" => entity, "filters" => filters} = state) do
+    case Catalog.resource_builder(entity) do
+      %{filters: fields} -> mode(state) == :row and Enum.all?(filters, &(&1["field"] in fields))
+      nil -> false
     end
   end
 
-  defp put_resource_context(state, nil), do: state
+  def resource_context_supported?(_), do: false
+
+  defp put_resource_context(%{"sort_field" => sort, "filters" => filters} = state, %{sorts: sorts}) do
+    ops = Catalog.resource_filter_ops()
+    filters = Enum.map(filters, &if(&1["op"] in ops, do: &1, else: %{&1 | "op" => hd(ops)}))
+    sort = if sort in sorts, do: %{}, else: %{"sort_field" => hd(sorts), "sort_dir" => "desc"}
+    state |> Map.merge(sort) |> Map.merge(%{"context" => "resource", "filters" => filters})
+  end
 
   defp maybe_add_context(tokens, %{"context" => "resource"}, entity, :row) do
     if Catalog.resource_source?(entity), do: tokens ++ ["context:resource"], else: tokens
@@ -742,7 +750,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   end
 
   defp escape_value(value) do
-    if String.match?(value, ~r/\s/) do
+    if String.match?(value, ~r/[\s"'`()\[\]\\]/) do
       escaped = value |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"")
       "\"#{escaped}\""
     else

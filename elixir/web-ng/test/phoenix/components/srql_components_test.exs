@@ -92,18 +92,35 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert Builder.build(stale) =~ " severity:%4% "
     assert source_sql.(Builder.build(stale)) =~ ~r/ilike/i
 
-    unsupported = Builder.update(state, %{"filters" => [%{"field" => "severity_number", "op" => "equals", "value" => "4"}]})
-    assert Builder.build(unsupported) =~ "severity_number:4"
-    refute Builder.build(unsupported) =~ "context:"
+    assert {:error, _} = Builder.parse("in:logs context:resource sort:timestamp:asc limit:5 message:%can't%")
+    quoted = Builder.update(state, %{"filters" => [%{"field" => "message", "op" => "contains", "value" => "can't"}]})
+    assert {:ok, json} = Native.translate(Builder.build(quoted), nil, nil, nil, "legacy")
+    translated = Jason.decode!(json)
+    assert translated["pagination"]["limit"] == 5
+    assert translated["read_model"]["source"]["sql"] =~ ~r/ilike/i
+    assert translated["read_model"]["source"]["sql"] =~ ~r/order by[^)]*timestamp/i
+    assert Jason.encode!(translated["read_model"]["source"]["params"]) =~ "%can't%"
+    assert {:ok, ^quoted} = Builder.parse(Builder.build(quoted))
 
     assert {:ok, events} = Builder.parse("in:events context:resource sort:time:asc limit:5")
-    refute Builder.build(Builder.update(events, %{"entity" => "logs"})) =~ "context:"
+    logs = Builder.update(events, %{"entity" => "logs"})
+    assert logs["sort_field"] == "timestamp"
+    assert source_sql.(Builder.build(logs)) =~ ~r/order by[^)]*timestamp/i
     assert {:ok, alerts} = Builder.parse("in:alerts context:resource sort:title:asc limit:5")
-    refute Builder.build(Builder.update(alerts, %{"entity" => "events"})) =~ "context:"
+    assert %{"context" => "resource", "sort_field" => "time"} = Builder.update(alerts, %{"entity" => "events"})
+    refute Builder.build(Builder.update(alerts, %{"entity" => "devices"})) =~ "context:"
 
     html = render_component(&SRQLComponents.srql_query_builder/1, builder: state, current_scope: nil)
     assert html =~ ~s(value="service_name")
     refute html =~ ~s(value="body")
+
+    scope = %{permissions: MapSet.new(~w(devices.view observability.logs.view))}
+    assert {:ok, plain} = Builder.parse("in:logs severity_number:4 sort:timestamp:desc limit:5")
+    html = render_component(&SRQLComponents.srql_query_builder/1, builder: plain, current_scope: scope)
+    assert html =~ "need the query editor for context:resource"
+    requested = Builder.update(plain, %{"context" => "resource"})
+    assert requested["filters"] == plain["filters"]
+    refute Map.has_key?(requested, "context")
   end
 
   test "literal audit search offers only the operators it can emit" do

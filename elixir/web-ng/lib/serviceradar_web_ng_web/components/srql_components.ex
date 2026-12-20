@@ -1365,7 +1365,14 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
 
                 <div :if={@context_option} class="flex items-center gap-3 pt-2">
                   <.query_builder_pill label="Context">
-                    <.ui_inline_select name="builder[context]" disabled={not @supported}>
+                    <.ui_inline_select
+                      name="builder[context]"
+                      disabled={
+                        not @supported or
+                          (@builder["context"] != "resource" and
+                             not Builder.resource_context_supported?(@builder))
+                      }
+                    >
                       <option value="" selected={@builder["context"] != "resource"}>
                         Source only
                       </option>
@@ -1374,9 +1381,21 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                       </option>
                     </.ui_inline_select>
                   </.query_builder_pill>
-                  <span class="text-xs text-sr-muted">JSON rows only · up to {@context_option[
-                    "max_limit"
-                  ]} per page</span>
+                  <span
+                    :if={
+                      @builder["context"] == "resource" or
+                        Builder.resource_context_supported?(@builder)
+                    }
+                    class="text-xs text-sr-muted"
+                  >
+                    JSON rows only · up to {@context_option["max_limit"]} per page
+                  </span>
+                  <span :if={
+                    @builder["context"] != "resource" and
+                      not Builder.resource_context_supported?(@builder)
+                  } class="text-xs text-sr-muted">
+                    These filters need the query editor for context:resource
+                  </span>
                 </div>
 
                 <div class="flex items-center gap-4 pt-2">

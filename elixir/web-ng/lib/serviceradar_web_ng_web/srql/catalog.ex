@@ -2886,7 +2886,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   def entities, do: @entities
 
-  @context_sources ~w(logs events alerts)
   @context_option %{
     "token" => "context:resource",
     "output" => "json",
@@ -2901,6 +2900,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "events" => %{sorts: ~w(time), filters: ~w(message severity status trace_id)},
     "alerts" => %{sorts: ~w(timestamp severity status title), filters: ~w(title severity status device_uid)}
   }
+  @context_sources Map.keys(@resource_builder)
 
   def resource_source?(id), do: id in @context_sources
 
