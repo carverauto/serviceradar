@@ -92,6 +92,12 @@ defmodule ServiceRadar.Docs.BundleLoader do
     last_error_at = NULL
   """
 
+  @refresh_bundle_sql """
+  UPDATE platform.doc_bundles
+  SET version = $2, commit = $3, last_error = NULL, last_error_at = NULL
+  WHERE source = $1
+  """
+
   @record_failure_sql """
   INSERT INTO platform.doc_bundles (source, last_error, last_error_at)
   VALUES ($1, $2, now())
@@ -174,7 +180,7 @@ defmodule ServiceRadar.Docs.BundleLoader do
       %{rows: [[sha256]]} when sha256 == manifest.sha256 ->
         # Same docs. Refresh the metadata (a new release with unchanged docs) and
         # clear any error a failed attempt at a different bundle left behind.
-        upsert_bundle!(manifest)
+        Repo.query!(@refresh_bundle_sql, [manifest.source, manifest.version, manifest.commit])
         :unchanged
 
       _missing_or_different ->
@@ -183,19 +189,17 @@ defmodule ServiceRadar.Docs.BundleLoader do
         |> Enum.each(&Repo.query!(@upsert_chunks_sql, [manifest.source, &1]))
 
         Repo.query!(@delete_missing_sql, [manifest.source, Enum.map(chunks, & &1["chunk_key"])])
-        upsert_bundle!(manifest)
+
+        Repo.query!(@upsert_bundle_sql, [
+          manifest.source,
+          manifest.version,
+          manifest.commit,
+          manifest.sha256,
+          manifest.chunk_count
+        ])
+
         :loaded
     end
-  end
-
-  defp upsert_bundle!(manifest) do
-    Repo.query!(@upsert_bundle_sql, [
-      manifest.source,
-      manifest.version,
-      manifest.commit,
-      manifest.sha256,
-      manifest.chunk_count
-    ])
   end
 
   defp fail(source, message) do
@@ -252,8 +256,7 @@ defmodule ServiceRadar.Docs.BundleLoader do
     record_health.(@health_check, warnings == [], metadata, refresh_metadata: true)
   end
 
-  @doc false
-  def warnings(report) do
+  defp warnings(report) do
     failed = Enum.map(report.failed, &"bundle #{&1.bundle} failed to load: #{&1.error}")
 
     empty =
@@ -270,7 +273,4 @@ defmodule ServiceRadar.Docs.BundleLoader do
 
     failed ++ empty ++ ranking
   end
-
-  @doc "The core health check id this loader reports under."
-  def health_check, do: @health_check
 end

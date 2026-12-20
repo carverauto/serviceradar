@@ -25,7 +25,6 @@ defmodule ServiceRadar.Docs do
   @max_query_chars 500
   @max_limit 10
   @default_limit 5
-  @max_node_id_chars 2_048
   @section_read_chars 8_000
 
   @type invalid :: {:invalid_argument, atom(), String.t()}
@@ -193,11 +192,10 @@ defmodule ServiceRadar.Docs do
   defp validate_expand(_expand), do: invalid(:expand, "must be section")
 
   defp validate_node_id(id) when is_binary(id) do
-    trimmed = String.trim(id)
-
-    if trimmed != "" and String.length(trimmed) <= @max_node_id_chars,
-      do: {:ok, trimmed},
-      else: invalid(:node_id, "must be 1 to #{@max_node_id_chars} characters")
+    case String.trim(id) do
+      "" -> invalid(:node_id, "must not be empty")
+      trimmed -> {:ok, trimmed}
+    end
   end
 
   defp validate_node_id(_id), do: invalid(:node_id, "must be a string")

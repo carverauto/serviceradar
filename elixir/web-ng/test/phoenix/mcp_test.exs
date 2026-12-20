@@ -400,16 +400,30 @@ defmodule ServiceRadarWebNGWeb.McpTest do
       end
     end
 
-    test "search_docs calls are audited", %{client: client, secret: secret} do
+    test "search_docs audits the caller and an argument digest, never the question",
+         %{client: client, secret: secret, owner: owner} do
       call_tool!(client, secret, "search_docs", %{"query" => "gorillabeacon"})
+      call_tool!(client, secret, "search_docs", %{"query" => "gorillabeacon"})
+      call_tool!(client, secret, "search_docs", %{"query" => "gorillabeacon snippet"})
+
+      rejected = String.duplicate("gorillabeacon ", 40)
+      post(authed(client, secret), "/mcp", tool_call("search_docs", %{"query" => rejected}))
       Events.flush()
 
-      assert SecurityEvent
-             |> Ash.read!(actor: SystemActor.system(:mcp_test), authorize?: false)
-             |> Enum.any?(fn event ->
-               event.kind == :mcp_tool_called and event.details["tool"] == "search_docs" and
-                 event.details["query"] == "gorillabeacon"
-             end)
+      events =
+        SecurityEvent
+        |> Ash.read!(actor: SystemActor.system(:mcp_test), authorize?: false)
+        |> Enum.filter(&(&1.details["tool"] == "search_docs" and to_string(&1.actor_id) == to_string(owner.id)))
+
+      assert %{mcp_tool_called: 3, mcp_tool_denied: 1} = Enum.frequencies_by(events, & &1.kind)
+
+      digests = Enum.map(events, & &1.details["argument_digest"])
+      assert Enum.all?(digests, &(is_binary(&1) and &1 != ""))
+      assert digests |> Enum.uniq() |> length() == 3
+
+      for event <- events do
+        refute inspect(event.details, limit: :infinity, printable_limit: :infinity) =~ "gorillabeacon"
+      end
     end
 
     test "search_docs calls count against the mcp bucket", %{client: client, secret: secret, owner: owner} do

@@ -357,6 +357,22 @@ defmodule ServiceRadar.DocsSearchIntegrationTest do
       assert omitted == ["#{url}#two", "#{url}#three"]
     end
 
+    test "opens a hit whose published URL is longer than 2,048 characters", %{tmp_dir: tmp_dir} do
+      source = unique_source()
+      url = "https://docs.example.test/#{source}/docs/" <> String.duplicate("long-", 420)
+
+      path =
+        write_bundle!(tmp_dir, source, [page(url, "Long URL", body: "ibisword")],
+          file: "long.tar"
+        )
+
+      assert {:ok, ^source, :loaded} = BundleLoader.load(path)
+
+      assert {:ok, [%{node_id: node_id}]} = Docs.search("ibisword")
+      assert {:ok, %{node_id: ^url, text: "ibisword"}} = Docs.read_section(node_id)
+      assert {:ok, %{node_id: ^url}} = Docs.outline(node_id)
+    end
+
     test "reports unknown nodes" do
       assert {:error, :not_found} = Docs.read_section("https://docs.example.test/missing#nothing")
     end
@@ -365,10 +381,19 @@ defmodule ServiceRadar.DocsSearchIntegrationTest do
   describe "BundleLoader.load/1" do
     test "skips a bundle whose checksum is already stored and updates its version",
          %{source: source, chunks: chunks, tmp_dir: tmp_dir, snmp: snmp} do
+      Repo.query!(
+        "UPDATE platform.doc_bundles SET loaded_at = '2026-01-02T03:04:05Z' WHERE source = $1",
+        [source]
+      )
+
       path = write_bundle!(tmp_dir, source, chunks, version: "1.0.1", file: "again.tar")
 
       assert {:ok, ^source, :unchanged} = BundleLoader.load(path)
-      assert %{version: "1.0.1"} = Enum.find(Docs.health().bundles, &(&1.source == source))
+
+      assert %{version: "1.0.1", chunk_count: 6, loaded_at: loaded_at} =
+               Enum.find(Docs.health().bundles, &(&1.source == source))
+
+      assert DateTime.truncate(loaded_at, :second) == ~U[2026-01-02 03:04:05Z]
       assert {:ok, %{node_id: ^snmp}} = Docs.read_section(snmp)
     end
 

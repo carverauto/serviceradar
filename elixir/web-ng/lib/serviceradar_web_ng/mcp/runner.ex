@@ -60,7 +60,7 @@ defmodule ServiceRadarWebNG.Mcp.Runner do
   def search_docs(input, context) do
     args = input.arguments
 
-    run_tool(context, :search_docs, args, [query: args.query], fn ->
+    run_tool(context, :search_docs, args, [], fn ->
       case ServiceRadar.Docs.search(args.query, limit: args[:limit], expand: args[:expand]) do
         {:ok, hits} -> {:ok, %{"results" => hits, "count" => length(hits)}, length(hits)}
         {:error, reason} -> {:error, docs_error(reason)}
