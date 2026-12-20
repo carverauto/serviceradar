@@ -40,6 +40,19 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
     end)
   end
 
+  @spec query_key?(String.t(), String.t()) :: boolean()
+  def query_key?(query, key) when is_binary(query) and is_binary(key) do
+    query
+    |> String.trim()
+    |> tokenize_query()
+    |> Enum.any?(fn token ->
+      case String.split(token, ":", parts: 2) do
+        [token_key, _value] -> token_key |> String.trim() |> String.downcase() == key
+        _ -> false
+      end
+    end)
+  end
+
   # Keep this boundary logic aligned with rust/srql/src/parser/tokens.rs.
   # Authorization and backend routing must inspect the same token stream as
   # the compiler, including quoted values and bracketed lists with spaces.
