@@ -6,6 +6,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
+  @resource_context_edit_notice "Resource context accepts one plain value per listed field (letters, digits, spaces, _ . / @ -). Edit this query in the text editor."
+
   def init(socket, entity, opts \\ []) when is_binary(entity) do
     default_limit = Keyword.get(opts, :default_limit, 100)
     builder_available = Keyword.get(opts, :builder_available, true)
@@ -292,13 +294,18 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
           _ -> %{}
         end
 
-      {builder, stripped} =
-        Builder.update_meta(Map.get(srql, :builder, %{}), builder_params)
+      previous = Map.get(srql, :builder, %{})
+      {builder, stripped} = Builder.update_meta(previous, builder_params)
+
+      {builder, notice} =
+        if Builder.drops_resource_context?(previous, builder, builder_params),
+          do: {previous, @resource_context_edit_notice},
+          else: {builder, mode_strip_notice(stripped, Builder.mode(builder))}
 
       updated =
         srql
         |> Map.put(:builder, builder)
-        |> Map.put(:builder_mode_notice, mode_strip_notice(stripped, Builder.mode(builder)))
+        |> Map.put(:builder_mode_notice, notice)
 
       updated =
         if updated[:builder_supported] and updated[:builder_sync] do

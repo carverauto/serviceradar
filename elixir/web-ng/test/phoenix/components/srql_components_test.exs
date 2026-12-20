@@ -3,8 +3,10 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
 
   import Phoenix.LiveViewTest
 
+  alias Phoenix.LiveView.Socket
   alias ServiceRadarSRQL.Native
   alias ServiceRadarWebNGWeb.SRQL.Builder
+  alias ServiceRadarWebNGWeb.SRQL.Page
   alias ServiceRadarWebNGWeb.SRQLComponents
 
   @moduletag :db_free
@@ -32,7 +34,7 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
   end
 
   test "unsupported projections stay in the text editor" do
-    for suffix <- ~w[context:resource fields:id stats:count() mode:stream bucket:1m in:logs time:last_13h] do
+    for suffix <- ~w[context:resource fields:id stats:count() mode:stream bucket:1m agg:avg rollup_stats:severity in:logs time:last_13h] do
       assert {:error, _} = Builder.parse("in:events context:resource sort:time:desc limit:5 " <> suffix)
     end
 
@@ -106,13 +108,6 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert Jason.decode!(plain_json)["sql"] =~ ~r/ilike/i
     assert {:error, _} = Builder.parse("in:logs context:resource sort:timestamp:asc limit:5 message:%can't%")
 
-    for value <- ["100%", "can't", "(disk)"] do
-      literal = Builder.update(state, %{"filters" => [%{"field" => "message", "op" => "equals", "value" => value}]})
-      refute Map.has_key?(literal, "context")
-
-      assert render_component(&SRQLComponents.srql_query_builder/1, builder: literal, current_scope: logs_scope) =~
-               "need the query editor for context:resource"
-    end
 
     assert {:ok, ascending} = Builder.parse("in:alerts sort:triggered_at:asc limit:5")
     enabled = Builder.update(ascending, %{"context" => "resource"})
@@ -141,6 +136,42 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     requested = Builder.update(plain, %{"context" => "resource"})
     assert requested["filters"] == plain["filters"]
     refute Map.has_key?(requested, "context")
+  end
+
+  test "builder edits that resource context cannot represent leave the projected draft intact" do
+    change = fn socket, filters, context ->
+      Page.handle_event(socket, "srql_builder_change", %{"builder" => %{"context" => context, "filters" => filters}}, [])
+    end
+
+    socket =
+      %Socket{}
+      |> Page.init("logs", default_limit: 20)
+      |> change.(%{"0" => %{"field" => "message", "op" => "contains", "value" => "disk"}}, "resource")
+
+    projected = socket.assigns.srql
+    assert projected.draft =~ "context:resource"
+    assert projected.draft =~ "message:%disk%"
+    assert projected.builder_mode_notice == nil
+
+    for filters <- [
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => "100%"}},
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => "can't"}},
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => "disk,full"}},
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => ">4"}},
+          %{
+            "0" => %{"field" => "message", "op" => "equals", "value" => "disk"},
+            "1" => %{"field" => "message", "op" => "equals", "value" => "full"}
+          }
+        ] do
+      rejected = change.(socket, filters, "resource").assigns.srql
+      assert rejected.draft == projected.draft
+      assert rejected.builder == projected.builder
+      assert rejected.builder_mode_notice =~ "Edit this query in the text editor"
+    end
+
+    source_only = change.(socket, %{"0" => %{"field" => "message", "op" => "equals", "value" => "100%"}}, "").assigns.srql
+    refute source_only.draft =~ "context:"
+    assert source_only.draft =~ "message:100%"
   end
 
   test "literal audit search offers only the operators it can emit" do

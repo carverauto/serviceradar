@@ -291,8 +291,11 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   def resource_context_supported?(%{"entity" => entity, "filters" => filters} = state) do
     case Catalog.resource_builder(entity) do
       %{filters: fields, sorts: sorts} ->
+        set = Enum.reject(filters, &(String.trim(&1["value"]) == ""))
+
         mode(state) == :row and state["sort_field"] in sorts and
-          Enum.all?(filters, &(&1["field"] in fields and not String.match?(&1["value"], ~r/[%'"`()\[\]\\]/)))
+          Enum.all?(filters, &(&1["field"] in fields and String.match?(&1["value"], ~r/^[A-Za-z0-9 _.\/@-]*$/))) and
+          Enum.uniq_by(set, & &1["field"]) == set
 
       nil ->
         false
@@ -300,6 +303,16 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   end
 
   def resource_context_supported?(_), do: false
+
+  @doc """
+  Whether `next` would lose a resource context the user kept selected on the
+  same source. Such an edit is not representable and is rejected whole.
+  """
+  def drops_resource_context?(%{"context" => "resource", "entity" => entity}, %{"entity" => entity} = next, params) do
+    next["context"] != "resource" and Map.get(stringify_map(params), "context", "resource") == "resource"
+  end
+
+  def drops_resource_context?(_previous, _next, _params), do: false
 
   defp put_resource_context(%{"filters" => filters} = state) do
     ops = Catalog.resource_filter_ops()
@@ -332,8 +345,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   defp resource_tokens(token, tokens) when token in ["context:resource", ~s(context:"resource")] do
     with {["in:" <> source], rest} <- Enum.split_with(tokens, &(token_key(&1) == "in")),
          entity = Map.get(%{"activity" => "events", "alert" => "alerts"}, source, source),
-         true <- Catalog.resource_source?(entity),
-         false <- Enum.any?(rest, &(token_key(&1) in ~w(bucket agg value_field series stats rollup_stats fields mode))) do
+         true <- Catalog.resource_source?(entity) do
       {:ok, "resource", ["in:#{entity}" | rest]}
     else
       _ -> {:error, :invalid_context}
