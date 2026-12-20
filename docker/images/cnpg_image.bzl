@@ -376,6 +376,116 @@ tar -C "$${INSTALL_PREFIX}" -cf "$${OUT_TAR}" .
 """,
     )
 
+    # pg_textsearch: BM25 indexes for docs search (OpenSpec add-docs-retrieval). A plain
+    # PGXS C extension with no library dependencies beyond PostgreSQL, built exactly like
+    # AGE (same sysroot rules, same ABI check). It refuses to load unless it is listed in
+    # shared_preload_libraries, so a cluster only uses it once its preload list names it.
+    # Adding it to that list on an image without this layer stops Postgres from starting.
+    native.genrule(
+        name = "pg_textsearch_extension_layer",
+        srcs = [
+            ":cnpg_postgresql_18_rootfs_tar",
+            "@postgresql_server_dev_18_deb//file",
+            "@debian_libpq_dev_amd64_deb//file",
+            "@debian_gcc_15_base_amd64_deb//file",
+            "@debian_libgcc_s1_amd64_deb//file",
+            "@debian_libc6_amd64_deb//file",
+            "@debian_libc6_dev_amd64_deb//file",
+            "@debian_linux_libc_dev_amd64_deb//file",
+            "@debian_libssl_dev_amd64_deb//file",
+            "//database/pg_textsearch:source_tree",
+            "//docker/images:pg_config_wrapper.sh",
+        ],
+        outs = ["pg_textsearch_extension_layer.tar"],
+        # Linux-only for the same reason as the AGE layer: it runs Linux ELF binaries out
+        # of an extracted Debian rootfs.
+        target_compatible_with = ["@platforms//os:linux"],
+        tools = [
+            "//docker/images:check_extension_abi.py",
+            "//docker/images:extract_rootfs.py",
+            "//docker/images:overlay_deb_packages.py",
+            "//docker/images:pg_config_rewrite.py",
+        ],
+        cmd = """
+set -euo pipefail
+REPO_ROOT="$$(pwd)"
+OUT_DIR="$$(pwd)/$(@D)"
+OUT_TAR="$$(pwd)/$@"
+ROOT_DIR="$${OUT_DIR}/rootfs_pg_textsearch"
+python3 "$(location //docker/images:extract_rootfs.py)" "$(location :cnpg_postgresql_18_rootfs_tar)" "$${ROOT_DIR}"
+BASE_CODENAME="$$(sed -n 's/^VERSION_CODENAME=//p' "$${ROOT_DIR}/etc/os-release" 2>/dev/null || true)"
+if [[ "$${BASE_CODENAME}" != "bookworm" ]]; then
+  echo "CNPG base is Debian '$${BASE_CODENAME:-unknown}', expected bookworm (see the AGE layer)." >&2
+  exit 1
+fi
+python3 "$(location //docker/images:overlay_deb_packages.py)" "$${ROOT_DIR}" \\
+  "$(location @postgresql_server_dev_18_deb//file)" \\
+  "$(location @debian_libpq_dev_amd64_deb//file)" \\
+  "$(location @debian_gcc_15_base_amd64_deb//file)" \\
+  "$(location @debian_libgcc_s1_amd64_deb//file)" \\
+  "$(location @debian_libc6_amd64_deb//file)" \\
+  "$(location @debian_libc6_dev_amd64_deb//file)" \\
+  "$(location @debian_linux_libc_dev_amd64_deb//file)" \\
+  "$(location @debian_libssl_dev_amd64_deb//file)"
+sed \\
+  -e 's|^CLANG = .*|CLANG = clang|' \\
+  -e 's|^with_llvm[[:space:]]*=.*|with_llvm = no|' \\
+  "$${ROOT_DIR}/usr/lib/postgresql/18/lib/pgxs/src/Makefile.global" \\
+  > "$${ROOT_DIR}/usr/lib/postgresql/18/lib/pgxs/src/Makefile.global.new"
+mv "$${ROOT_DIR}/usr/lib/postgresql/18/lib/pgxs/src/Makefile.global.new" \\
+   "$${ROOT_DIR}/usr/lib/postgresql/18/lib/pgxs/src/Makefile.global"
+
+SRC_TREE="$$(pwd)/$(execpath //database/pg_textsearch:source_tree)"
+if [[ -d "$${OUT_DIR}/pg_textsearch" ]]; then
+  chmod -R u+w "$${OUT_DIR}/pg_textsearch"
+  rm -rf "$${OUT_DIR}/pg_textsearch"
+fi
+mkdir -p "$${OUT_DIR}/pg_textsearch"
+cp -R "$${SRC_TREE}/." "$${OUT_DIR}/pg_textsearch"
+chmod -R u+w "$${OUT_DIR}/pg_textsearch"
+
+cp "$${REPO_ROOT}/$(location //docker/images:pg_config_wrapper.sh)" "$${OUT_DIR}/pg_config_wrapper_pgts.sh"
+chmod +x "$${OUT_DIR}/pg_config_wrapper_pgts.sh"
+cp "$${REPO_ROOT}/$(location //docker/images:pg_config_rewrite.py)" "$${OUT_DIR}/pg_config_rewrite.py"
+cp "$${REPO_ROOT}/$(location //docker/images:check_extension_abi.py)" "$${OUT_DIR}/check_extension_abi.py"
+
+export CNPG_ROOT="$${ROOT_DIR}"
+export CNPG_REAL_PG_CONFIG="$${ROOT_DIR}/usr/lib/postgresql/18/bin/pg_config"
+export PATH="$${ROOT_DIR}/usr/lib/postgresql/18/bin:$${ROOT_DIR}/usr/bin:/usr/bin:/bin:$${PATH:-}"
+cd "$${OUT_DIR}/pg_textsearch"
+# COPT reaches both CFLAGS and LDFLAGS under PGXS; see the module docstring.
+SYSROOT_FLAG="--sysroot=$${ROOT_DIR}"
+make PG_CONFIG="$${OUT_DIR}/pg_config_wrapper_pgts.sh" COPT="$${SYSROOT_FLAG}" -j4
+mkdir -p "$${OUT_DIR}/install_pgts"
+make PG_CONFIG="$${OUT_DIR}/pg_config_wrapper_pgts.sh" COPT="$${SYSROOT_FLAG}" DESTDIR="$${OUT_DIR}/install_pgts" install
+INSTALL_PREFIX="$${OUT_DIR}/install_pgts$${CNPG_ROOT}"
+if [[ ! -d "$${INSTALL_PREFIX}" ]]; then
+  echo "pg_textsearch install prefix $${INSTALL_PREFIX} not found" >&2
+  exit 1
+fi
+# The layer must carry the library, the control file and the install script for the
+# control file's default_version, or CREATE EXTENSION fails at runtime.
+EXT_DIR="$${INSTALL_PREFIX}/usr/share/postgresql/18/extension"
+DEFAULT_VERSION="$$(awk -F"'" '/^default_version/ {print $$2}' "$${EXT_DIR}/pg_textsearch.control")"
+for required in \\
+  "$${INSTALL_PREFIX}/usr/lib/postgresql/18/lib/pg_textsearch.so" \\
+  "$${EXT_DIR}/pg_textsearch.control" \\
+  "$${EXT_DIR}/pg_textsearch--$${DEFAULT_VERSION}.sql"; do
+  if [[ -z "$${DEFAULT_VERSION}" || ! -s "$${required}" ]]; then
+    echo "pg_textsearch layer is missing $${required} (default_version '$${DEFAULT_VERSION}')" >&2
+    exit 1
+  fi
+done
+echo "Checking pg_textsearch glibc floor against the runtime base:"
+python3 "$${OUT_DIR}/check_extension_abi.py" \\
+  --sysroot "$${ROOT_DIR}" \\
+  "$${INSTALL_PREFIX}/usr/lib/postgresql/18/lib"
+find "$${INSTALL_PREFIX}" -exec touch -h -t 200001010000.00 {} + 2>/dev/null || \\
+  find "$${INSTALL_PREFIX}" -exec touch -t 200001010000.00 {} +
+tar -C "$${INSTALL_PREFIX}" -cf "$${OUT_TAR}" .
+""",
+    )
+
     native.genrule(
         name = "postgis_extension_layer",
         srcs = [
@@ -463,6 +573,7 @@ tar -C "$${ROOT_DIR}" -cf "$${OUT_TAR}" .
             ":glibc_runtime_layer",
             ":timescaledb_extension_layer",
             ":age_extension_layer",
+            ":pg_textsearch_extension_layer",
             ":postgis_extension_layer",
         ],
         labels = {
