@@ -68,14 +68,16 @@ tuple.
    ```
 
    Only a matching `pending` generation with all encrypted identity fields can
-   transition to `ready`. The next agent configuration poll can then receive
+   transition to `ready`. Confirm that `direct_access_status` is `:ready` and
+   `direct_access_error` is `nil`. The next agent configuration poll can then receive
    the add-on-scoped mTLS material.
 
 ## Rotation and revocation
 
-Issuing again advances the generation, revokes the predecessor through the
-gateway, and returns the new assignment to `pending`. Regenerate and reinstall
-the leaf bundle before marking the new generation ready.
+To rotate the identity, repeat steps 2 through 5. Use the generation returned
+by the new issuance and reinstall the updated leaf bundle before marking it
+ready. Even a failed reissue can clear the old identity and trigger a
+revocation request.
 
 To disable direct access, switch the assignment back to gateway relay or
 revoke the identity:
@@ -91,8 +93,12 @@ kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx -- \
   |> IO.inspect()'
 ```
 
-After revocation, regenerate and reinstall the EdgeSite bundle so the old
-certificate-CN authorization is removed from the leaf as well.
+For this command, confirm that `direct_access_status` is `:revoked` and
+`direct_access_expires_at` is `nil`. The `direct_access_error` field records
+the supplied reason, `"direct output disabled"`. Gateway revocation is
+best effort. Check the core logs for revocation warnings after rotation or
+revocation. After disabling direct access, regenerate and reinstall the
+EdgeSite bundle to remove the old certificate-CN authorization from the leaf.
 
 The leaf's upstream account credentials remain a leaf-to-platform concern;
 they are not delivered to the base agent or to the OTLP add-on.
