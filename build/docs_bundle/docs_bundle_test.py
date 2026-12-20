@@ -222,11 +222,23 @@ class DocsBundleTest(unittest.TestCase):
 
     def test_summary_prefers_description_then_first_paragraph(self) -> None:
         self.tree.page("described.md", "---\ndescription: The short version.\n---\n# D\n\nLong lead.\n")
-        self.tree.page("plain.md", "# P\n\n```bash\necho skip\n```\n\nFirst real paragraph\nwraps here.\n\nSecond.\n")
+        self.tree.page(
+            "plain.md",
+            "# P\n\n```bash\necho skip\n```\n\nFirst real paragraph\nwraps here.\n\nSecond.\n\n## Section\n\nSection text.\n",
+        )
         pages = self.pages()
         self.assertEqual(pages[f"{BASE}/docs/described"][0]["summary"], "The short version.")
         self.assertEqual(pages[f"{BASE}/docs/plain"][0]["summary"], "First real paragraph wraps here.")
-        self.assertTrue(all(c["summary"] is None for c in pages[f"{BASE}/docs/plain"][1:]))
+        sections = {c["url"]: c["summary"] for c in pages[f"{BASE}/docs/plain"] if c["parent_id"]}
+        self.assertEqual(sections, {f"{BASE}/docs/plain#section": None})
+
+    def test_long_summaries_are_kept_in_full(self) -> None:
+        text = " ".join(f"word{n}" for n in range(200)) + " end."
+        self.tree.page("described.md", f"---\ndescription: {text}\n---\n# D\n\nLead.\n")
+        self.tree.page("plain.md", f"# P\n\n{text}\n\nSecond.\n")
+        pages = self.pages()
+        self.assertEqual(pages[f"{BASE}/docs/described"][0]["summary"], text)
+        self.assertEqual(pages[f"{BASE}/docs/plain"][0]["summary"], text)
 
     def test_page_in_two_sidebar_places_yields_one_set_of_chunks(self) -> None:
         self.tree.page("quick.md", "# Quick\n\nStart.\n\n## Step\n\nGo.\n")

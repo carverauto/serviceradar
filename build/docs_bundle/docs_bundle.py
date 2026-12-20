@@ -46,7 +46,6 @@ ROUTE_BASE = "/docs"
 # characters, so a segment stays under that and is rarely truncated.
 TARGET_SEGMENT_CHARS = 1600
 MAX_SEGMENT_CHARS = 1900
-SUMMARY_MAX_CHARS = 300
 
 PAGE_SUFFIXES = (".md", ".mdx")
 
@@ -325,14 +324,6 @@ def first_paragraph(lines: list[str]) -> str:
     return " ".join(paragraph)
 
 
-def truncate_words(text: str, limit: int) -> str:
-    text = " ".join(text.split())
-    if len(text) <= limit:
-        return text
-    cut = text[:limit].rsplit(" ", 1)[0]
-    return cut.rstrip(",;:") + "…"
-
-
 # --------------------------------------------------------------------------------------
 # Segmenting
 
@@ -529,7 +520,7 @@ def build_chunks(config: BuildConfig) -> list[dict[str, object]]:
         doc_id, page_url = resolve_url(relative, front)
         page_title, sections = parse_sections(body, front.get("title"))
         page_title = page_title or doc_id
-        summary = truncate_words(_page_summary(front, sections), SUMMARY_MAX_CHARS)
+        summary = _page_summary(front, sections)
         placements = [p.as_json() for p in placements_by_id.get(doc_id, [])]
 
         page_chunks = _page_chunks(page_url, page_title, summary, sections, placements)
