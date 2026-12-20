@@ -2383,3 +2383,128 @@ fn provider_rejects_ambiguous_or_unbounded_queries() {
     ast_over_limit.limit = Some(10);
     assert!(translate_request(&test_config(), ast_over_limit).is_err());
 }
+
+#[test]
+fn resource_context_preserves_source_pages_and_binds() {
+    let config = test_config();
+    for (source, canonical, mode) in [
+        ("activity", "events", None),
+        ("alert", "alerts", None),
+        ("logs", "logs", None),
+        ("events", "events", Some("starrocks")),
+        ("logs", "logs", Some("starrocks_raw")),
+    ] {
+        let base = format!("in:{source} time:[2025-02-10T04:00:00Z,2025-02-10T04:30:00Z]");
+        let mut cursor = None;
+        for page in 0..2 {
+            let translate = |suffix: &str| {
+                let mut req = request_for(&format!("{base} {suffix}"));
+                req.mode = mode.map(str::to_owned);
+                req.cursor = cursor.clone();
+                translate_request(&config, req).unwrap()
+            };
+            let plain = translate("limit:20");
+            let projected = translate("limit:120 CONTEXT:\"Resource\"");
+            assert!(plain.read_model.is_none() && !plain.sql.is_empty());
+            assert!(projected.sql.is_empty() && projected.params.is_empty());
+            assert_eq!(
+                projected.read_model.unwrap(),
+                serde_json::json!({
+                    "kind":"resource_context", "version":1, "entity":canonical,
+                    "source":{"sql":plain.sql, "params":plain.params}
+                })
+            );
+            assert_eq!(projected.pagination.limit, Some(20));
+            assert_eq!(
+                projected.pagination.next_cursor,
+                plain.pagination.next_cursor
+            );
+            assert_eq!(
+                projected.pagination.prev_cursor,
+                plain.pagination.prev_cursor
+            );
+            assert_eq!(projected.pagination.prev_cursor.is_some(), page == 1);
+            cursor = Some(projected.pagination.next_cursor.unwrap());
+        }
+    }
+}
+
+#[test]
+fn resource_context_respects_smaller_limits_and_requires_scoped_execution() {
+    let mut config = test_config();
+    config.default_limit = 8;
+    let mut req = request_for("context:resource in:events");
+    let ast = parser::parse(&req.query).unwrap();
+    assert!(build_query_plan(&config, &req, ast).is_err());
+    for (limit, expected) in [(None, 8), (Some(3), 3), (Some(100), 20)] {
+        req.limit = limit;
+        assert_eq!(
+            translate_request(&config, req.clone())
+                .unwrap()
+                .pagination
+                .limit,
+            Some(expected)
+        );
+    }
+    config.max_limit = 4;
+    assert_eq!(
+        translate_request(&config, req).unwrap().pagination.limit,
+        Some(4)
+    );
+}
+
+#[test]
+fn resource_context_rejects_ambiguous_and_non_row_requests() {
+    let literal = parser::parse(r#"in:logs body:"context:resource""#).unwrap();
+    assert!(literal.context.is_none());
+    assert_eq!(
+        literal.filters[0].value.as_scalar().unwrap(),
+        "context:resource"
+    );
+    for query in [
+        "in:logs context:resource context:resource",
+        "in:events context:unknown",
+        "in:alerts context:(resource)",
+        "in:devices context:resource",
+        "in:logs in:events context:resource",
+        "in:events context:resource stats:count()",
+        "in:logs bucket:1m context:resource",
+        "in:alerts context:resource rollup_stats:severity",
+        "in:logs context:resource fields:id",
+        "in:events mode:stream context:resource",
+    ] {
+        assert!(parser::parse(query).is_err(), "{query}");
+    }
+}
+
+#[test]
+fn resource_context_originating_alerts_use_bounded_uuid_binds() {
+    let config = test_config();
+    let ids: Vec<_> = (1..=21)
+        .map(uuid::Uuid::from_u128)
+        .map(|id| id.to_string())
+        .collect();
+    let translate = |values: &str| {
+        translate_request(
+            &config,
+            request_for(&format!("in:alerts status:open event_id:({values})")),
+        )
+    };
+    for n in [1, 2, 20] {
+        let response = translate(&ids[..n].join(",")).unwrap();
+        let bound: Vec<_> = response
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                BindParam::Uuid(value) => Some(value.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bound, ids[..n]);
+        assert_eq!(response.sql.matches(" OR ").count(), n - 1);
+        assert!(!response.sql.contains(&ids[0]));
+    }
+    assert!(translate(&ids.join(",")).is_err());
+    assert!(translate(&format!("{},invalid", ids[0])).is_err());
+    assert!(translate("").is_err());
+}

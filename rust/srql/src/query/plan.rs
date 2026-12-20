@@ -13,6 +13,13 @@ pub(crate) fn build_query_plan(
     request: &QueryRequest,
     ast: QueryAst,
 ) -> Result<QueryPlan> {
+    // Only the scoped translator can consume a projection. Direct execution
+    // must never satisfy it with an ordinary source page.
+    if ast.context.is_some() {
+        return Err(ServiceError::InvalidRequest(
+            "resource context requires a scoped JSON executor".into(),
+        ));
+    }
     let requested_limit = request.limit.or(ast.limit);
     if ast.other {
         validate_other_rollup_request(&ast, requested_limit, request.cursor.as_deref())?;

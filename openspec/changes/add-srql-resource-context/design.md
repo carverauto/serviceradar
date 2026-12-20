@@ -195,3 +195,65 @@ Synthetic acceptance checks compare a peer-host result and a same-number
 collision through detail views and execute_srql. Verify source-only views
 under restricted access, then withdraw capability discovery and exercise
 rollback. No consumer may silently substitute the collection device.
+
+## Version 1 wire details
+
+The internal translator returns a read model with kind `resource_context`,
+version 1, canonical entity and a nested `source` containing SQL and typed
+binds. Only server translation can supply this plan. Top-level SQL and binds
+are empty. Pagination is the source pagination. Reject unknown versions.
+The public row instead contains the following context fields.
+
+Use RFC 3339 UTC with a Z suffix and up to nine fractional digits. Preserve
+native precision in comparisons and serialization. Always include version,
+resolution, source_at and checked_at. For successful bindings include basis
+(`direct_device`, `host_guest` or `cluster_guest`), identity_observed_at and
+subject with kind and uid. The peer example above illustrates cluster_guest.
+A host_guest binding uses a standalone host. Optional runtime and available
+values use runtime_observed_at and observed_at respectively. Omit an unknown
+value and its timestamp together.
+
+For failed bindings include one reason from the table. Never include raw
+reader errors or candidate identities. Determine completeness before
+uniqueness, then validate freshness before returning a binding.
+
+| Resolution | Stable reason values |
+| --- | --- |
+| unresolved | missing_reference, unsupported_reference, invalid_reference, no_match |
+| ambiguous | conflicting_references, multiple_matches, shared_identity |
+| stale | expired_identity |
+| incomplete | truncated_inventory, inventory_unavailable, deadline, byte_limit |
+
+For each authorized evidence family, items have entity, id, time and
+relationship. Transition items additionally carry previous_state, state
+and conflict. Use coverage complete with no reasons, partial with reasons
+from window_clipped, item_limit, candidate_limit, conflict or byte_limit,
+or unavailable with missing_time, future_time, reader_error, deadline or
+read_limit. Use a `reasons` array. Omit unavailable bounds when no window
+exists. Originating links use the same item and coverage conventions without
+a subject window. Never derive negative evidence from omitted families.
+
+These synthetic examples omit optional evidence families.
+
+```json
+[
+  {
+    "version": 1, "resolution": "resolved", "basis": "direct_device",
+    "source_at": "2025-02-10T04:00:00.123456Z", "checked_at": "2025-02-10T04:01:00Z",
+    "identity_observed_at": "2025-02-10T04:00:57Z",
+    "subject": {"kind": "device", "uid": "sr:dae13b8c-7a8a-4e23-a63b-b8129ce67015"}
+  },
+  {
+    "version": 1, "resolution": "ambiguous", "reason": "multiple_matches",
+    "source_at": "2025-02-10T04:00:03Z", "checked_at": "2025-02-10T04:01:00Z",
+    "source_links": {"alerts": {"coverage": "complete", "items": [
+      {"entity": "alerts", "id": "0130ef9a-6125-4681-b77d-1424531197db",
+       "time": "2025-02-10T04:00:03Z", "relationship": "originating_event"}
+    ]}}
+  },
+  {
+    "version": 1, "resolution": "unresolved", "reason": "unsupported_reference",
+    "source_at": null, "checked_at": "2025-02-10T04:01:00Z"
+  }
+]
+```

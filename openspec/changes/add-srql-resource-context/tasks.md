@@ -1,7 +1,7 @@
 ## 1. Contract and planning
 
-- [ ] 1.1 Define versioned JSON fields, stable gap reasons, evidence provenance, time precision and bounded examples. Cover direct, peer, ambiguous and unsupported references with invented fixtures.
-- [ ] 1.2 Extend the existing Rust parser, plan and translation metadata. Validate shapes, aliases, quoting, duplicate tokens, limits, cursors and unsupported executors. Preserve plain queries.
+- [x] 1.1 Define versioned JSON fields, stable gap reasons, evidence provenance, time precision and bounded examples. Cover direct, peer, ambiguous and unsupported references with invented fixtures.
+- [x] 1.2 Extend the existing Rust parser, plan and translation metadata. Validate shapes, aliases, quoting, duplicate tokens, limits, cursors and unsupported executors. Preserve plain queries.
 
 ## 2. Resolution and evidence
 
