@@ -13,6 +13,14 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
     assert Readers.entity_for_query("in:devices labels:[synthetic in:logs] limit:1") == "devices"
   end
 
+  test "query_key? matches top-level keys case-insensitively and ignores quoted literals" do
+    assert Readers.query_key?("in:dashboards context:resource", "context")
+    assert Readers.query_key?("in:dashboards Context:Resource", "context")
+    refute Readers.query_key?(~s(in:dashboards title:"ZZC context:resource"), "context")
+    refute Readers.query_key?("in:dashboards labels:[ZZC context:resource]", "context")
+    refute Readers.query_key?("in:dashboards ZZC context", "context")
+  end
+
   test "a quoted in: decodes a backslash escape and an unquoted one keeps it" do
     assert Readers.entity_for_query(~S(in:"dev\ices" limit:1)) == "devices"
     assert Readers.entity_for_query(~S(in:dev\ices limit:1)) == ~S(dev\ices)

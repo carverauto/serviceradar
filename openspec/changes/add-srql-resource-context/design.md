@@ -47,6 +47,7 @@ supply this object. The example is synthetic and abbreviated.
     "kind": "vm",
     "uid": "sr:df26799a-f119-4f07-a422-6651eff12880",
     "runtime": "running",
+    "runtime_observed_at": "2025-02-10T04:01:30Z",
     "available": true,
     "observed_at": "2025-02-10T04:01:38Z"
   },

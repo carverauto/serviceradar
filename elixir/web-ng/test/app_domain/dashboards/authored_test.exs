@@ -574,27 +574,6 @@ defmodule ServiceRadarWebNG.Dashboards.AuthoredTest do
     assert Enum.any?(rows, &(&1["id"] == dashboard.id and &1["status"] == "active"))
   end
 
-  test "dashboard SRQL discovery refuses a context modifier before reading", %{scope: scope} do
-    marker = "ZZC-#{System.unique_integer([:positive])}"
-    title = "#{marker} context:resource"
-
-    assert {:ok, dashboard} =
-             Dashboards.create_authored_dashboard(scope, %{title: title, description: "Synthetic"})
-
-    for query <- [
-          "in:dashboards context:resource title:%#{marker}%",
-          "in:dashboards title:%#{marker}% Context:Resource"
-        ] do
-      assert {:error, "context:resource requires a logs, events or alerts row query"} =
-               ServiceRadarWebNG.SRQL.query(query, %{scope: scope})
-    end
-
-    assert {:ok, %{"results" => rows}} =
-             ServiceRadarWebNG.SRQL.query(~s(in:dashboards title:"#{title}" limit:20), %{scope: scope})
-
-    assert Enum.any?(rows, &(&1["id"] == dashboard.id))
-  end
-
   test "sharing requires edit access to the target dashboard", %{dashboard: dashboard} do
     actor = admin_user_fixture()
     recipient = admin_user_fixture()
