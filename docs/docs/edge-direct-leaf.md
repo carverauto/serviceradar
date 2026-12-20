@@ -21,7 +21,9 @@ below are for Kubernetes. With Docker Compose, replace
 
 Each command prints the assignment ID, direct-access status, generation,
 expiry, and last error, or the error tuple if the call fails. It never prints
-certificate or key material.
+certificate or key material. A printed map does not by itself mean the call
+succeeded: check the fields as described in each step, and stop on an error
+tuple.
 
 ## Lifecycle
 
@@ -40,9 +42,11 @@ certificate or key material.
      |> IO.inspect()'
    ```
 
-   The certificate is valid for 30 days by default. For a different lifetime,
-   call `issue("<assignment-uuid>", validity_days: <days>)`. Note the printed
-   `direct_access_generation`; step 5 needs it.
+   Issuance succeeded only if `direct_access_expires_at` is populated and
+   `direct_access_error` is `"leaf_authorization_pending"`. If the expiry is
+   `nil` or the error shows any other reason, no identity was issued: stop and
+   fix the reported cause before continuing. The certificate is valid for 30
+   days. Note the printed `direct_access_generation`; step 5 needs it.
 
 3. Download a fresh bundle from the EdgeSite admin page. The generated
    `nats-leaf.conf` contains the assignment certificate identity and its exact
