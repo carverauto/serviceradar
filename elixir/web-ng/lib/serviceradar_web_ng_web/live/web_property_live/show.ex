@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
   """
   use ServiceRadarWebNGWeb, :live_view
 
+  import ServiceRadarWebNGWeb.Components.OAuthClientComponents
   import ServiceRadarWebNGWeb.UIComponents
 
   alias ServiceRadar.Identity.OAuthClient
@@ -956,7 +957,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
           </.ui_panel>
 
           <%!-- RUM Session Summary OAuth Clients --%>
-          <.ui_panel id="website-rum-session-clients-panel">
+          <.ui_panel :if={@can_manage} id="website-rum-session-clients-panel">
             <:header>
               <div>
                 <span class="text-sm font-semibold text-sr-ink">
@@ -1033,8 +1034,9 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                         id="copy-revealed-rum-client-secret"
                         variant="ghost"
                         size="xs"
-                        phx-click="copy_value"
-                        phx-value-value={@revealed_rum_client.secret}
+                        phx-click={
+                          JS.dispatch("phx:clipboard", detail: %{text: @revealed_rum_client.secret})
+                        }
                       >
                         Copy
                       </.ui_button>
@@ -1094,9 +1096,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                         v{client.secret_version || 1}
                       </td>
                       <td class="whitespace-nowrap text-xs">
-                        <.ui_badge variant={rum_client_status_variant(client)} size="xs">
-                          {rum_client_status_label(client)}
-                        </.ui_badge>
+                        <.oauth_client_status_badge client={client} size="xs" />
                       </td>
                       <td class="whitespace-nowrap font-mono text-xs text-sr-muted">
                         <%= if client.last_used_at do %>
@@ -1115,7 +1115,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                       </td>
                       <td class="whitespace-nowrap text-right">
                         <div
-                          :if={@can_manage && is_nil(client.revoked_at)}
+                          :if={is_nil(client.revoked_at)}
                           class="flex items-center justify-end gap-1.5"
                         >
                           <.ui_button
@@ -1145,7 +1145,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                 </table>
               </div>
 
-              <div :if={@can_manage} class="border-t border-sr-line pt-4">
+              <div class="border-t border-sr-line pt-4">
                 <div
                   :if={@rum_client_error}
                   id="rum-client-form-error"
@@ -1442,24 +1442,6 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     <script src=#{Jason.encode!(script_url)} async crossorigin="anonymous"></script>
     """)
   end
-
-  defp rum_client_status_variant(%{revoked_at: revoked_at}) when not is_nil(revoked_at), do: "error"
-  defp rum_client_status_variant(%{enabled: false}), do: "ghost"
-
-  defp rum_client_status_variant(%{expires_at: %DateTime{} = expires_at}) do
-    if DateTime.before?(expires_at, DateTime.utc_now()), do: "warning", else: "success"
-  end
-
-  defp rum_client_status_variant(_), do: "success"
-
-  defp rum_client_status_label(%{revoked_at: revoked_at}) when not is_nil(revoked_at), do: "Revoked"
-  defp rum_client_status_label(%{enabled: false}), do: "Disabled"
-
-  defp rum_client_status_label(%{expires_at: %DateTime{} = expires_at}) do
-    if DateTime.before?(expires_at, DateTime.utc_now()), do: "Expired", else: "Active"
-  end
-
-  defp rum_client_status_label(_), do: "Active"
 
   defp user_timezone(%{user: %{timezone: timezone}}) when is_binary(timezone) and timezone != "", do: timezone
 

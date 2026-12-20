@@ -189,12 +189,12 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentialsTest do
       assert text == to_string(client.id)
     end
 
-    test "copy_value pushes the clipboard event with the secret", %{conn: conn} do
+    test "copy_value pushes the clipboard event with the value", %{conn: conn} do
       {:ok, lv, _html} = live(conn, ~p"/settings/api-credentials")
 
-      render_click(lv, "copy_value", %{"value" => "super-secret-value"})
+      render_click(lv, "copy_value", %{"value" => "copied-value"})
 
-      assert_push_event(lv, "clipboard", %{text: "super-secret-value"})
+      assert_push_event(lv, "clipboard", %{text: "copied-value"})
     end
   end
 

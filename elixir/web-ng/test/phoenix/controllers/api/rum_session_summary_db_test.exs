@@ -4,15 +4,23 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
 
   import ExUnit.CaptureLog
 
+  alias Ash.Error.Forbidden
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.OAuthClient.Credentials
   alias ServiceRadar.Inventory.WebProperty
   alias ServiceRadar.Repo
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Auth.Guardian
-  alias ServiceRadarWebNG.Rum.SessionSummary
 
   @moduletag :web_ng_shared_fixture_db
+
+  @empty_summary %{
+    "session_started_at" => nil,
+    "page_count" => 0,
+    "device_type" => nil,
+    "entry_referrer_origin" => nil,
+    "pages" => []
+  }
 
   setup do
     RateLimiter.clear(:oauth_client_credentials, "127.0.0.1")
@@ -136,7 +144,7 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
           |> post("/api/v1/rum/session-summary", %{"session_id" => session_b})
           |> json_response(200)
 
-        assert other_summary == SessionSummary.empty_summary()
+        assert other_summary == @empty_summary
       end)
 
     refute String.contains?(log, session_a)
@@ -270,7 +278,7 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
         ])
     }
 
-    assert {:error, %Ash.Error.Forbidden{}} =
+    assert {:error, %Forbidden{}} =
              Credentials.create_web_property_client(wp.id, admin.id,
                name: "Unauthorized Bound #{unique}",
                actor: limited_actor
@@ -292,20 +300,30 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
 
     token = exchange_bound_client_token!(client.id, secret)
 
+    stored_session = "#{Ecto.UUID.generate()}-s9x1cc"
+    sentinel = "00000000-0000-0000-0000-000000000000-0"
+    seen_at = DateTime.shift(DateTime.utc_now(), minute: -5)
+
+    for session_id <- [stored_session, sentinel] do
+      insert_rum_beacon!(wp, session_id, seen_at, %{beacon_id: "b-#{session_id}", path: "/stored"})
+    end
+
     unknown_resp =
       token
       |> bearer_json_conn()
       |> post("/api/v1/rum/session-summary", %{"session_id" => "#{Ecto.UUID.generate()}-z9y8x7"})
 
     assert unknown_resp.status == 200
-    assert Jason.decode!(unknown_resp.resp_body) == SessionSummary.empty_summary()
+    assert Jason.decode!(unknown_resp.resp_body) == @empty_summary
 
     for malformed <- [
           "bad-session",
           "",
           nil,
           12_345,
-          "#{Ecto.UUID.generate()}-abc host:other.example.com"
+          "#{Ecto.UUID.generate()}-abc host:other.example.com",
+          stored_session <> "\n",
+          sentinel
         ] do
       resp =
         token
@@ -315,6 +333,105 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
       assert resp.status == 200
       assert resp.resp_body == unknown_resp.resp_body
     end
+  end
+
+  test "connection types the collector stores as device_type are not reported as a device" do
+    sys = system_actor()
+    operator = operator_user_fixture()
+    unique = System.unique_integer([:positive])
+
+    {:ok, wp} = create_web_property("Device #{unique}", "https://device-#{unique}.example.com", sys)
+
+    {:ok, client, secret} =
+      Credentials.create_web_property_client(wp.id, operator.id, name: "Device #{unique}", actor: sys)
+
+    token = exchange_bound_client_token!(client.id, secret)
+    session_id = "#{Ecto.UUID.generate()}-s9x1dd"
+
+    insert_rum_beacon!(wp, session_id, DateTime.shift(DateTime.utc_now(), minute: -5), %{
+      beacon_id: "b-etype-#{unique}",
+      path: "/pricing",
+      device_type: "4g"
+    })
+
+    summary =
+      token
+      |> bearer_json_conn()
+      |> post("/api/v1/rum/session-summary", %{"session_id" => session_id})
+      |> json_response(200)
+
+    assert summary["page_count"] == 1
+    assert summary["device_type"] == nil
+  end
+
+  test "the database confines rum.session_summary to bound clients and bound clients to rum.session_summary" do
+    sys = system_actor()
+    operator = operator_user_fixture()
+    unique = System.unique_integer([:positive])
+
+    {:ok, wp} = create_web_property("Constraint #{unique}", "https://constraint-#{unique}.example.com", sys)
+
+    {:ok, bound, _secret} =
+      Credentials.create_web_property_client(wp.id, operator.id, name: "Bound #{unique}", actor: sys)
+
+    {:ok, unbound, _secret} =
+      Credentials.create_client(operator.id, name: "Unbound #{unique}", scopes: ["read"], actor: sys)
+
+    assert {:ok, %{num_rows: 1}} = set_scopes(bound, ["rum.session_summary"])
+    assert {:ok, %{num_rows: 1}} = set_scopes(unbound, ["read", "mcp"])
+
+    for {client, scopes} <- [
+          {bound, ["read"]},
+          {bound, ["rum.session_summary", "read"]},
+          {bound, []},
+          {unbound, ["rum.session_summary"]},
+          {unbound, ["read", "rum.session_summary"]}
+        ] do
+      assert {:error, %Postgrex.Error{postgres: postgres}} = set_scopes(client, scopes)
+      assert postgres.code == :check_violation
+      assert postgres.constraint == "oauth_clients_web_property_scope_check"
+    end
+  end
+
+  test "bound clients are out of reach of personal credential management and of viewers" do
+    sys = system_actor()
+    admin = admin_user_fixture()
+    unique = System.unique_integer([:positive])
+
+    {:ok, wp} = create_web_property("Ownership #{unique}", "https://owner-#{unique}.example.com", sys)
+
+    {:ok, bound, _secret} =
+      Credentials.create_web_property_client(wp.id, admin.id, name: "Bound #{unique}", actor: sys)
+
+    {:ok, personal, _secret} =
+      Credentials.create_client(admin.id, name: "Personal #{unique}", scopes: ["read"], actor: sys)
+
+    creator = %{
+      id: admin.id,
+      role: :viewer,
+      email: admin.email,
+      permissions: MapSet.new(["settings.api_credentials.manage", "devices.view"])
+    }
+
+    for owner <- [creator, %{creator | role: :admin}] do
+      assert {:error, _} = OAuthClient.get_by_id(bound.id, actor: owner)
+      assert {:error, %Forbidden{}} = OAuthClient.update(bound, %{name: "Renamed"}, actor: owner)
+      assert {:error, %Forbidden{}} = OAuthClient.revoke(bound, %{}, actor: owner)
+      assert {:error, %Forbidden{}} = OAuthClient.disable(bound, %{}, actor: owner)
+      assert {:error, %Forbidden{}} = OAuthClient.enable(bound, %{}, actor: owner)
+      assert {:error, %Forbidden{}} = OAuthClient.destroy(bound, actor: owner)
+    end
+
+    assert {:ok, []} = OAuthClient.list_by_web_property(wp.id, actor: creator)
+
+    manager = %{creator | permissions: MapSet.new(["settings.networks.manage"])}
+    assert {:ok, [listed]} = OAuthClient.list_by_web_property(wp.id, actor: manager)
+    assert listed.id == bound.id
+    assert listed.enabled
+    assert is_nil(listed.revoked_at)
+
+    assert {:ok, %{revoked_at: %DateTime{}}} = OAuthClient.revoke(personal, %{}, actor: creator)
+    assert :ok = OAuthClient.destroy(personal, actor: creator)
   end
 
   test "rate limiting is enforced per bound OAuth client" do
@@ -353,7 +470,7 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
       |> bearer_json_conn()
       |> post("/api/v1/rum/session-summary", %{"session_id" => "#{Ecto.UUID.generate()}-abc123"})
 
-    assert json_response(allowed_b, 200) == SessionSummary.empty_summary()
+    assert json_response(allowed_b, 200) == @empty_summary
   end
 
   test "rotating or revoking a bound client immediately invalidates its old secret and issued tokens" do
@@ -371,7 +488,7 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
     assert token_v1
            |> bearer_json_conn()
            |> post("/api/v1/rum/session-summary", %{"session_id" => "#{Ecto.UUID.generate()}-abc123"})
-           |> json_response(200) == SessionSummary.empty_summary()
+           |> json_response(200) == @empty_summary
 
     # Rotate secret -> old secret and old JWT both stop working immediately
     {:ok, rotated_client, secret_v2} = Credentials.rotate_web_property_client(client, actor: sys)
@@ -397,7 +514,7 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
     assert token_v2
            |> bearer_json_conn()
            |> post("/api/v1/rum/session-summary", %{"session_id" => "#{Ecto.UUID.generate()}-abc123"})
-           |> json_response(200) == SessionSummary.empty_summary()
+           |> json_response(200) == @empty_summary
 
     # Revoke client -> new secret and v2 JWT both stop working immediately
     {:ok, revoked_client} = Credentials.revoke_web_property_client(rotated_client, actor: sys)
@@ -422,6 +539,18 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
     refute Enum.any?(personal_clients, &(&1.id == client.id))
   end
 
+  defp set_scopes(client, scopes) do
+    Repo.transaction(fn ->
+      case Repo.query("UPDATE platform.oauth_clients SET scopes = $1 WHERE id = $2", [
+             scopes,
+             Ecto.UUID.dump!(client.id)
+           ]) do
+        {:ok, result} -> result
+        {:error, error} -> Repo.rollback(error)
+      end
+    end)
+  end
+
   defp create_web_property(name, canonical_origin, actor) do
     WebProperty
     |> Ash.Changeset.for_create(:create, %{name: name, canonical_origin: canonical_origin})
@@ -441,7 +570,13 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
 
     assert body["token_type"] == "Bearer"
     assert body["scope"] == "rum.session_summary"
-    body["access_token"]
+
+    token = body["access_token"]
+    assert {:ok, claims} = Guardian.verify_rum_session_summary_token(token)
+    assert claims["typ"] == "rum_session_summary"
+    assert claims["sub"] == "oauth_client:#{client_id}"
+
+    token
   end
 
   defp bearer_json_conn(token) do

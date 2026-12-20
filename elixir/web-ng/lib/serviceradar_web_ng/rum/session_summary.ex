@@ -8,6 +8,11 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   page views, and constructs an allowlisted privacy-safe summary with no IP,
   geo, ASN, user agent, full URL/query string, trace ID, or timing fields.
 
+  A page view is a distinct navigation. Beacons carry the navigation start as
+  `observed_at`, so every navigation beacon with the same start belongs to one
+  view, while a reload of the same path starts another. Supplementary beacons
+  (XHR, interaction, error, unload) never open a view of their own.
+
   Unknown and malformed session IDs execute the same fixed query path (using an
   impossible nil-UUID sentinel for malformed input so untrusted strings never
   reach the query parser) and return the identical empty summary payload.
@@ -18,24 +23,24 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   require Logger
 
   @max_pages 50
-  @max_beacon_rows 250
+  @beacon_page_size 250
+  @max_beacon_pages 40
   @max_dwell_seconds 1_800
   @max_path_length 512
   @sentinel_session_id "00000000-0000-0000-0000-000000000000-0"
+  @navigation_initiators ~w(document spa_hard spa bfcache)
+  @device_types ~w(desktop mobile tablet tv console bot)
 
   # Boomerang rt.si format: UUID + "-" + base36(round(session.start / 1000))
-  @session_id_regex ~r/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}-[0-9a-zA-Z]{1,16}$/
+  @session_id_regex ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}-[0-9a-zA-Z]{1,16}\z/
 
-  @doc "Maximum number of distinct page views returned in a session summary."
-  @spec max_pages() :: pos_integer()
-  def max_pages, do: @max_pages
-
-  @doc "Maximum estimated dwell time in seconds for any single page view."
-  @spec max_dwell_seconds() :: pos_integer()
-  def max_dwell_seconds, do: @max_dwell_seconds
-
-  @doc "Validates the Boomerang `rt.si` session ID format (`UUID-base36`)."
+  @doc """
+  Validates the Boomerang `rt.si` session ID format (`UUID-base36`). The
+  nil-UUID sentinel is reserved for malformed input and is never valid.
+  """
   @spec valid_session_id?(term()) :: boolean()
+  def valid_session_id?(@sentinel_session_id), do: false
+
   def valid_session_id?(value) when is_binary(value) do
     Regex.match?(@session_id_regex, value)
   end
@@ -70,20 +75,13 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
 
       request = %{
         "query" => query,
-        "limit" => @max_beacon_rows,
+        "limit" => @beacon_page_size,
         "scope" => internal_rum_scope()
       }
 
-      case srql_module(opts).query_request(request) do
-        {:ok, %{"results" => rows}} when is_list(rows) ->
-          if valid? do
-            {:ok, summarize(rows)}
-          else
-            {:ok, empty_summary()}
-          end
-
-        {:ok, _other} ->
-          {:ok, empty_summary()}
+      case collect_beacons(srql_module(opts), request, [], @max_beacon_pages) do
+        {:ok, beacons} ->
+          {:ok, if(valid?, do: build_summary(beacons), else: empty_summary())}
 
         {:error, reason} ->
           Logger.warning("RUM session summary query failed web_property_id=#{web_property_id} reason=#{inspect(reason)}")
@@ -98,34 +96,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   """
   @spec summarize([map()]) :: map()
   def summarize(rows) when is_list(rows) do
-    normalized =
-      rows
-      |> Enum.map(&normalize_row/1)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.sort_by(fn row ->
-        {DateTime.to_unix(row.observed_at, :microsecond), row.path}
-      end)
-
-    case normalized do
-      [] ->
-        empty_summary()
-
-      sorted ->
-        device_type = first_non_empty_device_type(sorted)
-        collapsed = collapse_beacons(sorted)
-        entry_referrer_origin = extract_entry_referrer_origin(collapsed)
-        capped = Enum.take(collapsed, @max_pages)
-        pages = build_pages(capped)
-        session_started_at = capped |> List.first() |> then(&DateTime.to_iso8601(&1.first_seen_at))
-
-        %{
-          "session_started_at" => session_started_at,
-          "page_count" => length(pages),
-          "device_type" => device_type,
-          "entry_referrer_origin" => entry_referrer_origin,
-          "pages" => pages
-        }
-    end
+    rows |> normalize_rows() |> build_summary()
   end
 
   def summarize(_), do: empty_summary()
@@ -164,6 +135,42 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
 
   defp format_origin(_, _, _), do: nil
 
+  defp collect_beacons(srql, request, collected, pages_left) do
+    case srql.query_request(request) do
+      {:ok, %{"results" => rows} = response} when is_list(rows) ->
+        beacons = collected ++ normalize_rows(rows)
+        next_cursor = get_in(response, ["pagination", "next_cursor"])
+
+        if is_nil(next_cursor) or pages_left == 1 or length(page_views(beacons)) >= @max_pages do
+          {:ok, beacons}
+        else
+          collect_beacons(srql, Map.put(request, "cursor", next_cursor), beacons, pages_left - 1)
+        end
+
+      {:ok, _other} ->
+        {:ok, collected}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp build_summary(beacons) do
+    case beacons |> page_views() |> Enum.take(@max_pages) do
+      [] ->
+        empty_summary()
+
+      [entry | _] = views ->
+        %{
+          "session_started_at" => format_timestamp(entry.first_seen_at),
+          "page_count" => length(views),
+          "device_type" => first_device_type(beacons),
+          "entry_referrer_origin" => entry_referrer_origin(entry),
+          "pages" => build_pages(views)
+        }
+    end
+  end
+
   defp fixed_query(web_property_id, session_id) do
     "in:rum web_property_id:#{web_property_id} session_id:#{session_id} time:last_24h sort:observed_at:asc"
   end
@@ -181,12 +188,19 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
     end)
   end
 
+  defp normalize_rows(rows) do
+    rows
+    |> Enum.map(&normalize_row/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
   defp normalize_row(row) when is_map(row) do
     with {:ok, observed_at} <- parse_observed_at(fetch_field(row, "observed_at", :observed_at)),
          path when is_binary(path) <- sanitize_path(fetch_field(row, "path", :path)) do
       %{
         observed_at: observed_at,
         path: path,
+        initiator: normalize_initiator(fetch_field(row, "initiator", :initiator)),
         device_type: sanitize_device_type(fetch_field(row, "device_type", :device_type)),
         referrer: fetch_field(row, "referrer", :referrer)
       }
@@ -197,26 +211,40 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
 
   defp normalize_row(_), do: nil
 
-  defp collapse_beacons(sorted_rows) do
-    sorted_rows
-    |> Enum.reduce([], fn row, acc ->
-      case acc do
-        [%{path: same_path} = current | rest] when same_path == row.path ->
-          updated = %{current | referrers: [row.referrer | current.referrers]}
-          [updated | rest]
+  defp normalize_initiator(value) when value in [nil, ""], do: "document"
+  defp normalize_initiator(value), do: value
 
-        _ ->
-          [
-            %{
-              path: row.path,
-              first_seen_at: row.observed_at,
-              referrers: [row.referrer]
-            }
-            | acc
-          ]
+  defp page_views(beacons) do
+    beacons
+    |> Enum.sort_by(&{DateTime.to_unix(&1.observed_at, :microsecond), &1.initiator != "spa_hard", &1.path})
+    |> Enum.reduce([], fn beacon, views ->
+      navigation? = beacon.initiator in @navigation_initiators
+
+      case views do
+        [current | rest] ->
+          cond do
+            same_view?(current, beacon, navigation?) ->
+              [%{current | referrers: [beacon.referrer | current.referrers]} | rest]
+
+            navigation? ->
+              [new_view(beacon) | views]
+
+            true ->
+              views
+          end
+
+        [] ->
+          if navigation?, do: [new_view(beacon)], else: []
       end
     end)
     |> Enum.reverse()
+  end
+
+  defp same_view?(view, beacon, true), do: DateTime.compare(view.first_seen_at, beacon.observed_at) == :eq
+  defp same_view?(view, beacon, false), do: view.path == beacon.path
+
+  defp new_view(beacon) do
+    %{path: beacon.path, first_seen_at: beacon.observed_at, referrers: [beacon.referrer]}
   end
 
   defp build_pages(views) do
@@ -237,22 +265,26 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
 
       %{
         "path" => view.path,
-        "first_seen_at" => DateTime.to_iso8601(view.first_seen_at),
+        "first_seen_at" => format_timestamp(view.first_seen_at),
         "dwell_seconds" => dwell_seconds
       }
     end)
   end
 
-  defp extract_entry_referrer_origin([first_view | _]) do
-    first_view.referrers
+  defp entry_referrer_origin(view) do
+    view.referrers
     |> Enum.reverse()
     |> Enum.find_value(&referrer_origin/1)
   end
 
-  defp extract_entry_referrer_origin([]), do: nil
+  defp first_device_type(beacons) do
+    beacons
+    |> Enum.sort_by(& &1.observed_at, DateTime)
+    |> Enum.find_value(& &1.device_type)
+  end
 
-  defp first_non_empty_device_type(rows) do
-    Enum.find_value(rows, & &1.device_type)
+  defp format_timestamp(%DateTime{} = value) do
+    DateTime.to_iso8601(DateTime.truncate(value, :second))
   end
 
   defp sanitize_path(value) when is_binary(value) do
@@ -289,38 +321,25 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   defp sanitize_path(_), do: nil
 
   defp sanitize_device_type(value) when is_binary(value) do
-    case String.trim(value) do
-      "" -> nil
-      trimmed -> String.slice(trimmed, 0, 64)
-    end
+    device_type = value |> String.trim() |> String.downcase()
+    if device_type in @device_types, do: device_type
   end
 
   defp sanitize_device_type(_), do: nil
 
-  defp parse_observed_at(%DateTime{} = dt), do: {:ok, DateTime.truncate(dt, :second)}
-
-  defp parse_observed_at(%NaiveDateTime{} = ndt) do
-    with {:ok, dt} <- DateTime.from_naive(ndt, "Etc/UTC") do
-      {:ok, DateTime.truncate(dt, :second)}
-    end
-  end
+  defp parse_observed_at(%DateTime{} = dt), do: {:ok, dt}
+  defp parse_observed_at(%NaiveDateTime{} = ndt), do: DateTime.from_naive(ndt, "Etc/UTC")
 
   defp parse_observed_at(value) when is_binary(value) do
     trimmed = String.trim(value)
 
     case DateTime.from_iso8601(trimmed) do
       {:ok, dt, _offset} ->
-        {:ok, DateTime.truncate(dt, :second)}
+        {:ok, dt}
 
       {:error, _} ->
-        case NaiveDateTime.from_iso8601(trimmed) do
-          {:ok, ndt} ->
-            with {:ok, dt} <- DateTime.from_naive(ndt, "Etc/UTC") do
-              {:ok, DateTime.truncate(dt, :second)}
-            end
-
-          {:error, _} ->
-            :error
+        with {:ok, ndt} <- NaiveDateTime.from_iso8601(trimmed) do
+          DateTime.from_naive(ndt, "Etc/UTC")
         end
     end
   end

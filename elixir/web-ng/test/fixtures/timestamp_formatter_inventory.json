@@ -467,17 +467,9 @@
     "path": "lib/serviceradar_web_ng/rum/session_summary.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
-    "fingerprint": "c6bd0b0c4888122966d13272d3130a17812c4171c8e271586337295f079e9cc0",
+    "fingerprint": "66ccb0a3893789d0274725536010753617587ec2d33adff72e8ce17ee7cedd02",
     "classification": "canonical_machine",
-    "reason": "canonical UTC ISO-8601 JSON field for session_started_at in RUM session summary API"
-  },
-  {
-    "path": "lib/serviceradar_web_ng/rum/session_summary.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 2,
-    "fingerprint": "1e0d5555fac22c6c317452381aa247fd6d5c02915987fd51314aa329fa18781a",
-    "classification": "canonical_machine",
-    "reason": "canonical UTC ISO-8601 JSON field for page first_seen_at in RUM session summary API"
+    "reason": "canonical UTC ISO-8601 JSON timestamps in RUM session summary API"
   },
   {
     "path": "lib/serviceradar_web_ng/srql.ex",

@@ -22,8 +22,7 @@ defmodule ServiceRadar.Identity.OAuthClientNotifier do
           data: %{web_property_id: web_property_id} = record
         } = notification
       )
-      when is_binary(web_property_id) and
-             (action_name in @audited_actions or action_name == :revoke) do
+      when is_binary(web_property_id) and action_name in @audited_actions do
     AuditNotifier.write_async(notification,
       action: audit_action(action_name),
       resource_type: "rum_session_summary_oauth_client",
@@ -48,7 +47,6 @@ defmodule ServiceRadar.Identity.OAuthClientNotifier do
   defp audit_action(:create_for_web_property), do: :create
   defp audit_action(:rotate_for_web_property), do: :rotate_secret
   defp audit_action(:revoke_for_web_property), do: :revoke
-  defp audit_action(:revoke), do: :revoke
 
   defp format_datetime(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
   defp format_datetime(_), do: nil

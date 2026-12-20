@@ -53,7 +53,6 @@ defmodule ServiceRadar.Identity.OAuthClient do
   @rum_session_summary_scope "rum.session_summary"
   @api_credentials_check {ActorHasPermission,
                           permission: Constants.api_credentials_manage_permission()}
-  @web_property_read_check {ActorHasPermission, permission: "devices.view"}
   @web_property_manage_check {ActorHasPermission, permission: "settings.networks.manage"}
 
   @client_create_fields [:name, :description, :scopes, :expires_at, :user_id]
@@ -68,6 +67,7 @@ defmodule ServiceRadar.Identity.OAuthClient do
   @client_usage_fields [:last_used_ip]
   @client_self_manage_actions [:update, :record_use, :revoke, :disable, :enable, :destroy]
   @web_property_manage_actions [
+    :by_web_property,
     :create_for_web_property,
     :rotate_for_web_property,
     :revoke_for_web_property
@@ -315,20 +315,11 @@ defmodule ServiceRadar.Identity.OAuthClient do
       authorize_if always()
     end
 
-    # Web-property-bound RUM session-summary clients are managed from
-    # `/websites/:id` by operators holding `settings.networks.manage` (and
-    # listed for viewers holding `devices.view`). Their actions filter on
-    # `not is_nil(web_property_id)` so they cannot touch personal API clients,
-    # and the DB check constraint prevents personal clients from ever holding
-    # `rum.session_summary`.
-    bypass action(:by_web_property) do
-      authorize_if @web_property_read_check
-    end
-
-    policy action(:by_web_property) do
-      forbid_if always()
-    end
-
+    # Web-property-bound RUM session-summary clients are listed and managed from
+    # `/websites/:id` by operators holding `settings.networks.manage`. Their
+    # actions only reach bound clients, the personal read and manage policies
+    # below only reach unbound ones, and the DB check constraint prevents
+    # personal clients from ever holding `rum.session_summary`.
     bypass action(@web_property_manage_actions) do
       authorize_if @web_property_manage_check
     end
@@ -337,8 +328,9 @@ defmodule ServiceRadar.Identity.OAuthClient do
       forbid_if always()
     end
 
-    # Users can read their own clients
+    # Users can read their own unbound clients
     policy action_type(:read) do
+      forbid_if expr(not is_nil(web_property_id))
       authorize_if expr(user_id == ^actor(:id))
       authorize_if is_admin()
     end
@@ -349,8 +341,9 @@ defmodule ServiceRadar.Identity.OAuthClient do
       authorize_if is_admin()
     end
 
-    # Users can update/revoke/delete their own clients
+    # Users can update/revoke/delete their own unbound clients
     policy action(@client_self_manage_actions) do
+      forbid_if expr(not is_nil(web_property_id))
       authorize_if expr(user_id == ^actor(:id))
       authorize_if is_admin()
     end

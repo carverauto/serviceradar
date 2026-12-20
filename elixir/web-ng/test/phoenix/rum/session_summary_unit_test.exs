@@ -11,6 +11,14 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
 
   @moduletag :db_free
 
+  @empty_summary %{
+    "session_started_at" => nil,
+    "page_count" => 0,
+    "device_type" => nil,
+    "entry_referrer_origin" => nil,
+    "pages" => []
+  }
+
   defmodule FakeSRQL do
     @moduledoc false
     def query_request(request) do
@@ -20,6 +28,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
 
       case Process.get(:rum_session_summary_response) do
         nil -> {:ok, %{"results" => []}}
+        respond when is_function(respond, 1) -> respond.(request)
         response -> response
       end
     end
@@ -29,7 +38,6 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
     test "accepts Boomerang UUID-base36 session IDs" do
       assert SessionSummary.valid_session_id?("550e8400-e29b-41d4-a716-446655440000-s9x1ab")
       assert SessionSummary.valid_session_id?("A1B2C3D4-E5F6-4789-ABCD-0123456789EF-1234567890abcdef")
-      assert SessionSummary.valid_session_id?("00000000-0000-0000-0000-000000000000-0")
     end
 
     test "rejects malformed, empty, non-string, and injection-shaped values" do
@@ -43,7 +51,9 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
             "550e8400-e29b-41d4-a716-446655440000-abc_def",
             "550e8400-e29b-41d4-a716-446655440000-12345678901234567",
             "550e8400-e29b-41d4-a716-446655440000-s9x1ab host:other.example.com",
-            " 550e8400-e29b-41d4-a716-446655440000-s9x1ab"
+            " 550e8400-e29b-41d4-a716-446655440000-s9x1ab",
+            "550e8400-e29b-41d4-a716-446655440000-s9x1ab\n",
+            "00000000-0000-0000-0000-000000000000-0"
           ] do
         refute SessionSummary.valid_session_id?(invalid),
                "expected #{inspect(invalid)} to be rejected"
@@ -156,7 +166,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
                %{
                  "path" => "/docs/edge-agent",
                  "first_seen_at" => "2026-12-20T05:00:45Z",
-                 "dwell_seconds" => SessionSummary.max_dwell_seconds()
+                 "dwell_seconds" => 1800
                },
                %{"path" => "/docs/horizon", "first_seen_at" => "2026-12-20T06:00:45Z", "dwell_seconds" => nil}
              ]
@@ -203,6 +213,93 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       assert List.last(summary["pages"])["dwell_seconds"] == nil
     end
 
+    test "counts reloads of the same path as separate views and folds late beacons into their own view" do
+      rows = [
+        %{"observed_at" => "2026-12-20T05:00:00.250Z", "path" => "/pricing", "initiator" => "document"},
+        %{"observed_at" => "2026-12-20T05:00:00.250Z", "path" => "/pricing", "initiator" => "spa_hard"},
+        %{"observed_at" => "2026-12-20T05:00:30Z", "path" => "/pricing", "initiator" => "interaction"},
+        %{"observed_at" => "2026-12-20T05:04:59Z", "path" => "/pricing", "initiator" => "unload"},
+        %{"observed_at" => "2026-12-20T05:05:00.250Z", "path" => "/pricing", "initiator" => "document"},
+        %{"observed_at" => "2026-12-20T05:05:10.250Z", "path" => "/contact", "initiator" => "document"}
+      ]
+
+      assert SessionSummary.summarize(rows)["pages"] == [
+               %{"path" => "/pricing", "first_seen_at" => "2026-12-20T05:00:00Z", "dwell_seconds" => 300},
+               %{"path" => "/pricing", "first_seen_at" => "2026-12-20T05:05:00Z", "dwell_seconds" => 10},
+               %{"path" => "/contact", "first_seen_at" => "2026-12-20T05:05:10Z", "dwell_seconds" => nil}
+             ]
+    end
+
+    test "does not report XHR targets or an unload beacon's later path as visited pages" do
+      rows = [
+        %{"observed_at" => "2026-12-20T05:00:00Z", "path" => "/docs", "initiator" => "spa_hard"},
+        %{"observed_at" => "2026-12-20T05:00:00Z", "path" => "/about", "initiator" => "document"},
+        %{"observed_at" => "2026-12-20T05:00:02Z", "path" => "/api/search", "initiator" => "xhr"},
+        %{"observed_at" => "2026-12-20T05:00:20Z", "path" => "/about", "initiator" => "spa"}
+      ]
+
+      assert SessionSummary.summarize(rows)["pages"] == [
+               %{"path" => "/docs", "first_seen_at" => "2026-12-20T05:00:00Z", "dwell_seconds" => 20},
+               %{"path" => "/about", "first_seen_at" => "2026-12-20T05:00:20Z", "dwell_seconds" => nil}
+             ]
+    end
+
+    test "orders views within the same second by their sub-second start" do
+      for {first, second} <- [
+            {"2026-12-20T10:00:00.100Z", "2026-12-20T10:00:00.900Z"},
+            {"2026-12-20T10:00:00.100", "2026-12-20T10:00:00.900"},
+            {~U[2026-12-20 10:00:00.100Z], ~U[2026-12-20 10:00:00.900Z]},
+            {~N[2026-12-20 10:00:00.100], ~N[2026-12-20 10:00:00.900]}
+          ] do
+        summary =
+          SessionSummary.summarize([
+            %{
+              "observed_at" => second,
+              "path" => "/a",
+              "device_type" => "mobile",
+              "referrer" => "https://site.example.com/z"
+            },
+            %{
+              "observed_at" => first,
+              "path" => "/z",
+              "device_type" => "desktop",
+              "referrer" => "https://search.example.com/"
+            }
+          ])
+
+        assert Enum.map(summary["pages"], & &1["path"]) == ["/z", "/a"]
+        assert summary["entry_referrer_origin"] == "https://search.example.com"
+        assert summary["device_type"] == "desktop"
+        assert summary["session_started_at"] == "2026-12-20T10:00:00Z"
+      end
+    end
+
+    test "reports only coarse device categories" do
+      for {reported, expected} <- [
+            {"desktop", "desktop"},
+            {" Mobile ", "mobile"},
+            {"TABLET", "tablet"},
+            {"tv", "tv"},
+            {"console", "console"},
+            {"bot", "bot"},
+            {"4g", nil},
+            {"3g", nil},
+            {"slow-2g", nil},
+            {"wifi", nil},
+            {"https://site.example.com/?token=secret", nil},
+            {"", nil},
+            {nil, nil}
+          ] do
+        summary =
+          SessionSummary.summarize([
+            %{"observed_at" => "2026-12-20T05:00:00Z", "path" => "/", "device_type" => reported}
+          ])
+
+        assert summary["page_count"] == 1
+        assert summary["device_type"] == expected, "unexpected category for #{inspect(reported)}"
+      end
+    end
+
     test "does not borrow a later page's internal referrer when entry view had no referrer" do
       rows = [
         %{"observed_at" => "2026-12-20T05:00:00Z", "path" => "/", "referrer" => ""},
@@ -240,8 +337,8 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
           assert {:ok, malformed_summary} =
                    SessionSummary.fetch(%{id: wp_id}, malformed, srql_module: FakeSRQL)
 
-          assert unknown_summary == SessionSummary.empty_summary()
-          assert malformed_summary == SessionSummary.empty_summary()
+          assert unknown_summary == @empty_summary
+          assert malformed_summary == @empty_summary
         end)
 
       assert_received {:srql_request, %{"query" => valid_query, "limit" => 250}}
@@ -256,6 +353,72 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
 
       refute String.contains?(log, valid_unknown)
       refute String.contains?(log, malformed)
+    end
+  end
+
+  describe "fetch/3 pagination" do
+    setup do
+      Process.put(:rum_session_summary_spy, self())
+      :ok
+    end
+
+    test "reads past pages of supplementary beacons to reach later page views" do
+      first = [beacon(0, "/page-0", "document") | for(i <- 1..249, do: beacon(i, "/page-0", "interaction"))]
+      second = for i <- 1..10, do: beacon(300 + i, "/page-#{i}", "document")
+
+      Process.put(:rum_session_summary_response, fn
+        %{"cursor" => "next"} -> {:ok, %{"results" => second, "pagination" => %{"next_cursor" => nil}}}
+        _request -> {:ok, %{"results" => first, "pagination" => %{"next_cursor" => "next"}}}
+      end)
+
+      assert {:ok, summary} = fetch_session()
+      assert Enum.map(summary["pages"], & &1["path"]) == for(i <- 0..10, do: "/page-#{i}")
+    end
+
+    test "stops reading once 50 page views are known" do
+      rows = for i <- 1..50, do: beacon(i, "/page-#{i}", "document")
+
+      Process.put(
+        :rum_session_summary_response,
+        {:ok, %{"results" => rows, "pagination" => %{"next_cursor" => "more"}}}
+      )
+
+      assert {:ok, %{"page_count" => 50}} = fetch_session()
+      assert_received {:srql_request, _}
+      refute_received {:srql_request, _}
+    end
+
+    test "terminates when a session never runs out of supplementary beacons" do
+      Process.put(
+        :rum_session_summary_response,
+        {:ok, %{"results" => [beacon(0, "/", "document")], "pagination" => %{"next_cursor" => "more"}}}
+      )
+
+      assert {:ok, %{"page_count" => 1}} = fetch_session()
+    end
+
+    test "returns the error when a later page fails" do
+      Process.put(:rum_session_summary_response, fn
+        %{"cursor" => "next"} ->
+          {:error, :timeout}
+
+        _request ->
+          {:ok, %{"results" => [beacon(0, "/", "document")], "pagination" => %{"next_cursor" => "next"}}}
+      end)
+
+      capture_log(fn -> assert {:error, :timeout} = fetch_session() end)
+    end
+
+    defp fetch_session do
+      SessionSummary.fetch(%{id: Ecto.UUID.generate()}, "#{Ecto.UUID.generate()}-s9x1ab", srql_module: FakeSRQL)
+    end
+
+    defp beacon(offset, path, initiator) do
+      %{
+        "observed_at" => DateTime.shift(~U[2026-12-20 05:00:00Z], second: offset),
+        "path" => path,
+        "initiator" => initiator
+      }
     end
   end
 

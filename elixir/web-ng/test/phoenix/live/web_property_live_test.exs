@@ -166,7 +166,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLiveTest do
 
     {:ok, show_view, _html} = live(conn, ~p"/websites/#{wp.id}")
     assert has_element?(show_view, "#rum-site-key-value", wp.rum_site_key)
-    assert has_element?(show_view, "#website-rum-session-clients-panel")
+    refute has_element?(show_view, "#website-rum-session-clients-panel")
     refute has_element?(show_view, "#edit-website-button")
     refute has_element?(show_view, "#delete-website-button")
     refute has_element?(show_view, "#rotate-rum-site-key-button")
@@ -231,6 +231,11 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLiveTest do
       |> String.trim()
 
     assert String.starts_with?(created_secret, "sr_")
+
+    # Copying the secret stays in the browser: the button has nothing to send to the server.
+    copy_button = element(show_view, "#copy-revealed-rum-client-secret")
+    assert render(copy_button) =~ created_secret
+    assert_raise ArgumentError, ~r/no push or navigation command/, fn -> render_click(copy_button) end
 
     # Rotate secret
     show_view |> element("#rotate-rum-client-#{client.id}") |> render_click()
