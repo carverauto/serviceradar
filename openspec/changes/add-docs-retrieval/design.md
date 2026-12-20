@@ -1,6 +1,6 @@
 ## Context
 
-The public docs are `docs/docs` (Docusaurus, published to docs.serviceradar.cloud by `docs-pages.yml`). Everything else under `docs/` is internal runbooks and plans, and must never be shipped. The developer portal (`carverauto/developer`) keeps its docs in `priv/content/docs/v2`.
+The public docs are `docs/docs` (Docusaurus, published to docs.serviceradar.cloud by `docs-pages.yml`). Only `docs/docs` supplies page content. The site sidebar supplies navigation metadata. Internal runbooks and plans elsewhere under `docs/` must never ship in the bundle. The developer portal (`carverauto/developer`) keeps its docs in `priv/content/docs/v2`.
 
 Releases are tag-gated in `release.yml`, which builds every image with Bazel. CNPG runs our own image (PostgreSQL 18 with TimescaleDB, AGE, PostGIS and pgvector 0.8). It has no BM25 extension today. The MCP server (AshAi, `/mcp`) offers `lookup_srql_docs`, an in-memory keyword lookup over the SRQL manuals.
 

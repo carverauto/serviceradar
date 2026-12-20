@@ -11,7 +11,7 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
 - **[Docs bundle](specs/docs-retrieval/spec.md#requirement-release-docs-bundle).**
   - A Bazel target builds a chunked bundle from the published docs at the release commit. Page content comes from `docs/docs` only, never the internal runbooks elsewhere under `docs/`. The sidebar definition is read as navigation metadata.
   - The release ships it in the core image and attaches it to the GitHub release.
-  - The build fails if a chunk's URL is missing from the published site, or if a chunk matches the internal-content denylist.
+  - The bundle build rejects denylisted content. On docs pull requests, `docs-pages.yml` checks bundle URLs against the sitemap built from the same revision.
 - **[Developer portal as a second source](specs/docs-retrieval/spec.md#requirement-developer-portal-bundle).**
   - `carverauto/developer` builds a bundle in the same format and publishes it with its releases.
   - ServiceRadar pins it by version and checksum and ships it alongside its own docs.
@@ -28,7 +28,7 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
   - A new MCP tool, [`search_docs`](specs/mcp/spec.md), uses it.
   - So does `POST /api/v1/docs/search` for service clients holding a `docs.search`-only credential. The serviceradar.cloud assistant uses this route.
   - `lookup_srql_docs` stays.
-- **[Docs tree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation).** This follows PageIndex's idea without its library. Bundles keep the sidebar and heading tree, including pages the sidebar lists in several places, with page summaries taken from frontmatter. Search can return whole sections, and MCP gains `docs_outline` and `read_doc_section`, so clients can walk the tree with their own model. No LLM runs at build or query time on our side.
+- **[Docs tree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation).** This follows PageIndex's idea without its library. Bundles keep the sidebar and heading tree, including pages the sidebar lists in several places, with page summaries. Search can return whole sections, and MCP gains `docs_outline` and `read_doc_section`, so clients can walk the tree with their own model. No LLM runs at build or query time on our side.
 - **Out of scope:** an in-product assistant UI and an LLM chat endpoint (a later change), and search over tenant data.
 
 ## Impact
