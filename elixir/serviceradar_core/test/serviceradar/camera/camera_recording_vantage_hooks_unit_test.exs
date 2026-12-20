@@ -489,6 +489,40 @@ defmodule ServiceRadar.Camera.CameraRecordingVantageHooksUnitTest do
       assert plan.init["path"] == "/v1/blocks/#{@block_key}/init"
     end
 
+    test "authorizes dedicated :integrity workload callers and refuses unrelated purposes" do
+      installation = %{deployment_ref: "dep-1", generation: 1, purpose: :integrity}
+
+      req = %{
+        "schema_version" => 1,
+        "fragment_sequences" => "0",
+        "catalog_entry_id" => @catalog_id,
+        "descriptor_sha256" => @desc_sha
+      }
+
+      local_entry =
+        Map.merge(playable_archive_entry(), %{
+          local_state: :present,
+          archive_state: :not_required,
+          archive_binding_id: nil
+        })
+
+      assert {:ok, plan} =
+               VisualWorkerReadGrants.issue_read_grant(installation, req,
+                 loaders: grant_loaders(local_entry),
+                 actor: %{workload_purpose: :integrity}
+               )
+
+      assert plan.backing == :local
+      assert plan.read_pool == "analysis_read"
+
+      assert {:error, :unauthorized_worker} =
+               VisualWorkerReadGrants.issue_read_grant(
+                 %{deployment_ref: "dep-1", generation: 1, purpose: :media},
+                 req,
+                 loaders: grant_loaders(local_entry)
+               )
+    end
+
     test "grants requested or all descriptor fragments, echoes job_id, and never needs a job row" do
       installation = %{deployment_ref: "dep-1", generation: 1, purpose: :media_worker}
 

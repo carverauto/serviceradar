@@ -1,0 +1,38 @@
+suite: Integrity read-grant control-plane ingress hook
+templates:
+  - templates/integrity-read-grant-control-ingress.yaml
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: renders nothing without the chart's network policies
+    set:
+      webNg.controlPlaneRuntime.integrity.enabled: true
+      webNg.controlPlaneRuntime.integrity.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.integrity.generation: "1"
+      webNg.controlPlaneRuntime.integrity.existingSecret: serviceradar-control-plane-integrity-access
+      networkPolicy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: admits the Integrity connector to web-ng's control-plane port
+    set:
+      webNg.controlPlaneRuntime.integrity.enabled: true
+      webNg.controlPlaneRuntime.integrity.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.integrity.generation: "1"
+      webNg.controlPlaneRuntime.integrity.existingSecret: serviceradar-control-plane-integrity-access
+      networkPolicy.enabled: true
+      webNg.controlPlaneRuntime.port: 4101
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.podSelector.matchLabels.app
+          value: serviceradar-web-ng
+      - equal:
+          path: spec.ingress[0].from[0].podSelector.matchLabels.app
+          value: serviceradar-integrity-connector
+      - equal:
+          path: spec.ingress[0].ports[0].port
+          value: 4101

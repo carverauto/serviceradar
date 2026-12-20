@@ -145,3 +145,31 @@ tests:
           content:
             name: SERVICERADAR_RECORDING_EVIDENCE_ENABLED
           any: true
+  - it: requires recordingEvidence.enabled to enable bundle export grants
+    template: templates/nats.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: false
+      webNg.recordingEvidence.exportEnabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.recordingEvidence.exportEnabled requires webNg.recordingEvidence.enabled
+  - it: isolates integrity.rpc.evidence.bundle.v1 and _INBOX.integrity-export.* when exportEnabled is true
+    template: templates/nats.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: true
+      webNg.recordingEvidence.exportEnabled: true
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '(?s)user: "CN=serviceradar-web-ng,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"integrity\.rpc\.evidence\.bundle\.v1"[^\}]*\}\s+subscribe: \{\s+allow: \[[^\]]*"_INBOX\.integrity-export\.\*"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '(?s)user: "CN=serviceradar-integrity-forwarder,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"_INBOX\.integrity-export\.\*"[^\}]*\}\s+subscribe: \{\s+allow: \[[^\]]*"integrity\.rpc\.evidence\.bundle\.v1"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '(?s)user: "CN=serviceradar-tools,[^"]+"\s+permissions: \{\s+publish: \{[^\}]*deny: \[[^\]]*"integrity\.rpc\.evidence\.bundle\.v1"[^\}]*\}\s+subscribe: \{[^\}]*deny: \[[^\]]*"_INBOX\.integrity-export\.\*"'

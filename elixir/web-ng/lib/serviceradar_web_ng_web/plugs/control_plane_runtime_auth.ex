@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneRuntimeAuth do
   @media_generation_header "x-serviceradar-media-generation"
   @entitlement_generation_header "x-serviceradar-entitlement-generation"
   @media_worker_generation_header "x-serviceradar-media-worker-generation"
+  @integrity_generation_header "x-serviceradar-integrity-generation"
 
   @impl Plug
   def init(opts), do: opts
@@ -51,12 +52,25 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneRuntimeAuth do
     end
   end
 
+  defp authenticate(conn, ["v1", "media", "workers", "read-grants"], token) do
+    case {get_req_header(conn, @deployment_header), get_req_header(conn, @media_worker_generation_header),
+          get_req_header(conn, @integrity_generation_header)} do
+      {[reference], [generation], []} ->
+        authenticate_read_grant(:media_worker, token, reference, generation)
+
+      {[reference], [], [generation]} ->
+        authenticate_read_grant(:integrity, token, reference, generation)
+
+      _invalid_installation ->
+        :error
+    end
+  end
+
   defp authenticate(conn, ["v1", "media", "workers" | _rest], token) do
     with [reference] <- get_req_header(conn, @deployment_header),
          [generation] <- get_req_header(conn, @media_worker_generation_header),
-         {:ok, installation} <-
-           ControlPlaneRuntimeAccess.authenticate(:media_worker, token, {reference, generation}) do
-      {:ok, :control_plane_media_worker_installation, installation}
+         [] <- get_req_header(conn, @integrity_generation_header) do
+      authenticate_read_grant(:media_worker, token, reference, generation)
     else
       _invalid_installation -> :error
     end
@@ -76,6 +90,13 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneRuntimeAuth do
   defp authenticate(_conn, _path, token) do
     case ControlPlaneRuntimeAccess.authenticate(:account, token, nil) do
       {:ok, installation} -> {:ok, :control_plane_media_installation, installation}
+      :error -> :error
+    end
+  end
+
+  defp authenticate_read_grant(purpose, token, reference, generation) do
+    case ControlPlaneRuntimeAccess.authenticate(purpose, token, {reference, generation}) do
+      {:ok, installation} -> {:ok, :control_plane_media_worker_installation, installation}
       :error -> :error
     end
   end

@@ -165,6 +165,11 @@ config :serviceradar_web_ng, :control_plane_runtime,
     token: System.get_env("SERVICERADAR_CONTROL_PLANE_MEDIA_WORKER_TOKEN"),
     deployment_ref: System.get_env("SERVICERADAR_CONTROL_PLANE_DEPLOYMENT_REF"),
     generation: System.get_env("SERVICERADAR_CONTROL_PLANE_MEDIA_WORKER_GENERATION")
+  ],
+  integrity: [
+    token: System.get_env("SERVICERADAR_CONTROL_PLANE_INTEGRITY_TOKEN"),
+    deployment_ref: System.get_env("SERVICERADAR_CONTROL_PLANE_DEPLOYMENT_REF"),
+    generation: System.get_env("SERVICERADAR_CONTROL_PLANE_INTEGRITY_GENERATION")
   ]
 
 config :serviceradar_web_ng,
