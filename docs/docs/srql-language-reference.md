@@ -262,6 +262,23 @@ alerts triggered by that event, newest first, even when no device resolves.
 Check `coverage` before treating empty `items` as evidence of no matches.
 Without alerts access, the link family is omitted.
 
+For resolved rows, `resource_context.evidence` reports later observations
+on the exact subject UID. Each authorized family has its own `coverage`,
+`reasons` and up to three newest `items`. The window excludes `from_exclusive`
+and includes `through`. It starts at the source time or one hour before the
+check, whichever is later. Clipping, conflicts and result limits make coverage
+partial. Missing or future source times leave checks unavailable.
+
+- `transitions` lists active probe changes by `changed_at`. Its composite
+  ID joins the device UID, UTC time and destination state with slashes.
+  A reachability change alone cannot establish service impact.
+- `alerts` lists alerts triggered in the window, excluding links originating
+  from this event. Empty results say nothing about older open alerts.
+- `anomaly_episodes` uses the episode UID and its last observation time.
+
+These references carry `correlation: current_identity` for the inventory match. An omitted family gives
+no information about whether matching records exist.
+
 ## Aggregation with `stats`
 
 `stats:` collapses rows into summary values.

@@ -84,6 +84,18 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
 
       rows =
         cond do
+          String.starts_with?(stmt, "in:alerts event_id:") ->
+            data.links
+
+          String.starts_with?(stmt, "in:alerts device_uid:") ->
+            data.alerts
+
+          String.starts_with?(stmt, "in:anomaly_episodes ") ->
+            data.episodes
+
+          String.starts_with?(stmt, "in:device_availability_history ") ->
+            data.probes
+
           String.starts_with?(stmt, "in:devices ") ->
             data.devices
 
@@ -448,6 +460,53 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
       devices = Enum.map(d.devices, &if(&1["uid"] == uid, do: %{&1 | "last_seen_time" => seen}, else: &1))
 
       assert [%{"resolution" => "resolved", "identity_observed_at" => ^seen}] = project(%{d | devices: devices})
+    end
+  end
+
+  test "full pages shed references before identity and keep coverage for every family", data do
+    now = DateTime.utc_now()
+    time = fn seconds -> now |> DateTime.shift(second: seconds) |> SRQL.encode_result_value() end
+    rows = for _ <- 1..20, do: Map.merge(@event, %{"id" => Ecto.UUID.generate(), "time" => time.(-4000)})
+
+    alerts =
+      for row <- rows,
+          n <- 1..4,
+          do: %{"id" => Ecto.UUID.generate(), "event_id" => row["id"], "triggered_at" => time.(-n)}
+
+    episodes =
+      for n <- 1..4, do: %{"episode_uid" => Ecto.UUID.generate(), "device_uid" => @guest, "last_seen_at" => time.(-n)}
+
+    probes =
+      for n <- 1..4,
+          do: %{
+            "device_uid" => @guest,
+            "changed_at" => time.(-n),
+            "to_state" => "available",
+            "from_state" => "unknown",
+            "authority_class" => "active_probe",
+            "conflict" => false
+          }
+
+    options =
+      Map.merge(data, %{
+        permissions: ~w(devices.view observability.events.view observability.alerts.view),
+        links: alerts,
+        alerts:
+          Enum.map(episodes, &%{"id" => &1["episode_uid"], "device_uid" => @guest, "triggered_at" => &1["last_seen_at"]}),
+        episodes: episodes,
+        probes: probes
+      })
+
+    contexts = project(options, rows)
+    assert length(contexts) == 20
+    assert byte_size(Jason.encode!(contexts)) <= 65_536
+
+    for ctx <- contexts do
+      assert ctx["subject"]["uid"] == @guest
+      families = Map.values(ctx["evidence"]) ++ [ctx["source_links"]["alerts"]]
+      assert length(families) == 4
+      assert Enum.any?(families, &("byte_limit" in &1["reasons"]))
+      assert Enum.all?(families, &(&1["coverage"] in ~w(complete partial)))
     end
   end
 end
