@@ -1588,4 +1588,13 @@ fn alert_link_candidates_break_trigger_time_ties_by_id() {
         sql.contains(r#"ORDER BY "alerts"."triggered_at" DESC, "alerts"."id" DESC"#),
         "{sql}"
     );
+
+    for query in [
+        "in:alerts sort:id:desc",
+        "in:alerts sort:triggered_at:desc,id:asc",
+    ] {
+        let (sql, _) = alerts::to_sql_and_params(&plan_for(query)).unwrap();
+        assert!(!sql.contains(r#""alerts"."id" DESC"#), "{sql}");
+        assert!(!sql.contains(r#""alerts"."id" ASC"#), "{sql}");
+    }
 }

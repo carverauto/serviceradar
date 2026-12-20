@@ -96,6 +96,13 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlerts do
     end
   end
 
+  defp uuid(value) when is_binary(value) and byte_size(value) == 16 do
+    case Ecto.UUID.load(value) do
+      {:ok, id} -> id
+      :error -> nil
+    end
+  end
+
   defp uuid(_), do: nil
 
   defp family(items, cursor) do

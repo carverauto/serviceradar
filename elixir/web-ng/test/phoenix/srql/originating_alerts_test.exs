@@ -59,6 +59,33 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlertsTest do
              Enum.map(ids, &%{"entity" => "alerts", "id" => &1, "time" => @at, "relationship" => "originating_event"})
   end
 
+  test "UUID columns decoded as raw 16-byte values map to canonical identifiers" do
+    parent = self()
+    [event, alert_id] = ["61616161-6161-41c2-8061-616161616161", "62626262-6262-42c2-8062-626262626262"]
+    raw = &Ecto.UUID.dump!/1
+    assert String.valid?(raw.(event)) and String.valid?(raw.(alert_id))
+    row = %{"event_id" => raw.(event), "id" => raw.(alert_id), "triggered_at" => @at}
+
+    links =
+      OriginatingAlerts.fetch([%{"id" => raw.(event)}], scope(), deadline(), fn query, _ ->
+        send(parent, {:lookup, query})
+        page([row])
+      end)
+
+    assert_received {:lookup, query}
+    assert query == "in:alerts event_id:(#{event}) sort:triggered_at:desc,id:desc limit:200"
+
+    assert links == %{
+             event => %{
+               "coverage" => "complete",
+               "reasons" => [],
+               "items" => [
+                 %{"entity" => "alerts", "id" => alert_id, "time" => @at, "relationship" => "originating_event"}
+               ]
+             }
+           }
+  end
+
   test "revocation, invalid identifiers and expired deadlines make no read" do
     parent = self()
     query = fn _, _ -> send(parent, :lookup) end

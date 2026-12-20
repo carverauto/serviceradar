@@ -288,10 +288,6 @@ fn apply_ordering<'a>(mut query: AlertsQuery<'a>, order: &[OrderClause]) -> Aler
         query = if !applied {
             applied = true;
             match clause.field.as_str() {
-                "id" => match clause.direction {
-                    OrderDirection::Asc => query.order(col_id.asc()),
-                    OrderDirection::Desc => query.order(col_id.desc()),
-                },
                 "triggered_at" | "timestamp" => match clause.direction {
                     OrderDirection::Asc => query.order(col_triggered_at.asc()),
                     OrderDirection::Desc => query.order(col_triggered_at.desc()),
@@ -312,10 +308,9 @@ fn apply_ordering<'a>(mut query: AlertsQuery<'a>, order: &[OrderClause]) -> Aler
             }
         } else {
             match clause.field.as_str() {
-                "id" => match clause.direction {
-                    OrderDirection::Asc => query.then_order_by(col_id.asc()),
-                    OrderDirection::Desc => query.then_order_by(col_id.desc()),
-                },
+                "id" if matches!(clause.direction, OrderDirection::Desc) => {
+                    query.then_order_by(col_id.desc())
+                }
                 "triggered_at" | "timestamp" => match clause.direction {
                     OrderDirection::Asc => query.then_order_by(col_triggered_at.asc()),
                     OrderDirection::Desc => query.then_order_by(col_triggered_at.desc()),
