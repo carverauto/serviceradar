@@ -2,9 +2,9 @@
 
 ## Why
 
-Assistants need our docs to give useful answers about ServiceRadar. That covers the serviceradar.cloud site assistant (serviceradar-web `add-site-assistant`), MCP clients such as Claude or a customer's own agent, and a future in-product assistant. Today the only docs search is `lookup_srql_docs`, a keyword lookup over the SRQL manuals.
+Assistants need our docs to give useful answers about ServiceRadar. That covers the serviceradar.cloud site assistant (serviceradar-web `add-site-assistant`), MCP clients such as Claude or a customer's own agent, and a future in-product assistant.
 
-The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.cloud. An installed ServiceRadar can't search either site, and air-gapped installs can't reach them at all. Shipping the docs with each release keeps answers on the version the customer runs.
+The existing `lookup_srql_docs` tool covers SRQL syntax. Assistants also need installation, configuration and usage guidance. Shipping searchable docs with each release keeps answers on the version the customer runs and makes them available offline.
 
 ## What Changes
 

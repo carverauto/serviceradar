@@ -95,7 +95,7 @@ PageIndex (VectifyAI) showed that answers improve when retrieval follows a docum
 
 - **Tree in the bundle.** Each chunk records `node_id` (stable: the URL plus heading anchor, shared by all segments of a section), `parent_id` (the enclosing heading or page, empty for a page node) and `position` (document order within the page). Each page node carries the page's frontmatter `description` as its summary, falling back to the first paragraph. No LLM runs at build time. The loader stores these on `platform.doc_chunks`.
 - **Sidebar placements.** The sidebar can list a page more than once: Cloud Quickstart is under both Start Here and Deploy. Each chunk therefore records `sidebar_placements`, a list with the category path and sidebar order of every place its page appears. Placements are metadata on a single set of chunks, so a page listed twice is still stored, indexed and embedded once. A page missing from the sidebar has an empty list. The developer portal fills the same field from its own navigation.
-- **Section expansion.** `ServiceRadar.Docs.search/2` takes `expand: :section`. Each hit is replaced by the full section it belongs to: the hit's heading node plus its child nodes, deduplicated across hits and capped at 4,000 characters per section. An expanded hit has the same fields as an ordinary one, with the section's own `node_id` and URL. The 4,000-character cap replaces the 2,000-character cap on ordinary hits. The site assistant uses this, so it reads whole sections in a single model call per turn.
+- **Section expansion.** The planned site assistant can use [section-expanded search](specs/docs-retrieval/spec.md#requirement-section-expanded-search) to retrieve context in one call.
 - **Outline and section reads.** Use the same node ID to [browse headings or read a subtree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation). Pages without sidebar placements appear at the top level.
 
 ### Optional embeddings
@@ -119,9 +119,7 @@ For demo, the candidate model is the Qwen3-Embedding-4B already deployed (scaled
 
 The [docs search API](specs/docs-retrieval/spec.md#requirement-docs-search-api) defines the shared inputs and hit fields.
 
-Surfaces:
-- **MCP `search_docs`:** available to any authenticated MCP user, because docs are public. It doesn't require SRQL permissions, and it shares the MCP rate limits and audit logging. The MCP instructions point docs questions to it and keep `lookup_srql_docs` for SRQL syntax.
-- **`POST /api/v1/docs/search`:** uses the single-route credential mechanism from #7536 to enforce the [docs search API requirements](specs/docs-retrieval/spec.md#requirement-docs-search-api). The serviceradar.cloud assistant calls the demo instance with such a client.
+The [MCP docs tools](../../../docs/docs/mcp-integration.md#docs-search) call the core API through Ash actions. The planned HTTP route will use the single-route credential mechanism from #7536 so the site assistant can query the demo instance with a scoped client.
 
 ## Rollout
 
