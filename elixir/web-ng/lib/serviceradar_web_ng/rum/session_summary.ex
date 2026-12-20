@@ -8,14 +8,17 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   page views, and constructs an allowlisted privacy-safe summary with no IP,
   geo, ASN, user agent, full URL/query string, trace ID, or timing fields.
 
-  A page view is a distinct navigation. Beacons carry the navigation start as
-  `observed_at`, so every navigation beacon with the same start belongs to one
-  view, while a reload of the same path starts another. Supplementary beacons
-  (XHR, interaction, error, unload) never open a view of their own.
+  A page view is a distinct navigation start and path. Beacons carry the
+  navigation start as `observed_at`, which the warehouse stores in whole
+  seconds. Unload beacons arrive as `document` with the hard navigation's start
+  and the path current at unload, so a `document` beacon never adds a path to a
+  start that `spa_hard` already names. Supplementary beacons (XHR, interaction,
+  error, unload) never open a view.
 
-  Unknown and malformed session IDs execute the same fixed query path (using an
-  impossible nil-UUID sentinel for malformed input so untrusted strings never
-  reach the query parser) and return the identical empty summary payload.
+  Unknown and malformed session IDs execute the same single fixed query and
+  return the identical empty summary payload. Malformed input is replaced by a
+  nil-UUID sentinel longer than the collector's 128-byte `session_id` cap, so
+  untrusted strings never reach the query parser and no stored row can match.
   """
 
   alias ServiceRadar.Inventory.WebProperty
@@ -27,7 +30,8 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   @max_beacon_pages 40
   @max_dwell_seconds 1_800
   @max_path_length 512
-  @sentinel_session_id "00000000-0000-0000-0000-000000000000-0"
+  @nil_uuid_prefix "00000000-0000-0000-0000-000000000000-"
+  @sentinel_session_id String.pad_trailing(@nil_uuid_prefix, 129, "0")
   @navigation_initiators ~w(document spa_hard spa bfcache)
   @device_types ~w(desktop mobile tablet tv console bot)
 
@@ -35,11 +39,11 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   @session_id_regex ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}-[0-9a-zA-Z]{1,16}\z/
 
   @doc """
-  Validates the Boomerang `rt.si` session ID format (`UUID-base36`). The
-  nil-UUID sentinel is reserved for malformed input and is never valid.
+  Validates the Boomerang `rt.si` session ID format (`UUID-base36`). The nil
+  UUID is reserved for malformed input and is never valid.
   """
   @spec valid_session_id?(term()) :: boolean()
-  def valid_session_id?(@sentinel_session_id), do: false
+  def valid_session_id?(@nil_uuid_prefix <> _), do: false
 
   def valid_session_id?(value) when is_binary(value) do
     Regex.match?(@session_id_regex, value)
@@ -70,7 +74,10 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   def fetch(%{id: raw_web_property_id}, raw_session_id, opts \\ []) do
     with {:ok, web_property_id} <- cast_uuid(raw_web_property_id) do
       valid? = valid_session_id?(raw_session_id)
-      query_session_id = if valid?, do: raw_session_id, else: @sentinel_session_id
+
+      {query_session_id, max_pages} =
+        if valid?, do: {raw_session_id, @max_beacon_pages}, else: {@sentinel_session_id, 1}
+
       query = fixed_query(web_property_id, query_session_id)
 
       request = %{
@@ -79,7 +86,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
         "scope" => internal_rum_scope()
       }
 
-      case collect_beacons(srql_module(opts), request, [], @max_beacon_pages) do
+      case collect_beacons(srql_module(opts), request, [], max_pages) do
         {:ok, beacons} ->
           {:ok, if(valid?, do: build_summary(beacons), else: empty_summary())}
 
@@ -104,6 +111,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   @doc """
   Reduces a referrer URL to its `scheme://host[:port]` origin for `http` and
   `https` URLs, stripping paths, query strings, fragments, and userinfo.
+  Returns `nil` when the host is an IP address.
   """
   @spec referrer_origin(term()) :: String.t() | nil
   def referrer_origin(value) when is_binary(value) do
@@ -115,7 +123,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
       case URI.parse(trimmed) do
         %URI{scheme: scheme, host: host, port: port}
         when is_binary(scheme) and is_binary(host) and host != "" ->
-          format_origin(String.downcase(scheme), String.downcase(host), port)
+          if !ip_literal?(host), do: format_origin(String.downcase(scheme), String.downcase(host), port)
 
         _ ->
           nil
@@ -124,6 +132,11 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   end
 
   def referrer_origin(_), do: nil
+
+  defp ip_literal?(host) do
+    address = host |> String.trim_leading("[") |> String.trim_trailing("]") |> String.to_charlist()
+    match?({:ok, _}, :inet.parse_address(address))
+  end
 
   defp format_origin("http", host, port) when port in [nil, 80], do: "http://#{host}"
   defp format_origin("https", host, port) when port in [nil, 443], do: "https://#{host}"
@@ -141,7 +154,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
         beacons = collected ++ normalize_rows(rows)
         next_cursor = get_in(response, ["pagination", "next_cursor"])
 
-        if is_nil(next_cursor) or pages_left == 1 or length(page_views(beacons)) >= @max_pages do
+        if is_nil(next_cursor) or pages_left == 1 or views_complete?(beacons) do
           {:ok, beacons}
         else
           collect_beacons(srql, Map.put(request, "cursor", next_cursor), beacons, pages_left - 1)
@@ -152,6 +165,13 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp views_complete?(beacons) do
+    case beacons |> page_views() |> Enum.at(@max_pages - 1) do
+      nil -> false
+      last_view -> DateTime.after?(List.last(beacons).observed_at, last_view.first_seen_at)
     end
   end
 
@@ -216,35 +236,22 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
 
   defp page_views(beacons) do
     beacons
-    |> Enum.sort_by(&{DateTime.to_unix(&1.observed_at, :microsecond), &1.initiator != "spa_hard", &1.path})
-    |> Enum.reduce([], fn beacon, views ->
-      navigation? = beacon.initiator in @navigation_initiators
-
-      case views do
-        [current | rest] ->
-          cond do
-            same_view?(current, beacon, navigation?) ->
-              [%{current | referrers: [beacon.referrer | current.referrers]} | rest]
-
-            navigation? ->
-              [new_view(beacon) | views]
-
-            true ->
-              views
-          end
-
-        [] ->
-          if navigation?, do: [new_view(beacon)], else: []
-      end
-    end)
-    |> Enum.reverse()
+    |> Enum.filter(&(&1.initiator in @navigation_initiators))
+    |> Enum.sort_by(& &1.observed_at, DateTime)
+    |> Enum.chunk_by(&DateTime.to_unix(&1.observed_at, :microsecond))
+    |> Enum.flat_map(&views_sharing_start/1)
   end
 
-  defp same_view?(view, beacon, true), do: DateTime.compare(view.first_seen_at, beacon.observed_at) == :eq
-  defp same_view?(view, beacon, false), do: view.path == beacon.path
+  defp views_sharing_start(beacons) do
+    hard_paths = for %{initiator: "spa_hard", path: path} <- beacons, uniq: true, do: path
 
-  defp new_view(beacon) do
-    %{path: beacon.path, first_seen_at: beacon.observed_at, referrers: [beacon.referrer]}
+    beacons
+    |> Enum.reject(&(&1.initiator == "document" and hard_paths != [] and &1.path not in hard_paths))
+    |> Enum.group_by(& &1.path)
+    |> Enum.sort_by(fn {path, _beacons} -> {path not in hard_paths, path} end)
+    |> Enum.map(fn {path, [first | _] = view_beacons} ->
+      %{path: path, first_seen_at: first.observed_at, referrers: Enum.map(view_beacons, & &1.referrer)}
+    end)
   end
 
   defp build_pages(views) do
@@ -272,9 +279,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   end
 
   defp entry_referrer_origin(view) do
-    view.referrers
-    |> Enum.reverse()
-    |> Enum.find_value(&referrer_origin/1)
+    Enum.find_value(view.referrers, &referrer_origin/1)
   end
 
   defp first_device_type(beacons) do

@@ -251,6 +251,19 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
         actor: sys
       )
 
+    for malformed_scope <- [["read"], %{"read" => "true"}, 1],
+        {client, secret} <- [{personal_client, personal_secret}, {bound_client, bound_secret}] do
+      denied =
+        post(build_conn(), "/oauth/token", %{
+          "grant_type" => "client_credentials",
+          "client_id" => to_string(client.id),
+          "client_secret" => secret,
+          "scope" => malformed_scope
+        })
+
+      assert json_response(denied, 400)["error"] == "invalid_scope"
+    end
+
     for bad_scope <- ["read", "mcp", "read rum.session_summary"] do
       denied =
         post(build_conn(), "/oauth/token", %{

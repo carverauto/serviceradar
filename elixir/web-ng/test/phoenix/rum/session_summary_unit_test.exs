@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
 
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Rum.SessionSummary
+  alias ServiceRadarWebNGWeb.OAuthController
   alias ServiceRadarWebNGWeb.Plugs.RateLimit
 
   @moduletag :db_free
@@ -80,6 +81,24 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       for bad <- [nil, "", "   ", "/relative/path", "javascript:alert(1)", "data:text/html,hi", "ftp://example.com"] do
         assert SessionSummary.referrer_origin(bad) == nil
       end
+    end
+  end
+
+  describe "referrer_origin/1 with IP hosts" do
+    test "never returns an IPv4 or IPv6 address" do
+      for referrer <- [
+            "https://192.0.2.10/docs",
+            "http://192.0.2.10:8080/docs",
+            "https://user@192.0.2.10/",
+            "https://[2001:db8::10]/docs",
+            "http://[2001:DB8::10]:8080/docs",
+            "https://[::ffff:192.0.2.10]/"
+          ] do
+        assert SessionSummary.referrer_origin(referrer) == nil, "leaked #{referrer}"
+      end
+
+      assert SessionSummary.referrer_origin("https://192-0-2-10.example.com/") ==
+               "https://192-0-2-10.example.com"
     end
   end
 
@@ -244,6 +263,26 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
              ]
     end
 
+    test "keeps distinct paths that share a stored start and folds their duplicate beacons" do
+      start = "2026-12-20T05:00:00Z"
+
+      rows = [
+        %{"observed_at" => start, "path" => "/pricing", "initiator" => "spa"},
+        %{"observed_at" => start, "path" => "/docs", "initiator" => "document"},
+        %{"observed_at" => start, "path" => "/about", "initiator" => "spa"},
+        %{"observed_at" => start, "path" => "/docs", "initiator" => "unload"},
+        %{"observed_at" => start, "path" => "/docs", "initiator" => "spa_hard"},
+        %{"observed_at" => "2026-12-20T05:00:09Z", "path" => "/pricing", "initiator" => "spa"}
+      ]
+
+      assert SessionSummary.summarize(rows)["pages"] == [
+               %{"path" => "/docs", "first_seen_at" => start, "dwell_seconds" => 0},
+               %{"path" => "/about", "first_seen_at" => start, "dwell_seconds" => 0},
+               %{"path" => "/pricing", "first_seen_at" => start, "dwell_seconds" => 9},
+               %{"path" => "/pricing", "first_seen_at" => "2026-12-20T05:00:09Z", "dwell_seconds" => nil}
+             ]
+    end
+
     test "orders views within the same second by their sub-second start" do
       for {first, second} <- [
             {"2026-12-20T10:00:00.100Z", "2026-12-20T10:00:00.900Z"},
@@ -348,8 +387,12 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
 
       assert_received {:srql_request, %{"query" => sentinel_query, "limit" => 250}}
 
-      assert sentinel_query ==
-               "in:rum web_property_id:#{wp_id} session_id:00000000-0000-0000-0000-000000000000-0 time:last_24h sort:observed_at:asc"
+      assert ["in:rum", "web_property_id:" <> ^wp_id, "session_id:" <> sentinel, "time:last_24h", "sort:observed_at:asc"] =
+               String.split(sentinel_query, " ")
+
+      # The collector truncates session IDs to 128 bytes, so a longer value never matches a row.
+      assert byte_size(sentinel) > 128
+      assert sentinel =~ ~r/\A[0-9-]+\z/
 
       refute String.contains?(log, valid_unknown)
       refute String.contains?(log, malformed)
@@ -375,8 +418,8 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       assert Enum.map(summary["pages"], & &1["path"]) == for(i <- 0..10, do: "/page-#{i}")
     end
 
-    test "stops reading once 50 page views are known" do
-      rows = for i <- 1..50, do: beacon(i, "/page-#{i}", "document")
+    test "stops reading once a later beacon closes the 50th page view" do
+      rows = for(i <- 1..50, do: beacon(i, "/page-#{i}", "document")) ++ [beacon(51, "/page-50", "interaction")]
 
       Process.put(
         :rum_session_summary_response,
@@ -384,6 +427,35 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
       )
 
       assert {:ok, %{"page_count" => 50}} = fetch_session()
+      assert_received {:srql_request, _}
+      refute_received {:srql_request, _}
+    end
+
+    test "reads on when the 50th page view's beacons straddle the cursor" do
+      first = for(i <- 1..49, do: beacon(i, "/page-#{i}", "document")) ++ [beacon(50, "/left-to", "document")]
+      second = [beacon(50, "/page-50", "spa_hard"), beacon(51, "/page-51", "spa")]
+
+      Process.put(:rum_session_summary_response, fn
+        %{"cursor" => "next"} -> {:ok, %{"results" => second, "pagination" => %{"next_cursor" => "more"}}}
+        _request -> {:ok, %{"results" => first, "pagination" => %{"next_cursor" => "next"}}}
+      end)
+
+      assert {:ok, summary} = fetch_session()
+      assert Enum.map(summary["pages"], & &1["path"]) == for(i <- 1..50, do: "/page-#{i}")
+      assert_received {:srql_request, _}
+      assert_received {:srql_request, %{"cursor" => "next"}}
+      refute_received {:srql_request, _}
+    end
+
+    test "runs one query for a malformed session ID even when rows and a cursor come back" do
+      Process.put(
+        :rum_session_summary_response,
+        {:ok, %{"results" => [beacon(0, "/", "interaction")], "pagination" => %{"next_cursor" => "more"}}}
+      )
+
+      assert {:ok, @empty_summary} =
+               SessionSummary.fetch(%{id: Ecto.UUID.generate()}, "malformed", srql_module: FakeSRQL)
+
       assert_received {:srql_request, _}
       refute_received {:srql_request, _}
     end
@@ -422,7 +494,30 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
     end
   end
 
+  describe "POST /oauth/token scope type" do
+    test "rejects a scope that is not a string for every grant" do
+      for grant_type <- ["client_credentials", "password"], scope <- [["read"], %{"read" => true}, 1, false] do
+        conn =
+          "POST"
+          |> build_conn("/oauth/token", nil)
+          |> OAuthController.token(%{"grant_type" => grant_type, "scope" => scope})
+
+        assert conn.status == 400
+        assert Jason.decode!(conn.resp_body)["error"] == "invalid_scope"
+      end
+    end
+  end
+
   describe "RateLimit plug with :oauth_client subject" do
+    test "refuses a request without an authenticated client instead of limiting by IP" do
+      opts = RateLimit.init(bucket: :rum_session_summary_unit_test, subject: :oauth_client, limit: 2, window_seconds: 60)
+      conn = build_conn("POST", "/api/v1/rum/session-summary", nil)
+
+      for unauthenticated <- [conn, assign(conn, :oauth_client_id, nil), assign(conn, :oauth_client_id, "")] do
+        assert_raise FunctionClauseError, fn -> RateLimit.call(unauthenticated, opts) end
+      end
+    end
+
     test "isolates rate-limit budgets per OAuth client even from the same IP" do
       if Process.whereis(RateLimiter) == nil do
         start_supervised!(RateLimiter)
