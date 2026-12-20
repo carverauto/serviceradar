@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNG.SRQL.FleetQuery do
   @moduledoc "Executes compiler-validated fleet plans using scoped Ash read models."
 
+  alias Ash.Error.Forbidden
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadarWebNG.Plugins.AddonFleet
   alias ServiceRadarWebNG.Plugins.PluginFleet
@@ -21,7 +22,7 @@ defmodule ServiceRadarWebNG.SRQL.FleetQuery do
       {:ok, %Postgrex.Result{columns: fields, rows: Enum.map(rows, fn row -> Enum.map(fields, &Map.get(row, &1)) end)}}
     end
   rescue
-    _error in Ash.Error.Forbidden -> {:error, :forbidden}
+    _error in Forbidden -> {:error, :forbidden}
     error in Ash.Error.Invalid -> {:error, error}
   end
 
@@ -31,7 +32,7 @@ defmodule ServiceRadarWebNG.SRQL.FleetQuery do
          {:ok, rows} <- ids |> assignments_query() |> Ash.read(scope: scope) do
       {:ok, Enum.map(rows, &Map.take(&1, @assignment_fields))}
     else
-      {:error, %Ash.Error.Forbidden{}} -> {:error, :forbidden}
+      {:error, %Forbidden{}} -> {:error, :forbidden}
       error -> error
     end
   end
