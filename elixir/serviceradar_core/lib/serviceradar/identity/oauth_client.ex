@@ -11,7 +11,7 @@ defmodule ServiceRadar.Identity.OAuthClient do
   programmatic API access using the OAuth2 Client Credentials flow.
   Each client has a client_id (UUID) and client_secret pair.
 
-  ## Client Credentials Flow
+  ### Client Credentials Flow
 
   1. User creates an OAuthClient in the UI
   2. UI shows client_id and client_secret (secret shown only once)
@@ -28,7 +28,7 @@ defmodule ServiceRadar.Identity.OAuthClient do
   4. Server returns a JWT access token
   5. Application uses token in Authorization header
 
-  ## Scopes
+  ### Scopes
 
   - `read` - Read-only access to resources
   - `write` - Create and modify resources
