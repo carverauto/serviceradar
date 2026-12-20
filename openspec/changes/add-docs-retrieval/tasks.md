@@ -1,12 +1,12 @@
 ## 1. Approval and prerequisites
-- [ ] 1.1 Get approval for the proposal, including overriding the ParadeDB BM25 path. Reconcile `update-cnpg-pg18-and-search-extension-strategy` before archiving either change.
+- [x] 1.1 Get approval for the proposal, including overriding the ParadeDB BM25 path. Reconcile `update-cnpg-pg18-and-search-extension-strategy` before archiving either change.
 - [ ] 1.2 Land `refactor-product-documentation` so `docs/docs` contains no internal or customer-specific pages.
 
 ## 2. Docs bundle
-- [ ] 2.1 Add `docs/assistant-denylist.txt` and `//docs:docs_bundle`. The target takes page content from `docs/docs` only, resolves Docusaurus URLs, skips draft and unlisted pages, chunks by heading with numbered segments and writes the manifest. Test URL resolution, the skips, denylist failures, and that a section split into several chunks gets unique keys that are identical across builds.
-- [ ] 2.2 Build the bundle in `docs-pages.yml` and fail on URLs missing from the built `sitemap.xml`.
-- [ ] 2.3 Include the bundle in the core-elx image. Upload `docs-bundle-<version>.tar` in `release.yml` and add it to the required release assets.
-- [ ] 2.4 In the same change as 2.3, add `docs/docs/**`, `docs/sidebars.json` and `docs/assistant-denylist.txt` to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`. Regenerate the workflow `paths:` filters with `--print-github-paths`. Update `detect_docs_only_test.py` and pass `//build/contracts:docs_only_ci_contract_test`.
+- [x] 2.1 Add `docs/assistant-denylist.txt` and `//docs:docs_bundle`. The target takes page content from `docs/docs` only, resolves Docusaurus URLs, skips draft and unlisted pages, chunks by heading with numbered segments and writes the manifest. Test URL resolution, the skips, denylist failures, and that a section split into several chunks gets unique keys that are identical across builds.
+- [x] 2.2 Build the bundle in `docs-pages.yml` and fail on URLs missing from the built `sitemap.xml`.
+- [x] 2.3 Include the bundle in the core-elx image. Upload `docs-bundle-<version>.tar` in `release.yml` and add it to the required release assets.
+- [x] 2.4 In the same change as 2.3, add `docs/docs/**`, `docs/sidebars.json` and `docs/assistant-denylist.txt` to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`. Regenerate the workflow `paths:` filters with `--print-github-paths`. Update `detect_docs_only_test.py` and pass `//build/contracts:docs_only_ci_contract_test`.
 
 ## 3. Developer portal (carverauto/developer)
 - [ ] 3.1 Add `mix docs.bundle`, which uses the portal's content loader and routes, and attach its output to developer releases.
