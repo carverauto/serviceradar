@@ -96,7 +96,7 @@ PageIndex (VectifyAI) showed that answers improve when retrieval follows a docum
 - **Tree in the bundle.** Each chunk records `node_id` (stable: the URL plus heading anchor, shared by all segments of a section), `parent_id` (the enclosing heading or page, empty for a page node) and `position` (document order within the page). Each page node carries the page's frontmatter `description` as its summary, falling back to the first paragraph. No LLM runs at build time. The loader stores these on `platform.doc_chunks`.
 - **Sidebar placements.** The sidebar can list a page more than once: Cloud Quickstart is under both Start Here and Deploy. Each chunk therefore records `sidebar_placements`, a list with the category path and sidebar order of every place its page appears. Placements are metadata on a single set of chunks, so a page listed twice is still stored, indexed and embedded once. A page missing from the sidebar has an empty list. The developer portal fills the same field from its own navigation.
 - **Section expansion.** `ServiceRadar.Docs.search/2` takes `expand: :section`. Each hit is replaced by the full section it belongs to: the hit's heading node plus its child nodes, deduplicated across hits and capped at 4,000 characters per section. An expanded hit has the same fields as an ordinary one, with the section's own `node_id` and URL. The 4,000-character cap replaces the 2,000-character cap on ordinary hits. The site assistant uses this, so it reads whole sections in a single model call per turn.
-- **Outline and section reads.** `ServiceRadar.Docs.outline/1` returns the tree for one source, or for one page and its descendants: node IDs, titles, summaries and URLs, without bodies. A source outline shows a page under each of its sidebar placements with the same node ID, and lists pages without a placement at the top level. `ServiceRadar.Docs.read_section/1` returns one node with its descendants' text, capped at 8,000 characters, with a `truncated` flag and the IDs of the child nodes left out.
+- **Outline and section reads.** Use the same node ID to [browse headings or read a subtree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation). Pages without sidebar placements appear at the top level.
 
 ### Optional embeddings
 
@@ -117,11 +117,7 @@ For demo, the candidate model is the Qwen3-Embedding-4B already deployed (scaled
 
 ### Search surfaces
 
-The search action is `ServiceRadar.Docs.search/2`. Its inputs are a query of at most 500 characters and a limit of at most 10. It always searches every installed source. Each hit returns:
-- `node_id`, which `read_section/1` accepts.
-- `source`, `title`, `heading_path`.
-- `url`, `score`.
-- `text`: the chunk body, capped at 2,000 characters, or the whole section, capped at 4,000 characters, with `expand: :section`.
+The [docs search API](specs/docs-retrieval/spec.md#requirement-docs-search-api) defines the shared inputs and hit fields.
 
 Surfaces:
 - **MCP `search_docs`:** available to any authenticated MCP user, because docs are public. It doesn't require SRQL permissions, and it shares the MCP rate limits and audit logging. The MCP instructions point docs questions to it and keep `lookup_srql_docs` for SRQL syntax.

@@ -341,8 +341,8 @@ in the separate `cursor` argument rather than inside `query`; each page runs
 through the same server-side authorization and SRQL translation as
 `POST /api/query`.
 
-MCP `initialize` instructions tell the agent to call `lookup_srql_docs`
-(like looking up crate docs) then `execute_srql`. Full grammar/cookbook
+For SRQL queries, MCP `initialize` instructions tell the agent to call
+`lookup_srql_docs` before `execute_srql`. Full grammar/cookbook
 resources remain available for clients that read MCP resources. Do not
 expect the model to know SRQL from tool names alone.
 
