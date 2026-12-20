@@ -1053,6 +1053,8 @@ if config_env() == :prod do
     vault_enabled: System.get_env("SERVICERADAR_CORE_VAULT_ENABLED", "true") in ~w(true 1 yes),
     registries_enabled: System.get_env("SERVICERADAR_CORE_REGISTRIES_ENABLED", "true") in ~w(true 1 yes),
     run_startup_migrations: System.get_env("SERVICERADAR_CORE_RUN_MIGRATIONS", "false") in ~w(true 1 yes),
+    docs_bundle_loader_enabled: System.get_env("SERVICERADAR_DOCS_BUNDLE_LOADER_ENABLED", "true") in ~w(true 1 yes),
+    docs_bundle_dir: System.get_env("SERVICERADAR_DOCS_BUNDLE_DIR"),
     cluster_enabled: cluster_enabled,
     cluster_coordinator: cluster_coordinator,
     # StatusHandler processes agent-gateway push results (sync ingestor, DIRE)

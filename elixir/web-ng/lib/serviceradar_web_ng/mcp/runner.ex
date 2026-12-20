@@ -56,6 +56,42 @@ defmodule ServiceRadarWebNG.Mcp.Runner do
     end)
   end
 
+  @spec search_docs(Ash.ActionInput.t(), map()) :: {:ok, map()} | {:error, term()}
+  def search_docs(input, context) do
+    args = input.arguments
+
+    run_tool(context, :search_docs, args, [], fn ->
+      case ServiceRadar.Docs.search(args.query, limit: args[:limit], expand: args[:expand]) do
+        {:ok, hits} -> {:ok, %{"results" => hits, "count" => length(hits)}, length(hits)}
+        {:error, reason} -> {:error, docs_error(reason)}
+      end
+    end)
+  end
+
+  @spec docs_outline(Ash.ActionInput.t(), map()) :: {:ok, map()} | {:error, term()}
+  def docs_outline(input, context) do
+    run_tool(context, :docs_outline, input.arguments, [], fn ->
+      case ServiceRadar.Docs.outline(input.arguments.id) do
+        {:ok, outline} -> {:ok, outline, 1}
+        {:error, reason} -> {:error, docs_error(reason)}
+      end
+    end)
+  end
+
+  @spec read_doc_section(Ash.ActionInput.t(), map()) :: {:ok, map()} | {:error, term()}
+  def read_doc_section(input, context) do
+    run_tool(context, :read_doc_section, input.arguments, [], fn ->
+      case ServiceRadar.Docs.read_section(input.arguments.node_id) do
+        {:ok, section} -> {:ok, section, 1}
+        {:error, reason} -> {:error, docs_error(reason)}
+      end
+    end)
+  end
+
+  defp docs_error({:invalid_argument, field, message}), do: InvalidArgument.exception(field: field, message: message)
+
+  defp docs_error(:not_found), do: "docs node not found; use search_docs or docs_outline for node IDs"
+
   @spec srql_grammar(Ash.ActionInput.t(), map()) :: {:ok, String.t()} | {:error, term()}
   def srql_grammar(_input, _context), do: {:ok, Docs.grammar()}
 
