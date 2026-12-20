@@ -140,9 +140,8 @@ the subject is unresolved. They require event and alert access, may share the
 source timestamp, and count against the same page read, time and byte budgets.
 Return them under `source_links.alerts` with their own coverage. A link does
 not associate the alert with any device or imply impact, and it never adds
-to subject evidence. Fetch them with one batched set-based event ID filter
-on the alert reader per page; the current scalar event ID filter must be
-extended to accept a bounded set rather than issuing one lookup per row.
+to subject evidence. Fetch them once per page using the alert reader's
+bounded `event_id` list filter.
 
 Start with at most 20 source rows per page (clamp the effective limit before
 planning and expose normal continuation), 16 additional batched reader calls

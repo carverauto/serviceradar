@@ -1092,7 +1092,7 @@ in:horizon_isp_accountability asn:64512 target_id:tgt-1 first_blame_tier:isp_tra
 | `source_id` | Source identifier |
 | `device_uid` | Associated device |
 | `agent_uid` | Associated agent |
-| `event_id` | Direct triggering event UUID (scalar `=` and `!=` only; negation keeps alerts with no `event_id`) |
+| `event_id` | Direct triggering event UUID. Use scalar `=` or `!=`, or match any of 1 to 20 UUIDs with `event_id:(uuid1,uuid2)`. Scalar `!=` keeps alerts with no `event_id`. Negated lists are unsupported. |
 | `metric_name` | Metric that triggered the alert |
 | `comparison` | Comparison operator used |
 | `acknowledged_by` | Who acknowledged the alert |
