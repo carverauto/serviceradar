@@ -1,6 +1,11 @@
 defmodule ServiceRadar.Identity.OAuthClient do
   @moduledoc """
-  OAuth2 Client resource for user self-service API credentials.
+  OAuth2 clients for personal API access and web property session summaries.
+
+  A client bound to a web property can hold only the scope returned by
+  `rum_session_summary_scope/0`. Personal clients cannot hold that scope.
+
+  ## Personal clients
 
   OAuth clients enable users to create their own client credentials for
   programmatic API access using the OAuth2 Client Credentials flow.

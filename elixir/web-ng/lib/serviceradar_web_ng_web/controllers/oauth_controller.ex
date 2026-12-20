@@ -16,6 +16,10 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
 
   ## Request Format
 
+  The examples use personal clients. For web property clients, omit `scope`
+  or request only the scope defined by
+  `ServiceRadar.Identity.OAuthClient.rum_session_summary_scope/0`.
+
   Content-Type: application/x-www-form-urlencoded
 
   ```

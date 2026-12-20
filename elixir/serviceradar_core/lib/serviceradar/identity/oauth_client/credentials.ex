@@ -11,16 +11,8 @@ defmodule ServiceRadar.Identity.OAuthClient.Credentials do
 
   ## Client Secret
 
-  The client secret is a cryptographically secure random string with a
-  configurable prefix for identification. The format is:
-
-      sr_<32_hex_chars>
-
-  Example: `sr_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6`
-
-  The secret is only shown once at creation time, then hashed with bcrypt
-  and stored. Only the first 8 characters are stored in plain text for
-  display purposes.
+  Each creation or rotation reveals the new secret once. The client record
+  stores its bcrypt hash and the first eight characters for identification.
   """
 
   alias ServiceRadar.Identity.OAuthClient

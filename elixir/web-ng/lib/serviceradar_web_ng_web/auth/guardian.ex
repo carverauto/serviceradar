@@ -12,7 +12,9 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   Tokens include a "typ" claim to distinguish their purpose:
   - "access" - Browser session tokens
   - "refresh" - Token refresh grants
-  - "api" - Client credentials tokens
+  - "api" - API tokens issued for a user
+  - "rum_session_summary" - Web property tokens with an `oauth_client:<id>`
+    subject, verified by `verify_rum_session_summary_token/1`
 
   ## Token Revocation
 

@@ -69,6 +69,37 @@ embedded in HTML served to browsers. It never grants read access to ServiceRadar
 or OTLP ingestion. Internal OTLP tokens are never exposed to browsers.
 :::
 
+## Read a session summary from a site assistant
+
+With `settings.networks.manage`, open the website's **RUM Session Summary
+Credentials** panel, enter a name and select **Create Credential**. Copy the
+client ID and one-time secret to the assistant's backend. Keep the secret and
+bearer token out of browser code. The credential can read summaries for this
+website only and grants no general API, SRQL or MCP access.
+
+1. Send a form-encoded `POST /oauth/token` with `grant_type=client_credentials`,
+   `client_id`, `client_secret` and `scope=rum.session_summary`. Personal OAuth
+   clients cannot obtain this scope.
+2. Send `POST /api/v1/rum/session-summary` with `Authorization: Bearer <access_token>`,
+   `Content-Type: application/json` and the JSON body `{"session_id":"<rt.si>"}`.
+   Use Boomerang's `rt.si` value (UUID followed by a hyphen and a base-36 suffix).
+   The token selects the website.
+
+The response includes `session_started_at`, `page_count`, `device_type`,
+`entry_referrer_origin` and `pages`. It lists up to 50 distinct page views
+in the last 24 hours, oldest first. Each page has a sanitized `path`,
+`first_seen_at` and `dwell_seconds`. Dwell measures the gap to the next listed
+view, capped at 1,800 seconds, and is `null` on the final view.
+
+Unknown and malformed IDs both return HTTP 200 with an empty `pages` array,
+zero `page_count` and `null` for the other fields. The default limit is 120
+requests per minute per client (HTTP 429). If the query fails or exceeds its
+read budget, the endpoint returns HTTP 503.
+
+**Rotate Secret** immediately invalidates the previous secret and issued
+tokens. Save the new secret when shown and exchange it for a fresh token.
+**Revoke** disables the client and its tokens immediately.
+
 ## Privacy and security controls at ingress
 
 The Rust collector enforces these protections before any beacon reaches NATS
