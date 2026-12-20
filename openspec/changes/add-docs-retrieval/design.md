@@ -35,7 +35,7 @@ A bundle is a tar file with two members:
   - `body`: plain text, with MDX/JSX components removed and code blocks kept.
   - `content_hash`.
 
-Chunks split at headings and target roughly 300–500 tokens. Long sections split at paragraph boundaries, and each piece is a numbered segment of that section. A typical bundle holds a few thousand chunks and a few MB.
+Chunks split at headings and target roughly 300-500 tokens. Long sections split at paragraph boundaries, and each piece is a numbered segment of that section. A typical bundle holds a few thousand chunks and a few MB.
 
 ### Building the serviceradar docs bundle
 
@@ -46,7 +46,7 @@ Chunks split at headings and target roughly 300–500 tokens. Long sections spli
 
 `docs-pages.yml` already builds the site on pull requests. It also builds the bundle and fails if any bundle URL is missing from the built `sitemap.xml`. That keeps citations from going stale without putting Node into Bazel.
 
-`docs/docs/**` and the denylist become inputs to the core-elx image, so a change to them is no longer docs-only. Both are added to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`, and the workflow `paths:` filters derived from it are regenerated. Pull requests that edit published docs then run full CI, which is the cost of shipping those docs in an image. Changes elsewhere under `docs/` keep skipping it.
+`docs/docs/**` and the denylist become inputs to the core-elx image, so a change to them is no longer docs-only. Both are added to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`, and the workflow `paths:` filters derived from it are regenerated. Pull requests that edit published docs then run full CI, which is the cost of shipping those docs in an image. Existing exceptions in `BUILD_INPUT_PATTERNS` still apply.
 
 The release changes in three places:
 - The core-elx image includes the bundle under `priv/docs_bundles/`. That puts it in the same Bazel image graph that `release.yml` already builds, signs and promotes, so no separate docs workflow is needed.
@@ -59,7 +59,7 @@ The release changes in three places:
 
 ### Installing into CNPG
 
-The tables live in the `platform` schema and are shared by all tenants, following the precedent of the provider and OUI datasets.
+The tables hold deployment-wide reference data in the `platform` schema, following the precedent of the provider and OUI datasets.
 
 `platform.doc_bundles` has these columns:
 - `source` (primary key).
@@ -120,7 +120,7 @@ The search action is `ServiceRadar.Docs.search/2`. Its inputs are a query of at 
 
 Surfaces:
 - **MCP `search_docs`:** available to any authenticated MCP user, because docs are public. It doesn't require SRQL permissions, and it shares the MCP rate limits and audit logging. The MCP instructions point docs questions to it and keep `lookup_srql_docs` for SRQL syntax.
-- **`POST /api/v1/docs/search`:** accepts only OAuth client-credentials tokens with the `docs.search` scope, through the same single-route scope mechanism as #7536. A `docs.search` token is refused everywhere else, and other tokens can't call this route unless they also hold the scope. It is rate limited per client. The serviceradar.cloud assistant calls the demo instance with such a client.
+- **`POST /api/v1/docs/search`:** uses the single-route credential mechanism from #7536 to enforce the [docs search API requirements](specs/docs-retrieval/spec.md#requirement-docs-search-api). The serviceradar.cloud assistant calls the demo instance with such a client.
 
 ## Rollout
 

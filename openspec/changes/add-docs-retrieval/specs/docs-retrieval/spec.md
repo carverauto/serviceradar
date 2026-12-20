@@ -68,7 +68,7 @@ When an OpenAI-compatible embeddings endpoint is configured, a background job SH
 - **THEN** queries use BM25 only until the job has re-embedded the chunks
 
 ### Requirement: Docs search API
-`ServiceRadar.Docs.search/2` SHALL accept a query of at most 500 characters and a limit of at most 10, and SHALL search every installed source. It SHALL return source, title, heading path, URL, score and text capped at 2,000 characters for each hit. `POST /api/v1/docs/search` SHALL accept only client-credentials tokens holding the `docs.search` scope. A `docs.search` token SHALL be refused on every other route. The route SHALL be rate limited per client. Docs tables SHALL hold no tenant data.
+`ServiceRadar.Docs.search/2` SHALL accept a query of at most 500 characters and a limit of at most 10, and SHALL search every installed source. It SHALL return source, title, heading path, URL, score and text capped at 2,000 characters for each hit. `POST /api/v1/docs/search` SHALL accept only OAuth client-credentials tokens whose sole scope is `docs.search`. A `docs.search` token SHALL be refused on every other route. The route SHALL be rate limited per client. Docs tables SHALL hold no tenant data.
 
 #### Scenario: Docs token used elsewhere
 - **WHEN** a `docs.search` token calls `/api/query` or `/mcp`
