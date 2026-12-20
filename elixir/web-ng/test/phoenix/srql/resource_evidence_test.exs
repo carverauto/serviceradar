@@ -115,6 +115,40 @@ defmodule ServiceRadarWebNG.SRQL.ResourceEvidenceTest do
     refute_received {:read, _, _}
   end
 
+  test "warehouse UTC text keeps its precision for source and transition times" do
+    source = Evidence.timestamp("2025-01-05 12:10:01.000007")
+    assert source == "2025-01-05T12:10:01.000007Z"
+    assert Evidence.timestamp("2025-01-05 12:10:02") == "2025-01-05T12:10:02Z"
+    assert Evidence.timestamp("2025-01-05 12:10:02.123456789") == "2025-01-05T12:10:02.123456789Z"
+    assert Evidence.timestamp("2025-02-30 12:10:02") == nil
+
+    probes = [
+      Map.put(probe("2025-01-05 12:10:01.000008", "unavailable"), "conflict", 0),
+      Map.put(probe("2025-01-05 12:10:01.000007", "available"), "conflict", 0)
+    ]
+
+    request = %{page(%{"in:device_availability_history" => {probes, nil}}, ["devices.view"]) | entity: "logs"}
+    [result] = Evidence.attach([context(source)], [%{}], request)
+
+    assert %{
+             "coverage" => "complete",
+             "from_exclusive" => "2025-01-05T12:10:01.000007Z",
+             "items" => [%{"time" => "2025-01-05T12:10:01.000008Z", "state" => "unavailable", "conflict" => false}]
+           } = result["evidence"]["transitions"]
+  end
+
+  test "a transition without a recognized previous state is not complete evidence" do
+    for previous <- [nil, "degraded"] do
+      malformed = Map.put(probe("2025-01-05T12:10:07Z", "available"), "from_state", previous)
+
+      request = %{page(%{"in:device_availability_history" => {[malformed], nil}}, ["devices.view"]) | entity: "logs"}
+      [result] = Evidence.attach([context(@at)], [%{}], request)
+
+      assert %{"coverage" => "unavailable", "reasons" => ["reader_error"], "items" => []} =
+               result["evidence"]["transitions"]
+    end
+  end
+
   test "an unusable episode key affects only the windows that contain it" do
     valid = %{"device_uid" => @uid, "last_seen_at" => @end_time, "episode_uid" => "example-episode"}
 

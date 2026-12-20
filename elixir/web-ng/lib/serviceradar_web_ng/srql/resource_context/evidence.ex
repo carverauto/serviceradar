@@ -23,8 +23,9 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Evidence do
   # DateTime truncates to microseconds. Keep the rest for comparisons and
   # pivots, including when the input carries a nonzero UTC offset.
   def timestamp(value) when is_binary(value) and byte_size(value) <= 40 do
-    with [_, fraction] <- Regex.run(~r/\A\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d((?:\.\d{1,9})?)(?:Z|[+-]\d\d:\d\d)\z/, value),
-         {:ok, dt, _} <- DateTime.from_iso8601(value) do
+    with [_, fraction | zone] <-
+           Regex.run(~r/\A\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d((?:\.\d{1,9})?)(Z|[+-]\d\d:\d\d)?\z/, value),
+         {:ok, dt, _} <- DateTime.from_iso8601(if(zone == [], do: value <> "Z", else: value)) do
       base = dt |> DateTime.truncate(:second) |> SRQL.encode_result_value() |> String.slice(0, 19)
       base <> fraction <> "Z"
     else
@@ -165,7 +166,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Evidence do
          },
          time
        )
-       when state in @states and (is_nil(previous) or previous in @states) and conflict in [true, false, 0, 1] do
+       when state in @states and previous in @states and conflict in [true, false, 0, 1] do
     %{
       "id" => "#{uid}/#{time}/#{state}",
       "previous_state" => previous,
