@@ -94,6 +94,14 @@ ParadeDB `pg_search` ranks well, but it is AGPL. That is a problem for an image 
 
 `pg_textsearch` is required, like the other extensions in our CNPG image. There is no second ranking mode. The image that contains it must be running before the migration that creates the extension.
 
+### Docs tree and section reads
+
+PageIndex (VectifyAI) showed that answers improve when retrieval follows a document's table of contents and reads whole sections, instead of matching isolated fragments. PageIndex builds that tree with an LLM and walks it with an LLM agent, so every question costs several model calls. It also runs as a Python service that keeps its index on disk. We take the idea, not the library. Our docs already have a tree (the Docusaurus sidebar plus headings), so it costs nothing to build. MCP clients bring their own model to walk it.
+
+- **Tree in the bundle.** Each chunk records `node_id` (stable: the URL plus heading anchor), `parent_id`, `position` and its page's sidebar path. Each page node carries the page's frontmatter `description` as its summary, falling back to the first paragraph. No LLM runs at build time. The loader stores these on `platform.doc_chunks`.
+- **Section expansion.** `ServiceRadar.Docs.search/2` takes `expand: :section`. Each hit is replaced by the full section it belongs to: the hit's heading node plus its child nodes, deduplicated across hits and capped at 4,000 characters per section. The site assistant uses this, so it reads whole sections in a single model call per turn.
+- **Outline and section reads.** `ServiceRadar.Docs.outline/1` returns the tree for one source, or for one page and its descendants: node IDs, titles, summaries and URLs, without bodies. `ServiceRadar.Docs.read_section/1` returns one node with its descendants' text, capped at 8,000 characters, with a `truncated` flag and the IDs of the child nodes left out.
+
 ### Optional embeddings
 
 Embeddings use an OpenAI-compatible embeddings endpoint, configured with a URL, a model id, an optional token credential, and 1,024 dimensions. Embeddings are reduced to 1,024 dimensions so pgvector HNSW can index them.

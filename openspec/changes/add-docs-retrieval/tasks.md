@@ -31,3 +31,8 @@
 - [ ] 7.1 Document docs search, the embeddings config (including creating its token in the credentials settings area) and the bundle in `docs/docs`.
 - [ ] 7.2 Follow-up: an `embeddings` operation on the shared GPU gateway for demo (serviceradar-commercial).
 - [ ] 7.3 Follow-up: an in-product assistant built on `ServiceRadar.Docs.search/2`.
+
+## 8. Docs tree
+- [ ] 8.1 Record node ID, parent, position, sidebar path and page summary in both bundle builders and in `platform.doc_chunks`. Test stable node IDs across rebuilds, and the summary fallback.
+- [ ] 8.2 Add `ServiceRadar.Docs.outline/1`, `read_section/1` and `expand: :section` with the caps and deduplication. Test truncation and duplicate hits in one section.
+- [ ] 8.3 Add the `docs_outline` and `read_doc_section` MCP tools and update the MCP instructions.

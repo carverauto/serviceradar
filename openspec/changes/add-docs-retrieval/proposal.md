@@ -28,6 +28,7 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
   - A new MCP tool, [`search_docs`](specs/mcp/spec.md), uses it.
   - So does `POST /api/v1/docs/search` for service clients holding a `docs.search`-only credential. The serviceradar.cloud assistant uses this route.
   - `lookup_srql_docs` stays.
+- **[Docs tree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation).** This follows PageIndex's idea without its library. Bundles keep the sidebar and heading tree, with page summaries taken from frontmatter. Search can return whole sections, and MCP gains `docs_outline` and `read_doc_section`, so clients can walk the tree with their own model. No LLM runs at build or query time on our side.
 - **Out of scope:** an in-product assistant UI and an LLM chat endpoint (a later change), and search over tenant data.
 
 ## Impact

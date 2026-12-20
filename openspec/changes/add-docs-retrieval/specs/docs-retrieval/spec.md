@@ -77,3 +77,21 @@ When an OpenAI-compatible embeddings endpoint is configured, a background job SH
 #### Scenario: Over-long query
 - **WHEN** a query exceeds 500 characters or asks for more than 10 results
 - **THEN** the request is rejected with a validation error
+
+### Requirement: Docs tree navigation
+Bundles SHALL record each chunk's stable node ID, parent node, position and sidebar path. Each page SHALL carry its frontmatter description, or its first paragraph, as its summary. `ServiceRadar.Docs.outline/1` SHALL return the tree for a source or a page, without bodies. `ServiceRadar.Docs.read_section/1` SHALL return a node and its descendants' text, capped at 8,000 characters, with a truncation flag and the IDs of omitted children. No LLM SHALL run to build the tree.
+
+#### Scenario: Agent walks the tree
+- **WHEN** a client reads the outline for the serviceradar docs and then reads the RUM instrumentation section by its node ID
+- **THEN** it receives the section's full text with its published URL
+
+#### Scenario: Oversized section
+- **WHEN** a requested section exceeds 8,000 characters
+- **THEN** the response is truncated, sets the truncation flag and lists the omitted child node IDs
+
+### Requirement: Section-expanded search
+`ServiceRadar.Docs.search/2` SHALL accept `expand: :section`, which replaces each hit with its full section (the hit's heading node and its children), deduplicated across hits and capped at 4,000 characters per section.
+
+#### Scenario: Two hits in one section
+- **WHEN** two top hits fall under the same heading
+- **THEN** the expanded results contain that section once

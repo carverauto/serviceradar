@@ -10,3 +10,10 @@ The MCP server SHALL expose a read-only `search_docs` tool backed by `ServiceRad
 #### Scenario: User without SRQL permissions
 - **WHEN** an authenticated MCP user who lacks `observability.metrics.view` calls `search_docs`
 - **THEN** the call succeeds, because docs are public reference data
+
+### Requirement: MCP exposes docs tree navigation
+The MCP server SHALL expose read-only `docs_outline` and `read_doc_section` tools, backed by `ServiceRadar.Docs.outline/1` and `ServiceRadar.Docs.read_section/1`, with the same access rules as `search_docs`. The MCP instructions SHALL tell clients to search first, then read the outline or whole sections for context.
+
+#### Scenario: Client reads a whole section
+- **WHEN** an MCP client calls `read_doc_section` with a node ID returned by `search_docs` or `docs_outline`
+- **THEN** it receives that section's text and URL without needing SRQL permissions
