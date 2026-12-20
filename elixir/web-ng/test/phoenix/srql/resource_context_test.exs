@@ -347,4 +347,55 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     refute Enum.any?(results, &Map.has_key?(&1["resource_context"], "subject"))
     refute_received {:read, _, _}
   end
+
+  test "each backend keeps the source cursor and requires fresh grants on continuation" do
+    for mode <- [nil, "starrocks"] do
+      translate = fn query, cursor ->
+        assert {:ok, plan} =
+                 query
+                 |> ServiceRadarSRQL.Native.translate(2, cursor, nil, mode)
+                 |> SRQL.decode_translation()
+
+        Map.merge(plan, %{
+          "_scope" => %Scope{permissions: MapSet.new(@permissions)},
+          "_deadline" => System.monotonic_time(:millisecond) + 2000
+        })
+      end
+
+      plain_query = "in:logs time:[2025-01-01T00:00:00Z,2025-01-02T00:00:00Z] limit:2"
+      context_query = "in:logs context:resource time:[2025-01-01T00:00:00Z,2025-01-02T00:00:00Z] limit:2"
+
+      plain_first = translate.(plain_query, nil)
+      cursor = plain_first["pagination"]["next_cursor"]
+      assert is_binary(cursor)
+      plain_second = translate.(plain_query, cursor)
+      refute Map.take(plain_first, ["sql", "params"]) == Map.take(plain_second, ["sql", "params"])
+
+      first = translate.(context_query, nil)
+      second = translate.(context_query, first["pagination"]["next_cursor"])
+
+      for {plan, plain} <- [{first, plain_first}, {second, plain_second}] do
+        pagination = plain["pagination"]
+        assert plan["pagination"] == pagination
+
+        read = fn raw ->
+          assert raw["sql"] == plain["sql"]
+          assert raw["params"] == plain["params"]
+          assert raw["pagination"] == pagination
+          {:ok, %{"results" => [%{}, %{}], "schema" => %{"columns" => []}, "pagination" => pagination}}
+        end
+
+        assert {:ok, %{"pagination" => ^pagination}} = ResourceContext.execute(plan, read, reader(%{}))
+      end
+
+      for permission <- ~w(devices.view observability.logs.view) do
+        revoked = put_in(second, ["_scope"], %Scope{permissions: MapSet.delete(MapSet.new(@permissions), permission)})
+
+        assert {:error, :forbidden} =
+                 ResourceContext.execute(revoked, fn _ -> flunk("read source after revocation") end, reader(%{}))
+      end
+
+      refute_received {:read, _, _}
+    end
+  end
 end
