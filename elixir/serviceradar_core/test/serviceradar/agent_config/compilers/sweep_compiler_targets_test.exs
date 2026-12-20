@@ -660,14 +660,18 @@ defmodule ServiceRadar.AgentConfig.Compilers.SweepCompilerTargetsTest do
 
       query_page_fn = fake_inventory(self())
       lab = group(%{id: "sg-expiring", name: "expiring", target_query: @lab_query})
+      # Each compile names the instant it runs at, so the hit inside the TTL and
+      # the miss at its end do not depend on how fast the runner is.
+      cached_at = System.monotonic_time(:millisecond)
 
-      SweepCompiler.compile_groups([lab], %{}, query_page_fn: query_page_fn)
-      SweepCompiler.compile_groups([lab], %{}, query_page_fn: query_page_fn)
+      compile_at =
+        &SweepCompiler.compile_groups([lab], %{}, query_page_fn: query_page_fn, now_ms: &1)
+
+      compile_at.(cached_at)
+      compile_at.(cached_at + 49)
       assert query_executions() == [@lab_page]
 
-      Process.sleep(200)
-
-      SweepCompiler.compile_groups([lab], %{}, query_page_fn: query_page_fn)
+      compile_at.(cached_at + 50)
       assert query_executions() == [@lab_page]
     end
 

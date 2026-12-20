@@ -202,10 +202,16 @@ defmodule ServiceRadar.Observability.AnomalyConfigRuntimeTest do
       metric_class_overrides: %{}
     }
 
+    # The reload stays in flight until the test releases it, so a reader that
+    # waited on it could not finish at all.
+    release = make_ref()
+
     slow_anomaly_fetcher = fn _actor ->
-      send(test_pid, :fetch_started)
-      Process.sleep(300)
-      {:ok, updated_settings}
+      send(test_pid, {:fetch_started, self()})
+
+      receive do
+        ^release -> {:ok, updated_settings}
+      end
     end
 
     name = :"#{__MODULE__}.SlowReloadRuntime"
@@ -229,22 +235,25 @@ defmodule ServiceRadar.Observability.AnomalyConfigRuntimeTest do
 
     refresh_task = Task.async(fn -> AnomalyConfigRuntime.refresh(name) end)
 
-    assert_receive :fetch_started, 1_000
+    assert_receive {:fetch_started, fetcher}, 1_000
 
-    # While reload is still in flight (sleeping 300ms), readers return immediately without waiting
-    start_time = System.monotonic_time(:millisecond)
+    # While the reload is held in flight, readers still answer from the
+    # previous snapshot.
+    reader =
+      Task.async(fn ->
+        {
+          AnomalyConfigRuntime.anomaly_series_config().metric_class_defaults["default"][
+            "n_sigma"
+          ],
+          is_list(AnomalyConfigRuntime.capacity_forecasting_opts()),
+          is_list(AnomalyConfigRuntime.seasonal_disposition_opts())
+        }
+      end)
 
-    assert AnomalyConfigRuntime.anomaly_series_config().metric_class_defaults["default"][
-             "n_sigma"
-           ] == 3.0
-
-    assert is_list(AnomalyConfigRuntime.capacity_forecasting_opts())
-    assert is_list(AnomalyConfigRuntime.seasonal_disposition_opts())
-
-    elapsed_ms = System.monotonic_time(:millisecond) - start_time
-    assert elapsed_ms < 50, "Reader blocked on reload for #{elapsed_ms}ms"
+    assert {:ok, {3.0, true, true}} = Task.yield(reader, 5_000) || Task.shutdown(reader)
 
     # Once the slow reload completes, the updated configuration is visible
+    send(fetcher, release)
     assert {:ok, _cache} = Task.await(refresh_task, 2_000)
 
     assert AnomalyConfigRuntime.anomaly_series_config().metric_class_defaults["default"][
