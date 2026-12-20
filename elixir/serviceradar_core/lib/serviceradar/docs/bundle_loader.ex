@@ -238,7 +238,7 @@ defmodule ServiceRadar.Docs.BundleLoader do
         ranking: report.ranking
       )
     else
-      Logger.warning("Docs search is degraded", warnings: warnings)
+      Logger.warning("Docs search is degraded", reasons: warnings)
     end
 
     metadata = %{
