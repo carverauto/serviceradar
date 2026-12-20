@@ -670,9 +670,23 @@ web-ng's private control-plane port. Self-hosted installs leave it off.
   destination is active.
 - `entitlements` applies the storage plan (space and retention). The plan is
   never a chart value.
+- `mediaWorker` provides the [Vantage read-grant hook](#serviceradar-vantage-addon-hooks).
+- `integrity.enabled` is off by default. Enable it independently to authorize
+  the Integrity connector only for `POST /v1/media/workers/read-grants`.
+  Point `integrity.existingSecret` and `integrity.secretKey` at a token of
+  32 to 512 bytes. Send it as a bearer token in
+  `x-serviceradar-control-plane-authorization`, with the deployment UUID in
+  `x-serviceradar-deployment-ref` and the generation in
+  `x-serviceradar-integrity-generation`. Web-ng rejects requests that also
+  carry a generation header for another purpose.
+  With `networkPolicy.enabled`, use `integrity.ingress.podSelector` and
+  `integrity.ingress.namespaceSelector` together to admit connector pods
+  from another namespace. See [values.yaml](values.yaml) for selector defaults.
 
-Each purpose needs its own Secret key, a `generation` to raise when the token is
-rotated, and the same `deploymentRef`. The chart refuses to render otherwise.
+These four purposes share one `deploymentRef`. Each needs its own `generation`
+to raise on rotation. Use distinct Secret keys and token values across all
+four purposes and the runtime credential. Helm checks Secret references,
+and web-ng checks token values.
 
 ### ServiceRadar Vantage addon hooks
 

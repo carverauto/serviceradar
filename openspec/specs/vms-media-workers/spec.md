@@ -5,7 +5,7 @@ Execution-time scoped fragment read grants that let an external media worker, su
 
 ## Requirements
 ### Requirement: Execution-time scoped fragment read grants
-The system SHALL issue short-lived, catalog-entry-scoped fragment read grants (`POST /v1/media/workers/read-grants`) only to callers authenticated with the dedicated `media_worker` workload credential, restricting archive access to `:reader`-only (`GET`, `HEAD`) `CredentialBrokerGrant` leases resolved from `platform.network_credential_secrets`, or to the NVR's dedicated analysis-read pool for blocks not yet archived. Each grant SHALL carry the frozen descriptor's SHA-256 digests so the caller can verify every byte it reads.
+The system SHALL issue short-lived, catalog-entry-scoped fragment read grants (`POST /v1/media/workers/read-grants`) only to callers authenticated with a dedicated `media_worker` or `integrity` workload credential, restricting archive access to `:reader`-only (`GET`, `HEAD`) `CredentialBrokerGrant` leases resolved from `platform.network_credential_secrets`, or to the NVR's dedicated analysis-read pool for blocks not yet archived. Each grant SHALL carry the frozen descriptor's SHA-256 digests so the caller can verify every byte it reads.
 
 #### Scenario: Ranged archive fetch through a short-lived reader grant
 - **WHEN** an authenticated media worker requests a read grant for a playable `RecordingCatalogEntry` served from S3-compatible object storage, naming its `catalog_entry_id`, `descriptor_sha256` and optionally `fragment_sequences` (up to 64 comma-separated sequence numbers, since the control-plane JSON contract carries no arrays)
