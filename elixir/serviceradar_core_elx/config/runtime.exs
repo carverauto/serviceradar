@@ -1054,7 +1054,7 @@ if config_env() == :prod do
     registries_enabled: System.get_env("SERVICERADAR_CORE_REGISTRIES_ENABLED", "true") in ~w(true 1 yes),
     run_startup_migrations: System.get_env("SERVICERADAR_CORE_RUN_MIGRATIONS", "false") in ~w(true 1 yes),
     docs_bundle_loader_enabled: System.get_env("SERVICERADAR_DOCS_BUNDLE_LOADER_ENABLED", "true") in ~w(true 1 yes),
-    docs_bundle_dir: System.get_env("SERVICERADAR_DOCS_BUNDLE_DIR", "/usr/share/serviceradar/docs_bundles"),
+    docs_bundle_dir: System.get_env("SERVICERADAR_DOCS_BUNDLE_DIR"),
     cluster_enabled: cluster_enabled,
     cluster_coordinator: cluster_coordinator,
     # StatusHandler processes agent-gateway push results (sync ingestor, DIRE)

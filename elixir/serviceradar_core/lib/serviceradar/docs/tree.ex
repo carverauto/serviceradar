@@ -173,13 +173,13 @@ defmodule ServiceRadar.Docs.Tree do
     pages = Enum.map(rows, &(columns |> Enum.zip(&1) |> Map.new()))
 
     placed =
-      for page <- pages, placement <- page["sidebar_placements"] || [] do
-        {placement["path"] || [], placement["order"] || 0, page}
+      for page <- pages, placement <- page["sidebar_placements"] do
+        {placement["path"], placement["order"], page}
       end
 
     unplaced =
       pages
-      |> Enum.filter(&((&1["sidebar_placements"] || []) == []))
+      |> Enum.filter(&(&1["sidebar_placements"] == []))
       |> Enum.sort_by(& &1["title"])
       |> Enum.map(&page_entry(&1, &1["title"]))
 

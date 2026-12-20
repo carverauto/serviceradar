@@ -47,9 +47,9 @@ defmodule ServiceRadar.Docs.BundleLoader do
   )
   SELECT
     $1, x.chunk_key, x.url, x.title,
-    ARRAY(SELECT jsonb_array_elements_text(coalesce(x.heading_path, '[]'::jsonb))),
+    ARRAY(SELECT jsonb_array_elements_text(x.heading_path)),
     x.body, x.content_hash, x.node_id, coalesce(x.parent_id, ''), x.position,
-    coalesce(x.sidebar_placements, '[]'::jsonb), x.summary, now()
+    x.sidebar_placements, x.summary, now()
   FROM jsonb_to_recordset($2::jsonb) AS x(
     chunk_key text, url text, title text, heading_path jsonb, body text, content_hash text,
     node_id text, parent_id text, position integer, sidebar_placements jsonb, summary text
@@ -124,7 +124,8 @@ defmodule ServiceRadar.Docs.BundleLoader do
   def run(opts \\ []) do
     dir =
       Keyword.get(opts, :dir) ||
-        Application.get_env(:serviceradar_core, :docs_bundle_dir, @default_dir)
+        Application.get_env(:serviceradar_core, :docs_bundle_dir) ||
+        @default_dir
 
     record_health = Keyword.get(opts, :record_health, &TripwireHealth.record/4)
 
