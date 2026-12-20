@@ -9,6 +9,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceEvidenceTest do
   @uid "sr:27d78db6-da33-4449-ba92-33975d538cdc"
   @host "sr:7cfd06b6-5f96-4d79-a5d8-db52fa364572"
   @id "bc892523-410e-413b-bc2d-5e62839e9a12"
+  @originating_alert "1f0c6a52-3b7d-4e81-9a46-c05d2be7f318"
+  @other_alert "e2d94b07-85ac-4c1f-b6e3-7a1890fd5c24"
   @at "2025-01-05T12:10:00.000000123Z"
   @end_time "2025-01-05T12:11:00Z"
   @permissions ~w(devices.view observability.events.view observability.alerts.view)
@@ -57,13 +59,13 @@ defmodule ServiceRadarWebNG.SRQL.ResourceEvidenceTest do
       Map.put(probe(later, "available"), "device_uid", @host)
     ]
 
-    alert = %{"device_uid" => @uid, "triggered_at" => later, "id" => @id}
-    episode = %{"device_uid" => @uid, "last_seen_at" => later, "episode_uid" => @id}
+    alert = %{"device_uid" => @uid, "triggered_at" => later, "id" => @other_alert}
+    episode = %{"device_uid" => @uid, "last_seen_at" => later, "episode_uid" => "Episode-Text-016"}
 
     request =
       page(%{
         "in:device_availability_history" => {probes, nil},
-        "in:alerts" => {[Map.put(alert, "event_id", @id), alert], nil},
+        "in:alerts" => {[Map.merge(alert, %{"id" => @originating_alert, "event_id" => @id}), alert], nil},
         "in:anomaly_episodes" => {[episode], nil}
       })
 
@@ -80,9 +82,11 @@ defmodule ServiceRadarWebNG.SRQL.ResourceEvidenceTest do
                ]
              },
              "alerts" => %{
-               "items" => [%{"id" => @id, "relationship" => "same_device", "correlation" => "current_identity"}]
+               "items" => [
+                 %{"id" => @other_alert, "relationship" => "same_device", "correlation" => "current_identity"}
+               ]
              },
-             "anomaly_episodes" => %{"items" => [%{"id" => @id}]}
+             "anomaly_episodes" => %{"items" => [%{"id" => "Episode-Text-016"}]}
            } = first["evidence"]
 
     assert [%{"time" => @end_time}] = second["evidence"]["transitions"]["items"]
@@ -109,6 +113,29 @@ defmodule ServiceRadarWebNG.SRQL.ResourceEvidenceTest do
     end
 
     refute_received {:read, _, _}
+  end
+
+  test "an unusable episode key affects only the windows that contain it" do
+    valid = %{"device_uid" => @uid, "last_seen_at" => @end_time, "episode_uid" => "example-episode"}
+
+    for uid <- [nil, " ", String.duplicate("e", 513)] do
+      invalid = %{valid | "last_seen_at" => "2025-01-05T12:10:07Z", "episode_uid" => uid}
+
+      request =
+        page(%{
+          "in:device_availability_history" => {[], nil},
+          "in:alerts" => {[], nil},
+          "in:anomaly_episodes" => {[valid, invalid], nil}
+        })
+
+      [containing, later] = Evidence.attach([context(@at), context("2025-01-05T12:10:34Z")], [%{}, %{}], request)
+
+      assert %{"coverage" => "unavailable", "reasons" => ["reader_error"], "items" => []} =
+               containing["evidence"]["anomaly_episodes"]
+
+      assert %{"coverage" => "complete", "items" => [%{"id" => "example-episode"}]} =
+               later["evidence"]["anomaly_episodes"]
+    end
   end
 
   test "equal-time conflicts and reader caps survive another family failing" do

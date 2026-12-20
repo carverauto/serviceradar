@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Evidence do
   @times %{"transitions" => "changed_at", "alerts" => "triggered_at", "anomaly_episodes" => "last_seen_at"}
   @states ~w(available unavailable unknown)
   @limit 200
+  @episode_uid_bytes 512
 
   # DateTime truncates to microseconds. Keep the rest for comparisons and
   # pivots, including when the input carries a nonzero UTC offset.
@@ -121,25 +122,37 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Evidence do
   end
 
   defp candidate(key, entity, row) do
-    with time when is_binary(time) <- timestamp(row[@times[key]]),
-         %{"id" => id} = pivot when is_binary(id) <- pivot(key, row, time) do
-      item =
-        Map.merge(pivot, %{
-          "entity" => entity,
-          "relationship" => "same_device",
-          "correlation" => "current_identity",
-          "time" => time
-        })
+    case timestamp(row[@times[key]]) do
+      nil ->
+        :invalid
 
-      parent = if key == "alerts", do: Reference.uuid(row["event_id"])
-      {nanos(time), id, parent, item}
-    else
-      _ -> :invalid
+      time ->
+        parent = if key == "alerts", do: Reference.uuid(row["event_id"])
+
+        case pivot(key, row, time) do
+          %{"id" => id} = pivot when is_binary(id) ->
+            item =
+              Map.merge(pivot, %{
+                "entity" => entity,
+                "relationship" => "same_device",
+                "correlation" => "current_identity",
+                "time" => time
+              })
+
+            {nanos(time), id, parent, item}
+
+          _ ->
+            {nanos(time), :invalid, parent, nil}
+        end
     end
   end
 
   defp pivot("alerts", row, _), do: %{"id" => Reference.uuid(row["id"])}
-  defp pivot("anomaly_episodes", row, _), do: %{"id" => Reference.uuid(row["episode_uid"])}
+
+  defp pivot("anomaly_episodes", %{"episode_uid" => uid}, _)
+       when is_binary(uid) and byte_size(uid) <= @episode_uid_bytes do
+    if String.valid?(uid) and String.trim(uid) != "", do: %{"id" => uid}
+  end
 
   defp pivot(
          "transitions",
@@ -169,16 +182,16 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Evidence do
   defp summarize(window, {groups, capped}, event) do
     candidates = Map.get(groups, window.uid, [])
 
-    if :invalid in candidates do
+    matches =
+      for {at, _, parent, _} = entry <- candidates,
+          at > window.lower,
+          at <= window.upper,
+          is_nil(event) or parent != event,
+          do: entry
+
+    if :invalid in candidates or Enum.any?(matches, &(elem(&1, 1) == :invalid)) do
       Map.merge(window.bounds, unavailable(:reader_error))
     else
-      matches =
-        for {at, _, parent, _} = entry <- candidates,
-            at > window.lower,
-            at <= window.upper,
-            is_nil(event) or parent != event,
-            do: entry
-
       items = matches |> Enum.sort(:desc) |> Enum.uniq_by(&elem(&1, 1)) |> Enum.map(&elem(&1, 3))
 
       reasons =
