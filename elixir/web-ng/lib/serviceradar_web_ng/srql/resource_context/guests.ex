@@ -240,7 +240,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   defp place({:ok, _}, gap, _, _, _), do: gap
   defp place(gap, _, _, _, _), do: gap
 
-  defp identified(nil), do: {:unresolved, "missing_reference"}
+  defp identified(nil), do: {:unresolved, "no_match"}
   defp identified(uid), do: if(Reference.device?(uid), do: :ok, else: @invalid)
 
   defp placement(g, group, resident, guests) do

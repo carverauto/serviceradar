@@ -359,7 +359,7 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
 
   test "a guest without a usable device is unresolved unless its ownership or type conflicts", d do
     for {changes, resolution, reason} <- [
-          {%{"device_uid" => nil}, "unresolved", "missing_reference"},
+          {%{"device_uid" => nil}, "unresolved", "no_match"},
           {%{"device_uid" => "sr:not-a-uuid"}, "unresolved", "invalid_reference"},
           {%{"device_uid" => nil, "guest_type" => "container"}, "ambiguous", "conflicting_references"},
           {%{"device_uid" => nil, "controller_id" => Ecto.UUID.generate()}, "ambiguous", "conflicting_references"}
