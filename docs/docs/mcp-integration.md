@@ -98,7 +98,7 @@ CNPG or NATS.
 
 ## Check that it is on
 
-Replace the host with yours (`serviceradar.example.com`, `localhost`, …).
+Replace `<host>` with your hostname, such as `serviceradar.example.com` or `localhost`.
 
 ```bash
 curl -sS https://<host>/.well-known/oauth-protected-resource

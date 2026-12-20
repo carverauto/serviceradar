@@ -43,9 +43,8 @@ filegroup(
     ),
 )
 
-# The docs search bundle: shipped in the core-elx image, attached to each GitHub release
-# as docs-bundle-<version>.tar, and loaded into CNPG by ServiceRadar.Docs.BundleLoader.
-# Fails when a page, summary or sidebar label matches assistant-denylist.txt.
+# Both the core-elx image and the release publisher use this output so the
+# embedded bundle and the downloadable asset are byte-identical.
 genrule(
     name = "docs_bundle",
     srcs = [
@@ -65,6 +64,6 @@ genrule(
         "--version-file $(execpath //:VERSION)",
         "--out $@",
     ]),
-    tools = ["//build/docs_bundle:docs_bundle"],
+    tools = ["//build/docs_bundle"],
     visibility = ["//visibility:public"],
 )

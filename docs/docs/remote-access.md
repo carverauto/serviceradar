@@ -378,7 +378,7 @@ another NSS/PAM source.
 | **Identity provider** | Human SSO into ServiceRadar (OIDC or SAML). RBAC groups decide who may open remote access. |
 | **ServiceRadar SSH CA** | Issues short-lived OpenSSH user certificates bound to opaque principals and certificate policy accounts. |
 | **Unix directory (for example FreeIPA)** | POSIX accounts, sudo rules, HBAC and host enrollment. Hosts resolve `alice` through SSSD or a similar NSS source. |
-| **Edge agent path** | All interactive traffic still tunnels browser → web-ng → agent-gateway → edge agent → target. The directory does not open a second path around the agent. |
+| **Edge agent path** | All interactive traffic still tunnels browser -> web-ng -> agent-gateway -> edge agent -> target. The directory does not open a second path around the agent. |
 
 Certificate policy maps ServiceRadar opaque principals to the same POSIX
 account names the directory provides, so the username must match the
@@ -398,7 +398,7 @@ Kubernetes worker node, so an enrollment mistake cannot break the control
 plane. After enrollment:
 
 1. Sign in to ServiceRadar with SSO.
-2. Open the host's inventory device → Remote Access → SSH.
+2. Open the host's inventory device -> Remote Access -> SSH.
 3. Confirm the default mode is SSO certificate with the expected account (or
    policy dropdown), and that there are no private-key paste fields.
 4. Connect. Expect a short-lived certificate session through the agent path.

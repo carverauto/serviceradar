@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the release docs bundle that core loads into CNPG for docs search.
+"""Build the release bundle for docs search.
 
 A bundle is a tar with two members:
 
@@ -9,12 +9,11 @@ A bundle is a tar with two members:
 
 Page content comes from the docs directory given on the command line (docs/docs for
 //docs:docs_bundle) and from nothing else. The sidebar (docs/sidebars.json) is read as
-navigation metadata only. Every chunk field, summary and sidebar label is checked against
-the internal-content denylist, and any match fails the build and names the page.
+navigation metadata only. A denylist match in published text, URLs or sidebar labels
+fails the build and identifies the page or sidebar entry.
 
-The output is a pure function of the inputs: the same tree yields the same bytes, so the
-core-elx image layer that carries it only changes when the docs do. That is also why the
-manifest's commit is null: reading the commit from workspace status would change the image
+The same inputs, including VERSION, must produce identical bytes. The manifest's
+commit is null because reading workspace status would change the core-elx image
 on every commit (see docker/images/release_images.bzl).
 
 `check-sitemap` compares the page URLs of a bundle with a built Docusaurus sitemap.xml, so

@@ -249,11 +249,12 @@ Before the GitHub release becomes public, verify that it contains:
 ### Release Checksums
 
 `//build/release:publish_packages` writes the checksum files in the same
-process that uploads the packages. It hashes each file from the path it is
-about to upload: the Bazel outputs for Linux packages and runtime archives, and
-the handoff files for the macOS and Windows installers, after their bytes have
-been checked against their provenance. Nothing is downloaded again to compute a
-checksum.
+process that uploads the packages. It hashes each file directly from its
+upload path, including the Bazel outputs for Linux packages, runtime archives
+and the docs bundle. Before upload, it checks the macOS and Windows installers
+against their provenance and validates the docs manifest's source, format and
+release version. The chunk count and SHA-256 must match `chunks.ndjson` inside
+the bundle.
 
 | Asset | Contents |
 | --- | --- |

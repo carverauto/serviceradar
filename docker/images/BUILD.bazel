@@ -228,9 +228,7 @@ declare_multiarch_image_index(
 
 # elixir core-elx ------------------------------------------------------------
 
-# Docs search bundles, loaded into CNPG at startup by ServiceRadar.Docs.BundleLoader
-# (config :serviceradar_core, :docs_bundle_dir). The bundle is a pure function of the
-# published docs, so this layer only changes when they do.
+# Keep the bundle path independent of the versioned Elixir release directory.
 pkg_tar(
     name = "core_elx_docs_bundles_layer",
     files = {"//docs:docs_bundle": "serviceradar-docs.tar"},
