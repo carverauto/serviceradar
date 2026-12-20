@@ -381,7 +381,7 @@ identity, so a truncated-name collision cannot authorize reuse. Construction is 
 every migration, and a published generation is never written again. A branch that adds a
 migration therefore gets a new digest and its own generation: one branch's unmerged migrations
 can never become the schema another branch clones. The full contract, JSON formats and failure
-recovery are in [docs/docs/ci-schema-templates.md](../docs/docs/ci-schema-templates.md).
+recovery are in [docs/ci-schema-templates.md](../docs/ci-schema-templates.md).
 
 ### Lifecycle targets
 

@@ -1,7 +1,7 @@
 # ServiceRadar to DeepCausality Integration Assessment
 
 This assessment describes the topology pipeline evaluated at the time.
-See [Network Topology](./network-topology.md#serving-model) for the current
+See [Network Topology](./docs/network-topology.md#serving-model) for the current
 layout and serving model.
 
 > **Method:** strict first-principles derivation from the existing CNPG schema

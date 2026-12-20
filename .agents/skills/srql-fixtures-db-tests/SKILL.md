@@ -93,7 +93,7 @@ its own generation, which `//elixir/serviceradar_core:migrate_generation` builds
 a ready generation is never written again, so one branch's unmerged migrations can never become
 the schema another branch clones. Generation count, concurrent builders, storage, retention and
 lease length are bounded by `build/schema_template/policy.json`, and `cleanup_generations`
-reclaims only idle, unleased, unconnected generations. See `docs/docs/ci-schema-templates.md`.
+reclaims only idle, unleased, unconnected generations. See `docs/ci-schema-templates.md`.
 
 The legacy `sr_core_template` lifecycle is retired: its targets are deleted and the guard
 rejects the name. For one lane, `provision_generation_<lane>` clones only that lane's database.
@@ -233,10 +233,10 @@ ready generation is never written again, so a branch's unmerged migrations get t
 generation and never reach the schema another branch clones. Capacity, retention and lease
 length live in `build/schema_template/policy.json`; `cleanup_generations` reclaims only
 generations idle past retention with no live lease and no connections. Contract and recovery:
-[docs/docs/ci-schema-templates.md](docs/docs/ci-schema-templates.md).
+[docs/ci-schema-templates.md](../../../docs/ci-schema-templates.md).
 
 For the retired singleton and rollback prerequisites, see
 [the SRQL fixture runbook](../../../docs/agent-runbooks.md#srql-fixture-integration-tests).
 
 Step order, run-id and credential rules, the BazelCI merge-tree caveat and cleanup checks:
-[docs/agent-runbooks.md](docs/agent-runbooks.md).
+[docs/agent-runbooks.md](../../../docs/agent-runbooks.md).

@@ -111,7 +111,7 @@ scripts/test-armis-dire-e2e.sh --profile fast
 scripts/test-armis-dire-e2e.sh --profile scale
 ```
 
-See [the Armis/DIRE E2E guide](../../../docs/docs/armis-dire-e2e.md) for
+See [the Armis/DIRE E2E guide](../../../docs/armis-dire-e2e.md) for
 database setup, CI variables, cardinality equations, and failure artifacts.
 
 ## BGP/BMP Simulation (Arancini Path)

@@ -70,6 +70,7 @@ jobs:
             --sidebars docs/sidebars.json \
             --denylist docs/assistant-denylist.txt \
             --version-file VERSION \
+            --require-sidebar \
             --out "${bundle}"
           python3 build/docs_bundle/docs_bundle.py check-sitemap \
             --bundle "${bundle}" \

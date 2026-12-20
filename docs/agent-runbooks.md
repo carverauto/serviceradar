@@ -782,7 +782,7 @@ recovery. Every prepare or clone renews the run's lease for `lease_seconds`.
 and has no live lease, no builder lock and no connections, and it never forces a drop. The
 ordinary scratch sweep never touches the `sr_tpl_` namespace. JSON output formats, the fencing
 protocol and failure recovery are in
-[docs/docs/ci-schema-templates.md](docs/docs/ci-schema-templates.md).
+[docs/ci-schema-templates.md](ci-schema-templates.md).
 
 **The legacy `sr_core_template` lifecycle is retired.** Its writers
 (`//elixir/serviceradar_core:migrate_template`, `//rust/integration-db:prepare_template`,

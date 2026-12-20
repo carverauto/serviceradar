@@ -10,7 +10,9 @@ A bundle is a tar with two members:
 Page content comes from the docs directory given on the command line (docs/docs for
 //docs:docs_bundle) and from nothing else. The sidebar (docs/sidebars.json) is read as
 navigation metadata only. A denylist match in published text, URLs or sidebar labels
-fails the build and identifies the page or sidebar entry.
+fails the build and identifies the page or sidebar entry. With --require-sidebar, a
+published page that no sidebar lists also fails the build: internal notes belong outside
+the docs directory, and a draft or unlisted page is not published to the bundle.
 
 The same inputs, including VERSION, must produce identical bytes. The manifest's
 commit is null because reading workspace status would change the core-elx image
@@ -480,6 +482,7 @@ class BuildConfig:
     sidebars: Path
     denylist: Path
     version: str
+    require_sidebar: bool = False
 
 
 def _page_files(docs_dir: Path) -> list[Path]:
@@ -522,6 +525,11 @@ def build_chunks(config: BuildConfig) -> list[dict[str, object]]:
         page_title = page_title or doc_id
         summary = _page_summary(front, sections)
         placements = [p.as_json() for p in placements_by_id.get(doc_id, [])]
+        if config.require_sidebar and not placements:
+            problems.append(
+                f"{page_name}: published page {page_url} is in no sidebar; add it to the sidebar "
+                f"or move internal content out of {config.docs_dir.as_posix()}/"
+            )
 
         page_chunks = _page_chunks(page_url, page_title, summary, sections, placements)
         for chunk in page_chunks:
@@ -681,6 +689,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         sidebars=Path(args.sidebars),
         denylist=Path(args.denylist),
         version=version,
+        require_sidebar=args.require_sidebar,
     )
     chunks = build_chunks(config)
     data = render_bundle(config, chunks)
@@ -709,6 +718,11 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--denylist", required=True)
     build.add_argument("--version-file", required=True)
     build.add_argument("--out", required=True)
+    build.add_argument(
+        "--require-sidebar",
+        action="store_true",
+        help="fail when a published page is in no sidebar",
+    )
     build.set_defaults(func=_cmd_build)
 
     check = sub.add_parser("check-sitemap", help="fail when a bundle URL is missing from sitemap.xml")
