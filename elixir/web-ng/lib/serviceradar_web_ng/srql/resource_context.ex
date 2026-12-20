@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.ResourceContext.Batch
+  alias ServiceRadarWebNG.SRQL.ResourceContext.Guests
   alias ServiceRadarWebNG.SRQL.ResourceContext.OriginatingAlerts
   alias ServiceRadarWebNG.SRQL.ResourceContext.Reference
 
@@ -53,13 +54,16 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
        when length(rows) <= limit do
     started = System.monotonic_time()
     refs = rows |> Enum.map(&Reference.extract(page.entity, &1)) |> follow_events(page)
-    devices = lookup(refs, :device, page)
+    guests = Guests.lookup(refs, page)
+    devices = lookup(refs ++ Guests.devices(guests), :device, page)
 
     links =
       if page.entity == "events", do: OriginatingAlerts.fetch(rows, page.scope, page.deadline, page.query), else: %{}
 
     contexts =
       Enum.zip_with(rows, refs, fn row, ref ->
+        ref = Map.get(guests, ref, ref)
+
         devices
         |> resolve(ref, page.checked)
         |> Map.merge(%{
@@ -166,6 +170,18 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
       [] -> {:unresolved, "no_match"}
       [row] -> {:found, row}
       _ -> {:ambiguous, "multiple_matches"}
+    end
+  end
+
+  defp resolve(devices, {:placement, target, result}, checked) do
+    case resolve(devices, {:device, target}, checked) do
+      %{"resolution" => "resolved"} ->
+        result
+        |> Guests.context(checked, &resolve(devices, {:device, &1}, checked))
+        |> Map.put("collection_target", %{"uid" => target})
+
+      gap ->
+        gap
     end
   end
 

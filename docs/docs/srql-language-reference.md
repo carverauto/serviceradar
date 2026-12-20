@@ -216,10 +216,21 @@ in:events time:last_1h context:resource limit:10
 ```
 
 Each row includes a version 1 `resource_context`. Check `resolution` before
-using `subject.uid`. A `resolved` row identifies one explicit device UID in
+using `subject.uid`. A `resolved` row identifies one device UID in
 active inventory at `checked_at`. Its availability, when present, describes
 current state. It can differ from the state at `source_at`. For `unresolved`,
-`ambiguous` or `incomplete` rows, inspect `reason`.
+`ambiguous`, `stale` or `incomplete` rows, inspect `reason`.
+
+For Proxmox guest CPU, memory and disk pressure events, `collection_target.uid`
+identifies the device queried by the plugin. SRQL verifies the VM or container
+against current inventory on that host (`host_guest`) or its cluster
+(`cluster_guest`). `resident_host.uid` identifies the current host. A migration
+can make it different from the collector. The binding describes the time of
+the check and makes no claim about earlier placement.
+
+Host membership and guest observations must be at most five minutes old.
+A stopped guest can have a known runtime even when availability is unknown.
+A collector's reachability never supplies the guest's availability.
 
 Guest references never fall back to the collector. When an alert's grouping
 metadata identifies a guest, SRQL leaves the subject unresolved with

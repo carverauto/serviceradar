@@ -31,6 +31,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
   end
 
   def extract("events", row) do
+    service = object(document(row["metadata"])["service_radar"])
+
     row
     |> typed([
       {"metadata", ["serviceradar.diagnostics.group_values.device" | @device_keys]},
@@ -39,7 +41,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
       {"observables", @device_keys}
     ])
     |> then(&[{row, ~w(device_uid device_id)} | &1])
-    |> scan()
+    |> scan(service)
   end
 
   def extract("alerts", row) do
@@ -62,7 +64,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
 
   defp typed(row, specs), do: Enum.map(specs, fn {field, keys} -> {document(row[field]), keys} end)
 
-  defp scan(specs) do
+  defp scan(specs, service \\ nil) do
     {refs, maps} =
       for {doc, keys} <- specs, key <- keys, reduce: {[], []} do
         {refs, maps} ->
@@ -70,7 +72,14 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
           {[doc[key], value | refs], [doc | parents] ++ maps}
       end
 
-    direct(Enum.reverse(refs), maps)
+    documents = Enum.uniq(maps)
+
+    if is_map(service) and Enum.any?(documents, &narrower?/1) do
+      producer = object(service["signal_schema"])["producer_id"]
+      guest(Enum.uniq(Enum.reject([service["source_type"], producer], &is_nil/1)), documents, refs)
+    else
+      direct(refs, documents)
+    end
   end
 
   defp walk(value, [], parents), do: {value, parents}
@@ -90,7 +99,33 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
     end
   end
 
-  # Reserve provider-specific bindings for authoritative inventory resolution.
+  def device?(value), do: is_binary(value) and Regex.match?(@device, value)
+
+  defp guest(["proxmox-inventory"], documents, refs) do
+    keys = values(documents, "condition_key")
+
+    with [key] when is_binary(key) <- keys,
+         ["proxmox", metric, "sr", id, type, number]
+         when metric in ~w(guest_memory guest_disk guest_cpu) and type in ~w(qemu lxc) <- String.split(key, ":", parts: 7),
+         target = "sr:" <> id,
+         true <- device?(target) and Regex.match?(~r/\A[1-9][0-9]{0,8}\z/, number),
+         kind = if(type == "qemu", do: "vm", else: "container"),
+         {:device, ^target} <- direct([target | refs], []),
+         true <- values(documents, "vmid") in [[], [number], [String.to_integer(number)]],
+         true <- values(documents, "guest_type") in [[], [type], [kind]],
+         true <- Enum.all?(~w(guest_id guest_provider_ref virtual_machine_id), &(values(documents, &1) == [])) do
+      {:guest, {target, kind, String.to_integer(number)}}
+    else
+      _ when length(keys) > 1 -> {:ambiguous, "conflicting_references"}
+      {:ambiguous, _} = conflict -> conflict
+      false -> {:ambiguous, "conflicting_references"}
+      _ -> {:unresolved, "invalid_reference"}
+    end
+  end
+
+  defp guest(_, _, _), do: {:unresolved, "unsupported_reference"}
+  defp values(docs, key), do: for(doc <- docs, Map.has_key?(doc, key), uniq: true, do: doc[key])
+
   defp narrower?(doc) do
     condition = doc["condition_key"]
 

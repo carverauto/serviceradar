@@ -1,0 +1,223 @@
+defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
+  use ExUnit.Case, async: true
+
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNG.SRQL.ResourceContext
+
+  @moduletag :db_free
+  @target "sr:51b61d9a-76fd-4723-8848-9c57d9a127d0"
+  @peer "sr:5142199c-f097-4289-adcc-ed8adf8700e3"
+  @guest "sr:4d8bc256-25bd-4706-8a34-78a890ac1758"
+  @cluster "91895095-52f1-483a-9fc9-7ba1a19fae33"
+  @host_id "1cba27d0-06c8-4623-bae5-f4cd48b7a4a6"
+  @peer_id "31c387ac-6744-4227-b92e-fc967c4784ec"
+  @key "proxmox:guest_disk:#{@target}:qemu:73"
+  @event %{
+    "metadata" => %{"service_radar" => %{"signal_schema" => %{"producer_id" => "proxmox-inventory"}}},
+    "unmapped" => %{"condition_key" => @key}
+  }
+
+  defp at(age), do: DateTime.utc_now() |> DateTime.shift(second: -age) |> SRQL.encode_result_value()
+
+  setup do
+    base = %{
+      "provider" => "proxmox",
+      "identity_state" => "authoritative",
+      "controller_id" => Ecto.UUID.generate(),
+      "integration_id" => Ecto.UUID.generate(),
+      "observed_at" => at(10)
+    }
+
+    host = Map.merge(base, %{"id" => @host_id, "cluster_id" => @cluster, "device_uid" => @target})
+    peer = %{host | "id" => @peer_id, "device_uid" => @peer}
+
+    guest =
+      Map.merge(base, %{
+        "id" => Ecto.UUID.generate(),
+        "host_id" => @peer_id,
+        "guest_type" => "vm",
+        "vmid" => 73,
+        "device_uid" => @guest,
+        "runtime_state" => "running",
+        "observed_at" => at(20)
+      })
+
+    devices =
+      for uid <- [@target, @guest],
+          do: %{
+            "uid" => uid,
+            "last_seen_time" => at(2),
+            "is_active" => true,
+            "availability_state" => if(uid == @target, do: "available", else: "unavailable"),
+            "availability_changed_at" => at(4),
+            "availability_conflict" => false
+          }
+
+    {:ok, host: host, peer: peer, guest: guest, devices: devices}
+  end
+
+  defp project(data, events \\ [@event]) do
+    parent = self()
+    scope = %Scope{permissions: MapSet.new(~w(devices.view observability.events.view))}
+
+    query = fn stmt, opts ->
+      send(parent, {:query, stmt, opts})
+
+      rows =
+        cond do
+          String.starts_with?(stmt, "in:devices ") ->
+            data.devices
+
+          String.starts_with?(stmt, "in:virtualization_hosts cluster_id") ->
+            Map.get(data, :members, [data.host, data.peer])
+
+          String.starts_with?(stmt, "in:virtualization_hosts device_uid:(#{@target}") ->
+            Map.get(data, :anchors, [data.host])
+
+          String.starts_with?(stmt, "in:virtualization_hosts device_uid:") ->
+            Map.get(data, :aliases, [])
+
+          String.starts_with?(stmt, "in:virtualization_guests vmid:") ->
+            Map.get(data, :matches, [data.guest])
+
+          String.starts_with?(stmt, "in:virtualization_guests host_id:") ->
+            Map.get(data, :offline, [])
+
+          String.starts_with?(stmt, "in:virtualization_guests device_uid:") ->
+            Map.get(data, :owners, [data.guest])
+        end
+
+      cursor = if rows == :truncated, do: "more"
+      {:ok, %{"results" => if(cursor, do: [], else: rows), "pagination" => %{"next_cursor" => cursor}}}
+    end
+
+    assert {:ok, plan} =
+             "in:events context:resource limit:20"
+             |> ServiceRadarSRQL.Native.translate(nil, nil, nil, nil)
+             |> SRQL.decode_translation()
+
+    request = Map.merge(plan, %{"_scope" => scope, "_deadline" => System.monotonic_time(:millisecond) + 3000})
+    source = fn _ -> {:ok, %{"results" => events, "schema" => %{"columns" => ["metadata", "unmapped"]}}} end
+    assert {:ok, %{"results" => rows}} = ResourceContext.execute(request, source, query)
+    Enum.map(rows, & &1["resource_context"])
+  end
+
+  test "one page of repeated signals resolves a peer and uses only guest availability", data do
+    contexts = project(data, List.duplicate(@event, 20))
+    assert length(contexts) == 20
+
+    assert [
+             %{
+               "resolution" => "resolved",
+               "basis" => "cluster_guest",
+               "collection_target" => %{"uid" => @target},
+               "resident_host" => %{"uid" => @peer},
+               "subject" => %{"kind" => "vm", "uid" => @guest, "runtime" => "running", "available" => false}
+             } = ctx
+           ] = Enum.uniq(contexts)
+
+    assert ctx["identity_observed_at"] == data.guest["observed_at"]
+
+    for _ <- 1..6 do
+      assert_received {:query, statement, %{limit: limit, scope: %Scope{}, deadline: _}}
+
+      assert {:ok, %{"pagination" => %{"limit" => ^limit}, "sql" => sql}} =
+               statement |> ServiceRadarSRQL.Native.translate(limit, nil, nil, nil) |> SRQL.decode_translation()
+
+      assert sql != ""
+    end
+
+    refute_received {:query, _, _}
+  end
+
+  test "standalone host uses only its own VM number", data do
+    host = Map.put(data.host, "cluster_id", nil)
+    guest = %{data.guest | "host_id" => @host_id}
+
+    assert [%{"basis" => "host_guest", "resident_host" => %{"uid" => @target}}] =
+             project(%{data | host: host, guest: guest})
+
+    refute_received {:query, "in:virtualization_hosts cluster_id:" <> _, _}
+  end
+
+  test "a repeated number in two clusters stays scoped and an incomplete cluster leaves standalone guests usable", d do
+    second = "sr:" <> Ecto.UUID.generate()
+    uid = "sr:" <> Ecto.UUID.generate()
+    host = %{d.host | "id" => Ecto.UUID.generate(), "device_uid" => second, "cluster_id" => Ecto.UUID.generate()}
+
+    guest = %{
+      d.guest
+      | "id" => Ecto.UUID.generate(),
+        "device_uid" => uid,
+        "host_id" => host["id"],
+        "guest_type" => "container"
+    }
+
+    event = put_in(@event, ["unmapped", "condition_key"], "proxmox:guest_cpu:#{second}:lxc:73")
+    devices = d.devices ++ Enum.map([second, uid], &%{"uid" => &1, "last_seen_time" => at(2), "is_active" => true})
+
+    data =
+      Map.merge(d, %{
+        anchors: [d.host, host],
+        members: [host, d.host, d.peer],
+        matches: [d.guest, guest],
+        owners: [d.guest, guest],
+        devices: devices
+      })
+
+    assert [%{"subject" => %{"uid" => @guest}}, %{"subject" => %{"uid" => ^uid, "kind" => "container"}}] =
+             project(data, [@event, event])
+
+    standalone = %{host | "cluster_id" => nil}
+
+    assert [%{"reason" => "truncated_inventory"}, %{"basis" => "host_guest", "subject" => %{"uid" => ^uid}}] =
+             project(%{data | anchors: [d.host, standalone], members: :truncated, matches: [guest], owners: [guest]}, [
+               @event,
+               event
+             ])
+  end
+
+  test "untrusted or conflicting guest references never select the named host", data do
+    events = [
+      Map.delete(@event, "metadata"),
+      Map.put(@event, "device_uid", @peer),
+      put_in(@event, ["unmapped", "vmid"], 78),
+      put_in(@event, ["unmapped", "condition_key"], "proxmox:guest_cpu:alias:qemu:73")
+    ]
+
+    assert Enum.all?(project(data, events), &(not Map.has_key?(&1, "subject")))
+    refute_received {:query, _, _}
+  end
+
+  test "ownership, freshness, uniqueness and completeness precede subject binding", d do
+    for {changes, reason} <- [
+          {%{host: %{d.host | "observed_at" => at(301)}}, "expired_identity"},
+          {%{peer: %{d.peer | "controller_id" => Ecto.UUID.generate()}}, "conflicting_references"},
+          {%{guest: %{d.guest | "integration_id" => Ecto.UUID.generate()}}, "conflicting_references"},
+          {%{guest: %{d.guest | "guest_type" => "container"}}, "conflicting_references"},
+          {%{guest: %{d.guest | "device_uid" => @target}}, "shared_identity"},
+          {%{aliases: [%{d.host | "device_uid" => @guest}]}, "shared_identity"},
+          {%{owners: [d.guest, %{d.guest | "id" => Ecto.UUID.generate()}]}, "shared_identity"},
+          {%{matches: [d.guest, %{d.guest | "host_id" => @host_id}]}, "multiple_matches"},
+          {%{members: [d.peer]}, "truncated_inventory"},
+          {%{members: :truncated}, "truncated_inventory"},
+          {%{matches: :truncated}, "truncated_inventory"},
+          {%{devices: [hd(d.devices)]}, "no_match"}
+        ] do
+      assert [%{"reason" => ^reason, "collection_target" => %{"uid" => @target}} = ctx] = project(Map.merge(d, changes))
+      refute Map.has_key?(ctx, "subject")
+      refute Map.has_key?(ctx, "resident_host")
+    end
+  end
+
+  test "offline unassigned members need a complete empty guest read", d do
+    offline = Map.merge(d.peer, %{"id" => Ecto.UUID.generate(), "status" => "offline", "device_uid" => nil})
+    data = Map.put(d, :members, [offline, d.host, d.peer])
+    assert [%{"basis" => "cluster_guest"}] = project(data)
+    assert [%{"reason" => "truncated_inventory"}] = project(Map.put(data, :offline, :truncated))
+
+    assert [%{"reason" => "conflicting_references"}] =
+             project(Map.put(data, :offline, [%{d.guest | "host_id" => offline["id"]}]))
+  end
+end
