@@ -46,18 +46,18 @@ After migrations, core SHALL load every shipped bundle whose checksum differs fr
 - **THEN** its stored embedding is kept
 
 ### Requirement: BM25 docs search
-Docs search SHALL rank chunks with BM25 through `pg_textsearch` indexes on body and title.
+Docs search SHALL rank chunks with BM25 through `pg_textsearch` indexes on body and title when available. Until the [CNPG migration](../cnpg/spec.md) can create those indexes, search SHALL use `ts_rank_cd` and report a health warning.
 
 #### Scenario: Keyword question
 - **WHEN** a client searches "configure RUM for a website"
 - **THEN** the top results include the RUM instrumentation docs, each with its published URL
 
 ### Requirement: Optional embedding search
-When an OpenAI-compatible embeddings endpoint is configured, a background job SHALL embed every chunk whose embedding is missing or was produced by a different model, at 1,024 dimensions. Queries SHALL then combine vector and BM25 results by reciprocal rank fusion. Without an endpoint, with a model mismatch, or when the query embedding fails or exceeds 2 seconds, search SHALL use BM25 alone. The endpoint token SHALL be stored in the unified CNPG credential model and SHALL NOT come from Kubernetes Secrets, Helm values or environment variables.
+When an OpenAI-compatible embeddings endpoint is configured, a background job SHALL embed every chunk whose embedding is missing or was produced by a different model, at 1,024 dimensions. Queries SHALL then combine vector and keyword results by reciprocal rank fusion. Without an endpoint, with a model mismatch, or when the query embedding fails or exceeds 2 seconds, search SHALL use keyword ranking alone. The endpoint token SHALL be stored in the unified CNPG credential model and SHALL NOT come from Kubernetes Secrets, Helm values or environment variables.
 
 #### Scenario: No embedding endpoint
 - **WHEN** an air-gapped installation has no embeddings endpoint
-- **THEN** docs search works with BM25 only and makes no outbound request
+- **THEN** docs search works with keyword ranking alone and makes no outbound request
 
 #### Scenario: Credential in use
 - **WHEN** an operator tries to delete the credential the embeddings settings reference
@@ -65,7 +65,7 @@ When an OpenAI-compatible embeddings endpoint is configured, a background job SH
 
 #### Scenario: Model changed
 - **WHEN** the configured embedding model changes
-- **THEN** queries use BM25 only until the job has re-embedded the chunks
+- **THEN** queries use keyword ranking alone until the job has re-embedded the chunks
 
 ### Requirement: Docs search API
 `ServiceRadar.Docs.search/2` SHALL accept a query of at most 500 characters and a limit of at most 10, and SHALL search every installed source. It SHALL return node ID, source, title, heading path, URL, score and text for each hit. `ServiceRadar.Docs.read_section/1` SHALL accept the returned node ID. Text SHALL be capped at 2,000 characters for an ordinary hit and at 4,000 characters for a section-expanded hit. `POST /api/v1/docs/search` SHALL accept only OAuth client-credentials tokens whose sole scope is `docs.search`. A `docs.search` token SHALL be refused on every other route. The route SHALL be rate limited per client. Docs tables SHALL hold no tenant data.

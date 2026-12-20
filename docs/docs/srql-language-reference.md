@@ -166,6 +166,9 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
 - `sort:<field>[:asc|:desc]` — orders results. Direction defaults to `desc`.
   Multiple sort keys are comma-separated: `sort:time:desc,bytes_total`.
   `order:` is an accepted alias for `sort:`.
+- For `in:device_availability_history`, use
+  `sort:changed_at:desc,device_uid:desc,to_state:desc` on CNPG or StarRocks
+  to break ties when a device has multiple transitions at the same time.
 - Device queries support `sort:hostname:asc` and `sort:hostname:desc`,
   including hostname as a secondary sort key. UID ascending is the final
   tie-breaker. Null hostnames appear last in ascending order and first
@@ -261,6 +264,31 @@ For an event, `resource_context.source_links.alerts` can contain up to three
 alerts triggered by that event, newest first, even when no device resolves.
 Check `coverage` before treating empty `items` as evidence of no matches.
 Without alerts access, the link family is omitted.
+
+For resolved rows, `resource_context.evidence` reports later observations
+on the exact subject UID. Each authorized family has its own `coverage`,
+`reasons` and up to three newest `items`. The window excludes `from_exclusive`
+and includes `through` (`checked_at`). It starts at the source time or one
+hour before the check, whichever is later.
+
+- `transitions` lists active probe changes by `changed_at`. Its composite
+  ID joins the device UID, UTC time and destination state with slashes.
+  A reachability change alone cannot establish service impact.
+- `alerts` uses `triggered_at`. For event rows it excludes alerts triggered
+  by the source event. Empty results say nothing about older open alerts.
+- `anomaly_episodes` uses `episode_uid` as the ID and `last_seen_at` as the time.
+
+These references carry `correlation: current_identity` for the inventory match.
+Only an empty list with `complete` coverage means no matches in that window.
+Clipping, conflicting transitions and result limits make coverage `partial`.
+The 200-candidate limit applies per family across the page. If the combined
+contexts exceed 64 KiB, SRQL trims references and marks affected lists
+`partial` with `byte_limit`, preserving subject identity.
+
+Missing or future source times make all authorized evidence families
+`unavailable`. A read error or timeout affects only the family whose read
+failed, though all reads share the page deadline. An omitted family gives
+no information about whether matching records exist.
 
 ## Aggregation with `stats`
 

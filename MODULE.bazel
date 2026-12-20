@@ -2415,6 +2415,24 @@ filegroup(
     ],
 )
 
+# BM25 ranking for docs search (OpenSpec add-docs-retrieval). PostgreSQL license, from the
+# TimescaleDB vendor. Needs shared_preload_libraries; see cnpg_image.bzl.
+http_archive(
+    name = "pg_textsearch_src",
+    build_file_content = """
+filegroup(
+    name = "all_srcs",
+    srcs = glob(["**"], exclude = ["BUILD", "BUILD.bazel"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "ab8d12cf67ae5b838deed415b2e3a1fd2fae8e627d2ef4dcdf43d6be3f5445b3",
+    strip_prefix = "pg_textsearch-1.6.1",
+    urls = [
+        "https://github.com/timescale/pg_textsearch/archive/refs/tags/v1.6.1.tar.gz",
+    ],
+)
+
 # Precompiled Rustler NIFs, pinned so no Mix action has to reach the network for one.
 #
 # rustler_precompiled downloads these itself from GitHub during `mix compile`, keyed on the
