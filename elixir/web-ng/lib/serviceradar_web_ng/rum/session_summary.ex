@@ -3,11 +3,8 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   Fixed server-side RUM session summary builder for the scoped
   `POST /api/v1/rum/session-summary` endpoint.
 
-  Executes a fixed `in:rum` query constrained to a single bound `WebProperty`
-  and the last 24 hours, deduplicates beacons per page view, caps output to 50
-  distinct paths in first-seen order, and returns only `%{"paths" => [...]}`
-  with no dwell, device type, referrer, timestamps, IP, geo, ASN, user agent,
-  full URL/query string, trace ID, or timing fields.
+  The fixed `in:rum` query is scoped to the credential's bound `WebProperty`.
+  See `docs/docs/rum-overview.md` for the response contract.
 
   A page view is a distinct navigation start and path. Beacons carry the
   navigation start as `observed_at`, which the warehouse stores in whole
@@ -22,7 +19,9 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   untrusted strings never reach the query parser and no stored row can match.
 
   Returned paths replace each segment holding an IP address with `:ip` and each
-  segment holding a 16- or 32-digit hex trace or span ID with `:id`.
+  segment holding a 16- or 32-digit hex trace or span ID with `:id`. Pagination
+  and output both count distinct paths after redaction and truncation so that
+  views with the same displayed path consume only one slot.
   """
 
   alias ServiceRadar.Inventory.WebProperty
