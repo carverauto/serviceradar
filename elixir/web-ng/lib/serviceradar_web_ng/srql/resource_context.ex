@@ -153,7 +153,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
   defp statement(:event, ids, checked) do
     upper = DateTime.truncate(checked, :second)
     lower = DateTime.shift(upper, day: -1)
-    "in:events id:(#{ids}) time:[#{DateTime.to_iso8601(lower)},#{DateTime.to_iso8601(upper)}] limit:200"
+    "in:events id:(#{ids}) time:[#{SRQL.encode_result_value(lower)},#{SRQL.encode_result_value(upper)}] limit:200"
   end
 
   defp key(:device, row), do: row["uid"]
