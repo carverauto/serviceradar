@@ -151,6 +151,59 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
     refute String.contains?(log, session_b)
   end
 
+  test "summary covers only the last 24 hours and returns the first 50 page views" do
+    sys = system_actor()
+    operator = operator_user_fixture()
+    unique = System.unique_integer([:positive])
+
+    {:ok, wp} = create_web_property("Window #{unique}", "https://window-#{unique}.example.com", sys)
+
+    {:ok, client, secret} =
+      Credentials.create_web_property_client(wp.id, operator.id, name: "Window #{unique}", actor: sys)
+
+    token = exchange_bound_client_token!(client.id, secret)
+    session_id = "#{Ecto.UUID.generate()}-s9x1ee"
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+    first_seen_at = DateTime.shift(now, hour: -23)
+    recent_start = DateTime.shift(now, hour: -1)
+
+    insert_rum_beacon!(wp, session_id, DateTime.shift(now, hour: -25), %{
+      beacon_id: "b-expired-#{unique}",
+      path: "/expired"
+    })
+
+    insert_rum_beacon!(wp, session_id, first_seen_at, %{beacon_id: "b-1-#{unique}", path: "/page-1"})
+
+    for i <- 2..55 do
+      insert_rum_beacon!(wp, session_id, DateTime.shift(recent_start, second: i * 10), %{
+        beacon_id: "b-#{i}-#{unique}",
+        path: "/page-#{i}"
+      })
+    end
+
+    summary =
+      token
+      |> bearer_json_conn()
+      |> post("/api/v1/rum/session-summary", %{"session_id" => session_id})
+      |> json_response(200)
+
+    assert summary["session_started_at"] == DateTime.to_iso8601(first_seen_at)
+    assert summary["page_count"] == 50
+    assert Enum.map(summary["pages"], & &1["path"]) == Enum.map(1..50, &"/page-#{&1}")
+
+    assert hd(summary["pages"]) == %{
+             "path" => "/page-1",
+             "first_seen_at" => DateTime.to_iso8601(first_seen_at),
+             "dwell_seconds" => 1800
+           }
+
+    assert List.last(summary["pages"]) == %{
+             "path" => "/page-50",
+             "first_seen_at" => recent_start |> DateTime.shift(second: 500) |> DateTime.to_iso8601(),
+             "dwell_seconds" => nil
+           }
+  end
+
   test "bound client token is rejected on /mcp, /api/query, /api/srql/*, and every other API route" do
     prev_mcp = Application.get_env(:serviceradar_web_ng, :mcp_enabled, false)
     Application.put_env(:serviceradar_web_ng, :mcp_enabled, true)

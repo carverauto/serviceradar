@@ -138,7 +138,6 @@ defmodule ServiceRadar.Identity.OAuthClient.Credentials do
   Options:
   - `:name` - Required. Display name for the client
   - `:description` - Optional description
-  - `:expires_at` - Optional expiration datetime
   - `:scope` or `:actor` - Required authorization context
   """
   @spec create_web_property_client(Ecto.UUID.t(), Ecto.UUID.t(), keyword()) ::
@@ -153,7 +152,6 @@ defmodule ServiceRadar.Identity.OAuthClient.Credentials do
       user_id: user_id,
       name: name,
       description: Keyword.get(opts, :description),
-      expires_at: Keyword.get(opts, :expires_at),
       client_secret: raw_secret
     }
 

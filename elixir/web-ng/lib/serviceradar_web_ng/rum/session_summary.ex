@@ -296,7 +296,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
         end
 
       %{
-        "path" => view.path |> redact_identifiers() |> String.slice(0, @max_path_length),
+        "path" => view.path |> drop_embedded_url() |> redact_identifiers() |> String.slice(0, @max_path_length),
         "first_seen_at" => format_timestamp(view.first_seen_at),
         "dwell_seconds" => dwell_seconds
       }
@@ -340,7 +340,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
         |> to_string()
         |> String.trim()
 
-      if cleaned != "", do: "/" <> (cleaned |> drop_embedded_url() |> String.replace_prefix("/", ""))
+      if cleaned != "", do: "/" <> String.replace_prefix(cleaned, "/", "")
     end
   end
 
@@ -349,7 +349,7 @@ defmodule ServiceRadarWebNG.Rum.SessionSummary do
   defp drop_embedded_url(path) do
     case Regex.split(@embedded_url_regex, path, parts: 2) do
       [path] -> path
-      [before_url, _url] -> before_url |> String.split("/") |> Enum.drop(-1) |> Enum.join("/")
+      ["/" <> before_url, _url] -> "/" <> (before_url |> String.split("/") |> Enum.drop(-1) |> Enum.join("/"))
     end
   end
 

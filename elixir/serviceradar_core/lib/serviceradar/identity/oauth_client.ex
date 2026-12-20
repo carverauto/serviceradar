@@ -61,13 +61,7 @@ defmodule ServiceRadar.Identity.OAuthClient do
   @web_property_manage_check {ActorHasPermission, permission: "settings.networks.manage"}
 
   @client_create_fields [:name, :description, :scopes, :expires_at, :user_id]
-  @web_property_client_create_fields [
-    :name,
-    :description,
-    :expires_at,
-    :user_id,
-    :web_property_id
-  ]
+  @web_property_client_create_fields [:name, :description, :user_id, :web_property_id]
   @client_update_fields [:name, :description, :expires_at]
   @client_usage_fields [:last_used_ip]
   @client_self_manage_actions [:update, :record_use, :revoke, :disable, :enable, :destroy]

@@ -345,6 +345,28 @@ defmodule ServiceRadarWebNG.Rum.SessionSummaryUnitTest do
                SessionSummary.summarize(rows)
     end
 
+    test "counts views of different embedded URLs in the same second separately" do
+      start = "2026-12-20T05:00:00Z"
+
+      rows =
+        for host <- ["a.example.com", "b.example.com"] do
+          %{"observed_at" => start, "path" => "/redirect/https://#{host}/docs", "initiator" => "spa"}
+        end
+
+      summary =
+        SessionSummary.summarize(
+          rows ++ [%{"observed_at" => "2026-12-20T05:00:09Z", "path" => "/docs", "initiator" => "spa"}]
+        )
+
+      assert summary["page_count"] == 3
+
+      assert summary["pages"] == [
+               %{"path" => "/redirect", "first_seen_at" => start, "dwell_seconds" => 0},
+               %{"path" => "/redirect", "first_seen_at" => start, "dwell_seconds" => 9},
+               %{"path" => "/docs", "first_seen_at" => "2026-12-20T05:00:09Z", "dwell_seconds" => nil}
+             ]
+    end
+
     test "counts paths that differ only beyond the display cap as separate views" do
       start = "2026-12-20T05:00:00Z"
       shared = "/" <> String.duplicate("a", 511)
