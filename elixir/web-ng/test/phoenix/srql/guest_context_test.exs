@@ -179,14 +179,21 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
   end
 
   test "untrusted or conflicting guest references never select the named host", data do
-    events = [
-      Map.delete(@event, "metadata"),
-      Map.put(@event, "device_uid", @peer),
-      put_in(@event, ["unmapped", "vmid"], 78),
-      put_in(@event, ["unmapped", "condition_key"], "proxmox:guest_cpu:alias:qemu:73")
-    ]
+    keyed = &put_in(@event, ["unmapped", "condition_key"], &1)
 
-    assert Enum.all?(project(data, events), &(not Map.has_key?(&1, "subject")))
+    for {event, resolution, reason} <- [
+          {Map.delete(@event, "metadata"), "unresolved", "unsupported_reference"},
+          {Map.put(@event, "device_uid", @peer), "ambiguous", "conflicting_references"},
+          {put_in(@event, ["unmapped", "vmid"], 78), "ambiguous", "conflicting_references"},
+          {put_in(@event, ["unmapped", "guest_type"], "lxc"), "ambiguous", "conflicting_references"},
+          {keyed.("proxmox:guest_cpu:alias:qemu:73"), "unresolved", "invalid_reference"},
+          {keyed.("proxmox:guest_cpu:sr:not-a-uuid:qemu:73"), "unresolved", "invalid_reference"},
+          {keyed.("proxmox:guest_cpu:#{@target}:qemu:0"), "unresolved", "invalid_reference"}
+        ] do
+      assert [%{"resolution" => ^resolution, "reason" => ^reason} = context] = project(data, [event])
+      refute Map.has_key?(context, "subject")
+    end
+
     refute_received {:query, _, _}
   end
 

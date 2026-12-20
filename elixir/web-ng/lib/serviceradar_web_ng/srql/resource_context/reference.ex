@@ -110,7 +110,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
          ["proxmox", metric, "sr", id, type, number]
          when metric in ~w(guest_memory guest_disk guest_cpu) and type in ~w(qemu lxc) <- String.split(key, ":", parts: 7),
          target = "sr:" <> id,
-         true <- device?(target) and Regex.match?(~r/\A[1-9][0-9]{0,8}\z/, number),
+         {:valid, true} <- {:valid, device?(target) and Regex.match?(~r/\A[1-9][0-9]{0,8}\z/, number)},
          kind = if(type == "qemu", do: "vm", else: "container"),
          {:device, ^target} <- direct([target | refs], []),
          true <- values(documents, "vmid") in [[], [number], [String.to_integer(number)]],
