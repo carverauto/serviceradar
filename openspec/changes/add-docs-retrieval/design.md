@@ -9,7 +9,7 @@ Releases are tag-gated in `release.yml`, which builds every image with Bazel. CN
 **Goals:**
 - Every release carries searchable docs that match its version, with no network needed at runtime.
 - One search implementation serves MCP, service clients and a future in-product assistant.
-- Keyword ranking everywhere, and better recall where an embedding model is available.
+- Keyword search across installations, and better recall where an embedding model is available.
 
 **Non-goals:**
 - An in-product chat UI or LLM endpoint.
@@ -51,7 +51,7 @@ Chunks split at headings and target roughly 300-500 tokens. Long sections split 
 `docs/docs/**`, `docs/sidebars.json` and the denylist become inputs to the core-elx image, so a change to them is no longer docs-only. All three are added to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`, and the workflow `paths:` filters derived from it are regenerated. Pull requests that edit published docs then run full CI, which is the cost of shipping those docs in an image. Existing exceptions in `BUILD_INPUT_PATTERNS` still apply.
 
 The release changes in three places:
-- The core-elx image includes the bundle under `priv/docs_bundles/`. That puts it in the same Bazel image graph that `release.yml` already builds, signs and promotes, so no separate docs workflow is needed.
+- The core-elx image includes the bundle in the [loader directory](../../../docs/docs/mcp-integration.md#docs-search). That puts it in the same Bazel image graph that `release.yml` already builds, signs and promotes, so no separate docs workflow is needed.
 - `release.yml` uploads the bundle as a release asset, `docs-bundle-<version>.tar`, before publishing the draft release. It's added to the required-assets check.
 - `scripts/cut-release.sh` needs no change, because the bundle comes from the tagged commit.
 
@@ -63,28 +63,20 @@ The release changes in three places:
 
 The tables hold deployment-wide reference data in the `platform` schema, following the precedent of the provider and OUI datasets.
 
-`platform.doc_bundles` has these columns:
-- `source` (primary key).
-- `version`, `commit`, `sha256`.
-- `chunk_count` and `loaded_at`.
-
-`platform.doc_chunks` has these columns:
-- `id`, `source`, `chunk_key` (unique together with `source`).
-- `url`, `title`, `heading_path`, `body`, `content_hash`.
-- `node_id`, `parent_id`, `position`, `sidebar_placements`, `summary`.
-- `embedding vector(1024)` (nullable) and `embedding_model` (nullable).
-- `updated_at`.
+The [docs migration](../../../elixir/serviceradar_core/priv/repo/migrations/20261220090000_create_docs_search_tables.exs) defines the bundle metadata, load errors, chunks and indexes.
 
 After migrations, core runs `ServiceRadar.Docs.BundleLoader` under a transaction-scoped advisory lock. For each shipped bundle whose `sha256` differs from the stored one, it does the following in a single transaction:
 1. Upserts chunks by `(source, chunk_key)`. Changed rows keep their embedding only if `content_hash` is unchanged.
 2. Deletes keys missing from the bundle.
 3. Updates `doc_bundles`.
 
-Other replicas see the stored checksum and skip the load. A downgrade ships a different checksum, so the older docs load the same way. A failed load rolls back and leaves the previous docs searchable. It reports a health warning and does not block startup.
+Replicas that see the same checksum refresh version metadata and skip rewriting chunks. A downgrade ships a different checksum, so the older docs load the same way. A failed load rolls back and leaves the previous docs searchable. It reports a health warning and does not block startup.
 
 ### BM25 with pg_textsearch
 
 `pg_textsearch` is built from source in `cnpg_image.bzl` the same way TimescaleDB and AGE are: pinned to a release tag and checked by `check_extension_abi.py`. The [conditional migration](specs/cnpg/spec.md) creates a BM25 index on `doc_chunks.body` with the English text config. Titles get a separate BM25 index, and the two scores are combined with a fixed title weight.
+
+The migration can run before the image and preload rollout. The startup loader retries extension and index setup so upgrades can enable BM25 without another migration. See [keyword ranking](specs/docs-retrieval/spec.md#requirement-bm25-docs-search) for selection and fallback.
 
 Reasons for pg_textsearch:
 - It is PostgreSQL-licensed and reached v1.0 GA.
@@ -102,9 +94,9 @@ Publish the image under a new tag before updating the digest pins in Helm, Docke
 PageIndex (VectifyAI) showed that answers improve when retrieval follows a document's table of contents and reads whole sections, instead of matching isolated fragments. PageIndex builds that tree with an LLM and walks it with an LLM agent, so every question costs several model calls. It also runs as a Python service that keeps its index on disk. We take the idea, not the library. Our docs already have a tree (the Docusaurus sidebar plus headings), so it costs nothing to build. MCP clients bring their own model to walk it.
 
 - **Tree in the bundle.** Each chunk records `node_id` (stable: the URL plus heading anchor, shared by all segments of a section), `parent_id` (the enclosing heading or page, empty for a page node) and `position` (document order within the page). Each page node carries the page's frontmatter `description` as its summary, falling back to the first paragraph. No LLM runs at build time. The loader stores these on `platform.doc_chunks`.
-- **Sidebar placements.** The sidebar can list a page more than once: Cloud Quickstart is under both Start Here and Deploy. Each chunk therefore records `sidebar_placements`, a list with the category path and sidebar order of every place its page appears. Placements are metadata on a single set of chunks, so a page listed twice is still stored, indexed and embedded once. The builder implements the [release sidebar requirement](specs/docs-retrieval/spec.md#requirement-release-docs-bundle) with `--require-sidebar`. Without that flag, pages missing from the sidebar have an empty list. The developer portal fills the same field from its own navigation.
-- **Section expansion.** `ServiceRadar.Docs.search/2` takes `expand: :section`. Each hit is replaced by the full section it belongs to: the hit's heading node plus its child nodes, deduplicated across hits and capped at 4,000 characters per section. An expanded hit has the same fields as an ordinary one, with the section's own `node_id` and URL. The 4,000-character cap replaces the 2,000-character cap on ordinary hits. The site assistant uses this, so it reads whole sections in a single model call per turn.
-- **Outline and section reads.** `ServiceRadar.Docs.outline/1` returns the tree for one source, or for one page and its descendants: node IDs, titles, summaries and URLs, without bodies. A source outline shows a page under each of its sidebar placements with the same node ID, and lists pages without a placement at the top level. `ServiceRadar.Docs.read_section/1` returns one node with its descendants' text, capped at 8,000 characters, with a `truncated` flag and the IDs of the child nodes left out.
+- **Sidebar placements.** The sidebar can list a page more than once: Cloud Quickstart is under both Start Here and Deploy. Each chunk therefore records `sidebar_placements`, a list with the category path and sidebar order of every place its page appears. Placements are metadata on a single set of chunks, so a page listed twice is still stored, indexed and embedded once. A page missing from the sidebar has an empty list. The developer portal fills the same field from its own navigation.
+- **Section expansion.** The planned site assistant can use [section-expanded search](specs/docs-retrieval/spec.md#requirement-section-expanded-search) to retrieve context in one call.
+- **Outline and section reads.** Use the same node ID to [browse headings or read a subtree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation). Pages without sidebar placements appear at the top level.
 
 ### Optional embeddings
 
@@ -125,15 +117,9 @@ For demo, the candidate model is the Qwen3-Embedding-4B already deployed (scaled
 
 ### Search surfaces
 
-The search action is `ServiceRadar.Docs.search/2`. Its inputs are a query of at most 500 characters and a limit of at most 10. It always searches every installed source. Each hit returns:
-- `node_id`, which `read_section/1` accepts.
-- `source`, `title`, `heading_path`.
-- `url`, `score`.
-- `text`: the chunk body, capped at 2,000 characters, or the whole section, capped at 4,000 characters, with `expand: :section`.
+The [docs search API](specs/docs-retrieval/spec.md#requirement-docs-search-api) defines the shared inputs and hit fields.
 
-Surfaces:
-- **MCP `search_docs`:** available to any authenticated MCP user, because docs are public. It doesn't require SRQL permissions, and it shares the MCP rate limits and audit logging. The MCP instructions point docs questions to it and keep `lookup_srql_docs` for SRQL syntax.
-- **`POST /api/v1/docs/search`:** uses the single-route credential mechanism from #7536 to enforce the [docs search API requirements](specs/docs-retrieval/spec.md#requirement-docs-search-api). The serviceradar.cloud assistant calls the demo instance with such a client.
+The [MCP docs tools](../../../docs/docs/mcp-integration.md#docs-search) call the core API through Ash actions. The planned HTTP route will use the single-route credential mechanism from #7536 so the site assistant can query the demo instance with a scoped client.
 
 ## Rollout
 

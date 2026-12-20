@@ -2,9 +2,9 @@
 
 ## Why
 
-Assistants need our docs to give useful answers about ServiceRadar. That covers the serviceradar.cloud site assistant (serviceradar-web `add-site-assistant`), MCP clients such as Claude or a customer's own agent, and a future in-product assistant. Today the only docs search is `lookup_srql_docs`, a keyword lookup over the SRQL manuals.
+Assistants need our docs to give useful answers about ServiceRadar. That covers the serviceradar.cloud site assistant (serviceradar-web `add-site-assistant`), MCP clients such as Claude or a customer's own agent, and a future in-product assistant.
 
-The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.cloud. An installed ServiceRadar can't search either site, and air-gapped installs can't reach them at all. Shipping the docs with each release keeps answers on the version the customer runs.
+The existing `lookup_srql_docs` tool covers SRQL syntax. Assistants also need installation, configuration and usage guidance. Shipping searchable docs with each release keeps answers on the version the customer runs and makes them available offline.
 
 ## What Changes
 
@@ -24,9 +24,8 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
   - **This overrides** the ParadeDB (`pg_search`) production path chosen in `update-cnpg-pg18-and-search-extension-strategy`. ParadeDB is AGPL, which is a problem for an image we ship to customers, and it was never added to the image.
 - **[Optional hybrid search](specs/docs-retrieval/spec.md#requirement-optional-embedding-search).** When an OpenAI-compatible embeddings endpoint is configured, an Oban job embeds the chunks into pgvector and queries combine keyword and vector results. Without an endpoint, search uses keyword ranking alone. The endpoint token is stored in the unified CNPG credential model.
 - **[Search surfaces](specs/docs-retrieval/spec.md#requirement-docs-search-api).**
-  - An Ash action backs every surface.
-  - A new MCP tool, [`search_docs`](specs/mcp/spec.md), uses it.
-  - So does `POST /api/v1/docs/search` for service clients holding a `docs.search`-only credential. The serviceradar.cloud assistant uses this route.
+  - The [`search_docs` MCP tool](specs/mcp/spec.md) and its navigation tools call the shared core API through Ash actions.
+  - The planned `POST /api/v1/docs/search` route will expose the same search to service clients such as the serviceradar.cloud assistant with a `docs.search`-only credential.
   - `lookup_srql_docs` stays.
 - **[Docs tree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation).** This follows PageIndex's idea without its library. Bundles keep the sidebar and heading tree, including pages the sidebar lists in several places, with page summaries. Search can return whole sections, and MCP gains `docs_outline` and `read_doc_section`, so clients can walk the tree with their own model. No LLM runs at build or query time on our side.
 - **Out of scope:** an in-product assistant UI and an LLM chat endpoint (a later change), and search over tenant data.
@@ -38,5 +37,5 @@ The rest of the docs live on docs.serviceradar.cloud and developer.serviceradar.
 - **Depends on:**
   - [refactor-product-documentation](../refactor-product-documentation/proposal.md), which removes internal and customer-specific pages from `docs/docs`. The bundle must not ship before that lands.
   - The scoped single-route credential mechanism from [#7536](https://github.com/carverauto/serviceradar/issues/7536), reused for `docs.search`.
-- **Affected code:** `docs/BUILD.bazel` (bundle target), `docs/sidebars.ts` (items move to `docs/sidebars.json`), `docker/images/cnpg_image.bzl` and `MODULE.bazel` (pg_textsearch build, developer bundle pin), core-elx image contents, `serviceradar_core` (docs tables, loader, search action, embedding job, embeddings settings and credential usage), `web-ng` (MCP tool, API route, scoped credential), `.github/workflows/release.yml` and `docs-pages.yml` (release asset, URL check), `build/ci/detect_docs_only.py` and its tests (`docs/docs/**`, `docs/sidebars.json` and the denylist become build inputs), and the workflow `paths:` filters derived from it.
+- **Affected code:** `docs/BUILD.bazel` (bundle target), `docs/sidebars.ts` (items move to `docs/sidebars.json`), `docker/images/cnpg_image.bzl` and `MODULE.bazel` (pg_textsearch build, developer bundle pin), core-elx image contents, `serviceradar_core` (docs tables, loader, search API, embedding job, embeddings settings and credential usage), `web-ng` (MCP tool, API route, scoped credential), `.github/workflows/release.yml` and `docs-pages.yml` (release asset, URL check), `build/ci/detect_docs_only.py` and its tests (`docs/docs/**`, `docs/sidebars.json` and the denylist become build inputs), and the workflow `paths:` filters derived from it.
 - **Other repos:** `carverauto/developer` (bundle task and release asset); serviceradar-web consumes the search API.

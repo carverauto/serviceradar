@@ -15,17 +15,17 @@
 ## 4. CNPG
 - [x] 4.1a Build `pg_textsearch` from a pinned release in `cnpg_image.bzl` with the ABI check.
 - [ ] 4.1b Publish the image and roll out the digest pins and preload settings per the [CNPG rollout](design.md#bm25-with-pg_textsearch).
-- [ ] 4.1c Add the [conditional extension migration](specs/cnpg/spec.md).
+- [x] 4.1c Add the [conditional extension migration](specs/cnpg/spec.md).
 - [ ] 4.2 On staging CNPG, prove that BM25 indexes survive a standby switchover without a rebuild. Block launch if they don't.
 
 ## 5. Core
-- [ ] 5.1 Add migrations for `platform.doc_bundles` and `platform.doc_chunks`, with [conditional BM25 indexes](specs/cnpg/spec.md) on body and title and a nullable `vector(1024)` with an HNSW index.
-- [ ] 5.2 Add `ServiceRadar.Docs.BundleLoader`: an advisory-locked, per-source transaction, upsert and delete by chunk key, embeddings kept on an unchanged hash, a health warning on failure. Test every segment of a split section being stored, concurrent replicas, downgrade, a failed load keeping the old docs, and an unchanged checksum skipping the load.
-- [ ] 5.3 Add `ServiceRadar.Docs.search/2` with [keyword ranking and fallback](specs/docs-retrieval/spec.md#requirement-bm25-docs-search), title weighting, input caps, a node ID on each hit and the 2,000-character cap on ordinary hits. Test ranking on a fixture bundle with both sources.
+- [x] 5.1 Add migrations for `platform.doc_bundles` and `platform.doc_chunks`, with [conditional BM25 indexes](specs/cnpg/spec.md) on body and title and a nullable `vector(1024)` with an HNSW index.
+- [x] 5.2 Add `ServiceRadar.Docs.BundleLoader`: an advisory-locked, per-source transaction, upsert and delete by chunk key, embeddings kept on an unchanged hash, a health warning on failure. Test every segment of a split section being stored, concurrent replicas, downgrade, a failed load keeping the old docs, and an unchanged checksum skipping the load.
+- [x] 5.3 Add `ServiceRadar.Docs.search/2` with [keyword ranking and fallback](specs/docs-retrieval/spec.md#requirement-bm25-docs-search), title weighting, input caps, a node ID on each hit and the 2,000-character cap on ordinary hits. Test ranking on a fixture bundle with both sources.
 - [ ] 5.4 Add the embeddings endpoint settings, with the token in `platform.network_credential_secrets` behind a restrictive foreign key and included in the credential-usage inventory, guarded-deletion checks and usage links. Add the Oban embedding job (batches, backoff, re-embed on model change) and reciprocal rank fusion with a 2-second query-embedding timeout. Test that keyword-only results are unchanged with no endpoint, and that a credential in use can't be deleted.
 
 ## 6. Surfaces
-- [ ] 6.1 Add the `search_docs` MCP tool and update the MCP instructions. Test node IDs in results, access without SRQL permissions, rate limits and audit entries.
+- [x] 6.1 Add the `search_docs` MCP tool and update the MCP instructions. Test node IDs in results, access without SRQL permissions, rate limits and audit entries.
 - [ ] 6.2 Add `POST /api/v1/docs/search` with the `docs.search` single-route scope (#7536 mechanism). Test refusal on other routes and per-client limits.
 - [ ] 6.3 Issue the serviceradar-web `docs.search` client on demo and store it in a Secret.
 
@@ -35,6 +35,7 @@
 - [ ] 7.3 Follow-up: an in-product assistant built on `ServiceRadar.Docs.search/2`.
 
 ## 8. Docs tree
-- [ ] 8.1 (Product bundle complete. Developer portal bundle and database storage pending.) Move the sidebar items to `docs/sidebars.json`, imported by `docs/sidebars.ts`, before 2.4. Record node ID, parent, position, sidebar placements and page summary in both bundle builders and in `platform.doc_chunks`. Test stable node IDs across rebuilds, the summary fallback, a denylisted sidebar label failing the build, and a page with two placements producing one set of chunks.
-- [ ] 8.2 Add `ServiceRadar.Docs.outline/1`, `read_section/1` and `expand: :section` with the caps and deduplication. Test truncation, duplicate hits in one section, a section between 2,000 and 4,000 characters returned whole, and a page with two placements in the outline.
-- [ ] 8.3 Add the `docs_outline` and `read_doc_section` MCP tools and update the MCP instructions. Test passing a node ID from ordinary and expanded `search_docs` hits to `read_doc_section`.
+- [ ] 8.1 (Product bundle complete. Developer portal bundle pending.) Move the sidebar items to `docs/sidebars.json`, imported by `docs/sidebars.ts`, before 2.4. Record node ID, parent, position, sidebar placements and page summary in both bundle builders. Test stable node IDs across rebuilds, the summary fallback, a denylisted sidebar label failing the build, and a page with two placements producing one set of chunks.
+- [x] 8.2 Add `ServiceRadar.Docs.outline/1`, `read_section/1` and `expand: :section` with the caps and deduplication. Test truncation, duplicate hits in one section, a section between 2,000 and 4,000 characters returned whole, and a page with two placements in the outline.
+- [x] 8.3 Add the `docs_outline` and `read_doc_section` MCP tools and update the MCP instructions. Test passing a node ID from ordinary and expanded `search_docs` hits to `read_doc_section`.
+- [x] 8.4 Store node ID, parent, position, sidebar placements and page summary in `platform.doc_chunks`, and refuse bundles where they are missing or invalid.

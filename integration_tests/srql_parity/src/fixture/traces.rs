@@ -212,7 +212,7 @@ pub fn summary_inserts(rows: &[SummaryRow], backend: Backend, qualifier: &str) -
                    status_message, service_set, span_count, error_count, refreshed_at";
     let columns = match backend {
         Backend::Cnpg => columns.replace('`', "\""),
-        Backend::StarRocks => columns.to_string(),
+        Backend::StarRocks => format!("{columns}, `day`"),
     };
     rows.chunks(BATCH_ROWS)
         .map(|chunk| {
@@ -224,8 +224,12 @@ pub fn summary_inserts(rows: &[SummaryRow], backend: Backend, qualifier: &str) -
                         Backend::Cnpg => format!("ARRAY[{}]::text[]", names.join(", ")),
                         Backend::StarRocks => format!("[{}]", names.join(", ")),
                     };
+                    let day = match backend {
+                        Backend::Cnpg => String::new(),
+                        Backend::StarRocks => format!(", '{} 00:00:00'", r.timestamp.date_naive()),
+                    };
                     format!(
-                        "({}, {t}, {}, {}, {}, '', '', {}, {}, {}, {:?}, {}, {}, {set}, {}, {}, {t})",
+                        "({}, {t}, {}, {}, {}, '', '', {}, {}, {}, {:?}, {}, {}, {set}, {}, {}, {t}{day})",
                         text(&r.trace_id),
                         text(&r.root_span_id),
                         text(r.root_span_name),
@@ -261,6 +265,25 @@ mod tests {
                 .unwrap()
                 .with_timezone(&Utc),
         )
+    }
+
+    #[test]
+    fn warehouse_summary_keys_include_the_utc_day_of_each_trace() {
+        let mut rows = summaries(&spans(anchor()));
+        rows.truncate(2);
+        for (row, timestamp) in rows
+            .iter_mut()
+            .zip(["2032-07-09T23:59:59Z", "2032-07-10T00:00:00Z"])
+        {
+            row.timestamp = timestamp.parse().unwrap();
+        }
+        let warehouse = &summary_inserts(&rows, Backend::StarRocks, "fixture")[0];
+        assert!(warehouse.contains("refreshed_at, `day`)"));
+        assert!(warehouse.contains("'2032-07-09 23:59:59.000000', '2032-07-09 00:00:00')"));
+        assert!(warehouse.ends_with("'2032-07-10 00:00:00.000000', '2032-07-10 00:00:00')"));
+        let cnpg = &summary_inserts(&rows, Backend::Cnpg, "fixture")[0];
+        assert!(cnpg.contains("error_count, refreshed_at)"));
+        assert!(cnpg.ends_with("'2032-07-10 00:00:00.000000+00')"));
     }
 
     /// Every compared order has one right answer, the CNPG keys hold, and the adversarial

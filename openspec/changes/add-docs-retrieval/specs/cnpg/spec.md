@@ -1,11 +1,10 @@
 ## ADDED Requirements
 
 ### Requirement: CNPG image ships pg_textsearch for BM25
-The CNPG image SHALL build `pg_textsearch` from a pinned release and verify it with the extension ABI check. The migration SHALL create the extension and BM25 indexes only when the extension is available and preloaded. `pg_textsearch` SHALL be the production BM25 path, replacing the ParadeDB `pg_search` path proposed in `update-cnpg-pg18-and-search-extension-strategy`, because pg_search is AGPL-licensed and was never shipped.
+The CNPG image SHALL build `pg_textsearch` from a pinned release and verify it with the extension ABI check. The migration SHALL attempt to create the extension and its BM25 indexes only when available and preloaded. Missing support or insufficient privileges SHALL NOT prevent migration. `pg_textsearch` SHALL be the production BM25 path, replacing the ParadeDB `pg_search` path proposed in `update-cnpg-pg18-and-search-extension-strategy`, because pg_search is AGPL-licensed and was never shipped.
 
 #### Scenario: Extension loads
-- **GIVEN** the running image includes `pg_textsearch` and PostgreSQL has preloaded it
-- **WHEN** `CREATE EXTENSION IF NOT EXISTS pg_textsearch;` runs
+- **WHEN** a pod starts with `pg_textsearch` in `shared_preload_libraries` and a privileged role runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch;`
 - **THEN** the command succeeds without downloading packages at runtime
 
 #### Scenario: Migration before rollout
