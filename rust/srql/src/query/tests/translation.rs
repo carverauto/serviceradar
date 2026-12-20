@@ -2484,27 +2484,93 @@ fn resource_context_originating_alerts_use_bounded_uuid_binds() {
         .map(uuid::Uuid::from_u128)
         .map(|id| id.to_string())
         .collect();
-    let translate = |values: &str| {
+    let translate = |values: &str, suffix: &str| {
         translate_request(
             &config,
-            request_for(&format!("in:alerts status:open event_id:({values})")),
+            request_for(&format!(
+                "in:alerts status:open event_id:({values}){suffix}"
+            )),
         )
     };
-    for n in [1, 2, 20] {
-        let response = translate(&ids[..n].join(",")).unwrap();
-        let bound: Vec<_> = response
-            .params
-            .iter()
-            .filter_map(|param| match param {
-                BindParam::Uuid(value) => Some(value.to_string()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(bound, ids[..n]);
-        assert_eq!(response.sql.matches(" OR ").count(), n - 1);
-        assert!(!response.sql.contains(&ids[0]));
+    let event_comparison = r#""alerts"."event_id" = $"#;
+    for suffix in ["", " stats:count() as n by severity"] {
+        for n in [1, 2, 20] {
+            let response = translate(&ids[..n].join(","), suffix).unwrap();
+            let bound: Vec<_> = response
+                .params
+                .iter()
+                .filter_map(|param| match param {
+                    BindParam::Uuid(value) => Some(value.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bound, ids[..n]);
+            assert!(!response.sql.contains(&ids[0]));
+
+            let (_, after_where) = response.sql.split_once(" WHERE ").unwrap();
+            let (predicate, _) = after_where.split_once(" ORDER BY ").unwrap();
+            let conjuncts = top_level_operands(strip_outer_parens(predicate), " AND ");
+            assert!(
+                conjuncts
+                    .iter()
+                    .all(|conjunct| top_level_operands(conjunct, " OR ").len() == 1),
+                "{predicate}"
+            );
+            assert!(
+                conjuncts.contains(&r#"("alerts"."status" = $1)"#),
+                "{predicate}"
+            );
+            let event_conjuncts: Vec<_> = conjuncts
+                .iter()
+                .filter(|conjunct| conjunct.contains(event_comparison))
+                .collect();
+            assert_eq!(event_conjuncts.len(), 1, "{predicate}");
+            assert_eq!(
+                event_conjuncts[0].matches(event_comparison).count(),
+                n,
+                "{predicate}"
+            );
+            assert!(!event_conjuncts[0].contains(" AND "), "{predicate}");
+        }
     }
-    assert!(translate(&ids.join(",")).is_err());
-    assert!(translate(&format!("{},invalid", ids[0])).is_err());
-    assert!(translate("").is_err());
+    assert!(translate(&ids.join(","), "").is_err());
+    assert!(translate(&format!("{},invalid", ids[0]), "").is_err());
+    assert!(translate("", "").is_err());
+}
+
+fn strip_outer_parens(expr: &str) -> &str {
+    let Some(inner) = expr.strip_prefix('(').and_then(|e| e.strip_suffix(')')) else {
+        return expr;
+    };
+    let mut depth = 0i32;
+    for ch in inner.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return expr;
+        }
+    }
+    inner
+}
+
+fn top_level_operands<'a>(expr: &'a str, separator: &str) -> Vec<&'a str> {
+    let mut depth = 0i32;
+    let mut start = 0;
+    let mut operands = Vec::new();
+    for (index, ch) in expr.char_indices() {
+        if depth == 0 && index >= start && expr[index..].starts_with(separator) {
+            operands.push(&expr[start..index]);
+            start = index + separator.len();
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    operands.push(&expr[start..]);
+    operands
 }
