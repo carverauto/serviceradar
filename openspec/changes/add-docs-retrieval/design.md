@@ -1,0 +1,134 @@
+## Context
+
+The public docs are `docs/docs` (Docusaurus, published to docs.serviceradar.cloud by `docs-pages.yml`). Everything else under `docs/` is internal runbooks and plans, and must never be shipped. The developer portal (`carverauto/developer`) keeps its docs in `priv/content/docs/v2`.
+
+Releases are tag-gated in `release.yml`, which builds every image with Bazel. CNPG runs our own image (PostgreSQL 18 with TimescaleDB, AGE, PostGIS and pgvector 0.8). It has no BM25 extension today. The MCP server (AshAi, `/mcp`) offers `lookup_srql_docs`, an in-memory keyword lookup over the SRQL manuals.
+
+## Goals and non-goals
+
+**Goals:**
+- Every release carries searchable docs that match its version, with no network needed at runtime.
+- One search implementation serves MCP, service clients and a future in-product assistant.
+- Good keyword ranking (BM25) everywhere, and better recall where an embedding model is available.
+
+**Non-goals:**
+- An in-product chat UI or LLM endpoint.
+- Indexing tenant data.
+- Replacing `lookup_srql_docs`.
+- Live crawling of the public sites.
+
+## Decisions
+
+### Bundle format
+
+A bundle is a tar file with two members:
+- `manifest.json`, with these fields:
+  - `source`: `serviceradar-docs` or `developer-portal`.
+  - `version` and `commit`.
+  - `format`: starts at 1.
+  - `chunk_count`.
+  - `sha256` of the chunks file.
+- `chunks.ndjson`. Each line has these fields:
+  - `chunk_key`: the URL plus heading anchor, stable across builds.
+  - `url` and `title`.
+  - `heading_path`.
+  - `body`: plain text, with MDX/JSX components removed and code blocks kept.
+  - `content_hash`.
+
+Chunks split at headings and target roughly 300–500 tokens. Long sections split at paragraph boundaries. A typical bundle holds a few thousand chunks and a few MB.
+
+### Building the serviceradar docs bundle
+
+`//docs:docs_bundle` is a hermetic Bazel genrule over `docs/docs/**` only:
+- It resolves each page's published URL the same way Docusaurus does: frontmatter `slug`, `id`, then the path, under `routeBasePath`.
+- It skips pages marked `draft: true`, `unlisted: true` or `assistant: false`.
+- It fails if any chunk matches the internal-content denylist in `docs/assistant-denylist.txt`. The list covers internal hostnames, the `demo` namespace, lab addresses and personal usernames. This guards against the kind of content `refactor-product-documentation` is cleaning up.
+
+`docs-pages.yml` already builds the site on pull requests. It also builds the bundle and fails if any bundle URL is missing from the built `sitemap.xml`. That keeps citations from going stale without putting Node into Bazel.
+
+The release changes in three places:
+- The core-elx image includes the bundle under `priv/docs_bundles/`. That puts it in the same Bazel image graph that `release.yml` already builds, signs and promotes, so no separate docs workflow is needed.
+- `release.yml` uploads the bundle as a release asset, `docs-bundle-<version>.tar`, before publishing the draft release. It's added to the required-assets check.
+- `scripts/cut-release.sh` needs no change, because the bundle comes from the tagged commit.
+
+### Developer portal bundle
+
+`carverauto/developer` gains a `mix docs.bundle` task. It reads the portal's own content loader and routes and emits the same format with `source: developer-portal`. The developer release workflow attaches the bundle to its GitHub release. ServiceRadar pins that asset in `MODULE.bazel` (`http_file` with `sha256`) and packs it next to the product bundle. Bumping the pin is an ordinary operational PR.
+
+### Installing into CNPG
+
+The tables live in the `platform` schema and are shared by all tenants, following the precedent of the provider and OUI datasets.
+
+`platform.doc_bundles` has these columns:
+- `source` (primary key).
+- `version`, `commit`, `sha256`.
+- `chunk_count` and `loaded_at`.
+
+`platform.doc_chunks` has these columns:
+- `id`, `source`, `chunk_key` (unique together with `source`).
+- `url`, `title`, `heading_path`, `body`, `content_hash`.
+- `embedding vector(1024)` (nullable) and `embedding_model` (nullable).
+- `updated_at`.
+
+After migrations, core runs `ServiceRadar.Docs.BundleLoader` under a transaction-scoped advisory lock. For each shipped bundle whose `sha256` differs from the stored one, it does the following in a single transaction:
+1. Upserts chunks by `(source, chunk_key)`. Changed rows keep their embedding only if `content_hash` is unchanged.
+2. Deletes keys missing from the bundle.
+3. Updates `doc_bundles`.
+
+Other replicas see the stored checksum and skip the load. A downgrade ships a different checksum, so the older docs load the same way. A failed load rolls back and leaves the previous docs searchable. It reports a health warning and does not block startup.
+
+### BM25 with pg_textsearch
+
+`pg_textsearch` is built from source in `cnpg_image.bzl` the same way TimescaleDB and AGE are: pinned to a release tag and checked by `check_extension_abi.py`. A migration creates the extension and a BM25 index on `doc_chunks.body` with the English text config. Titles get a separate BM25 index, and the two scores are combined with a fixed title weight.
+
+Reasons for pg_textsearch:
+- It is PostgreSQL-licensed and reached v1.0 GA.
+- It comes from the vendor of the TimescaleDB we already ship.
+- It runs inside the database we already operate.
+
+ParadeDB `pg_search` ranks well, but it is AGPL. That is a problem for an image customers run, and it was never added to the image. Postgres built-in `ts_rank_cd` is not BM25. It is kept only as the fallback described below.
+
+**Risk:** reports disagree on whether pg_textsearch indexes replicate through WAL to physical standbys. CNPG failover depends on that, so the task list proves it on a replica switchover before launch.
+
+**Fallback:** if `pg_textsearch` can't be created (for example, a deployment on another Postgres image), search falls back to `tsvector` and `ts_rank_cd` and reports degraded ranking in health. Search stays available either way.
+
+### Optional embeddings
+
+Embeddings use an OpenAI-compatible embeddings endpoint, configured with a URL, a model id, a token from a Secret, and 1,024 dimensions. Embeddings are reduced to 1,024 dimensions so pgvector HNSW can index them.
+
+An Oban job embeds every chunk whose `embedding` is null or whose `embedding_model` differs from the configured model. It runs in batches, with rate limits and backoff. An HNSW index serves cosine queries.
+
+At query time:
+1. The query is embedded with a 2-second timeout.
+2. The top 50 vector results and the top 50 BM25 results are merged by reciprocal rank fusion (k = 60).
+3. If no endpoint is configured, the model doesn't match, or the call fails, the query uses BM25 only.
+
+Embeddings are computed in each installation, not at build time, so CI needs no model and a bundle never depends on one.
+
+For demo, the candidate model is the Qwen3-Embedding-4B already deployed (scaled to zero) in the `llm` namespace, served through the shared GPU gateway once it offers an `embeddings` operation. Until then, demo runs BM25 only.
+
+### Search surfaces
+
+The search action is `ServiceRadar.Docs.search/2`. Its inputs are a query of at most 500 characters, an optional source filter, and a limit of at most 10. Each hit returns:
+- `source`, `title`, `heading_path`.
+- `url`, `score`.
+- `text`: the chunk body, capped at 2,000 characters.
+
+Surfaces:
+- **MCP `search_docs`:** available to any authenticated MCP user, because docs are public. It doesn't require SRQL permissions, and it shares the MCP rate limits and audit logging. The MCP instructions point docs questions to it and keep `lookup_srql_docs` for SRQL syntax.
+- **`POST /api/v1/docs/search`:** accepts only OAuth client-credentials tokens with the `docs.search` scope, through the same single-route scope mechanism as #7536. A `docs.search` token is refused everywhere else, and other tokens can't call this route unless they also hold the scope. It is rate limited per client. The serviceradar.cloud assistant calls the demo instance with such a client.
+
+## Rollout
+
+1. Land `refactor-product-documentation`. Add the denylist and the bundle target, with the sitemap check in docs PRs.
+2. Add pg_textsearch to the image, and prove replication and switchover on staging CNPG.
+3. Ship tables, the loader and BM25 search behind the MCP tool, and verify on demo.
+4. Add the developer bundle pin, the API route and the scoped credential. Issue the serviceradar-web client.
+5. Embeddings, once the shared gateway offers an embeddings operation.
+
+To roll back: the tables are additive, and turning off the tool and the route leaves the docs unused.
+
+## Open questions
+
+- Should a self-hosted customer's in-product search show developer-portal results by default, or only on request?
+- Should the bundle also include the SRQL manuals that `lookup_srql_docs` uses, so `search_docs` covers them too?
