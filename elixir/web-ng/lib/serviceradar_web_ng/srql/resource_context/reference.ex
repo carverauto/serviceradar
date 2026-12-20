@@ -43,18 +43,20 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
   end
 
   def extract("alerts", row) do
-    case {row["device_uid"], row["event_id"]} do
-      {nil, nil} ->
-        {:unresolved, "missing_reference"}
+    meta = document(row["metadata"])
+    diagnostics = object(meta["incident_diagnostics"])
+    groups = [meta, object(meta["incident_group_values"]), diagnostics, object(diagnostics["group_values"])]
 
-      {nil, value} ->
-        case uuid(value) do
-          nil -> {:unresolved, "invalid_reference"}
-          id -> {:event, id}
+    case {row["device_uid"], row["event_id"]} do
+      {nil, value} when not is_nil(value) ->
+        cond do
+          Enum.any?(groups, &narrower?/1) -> {:unresolved, "unsupported_reference"}
+          id = uuid(value) -> {:event, id}
+          true -> {:unresolved, "invalid_reference"}
         end
 
       {uid, _} ->
-        direct([uid], [])
+        direct([uid], groups)
     end
   end
 
@@ -95,6 +97,9 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Reference do
     Enum.any?(@narrow_keys, &Map.has_key?(doc, &1)) or
       (is_binary(condition) and String.contains?(condition, ["proxmox:guest", ":qemu:", ":lxc:"]))
   end
+
+  defp object(value) when is_map(value), do: value
+  defp object(_), do: %{}
 
   defp document(value) when is_map(value), do: value
 

@@ -302,4 +302,36 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
     assert ctx["source_links"]["alerts"]["reasons"] == ["deadline"]
     refute_received {:read, _, _}
   end
+
+  test "supplemental reads carry the page deadline and an expired one never reaches the database" do
+    deadline = System.monotonic_time(:millisecond) + 1500
+    request = Map.put(plan("events"), "_deadline", deadline)
+    query = reader(%{"in:devices" => {[@device], nil}, "in:alerts" => {[], nil}})
+
+    assert {:ok, _} = ResourceContext.execute(request, source([%{"id" => @id, "device_uid" => @uid}]), query)
+    assert_received {:read, "in:devices " <> _, %{deadline: ^deadline}}
+    assert_received {:read, "in:alerts " <> _, %{deadline: alerts_deadline}}
+    assert alerts_deadline <= deadline
+
+    scope = %Scope{permissions: MapSet.new(@permissions)}
+    expired = System.monotonic_time(:millisecond) - 1
+
+    assert {:error, :deadline} =
+             SRQL.query("in:devices uid:(#{@uid}) limit:200", %{scope: scope, limit: 200, deadline: expired})
+  end
+
+  test "an alert grouped by a guest target never binds its collector or follows its event" do
+    guest = %{"condition_key" => "proxmox:guest:101"}
+
+    rows = [
+      %{"device_uid" => @uid, "metadata" => %{"incident_group_values" => guest}},
+      %{"event_id" => @id, "metadata" => %{"incident_diagnostics" => %{"group_values" => guest}}},
+      %{"device_uid" => @uid, "event_id" => @id, "metadata" => Jason.encode!(%{"incident_group_values" => guest})}
+    ]
+
+    assert {:ok, %{"results" => results}} = ResourceContext.execute(plan("alerts"), source(rows), reader(%{}))
+    assert Enum.map(results, & &1["resource_context"]["reason"]) == List.duplicate("unsupported_reference", 3)
+    refute Enum.any?(results, &Map.has_key?(&1["resource_context"], "subject"))
+    refute_received {:read, _, _}
+  end
 end
