@@ -280,9 +280,10 @@ The publisher refuses to continue in three places:
 2. After the uploads, it reads the release back and requires each planned file
    to be stored exactly once. Where GitHub reports a digest of the stored
    bytes, that digest must equal the local one.
-3. The `Verify uploaded release assets via GitHub API` step requires
-   `SHA256SUMS`, `SHA256SUMS.sigstore.json` and a non-empty sidecar for every
-   installable on the draft.
+3. The `Verify uploaded release assets via GitHub API` step checks that the
+   draft contains exactly one non-empty copy of the docs bundle, `SHA256SUMS`
+   and `SHA256SUMS.sigstore.json`. It also requires a non-empty checksum
+   sidecar for each installable.
 
 A failure in any of them leaves the release as a draft.
 
