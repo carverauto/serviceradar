@@ -179,16 +179,17 @@ when filters change and removes it on incompatible entity changes. The
 existing execute_srql path passes it through with the caller's scope. Do not
 include context in raw OCSF exports or use it to rewrite an event's device.
 
-For each evidence family return `coverage`, `from_exclusive`, `through` and
-`items`. Use keys `transitions`, `alerts` and `anomaly_episodes` under
-`evidence`, and `alerts` under `source_links`. A reference carries its normal
+For each subject evidence family return `coverage`, `from_exclusive`, `through`
+and `items`. Use keys `transitions`, `alerts` and `anomaly_episodes` under
+`evidence`. Read `coverage` and `items` for originating alerts separately from
+`source_links.alerts`. The exclusive lower bound on subject evidence does
+not apply to these links. A reference carries its normal
 entity key, time and relationship (`same_device` for evidence,
 `originating_event` for source links). Include only a validated
 entity-specific pivot. Retain both states and the conflict flag for
 transitions. Label all evidence as current-identity correlation, with no
-derived cause, outage or recovery. Return source links only when both the
-base entity and alert access permit them. Check destination permissions
-again on navigation.
+derived cause, outage or recovery. Check destination permissions again on
+navigation.
 
 Synthetic acceptance checks compare a peer-host result and a same-number
 collision through detail views and execute_srql. Verify source-only views

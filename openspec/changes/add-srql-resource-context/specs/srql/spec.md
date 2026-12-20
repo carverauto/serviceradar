@@ -58,7 +58,7 @@ The scoped executor SHALL require source and device permissions, independently a
 
 #### Scenario: Originating alert links are independent of subject resolution
 - **WHEN** an event row's ID exactly matches an alert whose device UID is null or differs from the subject, or the subject is unresolved
-- **AND** the caller has event and alert access
+- **AND** the caller can request the event projection and read alerts
 - **THEN** the alert is returned once under source_links with its own coverage, including at the same timestamp, from one batched lookup within the page budgets
 - **AND** it is not counted as subject evidence or used to infer a device association or impact
 
