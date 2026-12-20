@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   alias ServiceRadarWebNG.SRQL.ResourceContext.Reference
 
   @identity ~w(id device_uid host_id provider guest_type vmid controller_id integration_id identity_state observed_at)
+  @runtimes ~w(running stopped paused io-error internal-error suspended guest-panicked watchdog inmigrate prelaunch)
   @invalid {:unresolved, "invalid_reference"}
   @conflict {:ambiguous, "conflicting_references"}
   @shared {:ambiguous, "shared_identity"}
@@ -23,10 +24,10 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
     peers = read(page, "virtualization_hosts cluster_id", clusters, 140)
     groups = Map.new(hosts, fn {target, host} -> {target, members(host, peers, page.checked)} end)
     ids = for {_, {:ok, group}} <- groups, h <- group, do: h["id"]
-    unassigned = for {_, {:ok, group}} <- groups, h <- group, is_nil(h["device_uid"]), do: h["id"]
+    inactive = for {_, {:ok, group}} <- groups, h <- group, offline?(h), do: h["id"]
     numbers = keys |> Enum.map(&elem(&1, 2)) |> Enum.uniq() |> Enum.join(",")
     rows = read(page, "virtualization_guests vmid:(#{numbers}) host_id", ids, 159)
-    offline = read(page, "virtualization_guests host_id", unassigned, 20)
+    offline = read(page, "virtualization_guests host_id", inactive, 20)
 
     placements =
       Map.new(keys, fn {target, kind, number} = key ->
@@ -71,23 +72,24 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
     end)
   end
 
-  def context({:ok, p}, checked, resolve) do
+  def context({:ok, p}, collected, checked, resolve) do
     with %{"subject" => subject} = ctx <- resolve.(p.uid),
          {:ok, oldest} <- oldest(p.observations, checked) do
       subject = subject |> Map.put("kind", p.kind) |> runtime(p.guest)
+      observed = Enum.min_by([collected, ctx["identity_observed_at"], oldest], &parse/1, DateTime)
 
-      Map.put(%{ctx | "subject" => subject, "basis" => p.basis, "identity_observed_at" => oldest}, "resident_host", %{
+      Map.put(%{ctx | "subject" => subject, "basis" => p.basis, "identity_observed_at" => observed}, "resident_host", %{
         "uid" => p.resident
       })
     else
       %{} = gap -> gap
-      gap -> context(gap, checked, resolve)
+      gap -> context(gap, collected, checked, resolve)
     end
   end
 
-  def context({status, reason}, _, _), do: %{"resolution" => Atom.to_string(status), "reason" => reason}
+  def context({status, reason}, _, _, _), do: %{"resolution" => Atom.to_string(status), "reason" => reason}
 
-  defp runtime(subject, %{"runtime_state" => state, "observed_at" => at}) when state in ~w(running stopped paused) do
+  defp runtime(subject, %{"runtime_state" => state, "observed_at" => at}) when state in @runtimes do
     Map.merge(subject, %{"runtime" => state, "runtime_observed_at" => SRQL.encode_result_value(parse(at))})
   end
 
@@ -168,11 +170,13 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   defp member?(p, h) do
     same_owner?(p, h) and
       (Reference.device?(p["device_uid"]) or
-         (is_nil(p["device_uid"]) and p["status"] == "offline"))
+         (is_nil(p["device_uid"]) and offline?(p)))
   end
 
+  defp offline?(host), do: host["status"] == "offline"
+
   defp check_offline({:ok, group} = ok, offline) do
-    ids = for h <- group, is_nil(h["device_uid"]), do: h["id"]
+    ids = for h <- group, offline?(h), do: h["id"]
 
     case {ids, offline} do
       {[], _} -> ok
@@ -187,7 +191,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
     hosts = Map.new(group, &{&1["id"], &1})
     local = Enum.filter(guests, &Map.has_key?(hosts, &1["host_id"]))
 
-    with false <- Enum.any?(local, &is_nil(hosts[&1["host_id"]]["device_uid"])),
+    with false <- Enum.any?(local, &offline?(hosts[&1["host_id"]])),
          {:ok, g} <- one(Enum.filter(local, &(&1["vmid"] == number))),
          :ok <- authoritative(g, checked),
          true <- same_owner?(g, hd(group)) and g["guest_type"] == kind and Reference.device?(g["device_uid"]) do
@@ -257,9 +261,17 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   defp parse(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, dt, _} -> dt
+      {:error, :missing_offset} -> parse_utc(value)
       _ -> nil
     end
   end
 
   defp parse(_), do: nil
+
+  defp parse_utc(value) do
+    case NaiveDateTime.from_iso8601(value) do
+      {:ok, at} -> DateTime.from_naive!(at, "Etc/UTC")
+      _ -> nil
+    end
+  end
 end

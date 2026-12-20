@@ -175,9 +175,9 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
 
   defp resolve(devices, {:placement, target, result}, checked) do
     case resolve(devices, {:device, target}, checked) do
-      %{"resolution" => "resolved"} ->
+      %{"resolution" => "resolved", "identity_observed_at" => collected} ->
         result
-        |> Guests.context(checked, &resolve(devices, {:device, &1}, checked))
+        |> Guests.context(collected, checked, &resolve(devices, {:device, &1}, checked))
         |> Map.put("collection_target", %{"uid" => target})
 
       gap ->

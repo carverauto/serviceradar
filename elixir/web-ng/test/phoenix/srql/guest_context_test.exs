@@ -211,13 +211,82 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     end
   end
 
-  test "offline unassigned members need a complete empty guest read", d do
-    offline = Map.merge(d.peer, %{"id" => Ecto.UUID.generate(), "status" => "offline", "device_uid" => nil})
-    data = Map.put(d, :members, [offline, d.host, d.peer])
-    assert [%{"basis" => "cluster_guest"}] = project(data)
-    assert [%{"reason" => "truncated_inventory"}] = project(Map.put(data, :offline, :truncated))
+  test "offline hosts need a complete empty guest read with or without a device", d do
+    for uid <- [nil, "sr:" <> Ecto.UUID.generate()] do
+      offline = Map.merge(d.peer, %{"id" => Ecto.UUID.generate(), "status" => "offline", "device_uid" => uid})
+      assigned = %{d.guest | "host_id" => offline["id"]}
+      data = Map.put(d, :members, [offline, d.host, d.peer])
 
-    assert [%{"reason" => "conflicting_references"}] =
-             project(Map.put(data, :offline, [%{d.guest | "host_id" => offline["id"]}]))
+      assert [%{"basis" => "cluster_guest", "resident_host" => %{"uid" => @peer}}] = project(data)
+      assert [%{"reason" => "truncated_inventory"}] = project(Map.put(data, :offline, :truncated))
+      assert [%{"reason" => "conflicting_references"}] = project(Map.put(data, :offline, [assigned]))
+      assert [%{"reason" => "conflicting_references"}] = project(%{data | guest: assigned})
+    end
+  end
+
+  test "an offline standalone collector cannot host its assigned guest", d do
+    host = Map.merge(d.host, %{"cluster_id" => nil, "status" => "offline"})
+    guest = %{d.guest | "host_id" => @host_id}
+
+    assert [%{"reason" => "conflicting_references"} = ctx] =
+             project(Map.merge(d, %{host: host, guest: guest, offline: [guest]}))
+
+    refute Map.has_key?(ctx, "resident_host")
+  end
+
+  test "inventory timestamps without an offset are UTC and explicit offsets are preserved", d do
+    naive = fn age -> age |> at() |> String.trim_trailing("Z") end
+    offset = fn age -> String.trim_trailing(at(age - 7200), "Z") <> "+02:00" end
+
+    for format <- [naive, offset] do
+      observed = format.(20)
+
+      data = %{
+        d
+        | host: %{d.host | "observed_at" => format.(10)},
+          peer: %{d.peer | "observed_at" => format.(10)},
+          guest: %{d.guest | "observed_at" => observed}
+      }
+
+      assert [%{"identity_observed_at" => identity, "subject" => %{"runtime_observed_at" => runtime}}] = project(data)
+      assert identity == runtime
+      assert {:ok, at, 0} = DateTime.from_iso8601(identity)
+      assert DateTime.diff(DateTime.utc_now(), at) in 20..25
+
+      for rejected <- [format.(301), format.(-60)] do
+        assert [%{"reason" => "expired_identity"}] = project(%{data | guest: %{d.guest | "observed_at" => rejected}})
+      end
+    end
+
+    for rejected <- ["2025-02-30T04:01:20", "invalid", nil] do
+      assert [%{"reason" => "expired_identity"}] = project(%{d | guest: %{d.guest | "observed_at" => rejected}})
+    end
+  end
+
+  test "known producer runtime states are reported and unknown states are omitted", d do
+    for state <-
+          ~w(running stopped paused io-error internal-error suspended guest-panicked watchdog inmigrate prelaunch) do
+      assert [%{"subject" => %{"runtime" => ^state, "runtime_observed_at" => at}}] =
+               project(%{d | guest: %{d.guest | "runtime_state" => state}})
+
+      assert at == d.guest["observed_at"]
+    end
+
+    for state <- ["unknown", "unrecognized", nil] do
+      assert [%{"resolution" => "resolved", "subject" => subject}] =
+               project(%{d | guest: %{d.guest | "runtime_state" => state}})
+
+      refute Map.has_key?(subject, "runtime")
+      refute Map.has_key?(subject, "runtime_observed_at")
+    end
+  end
+
+  test "identity time includes collector and guest devices without applying the inventory freshness bound", d do
+    for uid <- [@target, @guest] do
+      seen = at(600)
+      devices = Enum.map(d.devices, &if(&1["uid"] == uid, do: %{&1 | "last_seen_time" => seen}, else: &1))
+
+      assert [%{"resolution" => "resolved", "identity_observed_at" => ^seen}] = project(%{d | devices: devices})
+    end
   end
 end
