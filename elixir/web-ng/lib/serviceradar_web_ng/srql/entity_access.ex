@@ -207,9 +207,20 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   def authorize_signals(query, scope, opts \\ [])
 
   def authorize_signals(query, scope, opts) when is_binary(query) do
-    optional_nil_scope? = Keyword.get(opts, :optional_scope, false) and is_nil(scope)
+    entity = extract_entity(query)
+    projected? = entity in ~w(logs events activity alerts alert) and Readers.query_key?(query, "context")
 
-    case permission_for_query(query) do
+    if projected? do
+      with :ok <- authorize("in:devices", scope), do: authorize_entity(entity, scope, false)
+    else
+      authorize_entity(entity, scope, Keyword.get(opts, :optional_scope, false) and is_nil(scope))
+    end
+  end
+
+  def authorize_signals(_query, _scope, _opts), do: {:ok, nil}
+
+  defp authorize_entity(entity, scope, optional_nil_scope?) do
+    case permission_for_entity(entity) do
       :passthrough ->
         {:ok, nil}
 
@@ -239,8 +250,6 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
         end
     end
   end
-
-  def authorize_signals(_query, _scope, _opts), do: {:ok, nil}
 
   defp held_signals(signal_permissions, held) do
     for {signal, permission} <- signal_permissions,

@@ -1579,3 +1579,13 @@ fn alert_event_id_binds_the_trigger_uuid_for_rows_and_groups() {
         }
     }
 }
+
+#[test]
+fn alert_link_candidates_break_trigger_time_ties_by_id() {
+    let plan = plan_for("in:alerts sort:triggered_at:desc,id:desc limit:200");
+    let (sql, _) = alerts::to_sql_and_params(&plan).unwrap();
+    assert!(
+        sql.contains(r#"ORDER BY "alerts"."triggered_at" DESC, "alerts"."id" DESC"#),
+        "{sql}"
+    );
+}
