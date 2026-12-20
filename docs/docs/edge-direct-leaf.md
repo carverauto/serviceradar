@@ -10,18 +10,39 @@ agent gateway. The certificate and private key are encrypted in CNPG and are
 materialized only in the running add-on. The base agent bundle never contains
 these values or a NATS `.creds` file.
 
+## Running the lifecycle commands
+
+Issuing, activating, and revoking a direct-leaf identity are calls to
+`ServiceRadar.Edge.DirectLeafAccessProvisioner` in the running core release.
+Run them with the release's `rpc` command in the core container. The commands
+below are for Kubernetes. With Docker Compose, replace
+`kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx --` with
+`docker compose exec core-elx`.
+
+Each command prints the assignment ID, direct-access status, generation,
+expiry, and last error, or the error tuple if the call fails. It never prints
+certificate or key material.
+
 ## Lifecycle
 
 1. Select the EdgeSite in the add-on assignment and save the direct JetStream
    configuration. The assignment remains `pending`.
 2. Issue the assignment identity:
 
-   ```text
-   mix serviceradar.edge.direct_leaf issue --assignment-id <assignment-uuid>
+   ```bash
+   kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx -- \
+     /app/bin/serviceradar_core_elx rpc '
+     ServiceRadar.Edge.DirectLeafAccessProvisioner.issue("<assignment-uuid>")
+     |> case do
+       {:ok, a} -> Map.take(a, [:id, :direct_access_status, :direct_access_generation, :direct_access_expires_at, :direct_access_error])
+       error -> error
+     end
+     |> IO.inspect()'
    ```
 
-   The command prints status and generation metadata only; it never prints
-   certificate or key material.
+   The certificate is valid for 30 days by default. For a different lifetime,
+   call `issue("<assignment-uuid>", validity_days: <days>)`. Note the printed
+   `direct_access_generation`; step 5 needs it.
 
 3. Download a fresh bundle from the EdgeSite admin page. The generated
    `nats-leaf.conf` contains the assignment certificate identity and its exact
@@ -31,9 +52,15 @@ these values or a NATS `.creds` file.
    `serviceradar-nats` service. Verify the service is healthy before continuing.
 5. Mark the exact issued generation ready:
 
-   ```text
-   mix serviceradar.edge.direct_leaf mark-ready \
-     --assignment-id <assignment-uuid> --generation <generation>
+   ```bash
+   kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx -- \
+     /app/bin/serviceradar_core_elx rpc '
+     ServiceRadar.Edge.DirectLeafAccessProvisioner.mark_ready("<assignment-uuid>", <generation>)
+     |> case do
+       {:ok, a} -> Map.take(a, [:id, :direct_access_status, :direct_access_generation, :direct_access_expires_at, :direct_access_error])
+       error -> error
+     end
+     |> IO.inspect()'
    ```
 
    Only a matching `pending` generation with all encrypted identity fields can
@@ -46,10 +73,18 @@ Issuing again advances the generation, revokes the predecessor through the
 gateway, and returns the new assignment to `pending`. Regenerate and reinstall
 the leaf bundle before marking the new generation ready.
 
-To disable direct access, switch the assignment back to gateway relay or run:
+To disable direct access, switch the assignment back to gateway relay or
+revoke the identity:
 
-```text
-mix serviceradar.edge.direct_leaf revoke --assignment-id <assignment-uuid> --reason "direct output disabled"
+```bash
+kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx -- \
+  /app/bin/serviceradar_core_elx rpc '
+  ServiceRadar.Edge.DirectLeafAccessProvisioner.revoke("<assignment-uuid>", reason: "direct output disabled")
+  |> case do
+    {:ok, a} -> Map.take(a, [:id, :direct_access_status, :direct_access_generation, :direct_access_expires_at, :direct_access_error])
+    error -> error
+  end
+  |> IO.inspect()'
 ```
 
 After revocation, regenerate and reinstall the EdgeSite bundle so the old
@@ -57,3 +92,6 @@ certificate-CN authorization is removed from the leaf as well.
 
 The leaf's upstream account credentials remain a leaf-to-platform concern;
 they are not delivered to the base agent or to the OTLP add-on.
+
+From a source checkout, `mix serviceradar.edge.direct_leaf` wraps the same
+three calls for development use.
