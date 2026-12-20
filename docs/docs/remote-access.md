@@ -80,7 +80,7 @@ paste private keys for certificate sessions.
 
 6. The target host trusts the ServiceRadar user CA and maps the certificate
    principal to a local Unix account, FreeIPA/LDAP account, or other NSS-backed
-   identity. See [Unix identity (FreeIPA)](#unix-identity-freeipa).
+   identity. See [Unix identity](#unix-identity).
 
 ### Why browser-mediated keys (not pasted keys)
 
