@@ -112,7 +112,8 @@ host health.
    rather than names, network addresses or a VM number in isolation.
 
 Return `resolution` of `resolved`, `unresolved`, `ambiguous`, `stale` or
-`incomplete`. Only resolved rows have a subject and subject evidence.
+`incomplete`. Only resolved rows have a subject and subject evidence;
+originating source links do not depend on resolution.
 Missing identifiers or unsupported producers are unresolved. Multiple or
 conflicting candidates are ambiguous. Expired observations are stale.
 Incomplete pages, timeouts or unavailable required inventory are incomplete.
@@ -120,16 +121,27 @@ Check completeness before claiming uniqueness. Do not expose hidden candidates.
 
 ## Related observations and limits
 
-For a resolved subject use only its exact UID. Read active probe transitions,
-alerts and anomaly episodes independently under their existing permissions.
-Omit an unauthorized family entirely, including counts, links and error hints.
-For authorized families use the interval after the source through the page
-check time, capped to the most recent hour. Mark clipped windows partial.
-Missing or future source time yields unavailable evidence. Compare occurrence
-times at native precision. Return source references and times, transition
-states and conflicts. Label same-device evidence separately from an exact
-event-to-alert link. Do not report an older open alert as absent on the
-basis of this window. A transition describes reachability only.
+Subject evidence for a resolved subject uses only its exact UID. Read active
+probe transitions, alerts and anomaly episodes independently under their
+existing permissions. Omit an unauthorized family entirely, including counts,
+links and error hints. For authorized families use the interval after the
+source through the page check time, capped to the most recent hour. Mark
+clipped windows partial. Missing or future source time yields unavailable
+evidence. Compare occurrence times at native precision. Return source
+references and times, transition states and conflicts. Do not report an older
+open alert as absent on the basis of this window. A transition describes
+reachability only.
+
+Source links are separate from subject evidence. For an event row, alerts
+whose event ID exactly matches the row's event ID are originating links,
+eligible whether the alert's device UID is null, differs from the subject or
+the subject is unresolved. They require event and alert access, may share the
+source timestamp, and count against the same page read, time and byte budgets.
+Return them under `source_links.alerts` with their own coverage. A link does
+not associate the alert with any device or imply impact, and it never adds
+to subject evidence. Fetch them with one batched set-based event ID filter
+on the alert reader per page; the current scalar event ID filter must be
+extended to accept a bounded set rather than issuing one lookup per row.
 
 Start with at most 20 source rows per page (clamp the effective limit before
 planning and expose normal continuation), 16 additional batched reader calls
@@ -168,13 +180,15 @@ existing execute_srql path passes it through with the caller's scope. Do not
 include context in raw OCSF exports or use it to rewrite an event's device.
 
 For each evidence family return `coverage`, `from_exclusive`, `through` and
-`items`. Use keys `transitions`, `alerts` and `anomaly_episodes`. A reference
-carries its normal entity key, time and relationship (`same_device` or
-`originating_event`). Include only a validated entity-specific pivot. Retain
-both states and the conflict flag for transitions. Label all evidence as
-current-identity correlation, with no derived cause, outage or recovery.
-Reserve source links under the base entity's normal access rules. Check
-destination permissions again on navigation.
+`items`. Use keys `transitions`, `alerts` and `anomaly_episodes` under
+`evidence`, and `alerts` under `source_links`. A reference carries its normal
+entity key, time and relationship (`same_device` for evidence,
+`originating_event` for source links). Include only a validated
+entity-specific pivot. Retain both states and the conflict flag for
+transitions. Label all evidence as current-identity correlation, with no
+derived cause, outage or recovery. Return source links only when both the
+base entity and alert access permit them. Check destination permissions
+again on navigation.
 
 Synthetic acceptance checks compare a peer-host result and a same-number
 collision through detail views and execute_srql. Verify source-only views

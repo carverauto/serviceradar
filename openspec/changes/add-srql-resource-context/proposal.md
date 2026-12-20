@@ -19,8 +19,10 @@ identify, and what related observations can we safely attribute to it?
   in the platform. Start with structured device references and Proxmox VM
   and container references. Return an explicit gap when identity is uncertain.
 - Attach bounded, independently authorized probe history, alert and anomaly
-  references with timestamps and coverage. Distinguish exact source links
-  from observations that merely share the same device.
+  references with timestamps and coverage. Return alerts whose event ID
+  exactly matches an event row as separate source links, even when the alert
+  has no device or the subject is unresolved, without implying a device
+  association or impact.
 - Use this projection in observation details, the query builder and the
   existing MCP query path. Clients can remove local inventory joins once
   they support this contract.

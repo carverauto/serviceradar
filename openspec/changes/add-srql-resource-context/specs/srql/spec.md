@@ -56,6 +56,12 @@ The scoped executor SHALL require source and device permissions, independently a
 - **WHEN** a caller can read the source and inventory but lacks alert access
 - **THEN** no alert query runs and no derived alert identifiers, counts, presence hints or links are returned
 
+#### Scenario: Originating alert links are independent of subject resolution
+- **WHEN** an event row's ID exactly matches an alert whose device UID is null or differs from the subject, or the subject is unresolved
+- **AND** the caller has event and alert access
+- **THEN** the alert is returned once under source_links with its own coverage, including at the same timestamp, from one batched lookup within the page budgets
+- **AND** it is not counted as subject evidence or used to infer a device association or impact
+
 #### Scenario: Probe ordering and coverage
 - **WHEN** only a host changes reachability or the guest changes at or before the source time
 - **THEN** none of those transitions appear as later guest evidence
