@@ -1,10 +1,15 @@
 defmodule ServiceRadarWebNG.SRQL.FleetQuery do
   @moduledoc "Executes compiler-validated fleet plans using scoped Ash read models."
 
+  alias Ash.Error.Forbidden
+  alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadarWebNG.Plugins.AddonFleet
   alias ServiceRadarWebNG.Plugins.PluginFleet
   alias ServiceRadarWebNG.SRQL.EntityAccess
 
+  require Ash.Query
+
+  @assignment_fields [:id, :plugin_id, :agent_uid, :partition_id]
   @native_fields ~w(agent_uid agent_label addon_id addon_name package_id assigned_version
     latest_approved_version content_hash package_status verification_status degradation_reason
     reported_at last_health_at last_scan_at category reason_code evidence_age_seconds rollout_state update_policy)
@@ -17,8 +22,27 @@ defmodule ServiceRadarWebNG.SRQL.FleetQuery do
       {:ok, %Postgrex.Result{columns: fields, rows: Enum.map(rows, fn row -> Enum.map(fields, &Map.get(row, &1)) end)}}
     end
   rescue
-    _error in Ash.Error.Forbidden -> {:error, :forbidden}
+    _error in Forbidden -> {:error, :forbidden}
     error in Ash.Error.Invalid -> {:error, error}
+  end
+
+  @doc "Reads the identity of at most 20 exact assignments, without the rest of the fleet."
+  def assignments(ids, %{scope: scope}) do
+    with :ok <- EntityAccess.authorize("in:plugin_fleet", scope),
+         {:ok, rows} <- ids |> assignments_query() |> Ash.read(scope: scope) do
+      {:ok, Enum.map(rows, &Map.take(&1, @assignment_fields))}
+    else
+      {:error, %Forbidden{}} -> {:error, :forbidden}
+      error -> error
+    end
+  end
+
+  @doc false
+  def assignments_query(ids) when length(ids) <= 20 do
+    PluginAssignment
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(@assignment_fields)
+    |> Ash.Query.filter(id in ^ids)
   end
 
   defp rows("addon_fleet", scope) do

@@ -22,7 +22,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Batch do
   end
 
   defp run(statement, page) do
-    page.query.(statement, %{scope: page.scope, limit: 200, deadline: page.deadline})
+    page.query.(statement, %{scope: page.scope, limit: Map.get(page, :candidate_limit, 200), deadline: page.deadline})
   rescue
     _ -> {:error, :reader_error}
   catch

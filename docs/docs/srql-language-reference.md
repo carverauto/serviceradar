@@ -216,10 +216,38 @@ in:events time:last_1h context:resource limit:10
 ```
 
 Each row includes a version 1 `resource_context`. Check `resolution` before
-using `subject.uid`. A `resolved` row identifies one explicit device UID in
+using `subject.uid`. A `resolved` row identifies one device UID in
 active inventory at `checked_at`. Its availability, when present, describes
 current state. It can differ from the state at `source_at`. For `unresolved`,
-`ambiguous` or `incomplete` rows, inspect `reason`.
+`ambiguous`, `stale` or `incomplete` rows, inspect `reason`.
+
+For Proxmox guest CPU, memory and disk pressure events, `collection_target.uid`
+identifies the device queried by the plugin. SRQL verifies the VM or container
+against current inventory on that host (`host_guest`) or its cluster
+(`cluster_guest`). `resident_host.uid` identifies the current host. A migration
+can make it different from the collector. The binding describes the time of
+the check and makes no claim about earlier placement.
+
+The event must declare the Proxmox inventory plugin as its source and the
+declaration must match the producer recorded by the platform. When
+that producer is a plugin assignment, SRQL confirms its plugin, agent and
+partition with one read of those assignments per page, which requires `plugins.view`.
+Without that permission, SRQL skips the read and these guests stay unresolved with
+`reason: unsupported_reference`. Other references need no plugin access.
+
+The guest number must be unique within the host or cluster, and the guest
+type must match the event.
+An offline host must have no assigned guests. If the guest lacks a device UID,
+SRQL returns `unresolved` with `reason: no_match` and retains the verified
+`collection_target`.
+
+Host membership and guest inventory observations must be at most five minutes
+old. `identity_observed_at` can be older because it reports the earliest of
+those observations and the last-seen times of the collector and guest devices.
+
+`subject.available` comes only from the guest device. When inventory reports
+a known state, `subject.runtime` and `subject.runtime_observed_at` describe it
+independently of availability. A stopped guest can have unknown availability.
 
 Guest references never fall back to the collector. When an alert's grouping
 metadata identifies a guest, SRQL leaves the subject unresolved with
