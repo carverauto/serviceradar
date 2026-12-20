@@ -35,6 +35,20 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
       assert {:error, _} = Builder.parse("in:events context:resource " <> suffix)
     end
 
+    for query <- [
+          "in:events context:resource time:last_1h time:last_7d",
+          "in:events context:resource limit:5 limit:10",
+          "in:logs context:resource sort:timestamp:asc sort:severity_number:desc",
+          "in:logs context:resource sort:timestamp:asc,severity_number:desc",
+          ~s(in:logs context:resource message:"disk,full"),
+          ~s(in:logs context:resource !message:"disk,full")
+        ] do
+      assert {:error, _} = Builder.parse(query)
+    end
+
+    assert {:ok, %{"context" => "resource"}} =
+             Builder.parse(~s(in:logs context:resource message:"disk full" sort:timestamp:asc limit:5))
+
     assert {:error, _} = Builder.parse("in:devices context:resource")
     assert {:error, _} = Builder.parse("in:logs context:other")
     assert {:ok, state} = Builder.parse(~s(in:events message:"context:resource"))

@@ -117,7 +117,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
     with {:ok, context, tokens} <- split_context(tokens),
          {:ok, parts} <- parse_tokens(tokens),
-         :ok <- validate_context_time(context, parts.time),
          :ok <- reject_unknown_tokens(tokens, parts),
          :ok <- validate_filter_fields(parts.entity, parts.filters),
          :ok <- validate_non_list_fields(parts.entity, parts.filters),
@@ -142,7 +141,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
              "limit" => parts.limit,
              "filters" => parts.filters
            }) do
-        {state, []} -> {:ok, state}
+        {state, []} -> validate_context_round_trip(context, tokens, state)
         {_state, stripped} -> {:error, {:unsupported_mode_filter_fields, stripped}}
       end
     end
@@ -266,11 +265,14 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp maybe_add_context(tokens, _, _, _), do: tokens
 
-  defp validate_context_time("resource", time) do
-    if normalize_time(time) == time, do: :ok, else: {:error, :unsupported_time}
+  defp validate_context_round_trip("resource", tokens, state) do
+    case tokens -- tokenize(build(state)) do
+      [] -> {:ok, state}
+      lossy -> {:error, {:unsupported_tokens, lossy}}
+    end
   end
 
-  defp validate_context_time(_, _), do: :ok
+  defp validate_context_round_trip(_, _, state), do: {:ok, state}
 
   defp split_context(tokens) do
     case Enum.split_with(tokens, &(token_key(&1) == "context")) do
