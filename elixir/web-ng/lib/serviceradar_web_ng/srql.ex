@@ -37,6 +37,7 @@ defmodule ServiceRadarWebNG.SRQL do
   alias ServiceRadarWebNG.SRQL.GraphQuery
   alias ServiceRadarWebNG.SRQL.Native
   alias ServiceRadarWebNG.SRQL.Provider
+  alias ServiceRadarWebNG.SRQL.ResourceContext
   alias ServiceRadarWebNG.SRQL.VulnerabilityNotice
 
   require Logger
@@ -106,6 +107,7 @@ defmodule ServiceRadarWebNG.SRQL do
   defp execute_query(query, limit, cursor, direction, scope) do
     entity = EntityAccess.extract_entity(query)
     start_time = System.monotonic_time()
+    deadline = System.monotonic_time(:millisecond) + srql_query_timeout_ms()
 
     result =
       case EntityAccess.authorize_signals(query, scope) do
@@ -134,6 +136,7 @@ defmodule ServiceRadarWebNG.SRQL do
                        &translate(query, limit, cursor, direction, &1, permitted_signals)
                      ) do
                 translation
+                |> Map.put("_deadline", deadline)
                 |> Map.put("_query", query)
                 |> Map.put("_scope", scope)
                 |> execute_backend(mode)
@@ -200,6 +203,10 @@ defmodule ServiceRadarWebNG.SRQL do
   end
 
   defp execute_read_model(_, _), do: {:error, :unsupported_read_model}
+
+  defp execute_backend(%{"read_model" => %{"kind" => "resource_context"}} = translation, mode) do
+    ResourceContext.execute(translation, &execute_backend(&1, mode))
+  end
 
   defp execute_backend(%{"read_model" => %{"kind" => "provider"} = plan} = translation, _mode) do
     with {:ok, %Postgrex.Result{columns: columns, rows: rows} = result, translated} <-

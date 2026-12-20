@@ -69,6 +69,22 @@ pub(super) fn apply_filter<'a>(
     filter: &Filter,
 ) -> Result<EventsQuery<'a>> {
     match filter.field.as_str() {
+        "id" if matches!(filter.op, crate::parser::FilterOp::In) => {
+            // Scalar UUID binds work in both Diesel and translated queries.
+            type Predicate = Box<
+                dyn BoxableExpression<
+                        crate::schema::ocsf_events::table,
+                        diesel::pg::Pg,
+                        SqlType = Bool,
+                    >,
+            >;
+            let ids = super::event_ids(filter)?;
+            let mut predicate: Predicate = Box::new(col_id.eq(ids[0]));
+            for id in &ids[1..] {
+                predicate = Box::new(predicate.or(col_id.eq(*id)));
+            }
+            query = query.filter(predicate);
+        }
         "id" => {
             query = apply_eq_filter!(
                 query,
@@ -916,6 +932,10 @@ pub(super) fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter
             params.push(BindParam::Int(i64::from(parse_i32(
                 filter.value.as_scalar()?,
             )?)));
+            Ok(())
+        }
+        "id" if matches!(filter.op, crate::parser::FilterOp::In) => {
+            params.extend(super::event_ids(filter)?.into_iter().map(BindParam::Uuid));
             Ok(())
         }
         "id" => {

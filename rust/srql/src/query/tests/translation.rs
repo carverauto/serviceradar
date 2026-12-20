@@ -2574,3 +2574,35 @@ fn top_level_operands<'a>(expr: &'a str, separator: &str) -> Vec<&'a str> {
     operands.push(&expr[start..]);
     operands
 }
+
+#[test]
+fn linked_events_use_one_bounded_identity_set_on_both_backends() {
+    let config = test_config();
+    let ids = [uuid::Uuid::from_u128(17), uuid::Uuid::from_u128(29)];
+    let mut req = request_for(&format!(
+        "in:events id:({},{}) time:last_24h limit:200",
+        ids[0], ids[1]
+    ));
+    let plain = translate_request(&config, req.clone()).unwrap();
+    let bound: Vec<_> = plain
+        .params
+        .iter()
+        .filter_map(|v| match v {
+            BindParam::Uuid(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bound, ids);
+    assert!(plain.sql.contains(" OR "));
+    req.mode = Some("starrocks".to_string());
+    let warehouse = translate_request(&config, req).unwrap();
+    for id in ids {
+        assert!(warehouse.sql.contains(&id.to_string()), "{}", warehouse.sql);
+    }
+    let too_many = vec![ids[0].to_string(); 21].join(",");
+    for values in ["invalid", &too_many] {
+        assert!(
+            translate_request(&config, request_for(&format!("in:events id:({values})"))).is_err()
+        );
+    }
+}

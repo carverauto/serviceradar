@@ -1,0 +1,185 @@
+defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
+  use ExUnit.Case, async: true
+
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNG.SRQL.ResourceContext
+
+  @moduletag :db_free
+  @permissions ~w(devices.view observability.events.view observability.logs.view observability.alerts.view)
+  @uid "sr:92ac758e-5866-41eb-a9e4-72a86f91f484"
+  @other "sr:69eb496f-8e8e-44d5-adf5-95fa3e920bab"
+  @id "63faecdf-caf7-43f1-b070-c95444235975"
+  @second "b031413f-c549-4b98-ae30-3d731c1de2cd"
+  @at "2025-05-12T05:10:31.005321Z"
+  @device %{
+    "uid" => @uid,
+    "is_active" => true,
+    "last_seen_time" => @at,
+    "is_available" => false,
+    "availability_changed_at" => @at,
+    "availability_conflict" => false
+  }
+
+  defp plan(entity, grants \\ @permissions) do
+    assert {:ok, translation} =
+             "in:#{entity} context:resource limit:20"
+             |> ServiceRadarSRQL.Native.translate(nil, nil, nil, nil)
+             |> SRQL.decode_translation()
+
+    Map.merge(translation, %{
+      "_scope" => %Scope{permissions: MapSet.new(grants)},
+      "_deadline" => System.monotonic_time(:millisecond) + 3000
+    })
+  end
+
+  defp source(rows) do
+    fn translation ->
+      refute Map.has_key?(translation, "read_model")
+      assert byte_size(translation["sql"]) > 0
+
+      {:ok,
+       %{
+         "results" => rows,
+         "pagination" => %{"next_cursor" => "next"},
+         "viz" => %{"kind" => "table"},
+         "schema" => %{"columns" => ["id"]}
+       }}
+    end
+  end
+
+  defp reader(responses) do
+    parent = self()
+
+    fn statement, opts ->
+      send(parent, {:read, statement, opts})
+      {rows, cursor} = Map.fetch!(responses, hd(String.split(statement)))
+      {:ok, %{"results" => rows, "pagination" => %{"next_cursor" => cursor}}}
+    end
+  end
+
+  test "one lookup per family preserves page order and links even without a subject" do
+    rows = [
+      %{"id" => @id, "time" => @at, "device" => %{"uid" => @uid}},
+      %{"id" => @second, "resource_context" => %{"subject" => @uid}}
+    ]
+
+    alert = %{"id" => @id, "event_id" => @second, "triggered_at" => @at, "device_uid" => @other}
+    query = reader(%{"in:devices" => {[@device], nil}, "in:alerts" => {[alert], nil}})
+    translation = plan("events")
+    scope = translation["_scope"]
+    assert {:ok, page} = ResourceContext.execute(translation, source(rows), query)
+
+    assert %{
+             "pagination" => %{"next_cursor" => "next"},
+             "schema" => %{"columns" => ["id", "resource_context"]},
+             "viz" => %{"kind" => "table"},
+             "results" => [%{"id" => @id, "resource_context" => first}, %{"id" => @second, "resource_context" => second}]
+           } = page
+
+    assert %{
+             "basis" => "direct_device",
+             "source_at" => @at,
+             "subject" => %{"uid" => @uid, "available" => false, "observed_at" => @at}
+           } = first
+
+    assert %{"resolution" => "unresolved", "source_links" => %{"alerts" => %{"items" => [%{"id" => @id}]}}} = second
+    refute Map.has_key?(second, "subject")
+    assert_received {:read, "in:devices " <> _, %{scope: ^scope}}
+    assert_received {:read, "in:alerts " <> _, %{scope: ^scope}}
+    refute_received {:read, _, _}
+  end
+
+  test "rechecks both permissions before reading and propagates source errors" do
+    for revoked <- ~w(devices.view observability.events.view) do
+      request = Map.put(plan("events", @permissions -- [revoked]), "_query", "in:events context:resource")
+      assert {:error, :forbidden} = ResourceContext.execute(request, fn _ -> flunk() end, reader(%{}))
+    end
+
+    assert {:error, :source_failed} =
+             ResourceContext.execute(plan("logs"), fn _ -> {:error, :source_failed} end, reader(%{}))
+
+    refute_received {:read, _, _}
+  end
+
+  test "conflicts and guest targets never resolve to a collector" do
+    rows = [
+      %{"device_uid" => @uid, "device" => %{"uid" => @other}},
+      %{"device_uid" => @uid, "metadata" => %{"guest_id" => 12}}
+    ]
+
+    assert {:ok,
+            %{
+              "results" => [
+                %{"resource_context" => %{"reason" => "conflicting_references"}},
+                %{"resource_context" => %{"reason" => "unsupported_reference"}}
+              ]
+            }} = ResourceContext.execute(plan("events"), source(rows), reader(%{}))
+
+    refute_received {:read, _, _}
+  end
+
+  test "only authorized linked events can supply a missing alert subject" do
+    rows = source([%{"event_id" => @id}])
+    query = reader(%{"in:events" => {[%{"id" => @id, "device_uid" => @uid}], nil}, "in:devices" => {[@device], nil}})
+
+    assert {:ok, %{"results" => [%{"resource_context" => %{"resolution" => "unresolved"}}]}} =
+             ResourceContext.execute(plan("alerts", @permissions -- ["observability.events.view"]), rows, query)
+
+    refute_received {:read, _, _}
+
+    assert {:ok, %{"results" => [%{"resource_context" => %{"subject" => %{"uid" => @uid}}}]}} =
+             ResourceContext.execute(plan("alerts"), rows, query)
+
+    assert_received {:read, statement, _}
+    assert statement == "in:events id:(#{@id}) time:last_24h limit:200"
+    assert_received {:read, "in:devices " <> _, _}
+    refute_received {:read, _, _}
+  end
+
+  test "deduplicates log references and declines partial or ambiguous inventory" do
+    rows = source(List.duplicate(%{"resource_attributes" => Jason.encode!(%{"device_uid" => @uid})}, 20))
+
+    for {response, reason} <- [
+          {{[@device], "more"}, "truncated_inventory"},
+          {{[@device, @device], nil}, "multiple_matches"},
+          {{[@device], nil}, nil}
+        ] do
+      assert {:ok, %{"results" => results}} =
+               ResourceContext.execute(plan("logs"), rows, reader(%{"in:devices" => response}))
+
+      assert length(results) == 20
+      assert Enum.all?(results, &(&1["resource_context"]["reason"] == reason))
+      assert byte_size(Jason.encode!(Enum.map(results, & &1["resource_context"]))) <= 65_536
+      assert_received {:read, statement, _}
+      assert statement == "in:devices uid:(#{@uid}) limit:200"
+      refute_received {:read, _, _}
+    end
+  end
+
+  test "internal inventory filter is executable and binds both identifiers" do
+    assert {:ok, plan} =
+             "in:devices uid:(#{@uid},#{@other}) limit:200"
+             |> ServiceRadarSRQL.Native.translate(nil, nil, nil, nil)
+             |> SRQL.decode_translation()
+
+    assert plan["sql"] != ""
+    for uid <- [@uid, @other], do: assert(Jason.encode!(plan["params"]) =~ uid)
+  end
+
+  test "unknown projection versions never reach the backend" do
+    request = put_in(plan("logs"), ["read_model", "version"], 2)
+    assert {:error, :unsupported_read_model} = ResourceContext.execute(request, fn _ -> flunk() end, reader(%{}))
+  end
+
+  test "both families share the original deadline" do
+    request = Map.put(plan("events"), "_deadline", System.monotonic_time(:millisecond) - 1)
+
+    assert {:ok, %{"results" => [%{"resource_context" => ctx}]}} =
+             ResourceContext.execute(request, source([%{"id" => @id, "device_uid" => @uid}]), reader(%{}))
+
+    assert ctx["reason"] == "deadline"
+    assert ctx["source_links"]["alerts"]["reasons"] == ["deadline"]
+    refute_received {:read, _, _}
+  end
+end

@@ -83,7 +83,9 @@ collection target and subject references. Distinguish a direct device
 (`basis: direct_device`) from a target with a narrower subject. Exclude
 untyped source/destination pairs and labels from automatic selection.
 For alerts with only a linked event, follow its exact event ID once under
-event access. An alert device UID alone describes the alert's device.
+event access. Both readers search the preceding 24 hours. An older or
+unreadable event leaves the subject unresolved. An alert device UID alone
+describes the alert device.
 Do not infer a guest from a linked event the caller cannot read.
 
 Provider adapters supply typed references and validate relationships using
