@@ -5,13 +5,11 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 # from the root package without this.
 exports_files([
     "BUILD.bazel",
-    "assistant-denylist.txt",
     "cosign.pub",
     "lint_placeholder.sh",
     "sigstore/cutover.json",
     "sigstore/pre-cutover-first-party-digests.json",
     "sigstore/rekor.pub",
-    "sidebars.json",
 ])
 
 # Every accepted Rekor v1 public key, named <logID>.pub. Shipped in the web-ng image and
@@ -39,11 +37,10 @@ sh_test(
 # and plans elsewhere under docs/ never reach it.
 filegroup(
     name = "published_pages",
-    srcs = glob([
-        "docs/**/*.md",
-        "docs/**/*.mdx",
-    ]),
-    visibility = ["//build/docs_bundle:__pkg__"],
+    srcs = glob(["docs/**/*.md"]) + glob(
+        ["docs/**/*.mdx"],
+        allow_empty = True,
+    ),
 )
 
 # The docs search bundle: shipped in the core-elx image, attached to each GitHub release
@@ -66,7 +63,6 @@ genrule(
         "--sidebars $(execpath sidebars.json)",
         "--denylist $(execpath assistant-denylist.txt)",
         "--version-file $(execpath //:VERSION)",
-        "--source serviceradar-docs",
         "--out $@",
     ]),
     tools = ["//build/docs_bundle:docs_bundle"],

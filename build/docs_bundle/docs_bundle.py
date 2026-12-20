@@ -9,13 +9,13 @@ A bundle is a tar with two members:
 
 Page content comes from the docs directory given on the command line (docs/docs for
 //docs:docs_bundle) and from nothing else. The sidebar (docs/sidebars.json) is read as
-navigation metadata only. Every chunk, summary and sidebar label is checked against the
-internal-content denylist, and any match fails the build and names the page.
+navigation metadata only. Every chunk field, summary and sidebar label is checked against
+the internal-content denylist, and any match fails the build and names the page.
 
 The output is a pure function of the inputs: the same tree yields the same bytes, so the
 core-elx image layer that carries it only changes when the docs do. That is also why the
-manifest's commit is null unless --commit is passed: reading the commit from workspace
-status would change the image on every commit (see docker/images/release_images.bzl).
+manifest's commit is null: reading the commit from workspace status would change the image
+on every commit (see docker/images/release_images.bzl).
 
 `check-sitemap` compares the page URLs of a bundle with a built Docusaurus sitemap.xml, so
 a docs pull request cannot ship a citation to a page the site does not publish.
@@ -39,6 +39,9 @@ from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 FORMAT_VERSION = 1
+SOURCE = "serviceradar-docs"
+BASE_URL = "https://docs.serviceradar.cloud"
+ROUTE_BASE = "/docs"
 
 # Chunks target roughly 300-500 tokens. Ordinary search hits are capped at 2,000
 # characters, so a segment stays under that and is rarely truncated.
@@ -57,41 +60,61 @@ class BundleError(Exception):
 # Frontmatter
 
 
-def split_frontmatter(text: str) -> tuple[dict[str, object], str]:
-    """Return (frontmatter, body). Frontmatter values are scalars; lists are kept raw."""
-    if not text.startswith("---\n") and not text.startswith("---\r\n"):
-        return {}, text
+_FRONT_KEY = re.compile(r"""^["']?([\w-]+)["']?\s*:(?:\s+(.*))?$""")
+_BLOCK_SCALAR = re.compile(r"^[|>][-+\d]*(?:\s+#.*)?$")
+_QUOTED_SCALAR = re.compile(r"""^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(?:\s+#.*)?$""")
+_PLAIN_COMMENT = re.compile(r"(?:^|\s)#.*$")
+
+
+def split_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    """Return (frontmatter, body), with the YAML scalars this builder reads as strings."""
     lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip() != "---":
+        return {}, text
     for index in range(1, len(lines)):
-        if lines[index].rstrip("\r\n") == "---":
-            front = _parse_frontmatter(lines[1:index])
-            return front, "".join(lines[index + 1 :])
-    return {}, text
+        if lines[index].rstrip() == "---":
+            return _parse_frontmatter(lines[1:index]), "".join(lines[index + 1 :])
+    raise BundleError("frontmatter is not closed")
 
 
-def _parse_frontmatter(lines: Iterable[str]) -> dict[str, object]:
-    out: dict[str, object] = {}
+def _parse_frontmatter(lines: Iterable[str]) -> dict[str, str]:
+    raw_values: dict[str, list[str]] = {}
+    current: list[str] | None = None
     for raw in lines:
-        line = raw.rstrip("\r\n")
-        if not line or line.startswith((" ", "\t", "#", "-")):
+        line = raw.rstrip()
+        if not line or line.startswith("#"):
             continue
-        key, sep, value = line.partition(":")
-        if not sep:
+        if line.startswith((" ", "\t", "-")) and current is not None:
+            current.append(line.strip())
             continue
-        out[key.strip()] = _scalar(value.strip())
-    return out
+        match = _FRONT_KEY.match(line)
+        if not match:
+            raise BundleError(f"unsupported frontmatter line {line!r}")
+        current = [(match.group(2) or "").strip()]
+        raw_values[match.group(1)] = current
+    consumed = ("id", "slug", "title", "description", "draft", "unlisted")
+    return {key: _scalar(key, raw_values[key]) for key in consumed if key in raw_values}
 
 
-def _scalar(value: str) -> object:
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        inner = value[1:-1]
-        return inner.replace("''", "'") if value[0] == "'" else inner.replace('\\"', '"')
-    lowered = value.lower()
-    if lowered in ("true", "yes"):
-        return True
-    if lowered in ("false", "no"):
-        return False
-    return value
+def _scalar(key: str, lines: list[str]) -> str:
+    if _BLOCK_SCALAR.match(lines[0]):
+        return " ".join(lines[1:])
+    value = " ".join(lines).strip()
+    if value.startswith(('"', "'")):
+        match = _QUOTED_SCALAR.match(value)
+        if not match:
+            raise BundleError(f"unsupported frontmatter value for {key}: {value!r}")
+        if match.group(2) is not None:
+            return match.group(2).replace("''", "'")
+        return re.sub(r'\\(["\\/])', r"\1", match.group(1))
+    return _PLAIN_COMMENT.sub("", value)
+
+
+def _flag(front: dict[str, str], key: str) -> bool:
+    value = front.get(key, "false").lower()
+    if value not in ("true", "false"):
+        raise BundleError(f"frontmatter {key} must be true or false, not {front[key]!r}")
+    return value == "true"
 
 
 # --------------------------------------------------------------------------------------
@@ -105,12 +128,12 @@ def _strip_number_prefix(segment: str) -> str:
     return stripped or segment
 
 
-def doc_id_and_path(relative: PurePosixPath, front: dict[str, object]) -> tuple[str, str]:
+def doc_id_and_path(relative: PurePosixPath, front: dict[str, str]) -> tuple[str, str]:
     """Return (doc id, URL path below the route base, without leading slash)."""
     dirs = [_strip_number_prefix(part) for part in relative.parent.parts]
     stem = relative.stem
     explicit_id = front.get("id")
-    leaf = str(explicit_id) if explicit_id else _strip_number_prefix(stem)
+    leaf = explicit_id or _strip_number_prefix(stem)
     doc_id = "/".join([*dirs, leaf]) if dirs else leaf
     # index.md and README.md (and a file named like its directory) publish at the
     # directory URL, unless frontmatter gives an id.
@@ -121,36 +144,41 @@ def doc_id_and_path(relative: PurePosixPath, front: dict[str, object]) -> tuple[
     return doc_id, url_path
 
 
-def resolve_url(base_url: str, route_base: str, relative: PurePosixPath, front: dict[str, object]) -> tuple[str, str]:
+def resolve_url(relative: PurePosixPath, front: dict[str, str]) -> tuple[str, str]:
     """Return (doc id, absolute published URL) the way Docusaurus does: slug, id, path."""
     doc_id, url_path = doc_id_and_path(relative, front)
-    route = "/" + route_base.strip("/") if route_base.strip("/") else ""
     slug = front.get("slug")
-    if isinstance(slug, str) and slug:
+    if slug:
         if slug.startswith("/"):
-            path = route + slug
+            path = ROUTE_BASE + slug
         else:
             dirs = "/".join(_strip_number_prefix(p) for p in relative.parent.parts)
-            path = route + "/" + "/".join(p for p in (dirs, slug) if p)
+            path = ROUTE_BASE + "/" + "/".join(p for p in (dirs, slug) if p)
     else:
-        path = route + ("/" + url_path if url_path else "")
+        path = ROUTE_BASE + ("/" + url_path if url_path else "")
     path = re.sub(r"/+", "/", path)
-    if len(path) > 1:
-        path = path.rstrip("/")  # trailingSlash: false
-    return doc_id, base_url.rstrip("/") + (path or "/")
+    return doc_id, BASE_URL + path.rstrip("/")  # trailingSlash: false
 
 
 # --------------------------------------------------------------------------------------
 # Markdown to plain text
 
-_FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})")
+_FENCE = re.compile(r"^\s*(`{3,}(?!.*`)|~{3,})")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _EXPLICIT_ID = re.compile(r"\s*\{#([^}\s]+)\}\s*$")
 _MDX_IMPORT_EXPORT = re.compile(r"^(import|export)\s")
 _JSX_LINE = re.compile(r"^\s*</?[A-Z][\w.]*(\s[^>]*)?/?>\s*$")
 _JSX_INLINE = re.compile(r"</?[A-Z][\w.]*(?:\s[^<>]*)?/?>")
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
-_MDX_COMMENT = re.compile(r"\{/\*.*?\*/\}", re.S)
+# Alternatives are tried left to right at each position, so a comment inside code is
+# matched as part of the code and a backtick inside a comment as part of the comment.
+_CODE_OR_COMMENT = re.compile(
+    r"^[ \t]*(?P<fence>`{3,}(?![^\n]*`)|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=fence)[`~]*[ \t]*$|.*\Z)"
+    r"|(?P<span>(?<!`)(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`))"
+    r"|(?P<comment><!--.*?-->|\{/\*.*?\*/\})",
+    re.M | re.S,
+)
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
+_HELD_SPAN = re.compile(r"\x00(\d+)\x00")
 _ADMONITION = re.compile(r"^\s*:::\s*(\w+)?(.*)$")
 _IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
@@ -158,14 +186,44 @@ _REF_LINK = re.compile(r"\[([^\]]+)\]\[[^\]]*\]")
 _HTML_TAG = re.compile(r"</?(?:a|b|i|em|strong|br|span|div|p|sup|sub|kbd|code|img|details|summary)\b[^>]*>", re.I)
 
 
+def strip_comments(body: str) -> str:
+    """Remove HTML and MDX comments outside code, and put each code span on one line."""
+
+    def replace(match: re.Match[str]) -> str:
+        if match.group("comment"):
+            return ""
+        if match.group("span"):
+            return re.sub(r"\s*\n\s*", " ", match.group(0))
+        return match.group(0)
+
+    return _CODE_OR_COMMENT.sub(replace, body)
+
+
 def clean_inline(line: str) -> str:
+    """Drop Markdown and JSX markup from prose; code spans stay literal."""
+    spans: list[str] = []
+
+    def hold(match: re.Match[str]) -> str:
+        spans.append(match.group(0))
+        return f"\x00{len(spans) - 1}\x00"
+
+    line = _CODE_SPAN.sub(hold, line)
     line = _IMAGE.sub(lambda m: m.group(1), line)
     line = _LINK.sub(lambda m: m.group(1), line)
     line = _REF_LINK.sub(lambda m: m.group(1), line)
     line = _JSX_INLINE.sub("", line)
     line = _HTML_TAG.sub("", line)
     line = line.replace("**", "").replace("__", "")
-    return line
+    return _HELD_SPAN.sub(lambda m: spans[int(m.group(1))], line)
+
+
+def fence_after(fence: str | None, line: str) -> str | None:
+    """Return the code fence open after this line, given the one open before it."""
+    if fence is None:
+        match = _FENCE.match(line)
+        return match.group(1) if match else None
+    marker = line.strip()
+    return None if len(marker) >= len(fence) and set(marker) == {fence[0]} else fence
 
 
 _TEXT_DIRECTIVE = re.compile(r"(?<=\w):[A-Za-z][\w-]*(?:\[[^\]]*\])?(?:\{[^}]*\})?")
@@ -197,26 +255,23 @@ class Section:
 
 def parse_sections(body: str, page_title_hint: str | None) -> tuple[str, list[Section]]:
     """Split a page into its page node and heading sections, outside code fences."""
-    body = _HTML_COMMENT.sub("", body)
-    body = _MDX_COMMENT.sub("", body)
     sections = [Section(level=1, title="", anchor="", lines=[])]
     page_title = page_title_hint
     seen_first_h1 = False
     slug_counts: dict[str, int] = {}
     fence: str | None = None
-    for raw in body.splitlines():
+    esm_may_start = True  # MDX reads import/export only at the start of a block
+    for raw in strip_comments(body).splitlines():
         line = raw.rstrip()
-        fence_match = _FENCE.match(line)
-        if fence is not None:
+        in_fence = fence is not None
+        fence = fence_after(fence, line)
+        if in_fence or fence is not None:
             sections[-1].lines.append(line)
-            if fence_match and fence_match.group(2)[0] == fence[0] and len(fence_match.group(2)) >= len(fence):
-                fence = None
+            esm_may_start = False
             continue
-        if fence_match:
-            fence = fence_match.group(2)
-            sections[-1].lines.append(line)
-            continue
-        if _MDX_IMPORT_EXPORT.match(line) or _JSX_LINE.match(line):
+        is_esm = esm_may_start and bool(_MDX_IMPORT_EXPORT.match(line))
+        esm_may_start = is_esm or not line
+        if is_esm or _JSX_LINE.match(line):
             continue
         admonition = _ADMONITION.match(line)
         if admonition:
@@ -250,14 +305,13 @@ def parse_sections(body: str, page_title_hint: str | None) -> tuple[str, list[Se
 
 def first_paragraph(lines: list[str]) -> str:
     paragraph: list[str] = []
-    in_fence = False
+    fence: str | None = None
     for line in lines:
-        if _FENCE.match(line):
-            in_fence = not in_fence
+        in_fence = fence is not None
+        fence = fence_after(fence, line)
+        if in_fence or fence is not None:
             if paragraph:
                 break
-            continue
-        if in_fence:
             continue
         stripped = line.strip()
         if not stripped:
@@ -290,17 +344,9 @@ def _blocks(lines: list[str]) -> list[str]:
     current: list[str] = []
     fence: str | None = None
     for line in lines:
-        fence_match = _FENCE.match(line)
-        if fence is not None:
-            current.append(line)
-            if fence_match and fence_match.group(2)[0] == fence[0]:
-                fence = None
-            continue
-        if fence_match:
-            fence = fence_match.group(2)
-            current.append(line)
-            continue
-        if not line.strip():
+        in_fence = fence is not None
+        fence = fence_after(fence, line)
+        if not in_fence and fence is None and not line.strip():
             if current:
                 blocks.append(current)
                 current = []
@@ -441,13 +487,9 @@ def denylist_hits(rules: list[DenyRule], text: str) -> list[tuple[str, str]]:
 @dataclasses.dataclass
 class BuildConfig:
     docs_dir: Path
-    sidebars: Path | None
+    sidebars: Path
     denylist: Path
-    source: str
     version: str
-    commit: str | None
-    base_url: str
-    route_base: str
 
 
 def _page_files(docs_dir: Path) -> list[Path]:
@@ -465,7 +507,7 @@ def _page_files(docs_dir: Path) -> list[Path]:
 
 def build_chunks(config: BuildConfig) -> list[dict[str, object]]:
     rules = load_denylist(config.denylist)
-    sidebars = json.loads(config.sidebars.read_text(encoding="utf-8")) if config.sidebars else {}
+    sidebars = json.loads(config.sidebars.read_text(encoding="utf-8"))
     placements_by_id, sidebar_labels = sidebar_placements(sidebars)
 
     problems: list[str] = []
@@ -478,27 +520,24 @@ def build_chunks(config: BuildConfig) -> list[dict[str, object]]:
     for path in _page_files(config.docs_dir):
         relative = PurePosixPath(path.relative_to(config.docs_dir).as_posix())
         page_name = f"{config.docs_dir.name}/{relative}"
-        front, body = split_frontmatter(path.read_text(encoding="utf-8"))
-        if front.get("draft") is True or front.get("unlisted") is True:
+        try:
+            front, body = split_frontmatter(path.read_text(encoding="utf-8-sig"))
+            if _flag(front, "draft") or _flag(front, "unlisted"):
+                continue
+        except BundleError as err:
+            problems.append(f"{page_name}: {err}")
             continue
-        doc_id, page_url = resolve_url(config.base_url, config.route_base, relative, front)
-        title_hint = front.get("title") if isinstance(front.get("title"), str) else None
-        page_title, sections = parse_sections(body, title_hint)
+        doc_id, page_url = resolve_url(relative, front)
+        page_title, sections = parse_sections(body, front.get("title"))
         page_title = page_title or doc_id
         summary = truncate_words(_page_summary(front, sections), SUMMARY_MAX_CHARS)
         placements = [p.as_json() for p in placements_by_id.get(doc_id, [])]
 
-        for pattern, match in denylist_hits(rules, page_url):
-            problems.append(f"{page_name}: denylisted {match!r} in URL (pattern {pattern})")
-
         page_chunks = _page_chunks(page_url, page_title, summary, sections, placements)
         for chunk in page_chunks:
-            for field in ("title", "body", "summary"):
-                value = chunk.get(field) or ""
-                for pattern, match in denylist_hits(rules, str(value)):
+            for field, value in _published_text(chunk):
+                for pattern, match in denylist_hits(rules, value):
                     problems.append(f"{page_name}: denylisted {match!r} in {field} of {chunk['chunk_key']} (pattern {pattern})")
-            for pattern, match in denylist_hits(rules, " / ".join(chunk["heading_path"])):
-                problems.append(f"{page_name}: denylisted {match!r} in headings of {chunk['chunk_key']} (pattern {pattern})")
             key = str(chunk["chunk_key"])
             if key in seen_keys:
                 problems.append(f"{page_name}: chunk key {key} duplicates one from {seen_keys[key]}")
@@ -507,14 +546,27 @@ def build_chunks(config: BuildConfig) -> list[dict[str, object]]:
 
     if problems:
         raise BundleError("docs bundle rejected:\n  " + "\n  ".join(sorted(set(problems))))
-    chunks.sort(key=lambda c: (c["url"].split("#", 1)[0], c["position"], c["chunk_key"]))
+    # Each page's chunks are already in document order, and the sort is stable.
+    chunks.sort(key=lambda c: c["url"].split("#", 1)[0])
     return chunks
 
 
-def _page_summary(front: dict[str, object], sections: list[Section]) -> str:
+def _published_text(chunk: dict[str, object]) -> Iterable[tuple[str, str]]:
+    """Every distinct text a chunk publishes. IDs and keys are built from its URL."""
+    yield "URL", chunk["url"]
+    yield "title", chunk["title"]
+    yield "headings", " / ".join(chunk["heading_path"])
+    yield "body", chunk["body"]
+    yield "summary", chunk["summary"] or ""
+    for placement in chunk["sidebar_placements"]:
+        for part in placement["path"]:
+            yield "sidebar placement", part
+
+
+def _page_summary(front: dict[str, str], sections: list[Section]) -> str:
     """Frontmatter description, else the page's first paragraph."""
     description = front.get("description")
-    if isinstance(description, str) and description.strip():
+    if description:
         return description
     for section in sections:
         paragraph = first_paragraph(section.lines)
@@ -576,9 +628,9 @@ def render_bundle(config: BuildConfig, chunks: list[dict[str, object]]) -> bytes
     ndjson = "".join(json.dumps(chunk, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n" for chunk in chunks)
     ndjson_bytes = ndjson.encode("utf-8")
     manifest = {
-        "source": config.source,
+        "source": SOURCE,
         "version": config.version,
-        "commit": config.commit,
+        "commit": None,
         "format": FORMAT_VERSION,
         "chunk_count": len(chunks),
         "sha256": hashlib.sha256(ndjson_bytes).hexdigest(),
@@ -631,20 +683,14 @@ def _normalize_url(url: str) -> str:
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
-    version = args.version
-    if args.version_file:
-        version = Path(args.version_file).read_text(encoding="utf-8").strip()
+    version = Path(args.version_file).read_text(encoding="utf-8").strip()
     if not version:
-        raise BundleError("a version is required (--version or --version-file)")
+        raise BundleError(f"{args.version_file} is empty")
     config = BuildConfig(
         docs_dir=Path(args.docs_dir),
-        sidebars=Path(args.sidebars) if args.sidebars else None,
+        sidebars=Path(args.sidebars),
         denylist=Path(args.denylist),
-        source=args.source,
         version=version,
-        commit=args.commit or None,
-        base_url=args.base_url,
-        route_base=args.route_base,
     )
     chunks = build_chunks(config)
     data = render_bundle(config, chunks)
@@ -669,14 +715,9 @@ def main(argv: list[str] | None = None) -> int:
 
     build = sub.add_parser("build", help="build a bundle tar")
     build.add_argument("--docs-dir", required=True)
-    build.add_argument("--sidebars")
+    build.add_argument("--sidebars", required=True)
     build.add_argument("--denylist", required=True)
-    build.add_argument("--source", default="serviceradar-docs")
-    build.add_argument("--version")
-    build.add_argument("--version-file")
-    build.add_argument("--commit")
-    build.add_argument("--base-url", default="https://docs.serviceradar.cloud")
-    build.add_argument("--route-base", default="docs")
+    build.add_argument("--version-file", required=True)
     build.add_argument("--out", required=True)
     build.set_defaults(func=_cmd_build)
 

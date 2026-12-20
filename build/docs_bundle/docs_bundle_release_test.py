@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import sys
 import unittest
 
 from build.docs_bundle import docs_bundle
 
-BUNDLE, VERSION_FILE, SIDEBARS = (Path(arg) for arg in sys.argv[1:4])
+BUNDLE, VERSION_FILE = (Path(arg) for arg in sys.argv[1:3])
 BASE = "https://docs.serviceradar.cloud/docs/"
 
 
@@ -22,7 +21,7 @@ class ReleaseDocsBundleTest(unittest.TestCase):
     def test_manifest_identifies_this_release(self) -> None:
         self.assertEqual(self.manifest["source"], "serviceradar-docs")
         self.assertEqual(self.manifest["version"], VERSION_FILE.read_text(encoding="utf-8").strip())
-        self.assertEqual(self.manifest["format"], docs_bundle.FORMAT_VERSION)
+        self.assertEqual(self.manifest["format"], 1)
 
     def test_only_published_pages_are_bundled(self) -> None:
         # Pages under docs/docs publish at /docs/<id>; internal runbooks beside them
@@ -31,10 +30,38 @@ class ReleaseDocsBundleTest(unittest.TestCase):
         self.assertNotIn(BASE + "spire-migration-runbook", self.pages)
         self.assertIn(BASE + "rum-instrumentation", self.pages)
 
-    def test_every_sidebar_doc_is_bundled(self) -> None:
-        placements, _ = docs_bundle.sidebar_placements(json.loads(SIDEBARS.read_text(encoding="utf-8")))
-        bundled_ids = {url.removeprefix(BASE) for url in self.pages}
-        self.assertEqual(sorted(set(placements) - bundled_ids), [])
+    def test_pages_carry_their_sidebar_placements(self) -> None:
+        # The navigation readers see on the site, written out by hand: a page listed twice
+        # and pages inside nested categories.
+        expected = {
+            "cloud-quickstart": [["Start Here", "Cloud Quickstart"], ["Deploy", "Cloud Quickstart"]],
+            "visibility-profiles": [
+                ["Edge & Agents", "Native Add-ons", "Visibility Profiles"],
+                ["Edge & Agents", "Visibility Profiles"],
+            ],
+            "rum-instrumentation": [["Get Data In", "Real User Monitoring (RUM)", "Instrumenting Websites"]],
+        }
+        for page, paths in expected.items():
+            with self.subTest(page=page):
+                self.assertEqual([p["path"] for p in self.pages[BASE + page]["sidebar_placements"]], paths)
+
+    def test_placement_order_follows_the_sidebar(self) -> None:
+        def order(page: str, placement: int = 0) -> int:
+            return self.pages[BASE + page]["sidebar_placements"][placement]["order"]
+
+        walk = [
+            order("intro"),
+            order("cloud-quickstart"),
+            order("quickstart"),
+            order("cloud-quickstart", 1),
+            order("native-addons"),
+            order("visibility-profiles"),
+            order("discovery"),
+            order("visibility-profiles", 1),
+            order("troubleshooting-guide"),
+        ]
+        self.assertEqual(walk, sorted(set(walk)))
+        self.assertEqual(walk[:3], [1, 2, 3])
 
     def test_keys_are_unique_and_every_chunk_has_a_node(self) -> None:
         keys = [c["chunk_key"] for c in self.chunks]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import tempfile
 import textwrap
 import unittest
@@ -9,7 +10,7 @@ import unittest
 from build.docs_bundle import docs_bundle
 from build.docs_bundle.docs_bundle import BuildConfig, BundleError
 
-BASE = "https://docs.example.test"
+BASE = "https://docs.serviceradar.cloud"
 
 DENYLIST = textwrap.dedent(
     r"""
@@ -47,11 +48,7 @@ class Tree:
             docs_dir=self.docs,
             sidebars=self.root / "sidebars.json",
             denylist=self.root / "denylist.txt",
-            source="serviceradar-docs",
             version="9.9.9",
-            commit=None,
-            base_url=BASE,
-            route_base="docs",
         )
 
     def chunks(self) -> list[dict[str, object]]:
@@ -103,8 +100,37 @@ class DocsBundleTest(unittest.TestCase):
         self.tree.page("shown.md", "# Shown\n\nBody.\n")
         self.tree.page("draft.md", "---\ndraft: true\n---\n# Draft\n\nBody.\n")
         self.tree.page("unlisted.md", "---\nunlisted: true\n---\n# Unlisted\n\nBody.\n")
+        self.tree.page("draft-comment.md", "---\ndraft: true # awaiting review\n---\n# Draft\n\nBody.\n")
+        self.tree.page("unlisted-comment.md", "---\nunlisted: 'true'  # internal\n---\n# Unlisted\n\nBody.\n")
         self.tree.page("_partial.md", "Included elsewhere.\n")
         self.assertEqual(list(self.pages()), [f"{BASE}/docs/shown"])
+
+    def test_unreadable_publication_flags_fail_and_name_the_page(self) -> None:
+        for front in ("draft: yes", "unlisted: !!bool true", "{draft: true}", 'title: "open'):
+            with self.subTest(front=front):
+                self.tree.page("odd.md", f"---\n{front}\n---\n# Odd\n\nBody.\n")
+                with self.assertRaisesRegex(BundleError, r"docs/odd\.md"):
+                    self.tree.chunks()
+
+    def test_frontmatter_scalars_follow_yaml(self) -> None:
+        self.tree.page(
+            "a.md",
+            """
+            ---
+            slug: /moved # old path
+            title: "Ports: #1 choice"   # shown in search
+            description: >-
+              Folded over
+              two lines.
+            tags:
+              - one
+            ---
+            Body.
+            """,
+        )
+        page = self.pages()[f"{BASE}/docs/moved"][0]
+        self.assertEqual(page["title"], "Ports: #1 choice")
+        self.assertEqual(page["summary"], "Folded over two lines.")
 
     def test_denylisted_body_fails_and_names_the_page(self) -> None:
         self.tree.page("ok.md", "# Fine\n\nNothing to see.\n")
@@ -121,6 +147,19 @@ class DocsBundleTest(unittest.TestCase):
         with self.assertRaisesRegex(BundleError, r"docs/described\.md.*summary"):
             self.tree.chunks()
 
+    def test_denylisted_heading_anchor_fails(self) -> None:
+        self.tree.page("p.md", "# Page\n\n## Setup {#labhost01}\n\nBody.\n")
+        with self.assertRaisesRegex(BundleError, r"docs/p\.md.*labhost01.*URL"):
+            self.tree.chunks()
+
+    def test_denylisted_doc_id_in_a_placement_fails(self) -> None:
+        self.tree.page("p.md", "---\nid: labhost01\nslug: /clean\n---\n# Page\n\nBody.\n")
+        for item in ("labhost01", {"type": "doc", "id": "labhost01"}):
+            with self.subTest(item=item):
+                self.tree.sidebar({"main": [item]})
+                with self.assertRaisesRegex(BundleError, r"docs/p\.md.*labhost01.*sidebar placement"):
+                    self.tree.chunks()
+
     def test_denylisted_sidebar_label_fails(self) -> None:
         self.tree.page("intro.md", "# Intro\n\nBody.\n")
         self.tree.sidebar({"main": [{"type": "category", "label": "labhost01 notes", "items": ["intro"]}]})
@@ -128,15 +167,15 @@ class DocsBundleTest(unittest.TestCase):
             self.tree.chunks()
 
     def test_long_section_splits_into_unique_stable_keys(self) -> None:
-        paragraphs = "\n\n".join(f"Paragraph {n} " + ("word " * 120) for n in range(12))
+        paragraphs = "\n\n".join(f"Paragraph {n} " + ("word " * 120) for n in range(36))
         self.tree.page("long.md", f"# Long\n\nIntro.\n\n## Big section\n\n{paragraphs}\n")
         chunks = [c for c in self.tree.chunks() if c["node_id"] == f"{BASE}/docs/long#big-section"]
-        self.assertGreater(len(chunks), 2)
+        self.assertGreaterEqual(len(chunks), 10)
         keys = [c["chunk_key"] for c in chunks]
         self.assertEqual(keys, [f"{BASE}/docs/long#big-section:{n}" for n in range(1, len(chunks) + 1)])
         # Every paragraph lands in exactly one segment, in order.
         text = "\n\n".join(str(c["body"]) for c in chunks)
-        self.assertEqual([f"Paragraph {n} " in text for n in range(12)], [True] * 12)
+        self.assertEqual([int(n) for n in re.findall(r"Paragraph (\d+) ", text)], list(range(36)))
         self.assertTrue(all(len(str(c["body"])) <= docs_bundle.MAX_SEGMENT_CHARS for c in chunks))
         self.assertEqual(self.tree.bundle_bytes(), self.tree.bundle_bytes())
 
@@ -231,11 +270,47 @@ class DocsBundleTest(unittest.TestCase):
         self.assertIn("Use the web UI or the CLI:", body)
         self.assertIn("# not a heading\nserviceradar-cli status", body)
 
+    def test_code_content_stays_literal(self) -> None:
+        self.tree.page(
+            "c.md",
+            """
+            # C
+
+            <!-- dropped `note` -->
+            Send to `<COLLECTOR_ADDRESS>:2055/UDP` or <b>call</b> `__init__`, then
+            import the `<br/>
+            <Widget>` result.
+
+            ````xml
+            ```
+            <!-- kept -->
+
+            {/* kept too */}
+            ```
+            ````
+
+            {/* dropped */}
+            ## The `<HOST>` flag
+
+            Text.
+            """,
+        )
+        page, flag = self.pages()[f"{BASE}/docs/c"]
+        self.assertEqual(
+            page["body"],
+            "Send to `<COLLECTOR_ADDRESS>:2055/UDP` or call `__init__`, then\n"
+            "import the `<br/> <Widget>` result.\n\n"
+            "````xml\n```\n<!-- kept -->\n\n{/* kept too */}\n```\n````",
+        )
+        self.assertEqual(flag["title"], "The <HOST> flag")
+        self.assertEqual(flag["url"], f"{BASE}/docs/c#the-host-flag")
+
     def test_bundle_manifest_matches_chunks(self) -> None:
         self.tree.page("p.md", "# P\n\nBody.\n")
         manifest, chunks = docs_bundle.read_bundle(self.tree.write_bundle())
         self.assertEqual(manifest["source"], "serviceradar-docs")
         self.assertEqual(manifest["version"], "9.9.9")
+        self.assertIsNone(manifest["commit"])
         self.assertEqual(manifest["format"], 1)
         self.assertEqual(manifest["chunk_count"], len(chunks))
 

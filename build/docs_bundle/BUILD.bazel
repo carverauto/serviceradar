@@ -32,13 +32,10 @@ py_test(
     args = [
         "$(rootpath //docs:docs_bundle)",
         "$(rootpath //:VERSION)",
-        "$(rootpath //docs:sidebars.json)",
     ],
     data = [
         "//:VERSION",
         "//docs:docs_bundle",
-        "//docs:published_pages",
-        "//docs:sidebars.json",
     ],
     deps = [":docs_bundle_lib"],
 )
