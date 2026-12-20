@@ -222,7 +222,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
         socket
 
       query ->
-        srql = update_srql(socket, &Map.put(&1, :draft, query))
+        srql = update_srql(socket, &edit_draft(&1, query))
         Phoenix.Component.assign(socket, :srql, srql)
     end
   end
@@ -867,6 +867,24 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
       _ -> nil
     end
   end
+
+  defp edit_draft(%{builder_open: true} = srql, query) do
+    case Builder.parse(query) do
+      {:ok, builder} ->
+        Map.merge(srql, %{
+          draft: query,
+          builder: builder,
+          builder_supported: true,
+          builder_sync: true,
+          builder_mode_notice: nil
+        })
+
+      {:error, _} ->
+        Map.merge(srql, %{draft: query, builder_supported: false, builder_sync: false, builder_mode_notice: nil})
+    end
+  end
+
+  defp edit_draft(srql, query), do: Map.put(srql, :draft, query)
 
   defp toggle_builder(socket, srql, opts) do
     if Map.get(srql, :builder_open, false) do

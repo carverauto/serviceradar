@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
 
   alias Phoenix.LiveView.Socket
   alias ServiceRadarSRQL.Native
+  alias ServiceRadarWebNGWeb.Layouts
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page
   alias ServiceRadarWebNGWeb.SRQLComponents
@@ -34,7 +35,8 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
   end
 
   test "unsupported projections stay in the text editor" do
-    for suffix <- ~w[context:resource fields:id stats:count() mode:stream bucket:1m agg:avg rollup_stats:severity in:logs time:last_13h] do
+    for suffix <-
+          ~w[context:resource fields:id stats:count() mode:stream bucket:1m agg:avg rollup_stats:severity in:logs time:last_13h] do
       assert {:error, _} = Builder.parse("in:events context:resource sort:time:desc limit:5 " <> suffix)
     end
 
@@ -108,7 +110,6 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert Jason.decode!(plain_json)["sql"] =~ ~r/ilike/i
     assert {:error, _} = Builder.parse("in:logs context:resource sort:timestamp:asc limit:5 message:%can't%")
 
-
     assert {:ok, ascending} = Builder.parse("in:alerts sort:triggered_at:asc limit:5")
     enabled = Builder.update(ascending, %{"context" => "resource"})
     assert Builder.build(enabled) =~ "context:resource"
@@ -172,7 +173,13 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     end
 
     assert {:ok, json} =
-             Native.translate("in:logs context:resource message:%api_gateway% sort:timestamp:desc limit:5", nil, nil, nil, "legacy")
+             Native.translate(
+               "in:logs context:resource message:%api_gateway% sort:timestamp:desc limit:5",
+               nil,
+               nil,
+               nil,
+               "legacy"
+             )
 
     pattern = Jason.decode!(json)["read_model"]["source"]
     assert pattern["sql"] =~ ~r/ilike/i
@@ -182,13 +189,57 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert literal.assigns.srql.draft =~ "context:resource"
     assert literal.assigns.srql.draft =~ "message:api_gateway"
 
-    unrepresentable = %{"context" => "resource", "filters" => [%{"field" => "message", "op" => "equals", "value" => "can't"}]}
+    unrepresentable = %{
+      "context" => "resource",
+      "filters" => [%{"field" => "message", "op" => "equals", "value" => "can't"}]
+    }
+
     assert Builder.update(projected.builder, unrepresentable) == projected.builder
     refute Map.has_key?(Builder.update(projected.builder, %{unrepresentable | "context" => ""}), "context")
 
     source_only = change.(socket, %{"0" => %{"field" => "message", "op" => "equals", "value" => "100%"}}, "").assigns.srql
     refute source_only.draft =~ "context:"
     assert source_only.draft =~ "message:100%"
+  end
+
+  test "dashboard searches cannot opt in by switching the builder to alerts" do
+    scope = %{permissions: MapSet.new(~w(devices.view observability.alerts.view))}
+    assert {:ok, builder} = Builder.parse("in:alerts sort:title:asc limit:5")
+
+    for shell <- [:standard, :operations] do
+      render = fn entity ->
+        render_component(&Layouts.app/1,
+          flash: %{},
+          current_scope: scope,
+          shell: shell,
+          srql: %{enabled: true, entity: entity, builder_open: true, builder_available: true, builder: builder},
+          inner_block: [%{__slot__: :inner_block, inner_block: fn _, _ -> "body" end}]
+        )
+      end
+
+      assert render.("alerts") =~ "Resource context"
+      refute render.("dashboards") =~ "Resource context"
+    end
+  end
+
+  test "an open builder cannot overwrite or run past an unsupported text edit" do
+    draft = "in:logs context:resource message:%disk% limit:5"
+
+    socket =
+      %Socket{}
+      |> Page.init("logs", default_limit: 20)
+      |> Page.handle_event("srql_builder_toggle", %{}, [])
+      |> Page.handle_event("srql_change", %{"q" => draft}, [])
+      |> Page.handle_event("srql_builder_change", %{"builder" => %{"limit" => "8"}}, [])
+
+    refute socket.assigns.srql.builder_sync
+    assert socket.assigns.srql.draft == draft
+    assert Page.handle_event(socket, "srql_builder_run", %{}, fallback_path: "/observability").redirected == nil
+
+    query = "in:logs context:resource sort:timestamp:desc limit:7"
+    restored = Page.handle_event(socket, "srql_change", %{"q" => query}, [])
+    assert restored.assigns.srql.builder_sync
+    assert Builder.build(restored.assigns.srql.builder) == query
   end
 
   test "an unsupported builder cannot run a replacement query" do
@@ -203,7 +254,7 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert Page.handle_event(text_mode, "srql_builder_run", %{}, fallback_path: "/observability").redirected == nil
 
     applied = Page.handle_event(text_mode, "srql_builder_apply", %{}, [])
-    refute Page.handle_event(applied, "srql_builder_run", %{}, fallback_path: "/observability").redirected == nil
+    assert Page.handle_event(applied, "srql_builder_run", %{}, fallback_path: "/observability").redirected
 
     run_disabled = fn supported ->
       (&SRQLComponents.srql_query_builder/1)

@@ -62,6 +62,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
 
     assigns =
       assign(assigns,
+        resource_context_scope: if(assigns.srql[:entity] in ~w(logs events alerts), do: current_scope),
         signed_in?: signed_in?,
         current_path: current_path,
         page_title: page_title,
@@ -156,7 +157,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
 
             <.srql_query_builder
               :if={Map.get(@srql, :builder_open, false)}
-              current_scope={@current_scope}
+              current_scope={@resource_context_scope}
               supported={Map.get(@srql, :builder_supported, true)}
               sync={Map.get(@srql, :builder_sync, true)}
               builder={Map.get(@srql, :builder, %{})}
@@ -509,7 +510,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
 
           <.srql_query_builder
             :if={Map.get(@srql, :builder_open, false)}
-            current_scope={@current_scope}
+            current_scope={@resource_context_scope}
             supported={Map.get(@srql, :builder_supported, true)}
             sync={Map.get(@srql, :builder_sync, true)}
             builder={Map.get(@srql, :builder, %{})}

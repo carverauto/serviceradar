@@ -1390,10 +1390,13 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                   >
                     JSON rows only · up to {@context_option["max_limit"]} per page
                   </span>
-                  <span :if={
-                    @builder["context"] != "resource" and
-                      not Builder.resource_context_supported?(@builder)
-                  } class="text-xs text-sr-muted">
+                  <span
+                    :if={
+                      @builder["context"] != "resource" and
+                        not Builder.resource_context_supported?(@builder)
+                    }
+                    class="text-xs text-sr-muted"
+                  >
                     These filters need the query editor for context:resource
                   </span>
                 </div>
