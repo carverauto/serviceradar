@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 import re
@@ -159,6 +160,22 @@ class DocsBundleTest(unittest.TestCase):
                 self.tree.sidebar({"main": [item]})
                 with self.assertRaisesRegex(BundleError, r"docs/p\.md.*labhost01.*sidebar placement"):
                     self.tree.chunks()
+
+    def test_required_sidebar_rejects_unplaced_published_pages(self) -> None:
+        self.tree.page("listed.md", "# Listed\n\nBody.\n")
+        self.tree.page("notes.md", "# Engineering notes\n\nBody.\n")
+        self.tree.page("hidden.md", "---\nunlisted: true\n---\n# Hidden\n\nBody.\n")
+        self.tree.sidebar({"main": ["listed"]})
+        config = dataclasses.replace(self.tree.config(), require_sidebar=True)
+        with self.assertRaises(BundleError) as caught:
+            docs_bundle.build_chunks(config)
+        message = str(caught.exception)
+        self.assertIn("docs/notes.md", message)
+        self.assertNotIn("docs/listed.md", message)
+        self.assertNotIn("docs/hidden.md", message)
+        self.tree.page("notes.md", "---\ndraft: true\n---\n# Engineering notes\n\nBody.\n")
+        urls = {str(c["url"]) for c in docs_bundle.build_chunks(config)}
+        self.assertEqual(urls, {f"{BASE}/docs/listed"})
 
     def test_denylisted_sidebar_label_fails(self) -> None:
         self.tree.page("intro.md", "# Intro\n\nBody.\n")

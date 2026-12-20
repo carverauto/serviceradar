@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Release docs bundle
-Each release SHALL build a docs bundle at the release commit, with page content from `docs/docs` and from no other path. It SHALL read the sidebar definition the published site uses, as navigation metadata only. The bundle SHALL hold a manifest (source, version, commit, format, chunk count, checksum) and heading-based chunks, each with a key, published URL, title, heading path and plain-text body. A chunk key SHALL combine the URL, heading anchor and segment number within the section, SHALL be unique within the bundle, and SHALL be identical across builds of the same input. The core-elx image SHALL include the bundle, and the GitHub release SHALL carry it as a required asset. The build SHALL skip pages marked draft or unlisted, and SHALL fail when a chunk, including its summary and sidebar labels, matches the internal-content denylist. CI SHALL treat the bundle's inputs as build inputs, not as docs-only paths.
+Each release SHALL build a docs bundle at the release commit, with page content from `docs/docs` and from no other path. The release build and docs pull request check SHALL read navigation metadata from the published site's sidebar definition and fail if any published page under `docs/docs` has no sidebar placement. The bundle SHALL hold a manifest (source, version, commit, format, chunk count, checksum) and heading-based chunks, each with a key, published URL, title, heading path and plain-text body. A chunk key SHALL combine the URL, heading anchor and segment number within the section, SHALL be unique within the bundle, and SHALL be identical across builds of the same input. The core-elx image SHALL include the bundle, and the GitHub release SHALL carry it as a required asset. The build SHALL skip pages marked draft or unlisted, and SHALL fail when a chunk, including its summary and sidebar labels, matches the internal-content denylist. CI SHALL treat the bundle's inputs as build inputs, not as docs-only paths.
 
 #### Scenario: Internal runbook outside docs/docs
 - **WHEN** a release is built
@@ -46,7 +46,7 @@ After migrations, core SHALL load every shipped bundle whose checksum differs fr
 - **THEN** its stored embedding is kept
 
 ### Requirement: BM25 docs search
-Docs search SHALL rank chunks with BM25 through `pg_textsearch` indexes on body and title when available. Until the [CNPG migration](../cnpg/spec.md) can create those indexes, search SHALL use `ts_rank_cd` and report a health warning.
+Docs search SHALL use BM25 when it detects preloaded `pg_textsearch` and both body and title indexes. Otherwise it SHALL use `ts_rank_cd` over the English text vectors and report a `docs-search` health warning. Both modes SHALL match any query term and rank by `body_score + 1.5 * title_score` before applying the result limit.
 
 #### Scenario: Keyword question
 - **WHEN** a client searches "configure RUM for a website"
@@ -79,7 +79,7 @@ When an OpenAI-compatible embeddings endpoint is configured, a background job SH
 - **THEN** the request is rejected with a validation error
 
 ### Requirement: Docs tree navigation
-Bundles SHALL record each chunk's stable node ID, parent node, position within the page and every sidebar placement of its page. A page with several placements SHALL be stored and searched once. Each page SHALL carry its frontmatter description, or its first paragraph, as its summary. `ServiceRadar.Docs.outline/1` SHALL return the tree for a source or a page, without bodies, and SHALL show a page under each of its sidebar placements with the same node ID. `ServiceRadar.Docs.read_section/1` SHALL return a node and its descendants' text, capped at 8,000 characters, with a truncation flag and the IDs of omitted children. No LLM SHALL run to build the tree.
+Bundles SHALL record each chunk's stable node ID, parent node, position within the page and every sidebar placement of its page. A page with several placements SHALL be stored and searched once. Each page SHALL carry its frontmatter description, or its first paragraph, as its summary. `ServiceRadar.Docs.outline/1` SHALL return the tree for a source, page or heading, without bodies, and SHALL show a page under each of its sidebar placements with the same node ID. `ServiceRadar.Docs.read_section/1` SHALL return a node and its descendants' text, capped at 8,000 characters, with a truncation flag and the IDs of all nodes that did not fit in full. No LLM SHALL run to build the tree.
 
 #### Scenario: Agent walks the tree
 - **WHEN** a client reads the outline for the serviceradar docs and then reads the RUM instrumentation section by its node ID
@@ -91,7 +91,7 @@ Bundles SHALL record each chunk's stable node ID, parent node, position within t
 
 #### Scenario: Oversized section
 - **WHEN** a requested section exceeds 8,000 characters
-- **THEN** the response is truncated, sets the truncation flag and lists the omitted child node IDs
+- **THEN** the response is truncated, sets the truncation flag and lists the partially returned node, if any, and all subsequent omitted nodes by ID
 
 ### Requirement: Section-expanded search
 `ServiceRadar.Docs.search/2` SHALL accept `expand: :section`, which replaces each hit with its full section (the hit's heading node and its children), deduplicated across hits and capped at 4,000 characters per section. An expanded hit SHALL carry the node ID and URL of the section it returns.

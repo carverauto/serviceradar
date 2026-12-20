@@ -149,10 +149,10 @@ actions:
             FLAGS="$FLAGS --test_env=SRQL_PARITY_ONLY"
           fi
           bazel test $FLAGS //integration_tests/srql_parity:parity_test
-          # Reader-level MTR parity (extend-starrocks 3.4.6): the Elixir tier the Rust
-          # harness cannot reach. Same environment, same credentials; the test seeds its
-          # own scratch databases and drops the CNPG one.
-          bazel test $FLAGS //elixir/web-ng:mtr_reader_parity_test
+          # The embedded Rust translator reads the database from the process
+          # environment at startup, before the Elixir fixture sets its own.
+          export SERVICERADAR_STARROCKS_DATABASE="$(printenv SRQL_PARITY_STARROCKS_DATABASE)"
+          bazel test $FLAGS --test_env=SERVICERADAR_STARROCKS_DATABASE //elixir/web-ng:mtr_reader_parity_test
 
   # God View browser acceptance, OUT of BazelCI and explicit-only (`triggers: {}`), like
   # SrqlParity. These three targets drive a real WebGPU renderer in the digest-pinned Playwright

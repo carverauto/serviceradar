@@ -12,8 +12,11 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
   ## Options
 
     * `:bucket` — bucket atom, required (e.g. `:auth_local`, `:webhook_ingest`).
-    * `:subject` — `:ip` (default) or `:ip_and_actor` to key the limit on
-      `{ip, current_actor_id || :anonymous}` for password-spray defense.
+    * `:subject` — `:ip` (default), `:ip_and_actor` to key the limit on
+      `{ip, current_actor_id || :anonymous}` for password-spray defense, or
+      `:oauth_client` to key the limit per authenticated OAuth client.
+      `:oauth_client` requires `conn.assigns.oauth_client_id` and raises
+      without it.
     * `:limit`, `:window_seconds` — explicit overrides; usually unset so
       the bucket config wins.
     * `:response_mode` — `:auto` (default; sniffs the `accept` header
@@ -114,6 +117,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
       {client_ip(conn), current_actor_id(conn) || :anonymous}
     end
   end
+
+  defp subject_fun(:oauth_client), do: &oauth_client_id/1
 
   ## Response builders
 
@@ -216,6 +221,10 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
   defp derive_subject_key(conn, :ip_and_actor) do
     {client_ip(conn), current_actor_id(conn) || :anonymous}
   end
+
+  defp derive_subject_key(conn, :oauth_client), do: oauth_client_id(conn)
+
+  defp oauth_client_id(%{assigns: %{oauth_client_id: id}}) when is_binary(id) and id != "", do: id
 
   # Centralized extraction: honors x-forwarded-for only from trusted
   # proxies (see ServiceRadarWebNG.ClientIP), so audit/rate-limit keys

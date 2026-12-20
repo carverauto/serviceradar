@@ -10,6 +10,8 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
   """
   use ServiceRadarWebNGWeb, :live_view
 
+  import ServiceRadarWebNGWeb.Components.OAuthClientComponents
+
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.OAuthClient.Credentials
@@ -163,9 +165,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
                           <% end %>
                         </td>
                         <td>
-                          <.ui_badge size="sm" variant={status_color(client)}>
-                            {status_label(client)}
-                          </.ui_badge>
+                          <.oauth_client_status_badge client={client} />
                         </td>
                         <td class="text-sm">
                           <%= if client.last_used_at do %>
@@ -425,8 +425,8 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
             />
             <.ui_button
               type="button"
-              phx-click="copy_value"
-              phx-value-value={@secret}
+              id="copy-api-client-secret-button"
+              phx-click={JS.dispatch("phx:clipboard", detail: %{text: @secret})}
               size="sm"
               variant="outline"
             >
@@ -652,32 +652,6 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
   defp scope_badge_variant("write"), do: "success"
   defp scope_badge_variant("admin"), do: "warning"
   defp scope_badge_variant(_), do: "ghost"
-
-  defp status_color(%{revoked_at: revoked_at}) when not is_nil(revoked_at), do: "error"
-  defp status_color(%{enabled: false}), do: "ghost"
-
-  defp status_color(%{expires_at: expires_at}) when not is_nil(expires_at) do
-    if DateTime.before?(expires_at, DateTime.utc_now()) do
-      "warning"
-    else
-      "success"
-    end
-  end
-
-  defp status_color(_), do: "success"
-
-  defp status_label(%{revoked_at: revoked_at}) when not is_nil(revoked_at), do: "Revoked"
-  defp status_label(%{enabled: false}), do: "Disabled"
-
-  defp status_label(%{expires_at: expires_at}) when not is_nil(expires_at) do
-    if DateTime.before?(expires_at, DateTime.utc_now()) do
-      "Expired"
-    else
-      "Active"
-    end
-  end
-
-  defp status_label(_), do: "Active"
 
   attr(:id, :string, required: true)
   attr(:value, :any, required: true)

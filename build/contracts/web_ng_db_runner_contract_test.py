@@ -104,6 +104,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/controllers/api/plugin_package_publish_scope_test.exs",
     "test/phoenix/controllers/api/proxmox_console_session_controller_test.exs",
     "test/phoenix/controllers/api/remote_access_desktop_target_controller_test.exs",
+    "test/phoenix/controllers/api/rum_session_summary_db_test.exs",
     "test/phoenix/controllers/api/remote_access_file_transfer_controller_test.exs",
     "test/phoenix/controllers/api/remote_access_recording_controller_test.exs",
     "test/phoenix/controllers/api/remote_access_session_controller_test.exs",

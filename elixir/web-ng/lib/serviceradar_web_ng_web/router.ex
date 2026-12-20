@@ -21,8 +21,10 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.McpWwwAuthenticate
   alias ServiceRadarWebNGWeb.Plugs.RateLimit
   alias ServiceRadarWebNGWeb.Plugs.RateLimit.Bodies
+  alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
   alias ServiceRadarWebNGWeb.Plugs.RequireOauthScope
+  alias ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth
   alias ServiceRadarWebNGWeb.Plugs.SecurityHeaders
   alias ServiceRadarWebNGWeb.Settings.ShellHook
 
@@ -117,6 +119,12 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   pipeline :api do
+    plug(:accepts, ["json"])
+    plug(SecurityHeaders)
+    plug(RejectRumSessionSummaryToken)
+  end
+
+  pipeline :oauth_token do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
   end
@@ -255,6 +263,22 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(McpAshContext)
   end
 
+  # Scoped read-only RUM session summary endpoint for web-property-bound
+  # `rum.session_summary` OAuth clients. Deliberately excludes session auth,
+  # API keys, user access tokens, and coarse OAuth scopes; rate-limited per
+  # bound OAuth client after authentication.
+  pipeline :rum_session_summary_api do
+    plug(:accepts, ["json"])
+    plug(SecurityHeaders)
+    plug(RumSessionSummaryAuth)
+
+    plug(RateLimit,
+      bucket: :rum_session_summary,
+      subject: :oauth_client,
+      response_mode: :json
+    )
+  end
+
   pipeline :dev_routes do
     plug(:ensure_dev_routes_enabled)
   end
@@ -271,6 +295,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :api_token_auth do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
+    plug(RejectRumSessionSummaryToken)
   end
 
   # Deliberately excludes fetch_session, current-user/JWT authentication, and
@@ -278,6 +303,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   # bearer and rebuilds current authority from immutable persisted identity.
   pipeline :automation_callback do
     plug(ServiceRadarWebNGWeb.Plugs.AutomationCallbackResponseHeaders)
+    plug(RejectRumSessionSummaryToken)
     plug(ServiceRadarWebNGWeb.Plugs.AutomationCallbackRequestGuard)
     plug(SecurityHeaders)
   end
@@ -296,6 +322,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:put_root_layout, html: {ServiceRadarWebNGWeb.Layouts, :root})
     plug(:put_secure_browser_headers, %{"content-security-policy" => @csp})
     plug(SecurityHeaders)
+    plug(RejectRumSessionSummaryToken)
   end
 
   # Token-scope gate for the CLI dashboard-publish endpoints. Layered on top of
@@ -426,6 +453,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :notification_callback do
     plug(:accepts, ["json", "urlencoded"])
     plug(SecurityHeaders)
+    plug(RejectRumSessionSummaryToken)
   end
 
   # Its own bucket, not the action-link one. A provider retrying a delivery must
@@ -454,6 +482,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :csp_report do
     plug(:accepts, ["json", "csp-report", "reports+json"])
     plug(SecurityHeaders)
+    plug(RejectRumSessionSummaryToken)
   end
 
   scope "/", ServiceRadarWebNGWeb do
@@ -803,6 +832,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/topology/route-analysis", TopologyController, :route_analysis)
   end
 
+  scope "/api/v1/rum", ServiceRadarWebNGWeb.Api do
+    pipe_through(:rum_session_summary_api)
+
+    post("/session-summary", RumSessionSummaryController, :show)
+  end
+
   # Ad-hoc scan API for external tools (API key or bearer token auth)
   scope "/api/v1", ServiceRadarWebNGWeb.Api do
     pipe_through(:api_key_auth)
@@ -1119,9 +1154,14 @@ defmodule ServiceRadarWebNGWeb.Router do
   # Client credentials grant for API access
 
   scope "/oauth", ServiceRadarWebNGWeb do
-    pipe_through(:api)
+    pipe_through(:oauth_token)
 
     post("/token", OAuthController, :token)
+  end
+
+  scope "/oauth", ServiceRadarWebNGWeb do
+    pipe_through(:api)
+
     post("/backchannel-logout", OAuthBackchannelLogoutController, :create)
   end
 

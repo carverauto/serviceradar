@@ -12,7 +12,7 @@ defmodule ServiceRadarWebNG.McpUnitTest do
 
   @moduletag :db_free
 
-  test "v1 tool allowlist is the read-only facades plus SRQL docs lookup" do
+  test "v1 tool allowlist is the read-only facades plus SRQL and product docs lookup" do
     names =
       Mcp
       |> AshAi.Info.tools()
@@ -22,12 +22,15 @@ defmodule ServiceRadarWebNG.McpUnitTest do
     assert names == Enum.sort(Mcp.v1_tools())
 
     assert names == [
+             :docs_outline,
              :execute_srql,
              :get_device,
              :get_srql_catalog,
              :horizon_intel_lookup,
              :list_devices,
              :lookup_srql_docs,
+             :read_doc_section,
+             :search_docs,
              :topology_blast_radius
            ]
   end
@@ -49,6 +52,8 @@ defmodule ServiceRadarWebNG.McpUnitTest do
     assert text =~ "serviceradar://srql/grammar"
     assert text =~ "execute_srql"
     assert text =~ "in:<entity>"
+    assert text =~ "search_docs"
+    assert text =~ "read_doc_section"
     refute text =~ "SELECT"
   end
 

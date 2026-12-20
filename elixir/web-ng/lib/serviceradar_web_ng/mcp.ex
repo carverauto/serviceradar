@@ -2,8 +2,9 @@ defmodule ServiceRadarWebNG.Mcp do
   @moduledoc """
   Ash domain exposing the v1 MCP tool allowlist.
 
-  Tools call `ServiceRadarWebNG.Api.Access` only. Do not register generic
-  Inventory/Identity resource CRUD here.
+  Tools call `ServiceRadarWebNG.Api.Access`, or `ServiceRadar.Docs` for the
+  public product docs. Do not register generic Inventory/Identity resource CRUD
+  here.
   """
 
   use Ash.Domain, extensions: [AshAi]
@@ -26,7 +27,10 @@ defmodule ServiceRadarWebNG.Mcp do
     :list_devices,
     :get_device,
     :horizon_intel_lookup,
-    :topology_blast_radius
+    :topology_blast_radius,
+    :search_docs,
+    :docs_outline,
+    :read_doc_section
   ]
   @v1_resources [:srql_grammar, :srql_entities, :srql_cookbook]
 
@@ -53,6 +57,9 @@ defmodule ServiceRadarWebNG.Mcp do
     serviceradar://srql/cookbook. get_srql_catalog with entity=<id> returns one field map.
 
     list_devices, get_device, horizon_intel_lookup, and topology_blast_radius bind identifiers; they are not SRQL. Do not invent SQL, JSON filters, or /api/mcp.
+
+    For how to install, configure, or use ServiceRadar, call search_docs and cite the url.
+    Pass a hit's node_id to read_doc_section for the whole section, or browse with docs_outline.
     """)
   end
 
@@ -81,6 +88,9 @@ defmodule ServiceRadarWebNG.Mcp do
     tool(:get_device, Tools, :get_device)
     tool(:horizon_intel_lookup, Tools, :horizon_intel_lookup)
     tool(:topology_blast_radius, Tools, :topology_blast_radius)
+    tool(:search_docs, Tools, :search_docs)
+    tool(:docs_outline, Tools, :docs_outline)
+    tool(:read_doc_section, Tools, :read_doc_section)
   end
 
   mcp_resources do
