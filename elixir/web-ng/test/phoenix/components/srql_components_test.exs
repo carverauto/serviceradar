@@ -59,6 +59,8 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
   end
 
   test "resource context edits only filters and sorts that native SRQL supports" do
+    logs_scope = %{permissions: MapSet.new(~w(devices.view observability.logs.view))}
+
     source_sql = fn query ->
       assert {:ok, json} = Native.translate(query, nil, nil, nil, "legacy")
       json |> Jason.decode!() |> get_in(["read_model", "source", "sql"])
@@ -92,15 +94,34 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert Builder.build(stale) =~ " severity:%4% "
     assert source_sql.(Builder.build(stale)) =~ ~r/ilike/i
 
-    assert {:error, _} = Builder.parse("in:logs context:resource sort:timestamp:asc limit:5 message:%can't%")
-    quoted = Builder.update(state, %{"filters" => [%{"field" => "message", "op" => "contains", "value" => "can't"}]})
-    assert {:ok, json} = Native.translate(Builder.build(quoted), nil, nil, nil, "legacy")
+    edited = Builder.update(state, %{"filters" => [%{"field" => "message", "op" => "contains", "value" => "disk"}]})
+    assert {:ok, json} = Native.translate(Builder.build(edited), nil, nil, nil, "legacy")
     translated = Jason.decode!(json)
     assert translated["pagination"]["limit"] == 5
     assert translated["read_model"]["source"]["sql"] =~ ~r/ilike/i
     assert translated["read_model"]["source"]["sql"] =~ ~r/order by[^)]*timestamp/i
-    assert Jason.encode!(translated["read_model"]["source"]["params"]) =~ "%can't%"
-    assert {:ok, ^quoted} = Builder.parse(Builder.build(quoted))
+    assert Jason.encode!(translated["read_model"]["source"]["params"]) =~ "%disk%"
+
+    assert {:ok, plain_json} = Native.translate("in:logs message:100% limit:5", nil, nil, nil, "legacy")
+    assert Jason.decode!(plain_json)["sql"] =~ ~r/ilike/i
+    assert {:error, _} = Builder.parse("in:logs context:resource sort:timestamp:asc limit:5 message:%can't%")
+
+    for value <- ["100%", "can't", "(disk)"] do
+      literal = Builder.update(state, %{"filters" => [%{"field" => "message", "op" => "equals", "value" => value}]})
+      refute Map.has_key?(literal, "context")
+
+      assert render_component(&SRQLComponents.srql_query_builder/1, builder: literal, current_scope: logs_scope) =~
+               "need the query editor for context:resource"
+    end
+
+    assert {:ok, ascending} = Builder.parse("in:alerts sort:triggered_at:asc limit:5")
+    enabled = Builder.update(ascending, %{"context" => "resource"})
+    assert Builder.build(enabled) =~ "context:resource"
+    assert Builder.build(enabled) =~ "sort:triggered_at:asc"
+    assert source_sql.(Builder.build(enabled)) =~ ~r/order by[^)]*triggered_at"? asc/i
+
+    assert {:ok, unsorted} = Builder.parse("in:logs sort:observed_timestamp:asc limit:5")
+    refute Map.has_key?(Builder.update(unsorted, %{"context" => "resource"}), "context")
 
     assert {:ok, events} = Builder.parse("in:events context:resource sort:time:asc limit:5")
     logs = Builder.update(events, %{"entity" => "logs"})
@@ -114,9 +135,8 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert html =~ ~s(value="service_name")
     refute html =~ ~s(value="body")
 
-    scope = %{permissions: MapSet.new(~w(devices.view observability.logs.view))}
     assert {:ok, plain} = Builder.parse("in:logs severity_number:4 sort:timestamp:desc limit:5")
-    html = render_component(&SRQLComponents.srql_query_builder/1, builder: plain, current_scope: scope)
+    html = render_component(&SRQLComponents.srql_query_builder/1, builder: plain, current_scope: logs_scope)
     assert html =~ "need the query editor for context:resource"
     requested = Builder.update(plain, %{"context" => "resource"})
     assert requested["filters"] == plain["filters"]

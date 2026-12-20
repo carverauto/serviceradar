@@ -79,8 +79,24 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   def update_meta(%{} = state, %{} = params) do
     state
     |> Map.merge(stringify_map(params))
+    |> reset_resource_sort(state)
     |> normalize_state_meta()
   end
+
+  defp reset_resource_sort(%{"context" => "resource", "entity" => entity} = next, %{"entity" => previous})
+       when entity != previous do
+    case Catalog.resource_builder(Catalog.entity(entity).id) do
+      %{sorts: [default | _] = sorts} ->
+        if Map.get(next, "sort_field") in sorts,
+          do: next,
+          else: Map.merge(next, %{"sort_field" => default, "sort_dir" => "desc"})
+
+      nil ->
+        next
+    end
+  end
+
+  defp reset_resource_sort(next, _state), do: next
 
   @doc """
   Active query mode for builder composition: `:downsample` when `bucket` is set,
@@ -261,7 +277,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     }
 
     if Map.get(state, "context") == "resource" and resource_context_supported?(normalized) do
-      {put_resource_context(normalized, Catalog.resource_builder(config.id)), stripped}
+      {put_resource_context(normalized), stripped}
     else
       {normalized, stripped}
     end
@@ -269,22 +285,26 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   @doc """
   Whether the builder can show this row state under `context:resource`:
-  the source supports it and every filter is one the context builder edits.
+  the source supports it, its sort is one the context builder offers, and
+  every filter is an editable field whose value serializes literally.
   """
   def resource_context_supported?(%{"entity" => entity, "filters" => filters} = state) do
     case Catalog.resource_builder(entity) do
-      %{filters: fields} -> mode(state) == :row and Enum.all?(filters, &(&1["field"] in fields))
-      nil -> false
+      %{filters: fields, sorts: sorts} ->
+        mode(state) == :row and state["sort_field"] in sorts and
+          Enum.all?(filters, &(&1["field"] in fields and not String.match?(&1["value"], ~r/[%'"`()\[\]\\]/)))
+
+      nil ->
+        false
     end
   end
 
   def resource_context_supported?(_), do: false
 
-  defp put_resource_context(%{"sort_field" => sort, "filters" => filters} = state, %{sorts: sorts}) do
+  defp put_resource_context(%{"filters" => filters} = state) do
     ops = Catalog.resource_filter_ops()
     filters = Enum.map(filters, &if(&1["op"] in ops, do: &1, else: %{&1 | "op" => hd(ops)}))
-    sort = if sort in sorts, do: %{}, else: %{"sort_field" => hd(sorts), "sort_dir" => "desc"}
-    state |> Map.merge(sort) |> Map.merge(%{"context" => "resource", "filters" => filters})
+    Map.merge(state, %{"context" => "resource", "filters" => filters})
   end
 
   defp maybe_add_context(tokens, %{"context" => "resource"}, entity, :row) do
@@ -750,7 +770,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   end
 
   defp escape_value(value) do
-    if String.match?(value, ~r/[\s"'`()\[\]\\]/) do
+    if String.match?(value, ~r/\s/) do
       escaped = value |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"")
       "\"#{escaped}\""
     else

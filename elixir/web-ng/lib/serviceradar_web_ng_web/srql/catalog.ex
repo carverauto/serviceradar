@@ -2898,7 +2898,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
   @resource_builder %{
     "logs" => %{sorts: ~w(timestamp severity_number), filters: ~w(message service_name severity trace_id)},
     "events" => %{sorts: ~w(time), filters: ~w(message severity status trace_id)},
-    "alerts" => %{sorts: ~w(timestamp severity status title), filters: ~w(title severity status device_uid)}
+    "alerts" => %{sorts: ~w(timestamp triggered_at severity status title), filters: ~w(title severity status device_uid)}
   }
   @context_sources Map.keys(@resource_builder)
 
