@@ -9,7 +9,8 @@ defmodule ServiceRadar.Docs.Bundle do
   """
 
   @format 1
-  @required_chunk_keys ~w(chunk_key url title heading_path body content_hash node_id parent_id position)
+  @chunk_fields ~w(chunk_key url title heading_path body content_hash node_id parent_id position
+                   sidebar_placements summary)
 
   @type manifest :: %{
           source: String.t(),
@@ -21,12 +22,29 @@ defmodule ServiceRadar.Docs.Bundle do
 
   @type chunk :: %{String.t() => term()}
 
-  @spec read(Path.t()) :: {:ok, manifest(), [chunk()]} | {:error, String.t()}
+  @doc """
+  Reads and verifies the bundle at `path`.
+
+  An error carries the manifest's source, or `nil` when the bundle does not name one.
+  """
+  @spec read(Path.t()) ::
+          {:ok, manifest(), [chunk()]} | {:error, String.t() | nil, String.t()}
   def read(path) do
     with {:ok, members} <- extract(path),
          {:ok, manifest_json} <- member(members, "manifest.json"),
+         {:ok, raw} <- decode_manifest(manifest_json) do
+      case verify(raw, members) do
+        {:ok, manifest, chunks} -> {:ok, manifest, chunks}
+        {:error, reason} -> {:error, raw["source"], reason}
+      end
+    else
+      {:error, reason} -> {:error, nil, reason}
+    end
+  end
+
+  defp verify(raw, members) do
+    with {:ok, manifest} <- verify_manifest(raw),
          {:ok, chunks_ndjson} <- member(members, "chunks.ndjson"),
-         {:ok, manifest} <- decode_manifest(manifest_json),
          :ok <- verify_checksum(manifest, chunks_ndjson),
          {:ok, chunks} <- decode_chunks(chunks_ndjson),
          :ok <- verify_chunks(manifest, chunks) do
@@ -50,32 +68,39 @@ defmodule ServiceRadar.Docs.Bundle do
 
   defp decode_manifest(json) do
     case Jason.decode(json) do
-      {:ok,
-       %{"source" => source, "format" => @format, "sha256" => sha, "chunk_count" => count} = raw}
-      when is_binary(source) and source != "" and is_binary(sha) and is_integer(count) and
-             count >= 0 ->
-        {:ok,
-         %{
-           source: source,
-           version: string_or_nil(raw["version"]),
-           commit: string_or_nil(raw["commit"]),
-           sha256: String.downcase(sha),
-           chunk_count: count
-         }}
-
-      {:ok, %{"format" => format}} when format != @format ->
-        {:error, "unsupported bundle format #{inspect(format)}"}
-
-      {:ok, _other} ->
-        {:error, "manifest.json is missing source, format, sha256 or chunk_count"}
-
-      {:error, error} ->
-        {:error, "manifest.json is not JSON: #{Exception.message(error)}"}
+      {:ok, %{"source" => source} = raw} when is_binary(source) and source != "" -> {:ok, raw}
+      {:ok, _other} -> {:error, "manifest.json has no source"}
+      {:error, error} -> {:error, "manifest.json is not JSON: #{Exception.message(error)}"}
     end
   end
 
-  defp string_or_nil(value) when is_binary(value), do: value
-  defp string_or_nil(_value), do: nil
+  defp verify_manifest(%{
+         "source" => source,
+         "version" => version,
+         "commit" => commit,
+         "format" => @format,
+         "sha256" => sha256,
+         "chunk_count" => count
+       })
+       when (is_binary(version) or is_nil(version)) and (is_binary(commit) or is_nil(commit)) and
+              is_binary(sha256) and is_integer(count) and count >= 0 do
+    {:ok,
+     %{
+       source: source,
+       version: version,
+       commit: commit,
+       sha256: String.downcase(sha256),
+       chunk_count: count
+     }}
+  end
+
+  defp verify_manifest(%{"format" => format}) when format != @format,
+    do: {:error, "unsupported bundle format #{inspect(format)}"}
+
+  defp verify_manifest(_raw),
+    do:
+      {:error,
+       "manifest.json has a missing or invalid version, commit, format, sha256 or chunk_count"}
 
   defp verify_checksum(%{sha256: expected}, chunks_ndjson) do
     actual = :sha256 |> :crypto.hash(chunks_ndjson) |> Base.encode16(case: :lower)
@@ -104,17 +129,70 @@ defmodule ServiceRadar.Docs.Bundle do
     do: {:error, "manifest chunk_count #{count} does not match #{length(chunks)} chunks"}
 
   defp verify_chunks(_manifest, chunks) do
-    cond do
-      Enum.any?(chunks, &missing_keys?/1) ->
-        {:error, "a chunk is missing one of #{Enum.join(@required_chunk_keys, ", ")}"}
-
-      length(Enum.uniq_by(chunks, & &1["chunk_key"])) != length(chunks) ->
-        {:error, "chunk keys are not unique"}
-
-      true ->
-        :ok
+    with :ok <- verify_fields(chunks),
+         :ok <- verify_unique_keys(chunks) do
+      verify_parents(chunks)
     end
   end
 
-  defp missing_keys?(chunk), do: Enum.any?(@required_chunk_keys, &(not Map.has_key?(chunk, &1)))
+  defp verify_fields(chunks) do
+    Enum.find_value(chunks, :ok, fn chunk ->
+      case Enum.reject(@chunk_fields, &valid_field?(&1, chunk)) do
+        [] ->
+          nil
+
+        fields ->
+          {:error,
+           "chunk #{inspect(chunk["chunk_key"])} has a missing or invalid #{Enum.join(fields, ", ")}"}
+      end
+    end)
+  end
+
+  defp valid_field?("chunk_key", %{"chunk_key" => key}),
+    do: is_binary(key) and key =~ ~r/.:[1-9][0-9]*\z/
+
+  defp valid_field?(field, chunk) when field in ~w(url title content_hash node_id),
+    do: is_binary(chunk[field]) and chunk[field] != ""
+
+  defp valid_field?("body", %{"body" => body}), do: is_binary(body)
+  defp valid_field?("heading_path", %{"heading_path" => path}), do: strings?(path)
+
+  defp valid_field?("parent_id", %{"parent_id" => parent_id}),
+    do: is_binary(parent_id) or is_nil(parent_id)
+
+  defp valid_field?("position", %{"position" => position}),
+    do: is_integer(position) and position >= 0
+
+  defp valid_field?("sidebar_placements", %{"sidebar_placements" => placements}),
+    do: is_list(placements) and Enum.all?(placements, &placement?/1)
+
+  defp valid_field?("summary", %{"summary" => summary}),
+    do: is_binary(summary) or is_nil(summary)
+
+  defp valid_field?("summary", chunk), do: not page?(chunk)
+  defp valid_field?(_field, _chunk), do: false
+
+  defp placement?(%{"path" => path, "order" => order}), do: strings?(path) and is_integer(order)
+  defp placement?(_placement), do: false
+
+  defp strings?(value), do: is_list(value) and Enum.all?(value, &is_binary/1)
+
+  defp page?(chunk), do: chunk["parent_id"] in [nil, ""]
+
+  defp verify_unique_keys(chunks) do
+    if length(Enum.uniq_by(chunks, & &1["chunk_key"])) == length(chunks),
+      do: :ok,
+      else: {:error, "chunk keys are not unique"}
+  end
+
+  defp verify_parents(chunks) do
+    positions = Map.new(chunks, &{&1["node_id"], &1["position"]})
+
+    Enum.find_value(chunks, :ok, fn %{"parent_id" => parent_id, "position" => position} = chunk ->
+      if not page?(chunk) and
+           not (is_map_key(positions, parent_id) and positions[parent_id] < position) do
+        {:error, "chunk #{inspect(chunk["chunk_key"])} has no parent node before it"}
+      end
+    end)
+  end
 end

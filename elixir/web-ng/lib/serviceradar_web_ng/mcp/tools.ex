@@ -81,7 +81,7 @@ defmodule ServiceRadarWebNG.Mcp.Tools do
 
       argument :expand, :string do
         allow_nil?(true)
-        description("section to return whole sections (up to 4,000 characters each), or none (default)")
+        description("Set to section to return whole sections, up to 4,000 characters each")
       end
 
       run(&Runner.search_docs/2)

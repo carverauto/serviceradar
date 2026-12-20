@@ -75,8 +75,8 @@ defmodule ServiceRadar.DocsBundleConcurrentLoadIntegrationTest do
 
       test_pid = self()
 
-      record = fn check, healthy?, metadata, _opts ->
-        send(test_pid, {:health, check, healthy?, metadata})
+      record = fn check, healthy?, metadata, opts ->
+        send(test_pid, {:health, check, healthy?, metadata, opts})
       end
 
       report = BundleLoader.run(dir: dir, record_health: record)
@@ -84,9 +84,10 @@ defmodule ServiceRadar.DocsBundleConcurrentLoadIntegrationTest do
       assert %{loaded: [^good], unchanged: [], failed: [%{bundle: "broken.tar"}]} = report
 
       assert_received {:health, "docs-search", false,
-                       %{"loaded" => [^good], "warnings" => warnings}}
+                       %{"loaded" => [^good], "warnings" => warnings}, opts}
 
       assert Enum.any?(warnings, &(&1 =~ "broken.tar"))
+      assert opts[:refresh_metadata]
       assert {:ok, hits} = ServiceRadar.Docs.search("ospreyword")
       assert Enum.any?(hits, &(&1.source == good))
     end
@@ -94,14 +95,14 @@ defmodule ServiceRadar.DocsBundleConcurrentLoadIntegrationTest do
     test "reports an empty bundle directory as unhealthy", %{tmp_dir: tmp_dir} do
       test_pid = self()
 
-      record = fn check, healthy?, metadata, _opts ->
-        send(test_pid, {:health, check, healthy?, metadata})
+      record = fn check, healthy?, metadata, opts ->
+        send(test_pid, {:health, check, healthy?, metadata, opts})
       end
 
       assert %{loaded: [], failed: []} =
                BundleLoader.run(dir: Path.join(tmp_dir, "none"), record_health: record)
 
-      assert_received {:health, "docs-search", false, %{"warnings" => warnings}}
+      assert_received {:health, "docs-search", false, %{"warnings" => warnings}, _opts}
       assert Enum.any?(warnings, &(&1 =~ "no docs bundles found"))
     end
   end

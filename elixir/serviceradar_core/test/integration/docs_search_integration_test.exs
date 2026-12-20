@@ -129,7 +129,13 @@ defmodule ServiceRadar.DocsSearchIntegrationTest do
       assert {:error, {:invalid_argument, :limit, _}} = Docs.search("quokkaflow", limit: 11)
       assert {:error, {:invalid_argument, :limit, _}} = Docs.search("quokkaflow", limit: 0)
       assert {:error, {:invalid_argument, :expand, _}} = Docs.search("quokkaflow", expand: :page)
+      assert {:error, {:invalid_argument, :expand, _}} = Docs.search("quokkaflow", expand: "none")
       assert {:ok, _hits} = Docs.search(String.duplicate("a", 500))
+    end
+
+    test "matches any part of a hyphenated term", %{netflow: netflow} do
+      assert {:ok, [%{node_id: node_id} | _]} = Docs.search("wombatkeep-policy")
+      assert node_id == "#{netflow}#flow-retention"
     end
 
     test "returns nothing for a query with no indexed words" do
@@ -428,12 +434,14 @@ defmodule ServiceRadar.DocsSearchIntegrationTest do
     end
 
     test "a failed load leaves the previous docs searchable and records the error",
-         %{source: source, tmp_dir: tmp_dir, netflow: netflow} do
+         %{source: source, tmp_dir: tmp_dir, netflow: netflow, glossary: glossary} do
       broken =
         source
         |> current_chunks()
-        |> Enum.map(&Map.put(&1, "body", "replacement text"))
-        |> List.update_at(0, &Map.put(&1, "position", "not a number"))
+        |> Enum.map(fn chunk ->
+          chunk = Map.put(chunk, "body", "replacement text")
+          if chunk["node_id"] == glossary, do: %{chunk | "position" => 3_000_000_000}, else: chunk
+        end)
 
       path = write_bundle!(tmp_dir, source, broken, version: "2.0.0", file: "broken.tar")
 
@@ -450,28 +458,55 @@ defmodule ServiceRadar.DocsSearchIntegrationTest do
       assert Enum.any?(Docs.health().warnings, &(&1 =~ source))
     end
 
-    test "refuses bundles whose checksum or count does not match", %{tmp_dir: tmp_dir} do
-      source = unique_source()
-      url = "https://docs.example.test/#{source}/docs/page"
+    test "refuses invalid bundles, keeps the installed docs and records why",
+         %{source: source, chunks: chunks, tmp_dir: tmp_dir, netflow: netflow, snmp: snmp} do
+      update = fn node_id, fun ->
+        Enum.map(chunks, &if(&1["node_id"] == node_id, do: fun.(&1), else: &1))
+      end
 
-      tampered =
-        write_bundle!(tmp_dir, source, [page(url, "Page")],
-          manifest_overrides: %{"sha256" => String.duplicate("0", 64)}
-        )
+      ports = "#{netflow}#collector-ports"
 
-      miscounted =
-        write_bundle!(tmp_dir, source, [page(url, "Page")],
-          manifest_overrides: %{"chunk_count" => 2},
-          file: "count.tar"
-        )
+      cases = [
+        {chunks, %{"sha256" => String.duplicate("0", 64)}, "does not match the manifest sha256"},
+        {chunks, %{"chunk_count" => 2}, "chunk_count 2 does not match 6 chunks"},
+        {chunks, %{"format" => 2}, "unsupported bundle format 2"},
+        {chunks, %{"version" => 3}, "invalid version"},
+        {chunks ++ [hd(chunks)], %{}, "chunk keys are not unique"},
+        {["not an object" | chunks], %{}, "not a JSON object"},
+        {update.(snmp, &Map.delete(&1, "sidebar_placements")), %{}, "invalid sidebar_placements"},
+        {update.(snmp, &%{&1 | "sidebar_placements" => [%{"path" => ["SNMP"]}]}), %{},
+         "invalid sidebar_placements"},
+        {update.(snmp, &Map.delete(&1, "summary")), %{}, "invalid summary"},
+        {update.(snmp, &%{&1 | "chunk_key" => "#{snmp}#:first"}), %{}, "invalid chunk_key"},
+        {update.(snmp, &%{&1 | "heading_path" => "SNMP"}), %{}, "invalid heading_path"},
+        {update.(snmp, &%{&1 | "body" => nil}), %{}, "invalid body"},
+        {update.(snmp, &%{&1 | "position" => "0"}), %{}, "invalid position"},
+        {update.(ports, &%{&1 | "parent_id" => "#{netflow}#firewall-rules"}), %{},
+         "no parent node before it"},
+        {update.(ports, &%{&1 | "parent_id" => "#{netflow}#missing"}), %{},
+         "no parent node before it"}
+      ]
 
-      assert {:error, "chunks.ndjson does not match the manifest sha256"} =
-               BundleLoader.load(tampered)
+      for {bad_chunks, overrides, expected} <- cases do
+        path =
+          write_bundle!(tmp_dir, source, bad_chunks,
+            manifest_overrides: overrides,
+            file: "refused.tar"
+          )
 
-      assert {:error, "manifest chunk_count 2 does not match 1 chunks"} =
-               BundleLoader.load(miscounted)
+        assert {:error, message} = BundleLoader.load(path)
+        assert message =~ expected
 
-      assert {:error, :not_found} = Docs.read_section(url)
+        assert %{version: "1.0.0", chunk_count: 6, last_error: last_error} =
+                 Enum.find(Docs.health().bundles, &(&1.source == source))
+
+        assert last_error =~ expected
+        assert {:ok, %{text: "Poll interface counters with SNMP v3."}} = Docs.read_section(snmp)
+      end
+
+      path = write_bundle!(tmp_dir, source, chunks, file: "recovered.tar")
+      assert {:ok, ^source, :unchanged} = BundleLoader.load(path)
+      assert %{last_error: nil} = Enum.find(Docs.health().bundles, &(&1.source == source))
     end
   end
 

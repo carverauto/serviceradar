@@ -50,10 +50,14 @@ defmodule ServiceRadar.Docs.Tree do
   @spec load_page(String.t()) :: page()
   def load_page(node_id) do
     %{rows: rows, columns: columns} = Repo.query!(@page_sql, [page_id(node_id)])
+    rows |> Enum.map(&(columns |> Enum.zip(&1) |> Map.new())) |> build_page()
+  end
 
+  @doc "Builds a page from all of its chunk rows, keyed by column name."
+  @spec build_page([%{String.t() => term()}]) :: page()
+  def build_page(chunks) do
     nodes =
-      rows
-      |> Enum.map(&(columns |> Enum.zip(&1) |> Map.new()))
+      chunks
       |> Enum.group_by(& &1["node_id"])
       |> Map.new(fn {id, chunks} -> {id, to_node(chunks)} end)
 

@@ -133,7 +133,8 @@ defmodule ServiceRadar.Docs.BundleLoader do
   def load(path) do
     case Bundle.read(path) do
       {:ok, manifest, chunks} -> install(manifest, chunks)
-      {:error, reason} -> {:error, reason}
+      {:error, nil, reason} -> {:error, reason}
+      {:error, source, reason} -> fail(source, reason)
     end
   end
 
@@ -240,13 +241,15 @@ defmodule ServiceRadar.Docs.BundleLoader do
       Logger.warning("Docs search is degraded", warnings: warnings)
     end
 
-    record_health.(@health_check, warnings == [], %{
+    metadata = %{
       "ranking" => Atom.to_string(report.ranking),
       "loaded" => report.loaded,
       "unchanged" => report.unchanged,
       "failed" => Enum.map(report.failed, &Map.new(&1, fn {k, v} -> {Atom.to_string(k), v} end)),
       "warnings" => warnings
-    })
+    }
+
+    record_health.(@health_check, warnings == [], metadata, refresh_metadata: true)
   end
 
   @doc false

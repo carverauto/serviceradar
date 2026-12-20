@@ -188,11 +188,9 @@ defmodule ServiceRadar.Docs do
   defp validate_limit(_limit), do: invalid(:limit, "must be an integer from 1 to #{@max_limit}")
 
   defp validate_expand(nil), do: {:ok, nil}
-  defp validate_expand(:none), do: {:ok, nil}
   defp validate_expand(:section), do: {:ok, :section}
-  defp validate_expand("none"), do: {:ok, nil}
   defp validate_expand("section"), do: {:ok, :section}
-  defp validate_expand(_expand), do: invalid(:expand, "must be section or none")
+  defp validate_expand(_expand), do: invalid(:expand, "must be section")
 
   defp validate_node_id(id) when is_binary(id) do
     trimmed = String.trim(id)

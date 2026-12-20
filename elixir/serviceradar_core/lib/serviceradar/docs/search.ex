@@ -3,10 +3,13 @@ defmodule ServiceRadar.Docs.Search do
   Ranked docs search over every installed source.
 
   With pg_textsearch, chunks are ranked by BM25 on the body plus a fixed weight times
-  BM25 on the title. The top candidates from each index are merged and rescored, so
-  a chunk that only matches on its heading is still found. Without pg_textsearch the
-  same combination uses `ts_rank_cd` over the stored tsvectors, with the query's
-  terms OR-ed so a natural-language question still matches.
+  BM25 on the title. Without pg_textsearch the same combination uses `ts_rank_cd`
+  over the stored tsvectors. Either way every chunk whose body or title holds any of
+  the query's terms is scored, so a natural-language question matches and the limit
+  applies to the combined score.
+
+  Each search is one SQL statement, so hits and the pages they expand to come from
+  the same snapshot even while a bundle is being replaced.
   """
 
   alias ServiceRadar.Docs.Ranking
@@ -14,43 +17,31 @@ defmodule ServiceRadar.Docs.Search do
   alias ServiceRadar.Repo
 
   @title_weight 1.5
-  @candidates 50
   @hit_chars 2_000
   @section_chars 4_000
 
-  @bm25_sql """
-  WITH body_hits AS (
-    SELECT id FROM platform.doc_chunks
-    ORDER BY body <@> to_bm25query($1, 'platform.#{Ranking.body_index()}')
-    LIMIT #{@candidates}
-  ), title_hits AS (
-    SELECT id FROM platform.doc_chunks
-    ORDER BY title <@> to_bm25query($1, 'platform.#{Ranking.title_index()}')
-    LIMIT #{@candidates}
-  ), scored AS (
-    SELECT c.node_id, c.source, c.title, c.heading_path, c.url, c.body, c.chunk_key,
-      -((c.body <@> to_bm25query($1, 'platform.#{Ranking.body_index()}'))
-        + $2 * (c.title <@> to_bm25query($1, 'platform.#{Ranking.title_index()}'))) AS score
-    FROM platform.doc_chunks c
-    WHERE c.id IN (SELECT id FROM body_hits UNION SELECT id FROM title_hits)
-  )
-  SELECT node_id, source, title, heading_path, url, body, chunk_key, score::float8
-  FROM scored
-  WHERE score > 0
-  ORDER BY score DESC, chunk_key
-  LIMIT $3
+  @bm25_score """
+  -((c.body <@> to_bm25query($1, 'platform.#{Ranking.body_index()}'))
+    + $2 * (c.title <@> to_bm25query($1, 'platform.#{Ranking.title_index()}')))
   """
 
-  @ts_rank_sql """
-  WITH q AS (
-    SELECT replace(plainto_tsquery('english', $1)::text, ' & ', ' | ')::tsquery AS query
+  @ts_rank_score "ts_rank_cd(c.body_tsv, q.query) + $2 * ts_rank_cd(c.title_tsv, q.query)"
+
+  @hits_sql """
+  SELECT c.source, c.chunk_key, c.node_id, c.title, c.heading_path, c.url, c.body, h.score
+  FROM hits h JOIN platform.doc_chunks c ON c.id = h.id
+  ORDER BY h.score DESC, c.chunk_key
+  """
+
+  @pages_sql """
+  SELECT c.source, c.chunk_key, c.node_id, c.parent_id, c.position, c.title, c.heading_path,
+    c.url, c.body, c.summary, h.score
+  FROM platform.doc_chunks c LEFT JOIN hits h ON h.id = c.id
+  WHERE split_part(c.node_id, '#', 1) IN (
+    SELECT split_part(hit.node_id, '#', 1)
+    FROM hits JOIN platform.doc_chunks hit ON hit.id = hits.id
   )
-  SELECT c.node_id, c.source, c.title, c.heading_path, c.url, c.body, c.chunk_key,
-    (ts_rank_cd(c.body_tsv, q.query) + $2 * ts_rank_cd(c.title_tsv, q.query))::float8 AS score
-  FROM platform.doc_chunks c, q
-  WHERE numnode(q.query) > 0 AND (c.body_tsv @@ q.query OR c.title_tsv @@ q.query)
-  ORDER BY score DESC, c.chunk_key
-  LIMIT $3
+  ORDER BY h.score DESC NULLS LAST, c.chunk_key
   """
 
   @type hit :: %{
@@ -69,16 +60,41 @@ defmodule ServiceRadar.Docs.Search do
   @doc "Runs a validated query. `expand` is `:section` or `nil`."
   @spec run(String.t(), pos_integer(), :section | nil, Ranking.mode()) :: [hit()]
   def run(query, limit, expand, mode \\ Ranking.mode()) do
-    # Expanded hits collapse when they share a section, so ask for more candidates.
-    fetch = if expand == :section, do: limit * 3, else: limit
-    sql = if mode == :bm25, do: @bm25_sql, else: @ts_rank_sql
-    %{rows: rows, columns: columns} = Repo.query!(sql, [query, @title_weight, fetch])
-    chunks = Enum.map(rows, &(columns |> Enum.zip(&1) |> Map.new()))
-
     case expand do
-      :section -> chunks |> expand_sections() |> Enum.take(limit)
-      nil -> chunks |> Enum.take(limit) |> Enum.map(&ordinary_hit/1)
+      :section ->
+        # Expanded hits collapse when they share a section, so ask for more candidates.
+        mode
+        |> sql(@pages_sql)
+        |> query!(query, limit * 3)
+        |> expand_sections()
+        |> Enum.take(limit)
+
+      nil ->
+        mode |> sql(@hits_sql) |> query!(query, limit) |> Enum.map(&ordinary_hit/1)
     end
+  end
+
+  defp query!(sql, query, limit) do
+    %{rows: rows, columns: columns} = Repo.query!(sql, [query, @title_weight, limit])
+    Enum.map(rows, &(columns |> Enum.zip(&1) |> Map.new()))
+  end
+
+  defp sql(mode, select) do
+    score = if mode == :bm25, do: @bm25_score, else: @ts_rank_score
+
+    """
+    WITH q AS (
+      SELECT string_agg(quote_literal(lexeme), ' | ')::tsquery AS query
+      FROM unnest(to_tsvector('english', $1::text))
+    ), hits AS (
+      SELECT c.id, (#{score})::float8 AS score
+      FROM platform.doc_chunks c, q
+      WHERE c.body_tsv @@ q.query OR c.title_tsv @@ q.query
+      ORDER BY score DESC, c.chunk_key
+      LIMIT $3
+    )
+    #{select}
+    """
   end
 
   defp ordinary_hit(chunk) do
@@ -98,11 +114,16 @@ defmodule ServiceRadar.Docs.Search do
   # hit whose section contains sections already returned takes the place of the first
   # of them and the rest are dropped, so no text appears twice.
   defp expand_sections(chunks) do
-    {sections, pages} =
-      Enum.reduce(chunks, {[], %{}}, fn chunk, {sections, pages} ->
-        page_id = Tree.page_id(chunk["node_id"])
-        pages = Map.put_new_lazy(pages, page_id, fn -> Tree.load_page(page_id) end)
-        {add_section(sections, pages[page_id], chunk), pages}
+    pages =
+      chunks
+      |> Enum.group_by(&Tree.page_id(&1["node_id"]))
+      |> Map.new(fn {page_id, page_chunks} -> {page_id, Tree.build_page(page_chunks)} end)
+
+    sections =
+      chunks
+      |> Enum.filter(& &1["score"])
+      |> Enum.reduce([], fn chunk, sections ->
+        add_section(sections, pages[Tree.page_id(chunk["node_id"])], chunk)
       end)
 
     sections
