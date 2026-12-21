@@ -116,6 +116,7 @@ defmodule ServiceRadar.Plugins.Manifest do
     "submit_result",
     "emit_telemetry",
     "http_request",
+    "http_request_batch",
     "grpc_request",
     "websocket_connect",
     "websocket_send",

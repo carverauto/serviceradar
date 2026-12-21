@@ -18,7 +18,9 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
 
   The examples use personal clients. For web property clients, omit `scope`
   or request only the scope defined by
-  `ServiceRadar.Identity.OAuthClient.rum_session_summary_scope/0`.
+  `ServiceRadar.Identity.OAuthClient.rum_session_summary_scope/0`. For
+  docs-search clients, omit `scope` or request only
+  `ServiceRadar.Identity.OAuthClient.docs_search_scope/0`.
 
   Content-Type: application/x-www-form-urlencoded
 
@@ -77,6 +79,8 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
 
   # Default token TTL: 1 hour
   @default_ttl_seconds 3600
+  @rum_session_summary_scope OAuthClient.rum_session_summary_scope()
+  @docs_search_scope OAuthClient.docs_search_scope()
   # Per-grant rate limits live in
   # `config :serviceradar_core, ServiceRadar.Security.RateLimiter`
   # as the `:oauth_password_grant` and `:oauth_client_credentials`
@@ -331,22 +335,29 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
           when is_binary(web_property_id) ->
             issue_web_property_client_token(conn, client, params, actor)
 
-          {:ok, client} ->
-            # Validate and filter requested scopes
-            requested_scopes = parse_scopes(params["scope"])
-            granted_scopes = validate_scopes(requested_scopes, client.scopes)
+          {:ok, %OAuthClient{web_property_id: nil, scopes: [@docs_search_scope]} = client} ->
+            issue_docs_search_client_token(conn, client, params, actor)
 
-            if not OAuth.client_credentials_enabled?() and Enum.member?(granted_scopes, "mcp") do
-              error_response(
-                conn,
-                400,
-                "unauthorized_client",
-                "MCP client credentials are disabled"
-              )
+          {:ok, client} ->
+            if @rum_session_summary_scope in client.scopes or @docs_search_scope in client.scopes do
+              error_response(conn, 403, "unauthorized_client", "Client scope configuration is invalid")
             else
-              ip = get_client_ip(conn)
-              OAuthClient.record_use(client, %{last_used_ip: ip}, actor: actor)
-              issue_token(conn, client, granted_scopes)
+              # Validate and filter requested scopes
+              requested_scopes = parse_scopes(params["scope"])
+              granted_scopes = validate_scopes(requested_scopes, client.scopes)
+
+              if not OAuth.client_credentials_enabled?() and Enum.member?(granted_scopes, "mcp") do
+                error_response(
+                  conn,
+                  400,
+                  "unauthorized_client",
+                  "MCP client credentials are disabled"
+                )
+              else
+                ip = get_client_ip(conn)
+                OAuthClient.record_use(client, %{last_used_ip: ip}, actor: actor)
+                issue_token(conn, client, granted_scopes)
+              end
             end
 
           {:error, _} ->
@@ -404,6 +415,44 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
 
           {:error, reason} ->
             Logger.error("Failed to create RUM session summary token: #{inspect(reason)}")
+            error_response(conn, 500, "server_error", "Failed to generate access token")
+        end
+    end
+  end
+
+  defp issue_docs_search_client_token(conn, client, params, actor) do
+    docs_scope = @docs_search_scope
+    requested_scopes = parse_scopes(params["scope"])
+
+    cond do
+      client.scopes != [docs_scope] or not is_nil(client.web_property_id) ->
+        error_response(conn, 403, "unauthorized_client", "Client scope configuration is invalid")
+
+      requested_scopes != [] and requested_scopes != [docs_scope] ->
+        error_response(conn, 400, "invalid_scope", "Requested scope is not permitted for this client")
+
+      true ->
+        ip = get_client_ip(conn)
+        OAuthClient.record_use(client, %{last_used_ip: ip}, actor: actor)
+
+        case Guardian.create_docs_search_token(client, ttl: {@default_ttl_seconds, :second}) do
+          {:ok, token, _full_claims} ->
+            conn
+            |> put_resp_content_type("application/json")
+            |> put_resp_header("cache-control", "no-store")
+            |> put_resp_header("pragma", "no-cache")
+            |> send_resp(
+              200,
+              Jason.encode!(%{
+                access_token: token,
+                token_type: "Bearer",
+                expires_in: @default_ttl_seconds,
+                scope: docs_scope
+              })
+            )
+
+          {:error, reason} ->
+            Logger.error("Failed to create docs search token: #{inspect(reason)}")
             error_response(conn, 500, "server_error", "Failed to generate access token")
         end
     end

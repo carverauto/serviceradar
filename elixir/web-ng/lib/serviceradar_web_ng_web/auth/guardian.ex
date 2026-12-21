@@ -15,6 +15,8 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   - "api" - API tokens issued for a user
   - "rum_session_summary" - Web property tokens with an `oauth_client:<id>`
     subject, verified by `verify_rum_session_summary_token/1`
+  - "docs_search" - Single-route docs-search tokens with an `oauth_client:<id>`
+    subject, verified by `verify_docs_search_token/1`
 
   ## Token Revocation
 
@@ -39,6 +41,8 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   @default_absolute_timeout_seconds 30 * 24 * 60 * 60
   @default_api_token_ttl {1, :hour}
   @rum_session_summary_token_type "rum_session_summary"
+  @docs_search_token_type "docs_search"
+  @docs_search_scope OAuthClient.docs_search_scope()
 
   @doc """
   Returns the subject identifier for a user.
@@ -53,6 +57,10 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
 
   def subject_for_token(%OAuthClient{id: id, web_property_id: web_property_id}, _claims)
       when is_binary(web_property_id) do
+    {:ok, "oauth_client:#{id}"}
+  end
+
+  def subject_for_token(%OAuthClient{id: id, web_property_id: nil, scopes: [@docs_search_scope]}, _claims) do
     {:ok, "oauth_client:#{id}"}
   end
 
@@ -128,6 +136,18 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
       |> Map.put("secret_version", client.secret_version || 1)
       |> Map.put("scope", scope)
       |> Map.put("scopes", [scope])
+
+    {:ok, claims}
+  end
+
+  def build_claims(claims, %OAuthClient{web_property_id: nil, scopes: [@docs_search_scope]} = client, _opts) do
+    claims =
+      claims
+      |> Map.put("typ", @docs_search_token_type)
+      |> Map.put("client_id", to_string(client.id))
+      |> Map.put("secret_version", client.secret_version || 1)
+      |> Map.put("scope", @docs_search_scope)
+      |> Map.put("scopes", [@docs_search_scope])
 
     {:ok, claims}
   end
@@ -258,6 +278,27 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   """
   def verify_rum_session_summary_token(token) when is_binary(token) do
     decode_and_verify(token, %{}, token_type: @rum_session_summary_token_type)
+  end
+
+  @doc """
+  Creates a narrow, non-user bearer token for a dedicated `docs.search`
+  OAuth client.
+
+  Uses the dedicated `typ: "docs_search"` token type and
+  `sub: "oauth_client:<id>"` subject so `verify_token/1,2` (used by `/mcp`,
+  `/api/query`, `/api/srql/*`, and every other API route) rejects it before any
+  RBAC or scope check runs.
+  """
+  def create_docs_search_token(%OAuthClient{web_property_id: nil, scopes: [@docs_search_scope]} = client, opts \\ []) do
+    ttl = Keyword.get(opts, :ttl, @default_api_token_ttl)
+    encode_and_sign(client, %{}, token_type: @docs_search_token_type, ttl: ttl)
+  end
+
+  @doc """
+  Verifies a `docs_search` bearer token and returns its claims.
+  """
+  def verify_docs_search_token(token) when is_binary(token) do
+    decode_and_verify(token, %{}, token_type: @docs_search_token_type)
   end
 
   @doc """

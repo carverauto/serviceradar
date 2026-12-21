@@ -427,6 +427,30 @@ Because capabilities and permissions are visible in the manifest, reviewers can 
 
 The full list of capability names and permission keys lives on the [developer portal](https://developer.serviceradar.cloud).
 
+### Concurrent HTTP requests (`http_request_batch`)
+
+Declare `http_request_batch` in `plugin.yaml` and approve it during import
+review. Granting `http_request` alone does not enable batching. Each request
+uses the same domain, network and port allowlists, TLS trust, redirect rules,
+conditional ETag handling and credential broker checks as `http_request`.
+
+Pass a JSON object with a `requests` array of 1 to 128 `http_request` objects.
+The entire input must fit within 2 MiB. Set `max_concurrency` to limit how many
+requests the agent runs at once. The default is 32 for omitted or nonpositive
+values. The agent caps concurrency at 128 or the request count, whichever is lower.
+
+The returned `results` array follows input order. Check each item separately.
+
+- When `ok` is true, inspect `response.status` for the HTTP outcome, including
+  4xx and 5xx responses. Batch responses always use JSON with `body_base64`,
+  even when an item requests `status_body`.
+- When `ok` is false, `error_code` and `error` describe the host failure.
+  An invalid item, denied destination or timeout leaves other results intact.
+
+The 16 MiB response body limit applies per item. Size the guest output buffer
+for the entire JSON response, including base64 expansion. If it does not fit,
+the host returns `-3` without partial results. Requests may already have run.
+
 ### Host-proxied unary gRPC (`grpc_request`)
 
 A plugin that declares the `grpc_request` capability can call the `grpc_unary`
