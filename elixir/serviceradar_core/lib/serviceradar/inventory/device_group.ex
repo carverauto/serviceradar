@@ -30,7 +30,7 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
   cached grants cover and flushes the RBAC cache.
 
   Managing the tree needs `settings.rbac.manage`, because the tree is part of
-  what grants mean. A group cannot be moved under itself or a descendant, and
+  what grants mean; reading it needs `devices.view` or `settings.rbac.manage`. A group cannot be moved under itself or a descendant, and
   cannot be deleted while it still has member devices or child groups.
   """
 
@@ -123,7 +123,12 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
     import ServiceRadar.Policies
 
     system_bypass()
-    read_with_permission(@devices_view_check)
+
+    policy action_type(:read) do
+      authorize_if @devices_view_check
+      authorize_if @rbac_manage_check
+    end
+
     action_type_with_permission([:create, :update, :destroy], @rbac_manage_check)
   end
 

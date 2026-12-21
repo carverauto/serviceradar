@@ -3,7 +3,8 @@ defmodule ServiceRadar.Policies.Checks.GrantedDeviceGroup do
   Filter check: the record belongs to a device group the actor holds a grant
   for, under one permission key.
 
-  It builds `exists(<path>, device_group_id in ^ids)`, where `ids` are the
+  It builds `exists(group_memberships, device_group_id in ^ids)` on
+  `ServiceRadar.Inventory.Device`, where `ids` are the
   actor's granted device group ids for the key, already expanded to every
   descendant group (`ServiceRadar.Identity.RBAC.granted_device_group_ids/3`).
   Because it is a filter, a read or a bulk update is narrowed to granted rows
@@ -16,9 +17,6 @@ defmodule ServiceRadar.Policies.Checks.GrantedDeviceGroup do
   ## Options
 
     * `:permission` - the scopable permission key (required)
-    * `:path` - relationship path from the resource to its device group
-      memberships (default `[:group_memberships]`, the path on
-      `ServiceRadar.Inventory.Device`)
   """
 
   use Ash.Policy.FilterCheck
@@ -35,11 +33,10 @@ defmodule ServiceRadar.Policies.Checks.GrantedDeviceGroup do
   @impl true
   def filter(actor, _authorizer, opts) do
     permission = Keyword.fetch!(opts, :permission)
-    path = Keyword.get(opts, :path, [:group_memberships])
 
     case RBAC.granted_device_group_ids(actor, permission) do
       [] -> false
-      ids -> Ash.Query.Exists.new(path, Ash.Expr.expr(device_group_id in ^ids))
+      ids -> Ash.Query.Exists.new([:group_memberships], Ash.Expr.expr(device_group_id in ^ids))
     end
   end
 end

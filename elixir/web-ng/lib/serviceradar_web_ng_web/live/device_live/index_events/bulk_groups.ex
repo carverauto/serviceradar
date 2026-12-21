@@ -71,9 +71,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups do
   defp chosen_group(%{"group_id" => id}) when is_binary(id) and id != "", do: {:ok, id}
   defp chosen_group(_params), do: {:error, "Choose a device group."}
 
+  defp assign_groups(scope, uids, group_id, "add"), do: DeviceGroups.assign(scope, uids, [group_id], [])
+
   defp assign_groups(scope, uids, group_id, "remove"), do: DeviceGroups.assign(scope, uids, [], [group_id])
 
-  defp assign_groups(scope, uids, group_id, _add), do: DeviceGroups.assign(scope, uids, [group_id], [])
+  defp assign_groups(_scope, _uids, _group_id, _mode), do: {:error, "Choose add or remove."}
 
   defp summary(%{added: added, removed: removed}) do
     "Device groups updated: #{added} membership(s) added, #{removed} removed"

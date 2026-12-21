@@ -14,7 +14,6 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantPolicy do
   alias ServiceRadar.Identity.DeviceGroupGrant
   alias ServiceRadar.Identity.PrivilegeMutationEffects
   alias ServiceRadar.Identity.UserGroupMembership
-  alias ServiceRadar.Repo
 
   @permission "settings.rbac.manage"
   @boundary_context %{privilege_boundary_owned: true}
@@ -48,13 +47,7 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantPolicy do
 
   def delete(_scope, _grant_id, _opts), do: {:error, :invalid_attributes}
 
-  defp boundary(scope, opts, tx_fun) do
-    if Repo.in_transaction?() do
-      {:error, :outer_transaction_not_supported}
-    else
-      PrivilegeMutationEffects.run(scope, @permission, tx_fun, opts)
-    end
-  end
+  defp boundary(scope, opts, tx_fun), do: PrivilegeMutationEffects.run(scope, @permission, tx_fun, opts)
 
   defp create_in_transaction(actor, attrs) do
     attrs = Map.take(attrs, [:user_group_id, :device_group_id, :permissions, :metadata])

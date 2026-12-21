@@ -10,7 +10,6 @@ defmodule ServiceRadarWebNG.DeviceGroups do
 
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceGroup
-  alias ServiceRadar.Inventory.DeviceGroupMembership
 
   require Ash.Query
 
@@ -107,9 +106,24 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   defp member_count(%{member_count: count}) when is_integer(count), do: count
   defp member_count(_group), do: 0
 
-  @doc "Maps lowercase group paths to ids, for CSV import."
-  @spec ids_by_path([node_t()]) :: %{String.t() => String.t()}
-  def ids_by_path(nodes), do: Map.new(nodes, &{String.downcase(&1.path), &1.id})
+  @doc """
+  Maps lowercase, normalized group paths to ids, for CSV import. Paths that
+  more than one group answers to (names differing only in case, or a name
+  containing `/`) map to `:ambiguous` instead of to one of them.
+  """
+  @spec ids_by_path([node_t()]) :: %{String.t() => String.t() | :ambiguous}
+  def ids_by_path(nodes) do
+    nodes
+    |> Enum.group_by(&path_key(&1.path), & &1.id)
+    |> Map.new(fn
+      {key, [id]} -> {key, id}
+      {key, _ids} -> {key, :ambiguous}
+    end)
+  end
+
+  @doc "The `ids_by_path/1` key a path (from the tree or `parse_paths/1`) is looked up by."
+  @spec path_key(String.t()) :: String.t()
+  def path_key(path), do: path |> String.downcase() |> normalize_path()
 
   @doc """
   Splits a CSV `device_groups` cell into group paths. Several groups are
@@ -173,17 +187,5 @@ defmodule ServiceRadarWebNG.DeviceGroups do
       scope: scope
     )
     |> Ash.run_action(scope: scope)
-  end
-
-  @doc "Group ids the device is a member of."
-  @spec device_group_ids(term(), String.t()) :: [String.t()]
-  def device_group_ids(scope, device_uid) do
-    DeviceGroupMembership
-    |> Ash.Query.filter(device_uid == ^device_uid)
-    |> Ash.read(scope: scope)
-    |> case do
-      {:ok, memberships} -> Enum.map(memberships, & &1.device_group_id)
-      _ -> []
-    end
   end
 end

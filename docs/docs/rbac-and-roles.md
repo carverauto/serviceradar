@@ -358,7 +358,10 @@ choose **Groups**. A CSV device import can also name groups in a
 `device_groups` column. Separate several groups with `;` and the levels of a
 group's path with `/`, for example `Region West / Site 12; Entrance cameras`.
 The import adds devices to existing groups only; it never creates a group or
-removes a membership.
+removes a membership. Paths are matched without regard to case, so a path that
+more than one group answers to (for example roots named `North` and `NORTH`) is
+reported against the row instead of being assigned. The camera browser does not
+offer group membership yet.
 
 Grants are also available through the admin API:
 

@@ -6,7 +6,8 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
   has member devices or child groups cannot be deleted; the refusal is shown.
 
   The grants: give a user group scoped permissions (`devices.update` and camera
-  viewing) over a device group and its descendants. A grant only widens access;
+  viewing) over a device group and its descendants. Camera grants can be
+  configured but are not honored by camera pages yet. A grant only widens access;
   fleet-wide permissions from role profiles are unaffected.
   """
 
@@ -200,9 +201,10 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
             <.ui_badge size="sm" variant="outline">Users &amp; Access</.ui_badge>
             <h1 class="text-2xl font-semibold">Device groups</h1>
             <p class="text-sm text-sr-muted">
-              Organize devices into a tree of groups, then let user groups edit devices or view
-              cameras in a group and everything below it. Grants add to what role profiles allow;
-              they never take access away.
+              Organize devices into a tree of groups, then let user groups edit devices in a group
+              and everything below it. Grants add to what role profiles allow; they never take
+              access away. Camera permissions can be granted already, but camera pages do not
+              honor them yet: camera access still needs the fleet-wide permission.
             </p>
           </div>
 

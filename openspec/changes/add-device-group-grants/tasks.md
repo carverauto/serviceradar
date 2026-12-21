@@ -23,6 +23,7 @@
 - [x] 3.3 Disable rather than hide device write controls for devices outside the actor's scope, with the reason surfaced.
 - [x] 3.4 Device group settings tree: create, rename, move, delete (refuse delete while members remain).
 - [x] 3.5 Membership add/remove from the device list (bulk) and CSV import (`device_groups` column of group paths).
+- [ ] 3.6 Membership add/remove from the camera browser. Deferred to the phase that adds the camera policies and `in:cameras` scoping: the camera browser is being changed by the in-flight camera lifecycle work, and until then camera membership is managed from the device list and CSV import.
 
 ## 4. Tests
 - [x] 4.1 Scoped user updates a device inside the grant, including one that is also in an ungranted group; is forbidden outside it and on a device with no group.

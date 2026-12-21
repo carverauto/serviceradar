@@ -204,15 +204,10 @@ defmodule ServiceRadar.Policies do
         authorize_if {ActorHasPermission, permission: "devices.update"}
         authorize_if granted_device_group("devices.update")
       end
-
-  `opts` are passed to `ServiceRadar.Policies.Checks.GrantedDeviceGroup`;
-  `path:` names the relationship path to the record's memberships when the
-  resource is not `Inventory.Device`.
   """
-  defmacro granted_device_group(permission, opts \\ []) do
+  defmacro granted_device_group(permission) do
     quote do
-      {ServiceRadar.Policies.Checks.GrantedDeviceGroup,
-       [permission: unquote(permission)] ++ unquote(opts)}
+      {ServiceRadar.Policies.Checks.GrantedDeviceGroup, permission: unquote(permission)}
     end
   end
 

@@ -42,6 +42,24 @@ defmodule ServiceRadarWebNG.DeviceGroupsTest do
       assert DeviceGroups.ids_by_path(nodes)["region / site a / closet"] == "c"
     end
 
+    test "a path several groups answer to resolves to none of them" do
+      nodes =
+        DeviceGroups.flatten([
+          group("n1", "North", nil),
+          group("n2", "NORTH", nil),
+          group("p", "A", nil),
+          group("q", "B", "p"),
+          group("s", "A/B", nil),
+          group("t", "South", nil)
+        ])
+
+      index = DeviceGroups.ids_by_path(nodes)
+
+      assert index[DeviceGroups.path_key("north")] == :ambiguous
+      assert index[DeviceGroups.path_key("A / B")] == :ambiguous
+      assert index[DeviceGroups.path_key("SOUTH")] == "t"
+    end
+
     test "groups caught in a stored cycle are still listed, once each" do
       nodes = DeviceGroups.flatten([group("y", "Y", "x"), group("x", "X", "y")])
       assert Enum.map(nodes, &{&1.path, &1.depth}) == [{"X", 0}, {"X / Y", 1}]

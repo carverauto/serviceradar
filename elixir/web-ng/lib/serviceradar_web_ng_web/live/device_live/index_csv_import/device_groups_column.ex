@@ -8,8 +8,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport.DeviceGroupsColumn do
   through `Device :assign_to_group`, so the import needs `devices.groups.assign`
   for rows that use the column. Groups are only ever added, never removed: an
   import that omits a group leaves existing memberships alone. A path that names
-  no existing group, or a refused assignment, is reported against the row; the
-  device itself is still imported.
+  no existing group, a path more than one group answers to (names differing
+  only in case), or a refused assignment, is reported against the row and no
+  group is assigned for it; the device itself is still imported.
   """
 
   alias ServiceRadarWebNG.DeviceGroups
@@ -52,24 +53,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport.DeviceGroupsColumn do
   defp assign(_scope, _device, _paths, {:error, _reason}), do: {:error, "device groups could not be loaded"}
 
   defp assign(scope, %{uid: uid}, paths, {:ok, ids_by_path}) when is_binary(uid) do
-    {ids, missing} = resolve(paths, ids_by_path)
-
-    if missing == [] do
-      apply_assignment(scope, uid, ids)
-    else
-      {:error, "no such group: #{Enum.join(missing, ", ")}"}
+    case resolve(paths, ids_by_path) do
+      {ids, [], []} -> apply_assignment(scope, uid, ids)
+      {_ids, missing, ambiguous} -> {:error, unresolved_message(missing, ambiguous)}
     end
   end
 
   defp assign(_scope, _device, _paths, _index), do: {:error, "imported device has no uid"}
 
   defp resolve(paths, ids_by_path) do
-    Enum.reduce(paths, {[], []}, fn path, {ids, missing} ->
-      case Map.fetch(ids_by_path, String.downcase(path)) do
-        {:ok, id} -> {[id | ids], missing}
-        :error -> {ids, missing ++ [path]}
+    Enum.reduce(paths, {[], [], []}, fn path, {ids, missing, ambiguous} ->
+      case Map.fetch(ids_by_path, DeviceGroups.path_key(path)) do
+        {:ok, :ambiguous} -> {ids, missing, ambiguous ++ [path]}
+        {:ok, id} -> {[id | ids], missing, ambiguous}
+        :error -> {ids, missing ++ [path], ambiguous}
       end
     end)
+  end
+
+  defp unresolved_message(missing, ambiguous) do
+    [
+      if(missing != [], do: "no such group: #{Enum.join(missing, ", ")}"),
+      if(ambiguous != [], do: "more than one group matches: #{Enum.join(ambiguous, ", ")}")
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("; ")
   end
 
   defp apply_assignment(scope, uid, ids) do
