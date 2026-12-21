@@ -58,7 +58,7 @@ Runtime config after materialization looks like:
 - Set `insecure_skip_verify: true` when the controller or RTSPS relay uses a self-signed certificate.
 - When `relay.source_url` is absent, the streaming path requires both `relay.camera_source_id` and `relay.stream_profile_id`; it does not guess across the bootstrap payload.
 - If Protect omits a per-camera host in bootstrap, RTSP alias fallback uses the configured controller host.
-- `details.inventory_complete` is `true` only when the controller camera snapshot (integration API or bootstrap) was read without error. ServiceRadar marks a camera source missing only after a complete inventory stops listing it, so a failed poll never removes a camera.
+- `details.inventory_complete` is `true` only when the controller camera snapshot (integration API or bootstrap) was read without error. See [Missing and removed cameras](../../../../docs/docs/vantage.md#missing-and-removed-cameras).
 - Future slices can expand event ingestion and broader controller auth/session variants without changing the host ABI.
 
 ## Stream Source Resolution

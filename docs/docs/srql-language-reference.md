@@ -923,14 +923,12 @@ returned. RTSP URLs often embed credentials, and the relay opens the upstream
 stream on the agent, so a viewer never needs them. Filtering or sorting on those
 fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
 
-Retired cameras are hidden by default. A camera is retired when its device is
-deleted, when its vendor stops reporting it past the grace window, or when an
-operator removes it. `include_retired:true` (or `include_deleted:true`) returns
-them, and so does any filter on `lifecycle_state` or `retired_reason`. Missing
-cameras (no longer reported by a complete vendor inventory, still inside the
-grace window) stay listed with `lifecycle_state:missing`; `availability_status`
-keeps its stored value, so count only `lifecycle_state:active` cameras as
-available.
+[Removed cameras](./vantage.md#missing-and-removed-cameras) are hidden by
+default. Use `include_retired:true` (or `include_deleted:true`) to include
+them. Filtering on `lifecycle_state` or `retired_reason` also disables the
+default exclusion. Missing cameras stay listed and keep their stored
+`availability_status`. Combine `lifecycle_state:active` with your availability
+filter to exclude missing cameras.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
@@ -958,7 +956,7 @@ Examples:
 
 ```srql
 in:camera_sources viewable:true sort:display_name:asc
-in:camera_sources availability:available vendor:ubiquiti
+in:camera_sources lifecycle_state:active availability:available vendor:ubiquiti
 in:cameras device_uid:(dev-a,dev-b)
 in:cameras lifecycle_state:missing sort:missing_since:asc
 in:cameras include_retired:true retired_reason:operator_removed

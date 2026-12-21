@@ -79,10 +79,9 @@ For a `CRITICAL` inventory result, check the summary or `details.collection_erro
 for the first endpoint failure or a missing device identity. A 405 from the
 optional `streamstatus.cgi` probe does not count as a failed endpoint.
 
-`details.inventory_complete` is `true` only when the device identity was read
-and the result carries camera descriptors. ServiceRadar marks a camera source
-missing only after a complete inventory stops listing it, so a failed poll never
-removes a camera.
+The plugin sets `details.inventory_complete` to `true` for a non-critical
+inventory result with camera descriptors. See
+[Missing and removed cameras](../../../../docs/docs/vantage.md#missing-and-removed-cameras).
 
 ## Stream Source Resolution
 
