@@ -6,7 +6,9 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
     quote do
       require Ash.Query
 
-      defp validate_panel_attrs(scope, attrs) do
+      defp validate_panel_attrs(scope, attrs), do: validate_panel_attrs(scope, attrs, attrs)
+
+      defp validate_panel_attrs(scope, attrs, changes) do
         srql_query = Map.get(attrs, :srql_query)
         visual_type = Map.get(attrs, :visual_type, :table)
 
@@ -15,9 +17,10 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
              :ok <- validate_map_attr(attrs, :visual_config),
              :ok <- validate_map_attr(attrs, :builder_state),
              :ok <- validate_map_attr(attrs, :data_binding),
-             :ok <- validate_binding_scalars(Map.get(attrs, :data_binding) || %{}),
+             :ok <- validate_binding_shape(Map.get(changes, :data_binding) || %{}),
              :ok <- validate_map_attr(attrs, :display_config),
              :ok <- validate_map_attr(attrs, :layout),
+             :ok <- ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_layout(Map.get(changes, :layout)),
              {:ok, preview} <- preview_query(scope, srql_query),
              :ok <- validate_visual_compatibility(visual_type, preview.compatible_visuals),
              :ok <- validate_data_binding(visual_type, Map.get(attrs, :data_binding, %{}), preview.fields),
@@ -95,7 +98,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
         end)
       end
 
-      defp validate_binding_scalars(binding),
+      defp validate_binding_shape(binding),
         do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_data_binding(binding)
 
       defp validate_display_config(config, fields),

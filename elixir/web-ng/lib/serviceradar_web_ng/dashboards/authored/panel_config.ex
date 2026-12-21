@@ -1,10 +1,13 @@
 defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
   @moduledoc """
-  Shape rules for a panel's `display_config`, `visual_config` and
-  `data_binding`: table columns (null or absent means none) are objects naming
-  a field, with a string label when they have one, every field reference is a
-  field name, and each key in `@scalar_keys`, which the editor and renderer
-  print as text, is a string or number when present.
+  Shape rules for a panel's `display_config`, `visual_config`, `data_binding`
+  and `layout`: table columns (null or absent means none) are objects naming
+  a field, with a string label when they have one, every field reference
+  (including each `*_field` binding entry) is a field name, null or empty, each
+  key in `@scalar_keys`, which the editor and renderer print as text, is a
+  string or number when present, and a layout's `x`, `y`, `w` and `h` are
+  integers when present. Both the panel write path and definition import call
+  these rules.
 
   `fields` is the query's preview field list, so the builder also checks that
   each named field exists. A definition is validated without running its
@@ -19,9 +22,31 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
     "visual_config" => ~w(trend_mode trend_lookback_days trend_query)
   }
 
+  @layout_keys ~w(x y w h)a
+
   @spec validate_data_binding(term()) :: :ok | {:error, term()}
-  def validate_data_binding(binding) when is_map(binding), do: validate_scalars(binding, "data_binding")
+  def validate_data_binding(binding) when is_map(binding) do
+    with :ok <- validate_scalars(binding, "data_binding") do
+      Enum.find_value(binding, :ok, fn {key, value} ->
+        if String.ends_with?(to_string(key), "_field") and not (is_nil(value) or is_binary(value)),
+          do: {:error, {:invalid_field_reference, "data_binding.#{key}", value}}
+      end)
+    end
+  end
+
   def validate_data_binding(binding), do: {:error, {:invalid_data_binding, binding}}
+
+  @spec validate_layout(term()) :: :ok | {:error, term()}
+  def validate_layout(nil), do: :ok
+
+  def validate_layout(layout) when is_map(layout) do
+    Enum.find_value(@layout_keys, :ok, fn key ->
+      value = column_value(layout, key)
+      if not (is_nil(value) or is_integer(value)), do: {:error, {:non_integer_layout, "layout.#{key}", value}}
+    end)
+  end
+
+  def validate_layout(layout), do: {:error, {:invalid_layout, layout}}
 
   @spec validate_display_config(term(), fields()) :: :ok | {:error, term()}
   def validate_display_config(config, fields) when is_map(config) do

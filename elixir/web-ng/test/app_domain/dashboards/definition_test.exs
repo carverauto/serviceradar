@@ -159,7 +159,7 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
 
       raw = definition(%{"panels" => [panel(%{"layout" => [1, 2]})]})
       assert {:error, message} = Definition.validate(raw, "layout.json", catalog: true)
-      assert message =~ "layout must be a JSON object"
+      assert message =~ "layout is malformed"
     end
   end
 
@@ -362,7 +362,8 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
 
       numeric = definition(%{"panels" => [panel(%{"data_binding" => %{"value_field" => 7}})]})
       assert {:error, message} = Definition.validate(numeric, "c.json", catalog: true)
-      assert message =~ ~s(c.json panel 0: binding "value_field" must be a field name)
+      assert message =~ ~s(c.json panel 0: data_binding is malformed)
+      assert message =~ "data_binding.value_field"
     end
 
     test "a stats query keeps its field check but ignores entries that are not fields" do

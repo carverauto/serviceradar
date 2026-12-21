@@ -113,7 +113,9 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
 
   Options: `catalog: true` accepts any layout the product can store,
   including a missing, empty or partial one and panels that share grid cells
-  or reach past the grid, all of which the renderer fills in or clamps. A
+  or reach past the grid, all of which the renderer fills in or clamps; its
+  `x`, `y`, `w` and `h` must still be integers when present, which the panel
+  editor requires as well (`PanelConfig.validate_layout/1`). A
   catalog transfer carries dashboards as stored and must reproduce their
   layouts exactly; a shipped or uploaded definition file keeps the strict grid
   checks. For the same reason catalog mode does not judge whether a binding's
@@ -264,7 +266,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          :ok <- panel_config(&PanelConfig.validate_visual_config/2, panel["visual_config"], "visual_config", where),
          :ok <- validate_position(Map.get(panel, "position"), where),
          binding = if(is_nil(panel["data_binding"]), do: %{}, else: panel["data_binding"]),
-         :ok <- panel_config(&binding_scalars/2, binding, "data_binding", where),
+         :ok <- panel_config(&binding_shape/2, binding, "data_binding", where),
          :ok <- validate_binding(binding, query, where, catalog?(opts)) do
       validated = %{
         title: title,
@@ -300,17 +302,17 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_layout(panel, where, true) do
-    case Map.get(panel, "layout") do
-      nil -> {:ok, %{}}
-      layout when is_map(layout) -> {:ok, layout}
-      _layout -> {:error, "#{where}: layout must be a JSON object"}
+  defp validate_layout(panel, where, catalog?) do
+    layout = Map.get(panel, "layout")
+
+    case PanelConfig.validate_layout(layout) do
+      {:error, reason} -> {:error, "#{where}: layout is malformed (#{inspect(reason)})"}
+      :ok when catalog? -> {:ok, layout || %{}}
+      :ok -> grid_layout(layout, where)
     end
   end
 
-  defp validate_layout(panel, where, false) do
-    layout = Map.get(panel, "layout")
-
+  defp grid_layout(layout, where) do
     cond do
       not is_map(layout) or layout == %{} ->
         {:error,
@@ -334,7 +336,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp binding_scalars(binding, _fields), do: PanelConfig.validate_data_binding(binding)
+  defp binding_shape(binding, _fields), do: PanelConfig.validate_data_binding(binding)
 
   defp panel_config(_validate, nil, _key, _where), do: :ok
 
@@ -348,34 +350,24 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   defp validate_position(position, _where) when is_nil(position) or (is_integer(position) and position >= 0), do: :ok
   defp validate_position(_position, where), do: {:error, "#{where}: position must be a non-negative integer"}
 
-  defp validate_binding(binding, query, where, catalog?) when is_map(binding) do
-    fields = Enum.filter(binding, fn {key, _field} -> String.ends_with?(to_string(key), "_field") end)
+  defp validate_binding(_binding, _query, _where, true), do: :ok
 
-    case Enum.find(fields, fn {_key, field} -> not (is_nil(field) or is_binary(field)) end) do
-      {key, field} ->
-        {:error, "#{where}: binding #{inspect(key)} must be a field name, not #{inspect(field)}"}
-
-      nil when catalog? ->
+  defp validate_binding(binding, query, where, false) when is_map(binding) do
+    binding
+    |> Enum.filter(fn {key, field} ->
+      String.ends_with?(to_string(key), "_field") and projects_fields?(query) and is_binary(field) and field != ""
+    end)
+    |> Enum.reject(fn {_key, field} -> selects_field?(query, field) end)
+    |> case do
+      [] ->
         :ok
 
-      nil ->
-        fields
-        |> Enum.filter(fn {_key, field} -> projects_fields?(query) and is_binary(field) and field != "" end)
-        |> Enum.reject(fn {_key, field} -> selects_field?(query, field) end)
-        |> case do
-          [] ->
-            :ok
-
-          [{key, field} | _] ->
-            {:error,
-             "#{where}: binding #{inspect(key)} names #{inspect(field)}, which the panel's " <>
-               "query does not select: #{query}"}
-        end
+      [{key, field} | _] ->
+        {:error,
+         "#{where}: binding #{inspect(key)} names #{inspect(field)}, which the panel's " <>
+           "query does not select: #{query}"}
     end
   end
-
-  defp validate_binding(_binding, _query, where, _catalog?),
-    do: {:error, "#{where}: data_binding must be a JSON object"}
 
   defp validate_variables(variables, source) do
     case Enum.find(variables, fn {_name, config} -> not valid_variable?(config) end) do
