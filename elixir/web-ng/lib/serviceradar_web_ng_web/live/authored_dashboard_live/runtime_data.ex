@@ -19,7 +19,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
       variable_values = DashboardVariables.values(variables, current_variable_values)
       results = panel_results(scope, panels, variable_values, variables)
       trends = trend_results(scope, panels, variable_values, variables)
-      access = AccessControls.load(scope, dashboard, access_assigns)
+      can_edit? = scope |> Catalog.editable_ids(:authored, [dashboard]) |> MapSet.member?(dashboard.id)
+      access_assigns = Map.put(access_assigns, :can_edit?, can_edit?)
+      access = scope |> AccessControls.load(dashboard, access_assigns) |> Map.put(:can_edit?, can_edit?)
       clone_targets = clone_targets(scope, dashboard)
 
       {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets, folder_context}

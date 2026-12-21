@@ -30,7 +30,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
      |> assign(:page_title, "Dashboards")
      |> assign(:current_path, @current_path)
      |> assign(:loading?, connected?(socket))
-     |> assign(:request, %{folder_id: nil, search: "", page: 0})
+     |> assign(:request, %{folder_id: nil, search: "", q: nil, filters: [], page: 0})
      |> assign(:view, nil)
      |> assign(:moving, nil)
      |> assign(:system_default_slug, Items.system_default_slug())
@@ -43,11 +43,18 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
   @impl true
   def handle_params(params, _uri, socket) do
     query = Srql.normalize(params["q"])
-    search = String.trim(params["search"] || Items.search_text(query))
+    search = String.trim(params["search"] || "")
+
+    filters =
+      if search == "",
+        do: Items.search_filters(query),
+        else: [text: search]
 
     request = %{
       folder_id: blank_to_nil(params["folder"]),
       search: search,
+      q: if(search == "" and filters != [], do: query),
+      filters: filters,
       page: parse_page(params["page"])
     }
 
@@ -260,8 +267,8 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
     <.folder_list
       :if={@view.folders != []}
       folders={@view.folders}
-      reorder?={@can_create?}
-      can_move?={@can_create?}
+      reorder?={true}
+      can_move?={true}
     />
 
     <.card_section
@@ -274,19 +281,19 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
       id="catalog-reports"
       title="Reports"
       items={Enum.filter(@view.authored, & &1.report?)}
-      can_move?={@can_create?}
+      can_move?={true}
     />
     <.card_section
       id="catalog-dashboards"
       title="Dashboards"
       items={Enum.reject(@view.authored, & &1.report?)}
-      can_move?={@can_create?}
+      can_move?={true}
     />
     <.card_section
       id="catalog-packages"
       title="Dashboard packages"
       items={@view.packages}
-      can_move?={@can_create?}
+      can_move?={true}
     />
 
     <div
@@ -306,7 +313,10 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
   defp search_view(assigns) do
     ~H"""
     <p class="text-sm text-sr-muted">
-      Results for <span class="font-semibold text-sr-ink">{@request.search}</span>
+      Results for
+      <span class="font-semibold text-sr-ink">
+        {if @request.search != "", do: @request.search, else: @request.q}
+      </span>
       <.link patch={~p"/dashboards"} class="ml-2 text-sr-brand">Clear</.link>
     </p>
     <.folder_list :if={@view.folders != []} folders={@view.folders} />
@@ -323,6 +333,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
   end
 
   defp page_params(%{search: search}) when search != "", do: %{search: search}
+  defp page_params(%{q: q}) when is_binary(q), do: %{q: q}
   defp page_params(%{folder_id: nil}), do: %{}
   defp page_params(%{folder_id: folder_id}), do: %{folder: folder_id}
 

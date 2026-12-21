@@ -8,15 +8,13 @@ defmodule ServiceRadar.Dashboards.FolderTree do
   callers decide what the actor may see (normally by reading the returned ids
   back through `Folder` with the actor) before showing anything.
 
-  The tree cannot hold a cycle (the `dashboard_folders_guard_cycle` trigger
-  refuses one); the depth bound only stops a runaway walk if that guarantee were
-  ever broken.
+  The walks are unbounded, so a tree of any depth is read whole; they rely on
+  the tree holding no cycle, which the `dashboard_folders_guard_cycle` trigger
+  refuses.
   """
 
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Repo
-
-  @max_depth 1_000
 
   @type node_row :: %{
           id: String.t(),
@@ -48,7 +46,6 @@ defmodule ServiceRadar.Dashboards.FolderTree do
         SELECT c.start_id, p.id, p.parent_id, p.name, p.slug, p.variables, c.depth + 1
         FROM platform.dashboard_folders p
         JOIN chain c ON p.id = c.parent_id
-        WHERE c.depth < #{@max_depth}
       )
       SELECT start_id, id, parent_id, name, slug, variables, depth
       FROM chain
@@ -94,7 +91,6 @@ defmodule ServiceRadar.Dashboards.FolderTree do
       SELECT c.id, c.parent_id, c.name, c.slug, c.variables, c.position, c.visibility, t.depth + 1
       FROM platform.dashboard_folders c
       JOIN tree t ON c.parent_id = t.id
-      WHERE t.depth < #{@max_depth}
     )
     SELECT id, parent_id, name, slug, variables, position, visibility, depth
     FROM tree

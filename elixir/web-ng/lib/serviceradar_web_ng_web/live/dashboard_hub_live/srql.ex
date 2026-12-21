@@ -2,8 +2,8 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Srql do
   @moduledoc """
   The hub's `in:dashboards` SRQL top bar: its assign and its builder events.
 
-  A submitted query becomes a catalog search (`Items.search_text/1`), so the bar
-  searches the whole catalog rather than the folder on screen.
+  A submitted query becomes a catalog search (`Items.search_filters/1`), so the
+  bar searches the whole catalog rather than the folder on screen.
   """
 
   use ServiceRadarWebNGWeb, :verified_routes

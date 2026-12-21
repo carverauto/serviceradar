@@ -66,7 +66,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Components do
             {map_size(folder.variables)} vars
           </.ui_badge>
           <.ui_icon_button
-            :if={@reorder?}
+            :if={@reorder? and folder.editable?}
             type="button"
             size="sm"
             variant="ghost"
@@ -79,7 +79,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Components do
             <.icon name="hero-arrow-up" class="size-4" />
           </.ui_icon_button>
           <.ui_icon_button
-            :if={@reorder?}
+            :if={@reorder? and folder.editable?}
             type="button"
             size="sm"
             variant="ghost"
@@ -92,7 +92,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Components do
             <.icon name="hero-arrow-down" class="size-4" />
           </.ui_icon_button>
           <.ui_icon_button
-            :if={@can_move?}
+            :if={@can_move? and folder.editable?}
             type="button"
             size="sm"
             variant="ghost"
@@ -160,7 +160,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Components do
             <.icon name="hero-bookmark" class="size-4" />
           </.ui_icon_button>
           <.ui_icon_button
-            :if={@can_move?}
+            :if={@can_move? and @item.editable?}
             type="button"
             size="sm"
             variant="ghost"

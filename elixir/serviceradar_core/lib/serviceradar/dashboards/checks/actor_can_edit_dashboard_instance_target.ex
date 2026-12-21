@@ -45,9 +45,10 @@ defmodule ServiceRadar.Dashboards.Checks.ActorCanEditDashboardInstanceTarget do
 
   defp can_edit?(actor_id, instance) do
     (instance.owner_id && to_string(instance.owner_id) == actor_id) ||
-      Enum.any?(instance.access_grants || [], fn grant ->
-        grant.access in [:edit, "edit"] and SubjectGrant.matches_actor?(grant, actor_id)
-      end) ||
+      (instance.visibility != :private and
+         Enum.any?(instance.access_grants || [], fn grant ->
+           grant.access in [:edit, "edit"] and SubjectGrant.matches_actor?(grant, actor_id)
+         end)) ||
       folder_edit?(actor_id, instance)
   end
 

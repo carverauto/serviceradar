@@ -17,25 +17,25 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData
 
   @impl true
-  def mount(socket), do: {:ok, assign(socket, query: "", choices: [], preview: nil, error: nil)}
+  def mount(socket), do: {:ok, assign(socket, query: "", choices: [], page: 0, more?: false, preview: nil, error: nil)}
 
   @impl true
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
 
   @impl true
   def handle_event("search", %{"q" => query}, socket) do
-    dashboard = %{socket.assigns.dashboard | folder_template: true}
+    if String.trim(query) == "" do
+      {:noreply, assign(socket, query: query, choices: [], page: 0, more?: false)}
+    else
+      result = choices(socket, query, 0)
+      {:noreply, assign(socket, query: query, choices: result.entries, page: 0, more?: result.more?)}
+    end
+  end
 
-    choices =
-      if String.trim(query) == "" do
-        []
-      else
-        socket.assigns.scope
-        |> Catalog.folder_choices(query)
-        |> Enum.filter(&Catalog.template_applies?(dashboard, &1.id))
-      end
-
-    {:noreply, assign(socket, query: query, choices: choices)}
+  def handle_event("more", _params, socket) do
+    page = socket.assigns.page + 1
+    result = choices(socket, socket.assigns.query, page)
+    {:noreply, assign(socket, choices: socket.assigns.choices ++ result.entries, page: page, more?: result.more?)}
   end
 
   def handle_event("preview", %{"folder" => folder_id}, socket) do
@@ -79,6 +79,10 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
           {:noreply, assign(socket, :error, format_error(reason))}
       end
     end
+  end
+
+  defp choices(socket, query, page) do
+    Catalog.folder_choices(socket.assigns.scope, query, page: page, within: socket.assigns.dashboard.folder_id)
   end
 
   defp summarize({:ok, %{row_count: count}}) when is_integer(count), do: "#{count} rows"
@@ -142,6 +146,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
           </.ui_button>
         </li>
       </ul>
+      <.ui_button
+        :if={@more?}
+        type="button"
+        size="xs"
+        variant="ghost"
+        phx-click="more"
+        phx-target={@myself}
+        class="mt-2"
+      >
+        More folders
+      </.ui_button>
 
       <div :if={@preview} id="folder-template-preview" class="mt-3 space-y-2 text-sm">
         <p class="text-xs text-slate-400">

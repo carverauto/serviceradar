@@ -448,7 +448,8 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
 
     calculate :resolved_folder_variables, :map, ResolvedFolderVariables do
       description """
-      Variable values inherited from the folder chain, nearer folders winning.
+      Variable values inherited from the folder chain the actor may list,
+      nearer folders winning.
       `at_folder_id` resolves a folder template at the folder it is opened in;
       callers must check that folder is visible and below the template first.
       """

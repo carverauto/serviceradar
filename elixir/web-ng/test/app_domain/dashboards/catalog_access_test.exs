@@ -51,12 +51,12 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
     east_dashboard = authored_in!(ctx.owner_scope, ctx.east, "East wall #{ctx.tag}", :shared)
 
     {:ok, root} = Catalog.level(ctx.member_scope, nil)
-    root_ids = Enum.map(root.folders, & &1.id)
+    root_ids = Enum.map(root.folders.entries, & &1.id)
     assert ctx.west.id in root_ids
     refute ctx.east.id in root_ids
 
     {:ok, west} = Catalog.level(ctx.member_scope, ctx.west.id)
-    assert Enum.map(west.folders, & &1.id) == [ctx.site.id]
+    assert Enum.map(west.folders.entries, & &1.id) == [ctx.site.id]
 
     {:ok, site} = Catalog.level(ctx.member_scope, ctx.site.id)
     assert Enum.map(site.authored.entries, & &1.id) == [shared.id]
@@ -83,7 +83,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
     assert site.authored.entries == []
     assert site.packages.entries == []
 
-    search = Catalog.search(ctx.member_scope, "#{ctx.tag}")
+    search = Catalog.search(ctx.member_scope, text: ctx.tag)
     refute private.id in Enum.map(search.authored.entries, & &1.id)
     refute instance.id in Enum.map(search.packages.entries, & &1.id)
 
@@ -125,7 +125,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
     :ok = Folders.revoke(ctx.owner_scope, ctx.grant.id)
 
     {:ok, root} = Catalog.level(ctx.member_scope, nil)
-    refute ctx.west.id in Enum.map(root.folders, & &1.id)
+    refute ctx.west.id in Enum.map(root.folders.entries, & &1.id)
     assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
   end
 

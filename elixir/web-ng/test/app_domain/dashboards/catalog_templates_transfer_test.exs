@@ -53,7 +53,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
         variables: %{"site" => %{"default" => "ANY"}}
       )
 
-    assert template.id in Enum.map(Catalog.templates_at(ctx.scope, ctx.t2.id), & &1.id)
+    assert template.id in Enum.map(Catalog.templates_at(ctx.scope, ctx.t2.id).entries, & &1.id)
 
     {at_t2, context} = Catalog.with_folder_variables(ctx.scope, template, ctx.t2.id)
     assert context.template_at?
@@ -73,7 +73,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
       assert render(resolved) =~ ~s(terminal:"T1")
     end
 
-    refute sibling_template.id in Enum.map(Catalog.templates_at(ctx.scope, ctx.t2.id), & &1.id)
+    refute sibling_template.id in Enum.map(Catalog.templates_at(ctx.scope, ctx.t2.id).entries, & &1.id)
   end
 
   test "export leaves out another user's private dashboard", ctx do
@@ -105,6 +105,37 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
              Transfer.import(ctx.scope, parent.id, document)
 
     assert length(FolderTree.subtree(parent.id)) == length(tree)
+  end
+
+  test "import keeps an existing dashboard with the slug, even one without panels", ctx do
+    {:ok, parent} = Folders.create(ctx.scope, nil, %{"name" => "Keep #{ctx.tag}"})
+    empty = authored!(ctx.scope, "Empty #{ctx.tag}", folder_id: ctx.t1.id, slug: "gate-wall-#{ctx.tag}")
+
+    assert {:ok, %{dashboards_created: 0, dashboards_kept: 1}} =
+             Transfer.import(ctx.scope, parent.id, Jason.encode!(catalog_document(ctx.tag)))
+
+    {:ok, kept} = Dashboards.get_authored_dashboard(ctx.scope, empty.id, load: [:panels])
+    assert kept.panels == []
+    assert kept.folder_id == ctx.t1.id
+    refute kept.folder_template
+  end
+
+  test "import refuses a malformed document before writing anything", ctx do
+    {:ok, parent} = Folders.create(ctx.scope, nil, %{"name" => "Refuse #{ctx.tag}"})
+
+    for {bad, field} <- [
+          {%{"visibility" => "secret"}, "folders[1].visibility"},
+          {%{"variables" => %{"site" => %{"nested" => true}}}, "folders[1].variables"},
+          {%{"folders" => %{"slug" => "x", "name" => "X"}}, "folders[1].folders"},
+          {%{"name" => String.duplicate("n", 201)}, "folders[1]: name"}
+        ] do
+      document = catalog_document(ctx.tag)
+      document = update_in(document, ["folders"], fn [first, second] -> [first, Map.merge(second, bad)] end)
+
+      assert {:error, message} = Transfer.import(ctx.scope, parent.id, Jason.encode!(document))
+      assert message =~ field
+      assert [_parent_only] = FolderTree.subtree(parent.id)
+    end
   end
 
   defp render(dashboard) do

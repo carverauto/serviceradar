@@ -12,10 +12,11 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   scope, so resource policies decide what is returned.
   """
 
-  import Ash.Expr, only: [ref: 1]
+  import Ash.Expr, only: [expr: 1, ref: 1]
 
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadar.Dashboards.Checks.FolderGrant
+  alias ServiceRadar.Dashboards.Checks.SubjectGrant
   alias ServiceRadar.Dashboards.DashboardInstance
   alias ServiceRadar.Dashboards.Folder
   alias ServiceRadar.Dashboards.FolderTree
@@ -25,6 +26,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
 
   @page_size 50
   @folder_page_size 200
+  @choice_page_size 25
   @live_statuses [:draft, :active]
 
   @type page :: %{entries: list(), page: non_neg_integer(), more?: boolean()}
@@ -34,7 +36,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   @doc """
   Loads one catalog level. `folder_id` nil is the root.
 
-  Options: `:page` (dashboards and packages page, default 0).
+  Options: `:page` (the page of every collection at the level, default 0).
   Returns `{:error, :not_found}` for a folder the viewer may not list.
   """
   @spec level(term(), String.t() | nil, keyword()) :: {:ok, map()} | {:error, term()}
@@ -46,10 +48,10 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
        %{
          folder: folder,
          breadcrumbs: breadcrumbs(scope, folder),
-         folders: child_folders(scope, folder_id),
+         folders: child_folders(scope, folder_id, page),
          authored: authored_page(scope, folder_id, page),
          packages: packages_page(scope, folder_id, page),
-         templates: templates_at(scope, folder_id)
+         templates: templates_at(scope, folder_id, page)
        }}
     end
   end
@@ -101,14 +103,13 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   end
 
   @doc "Child folders of `folder_id`, or the viewer's root-level folders."
-  @spec child_folders(term(), String.t() | nil) :: [Folder.t()]
-  def child_folders(scope, folder_id) do
+  @spec child_folders(term(), String.t() | nil, non_neg_integer()) :: page()
+  def child_folders(scope, folder_id, page) do
     Folder
     |> Ash.Query.for_read(:read)
     |> placed_in(:parent_id, folder_id, scope)
-    |> Ash.Query.sort(position: :asc, name: :asc)
-    |> Ash.Query.limit(@folder_page_size)
-    |> read(scope)
+    |> Ash.Query.sort(position: :asc, name: :asc, id: :asc)
+    |> paged(page, scope, @folder_page_size)
   end
 
   @doc "Authored dashboards filed directly in `folder_id` (nil: the root)."
@@ -138,19 +139,19 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   strict ancestor of the folder, that the viewer may open. A template filed in
   the folder itself is listed there as an ordinary dashboard.
   """
-  @spec templates_at(term(), String.t() | nil) :: [AuthoredDashboard.t()]
-  def templates_at(_scope, nil), do: []
+  @spec templates_at(term(), String.t() | nil, non_neg_integer()) :: page()
+  def templates_at(scope, folder_id, page \\ 0)
+  def templates_at(_scope, nil, page), do: %{entries: [], page: max(page, 0), more?: false}
 
-  def templates_at(scope, folder_id) do
+  def templates_at(scope, folder_id, page) do
     ancestors = folder_id |> FolderTree.ancestor_ids() |> Enum.drop(1)
 
     AuthoredDashboard
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(folder_template == true and status in ^@live_statuses)
     |> Ash.Query.filter(is_nil(folder_id) or folder_id in ^ancestors)
-    |> Ash.Query.sort(title: :asc)
-    |> Ash.Query.limit(@folder_page_size)
-    |> read(scope)
+    |> Ash.Query.sort(title: :asc, id: :asc)
+    |> paged(page, scope)
   end
 
   @doc """
@@ -206,15 +207,18 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   @doc """
   Searches folders, authored dashboards and package instances the viewer can
   see, paged, each result carrying its visible folder path.
-  """
-  @spec search(term(), String.t(), non_neg_integer()) :: map()
-  def search(scope, text, page \\ 0) do
-    pattern = "%" <> escape_like(String.trim(text)) <> "%"
 
+  `filters` is a list of `{field, value}` constraints that must all hold, each
+  a case-insensitive substring match: `:title`, `:description`, `:slug`,
+  `:type` (`folder`, `authored` or `package`), `:status`, or `:text` (any of
+  those). A kind that has no such field matches nothing for that constraint.
+  """
+  @spec search(term(), [{atom(), String.t()}], non_neg_integer()) :: map()
+  def search(scope, filters, page \\ 0) do
     folders =
       Folder
       |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(ilike(name, ^pattern) or ilike(slug, ^pattern))
+      |> Ash.Query.filter(^all_of(filters, &folder_match/2))
       |> Ash.Query.sort(name: :asc, id: :asc)
       |> paged(page, scope)
 
@@ -222,7 +226,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
       AuthoredDashboard
       |> Ash.Query.for_read(:read)
       |> Ash.Query.filter(status in ^@live_statuses)
-      |> Ash.Query.filter(ilike(title, ^pattern) or ilike(description, ^pattern) or ilike(slug, ^pattern))
+      |> Ash.Query.filter(^all_of(filters, &authored_match/2))
       |> Ash.Query.sort(title: :asc, id: :asc)
       |> paged(page, scope)
 
@@ -230,7 +234,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
       DashboardInstance
       |> Ash.Query.for_read(:enabled)
       |> Ash.Query.load(:dashboard_package)
-      |> Ash.Query.filter(ilike(name, ^pattern) or ilike(route_slug, ^pattern))
+      |> Ash.Query.filter(^all_of(filters, &package_match/2))
       |> Ash.Query.sort(name: :asc, id: :asc)
       |> paged(page, scope)
 
@@ -247,21 +251,143 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     }
   end
 
-  @doc "Folders matching `text` for the move picker, with their paths."
-  @spec folder_choices(term(), String.t()) :: [%{id: String.t(), name: String.t(), path: [map()]}]
-  def folder_choices(scope, text) do
+  defp all_of(filters, match) do
+    Enum.reduce(filters, expr(true), fn {field, value}, acc ->
+      text = value |> to_string() |> String.trim() |> String.downcase()
+      condition = match.(field, {"%" <> escape_like(text) <> "%", text})
+      expr(^acc and ^condition)
+    end)
+  end
+
+  defp folder_match(:title, {pattern, _text}), do: expr(ilike(name, ^pattern))
+  defp folder_match(:slug, {pattern, _text}), do: expr(ilike(slug, ^pattern))
+  defp folder_match(:type, {_pattern, text}), do: literal("folder", text)
+
+  defp folder_match(:text, {pattern, text}) do
+    expr(ilike(name, ^pattern) or ilike(slug, ^pattern) or ^literal("folder", text))
+  end
+
+  defp folder_match(_field, _value), do: expr(false)
+
+  defp authored_match(:title, {pattern, _text}), do: expr(ilike(title, ^pattern))
+  defp authored_match(:description, {pattern, _text}), do: expr(ilike(description, ^pattern))
+  defp authored_match(:slug, {pattern, _text}), do: expr(ilike(slug, ^pattern))
+  defp authored_match(:type, {_pattern, text}), do: literal("authored", text)
+
+  defp authored_match(:status, {_pattern, text}) do
+    statuses = Enum.filter(@live_statuses, &String.contains?(Atom.to_string(&1), text))
+    expr(status in ^statuses)
+  end
+
+  defp authored_match(:text, {pattern, text} = value) do
+    expr(
+      ilike(title, ^pattern) or ilike(description, ^pattern) or ilike(slug, ^pattern) or
+        ^authored_match(:status, value) or ^literal("authored", text)
+    )
+  end
+
+  defp authored_match(_field, _value), do: expr(false)
+
+  defp package_match(:title, {pattern, _text}) do
+    expr(ilike(name, ^pattern) or ilike(dashboard_package.name, ^pattern))
+  end
+
+  defp package_match(:description, {pattern, _text}), do: expr(ilike(dashboard_package.description, ^pattern))
+  defp package_match(:slug, {pattern, _text}), do: expr(ilike(route_slug, ^pattern))
+  defp package_match(:type, {_pattern, text}), do: literal("package", text)
+  defp package_match(:status, {_pattern, text}), do: literal("active", text)
+
+  defp package_match(:text, {pattern, text}) do
+    expr(
+      ilike(name, ^pattern) or ilike(route_slug, ^pattern) or ilike(dashboard_package.name, ^pattern) or
+        ilike(dashboard_package.description, ^pattern) or ^literal("active", text) or ^literal("package", text)
+    )
+  end
+
+  defp package_match(_field, _value), do: expr(false)
+
+  defp literal(word, text), do: expr(^String.contains?(word, text))
+
+  @doc """
+  Folders matching `text` for a destination picker, with their paths, paged.
+
+  Options: `:page`; `:within`, a folder whose subtree (itself included) bounds
+  the choices; `:outside`, a folder whose subtree (itself included) is left
+  out. Both apply before paging, so every match is reachable.
+  """
+  @spec folder_choices(term(), String.t(), keyword()) :: page()
+  def folder_choices(scope, text, opts) do
     pattern = "%" <> escape_like(String.trim(text || "")) <> "%"
 
-    folders =
+    result =
       Folder
       |> Ash.Query.for_read(:read)
       |> Ash.Query.filter(ilike(name, ^pattern))
+      |> within_subtree(Keyword.get(opts, :within))
+      |> outside_subtree(Keyword.get(opts, :outside))
       |> Ash.Query.sort(name: :asc, id: :asc)
-      |> Ash.Query.limit(25)
-      |> read(scope)
+      |> paged(Keyword.get(opts, :page, 0), scope, @choice_page_size)
 
-    paths = paths(scope, Enum.map(folders, & &1.id))
-    Enum.map(folders, &%{id: &1.id, name: &1.name, path: Map.get(paths, &1.id, [])})
+    paths = paths(scope, Enum.map(result.entries, & &1.id))
+    %{result | entries: Enum.map(result.entries, &%{id: &1.id, name: &1.name, path: Map.get(paths, &1.id, [])})}
+  end
+
+  defp within_subtree(query, nil), do: query
+
+  defp within_subtree(query, folder_id) do
+    ids = folder_id |> FolderTree.subtree() |> Enum.map(& &1.id)
+    Ash.Query.filter(query, id in ^ids)
+  end
+
+  defp outside_subtree(query, nil), do: query
+
+  defp outside_subtree(query, folder_id) do
+    ids = folder_id |> FolderTree.subtree() |> Enum.map(& &1.id)
+    Ash.Query.filter(query, id not in ^ids)
+  end
+
+  @doc """
+  Ids among `records` (all of one kind) the viewer may edit, and so move or
+  reorder: the global permission, ownership, or an edit grant of their own or
+  inherited from a folder, as the resource update policies decide.
+  """
+  @spec editable_ids(term(), :folder | :authored | :package, [struct()]) :: MapSet.t()
+  def editable_ids(_scope, _kind, []), do: MapSet.new()
+
+  def editable_ids(scope, kind, records) do
+    ids = Enum.map(records, & &1.id)
+
+    case {Enum.any?(edit_permissions(kind), &holds?(scope, &1)), actor_id(scope)} do
+      {true, _actor_id} ->
+        MapSet.new(ids)
+
+      {false, nil} ->
+        MapSet.new()
+
+      {false, actor_id} ->
+        kind
+        |> edit_query(actor_id)
+        |> Ash.Query.filter(id in ^ids)
+        |> Ash.Query.select([:id])
+        |> read(scope)
+        |> MapSet.new(& &1.id)
+    end
+  end
+
+  defp edit_permissions(:folder), do: ["analytics.dashboards.edit"]
+  defp edit_permissions(:authored), do: ["analytics.dashboards.edit"]
+  defp edit_permissions(:package), do: ["dashboards.packages.share", "dashboards.packages.enable"]
+
+  defp edit_query(:folder, actor_id) do
+    Folder |> Ash.Query.for_read(:read) |> Ash.Query.filter(^FolderGrant.folder_editable(actor_id))
+  end
+
+  defp edit_query(:authored, actor_id) do
+    AuthoredDashboard |> Ash.Query.for_read(:read) |> Ash.Query.filter(^SubjectGrant.authored_edit(actor_id))
+  end
+
+  defp edit_query(:package, actor_id) do
+    DashboardInstance |> Ash.Query.for_read(:read) |> Ash.Query.filter(^SubjectGrant.instance_edit(actor_id))
   end
 
   @doc "Whether the viewer may list every folder (administrative bypass)."
@@ -300,16 +426,16 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     |> MapSet.new(& &1.id)
   end
 
-  defp paged(query, page, scope) do
+  defp paged(query, page, scope, size \\ @page_size) do
     page = max(page, 0)
 
     entries =
       query
-      |> Ash.Query.offset(page * @page_size)
-      |> Ash.Query.limit(@page_size + 1)
+      |> Ash.Query.offset(page * size)
+      |> Ash.Query.limit(size + 1)
       |> read(scope)
 
-    %{entries: Enum.take(entries, @page_size), page: page, more?: length(entries) > @page_size}
+    %{entries: Enum.take(entries, size), page: page, more?: length(entries) > size}
   end
 
   defp read(query, scope) do

@@ -225,19 +225,16 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
   interrupted creation), or `:kept` (a dashboard with that slug already exists
   and was left exactly as found). `provenance` holds the resource's source
   attributes and is written only when the dashboard is created, so re-importing
-  never rewrites where an existing dashboard came from either. `overrides`
-  replaces creation attributes the definition format does not carry (the
-  catalog import files dashboards into folders as `:shared`); like provenance,
-  it never touches an existing dashboard.
+  never rewrites where an existing dashboard came from either.
 
   The existing-slug lookup runs as the system actor. A dashboard the importing
   operator cannot see still owns its slug, and must be kept rather than raced by
   a create that the unique index would refuse. Writes use `ash_opts`, so the
   resource policies decide whether the importer may create at all.
   """
-  @spec ensure_definition(map(), map(), keyword(), map()) ::
+  @spec ensure_definition(map(), map(), keyword()) ::
           {:ok, AuthoredDashboard.t(), :created | :completed | :kept} | {:error, term()}
-  def ensure_definition(spec, provenance, ash_opts, overrides \\ %{}) do
+  def ensure_definition(spec, provenance, ash_opts) do
     case existing_dashboard(spec.slug) do
       {:ok, dashboard} ->
         case definition_action(dashboard) do
@@ -246,14 +243,37 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
         end
 
       {:error, :not_found} ->
-        case create_dashboard(ash_opts, spec, provenance, overrides, 0) do
-          {:ok, dashboard} -> {:ok, dashboard, :created}
-          {:error, :slug_taken} -> keep_concurrent_winner(spec.slug)
-          {:error, reason} -> {:error, reason}
-        end
+        create_new(ash_opts, spec, provenance, %{})
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @doc """
+  Creates a validated definition only when its slug is free.
+
+  Unlike `ensure_definition/3`, any existing dashboard with the slug is kept
+  exactly as found, including one without panels: the catalog import is
+  create-only and never completes or refiles a dashboard it did not create.
+  `overrides` replaces creation attributes the definition format does not carry
+  (the catalog import files dashboards into folders as `:shared`).
+  """
+  @spec create_definition(map(), map(), keyword(), map()) ::
+          {:ok, AuthoredDashboard.t(), :created | :kept} | {:error, term()}
+  def create_definition(spec, provenance, ash_opts, overrides) do
+    case existing_dashboard(spec.slug) do
+      {:ok, dashboard} -> {:ok, dashboard, :kept}
+      {:error, :not_found} -> create_new(ash_opts, spec, provenance, overrides)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp create_new(ash_opts, spec, provenance, overrides) do
+    case create_dashboard(ash_opts, spec, provenance, overrides, 0) do
+      {:ok, dashboard} -> {:ok, dashboard, :created}
+      {:error, :slug_taken} -> keep_concurrent_winner(spec.slug)
+      {:error, reason} -> {:error, reason}
     end
   end
 

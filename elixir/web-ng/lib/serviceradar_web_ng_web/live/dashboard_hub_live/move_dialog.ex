@@ -2,9 +2,11 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog do
   @moduledoc """
   Files a folder, authored dashboard or package instance into another folder.
 
-  The destination is found by name search (`Catalog.folder_choices/2`, at most
-  25 matches with their paths) rather than a tree, so the picker works the same
-  for ten folders or ten thousand. Moving never changes a dashboard's route.
+  The destination is found by name search (`Catalog.folder_choices/3`, a page
+  of matches with their paths, more on request) rather than a tree, so the
+  picker works the same for ten folders or ten thousand. A folder being moved
+  never offers itself or anything below it. Moving never changes a dashboard's
+  route.
   """
   use ServiceRadarWebNGWeb, :live_component
 
@@ -12,19 +14,25 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog do
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
 
   @impl true
-  def mount(socket), do: {:ok, assign(socket, choices: [], query: "", error: nil)}
+  def mount(socket), do: {:ok, assign(socket, choices: [], page: 0, more?: false, query: "", error: nil)}
 
   @impl true
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
 
   @impl true
   def handle_event("search", %{"q" => query}, socket) do
-    choices =
-      if String.trim(query) == "",
-        do: [],
-        else: Catalog.folder_choices(socket.assigns.scope, query)
+    if String.trim(query) == "" do
+      {:noreply, assign(socket, choices: [], page: 0, more?: false, query: query)}
+    else
+      result = choices(socket, query, 0)
+      {:noreply, assign(socket, choices: result.entries, page: 0, more?: result.more?, query: query)}
+    end
+  end
 
-    {:noreply, assign(socket, choices: reject_self(choices, socket.assigns.item), query: query)}
+  def handle_event("more", _params, socket) do
+    page = socket.assigns.page + 1
+    result = choices(socket, socket.assigns.query, page)
+    {:noreply, assign(socket, choices: socket.assigns.choices ++ result.entries, page: page, more?: result.more?)}
   end
 
   def handle_event("move", %{"to" => target}, socket) do
@@ -50,8 +58,12 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog do
   defp kind("authored"), do: :authored
   defp kind("package"), do: :package
 
-  defp reject_self(choices, %{type: "folder", id: id}), do: Enum.reject(choices, &(&1.id == id))
-  defp reject_self(choices, _item), do: choices
+  defp choices(socket, query, page) do
+    Catalog.folder_choices(socket.assigns.scope, query, page: page, outside: moving_folder(socket.assigns.item))
+  end
+
+  defp moving_folder(%{type: "folder", id: id}), do: id
+  defp moving_folder(_item), do: nil
 
   defp format_error(%Ash.Error.Forbidden{}), do: "Not authorized to move it there"
   defp format_error(%{__exception__: true} = error), do: Exception.message(error)
@@ -109,6 +121,17 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog do
           </.ui_button>
         </li>
       </ul>
+      <.ui_button
+        :if={@more?}
+        type="button"
+        size="xs"
+        variant="ghost"
+        phx-click="more"
+        phx-target={@myself}
+        class="mt-2"
+      >
+        More folders
+      </.ui_button>
     </section>
     """
   end

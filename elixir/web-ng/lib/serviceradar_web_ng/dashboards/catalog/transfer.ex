@@ -41,6 +41,8 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   @version 1
   @max_bytes 8 * 1024 * 1024
   @slug_pattern ~r/^[a-z0-9]+(?:-[a-z0-9]+)*$/
+  @max_name_length 200
+  @max_slug_length 120
 
   def max_bytes, do: @max_bytes
 
@@ -179,17 +181,22 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   end
 
   defp validate_folder(%{"name" => name, "slug" => slug} = folder, path) when is_binary(name) and is_binary(slug) do
-    with :ok <- check(String.trim(name) != "", "#{path}: name must not be empty"),
+    name = String.trim(name)
+
+    with :ok <- check(name != "", "#{path}: name must not be empty"),
+         :ok <- check(String.length(name) <= @max_name_length, "#{path}: name is longer than #{@max_name_length}"),
          :ok <- check(Regex.match?(@slug_pattern, slug), "#{path}: invalid slug #{inspect(slug)}"),
-         :ok <- check(is_map(Map.get(folder, "variables", %{})), "#{path}: variables must be an object"),
+         :ok <- check(byte_size(slug) <= @max_slug_length, "#{path}: slug is longer than #{@max_slug_length}"),
+         {:ok, visibility} <- validate_visibility(Map.get(folder, "visibility", "shared"), path),
+         {:ok, variables} <- validate_variables(Map.get(folder, "variables", %{}), path),
          {:ok, dashboards} <- validate_dashboards(Map.get(folder, "dashboards", []), "#{path}.dashboards"),
-         {:ok, children} <- validate_folders(List.wrap(Map.get(folder, "folders", [])), "#{path}.folders") do
+         {:ok, children} <- validate_child_folders(Map.get(folder, "folders", []), "#{path}.folders") do
       {:ok,
        %{
-         name: String.trim(name),
+         name: name,
          slug: slug,
-         visibility: Map.get(folder, "visibility", "shared"),
-         variables: FolderVariables.normalize(Map.get(folder, "variables", %{})),
+         visibility: visibility,
+         variables: variables,
          dashboards: dashboards,
          folders: children
        }}
@@ -198,12 +205,34 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
 
   defp validate_folder(_folder, path), do: {:error, "#{path}: a folder needs a \"name\" and a \"slug\""}
 
+  defp validate_child_folders(folders, path) when is_list(folders), do: validate_folders(folders, path)
+  defp validate_child_folders(_folders, path), do: {:error, "#{path}: must be a list"}
+
+  defp validate_visibility(visibility, _path) when visibility in ~w(private shared public),
+    do: {:ok, String.to_existing_atom(visibility)}
+
+  defp validate_visibility(visibility, path),
+    do: {:error, "#{path}.visibility: #{inspect(visibility)} is not private, shared or public"}
+
+  defp validate_variables(variables, path) when is_map(variables) do
+    case Enum.find(variables, fn {name, value} -> FolderVariables.normalize(%{name => value}) == %{} end) do
+      nil -> {:ok, FolderVariables.normalize(variables)}
+      {name, _value} -> {:error, "#{path}.variables: #{inspect(name)} needs a valid name and a scalar value"}
+    end
+  end
+
+  defp validate_variables(_variables, path), do: {:error, "#{path}: variables must be an object"}
+
   defp validate_dashboards(dashboards, path) when is_list(dashboards) do
     dashboards
     |> Enum.with_index()
     |> Enum.reduce_while({:ok, []}, fn {raw, index}, {:ok, acc} ->
-      case Definition.validate(raw, "#{path}[#{index}]") do
-        {:ok, spec} -> {:cont, {:ok, [{spec, Map.get(raw, "folder_template") == true} | acc]}}
+      item_path = "#{path}[#{index}]"
+
+      with {:ok, spec} <- Definition.validate(raw, item_path),
+           {:ok, template?} <- validate_template_flag(Map.get(raw, "folder_template", false), item_path) do
+        {:cont, {:ok, [{spec, template?} | acc]}}
+      else
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
@@ -214,6 +243,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   end
 
   defp validate_dashboards(_dashboards, path), do: {:error, "#{path}: must be a list"}
+
+  defp validate_template_flag(flag, _path) when is_boolean(flag), do: {:ok, flag}
+  defp validate_template_flag(_flag, path), do: {:error, "#{path}.folder_template: must be true or false"}
 
   defp check_unique_slugs(folders, path) do
     duplicates = folders |> Enum.frequencies_by(& &1.slug) |> Enum.filter(fn {_slug, n} -> n > 1 end)
@@ -267,9 +299,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
     Enum.reduce_while(dashboards, {:ok, counts}, fn {spec, template?}, {:ok, counts} ->
       overrides = %{folder_id: folder_id, folder_template: template?, visibility: :shared}
 
-      case SystemReports.ensure_definition(spec, %{source_type: :upload}, [scope: scope], overrides) do
+      case SystemReports.create_definition(spec, %{source_type: :upload}, [scope: scope], overrides) do
         {:ok, _dashboard, :kept} -> {:cont, {:ok, Map.update!(counts, :dashboards_kept, &(&1 + 1))}}
-        {:ok, _dashboard, _created} -> {:cont, {:ok, Map.update!(counts, :dashboards_created, &(&1 + 1))}}
+        {:ok, _dashboard, :created} -> {:cont, {:ok, Map.update!(counts, :dashboards_created, &(&1 + 1))}}
         {:error, reason} -> {:halt, {:error, {spec.slug, reason}}}
       end
     end)

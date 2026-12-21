@@ -24,19 +24,30 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
 
   @doc "Loads a catalog level or search results for the hub."
   @spec load(term(), map()) :: {:ok, map()} | {:error, :not_found}
-  def load(scope, %{search: search, page: page}) when is_binary(search) and search != "" do
+  def load(scope, %{filters: [_ | _] = filters, page: page}) do
     context = preference_context(scope)
-    result = Catalog.search(scope, search, page)
+    result = Catalog.search(scope, filters, page)
+    editable = editable(scope, result.folders.entries, result.authored.entries, result.packages.entries)
 
     {:ok,
      %{
        mode: :search,
        search: result,
-       folders: Enum.map(result.folders.entries, &folder_item(&1, Map.get(result.paths, &1.parent_id, []))),
+       folders:
+         Enum.map(
+           result.folders.entries,
+           &folder_item(&1, editable, Map.get(result.paths, &1.parent_id, []))
+         ),
        authored:
-         Enum.map(result.authored.entries, &authored_item(&1, context, path: Map.get(result.paths, &1.folder_id, []))),
+         Enum.map(
+           result.authored.entries,
+           &authored_item(&1, context, editable: editable, path: Map.get(result.paths, &1.folder_id, []))
+         ),
        packages:
-         Enum.map(result.packages.entries, &package_item(&1, context, path: Map.get(result.paths, &1.folder_id, []))),
+         Enum.map(
+           result.packages.entries,
+           &package_item(&1, context, editable: editable, path: Map.get(result.paths, &1.folder_id, []))
+         ),
        more?: result.more?
      }}
   end
@@ -45,17 +56,18 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
     with {:ok, level} <- Catalog.level(scope, folder_id, page: page) do
       context = preference_context(scope)
       root? = is_nil(folder_id)
+      editable = editable(scope, level.folders.entries, level.authored.entries, level.packages.entries)
 
       {:ok,
        %{
          mode: :level,
          folder: level.folder,
          breadcrumbs: level.breadcrumbs,
-         folders: Enum.map(level.folders, &folder_item(&1, [])),
-         authored: Enum.map(level.authored.entries, &authored_item(&1, context)),
-         packages: Enum.map(level.packages.entries, &package_item(&1, context)),
-         templates: Enum.map(level.templates, &authored_item(&1, context, at_folder: folder_id)),
-         more?: level.authored.more? or level.packages.more?,
+         folders: Enum.map(level.folders.entries, &folder_item(&1, editable, [])),
+         authored: Enum.map(level.authored.entries, &authored_item(&1, context, editable: editable)),
+         packages: Enum.map(level.packages.entries, &package_item(&1, context, editable: editable)),
+         templates: Enum.map(level.templates.entries, &authored_item(&1, context, at_folder: folder_id)),
+         more?: level.folders.more? or level.authored.more? or level.packages.more? or level.templates.more?,
          favorites: if(root?, do: favorites(scope, context), else: []),
          default_item: if(root?, do: default_item(scope, context)),
          system_default_missing?: root? and system_default_missing?(scope)
@@ -63,27 +75,49 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
     end
   end
 
-  @doc "Whether an `in:dashboards` SRQL query names anything to search for."
-  @spec search_text(String.t() | nil) :: String.t()
-  def search_text(query) when is_binary(query) do
+  @doc """
+  The catalog search constraints an `in:dashboards` SRQL query names: one
+  `{field, value}` per `title:`, `description:`, `slug:`, `type:` or `status:`
+  token, and `{:text, value}` for a bare word. Control tokens are ignored.
+  """
+  @spec search_filters(String.t() | nil) :: [{atom(), String.t()}]
+  def search_filters(query) when is_binary(query) do
     query
     |> String.split(~r/\s+/, trim: true)
     |> Enum.reject(&control_token?/1)
-    |> Enum.map(fn token ->
-      case String.split(token, ":", parts: 2) do
-        [_field, value] -> value
-        [value] -> value
-      end
-    end)
-    |> Enum.map_join(" ", &(&1 |> String.trim("\"") |> String.trim("'") |> String.trim("%")))
-    |> String.trim()
+    |> Enum.flat_map(&search_filter/1)
   end
 
-  def search_text(_query), do: ""
+  def search_filters(_query), do: []
 
   defp control_token?(token) do
-    Enum.any?(~w(in: limit: sort: time: stats: rollup_stats: group_by: type: status:), &String.starts_with?(token, &1))
+    Enum.any?(~w(in: limit: sort: time: stats: rollup_stats: group_by:), &String.starts_with?(token, &1))
   end
+
+  defp search_filter("title:" <> value), do: clean_filter(:title, value)
+  defp search_filter("description:" <> value), do: clean_filter(:description, value)
+  defp search_filter("slug:" <> value), do: clean_filter(:slug, value)
+  defp search_filter("type:" <> value), do: clean_filter(:type, value)
+  defp search_filter("status:" <> value), do: clean_filter(:status, value)
+  defp search_filter(value), do: clean_filter(:text, value)
+
+  defp clean_filter(field, value) do
+    case value |> String.trim("\"") |> String.trim("'") |> String.trim("%") |> String.trim() do
+      "" -> []
+      cleaned -> [{field, cleaned}]
+    end
+  end
+
+  defp editable(scope, folders, authored, packages) do
+    %{
+      folder: Catalog.editable_ids(scope, :folder, folders),
+      authored: Catalog.editable_ids(scope, :authored, authored),
+      package: Catalog.editable_ids(scope, :package, packages)
+    }
+  end
+
+  defp editable?(nil, _kind, _id), do: false
+  defp editable?(editable, kind, id), do: MapSet.member?(Map.fetch!(editable, kind), id)
 
   defp preference_context(scope) do
     preferences =
@@ -171,10 +205,11 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
     end
   end
 
-  defp folder_item(folder, path) do
+  defp folder_item(folder, editable, path) do
     %{
       type: "folder",
       id: folder.id,
+      editable?: editable?(editable, :folder, folder.id),
       title: folder.name,
       visibility: folder.visibility,
       variables: folder.variables || %{},
@@ -197,6 +232,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
       kind_label: authored_kind(dashboard),
       report?: system_report?(dashboard),
       template?: dashboard.folder_template,
+      editable?: editable?(Keyword.get(opts, :editable), :authored, dashboard.id),
       favorite?: favorite?(preference),
       default?: context.default_target == {:authored, to_string(dashboard.id)},
       path: Keyword.get(opts, :path, [])
@@ -217,6 +253,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
       kind_label: "Package",
       report?: false,
       template?: false,
+      editable?: editable?(Keyword.get(opts, :editable), :package, instance.id),
       favorite?: favorite?(preference),
       default?: context.default_target == {:package, instance.route_slug} or instance.is_default,
       path: Keyword.get(opts, :path, [])

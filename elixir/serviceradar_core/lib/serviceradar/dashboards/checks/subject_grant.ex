@@ -100,13 +100,14 @@ defmodule ServiceRadar.Dashboards.Checks.SubjectGrant do
     own =
       expr(
         dashboard_instance.owner_id == ^actor_id or
-          exists(
-            dashboard_instance.access_grants,
-            access == :edit and
-              ((subject_type == :user and subject_user_id == ^actor_id) or
-                 (subject_type == :group and
-                    exists(subject_group.memberships, user_id == ^actor_id)))
-          )
+          (dashboard_instance.visibility != :private and
+             exists(
+               dashboard_instance.access_grants,
+               access == :edit and
+                 ((subject_type == :user and subject_user_id == ^actor_id) or
+                    (subject_type == :group and
+                       exists(subject_group.memberships, user_id == ^actor_id)))
+             ))
       )
 
     expr(^own or ^FolderGrant.parent_instance(actor_id, :edit))
@@ -116,13 +117,14 @@ defmodule ServiceRadar.Dashboards.Checks.SubjectGrant do
     own =
       expr(
         owner_id == ^actor_id or
-          exists(
-            access_grants,
-            access == :edit and
-              ((subject_type == :user and subject_user_id == ^actor_id) or
-                 (subject_type == :group and
-                    exists(subject_group.memberships, user_id == ^actor_id)))
-          )
+          (visibility != :private and
+             exists(
+               access_grants,
+               access == :edit and
+                 ((subject_type == :user and subject_user_id == ^actor_id) or
+                    (subject_type == :group and
+                       exists(subject_group.memberships, user_id == ^actor_id)))
+             ))
       )
 
     expr(^own or ^FolderGrant.dashboard(actor_id, :edit))

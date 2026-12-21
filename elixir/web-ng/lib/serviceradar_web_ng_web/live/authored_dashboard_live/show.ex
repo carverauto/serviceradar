@@ -767,7 +767,16 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   def handle_info({:folder_template_changed, updated}, socket) do
     dashboard = %{socket.assigns.dashboard | folder_template: updated.folder_template}
     message = if updated.folder_template, do: "Now a folder template", else: "No longer a folder template"
-    {:noreply, socket |> assign(:dashboard, dashboard) |> put_flash(:info, message)}
+    socket = socket |> assign(:dashboard, dashboard) |> put_flash(:info, message)
+
+    if not updated.folder_template and match?(%{template_at?: true}, socket.assigns.folder_context) do
+      {:noreply,
+       socket
+       |> assign(:variable_values, %{})
+       |> push_patch(to: ~p"/dashboard/#{socket.assigns.route_param}")}
+    else
+      {:noreply, socket}
+    end
   end
 
   @impl true
