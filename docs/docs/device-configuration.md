@@ -53,8 +53,9 @@ its former address.
 ## Device Type and Integration Convergence
 
 A later integration inference can replace an earlier inferred device type. An
-explicit type selected through manual creation or CSV import is protected from
+explicit type selected through manual creation or bulk import is protected from
 integration updates, even when the selected value matches the current inference.
+Both `camera` and `IOT` select the IoT device type (`type_id` 7).
 Importing a device without a type does not protect its inferred classification;
 blank and `Unknown` types remain eligible for enrichment.
 

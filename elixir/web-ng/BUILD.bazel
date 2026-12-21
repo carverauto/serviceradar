@@ -684,6 +684,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/controllers/api/camera_semantic_search_controller_db_test.exs",
         "test/phoenix/controllers/api/camera_timeline_controller_db_test.exs",
         "test/phoenix/controllers/api/device_facts_controller_test.exs",
+        "test/phoenix/controllers/api/device_import_controller_test.exs",
         "test/phoenix/controllers/api/field_survey_stream_controller_test.exs",
         "test/phoenix/controllers/api/network_credential_rule_controller_test.exs",
         "test/phoenix/controllers/api/network_credential_secret_controller_test.exs",

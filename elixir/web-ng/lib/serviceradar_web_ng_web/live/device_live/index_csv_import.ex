@@ -20,6 +20,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   @reserved_csv_columns ~w(hostname ip type tags partition)
 
   @doc false
+  def max_hostname_only_rows, do: @max_hostname_only_rows
+
+  @doc false
   # Phoenix.LiveView.uploaded_entries/2 returns `{completed, in_progress}`.
   # A list match on that tuple is the CaseClauseError that used to crash Preview.
   def completed_csv_upload_entry({[], []}), do: {:error, :no_file}
@@ -214,22 +217,32 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
             |> tag_pairs_as_metadata()
             |> Map.merge(extra_column_metadata(values, header_map))
 
-          {:ok,
-           %{
-             hostname: hostname,
-             ip: ip,
-             partition: partition,
-             type: get_csv_value(values, header_map, "type") || "",
-             tags: tags,
-             metadata: metadata,
-             # Kept so a creation failure can name the line the operator wrote,
-             # not a running tally. ManualDeviceCreator builds its own attribute
-             # map and ignores this.
-             source_line: line
-           }}
+          row =
+            %{
+              hostname: hostname,
+              ip: ip,
+              partition: partition,
+              type: get_csv_value(values, header_map, "type") || "",
+              tags: tags,
+              metadata: metadata,
+              # Kept so a creation failure can name the line the operator wrote,
+              # not a running tally. ManualDeviceCreator builds its own attribute
+              # map and ignores this.
+              source_line: line
+            }
+            |> put_optional_csv_field(:name, trimmed_csv_value(values, header_map, "name"))
+            |> put_optional_csv_field(:mac, trimmed_csv_value(values, header_map, "mac"))
+            |> put_optional_csv_field(:vendor_name, trimmed_csv_value(values, header_map, "vendor_name"))
+            |> put_optional_csv_field(:model, trimmed_csv_value(values, header_map, "model"))
+            |> put_optional_csv_field(:zone, trimmed_csv_value(values, header_map, "zone"))
+
+          {:ok, row}
       end
     end
   end
+
+  defp put_optional_csv_field(row, _key, ""), do: row
+  defp put_optional_csv_field(row, key, value), do: Map.put(row, key, value)
 
   defp parse_row_partition(value) do
     ManualDeviceCreator.parse_partition(value)
@@ -281,7 +294,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
     |> Enum.reject(&(&1 == ""))
   end
 
-  defp tag_pairs_as_metadata(tags) when is_list(tags) do
+  @doc false
+  def tag_pairs_as_metadata(tags) when is_list(tags) do
     Enum.reduce(tags, %{}, fn tag, acc ->
       case String.split(tag, "=", parts: 2) do
         [key, value] ->
