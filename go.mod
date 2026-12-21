@@ -30,7 +30,7 @@ require (
 	github.com/nats-io/nats.go v1.56.0
 	github.com/nats-io/nkeys v0.5.1
 	github.com/pierrec/lz4/v4 v4.1.30
-	github.com/pion/rtcp v1.2.20
+	github.com/pion/rtcp v1.2.21
 	github.com/pion/rtp v1.10.6
 	github.com/pkg/sftp v1.13.13
 	github.com/rs/zerolog v1.35.1
