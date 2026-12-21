@@ -181,6 +181,7 @@ defmodule ServiceRadarWebNGWeb.Observability.ResourceDetail do
 
   defp coverage(%{"coverage" => "complete", "items" => []}), do: "No matches in this check"
   defp coverage(%{"coverage" => "complete"}), do: "Complete"
+
   defp coverage(%{"coverage" => "partial"} = data) do
     reasons = Map.get(data, "reasons", [])
 

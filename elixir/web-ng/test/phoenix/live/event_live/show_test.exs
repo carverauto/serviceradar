@@ -723,7 +723,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
       scope = opts[:scope]
 
       cond do
-        String.starts_with?(query, "in:devices") and match?(%ServiceRadarWebNG.Accounts.Scope{}, scope) and
+        String.starts_with?(query, "in:devices") and match?(%Scope{}, scope) and
             ServiceRadarWebNG.SRQL.EntityAccess.authorize(query, scope) != :ok ->
           {:error, :forbidden}
 
