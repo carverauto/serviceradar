@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.ApiAuth
   alias ServiceRadarWebNGWeb.Plugs.ApiSourceContext
   alias ServiceRadarWebNGWeb.Plugs.ConfineNarrowScope
+  alias ServiceRadarWebNGWeb.Plugs.DocsSearchAuth
   alias ServiceRadarWebNGWeb.Plugs.GatewayAuth
   alias ServiceRadarWebNGWeb.Plugs.LockoutCheck
   alias ServiceRadarWebNGWeb.Plugs.McpAshContext
@@ -21,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.McpWwwAuthenticate
   alias ServiceRadarWebNGWeb.Plugs.RateLimit
   alias ServiceRadarWebNGWeb.Plugs.RateLimit.Bodies
+  alias ServiceRadarWebNGWeb.Plugs.RejectDocsSearchToken
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
   alias ServiceRadarWebNGWeb.Plugs.RequireOauthScope
@@ -122,6 +124,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
     plug(RejectRumSessionSummaryToken)
+    plug(RejectDocsSearchToken)
   end
 
   pipeline :oauth_token do
@@ -227,6 +230,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :api_key_auth do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
+    plug(RejectDocsSearchToken)
     plug(ApiAuth)
     # Confines CLI device-flow tokens to the routes their narrow scope was
     # granted for. Coarse client-credential scopes pass through to the
@@ -255,6 +259,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(McpWwwAuthenticate)
     # Register before_send before auth plugs so 401/403 still emit mcp_auth_failed.
     plug(McpSessionAudit)
+    plug(RejectDocsSearchToken)
     plug(ApiAuth)
     plug(McpRequireUser)
     plug(RequireOauthScope, scope: "mcp")
@@ -270,10 +275,28 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :rum_session_summary_api do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
+    plug(RejectDocsSearchToken)
     plug(RumSessionSummaryAuth)
 
     plug(RateLimit,
       bucket: :rum_session_summary,
+      subject: :oauth_client,
+      response_mode: :json
+    )
+  end
+
+  # Scoped read-only docs search endpoint for dedicated `docs.search` OAuth
+  # clients. Deliberately excludes session auth, API keys, user access tokens,
+  # `rum.session_summary` tokens, and coarse OAuth scopes; rate-limited per
+  # OAuth client after authentication.
+  pipeline :docs_search_api do
+    plug(:accepts, ["json"])
+    plug(SecurityHeaders)
+    plug(RejectRumSessionSummaryToken)
+    plug(DocsSearchAuth)
+
+    plug(RateLimit,
+      bucket: :docs_search,
       subject: :oauth_client,
       response_mode: :json
     )
@@ -296,6 +319,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
     plug(RejectRumSessionSummaryToken)
+    plug(RejectDocsSearchToken)
   end
 
   # Deliberately excludes fetch_session, current-user/JWT authentication, and
@@ -304,6 +328,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :automation_callback do
     plug(ServiceRadarWebNGWeb.Plugs.AutomationCallbackResponseHeaders)
     plug(RejectRumSessionSummaryToken)
+    plug(RejectDocsSearchToken)
     plug(ServiceRadarWebNGWeb.Plugs.AutomationCallbackRequestGuard)
     plug(SecurityHeaders)
   end
@@ -323,6 +348,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:put_secure_browser_headers, %{"content-security-policy" => @csp})
     plug(SecurityHeaders)
     plug(RejectRumSessionSummaryToken)
+    plug(RejectDocsSearchToken)
   end
 
   # Token-scope gate for the CLI dashboard-publish endpoints. Layered on top of
@@ -454,6 +480,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:accepts, ["json", "urlencoded"])
     plug(SecurityHeaders)
     plug(RejectRumSessionSummaryToken)
+    plug(RejectDocsSearchToken)
   end
 
   # Its own bucket, not the action-link one. A provider retrying a delivery must
@@ -483,6 +510,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:accepts, ["json", "csp-report", "reports+json"])
     plug(SecurityHeaders)
     plug(RejectRumSessionSummaryToken)
+    plug(RejectDocsSearchToken)
   end
 
   scope "/", ServiceRadarWebNGWeb do
@@ -836,6 +864,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     pipe_through(:rum_session_summary_api)
 
     post("/session-summary", RumSessionSummaryController, :show)
+  end
+
+  scope "/api/v1/docs", ServiceRadarWebNGWeb.Api do
+    pipe_through(:docs_search_api)
+
+    post("/search", DocsSearchController, :search)
   end
 
   # Ad-hoc scan API for external tools (API key or bearer token auth)

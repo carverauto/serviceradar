@@ -18,12 +18,16 @@ defmodule ServiceRadar.Identity.AccessCredentialChanges do
     raw_secret = Ash.Changeset.get_argument(changeset, argument)
     timestamp = DateTime.utc_now()
 
-    changeset
-    |> Ash.Changeset.change_attribute(hash_attribute, hash_fun.(raw_secret))
-    |> Ash.Changeset.change_attribute(prefix_attribute, String.slice(raw_secret, 0, 8))
-    |> maybe_change_timestamp(timestamp_attribute, timestamp)
-    |> Ash.Changeset.change_attribute(:enabled, true)
-    |> Ash.Changeset.change_attribute(:use_count, 0)
+    if is_binary(raw_secret) do
+      changeset
+      |> Ash.Changeset.change_attribute(hash_attribute, hash_fun.(raw_secret))
+      |> Ash.Changeset.change_attribute(prefix_attribute, String.slice(raw_secret, 0, 8))
+      |> maybe_change_timestamp(timestamp_attribute, timestamp)
+      |> Ash.Changeset.change_attribute(:enabled, true)
+      |> Ash.Changeset.change_attribute(:use_count, 0)
+    else
+      changeset
+    end
   end
 
   @spec revoke(Ash.Changeset.t(), keyword()) :: Ash.Changeset.t()

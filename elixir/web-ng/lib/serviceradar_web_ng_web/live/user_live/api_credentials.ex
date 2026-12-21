@@ -24,6 +24,13 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
 
   @impl true
   def render(assigns) do
+    assigns =
+      assigns
+      |> assign_new(:docs_search_clients, fn -> [] end)
+      |> assign_new(:revealed_docs_search_client, fn -> nil end)
+      |> assign_new(:docs_search_client_error, fn -> nil end)
+      |> assign_new(:docs_search_client_form, fn -> default_docs_search_client_form() end)
+
     ~H"""
     <Layouts.app
       flash={@flash}
@@ -230,6 +237,239 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
                 </table>
               </div>
             <% end %>
+          </.ui_panel>
+
+          <.ui_panel id="docs-search-clients-panel">
+            <:header>
+              <div>
+                <div class="text-sm font-semibold">
+                  Docs Search Credentials ({length(@docs_search_clients)})
+                </div>
+                <p class="text-xs text-sr-muted">
+                  Read-only OAuth2 client credentials (<code>docs.search</code>) scoped exclusively to <code>POST /api/v1/docs/search</code>.
+                </p>
+              </div>
+            </:header>
+
+            <div class="space-y-4">
+              <div
+                :if={@revealed_docs_search_client}
+                id="docs-search-client-secret-banner"
+                class="rounded-sr-control border border-amber-500/40 bg-amber-500/10 p-4 space-y-3"
+              >
+                <div class="flex items-start justify-between gap-3">
+                  <div>
+                    <div class="text-xs font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-200">
+                      {if(@revealed_docs_search_client.action == :rotated,
+                        do: "Client Secret Rotated — Copy Now",
+                        else: "New Docs Search Credential Created — Copy Secret Now"
+                      )}
+                    </div>
+                    <p class="mt-0.5 text-xs text-sr-muted">
+                      This secret is shown only once. Exchange it at <code>POST /oauth/token</code>
+                      with <code>grant_type=client_credentials</code>
+                      and <code>scope=docs.search</code>.
+                    </p>
+                  </div>
+                  <.ui_button
+                    id="dismiss-docs-search-client-secret-button"
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    phx-click="dismiss_docs_search_client_secret"
+                  >
+                    Dismiss
+                  </.ui_button>
+                </div>
+
+                <dl class="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
+                  <div>
+                    <dt class="text-[11px] uppercase tracking-wider text-sr-muted">Client ID</dt>
+                    <dd class="mt-1 flex items-center gap-2">
+                      <code
+                        id="revealed-docs-search-client-id"
+                        class="rounded-sr-control border border-sr-line bg-sr-surface px-2 py-1 font-mono text-xs text-sr-ink break-all"
+                      >
+                        {@revealed_docs_search_client.client.id}
+                      </code>
+                      <.ui_button
+                        id="copy-revealed-docs-search-client-id"
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        phx-click="copy_value"
+                        phx-value-value={to_string(@revealed_docs_search_client.client.id)}
+                      >
+                        Copy
+                      </.ui_button>
+                    </dd>
+                  </div>
+
+                  <div>
+                    <dt class="text-[11px] uppercase tracking-wider text-sr-muted">Client Secret</dt>
+                    <dd class="mt-1 flex items-center gap-2">
+                      <code
+                        id="revealed-docs-search-client-secret"
+                        class="rounded-sr-control border border-sr-line bg-sr-surface px-2 py-1 font-mono text-xs text-sr-ink break-all"
+                      >
+                        {@revealed_docs_search_client.secret}
+                      </code>
+                      <.ui_button
+                        id="copy-revealed-docs-search-client-secret"
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        phx-click={
+                          JS.dispatch("phx:clipboard",
+                            detail: %{text: @revealed_docs_search_client.secret}
+                          )
+                        }
+                      >
+                        Copy
+                      </.ui_button>
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <%= if Enum.empty?(@docs_search_clients) do %>
+                <div class="text-center py-6 text-sm text-sr-muted">
+                  No docs-search credentials yet. Create one to call <code>POST /api/v1/docs/search</code>.
+                </div>
+              <% else %>
+                <div class="sr-ui-table-shell overflow-x-auto">
+                  <table
+                    id="docs-search-clients-table"
+                    class={ui_table_class(size: "sm", zebra: true, class: "w-full")}
+                  >
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Client ID</th>
+                        <th>Prefix</th>
+                        <th>Version</th>
+                        <th>Status</th>
+                        <th>Last Used</th>
+                        <th>Uses</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <%= for client <- @docs_search_clients do %>
+                        <tr id={"docs-search-client-row-#{client.id}"}>
+                          <td>
+                            <div class="font-medium">{client.name}</div>
+                            <%= if client.description do %>
+                              <div class="text-xs text-sr-muted">{client.description}</div>
+                            <% end %>
+                          </td>
+                          <td>
+                            <code class="text-xs bg-sr-subtle px-2 py-1 rounded">
+                              {client.id |> to_string() |> String.slice(0..7)}...
+                            </code>
+                            <.ui_button
+                              id={"copy-docs-search-client-id-#{client.id}"}
+                              type="button"
+                              phx-click="copy_client_id"
+                              phx-value-id={client.id}
+                              title="Copy full Client ID"
+                              size="xs"
+                              variant="ghost"
+                              class="ml-1"
+                            >
+                              Copy
+                            </.ui_button>
+                          </td>
+                          <td class="font-mono text-xs text-sr-muted">{client.secret_prefix}...</td>
+                          <td class="font-mono text-xs text-sr-muted">
+                            v{client.secret_version || 1}
+                          </td>
+                          <td>
+                            <.oauth_client_status_badge client={client} size="xs" />
+                          </td>
+                          <td class="text-sm">
+                            <%= if client.last_used_at do %>
+                              <.last_used_time
+                                id={"docs-search-credential-#{client.id}-last-used-at"}
+                                value={client.last_used_at}
+                                timezone={@current_scope.user.timezone || "Etc/UTC"}
+                              />
+                            <% else %>
+                              <span class="text-sr-muted">Never</span>
+                            <% end %>
+                          </td>
+                          <td class="text-sm">{client.use_count}</td>
+                          <td>
+                            <div :if={is_nil(client.revoked_at)} class="flex items-center gap-1.5">
+                              <.ui_button
+                                id={"rotate-docs-search-client-#{client.id}"}
+                                type="button"
+                                variant="warning"
+                                size="xs"
+                                phx-click="rotate_docs_search_client"
+                                phx-value-id={client.id}
+                                data-confirm="Rotate this docs-search client secret? Previous secrets and issued tokens will be invalidated immediately."
+                              >
+                                Rotate Secret
+                              </.ui_button>
+                              <.ui_button
+                                id={"revoke-docs-search-client-#{client.id}"}
+                                type="button"
+                                variant="danger"
+                                size="xs"
+                                phx-click="revoke_docs_search_client"
+                                phx-value-id={client.id}
+                                data-confirm="Revoke this docs-search credential? It will stop working immediately."
+                              >
+                                Revoke
+                              </.ui_button>
+                            </div>
+                          </td>
+                        </tr>
+                      <% end %>
+                    </tbody>
+                  </table>
+                </div>
+              <% end %>
+
+              <div class="border-t border-sr-line pt-4">
+                <div
+                  :if={@docs_search_client_error}
+                  id="docs-search-client-form-error"
+                  class="mb-2 rounded-sr-control border border-red-500/40 bg-red-500/10 p-2 text-xs text-red-700 dark:text-red-300"
+                >
+                  {@docs_search_client_error}
+                </div>
+                <.form
+                  for={@docs_search_client_form}
+                  id="create-docs-search-client-form"
+                  phx-submit="create_docs_search_client"
+                  class="grid grid-cols-1 gap-3 md:grid-cols-3 items-end"
+                >
+                  <.input
+                    field={@docs_search_client_form[:name]}
+                    label="Credential Name"
+                    placeholder="Site assistant docs search"
+                    required
+                  />
+                  <.input
+                    field={@docs_search_client_form[:description]}
+                    label="Description"
+                    placeholder="Optional purpose"
+                  />
+                  <div class="flex gap-2">
+                    <.ui_button
+                      id="submit-create-docs-search-client"
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                    >
+                      Create Docs Search Credential
+                    </.ui_button>
+                  </div>
+                </.form>
+              </div>
+            </div>
           </.ui_panel>
 
           <.ui_panel>
@@ -488,6 +728,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
       {:ok,
        socket
        |> assign(:clients, load_clients(user))
+       |> assign(:docs_search_clients, load_docs_search_clients(scope))
        |> assign(:show_create_modal, false)
        |> assign(:show_secret_modal, false)
        |> assign(:show_revoke_modal, false)
@@ -495,6 +736,9 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
          :create_form,
          to_form(%{"name" => "", "description" => "", "scopes" => ["read"]})
        )
+       |> assign(:docs_search_client_form, default_docs_search_client_form())
+       |> assign(:docs_search_client_error, nil)
+       |> assign(:revealed_docs_search_client, nil)
        |> assign(:new_client, nil)
        |> assign(:new_secret, nil)
        |> assign(:client_to_revoke, nil)
@@ -637,11 +881,140 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
     end
   end
 
+  def handle_event("create_docs_search_client", %{"docs_search_client" => params}, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, @api_credentials_permission) do
+      name = params |> Map.get("name", "") |> String.trim()
+      description = trim_or_nil(Map.get(params, "description"))
+
+      case Credentials.create_docs_search_client(scope.user.id,
+             name: name,
+             description: description,
+             scope: scope
+           ) do
+        {:ok, client, raw_secret} ->
+          {:noreply,
+           socket
+           |> assign(:docs_search_client_error, nil)
+           |> assign(:docs_search_client_form, default_docs_search_client_form())
+           |> assign(:revealed_docs_search_client, %{
+             client: client,
+             secret: raw_secret,
+             action: :created
+           })
+           |> assign(:docs_search_clients, load_docs_search_clients(scope))}
+
+        {:error, error} ->
+          {:noreply,
+           socket
+           |> assign(:docs_search_client_error, format_ash_error(error))
+           |> assign(:docs_search_client_form, to_form(params, as: :docs_search_client))}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "You don't have permission to manage API credentials.")}
+    end
+  end
+
+  def handle_event("rotate_docs_search_client", %{"id" => client_id}, socket) do
+    scope = socket.assigns.current_scope
+
+    with true <- RBAC.can?(scope, @api_credentials_permission),
+         {:ok, %OAuthClient{} = client} <- find_docs_search_client(client_id, scope) do
+      case Credentials.rotate_docs_search_client(client, scope: scope) do
+        {:ok, updated, raw_secret} ->
+          {:noreply,
+           socket
+           |> assign(:revealed_docs_search_client, %{
+             client: updated,
+             secret: raw_secret,
+             action: :rotated
+           })
+           |> assign(:docs_search_clients, load_docs_search_clients(scope))
+           |> put_flash(:info, "Docs search client secret rotated.")}
+
+        {:error, error} ->
+          {:noreply, put_flash(socket, :error, "Failed to rotate client secret: #{format_ash_error(error)}")}
+      end
+    else
+      _ ->
+        {:noreply, put_flash(socket, :error, "Unable to rotate docs-search credential.")}
+    end
+  end
+
+  def handle_event("revoke_docs_search_client", %{"id" => client_id}, socket) do
+    scope = socket.assigns.current_scope
+
+    with true <- RBAC.can?(scope, @api_credentials_permission),
+         {:ok, %OAuthClient{} = client} <- find_docs_search_client(client_id, scope) do
+      case Credentials.revoke_docs_search_client(client, scope: scope) do
+        {:ok, _revoked} ->
+          revealed =
+            case socket.assigns.revealed_docs_search_client do
+              %{client: %{id: id}} when id == client.id -> nil
+              other -> other
+            end
+
+          {:noreply,
+           socket
+           |> assign(:revealed_docs_search_client, revealed)
+           |> assign(:docs_search_clients, load_docs_search_clients(scope))
+           |> put_flash(:info, "Docs search credential revoked.")}
+
+        {:error, error} ->
+          {:noreply, put_flash(socket, :error, "Failed to revoke credential: #{format_ash_error(error)}")}
+      end
+    else
+      _ ->
+        {:noreply, put_flash(socket, :error, "Unable to revoke docs-search credential.")}
+    end
+  end
+
+  def handle_event("dismiss_docs_search_client_secret", _params, socket) do
+    {:noreply, assign(socket, :revealed_docs_search_client, nil)}
+  end
+
   defp load_clients(user) do
     case OAuthClient.list_by_user(user.id, actor: user) do
       {:ok, clients} -> clients
       {:error, _} -> []
     end
+  end
+
+  defp load_docs_search_clients(scope) do
+    case OAuthClient.list_docs_search_clients(scope: scope) do
+      {:ok, clients} -> clients
+      {:error, _} -> []
+    end
+  end
+
+  defp find_docs_search_client(client_id, scope) do
+    with {:ok, _uuid} <- Ecto.UUID.cast(client_id),
+         {:ok, clients} <- OAuthClient.list_docs_search_clients(scope: scope),
+         %OAuthClient{} = client <- Enum.find(clients, &(to_string(&1.id) == client_id)) do
+      {:ok, client}
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  defp default_docs_search_client_form do
+    to_form(%{"name" => "", "description" => ""}, as: :docs_search_client)
+  end
+
+  defp trim_or_nil(nil), do: nil
+
+  defp trim_or_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp format_ash_error(error) do
+    Exception.message(error)
+  rescue
+    _ -> inspect(error)
   end
 
   defp get_base_url do
