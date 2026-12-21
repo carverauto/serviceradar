@@ -26,12 +26,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess do
 
   @spec resolve(map() | nil, String.t()) :: t()
   def resolve(scope, device_uid) when is_binary(device_uid) do
-    cond do
-      RBAC.can?(scope, @key) -> allowed()
-      (ids = granted_ids(scope)) == [] -> hidden()
-      member_of_any?(scope, device_uid, ids) -> allowed()
-      true -> %{can_edit: false, show_disabled: true, reason: @outside_reason}
-    end
+    if RBAC.can?(scope, @key), do: allowed(), else: scoped(scope, device_uid, granted_ids(scope))
   end
 
   def resolve(_scope, _device_uid), do: hidden()
@@ -39,6 +34,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess do
   @doc "Before the device is resolved (disconnected render): fleet-wide only."
   @spec fleet_wide(map() | nil) :: t()
   def fleet_wide(scope), do: if(RBAC.can?(scope, @key), do: allowed(), else: hidden())
+
+  defp scoped(_scope, _device_uid, []), do: hidden()
+
+  defp scoped(scope, device_uid, ids) do
+    if member_of_any?(scope, device_uid, ids),
+      do: allowed(),
+      else: %{can_edit: false, show_disabled: true, reason: @outside_reason}
+  end
 
   defp allowed, do: %{can_edit: true, show_disabled: false, reason: nil}
   defp hidden, do: %{can_edit: false, show_disabled: false, reason: nil}
