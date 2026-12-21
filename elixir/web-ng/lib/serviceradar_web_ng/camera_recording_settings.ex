@@ -28,7 +28,6 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.RBAC, as: CoreRBAC
   alias ServiceRadar.Storage.StorageEntitlements
-  alias ServiceRadarWebNGWeb.CameraLifecycleView
 
   require Ash.Query
 
@@ -828,7 +827,8 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   @spec camera_source_option_label(map()) :: String.t()
   def camera_source_option_label(source) do
     label = "#{source.display_name || source.vendor_camera_id} (#{source.device_uid})"
-    if CameraLifecycleView.missing?(source), do: "#{label} · Missing", else: label
+    missing? = match?(%{retired_at: nil, missing_since: %DateTime{}}, source)
+    if missing?, do: "#{label} · Missing", else: label
   end
 
   @doc """
