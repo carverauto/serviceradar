@@ -1424,6 +1424,8 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/observability/camera-relays/workers", CameraAnalysisWorkerLive.Index, :index)
       live("/observability/camera-analysis-workers", CameraAnalysisWorkerLive.Index, :legacy)
       live("/cameras", CameraLive.Index, :index)
+      # Declared before /cameras/:camera_source_id, which would otherwise match it.
+      live("/cameras/removed", CameraLive.Removed, :index)
       live("/cameras/:camera_source_id", CameraLive.Show, :show)
       live("/cameras/:camera_source_id/recordings", CameraLive.Recordings, :index)
       live("/observability/metrics/:span_id", MetricLive.Show, :show)

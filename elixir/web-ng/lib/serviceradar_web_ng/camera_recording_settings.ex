@@ -799,14 +799,15 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   end
 
   @doc """
-  Lists camera sources visible under `scope`. Distinguishes missing
-  `devices.view` (`{:forbidden, []}`) from an empty inventory (`{:ok, []}`).
+  Lists camera sources visible under `scope`, retired (removed) cameras left
+  out. Distinguishes missing `devices.view` (`{:forbidden, []}`) from an empty
+  inventory (`{:ok, []}`).
   """
   @spec list_camera_sources(map()) :: {:ok, [Source.t()]} | {:forbidden, []}
   def list_camera_sources(scope) do
     if scope_holds?(scope, "devices.view") do
       Source
-      |> Ash.Query.for_read(:read)
+      |> Ash.Query.for_read(:viewable)
       |> Ash.Query.sort(display_name: :asc, inserted_at: :asc)
       |> Ash.read(scope: scope)
       |> case do

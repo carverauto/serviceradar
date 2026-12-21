@@ -73,6 +73,7 @@ type ResultDetails struct {
 	CameraDescriptors []CameraDescriptor     `json:"camera_descriptors,omitempty"`
 	Endpoints         []EndpointResult       `json:"endpoints"`
 	CollectionError   string                 `json:"collection_error,omitempty"`
+	InventoryComplete bool                   `json:"inventory_complete,omitempty"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
 }
 

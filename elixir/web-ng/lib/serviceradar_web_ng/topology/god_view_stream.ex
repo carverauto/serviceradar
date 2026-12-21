@@ -1573,7 +1573,7 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
     |> Enum.reduce_while({:ok, []}, fn device_uid_chunk, {:ok, acc} ->
       query =
         CameraSource
-        |> Ash.Query.for_read(:read, %{}, actor: actor)
+        |> Ash.Query.for_read(:viewable, %{}, actor: actor)
         |> Ash.Query.filter(device_uid in ^device_uid_chunk)
         |> Ash.Query.load(stream_profiles: [:source_scheme])
 
@@ -1956,8 +1956,9 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
         vendor_camera_id: Map.get(source, :vendor_camera_id),
         assigned_agent_id: Map.get(source, :assigned_agent_id),
         assigned_gateway_id: Map.get(source, :assigned_gateway_id),
-        availability_status: Map.get(source, :availability_status),
-        availability_reason: Map.get(source, :availability_reason),
+        availability_status: topology_camera_availability(source),
+        availability_reason: topology_camera_availability_reason(source),
+        missing_since: iso8601_value(Map.get(source, :missing_since)),
         last_activity_at: iso8601_value(Map.get(source, :last_activity_at)),
         last_event_at: iso8601_value(Map.get(source, :last_event_at)),
         last_event_type: Map.get(source, :last_event_type),
@@ -1968,6 +1969,13 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
   end
 
   defp normalize_camera_source_for_topology(_source), do: nil
+
+  # A missing camera (its vendor stopped reporting it) stays on the map, never as available.
+  defp topology_camera_availability(%{missing_since: %DateTime{}}), do: "unavailable"
+  defp topology_camera_availability(source), do: Map.get(source, :availability_status)
+
+  defp topology_camera_availability_reason(%{missing_since: %DateTime{}}), do: "Its vendor no longer reports this camera"
+  defp topology_camera_availability_reason(source), do: Map.get(source, :availability_reason)
 
   defp topology_source_scheme(profile) do
     case Map.get(profile, :source_scheme) do

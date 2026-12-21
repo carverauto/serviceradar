@@ -56,6 +56,10 @@ defmodule ServiceRadar.Camera.RelaySession do
       action: :stale_for_reap,
       args: [:lease_cutoff, :unleased_cutoff]
 
+    define :list_live_for_retired_sources,
+      action: :live_for_retired_sources,
+      args: [{:optional, :camera_source_id}]
+
     define :create_session, action: :create
     define :mark_opening, action: :mark_opening
     define :activate, action: :activate
@@ -112,6 +116,23 @@ defmodule ServiceRadar.Camera.RelaySession do
                status in [:requested, :opening, :active, :closing] and
                  ((not is_nil(lease_expires_at) and lease_expires_at < ^arg(:lease_cutoff)) or
                     (is_nil(lease_expires_at) and inserted_at < ^arg(:unleased_cutoff)))
+             )
+
+      prepare build(sort: [inserted_at: :asc])
+    end
+
+    read :live_for_retired_sources do
+      description """
+      Live edge pulls of retired camera sources, optionally of one source.
+      `ServiceRadar.Camera.RetiredSourceRelays` force-closes them.
+      """
+
+      argument :camera_source_id, :uuid, allow_nil?: true
+
+      filter expr(
+               status in [:requested, :opening, :active] and
+                 not is_nil(camera_source.retired_at) and
+                 (is_nil(^arg(:camera_source_id)) or camera_source_id == ^arg(:camera_source_id))
              )
 
       prepare build(sort: [inserted_at: :asc])

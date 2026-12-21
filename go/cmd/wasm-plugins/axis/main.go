@@ -85,6 +85,7 @@ type ResultDetails struct {
 	Health            map[string]float64     `json:"health,omitempty"`
 	Endpoints         []EndpointResult       `json:"endpoints,omitempty"`
 	CollectionError   string                 `json:"collection_error,omitempty"`
+	InventoryComplete bool                   `json:"inventory_complete,omitempty"`
 	Enrichment        map[string]any         `json:"device_enrichment,omitempty"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
 }
@@ -258,6 +259,7 @@ func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (
 		return sdk.Unknown("configuration error: " + err.Error()), nil
 	}
 	scheme, _ := cfg.NormalizedScheme()
+	details.InventoryComplete = (status == sdk.StatusOK || status == sdk.StatusWarning) && len(details.CameraDescriptors) > 0
 	summary := buildSummary(details)
 	if omitAddresses {
 		omitAxisStreamAddresses(&details)
@@ -422,6 +424,9 @@ func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarg
 		emitAxisTelemetry(camEvents, target.Host)
 		emitAxisMetricTelemetry(target.Host, camMetrics)
 	}
+
+	// Each readable target contributes one descriptor. A partial fleet cannot declare omissions.
+	fleetDetails.InventoryComplete = len(fleetDetails.CameraDescriptors) == len(targets)
 
 	var fleetStatus sdk.Status
 	switch {

@@ -11,10 +11,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraData do
   @doc """
   The device's camera sources in display form
   (`CameraComponents.normalize_camera_sources_for_display/1`): what the page
-  assigns holds no stream address and no profile structs.
+  assigns holds no stream address and no profile structs. Retired (removed)
+  cameras are left out, like on every other camera surface.
   """
   def load_sources(scope, device_uid, device_row, format_error) when is_function(format_error, 1) do
-    case CameraSource.list_for_device(device_uid, load: @profile_load, scope: scope) do
+    query =
+      CameraSource
+      |> Ash.Query.for_read(:for_device, %{device_uid: device_uid})
+      |> Ash.Query.filter(is_nil(retired_at))
+      |> Ash.Query.load(@profile_load)
+
+    case read_camera_sources(query, scope) do
       {:ok, []} ->
         load_sources_by_fallback(scope, device_row, format_error)
 
@@ -34,7 +41,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraData do
     else
       query =
         CameraSource
-        |> Ash.Query.for_read(:read)
+        |> Ash.Query.for_read(:viewable)
         |> Ash.Query.filter(device_uid in ^fallback_ids)
         |> Ash.Query.load(@profile_load)
         |> Ash.Query.sort(inserted_at: :asc)

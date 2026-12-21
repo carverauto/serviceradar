@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraRelayComponents
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
@@ -48,6 +49,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:initial_layout_opened?, false)
       |> assign(:relay_notice, nil)
       |> assign(:can_view_recordings?, can_view_recordings?(scope))
+      |> assign(:can_remove_cameras?, CameraRemoval.can_manage?(scope))
       |> assign(:can_semantic_search?, CameraSemanticSearch.can_search?(scope))
       |> assign(:semantic_search_form, to_form(default_search_params(), as: :search))
       |> assign(:semantic_search_executed?, false)
@@ -107,6 +109,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-3">
+            <.link
+              id="camera-removed-cameras-link"
+              navigate={~p"/cameras/removed"}
+              class="sr-ops-button text-xs"
+            >
+              Removed cameras
+            </.link>
             <div class="flex items-center gap-1.5">
               <span class="text-[11px] font-medium text-sr-muted">Quality</span>
               <div
@@ -360,6 +369,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 >
                   {hit.camera_display_name}
                 </span>
+                <span
+                  :if={Map.get(hit, :camera_retired_at)}
+                  data-role="semantic-hit-camera-removed"
+                  title="This camera was removed; its retained recordings stay available"
+                  class="absolute bottom-2 right-2 rounded-md border border-amber-500/50 bg-black/75 px-2 py-0.5 text-[11px] font-semibold text-amber-200"
+                >
+                  Removed
+                </span>
               </div>
 
               <div class="flex flex-1 flex-col gap-2.5 p-3">
@@ -465,6 +482,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                   <.icon name="hero-arrow-top-right-on-square" class="size-3" />
                   <span>{if(@can_view_recordings?, do: "Workspace", else: "Live")}</span>
                 </.link>
+                <button
+                  :if={@can_remove_cameras? and is_binary(Map.get(tile, :camera_source_id))}
+                  id={"camera-multiview-remove-#{tile.camera_source_id}"}
+                  type="button"
+                  phx-click="remove_camera"
+                  phx-value-id={tile.camera_source_id}
+                  data-confirm={"Remove #{tile.label}? It leaves every live view; its device stays in inventory and its recordings stay available."}
+                  title="Remove camera"
+                  class="inline-flex items-center rounded border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 transition-colors hover:border-rose-400 hover:bg-rose-500/25"
+                >
+                  <.icon name="hero-archive-box-x-mark" class="size-3" />
+                </button>
               </div>
             </header>
             <CameraRelayComponents.relay_player
@@ -505,6 +534,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
        socket
        |> open_camera_layout(count, quality, reset_existing?: true)
        |> push_patch(to: ~p"/cameras?#{%{layout: count, quality: quality}}")}
+    end
+  end
+
+  def handle_event("remove_camera", %{"id" => source_id}, socket) when is_binary(source_id) do
+    case CameraRemoval.remove(socket, source_id) do
+      {:ok, socket} -> {:noreply, drop_camera_tile(socket, source_id)}
+      {:error, socket} -> {:noreply, socket}
     end
   end
 
@@ -822,6 +858,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   end
 
   defp visible_camera_tiles(tiles, count), do: Enum.take(tiles, count)
+
+  # The removed camera's relays are closed by the removal; its viewport empties.
+  defp drop_camera_tile(socket, source_id) do
+    tiles = Enum.reject(socket.assigns.camera_tiles, &(Map.get(&1, :camera_source_id) == source_id))
+    assign(socket, :camera_tiles, pad_camera_tiles(tiles, socket.assigns.layout_count))
+  end
 
   defp pad_camera_tiles(tiles, count) do
     tiles ++

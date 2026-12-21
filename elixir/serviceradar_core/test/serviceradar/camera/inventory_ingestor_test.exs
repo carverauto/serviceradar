@@ -617,7 +617,9 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     refute_receive {:source_upsert, %{vendor_camera_id: nil}}
   end
 
-  test "failed identity lookup does not mint a device and fails ingestion" do
+  # A failing descriptor is reported by camera and does not stop the rest of the
+  # payload (add-camera-walls-and-dashboard-catalog, "One bad descriptor").
+  test "a failed identity lookup mints no device, names its camera and spares the others" do
     parent = self()
 
     source_upsert = fn attrs, _actor ->
@@ -625,13 +627,10 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
       {:ok, %{id: Ecto.UUID.generate()}}
     end
 
-    profile_upsert = fn attrs, _actor ->
-      send(parent, {:profile_upsert, attrs})
-      {:ok, attrs}
-    end
+    profile_upsert = fn attrs, _actor -> {:ok, attrs} end
 
     device_sync = fn descriptor, _status, _observed_at, _actor ->
-      send(parent, {:device_sync, descriptor})
+      send(parent, {:device_sync, descriptor["camera_id"]})
       :ok
     end
 
@@ -645,25 +644,44 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
             "mac" => "02:00:00:00:11:22",
             "ip" => "192.0.2.50"
           }
+        },
+        %{
+          "device_uid" => "device-healthy",
+          "vendor" => "synthetic-cam",
+          "camera_id" => "cam-healthy",
+          "name" => "cam02.example.com"
         }
       ]
     }
 
-    # Inject lookup error
-    failing_resolve = fn _descriptor, _status, _actor ->
-      {:error, {:identifier_lookup_failed, :db_timeout}}
+    resolve = fn
+      %{"camera_id" => "cam-lookup-fail"}, _status, _actor ->
+        {:error, {:identifier_lookup_failed, :db_timeout}}
+
+      _descriptor, _status, _actor ->
+        {:ok, nil}
     end
 
-    assert {:error, {:identifier_lookup_failed, :db_timeout}} =
+    assert {:error,
+            {:camera_inventory_sync_failed,
+             [
+               %{
+                 vendor: "synthetic-cam",
+                 vendor_camera_id: "cam-lookup-fail",
+                 reason: {:identifier_lookup_failed, :db_timeout}
+               }
+             ]}} =
              InventoryIngestor.ingest(payload, %{},
                source_upsert: source_upsert,
                profile_upsert: profile_upsert,
-               resolve_device_uid: failing_resolve,
+               resolve_device_uid: resolve,
                device_sync: device_sync
              )
 
-    refute_receive {:device_sync, _}
-    refute_receive {:source_upsert, _}
+    assert_receive {:device_sync, "cam-healthy"}
+    assert_receive {:source_upsert, %{vendor_camera_id: "cam-healthy"}}
+    refute_receive {:device_sync, "cam-lookup-fail"}
+    refute_receive {:source_upsert, %{vendor_camera_id: "cam-lookup-fail"}}
   end
 
   test "profiles keep only an origin, and the discovering assignment comes from host provenance" do

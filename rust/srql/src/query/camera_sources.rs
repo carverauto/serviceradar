@@ -12,7 +12,7 @@ use super::{BindParam, QueryPlan, bind_sql_param, rewrite_placeholders};
 use crate::{
     error::{Result, ServiceError},
     jsonb::DbJson,
-    parser::{Entity, Filter, FilterOp, OrderClause, OrderDirection},
+    parser::{Entity, Filter, FilterOp, FilterValue, OrderClause, OrderDirection},
     time::TimeRange,
 };
 use diesel::deserialize::QueryableByName;
@@ -83,7 +83,19 @@ fn ensure_entity(plan: &QueryPlan) -> Result<()> {
     Ok(())
 }
 
-const PAYLOAD_SQL: &str = "jsonb_build_object(\
+/// Derived camera lifecycle: `retired` wins over `missing`, otherwise `active`.
+macro_rules! lifecycle_state_sql {
+    () => {
+        "CASE WHEN cs.retired_at IS NOT NULL THEN 'retired' \
+         WHEN cs.missing_since IS NOT NULL THEN 'missing' ELSE 'active' END"
+    };
+}
+
+const LIFECYCLE_STATE_SQL: &str = lifecycle_state_sql!();
+const LIFECYCLE_STATES: [&str; 3] = ["active", "missing", "retired"];
+
+const PAYLOAD_SQL: &str = concat!(
+    "jsonb_build_object(\
      'id', cs.id, \
      'device_uid', cs.device_uid, \
      'vendor', cs.vendor, \
@@ -98,6 +110,12 @@ const PAYLOAD_SQL: &str = "jsonb_build_object(\
      'last_event_type', cs.last_event_type, \
      'inserted_at', cs.inserted_at, \
      'updated_at', cs.updated_at, \
+     'missing_since', cs.missing_since, \
+     'retired_at', cs.retired_at, \
+     'retired_reason', cs.retired_reason, \
+     'lifecycle_state', ",
+    lifecycle_state_sql!(),
+    ", \
      'stream_profiles', COALESCE((\
          SELECT jsonb_agg(jsonb_build_object(\
              'id', sp.id, \
@@ -111,7 +129,8 @@ const PAYLOAD_SQL: &str = "jsonb_build_object(\
          FROM platform.camera_stream_profiles AS sp \
          WHERE sp.camera_source_id = cs.id AND sp.relay_eligible\
      ), '[]'::jsonb)\
- )";
+ )"
+);
 
 fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
     let mut where_parts = Vec::new();
@@ -123,8 +142,14 @@ fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         binds.push(BindParam::timestamptz(*end));
     }
 
+    if !shows_retired(plan)? {
+        where_parts.push("cs.retired_at IS NULL".to_string());
+    }
+
     for filter in &plan.filters {
-        where_parts.push(filter_condition(filter, &mut binds)?);
+        if let Some(condition) = filter_condition(filter, &mut binds)? {
+            where_parts.push(condition);
+        }
     }
 
     let where_sql = if where_parts.is_empty() {
@@ -146,12 +171,36 @@ fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
     })
 }
 
-fn filter_condition(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
-    if matches!(
-        filter.field.as_str(),
-        "relay_eligible" | "viewable" | "has_viewable_profile"
-    ) {
-        return viewable_condition(filter);
+/// Whether the query asked for retired cameras: `include_retired:true`,
+/// `include_deleted:true`, or an explicit lifecycle or retire-reason filter.
+fn shows_retired(plan: &QueryPlan) -> Result<bool> {
+    let mut shows = plan.include_deleted;
+    for filter in &plan.filters {
+        match filter.field.as_str() {
+            "include_retired" => {
+                if !matches!(filter.op, FilterOp::Eq) {
+                    return Err(ServiceError::InvalidRequest(
+                        "include_retired only supports equality".into(),
+                    ));
+                }
+                shows |= parse_bool_filter(filter)?;
+            }
+            "lifecycle_state" | "lifecycle" | "retired_reason" => shows = true,
+            _ => {}
+        }
+    }
+    Ok(shows)
+}
+
+fn filter_condition(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<Option<String>> {
+    match filter.field.as_str() {
+        // Control token, consumed by `shows_retired`.
+        "include_retired" => return Ok(None),
+        "relay_eligible" | "viewable" | "has_viewable_profile" => {
+            return viewable_condition(filter).map(Some);
+        }
+        "lifecycle_state" | "lifecycle" => return lifecycle_condition(filter, binds).map(Some),
+        _ => {}
     }
 
     let field_sql = field_column(filter.field.as_str()).ok_or_else(|| {
@@ -161,7 +210,7 @@ fn filter_condition(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<Strin
         ))
     })?;
 
-    text_condition(field_sql, filter, binds)
+    text_condition(field_sql, filter, binds).map(Some)
 }
 
 fn field_column(field: &str) -> Option<&'static str> {
@@ -175,7 +224,59 @@ fn field_column(field: &str) -> Option<&'static str> {
         "assigned_agent_id" | "agent_id" => Some("cs.assigned_agent_id"),
         "assigned_gateway_id" | "gateway_id" => Some("cs.assigned_gateway_id"),
         "last_event_type" => Some("cs.last_event_type"),
+        "retired_reason" => Some("cs.retired_reason"),
         _ => None,
+    }
+}
+
+/// `lifecycle_state:missing`, `!lifecycle_state:retired`,
+/// `lifecycle_state:(active,missing)`; values are `active`, `missing`, `retired`.
+fn lifecycle_condition(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
+    let values = match &filter.value {
+        FilterValue::Scalar(value) => vec![value.clone()],
+        FilterValue::List(values) => values.clone(),
+    };
+    let values = values
+        .into_iter()
+        .map(|value| {
+            let value = value.to_ascii_lowercase();
+            if LIFECYCLE_STATES.contains(&value.as_str()) {
+                Ok(value)
+            } else {
+                Err(ServiceError::InvalidRequest(format!(
+                    "camera_sources '{}' expects active, missing or retired, got '{value}'",
+                    filter.field
+                )))
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let negate = match filter.op {
+        FilterOp::Eq | FilterOp::In => false,
+        FilterOp::NotEq | FilterOp::NotIn => true,
+        _ => {
+            return Err(ServiceError::InvalidRequest(format!(
+                "unsupported operator for camera_sources '{}' filter: {:?}",
+                filter.field, filter.op
+            )));
+        }
+    };
+    binds.push(BindParam::TextArray(values));
+    Ok(if negate {
+        format!("NOT (({LIFECYCLE_STATE_SQL}) = ANY(?))")
+    } else {
+        format!("({LIFECYCLE_STATE_SQL}) = ANY(?)")
+    })
+}
+
+fn parse_bool_filter(filter: &Filter) -> Result<bool> {
+    match filter.value.as_scalar()?.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        other => Err(ServiceError::InvalidRequest(format!(
+            "camera_sources '{}' expects true or false, got '{other}'",
+            filter.field
+        ))),
     }
 }
 
@@ -184,16 +285,7 @@ fn field_column(field: &str) -> Option<&'static str> {
 fn viewable_condition(filter: &Filter) -> Result<String> {
     let exists = "EXISTS (SELECT 1 FROM platform.camera_stream_profiles AS vp \
                   WHERE vp.camera_source_id = cs.id AND vp.relay_eligible)";
-    let wanted = match filter.value.as_scalar()?.to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" => true,
-        "false" | "0" | "no" => false,
-        other => {
-            return Err(ServiceError::InvalidRequest(format!(
-                "camera_sources '{}' expects true or false, got '{other}'",
-                filter.field
-            )));
-        }
-    };
+    let wanted = parse_bool_filter(filter)?;
     let wanted = match filter.op {
         FilterOp::Eq => wanted,
         FilterOp::NotEq => !wanted,
@@ -274,6 +366,8 @@ fn order_column(field: &str) -> Option<&'static str> {
         "last_event_at" => Some("cs.last_event_at"),
         "updated_at" | "time" => Some("cs.updated_at"),
         "inserted_at" => Some("cs.inserted_at"),
+        "missing_since" => Some("cs.missing_since"),
+        "retired_at" => Some("cs.retired_at"),
         _ => None,
     }
 }
@@ -345,6 +439,64 @@ mod tests {
         let (sql, _) =
             to_sql_and_params(&plan("in:camera_sources viewable:false limit:5")).expect("sql");
         assert!(sql.contains("NOT EXISTS (SELECT 1"), "{sql}");
+    }
+
+    const HIDES_RETIRED: &str = "cs.retired_at IS NULL";
+
+    #[test]
+    fn hides_retired_cameras_unless_the_query_asks_for_them() {
+        let (sql, _) = to_sql_and_params(&plan("in:cameras limit:5")).expect("sql");
+        assert!(sql.contains(HIDES_RETIRED), "{sql}");
+        let (sql, _) =
+            to_sql_and_params(&plan("in:cameras include_retired:false limit:5")).expect("sql");
+        assert!(sql.contains(HIDES_RETIRED), "{sql}");
+
+        for query in [
+            "in:cameras include_retired:true limit:5",
+            "in:cameras include_deleted:true limit:5",
+            "in:cameras lifecycle_state:retired limit:5",
+            "in:cameras lifecycle:(active,retired) limit:5",
+            "in:cameras retired_reason:device_deleted limit:5",
+        ] {
+            let (sql, binds) = to_sql_and_params(&plan(query)).expect("sql");
+            assert!(!sql.contains(HIDES_RETIRED), "{query}: {sql}");
+            assert!(
+                binds.iter().all(|bind| !matches!(bind, BindParam::Bool(_))),
+                "{query} binds no control token: {binds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_reports_lifecycle_alongside_stored_availability() {
+        let (sql, _) = to_sql_and_params(&plan("in:cameras limit:5")).expect("sql");
+        for key in [
+            "'availability_status', cs.availability_status",
+            "'missing_since', cs.missing_since",
+            "'retired_at', cs.retired_at",
+            "'retired_reason', cs.retired_reason",
+            "'lifecycle_state', CASE WHEN cs.retired_at IS NOT NULL THEN 'retired'",
+        ] {
+            assert!(sql.contains(key), "missing {key}: {sql}");
+        }
+    }
+
+    #[test]
+    fn lifecycle_filter_binds_known_states_only() {
+        let (sql, binds) =
+            to_sql_and_params(&plan("in:cameras lifecycle_state:Missing limit:5")).expect("sql");
+        assert!(sql.contains("END) = ANY($1)"), "{sql}");
+        assert!(
+            matches!(&binds[0], BindParam::TextArray(values) if values == &["missing"]),
+            "{binds:?}"
+        );
+
+        let (sql, _) =
+            to_sql_and_params(&plan("in:cameras !lifecycle:missing limit:5")).expect("sql");
+        assert!(sql.contains("NOT ((CASE"), "{sql}");
+
+        assert!(to_sql_and_params(&plan("in:cameras lifecycle_state:gone limit:5")).is_err());
+        assert!(to_sql_and_params(&plan("in:cameras include_retired:maybe limit:5")).is_err());
     }
 
     #[test]

@@ -1,6 +1,24 @@
 defmodule ServiceRadar.Camera.Source do
   @moduledoc """
   Normalized camera source inventory linked to a canonical device.
+
+  ## Lifecycle
+
+  A source is `:retired` when `retired_at` is set (with `retired_reason`
+  `device_deleted`, `vendor_removed` or `operator_removed`, and `retired_by`),
+  `:missing` when `missing_since` is set (complete vendor snapshots stopped
+  reporting it), and `:active` otherwise (`lifecycle_state`). The `:retire`,
+  `:mark_missing`, `:reactivate` and `:observe_retired` actions are the only
+  application writers of those fields, and each appends a
+  `ServiceRadar.Camera.SourceLifecycleEvent` in its transaction. Soft-deleting a
+  device retires its sources from a database trigger (see the
+  `add_camera_source_lifecycle` migration). `ServiceRadar.Camera.Lifecycle` is
+  the operator-facing API.
+
+  Every camera reader lists sources through `:viewable`, which leaves retired
+  sources out and keeps missing ones. Retired sources are never deleted: the
+  retained `(vendor, vendor_camera_id)` row is what keeps ingest from recreating
+  a removed camera, and its recordings stay reachable until retention ends.
   """
 
   use Ash.Resource,
@@ -8,9 +26,12 @@ defmodule ServiceRadar.Camera.Source do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.Camera.Changes.RecordLifecycleEvent
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @devices_view_check {ActorHasPermission, permission: "devices.view"}
+
+  @retired_reasons ~w(device_deleted vendor_removed operator_removed)
 
   @mutable_fields [
     :device_uid,
@@ -35,6 +56,8 @@ defmodule ServiceRadar.Camera.Source do
 
   code_interface do
     define :get_by_id, action: :by_id, args: [:id]
+    define :list_viewable, action: :viewable
+    define :list_removed, action: :removed
     define :list_for_device, action: :for_device, args: [:device_uid]
     define :create_source, action: :create
     define :update_source, action: :update
@@ -42,7 +65,21 @@ defmodule ServiceRadar.Camera.Source do
   end
 
   actions do
-    defaults [:read, :destroy]
+    # No destroy: a retired source is kept (see the moduledoc).
+    defaults [:read]
+
+    read :viewable do
+      description "Camera sources every camera surface lists: retired ones are left out."
+      filter expr(is_nil(retired_at))
+      pagination offset?: true, keyset?: true, required?: false
+    end
+
+    read :removed do
+      description "Retired camera sources, most recently retired first."
+      filter expr(not is_nil(retired_at))
+      prepare build(sort: [retired_at: :desc, id: :desc])
+      pagination offset?: true, keyset?: true, required?: false
+    end
 
     read :by_id do
       argument :id, :uuid, allow_nil?: false
@@ -79,6 +116,63 @@ defmodule ServiceRadar.Camera.Source do
       accept @mutable_fields
     end
 
+    update :retire do
+      argument :reason, :string, allow_nil?: false
+      argument :changed_by, :string, allow_nil?: false
+      argument :at, :utc_datetime_usec, allow_nil?: false
+
+      validate one_of(:reason, @retired_reasons)
+      validate absent(:retired_at), message: "camera source is already retired"
+
+      change set_attribute(:retired_reason, arg(:reason))
+      change set_attribute(:retired_by, arg(:changed_by))
+      change set_attribute(:retired_at, arg(:at))
+      change set_attribute(:missing_since, nil)
+      change RecordLifecycleEvent
+    end
+
+    update :mark_missing do
+      argument :changed_by, :string, allow_nil?: false
+      argument :at, :utc_datetime_usec, allow_nil?: false
+
+      validate absent([:retired_at, :missing_since]),
+        message: "only an active camera source can be marked missing"
+
+      change set_attribute(:missing_since, arg(:at))
+      change {RecordLifecycleEvent, reason: "snapshot_omitted"}
+    end
+
+    update :reactivate do
+      argument :changed_by, :string, allow_nil?: false
+      argument :reason, :string
+
+      validate present([:retired_at, :missing_since], at_least: 1),
+        message: "camera source is already active"
+
+      change set_attribute(:retired_at, nil)
+      change set_attribute(:retired_reason, nil)
+      change set_attribute(:retired_by, nil)
+      change set_attribute(:missing_since, nil)
+      change set_attribute(:still_reported_at, nil)
+      change RecordLifecycleEvent
+    end
+
+    update :observe_retired do
+      description """
+      A vendor still reports a retired camera: only the observation fields change,
+      so the removed-cameras list can say that the vendor still reports it.
+      """
+
+      argument :changed_by, :string, allow_nil?: false
+      argument :at, :utc_datetime_usec, allow_nil?: false
+
+      validate present(:retired_at), message: "camera source is not retired"
+
+      change set_attribute(:still_reported_at, arg(:at))
+      change set_attribute(:last_activity_at, arg(:at))
+      change {RecordLifecycleEvent, reason: "still_reported", only_first_observation: true}
+    end
+
     create :upsert do
       upsert? true
       upsert_identity :unique_vendor_camera
@@ -108,7 +202,7 @@ defmodule ServiceRadar.Camera.Source do
     system_bypass()
     read_with_permission(@devices_view_check)
 
-    policy action_type([:create, :update, :destroy]) do
+    policy action_type([:create, :update]) do
       authorize_if actor_attribute_equals(:role, :system)
     end
   end
@@ -181,6 +275,27 @@ defmodule ServiceRadar.Camera.Source do
       default %{}
     end
 
+    attribute :missing_since, :utc_datetime_usec do
+      public? true
+    end
+
+    attribute :retired_at, :utc_datetime_usec do
+      public? true
+    end
+
+    attribute :retired_reason, :string do
+      public? true
+    end
+
+    attribute :retired_by, :string do
+      public? true
+    end
+
+    # Set while the source is retired and its vendor still reports it.
+    attribute :still_reported_at, :utc_datetime_usec do
+      public? true
+    end
+
     create_timestamp :inserted_at
     update_timestamp :updated_at
   end
@@ -190,9 +305,40 @@ defmodule ServiceRadar.Camera.Source do
       destination_attribute :camera_source_id
       public? true
     end
+
+    has_many :lifecycle_events, ServiceRadar.Camera.SourceLifecycleEvent do
+      destination_attribute :camera_source_id
+      public? true
+    end
+
+    belongs_to :device, ServiceRadar.Inventory.Device do
+      source_attribute :device_uid
+      destination_attribute :uid
+      define_attribute? false
+      public? true
+    end
+  end
+
+  calculations do
+    calculate :lifecycle_state,
+              :atom,
+              expr(
+                cond do
+                  not is_nil(retired_at) -> :retired
+                  not is_nil(missing_since) -> :missing
+                  true -> :active
+                end
+              ) do
+      constraints one_of: [:active, :missing, :retired]
+      public? true
+    end
   end
 
   identities do
     identity :unique_vendor_camera, [:vendor, :vendor_camera_id]
   end
+
+  @doc "Reasons a camera source can be retired for."
+  @spec retired_reasons() :: [String.t()]
+  def retired_reasons, do: @retired_reasons
 end

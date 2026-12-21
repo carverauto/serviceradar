@@ -4,8 +4,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousManager do
   under `ServiceRadarCoreElx.CameraRecording.Supervisor` (`A.3.1`, design `A3`).
 
   Active only when `SERVICERADAR_CAMERA_RECORDING_ENABLED=true` (and the repo is
-  enabled). Periodically reads `CameraRecordingPolicy` rows with `mode == :continuous`,
-  starts a recorder for each enabled `(camera_source_id, stream_profile_id)` pair,
+  enabled). Periodically reads the continuous `CameraRecordingPolicy` rows of cameras
+  that are not retired, starts a recorder for each `(camera_source_id, stream_profile_id)` pair,
   forwards storage-only policy updates in place, and cleanly stops recorders when
   policies are disabled, reassigned to another NVR member, or when durable
   `RecordingControl` stop is enforced.
@@ -21,7 +21,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousManager do
   alias ServiceRadarCoreElx.CameraRecording.ContinuousRecorder
   alias ServiceRadarCoreElx.CameraRecording.Supervisor, as: RecordingSupervisor
 
-  require Ash.Query
   require Logger
 
   @default_interval_ms 5_000
@@ -337,10 +336,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousManager do
     _ -> false
   end
 
+  # A retired camera's policy is not listed, so its running recorder stops
+  # (`:policy_disabled`) on the next reconcile.
   defp default_list_continuous_policies do
-    CameraRecordingPolicy
-    |> Ash.Query.filter(mode == :continuous)
-    |> Ash.read(actor: @system_actor)
+    CameraRecordingPolicy.list_continuous_for_recording(actor: @system_actor)
   end
 
   defp default_start_recorder(policy, opts) do

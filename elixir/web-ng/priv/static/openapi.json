@@ -17558,6 +17558,46 @@
         },
         "type": "object"
       },
+      "device_cleanup_settings-filter-camera_missing_grace_hours": {
+        "additionalProperties": false,
+        "description": "Hours a camera that complete vendor snapshots omit stays missing before it is retired as vendor_removed (ServiceRadar.Camera.InventoryReconciliation)",
+        "properties": {
+          "eq": {
+            "type": "integer"
+          },
+          "greater_than": {
+            "type": "integer"
+          },
+          "greater_than_or_equal": {
+            "type": "integer"
+          },
+          "in": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "is_distinct_from": {
+            "type": "integer"
+          },
+          "is_nil": {
+            "type": "boolean"
+          },
+          "is_not_distinct_from": {
+            "type": "integer"
+          },
+          "less_than": {
+            "type": "integer"
+          },
+          "less_than_or_equal": {
+            "type": "integer"
+          },
+          "not_eq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "notification_route-filter-dedupe_key_template": {
         "additionalProperties": false,
         "description": "OPTIONAL override. When nil the engine uses the existing {rule_id, group_key} incident identity; deduplication is not re-authored here. Set this only for cases the rule grouping does not cover.",
@@ -23665,6 +23705,9 @@
           },
           "max_successions_per_run": {
             "$ref": "#/components/schemas/device_cleanup_settings-filter-max_successions_per_run"
+          },
+          "camera_missing_grace_hours": {
+            "$ref": "#/components/schemas/device_cleanup_settings-filter-camera_missing_grace_hours"
           },
           "not": {
             "$ref": "#/components/schemas/device_cleanup_settings-filter"
@@ -30410,6 +30453,10 @@
                 "description": "Most source succession merges one reconciliation run may perform. Field included by default.",
                 "type": "integer"
               },
+              "camera_missing_grace_hours": {
+                "description": "Hours a camera that complete vendor snapshots omit stays missing before it is retired as vendor_removed (ServiceRadar.Camera.InventoryReconciliation). Field included by default.",
+                "type": "integer"
+              },
               "retention_days": {
                 "description": "Number of days to keep soft-deleted devices before purging. Field included by default.",
                 "type": "integer"
@@ -30455,7 +30502,8 @@
               "source_retirement_max_fraction",
               "source_retirement_guard_override",
               "source_retired_grace_days",
-              "max_successions_per_run"
+              "max_successions_per_run",
+              "camera_missing_grace_hours"
             ],
             "type": "object"
           },
@@ -40169,12 +40217,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run"
+                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours"
               },
               "properties": {
                 "device_cleanup_settings": {
                   "description": "Comma separated field names for device_cleanup_settings",
-                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run",
+                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours",
                   "type": "string"
                 }
               },
@@ -40294,6 +40342,17 @@
                               }
                             ],
                             "description": "Most source succession merges one reconciliation run may perform"
+                          },
+                          "camera_missing_grace_hours": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Hours a camera that complete vendor snapshots omit stays missing before it is retired as vendor_removed (ServiceRadar.Camera.InventoryReconciliation)"
                           },
                           "retention_days": {
                             "anyOf": [
@@ -41483,12 +41542,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run"
+                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours"
               },
               "properties": {
                 "device_cleanup_settings": {
                   "description": "Comma separated field names for device_cleanup_settings",
-                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run",
+                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours",
                   "type": "string"
                 }
               },
@@ -41557,12 +41616,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run"
+                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours"
               },
               "properties": {
                 "device_cleanup_settings": {
                   "description": "Comma separated field names for device_cleanup_settings",
-                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run",
+                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours",
                   "type": "string"
                 }
               },
@@ -41682,6 +41741,17 @@
                               }
                             ],
                             "description": "Most source succession merges one reconciliation run may perform"
+                          },
+                          "camera_missing_grace_hours": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Hours a camera that complete vendor snapshots omit stays missing before it is retired as vendor_removed (ServiceRadar.Camera.InventoryReconciliation)"
                           },
                           "retention_days": {
                             "anyOf": [

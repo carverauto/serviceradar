@@ -54,9 +54,13 @@ func run_check() {
 
 		needLastUpdateID := cfg.CollectEvents && authMode != "api_key"
 		bootstrap, endpointResults, snapshotErr := fetchProtectSnapshot(context.Background(), client, cfg, headers, authMode, needLastUpdateID)
+		// The snapshot is the controller's whole camera list only when it was
+		// read without error; the host marks cameras absent from a complete
+		// list as missing.
 		details := ResultDetails{
-			ControllerHost: cfg.Host,
-			Endpoints:      endpointResults,
+			ControllerHost:    cfg.Host,
+			Endpoints:         endpointResults,
+			InventoryComplete: snapshotErr == "",
 			Metadata: map[string]interface{}{
 				"plugin":             "unifi-protect-camera",
 				"base_url":           client.BaseURL,

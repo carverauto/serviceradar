@@ -3,6 +3,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadar.Camera.Thumbnail
+  alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents, as: Evidence
   alias ServiceRadarWebNGWeb.CameraLive.Recordings
   alias ServiceRadarWebNGWeb.CameraRelayComponents
@@ -101,6 +103,16 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   else: "ServiceRadar Vantage"
                 )}
               </h1>
+              <LifecycleComponents.removed_badge
+                :if={@source}
+                id="camera-header-removed-badge"
+                source={@source}
+              />
+              <LifecycleComponents.missing_badge
+                :if={@source}
+                id="camera-header-missing-badge"
+                source={@source}
+              />
               <span
                 :if={@live_mode?}
                 id="camera-header-live-badge"
@@ -171,6 +183,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
           </.link>
         </div>
       </header>
+
+      <LifecycleComponents.removed_notice
+        :if={!@live_mode? && CameraLifecycleView.retired?(@source)}
+        id="camera-recordings-removed"
+        retired={%{at: @source.retired_at, reason: @source.retired_reason}}
+        timezone={@timezone}
+      />
 
       <div
         :if={@error}
@@ -670,8 +689,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             class="mt-2 rounded-lg border border-sr-brand bg-sr-brand/10 px-2.5 py-2"
           >
             <div class="flex items-center justify-between gap-1.5">
-              <span class="truncate text-xs font-semibold text-sr-ink">
-                {@source.display_name || "Active camera"}
+              <span class="flex min-w-0 items-center gap-1.5">
+                <span class="truncate text-xs font-semibold text-sr-ink">
+                  {@source.display_name || "Active camera"}
+                </span>
+                <LifecycleComponents.removed_badge
+                  id="camera-switcher-removed-badge"
+                  source={@source}
+                />
               </span>
               <span
                 class={[
@@ -1454,7 +1479,19 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   notify_viewer_ready={true}
                 />
                 <div
-                  :if={!@live_tile || !@live_tile.session}
+                  :if={@live_tile && @live_tile[:retired]}
+                  id="camera-timeline-live-removed"
+                  class="flex aspect-video w-full items-center justify-center bg-zinc-950 p-6"
+                >
+                  <LifecycleComponents.removed_notice
+                    id="camera-timeline-live-removed-notice"
+                    retired={@live_tile.retired}
+                    timezone={@timezone}
+                    recordings_event="switch_recordings_mode"
+                  />
+                </div>
+                <div
+                  :if={(!@live_tile || !@live_tile.session) && !(@live_tile && @live_tile[:retired])}
                   id="camera-timeline-live-placeholder"
                   role="status"
                   class="relative flex aspect-video w-full flex-col items-center justify-center gap-2 overflow-hidden bg-zinc-950 p-6 text-center text-sm text-zinc-400"
@@ -3180,6 +3217,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
   defp camera_subtitle(_), do: "Camera"
 
+  defp camera_status_dot_class(%{missing_since: %DateTime{}}), do: "bg-amber-500"
+
   defp camera_status_dot_class(cam) do
     status = cam |> Map.get(:availability_status) |> to_string() |> String.downcase()
 
@@ -3189,6 +3228,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       "bg-zinc-400"
     end
   end
+
+  defp camera_status_title(%{missing_since: %DateTime{}}), do: "Missing: its vendor no longer reports it"
 
   defp camera_status_title(cam) do
     status = cam |> Map.get(:availability_status) |> to_string() |> String.downcase()

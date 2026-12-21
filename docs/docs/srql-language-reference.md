@@ -923,6 +923,15 @@ returned. RTSP URLs often embed credentials, and the relay opens the upstream
 stream on the agent, so a viewer never needs them. Filtering or sorting on those
 fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
 
+Retired cameras are hidden by default. A camera is retired when its device is
+deleted, when its vendor stops reporting it past the grace window, or when an
+operator removes it. `include_retired:true` (or `include_deleted:true`) returns
+them, and so does any filter on `lifecycle_state` or `retired_reason`. Missing
+cameras (no longer reported by a complete vendor inventory, still inside the
+grace window) stay listed with `lifecycle_state:missing`; `availability_status`
+keeps its stored value, so count only `lifecycle_state:active` cameras as
+available.
+
 | Field | Aliases | Description |
 |-------|---------|-------------|
 | `display_name` | `name` | Camera display name |
@@ -934,6 +943,12 @@ fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
 | `assigned_gateway_id` | `gateway_id` | Last known gateway on the relay path; a hint, since opening a relay resolves the agent's live gateway |
 | `last_event_type` | | Type of the camera's last event |
 | `viewable` | `relay_eligible`, `has_viewable_profile` | `true` for cameras with at least one relay-eligible profile |
+| `lifecycle_state` | `lifecycle` | `active`, `missing` or `retired`; derived (retired wins over missing). Supports `!` and lists |
+| `retired_reason` | | `device_deleted`, `vendor_removed` or `operator_removed` |
+| `include_retired` | | Control token: `true` also returns retired cameras |
+
+Each row also carries `missing_since`, `retired_at`, `retired_reason` and
+`lifecycle_state`, and can be sorted by `missing_since` or `retired_at`.
 
 Each row carries `stream_profiles`: a list of `{id, profile_name, vendor_profile_id,
 codec_hint, container_hint, rtsp_transport, last_seen_at}` for relay-eligible
@@ -945,6 +960,8 @@ Examples:
 in:camera_sources viewable:true sort:display_name:asc
 in:camera_sources availability:available vendor:ubiquiti
 in:cameras device_uid:(dev-a,dev-b)
+in:cameras lifecycle_state:missing sort:missing_since:asc
+in:cameras include_retired:true retired_reason:operator_removed
 ```
 
 ### services
