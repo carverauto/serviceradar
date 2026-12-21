@@ -1,7 +1,8 @@
 defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
   @moduledoc """
   Shape rules for a panel's `display_config` and `visual_config`: table columns
-  are objects naming a field, and every field reference is a field name.
+  (null or absent means none) are objects naming a field, with a string label
+  when they have one, and every field reference is a field name.
 
   `fields` is the query's preview field list, so the builder also checks that
   each named field exists. A definition is validated without running its
@@ -80,9 +81,12 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
     Enum.reduce_while(columns, :ok, fn
       %{} = column, :ok ->
         field = Map.get(column, "field") || Map.get(column, :field)
+        label = Map.get(column, "label") || Map.get(column, :label)
 
-        case validate_field_name(fields, field, {:missing_table_column_field, field}) do
-          :ok -> {:cont, :ok}
+        with :ok <- validate_label(label),
+             :ok <- validate_field_name(fields, field, {:missing_table_column_field, field}) do
+          {:cont, :ok}
+        else
           {:error, reason} -> {:halt, {:error, reason}}
         end
 
@@ -92,4 +96,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
   end
 
   defp validate_table_columns(columns, _fields), do: {:error, {:invalid_table_columns, columns}}
+
+  defp validate_label(label) when is_nil(label) or is_binary(label), do: :ok
+  defp validate_label(label), do: {:error, {:invalid_table_column_label, label}}
 end

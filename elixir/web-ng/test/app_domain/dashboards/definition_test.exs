@@ -126,7 +126,15 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
 
       assert {:error, message} = Definition.validate(raw, "overlap.json")
       assert message =~ "overlap"
-      assert {:ok, %{panels: [_, _]}} = Definition.validate(raw, "overlap.json", overlap: :allow)
+      assert {:ok, %{panels: [_, _]}} = Definition.validate(raw, "overlap.json", layout: :stored)
+    end
+
+    test "keeps an off-grid layout the workbench stored only under the catalog option" do
+      stored = %{"x" => 8, "y" => -2, "w" => 12, "h" => 0}
+      raw = definition(%{"panels" => [panel(%{"layout" => stored})]})
+
+      assert {:error, _message} = Definition.validate(raw, "offgrid.json")
+      assert {:ok, %{panels: [%{layout: ^stored}]}} = Definition.validate(raw, "offgrid.json", layout: :stored)
     end
 
     test "accepts panels tiled without overlap" do
@@ -280,6 +288,8 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
 
   describe "attribute types" do
     test "refuses a dashboard or panel attribute the resource could not store" do
+      labelled = %{"table_columns" => [%{"field" => "addr", "label" => %{"text" => "Address"}}]}
+
       for {raw, field} <- [
             {definition(%{"variables" => "site"}), "variables"},
             {definition(%{"metadata" => ["x"]}), "metadata"},
@@ -293,7 +303,8 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
             {definition(%{"panels" => [panel(%{"data_binding" => %{"value_field" => %{"x" => 1}}})]}), "value_field"},
             {definition(%{"panels" => [panel(%{"data_binding" => %{"label_field" => 7}})]}), "label_field"},
             {definition(%{"variables" => %{"site" => %{"options" => [%{}]}}}), "site"},
-            {definition(%{"variables" => %{"site" => %{"default" => ["a"]}}}), "site"}
+            {definition(%{"variables" => %{"site" => %{"default" => ["a"]}}}), "site"},
+            {definition(%{"panels" => [panel(%{"display_config" => labelled})]}), "table_column_label"}
           ] do
         assert {:error, message} = Definition.validate(raw, "typed.json")
         assert message =~ field
@@ -306,6 +317,16 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
       raw = definition(%{"variables" => variables, "panels" => [panel(%{"data_binding" => binding})]})
 
       assert {:ok, %{variables: ^variables, panels: [%{data_binding: ^binding}]}} = Definition.validate(raw, "ok.json")
+    end
+
+    test "accepts a null or absent table column list and a string or absent column label" do
+      for display <- [
+            %{"table_columns" => nil},
+            %{"table_columns" => [%{"field" => "addr"}, %{"field" => "loss", "label" => "Loss"}]}
+          ] do
+        raw = definition(%{"panels" => [panel(%{"display_config" => display})]})
+        assert {:ok, %{panels: [%{display_config: ^display}]}} = Definition.validate(raw, "columns.json")
+      end
     end
   end
 

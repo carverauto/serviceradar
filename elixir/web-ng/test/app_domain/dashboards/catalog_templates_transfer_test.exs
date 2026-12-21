@@ -204,19 +204,22 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     source = authored!(ctx.scope, "Workbench #{ctx.tag}", folder_id: ctx.t1.id, metadata: metadata)
 
     [
-      {"Devices", "in:devices limit:10", :table, %{"dataset" => "panel_0a1b2c3d4e"}},
-      {"Device count", "in:devices", :count, %{"aggregate" => "count", "dataset" => "panel_1b2c3d4e5f"}},
+      {"Devices", "in:devices limit:10", :table, %{"dataset" => "panel_0a1b2c3d4e"},
+       %{"x" => 0, "y" => 8, "w" => 12, "h" => 4}},
+      {"Device count", "in:devices", :count, %{"aggregate" => "count", "dataset" => "panel_1b2c3d4e5f"},
+       %{"x" => 8, "y" => 12, "w" => 12, "h" => 1}},
       {"Uptime by host", "in:devices limit:20", :bar,
-       %{"label_field" => "hostname", "value_field" => "uptime", "dataset" => "source"}}
+       %{"label_field" => "hostname", "value_field" => "uptime", "dataset" => "source"},
+       %{"x" => 0, "y" => 16, "w" => 12, "h" => 4}}
     ]
     |> Enum.with_index(2)
-    |> Enum.each(fn {{title, query, visual, binding}, position} ->
+    |> Enum.each(fn {{title, query, visual, binding, layout}, position} ->
       panel!(source, %{
         title: title,
         srql_query: query,
         visual_type: visual,
         data_binding: binding,
-        layout: %{"x" => 0, "y" => position * 4, "w" => 12, "h" => 4},
+        layout: layout,
         position: position
       })
     end)
@@ -225,6 +228,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     panel!(source, table)
     bar = SourceQueries.panel_attrs_from_output(%{source | panels: [table]}, source_query, :bar, %{})
     panel!(source, bar)
+
     assert {Map.take(table.layout, ~w(x y w h)), Map.take(bar.layout, ~w(x y w h))} ==
              {%{"x" => 0, "y" => 0, "w" => 12, "h" => 8}, %{"x" => 4, "y" => 0, "w" => 4, "h" => 4}}
 

@@ -283,9 +283,11 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   defp folder_match(_field, _value), do: expr(false)
 
   defp authored_match(:title, {pattern, _text}), do: expr(ilike(title, ^pattern))
+
   defp authored_match(:description, {pattern, text}) do
     expr(ilike(description, ^pattern) or (is_nil(description) and ^literal("srql dashboard", text)))
   end
+
   defp authored_match(:slug, {pattern, _text}), do: expr(ilike(slug, ^pattern))
   defp authored_match(:type, {_pattern, text}), do: literal("authored", text)
 
@@ -319,6 +321,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
            ^literal("signed dashboard package", text))
     )
   end
+
   defp package_match(:slug, {pattern, _text}), do: expr(ilike(route_slug, ^pattern))
   defp package_match(:type, {_pattern, text}), do: literal("package", text)
   defp package_match(:status, {_pattern, text}), do: literal("active", text)

@@ -79,8 +79,8 @@ At the destination folder or root, choose **Import**, select the JSON file
 so check the destination's [folder grants](#sharing-and-access) first.
 Import matches folders by slug under each parent and dashboards by slug
 across the catalog. It keeps existing matches, even empty dashboards, and
-adds missing items under matching folders. If an import stops partway through,
-earlier writes remain and you can retry the same file. Look for newly
+adds missing items under matching folders. A failed import leaves the
+destination unchanged, so you can fix the file and retry it. Look for newly
 imported dashboards under **Reports** in their folders.
 
 ## Creating a dashboard

@@ -121,7 +121,9 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
   defp load_access(socket) do
     scope = socket.assigns.scope
 
-    users = if RBAC.can?(scope, "analytics.share_principals.view"), do: Dashboards.list_share_principals(scope), else: []
+    users =
+      if RBAC.can?(scope, "analytics.share_principals.view"), do: Dashboards.list_share_principals(scope), else: []
+
     groups = if RBAC.can?(scope, "identity.user_groups.view"), do: Dashboards.list_user_groups(scope), else: []
 
     socket =

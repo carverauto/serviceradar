@@ -4,8 +4,8 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   import and export").
 
   The document nests folders; each carries its name, slug, visibility,
-  position, variables, the definitions (`DefinitionSerializer` format) of the
-  authored dashboards filed in it, and its child folders:
+  variables, the definitions (`DefinitionSerializer` format) of the authored
+  dashboards filed in it, and its child folders. Sibling order is array order:
 
       %{"format" => "serviceradar.dashboard-catalog", "version" => 1,
         "folders" => [%{"slug" => "west", "name" => "Region West",
@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   not exported; they are signed artifacts published separately. Rows cached
   by a dashboard's source queries are query results, so export omits them and
   import drops any a document carries. Panel layouts are kept exactly,
-  including overlapping ones the workbench produced.
+  including overlapping or off-grid ones the workbench stored.
 
   Import is create-only and idempotent. A folder is matched by slug under its
   parent and a dashboard by its definition slug; anything that already exists
@@ -137,7 +137,6 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
       "slug" => node.slug,
       "name" => node.name,
       "visibility" => node.visibility,
-      "position" => node.position,
       "variables" => node.variables,
       "dashboards" => Map.get(dashboards, node.id, []),
       "folders" => children |> Map.get(node.id, []) |> Enum.map(&export_node(&1, children, dashboards))
@@ -299,7 +298,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
     |> Enum.reduce_while({:ok, []}, fn {raw, index}, {:ok, acc} ->
       item_path = "#{path}[#{index}]"
 
-      with {:ok, spec} <- Definition.validate(raw, item_path, overlap: :allow),
+      with {:ok, spec} <- Definition.validate(raw, item_path, layout: :stored),
            {:ok, template?} <- validate_template_flag(Map.get(raw, "folder_template", false), item_path) do
         {:cont, {:ok, [{%{spec | metadata: without_sample_rows(spec.metadata)}, template?} | acc]}}
       else
