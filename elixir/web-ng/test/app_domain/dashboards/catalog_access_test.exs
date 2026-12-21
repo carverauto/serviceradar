@@ -178,6 +178,20 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
     refute described.id in ids
   end
 
+  test "a level of 51 folders comes 50 at a time, like grants on a folder", ctx do
+    for n <- 1..51, do: {:ok, _} = Folders.create(ctx.owner_scope, ctx.site.id, %{"name" => "Gate #{n}"})
+
+    assert %{entries: first, more?: true} = Catalog.child_folders(ctx.owner_scope, ctx.site.id, 0)
+    assert %{entries: [last], more?: false} = Catalog.child_folders(ctx.owner_scope, ctx.site.id, 1)
+    assert length(first) == 50
+    refute last.id in Enum.map(first, & &1.id)
+
+    grant_id = ctx.grant.id
+
+    assert {:ok, %{entries: [%{id: ^grant_id}], page: 0, more?: false}} =
+             Folders.list_grants(ctx.owner_scope, ctx.west.id, 0)
+  end
+
   defp authored_in!(scope, folder, title, visibility) do
     {:ok, dashboard} =
       Dashboards.create_authored_dashboard(scope, %{title: title, visibility: visibility, status: :active})

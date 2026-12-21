@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Folders do
   alias ServiceRadar.Dashboards.FolderTree
   alias ServiceRadar.Dashboards.FolderVariables
   alias ServiceRadar.Repo
+  alias ServiceRadarWebNG.Dashboards.Catalog
 
   require Ash.Query
 
@@ -107,21 +108,20 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Folders do
   def reorder(_scope, _folder_id, _direction), do: {:error, :invalid_attributes}
 
   @doc """
-  Grants on a folder (the folder's own; inherited grants are not repeated).
-  Grants the viewer may not read are left out; a failed read is an error.
+  One page of grants on a folder (the folder's own; inherited grants are not
+  repeated). Grants the viewer may not read are left out; a failed read is an
+  error.
   """
-  @spec list_grants(term(), String.t()) :: {:ok, [FolderAccessGrant.t()]} | {:error, term()}
-  def list_grants(scope, folder_id) do
+  @spec list_grants(term(), String.t(), non_neg_integer()) :: {:ok, Catalog.page()} | {:error, term()}
+  def list_grants(scope, folder_id, page) do
     FolderAccessGrant
     |> Ash.Query.for_read(:for_folder, %{folder_id: folder_id})
     |> Ash.Query.load([:subject_user, :subject_group])
-    |> Ash.Query.sort(inserted_at: :asc)
-    |> Ash.read(scope: scope)
-    |> case do
-      {:ok, grants} -> {:ok, grants}
-      {:error, %Ash.Error.Forbidden{}} -> {:ok, []}
-      {:error, reason} -> {:error, reason}
-    end
+    |> Ash.Query.sort(inserted_at: :asc, id: :asc)
+    |> Catalog.paged(page, scope)
+    |> then(&{:ok, &1})
+  rescue
+    error -> {:error, error}
   end
 
   @doc "Records a user or group grant. See `ServiceRadar.Dashboards.Checks.FolderGrant` for inheritance."

@@ -231,6 +231,9 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
       })
     end)
 
+    panel!(source, %{title: "API default layout", srql_query: "in:devices limit:5", position: 7})
+    panel!(source, %{title: "API partial layout", srql_query: "in:devices limit:6", layout: %{"w" => 6}, position: 8})
+
     table = SourceQueries.panel_attrs_from_output(%{source | panels: []}, source_query, :table, %{})
     panel!(source, table)
     bar = SourceQueries.panel_attrs_from_output(%{source | panels: [table]}, source_query, :bar, %{})
@@ -268,7 +271,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
     {:ok, source} = Dashboards.get_authored_dashboard(ctx.scope, source.id, load: [:panels])
     assert panel_shapes(copy) == panel_shapes(source)
-    assert length(copy.panels) == 5
+    assert length(copy.panels) == 7
     assert [copied_source] = copy.metadata["source_queries"]
     assert copied_source["srql_query"] == source_query.srql_query
     refute Map.has_key?(copied_source, "sample_rows")
@@ -277,7 +280,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     refute stored =~ @result_marker
     refute stored =~ @key_marker
 
-    assert [%{srql_query: query, fields: [_, _, _]} = reopened] = SourceQueries.source_queries(copy)
+    assert [%{srql_query: query, fields: [_, _, _], panel_count: 2} = reopened] = SourceQueries.source_queries(copy)
     assert query == source_query.srql_query
 
     assert %{data_binding: %{"label_field" => "hostname", "value_field" => "total"}} =
@@ -286,7 +289,14 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
   test "dashboard references are drawn unused by stored dashboards and by each other", ctx do
     stored = authored!(ctx.scope, "Stored ref #{ctx.tag}", folder_id: ctx.t1.id).dashboard_ref
-    [first, second] = Enum.reject([9_999_981, 9_999_982, 9_999_983], &(&1 == stored)) |> Enum.take(2)
+
+    %{rows: used} =
+      ServiceRadar.Repo.query!(
+        "SELECT dashboard_ref FROM platform.authored_dashboards WHERE dashboard_ref BETWEEN 9999000 AND 9999999"
+      )
+
+    used = MapSet.new(used, fn [ref] -> ref end)
+    [first, second] = 9_999_000..9_999_999 |> Enum.reject(&MapSet.member?(used, &1)) |> Enum.take(2)
     Process.put(:ref_draws, [stored, first, first, second])
 
     draw = fn ->

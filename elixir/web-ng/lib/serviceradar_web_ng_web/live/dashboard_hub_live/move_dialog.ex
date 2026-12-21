@@ -3,7 +3,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog do
   Files a folder, authored dashboard or package instance into another folder.
 
   The destination is found by name search (`Catalog.folder_choices/3`, a page
-  of matches with their paths, more on request) rather than a tree, so the
+  of matches with their paths, one page at a time) rather than a tree, so the
   picker works the same for ten folders or ten thousand. A folder being moved
   never offers itself or anything below it. Moving never changes a dashboard's
   route.
@@ -34,18 +34,12 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog do
     end
   end
 
-  def handle_event("more", _params, socket) do
-    page = socket.assigns.page + 1
+  def handle_event("page", %{"page" => page}, socket) do
+    page = max(String.to_integer(page), 0)
 
     case choices(socket, socket.assigns.query, page) do
       {:ok, result} ->
-        {:noreply,
-         assign(socket,
-           choices: socket.assigns.choices ++ result.entries,
-           page: page,
-           more?: result.more?,
-           error: nil
-         )}
+        {:noreply, assign(socket, choices: result.entries, page: page, more?: result.more?, error: nil)}
 
       {:error, message} ->
         {:noreply, assign(socket, :error, message)}
@@ -140,17 +134,31 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog do
           </.ui_button>
         </li>
       </ul>
-      <.ui_button
-        :if={@more?}
-        type="button"
-        size="xs"
-        variant="ghost"
-        phx-click="more"
-        phx-target={@myself}
-        class="mt-2"
-      >
-        More folders
-      </.ui_button>
+      <div :if={@page > 0 or @more?} class="mt-2 flex items-center gap-2 text-xs">
+        <.ui_button
+          :if={@page > 0}
+          type="button"
+          size="xs"
+          variant="ghost"
+          phx-click="page"
+          phx-value-page={@page - 1}
+          phx-target={@myself}
+        >
+          Previous
+        </.ui_button>
+        <span class="text-sr-muted">Page {@page + 1}</span>
+        <.ui_button
+          :if={@more?}
+          type="button"
+          size="xs"
+          variant="ghost"
+          phx-click="page"
+          phx-value-page={@page + 1}
+          phx-target={@myself}
+        >
+          Next
+        </.ui_button>
+      </div>
     </section>
     """
   end

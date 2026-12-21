@@ -44,6 +44,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
       context = preference_context(scope)
       root? = is_nil(folder_id)
       editable = editable(scope, level.folders.entries, level.authored.entries, level.packages.entries)
+      favorites = if root?, do: favorites(scope, context, page), else: %{items: [], more?: false}
 
       {:ok,
        %{
@@ -54,8 +55,10 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
          authored: Enum.map(level.authored.entries, &authored_item(&1, context, editable: editable)),
          packages: Enum.map(level.packages.entries, &package_item(&1, context, editable: editable)),
          templates: Enum.map(level.templates.entries, &authored_item(&1, context, at_folder: folder_id)),
-         more?: level.folders.more? or level.authored.more? or level.packages.more? or level.templates.more?,
-         favorites: if(root? and page == 0, do: favorites(scope, context), else: []),
+         more?:
+           level.folders.more? or level.authored.more? or level.packages.more? or level.templates.more? or
+             favorites.more?,
+         favorites: favorites.items,
          default_item: if(root?, do: default_item(scope, context)),
          system_default_missing?: root? and system_default_missing?(scope)
        }}
@@ -127,7 +130,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
 
   defp default_target(_scope), do: nil
 
-  defp favorites(scope, context) do
+  defp favorites(scope, context, page) do
     favorite_keys =
       context.preferences
       |> Map.values()
@@ -136,23 +139,14 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
 
     authored_ids = for {:authored, id} <- favorite_keys, match?({:ok, _}, Ecto.UUID.cast(id)), do: id
     slugs = for {:package, slug} <- favorite_keys, do: slug
+    result = Catalog.favorites(scope, authored_ids, slugs, page)
 
-    authored =
-      read_list(scope, Ash.Query.filter(AuthoredDashboard, id in ^authored_ids and status != :archived))
-
-    packages =
-      read_list(
-        scope,
-        DashboardInstance
-        |> Ash.Query.for_read(:enabled)
-        |> Ash.Query.filter(route_slug in ^slugs)
-        |> Ash.Query.load(:dashboard_package)
-      )
-
-    Enum.sort_by(
-      Enum.map(authored, &authored_item(&1, context)) ++ Enum.map(packages, &package_item(&1, context)),
-      &String.downcase(&1.title || "")
-    )
+    %{
+      items:
+        Enum.map(result.authored.entries, &authored_item(&1, context)) ++
+          Enum.map(result.packages.entries, &package_item(&1, context)),
+      more?: result.authored.more? or result.packages.more?
+    }
   end
 
   defp default_item(scope, context) do

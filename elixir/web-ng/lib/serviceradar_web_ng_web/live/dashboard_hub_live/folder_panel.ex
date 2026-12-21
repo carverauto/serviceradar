@@ -24,7 +24,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
     {:ok,
      socket
      |> assign(:tab, nil)
-     |> assign(:grants, [])
+     |> assign(:grants, %{entries: [], page: 0, more?: false})
      |> assign(:principals, %{users: [], groups: []})
      |> assign(:error, nil)
      |> allow_upload(:catalog, accept: ~w(.json), max_entries: 1, max_file_size: Transfer.max_bytes())}
@@ -39,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
   def handle_event("tab", %{"tab" => tab}, socket) do
     tab = if socket.assigns.tab == tab, do: nil, else: tab
     socket = assign(socket, tab: tab, error: nil)
-    {:noreply, if(tab == "access", do: load_access(socket), else: socket)}
+    {:noreply, if(tab == "access", do: load_access(socket, 0), else: socket)}
   end
 
   def handle_event("create_folder", %{"folder" => params}, socket) do
@@ -75,7 +75,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
     with {:ok, subject_type, subject_id} <- grant_subject(params),
          {:ok, access} <- grant_access(params["access"]),
          {:ok, _grant} <- Folders.grant(socket.assigns.scope, folder_id(socket), subject_type, subject_id, access) do
-      {:noreply, socket |> assign(:error, nil) |> load_access()}
+      {:noreply, socket |> assign(:error, nil) |> load_access(socket.assigns.grants.page)}
     else
       {:error, reason} -> {:noreply, assign(socket, :error, format_error(reason))}
     end
@@ -83,9 +83,13 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
 
   def handle_event("revoke", %{"id" => grant_id}, socket) do
     case Folders.revoke(socket.assigns.scope, grant_id) do
-      :ok -> {:noreply, socket |> assign(:error, nil) |> load_access()}
+      :ok -> {:noreply, socket |> assign(:error, nil) |> load_access(socket.assigns.grants.page)}
       {:error, reason} -> {:noreply, assign(socket, :error, format_error(reason))}
     end
+  end
+
+  def handle_event("grants_page", %{"page" => page}, socket) do
+    {:noreply, load_access(socket, max(String.to_integer(page), 0))}
   end
 
   def handle_event("upload_change", _params, socket), do: {:noreply, socket}
@@ -118,7 +122,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
     {:noreply, assign(socket, tab: nil, error: nil)}
   end
 
-  defp load_access(socket) do
+  defp load_access(socket, page) do
     scope = socket.assigns.scope
 
     users =
@@ -127,9 +131,15 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
     groups = if RBAC.can?(scope, "identity.user_groups.view"), do: Dashboards.list_user_groups(scope), else: []
 
     socket =
-      case Folders.list_grants(scope, folder_id(socket)) do
-        {:ok, grants} -> assign(socket, :grants, grants)
-        {:error, reason} -> assign(socket, grants: [], error: "Could not load grants: #{format_error(reason)}")
+      case Folders.list_grants(scope, folder_id(socket), page) do
+        {:ok, grants} ->
+          assign(socket, :grants, grants)
+
+        {:error, reason} ->
+          assign(socket,
+            grants: %{entries: [], page: 0, more?: false},
+            error: "Could not load grants: #{format_error(reason)}"
+          )
       end
 
     assign(socket, :principals, %{users: users, groups: groups})
@@ -283,7 +293,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
         <p class="text-xs text-sr-muted">
           Grants here reach shared dashboards in this folder and every folder below it. Private dashboards stay private.
         </p>
-        <div :for={grant <- @grants} class="flex items-center justify-between gap-2 text-sm">
+        <div :for={grant <- @grants.entries} class="flex items-center justify-between gap-2 text-sm">
           <span>{AccessControls.grant_label(grant)}
           <.ui_badge size="sm" variant="outline">{grant.access}</.ui_badge></span>
           <.ui_button
@@ -294,6 +304,27 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
             phx-value-id={grant.id}
             phx-target={@myself}
           >Revoke</.ui_button>
+        </div>
+        <div :if={@grants.page > 0 or @grants.more?} class="flex items-center gap-2 text-xs">
+          <.ui_button
+            :if={@grants.page > 0}
+            type="button"
+            size="xs"
+            variant="ghost"
+            phx-click="grants_page"
+            phx-value-page={@grants.page - 1}
+            phx-target={@myself}
+          >Previous</.ui_button>
+          <span class="text-sr-muted">Page {@grants.page + 1}</span>
+          <.ui_button
+            :if={@grants.more?}
+            type="button"
+            size="xs"
+            variant="ghost"
+            phx-click="grants_page"
+            phx-value-page={@grants.page + 1}
+            phx-target={@myself}
+          >Next</.ui_button>
         </div>
         <.form
           for={%{}}

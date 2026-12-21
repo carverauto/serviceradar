@@ -64,7 +64,8 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
     :layout,
     :position,
     :display_config,
-    :visual_config
+    :visual_config,
+    :metadata
   ]
 
   @new_devices_slug "new-devices"

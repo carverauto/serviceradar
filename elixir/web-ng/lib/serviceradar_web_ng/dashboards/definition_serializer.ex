@@ -30,7 +30,9 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializer do
   - `:builder_state` — transient UI state the builder reconstructs from the query
   - `:field_metadata` — cached display hints, repopulated on load
   - `:dataset_key` — inferred from the query by the compiler
-  - `:refresh_interval_seconds`, `:metadata` — installation-local configuration
+  - `:refresh_interval_seconds`, `:metadata` — installation-local configuration;
+    with `source_links: true` (catalog transfer) a panel carries only its
+    `metadata.source_query_id`, as `"source_query_id"`
 
   **Associated collections excluded entirely:** access grants and report schedules
   reference principals and schedules that need not exist in an importing
@@ -45,15 +47,17 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializer do
   The returned map is ready to encode with `Jason.encode!/1` and will pass
   `Definition.validate/2`.
   """
-  @spec serialize(map()) :: map()
-  def serialize(dashboard) do
+  @spec serialize(map(), keyword()) :: map()
+  def serialize(dashboard, opts \\ []) do
+    source_links? = Keyword.get(opts, :source_links, false)
+
     panels =
       dashboard
       |> Map.get(:panels, [])
       |> List.wrap()
       |> Enum.sort_by(& &1.position)
       |> Enum.with_index()
-      |> Enum.map(fn {panel, idx} -> serialize_panel(panel, idx) end)
+      |> Enum.map(fn {panel, idx} -> serialize_panel(panel, idx, source_links?) end)
 
     %{
       "version" => @current_version,
@@ -67,8 +71,8 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializer do
     }
   end
 
-  defp serialize_panel(panel, fallback_position) do
-    %{
+  defp serialize_panel(panel, fallback_position, source_links?) do
+    serialized = %{
       "title" => panel.title,
       "srql_query" => panel.srql_query,
       "visual_type" => to_string(panel.visual_type),
@@ -78,5 +82,10 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializer do
       "layout" => panel.layout,
       "position" => panel.position || fallback_position
     }
+
+    case source_links? && Map.get(Map.get(panel, :metadata) || %{}, "source_query_id") do
+      id when is_binary(id) -> Map.put(serialized, "source_query_id", id)
+      _ -> serialized
+    end
   end
 end

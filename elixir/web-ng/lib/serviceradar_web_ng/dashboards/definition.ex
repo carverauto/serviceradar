@@ -91,11 +91,14 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
 
   `source` names where it came from, so an error can point at a file.
 
-  Options: `layout: :stored` accepts any integer layout the workbench can
-  store, including panels that share grid cells or reach past the grid, which
-  the renderer clamps. A catalog transfer carries workbench dashboards and must
-  reproduce their layouts exactly; a shipped or uploaded definition file keeps
-  the strict grid checks.
+  Options: `catalog: true` accepts any layout the product can store,
+  including a missing, empty or partial one and panels that share grid cells
+  or reach past the grid, all of which the renderer fills in or clamps. A
+  catalog transfer carries dashboards as stored and must reproduce their
+  layouts exactly; a shipped or uploaded definition file keeps the strict grid
+  checks. In catalog mode a panel's `source_query_id`, when present, must name
+  a source query in the same definition's metadata; it is kept as the panel's
+  source linkage. Without the option it is ignored.
   """
   @spec validate(map(), String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def validate(raw, source, opts \\ [])
@@ -164,11 +167,13 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_panels(%{"panels" => panels}, source, opts) when is_list(panels) and panels != [] do
+  defp validate_panels(%{"panels" => panels} = raw, source, opts) when is_list(panels) and panels != [] do
+    source_ids = catalog?(opts) and source_query_ids(raw)
+
     panels
     |> Enum.with_index()
     |> Enum.reduce_while({:ok, []}, fn {panel, index}, {:ok, acc} ->
-      case validate_panel(panel, index, source, opts) do
+      case validate_panel(panel, index, source, opts, source_ids) do
         {:ok, validated} -> {:cont, {:ok, [validated | acc]}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -177,7 +182,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
       {:ok, validated} ->
         validated = Enum.reverse(validated)
 
-        if stored_layout?(opts) do
+        if catalog?(opts) do
           {:ok, validated}
         else
           with :ok <- refute_overlap(validated, source), do: {:ok, validated}
@@ -190,15 +195,36 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
 
   defp validate_panels(_raw, source, _opts), do: {:error, "#{source}: \"panels\" must be a non-empty array"}
 
-  defp stored_layout?(opts), do: Keyword.get(opts, :layout) == :stored
+  defp catalog?(opts), do: Keyword.get(opts, :catalog, false)
 
-  defp validate_panel(panel, index, source, opts) when is_map(panel) do
+  defp source_query_ids(raw) do
+    case get_in(raw, ["metadata", "source_queries"]) do
+      sources when is_list(sources) -> for %{"id" => id} when is_binary(id) <- sources, do: id
+      _ -> []
+    end
+  end
+
+  defp source_link(_panel, false, _where), do: {:ok, nil}
+
+  defp source_link(panel, source_ids, where) do
+    case Map.get(panel, "source_query_id") do
+      nil -> {:ok, %{}}
+      id when is_binary(id) -> if id in source_ids, do: {:ok, %{"source_query_id" => id}}, else: unlinked(id, where)
+      id -> unlinked(id, where)
+    end
+  end
+
+  defp unlinked(id, where),
+    do: {:error, "#{where}: source_query_id #{inspect(id)} names no source query of this dashboard"}
+
+  defp validate_panel(panel, index, source, opts, source_ids) when is_map(panel) do
     where = "#{source} panel #{index}"
 
     with {:ok, title} <- required_string(panel, "title", where),
          {:ok, query} <- required_string(panel, "srql_query", where),
          {:ok, visual} <- validate_visual_type(panel, where),
-         {:ok, layout} <- validate_layout(panel, where, stored_layout?(opts)),
+         {:ok, layout} <- validate_layout(panel, where, catalog?(opts)),
+         {:ok, metadata} <- source_link(panel, source_ids, where),
          :ok <- optional_type(panel, "display_config", :object, where),
          :ok <- optional_type(panel, "visual_config", :object, where),
          :ok <- panel_config(&PanelConfig.validate_display_config/2, panel["display_config"], "display_config", where),
@@ -207,21 +233,23 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          binding = if(is_nil(panel["data_binding"]), do: %{}, else: panel["data_binding"]),
          :ok <- panel_config(&binding_scalars/2, binding, "data_binding", where),
          :ok <- validate_binding(binding, query, where) do
-      {:ok,
-       %{
-         title: title,
-         srql_query: query,
-         visual_type: visual,
-         data_binding: binding,
-         display_config: Map.get(panel, "display_config") || %{},
-         visual_config: Map.get(panel, "visual_config") || %{},
-         layout: layout,
-         position: Map.get(panel, "position") || index
-       }}
+      validated = %{
+        title: title,
+        srql_query: query,
+        visual_type: visual,
+        data_binding: binding,
+        display_config: Map.get(panel, "display_config") || %{},
+        visual_config: Map.get(panel, "visual_config") || %{},
+        layout: layout,
+        position: Map.get(panel, "position") || index
+      }
+
+      {:ok, if(metadata, do: Map.put(validated, :metadata, metadata), else: validated)}
     end
   end
 
-  defp validate_panel(_panel, index, source, _opts), do: {:error, "#{source} panel #{index}: must be a JSON object"}
+  defp validate_panel(_panel, index, source, _opts, _source_ids),
+    do: {:error, "#{source} panel #{index}: must be a JSON object"}
 
   # Compares string forms rather than converting input to an atom, so an unknown
   # visual type cannot create one.
@@ -239,7 +267,15 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_layout(panel, where, stored?) do
+  defp validate_layout(panel, where, true) do
+    case Map.get(panel, "layout") do
+      nil -> {:ok, %{}}
+      layout when is_map(layout) -> {:ok, layout}
+      _layout -> {:error, "#{where}: layout must be a JSON object"}
+    end
+  end
+
+  defp validate_layout(panel, where, false) do
     layout = Map.get(panel, "layout")
 
     cond do
@@ -250,9 +286,6 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
 
       not Enum.all?(~w(x y w h), &is_integer(Map.get(layout, &1))) ->
         {:error, "#{where}: layout needs integer x, y, w and h"}
-
-      stored? ->
-        {:ok, layout}
 
       layout["x"] < 0 or layout["x"] > @grid_columns - 1 ->
         {:error, "#{where}: layout x must be within the #{@grid_columns}-column grid"}

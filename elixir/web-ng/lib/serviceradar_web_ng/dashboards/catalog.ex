@@ -26,7 +26,6 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   require Ash.Query
 
   @page_size 50
-  @folder_page_size 200
   @choice_page_size 25
   @live_statuses [:draft, :active]
 
@@ -118,7 +117,31 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     |> Ash.Query.for_read(:read)
     |> placed_in(:parent_id, folder_id, scope)
     |> Ash.Query.sort(position: :asc, name: :asc, id: :asc)
-    |> paged(page, scope, @folder_page_size)
+    |> paged(page, scope)
+  end
+
+  @doc """
+  One page of the viewer's favorites: live authored dashboards with an id in
+  `authored_ids` and enabled package instances with a route slug in `slugs`,
+  each by title.
+  """
+  @spec favorites(term(), [String.t()], [String.t()], non_neg_integer()) :: %{authored: page(), packages: page()}
+  def favorites(scope, authored_ids, slugs, page) do
+    %{
+      authored:
+        AuthoredDashboard
+        |> Ash.Query.for_read(:read)
+        |> Ash.Query.filter(id in ^authored_ids and status != :archived)
+        |> Ash.Query.sort(title: :asc, id: :asc)
+        |> paged(page, scope),
+      packages:
+        DashboardInstance
+        |> Ash.Query.for_read(:enabled)
+        |> Ash.Query.filter(route_slug in ^slugs)
+        |> Ash.Query.load(:dashboard_package)
+        |> Ash.Query.sort(name: :asc, id: :asc)
+        |> paged(page, scope)
+    }
   end
 
   @doc "Authored dashboards filed directly in `folder_id` (nil: the root)."
@@ -457,7 +480,13 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     |> MapSet.new(& &1.id)
   end
 
-  defp paged(query, page, scope, size \\ @page_size) do
+  @doc """
+  One page of `query` read with the viewer's scope: at most `size` entries and
+  whether more follow. A read the viewer may not make is an empty page; any
+  other failed read raises.
+  """
+  @spec paged(Ash.Query.t(), integer(), term(), pos_integer()) :: page()
+  def paged(query, page, scope, size \\ @page_size) do
     page = max(page, 0)
 
     entries =

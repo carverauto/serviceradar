@@ -126,7 +126,7 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
 
       assert {:error, message} = Definition.validate(raw, "overlap.json")
       assert message =~ "overlap"
-      assert {:ok, %{panels: [_, _]}} = Definition.validate(raw, "overlap.json", layout: :stored)
+      assert {:ok, %{panels: [_, _]}} = Definition.validate(raw, "overlap.json", catalog: true)
     end
 
     test "keeps an off-grid layout the workbench stored only under the catalog option" do
@@ -134,7 +134,44 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
       raw = definition(%{"panels" => [panel(%{"layout" => stored})]})
 
       assert {:error, _message} = Definition.validate(raw, "offgrid.json")
-      assert {:ok, %{panels: [%{layout: ^stored}]}} = Definition.validate(raw, "offgrid.json", layout: :stored)
+      assert {:ok, %{panels: [%{layout: ^stored}]}} = Definition.validate(raw, "offgrid.json", catalog: true)
+    end
+
+    test "keeps a missing, empty or partial stored layout only under the catalog option" do
+      for {layout, kept} <- [{nil, %{}}, {%{}, %{}}, {%{"w" => 6}, %{"w" => 6}}] do
+        raw = definition(%{"panels" => [Map.put(panel(), "layout", layout)]})
+
+        assert {:error, message} = Definition.validate(raw, "layout.json")
+        assert message =~ "layout"
+        assert {:ok, %{panels: [%{layout: ^kept}]}} = Definition.validate(raw, "layout.json", catalog: true)
+      end
+
+      raw = definition(%{"panels" => [panel(%{"layout" => [1, 2]})]})
+      assert {:error, message} = Definition.validate(raw, "layout.json", catalog: true)
+      assert message =~ "layout must be a JSON object"
+    end
+  end
+
+  describe "source query linkage" do
+    test "a catalog panel keeps a link to a source query of its own dashboard" do
+      metadata = %{"source_queries" => [%{"id" => "src_a"}]}
+      raw = definition(%{"metadata" => metadata, "panels" => [panel(%{"source_query_id" => "src_a"})]})
+
+      assert {:ok, %{panels: [%{metadata: %{"source_query_id" => "src_a"}}]}} =
+               Definition.validate(raw, "linked.json", catalog: true)
+
+      assert {:ok, %{panels: [panel]}} = Definition.validate(raw, "linked.json")
+      refute Map.has_key?(panel, :metadata)
+    end
+
+    test "a catalog panel naming another source or a non-string is refused at its location" do
+      metadata = %{"source_queries" => [%{"id" => "src_a"}]}
+
+      for link <- ["src_b", 7] do
+        raw = definition(%{"metadata" => metadata, "panels" => [panel(%{"source_query_id" => link})]})
+        assert {:error, message} = Definition.validate(raw, "linked.json", catalog: true)
+        assert message =~ "linked.json panel 0: source_query_id"
+      end
     end
 
     test "accepts panels tiled without overlap" do

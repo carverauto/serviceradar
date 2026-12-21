@@ -19,8 +19,10 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   query also caches what its last run returned (rows, sample values, paths
   into returned objects). Export and import keep only the keys that define the
   query, its fields (name and type) and its outputs, so query results never
-  travel, including under keys added later. Panel layouts are kept exactly,
-  including overlapping or off-grid ones the workbench stored.
+  travel, including under keys added later. Panel layouts are kept exactly as
+  stored, including missing, partial, overlapping or off-grid ones. A panel
+  built from a source query carries that link as `source_query_id`, which must
+  name a source query of the same dashboard; no other panel metadata travels.
 
   Import is create-only and idempotent. A folder is matched by slug under its
   parent and a dashboard by its definition slug; anything that already exists
@@ -216,7 +218,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
 
   defp export_definition({dashboard, slug}) do
     dashboard
-    |> DefinitionSerializer.serialize()
+    |> DefinitionSerializer.serialize(source_links: true)
     |> Map.update!("metadata", &without_query_results/1)
     |> Map.put("slug", slug)
     |> Map.put("folder_template", dashboard.folder_template)
@@ -348,7 +350,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
     |> Enum.reduce_while({:ok, []}, fn {raw, index}, {:ok, acc} ->
       item_path = "#{path}[#{index}]"
 
-      with {:ok, spec} <- Definition.validate(raw, item_path, layout: :stored),
+      with {:ok, spec} <- Definition.validate(raw, item_path, catalog: true),
            {:ok, template?} <- validate_template_flag(Map.get(raw, "folder_template", false), item_path) do
         {:cont, {:ok, [{%{spec | metadata: without_query_results(spec.metadata)}, template?} | acc]}}
       else
