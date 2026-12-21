@@ -18,11 +18,11 @@
 - [x] 2.8 Expose the per-key granted group ids to camera policies (consumed by `add-camera-walls-and-dashboard-catalog`).
 
 ## 3. Interfaces
-- [ ] 3.1 Admin API endpoints for grant CRUD under the existing role-profile admin surface.
-- [ ] 3.2 Settings UI for managing grants (pick a user group, a device group, and the permissions).
-- [ ] 3.3 Disable rather than hide device write controls for devices outside the actor's scope, with the reason surfaced.
-- [ ] 3.4 Device group settings tree: create, rename, move, delete (refuse delete while members remain).
-- [ ] 3.5 Membership add/remove from the device list (bulk) and CSV import (`device_groups` column of group paths).
+- [x] 3.1 Admin API endpoints for grant CRUD under the existing role-profile admin surface.
+- [x] 3.2 Settings UI for managing grants (pick a user group, a device group, and the permissions).
+- [x] 3.3 Disable rather than hide device write controls for devices outside the actor's scope, with the reason surfaced.
+- [x] 3.4 Device group settings tree: create, rename, move, delete (refuse delete while members remain).
+- [x] 3.5 Membership add/remove from the device list (bulk) and CSV import (`device_groups` column of group paths).
 
 ## 4. Tests
 - [x] 4.1 Scoped user updates a device inside the grant, including one that is also in an ungranted group; is forbidden outside it and on a device with no group.
