@@ -537,8 +537,10 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
   defp shared_tag_clauses([first | rest]) do
     common_tags =
       first.tags
-      |> Enum.filter(fn {k, v} -> Regex.match?(@suggestable_tag_key, k) and suggestable_value?(v) end)
-      |> Enum.filter(fn {k, v} -> Enum.all?(rest, &(Map.get(&1.tags, k) == v)) end)
+      |> Enum.filter(fn {k, v} ->
+        Regex.match?(@suggestable_tag_key, k) and suggestable_value?(v) and
+          Enum.all?(rest, &(Map.get(&1.tags, k) == v))
+      end)
       |> Map.new()
 
     ordered_keys =

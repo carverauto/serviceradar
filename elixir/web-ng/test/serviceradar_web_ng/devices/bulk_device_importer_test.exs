@@ -150,7 +150,10 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
       end
 
       {:ok, summary} =
-        BulkDeviceImporter.import_chunks(:scope, devices, upsert_fn: upsert_fn, reconcile_fn: fn -> {:ok, :enqueued} end)
+        BulkDeviceImporter.import_chunks(:scope, devices,
+          upsert_fn: upsert_fn,
+          reconcile_fn: fn -> {:ok, :enqueued} end
+        )
 
       summary =
         BulkDeviceImporter.attach_credential_preview(summary, :scope,
