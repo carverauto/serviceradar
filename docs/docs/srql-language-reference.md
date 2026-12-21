@@ -221,8 +221,10 @@ in:events context:resource time:last_1h sort:time:desc limit:10
 In the visual builder, choose **Resource context** under **Context**.
 Supported filter edits keep that selection. Switching to an incompatible
 source clears it. To edit a query like the one above in the builder, include
-one supported sort and an explicit limit. Use the text editor if the builder
-cannot preserve every part of the query.
+one supported sort and an explicit limit. Use one value per filter field.
+If a filter edit would lose context, the builder keeps the previous draft.
+Use the text editor for queries the builder cannot preserve, including
+filters with leading or trailing spaces in the value.
 
 MCP clients can call `get_srql_catalog` with `entity` set to the source.
 If the entity advertises `resource_context`, include its `token` in the
