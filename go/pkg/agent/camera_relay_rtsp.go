@@ -376,14 +376,17 @@ func newCameraRelayKeyframeGate(sps, pps []byte) *cameraRelayKeyframeGate {
 }
 
 // admit returns the access unit to emit, or false while the relay is still
-// waiting. The first admitted unit carries SPS and PPS ahead of its slices.
+// waiting for its first decodable keyframe. Every emitted IDR carries SPS and
+// PPS ahead of its slices (using cached SDP or in-band parameter sets), so
+// mid-stream subscribers and NVR block boundaries can always decode the next
+// keyframe even when the camera only announces parameter sets out-of-band in
+// SDP.
 func (g *cameraRelayKeyframeGate) admit(au [][]byte) ([][]byte, bool) {
-	if g.acquired.Load() {
-		return au, true
-	}
-
 	var idr, inBandSPS, inBandPPS bool
 	for _, nalu := range au {
+		if len(nalu) == 0 {
+			continue
+		}
 		// Switch on the raw type byte: only three of the 32 NAL types matter here.
 		switch nalu[0] & 0x1F {
 		case byte(codech264.NALUTypeSPS):
@@ -394,13 +397,16 @@ func (g *cameraRelayKeyframeGate) admit(au [][]byte) ([][]byte, bool) {
 			idr = true
 		}
 	}
-	if !idr || len(g.sps) == 0 || len(g.pps) == 0 {
-		g.droppedUnits.Add(1)
-		return nil, false
+
+	if !g.acquired.Load() {
+		if !idr || len(g.sps) == 0 || len(g.pps) == 0 {
+			g.droppedUnits.Add(1)
+			return nil, false
+		}
+		g.acquired.Store(true)
 	}
 
-	g.acquired.Store(true)
-	if inBandSPS && inBandPPS {
+	if !idr || (inBandSPS && inBandPPS) || len(g.sps) == 0 || len(g.pps) == 0 {
 		return au, true
 	}
 	return withCameraRelayParameterSets(au, g.sps, g.pps), true
