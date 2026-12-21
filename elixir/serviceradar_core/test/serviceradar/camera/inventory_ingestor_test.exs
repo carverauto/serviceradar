@@ -190,7 +190,8 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
           "camera_host" => "10.0.0.50",
           "device_info" => %{
             "SerialNumber" => "axis-serial-1",
-            "ProductFullName" => "AXIS P1465-LE"
+            "ProdFullName" => "AXIS P1465-LE",
+            "root.Network.eth0.MACAddress" => "02:00:5E:10:00:50"
           },
           "streams" => [
             %{
@@ -215,6 +216,7 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     assert source_attrs.device_uid == "axis-serial-1"
     assert source_attrs.vendor == "axis"
     assert source_attrs.vendor_camera_id == "axis-serial-1"
+    assert source_attrs.display_name == "AXIS P1465-LE"
 
     assert_receive {:profile_upsert, profile_attrs}
     assert profile_attrs.profile_name == "main"

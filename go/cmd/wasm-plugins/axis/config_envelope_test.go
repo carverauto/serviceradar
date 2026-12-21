@@ -157,6 +157,31 @@ func TestDecodeStreamConfigEnvelopeHostBeatsRelay(t *testing.T) {
 	}
 }
 
+func TestAxisHTTPBaseHost(t *testing.T) {
+	cases := []struct {
+		host     string
+		scheme   string
+		httpPort int
+		want     string
+	}{
+		{"10.0.0.5", "https", 0, "10.0.0.5"},
+		{"10.0.0.5", "https", 443, "10.0.0.5"},
+		{"10.0.0.5", "https", 8443, "10.0.0.5:8443"},
+		{"10.0.0.5", "http", 80, "10.0.0.5"},
+		{"10.0.0.5", "http", 8080, "10.0.0.5:8080"},
+		{"10.0.0.5:8443", "https", 9443, "10.0.0.5:8443"},
+		{"", "https", 8443, ""},
+	}
+	for _, tc := range cases {
+		cfg := Config{HTTPPort: tc.httpPort}
+		cfg.Host = tc.host
+		cfg.Scheme = tc.scheme
+		if got := axisHTTPBaseHost(cfg); got != tc.want {
+			t.Errorf("axisHTTPBaseHost(host=%q scheme=%q port=%d) = %q, want %q", tc.host, tc.scheme, tc.httpPort, got, tc.want)
+		}
+	}
+}
+
 func TestAxisRTSPHost(t *testing.T) {
 	cases := []struct {
 		host string
@@ -166,6 +191,8 @@ func TestAxisRTSPHost(t *testing.T) {
 		{"10.0.0.5", 0, "10.0.0.5"},
 		{"10.0.0.5", defaultAxisRTSPPort, "10.0.0.5"},
 		{"10.0.0.5", 8554, "10.0.0.5:8554"},
+		{"10.0.0.5:8443", 0, "10.0.0.5"},
+		{"10.0.0.5:8443", 8554, "10.0.0.5:8554"},
 		{"", 8554, ""},
 	}
 	for _, tc := range cases {

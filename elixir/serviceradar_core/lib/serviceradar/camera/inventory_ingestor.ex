@@ -1698,7 +1698,12 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     device_uid =
       first_present([
         serial,
-        string_value(device_info, ["MACAddress", "Network.HWaddress", "root.Network.HWaddress"]),
+        string_value(device_info, [
+          "MACAddress",
+          "root.Network.eth0.MACAddress",
+          "Network.HWaddress",
+          "root.Network.HWaddress"
+        ]),
         host
       ])
 
@@ -1717,7 +1722,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         "camera_id" => vendor_camera_id,
         "display_name" =>
           first_present([
-            string_value(device_info, ["ProductFullName", "ProdNbr", "Brand"]),
+            string_value(device_info, ["ProdFullName", "ProductFullName", "ProdNbr", "Brand"]),
             host
           ]),
         "source_origin" => first_stream_origin(streams),

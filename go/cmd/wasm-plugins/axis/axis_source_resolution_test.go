@@ -25,6 +25,10 @@ const (
 		"root.StreamProfile.S0.Parameters=videocodec=h264&resolution=1920x1080&inventedtoken=" + fakeAxisMediaMarker + "\n" +
 		"root.StreamProfile.S1.Name=InventedSub\n" +
 		"root.StreamProfile.S1.Parameters=videocodec=h265&resolution=640x360\n"
+	fakeAxisProfileListJSON = `{"apiVersion":"1.0","method":"list","data":{"streamProfile":[` +
+		`{"name":"InventedMain","description":"Main","parameters":"videocodec=h264&resolution=1920x1080&inventedtoken=` + fakeAxisMediaMarker + `"},` +
+		`{"name":"InventedSub","description":"Sub","parameters":"videocodec=h265&resolution=640x360"}` +
+		`],"maxProfiles":26}}`
 	fakeAxisDeviceInfo = "SerialNumber=INVENTED0001\nProductFullName=AXIS Invented Model\n"
 	// fakeAxisMainURL is what the inventory reports for InventedMain without
 	// the D8 key: rtsp://<host>/axis-media/media.amp with the profile
@@ -70,6 +74,7 @@ func (c *fakeAxisCamera) handle(_ context.Context, req sdk.HTTPRequest) (*sdk.HT
 
 func newFakeAxisCamera(overrides map[string]fakeAxisRoute) *fakeAxisCamera {
 	routes := map[string]fakeAxisRoute{
+		"POST " + axisStreamProfilePath:     {status: http.StatusOK, body: fakeAxisProfileListJSON},
 		"GET " + fakeAxisProfileListPath:    {status: http.StatusOK, body: fakeAxisProfileList},
 		"GET /axis-cgi/basicdeviceinfo.cgi": {status: http.StatusOK, body: fakeAxisDeviceInfo},
 		"GET /axis-cgi/streamstatus.cgi":    {status: http.StatusOK, body: "Streams=0\n"},
@@ -118,6 +123,8 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 		routes    map[string]fakeAxisRoute
 		wantURL   string
 		wantClass string
+		// wantRequests is the camera request sequence; nil means one POST.
+		wantRequests []string
 	}{
 		{
 			name:      "profile resolves with percent-encoded plugin credentials",
@@ -160,16 +167,77 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 			config:    axisConfig(true),
 			profileID: "InventedMain",
 			routes: map[string]fakeAxisRoute{
-				"GET " + fakeAxisProfileListPath: {status: http.StatusUnauthorized},
+				"POST " + axisStreamProfilePath: {status: http.StatusUnauthorized},
 			},
 			wantClass: sdk.CameraSourceFailureAuthentication,
+			// An unchallenged 401 is answered once with Basic credentials.
+			wantRequests: []string{"POST " + axisStreamProfilePath, "POST " + axisStreamProfilePath},
+		},
+		{
+			name:      "camera rejecting the JSON-RPC POST resolves through the legacy list",
+			config:    axisConfig(false),
+			profileID: "InventedSub",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath: {status: http.StatusBadRequest},
+			},
+			wantURL:      fakeAxisSubURL,
+			wantRequests: []string{"POST " + axisStreamProfilePath, "GET " + fakeAxisProfileListPath},
+		},
+		{
+			name:      "empty legacy list answer falls back to param.cgi",
+			config:    axisConfig(false),
+			profileID: "InventedSub",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath:  {status: http.StatusNotFound},
+				"GET " + fakeAxisProfileListPath: {status: http.StatusOK},
+				"GET " + axisParamStreamPath:     {status: http.StatusOK, body: fakeAxisProfileList},
+			},
+			wantURL: fakeAxisSubURL,
+			wantRequests: []string{
+				"POST " + axisStreamProfilePath, "GET " + fakeAxisProfileListPath, "GET " + axisParamStreamPath,
+			},
+		},
+		{
+			name:      "JSON answer without a streamProfile list is not an empty profile list",
+			config:    axisConfig(false),
+			profileID: "InventedSub",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath: {status: http.StatusOK, body: `{"apiVersion":"1.0","data":{}}`},
+			},
+			wantURL:      fakeAxisSubURL,
+			wantRequests: []string{"POST " + axisStreamProfilePath, "GET " + fakeAxisProfileListPath},
+		},
+		{
+			name:      "unrelated legacy keys are not an empty profile list",
+			config:    axisConfig(false),
+			profileID: "",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath:  {status: http.StatusNotFound},
+				"GET " + fakeAxisProfileListPath: {status: http.StatusOK, body: "root.Brand.ProdNbr=INVENTED\n"},
+				"GET " + axisParamStreamPath:     {status: http.StatusOK, body: "root.Brand.ProdNbr=INVENTED\n"},
+			},
+			wantClass: sdk.CameraSourceFailureConnectFailed,
+			wantRequests: []string{
+				"POST " + axisStreamProfilePath, "GET " + fakeAxisProfileListPath, "GET " + axisParamStreamPath,
+			},
+		},
+		{
+			// RFC 3986: a reserved '&' inside a query value stays percent-encoded.
+			name:      "encoded profile parameter values stay encoded in the RTSP address",
+			config:    axisConfig(false),
+			profileID: "InventedText",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath: {status: http.StatusOK, body: `{"apiVersion":"1.0","data":{"streamProfile":[` +
+					`{"name":"InventedText","parameters":"videocodec=h264&textstring=A%26B"}]}}`},
+			},
+			wantURL: "rtsp://192.0.2.20/axis-media/media.amp?textstring=A%26B&videocodec=h264",
 		},
 		{
 			name:      "transport failure is connect_failed",
 			config:    axisConfig(true),
 			profileID: "InventedMain",
 			routes: map[string]fakeAxisRoute{
-				"GET " + fakeAxisProfileListPath: {err: errors.New("dial tcp: no route to host")},
+				"POST " + axisStreamProfilePath: {err: errors.New("dial tcp: no route to host")},
 			},
 			wantClass: sdk.CameraSourceFailureConnectFailed,
 		},
@@ -178,7 +246,7 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 			config:    axisConfig(true),
 			profileID: "InventedMain",
 			routes: map[string]fakeAxisRoute{
-				"GET " + fakeAxisProfileListPath: {err: context.DeadlineExceeded},
+				"POST " + axisStreamProfilePath: {err: context.DeadlineExceeded},
 			},
 			wantClass: sdk.CameraSourceFailureConnectTimeout,
 		},
@@ -209,8 +277,13 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 			if resolution.FailureClass != tc.wantClass {
 				t.Fatalf("failure_class = %q, want %q (detail %q)", resolution.FailureClass, tc.wantClass, resolution.FailureDetail)
 			}
-			if got := strings.Join(camera.requests, ","); got != "GET "+fakeAxisProfileListPath {
-				t.Fatalf("requests = %q, want one stream profile GET", got)
+			wantRequests := tc.wantRequests
+			if wantRequests == nil {
+				wantRequests = []string{"POST " + axisStreamProfilePath}
+			}
+			want := strings.Join(wantRequests, ",")
+			if got := strings.Join(camera.requests, ","); got != want {
+				t.Fatalf("requests = %q, want %q", got, want)
 			}
 			if tc.wantClass != "" {
 				for _, secret := range []string{fakeAxisMediaMarker, "invented-p", "192.0.2."} {

@@ -1,6 +1,6 @@
 id: axis-camera
 name: AXIS Camera
-version: 0.1.4
+version: 0.1.5
 description: Collects AXIS VAPIX camera health, inventory and stream metadata
 entrypoint: run_check
 runtime: wasi-preview1
@@ -31,6 +31,9 @@ permissions:
     - 80
     - 443
     - 554
+    - 8080
+    - 8443
+    - 8554
 resources:
   requested_memory_mb: 64
   requested_cpu_ms: 2000
@@ -115,6 +118,11 @@ integrations:
                 key: scheme
                 type: string
                 default: https
+              http_port:
+                $source: metadata
+                key: http_port
+                type: integer
+                omit_if_blank: true
               timeout_ms:
                 $source: metadata
                 key: timeout_ms
@@ -129,6 +137,21 @@ integrations:
                 key: rtsp_port
                 type: integer
                 default: 554
+              collect_events:
+                $source: metadata
+                key: collect_events
+                type: boolean
+                default: false
+              event_topic_filters:
+                $source: metadata
+                key: event_topic_filters
+                type: string
+                omit_if_blank: true
+              event_sources:
+                $source: metadata
+                key: event_sources
+                type: string
+                omit_if_blank: true
               credential_rule_id:
                 $source: rule
                 field: id
@@ -153,6 +176,11 @@ integrations:
                 key: scheme
                 type: string
                 default: https
+              http_port:
+                $source: metadata
+                key: http_port
+                type: integer
+                omit_if_blank: true
               timeout_ms:
                 $source: metadata
                 key: timeout_ms

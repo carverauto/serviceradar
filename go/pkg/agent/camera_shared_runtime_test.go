@@ -28,6 +28,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/carverauto/serviceradar/go/pkg/agentgateway"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/proto"
@@ -105,7 +106,7 @@ func runtimeInput(t *testing.T, name string) string {
 	return path
 }
 
-func startRuntimeCamera(t *testing.T, ctx context.Context) (*runtimeCamera, string, func()) {
+func startRuntimeCamera(t *testing.T, ctx context.Context, packetDelay time.Duration) (*runtimeCamera, string, func(), []h264.AnnexB) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "invented.h264")
 	cmd := exec.CommandContext(ctx, runtimeInput(t, "third_party/membrane/media_test_tools/ffmpeg"),
@@ -172,10 +173,10 @@ func startRuntimeCamera(t *testing.T, ctx context.Context) (*runtimeCamera, stri
 			if packet.Marker {
 				timestamp += 9000
 			}
-			time.Sleep(time.Millisecond)
+			time.Sleep(packetDelay)
 		}
 	}
-	return h, "rtsp://" + listener.Addr().String() + "/synthetic-camera", send
+	return h, "rtsp://" + listener.Addr().String() + "/synthetic-camera", send, units
 }
 
 type runtimeMediaPeer struct {
@@ -282,6 +283,39 @@ func runtimeSendCommand(t *testing.T, ctx context.Context, loop *PushLoop, cmd *
 	return sink.result
 }
 
+func TestCameraSharedRuntimeAxisRecording(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	camera, sourceURL, send, units := startRuntimeCamera(t, ctx, 0)
+	close(camera.gate)
+	manager := runtimePlugins(t, ctx, sourceURL)
+	defer manager.Stop()
+	spec := cameraRelaySessionSpec{RelaySessionID: "invented-recording", CameraSourceID: "camera-a", StreamProfileID: "main", SourceURL: sourceURL}
+	stream, err := manager.OpenCameraRelayStream(ctx, "invented-axis", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	runtimeAwait(t, ctx, "RTSP PLAY", func() bool { return camera.playing.Load() > 0 })
+
+	// RTP fragments may share TCP reads. Each recording chunk must recover
+	// the entire original Annex B access unit, including the first keyframe.
+	send()
+	for i, unit := range units {
+		want, err := unit.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunk, err := stream.Recv(ctx)
+		if err != nil {
+			t.Fatalf("frame %d: %v", i, err)
+		}
+		if !bytes.Equal(chunk.Payload, want) {
+			t.Fatalf("frame %d changed Annex B payload: got %d bytes, want %d", i, len(chunk.Payload), len(want))
+		}
+	}
+}
+
 func TestCameraSharedRuntime(t *testing.T) {
 	t.Setenv("SR_ALLOW_INSECURE", "true")
 	for _, plugin := range []bool{false, true} {
@@ -292,7 +326,7 @@ func TestCameraSharedRuntime(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
-			camera, sourceURL, send := startRuntimeCamera(t, ctx)
+			camera, sourceURL, send, _ := startRuntimeCamera(t, ctx, time.Millisecond)
 			peer := &runtimeMediaPeer{chunks: make(chan *proto.MediaChunk, 128), admissions: make(chan runtimeAdmission, 16), incarnations: make(chan string, 16)}
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {

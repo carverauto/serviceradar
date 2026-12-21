@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -9,7 +10,11 @@ import (
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
 )
 
-const defaultAxisRTSPPort = 554
+const (
+	defaultAxisHTTPPort  = 80
+	defaultAxisHTTPSPort = 443
+	defaultAxisRTSPPort  = 554
+)
 
 // pluginInputsEnvelope is the typed view of a serviceradar.plugin_inputs.v1
 // payload. The agent injects this for policy-driven, per-target camera
@@ -175,17 +180,60 @@ func normalizeTimeout(cfg *Config) {
 	}
 }
 
-// axisRTSPHost returns the RTSP host, appending the configured rtsp_port only
-// when it is non-standard (RTSP omits the port for the default 554).
-func axisRTSPHost(cfg Config) string {
+// axisHTTPBaseHost returns the host[:port] target for VAPIX HTTP/HTTPS calls.
+// An explicit port embedded in cfg.Host wins; otherwise a non-default http_port
+// is appended using net.JoinHostPort so IPv6 literals are bracketed properly.
+func axisHTTPBaseHost(cfg Config) string {
 	host := strings.TrimSpace(cfg.Host)
 	if host == "" {
 		return host
 	}
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	if cfg.HTTPPort <= 0 {
+		return host
+	}
+	scheme, err := cfg.NormalizedScheme()
+	if err != nil {
+		scheme = "https"
+	}
+	defaultPort := defaultAxisHTTPSPort
+	if scheme == "http" {
+		defaultPort = defaultAxisHTTPPort
+	}
+	if cfg.HTTPPort == defaultPort {
+		return host
+	}
+	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(cfg.HTTPPort))
+}
+
+// axisRTSPHost returns the RTSP host, stripping any HTTP/HTTPS port from
+// cfg.Host and appending the configured rtsp_port only when it is non-standard
+// (RTSP omits the port for the default 554).
+func axisRTSPHost(cfg Config) string {
+	host := stripHostPort(cfg.Host)
+	if host == "" {
+		return host
+	}
 	if cfg.RTSPPort > 0 && cfg.RTSPPort != defaultAxisRTSPPort {
-		return host + ":" + strconv.Itoa(cfg.RTSPPort)
+		return net.JoinHostPort(host, strconv.Itoa(cfg.RTSPPort))
+	}
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
 	}
 	return host
+}
+
+func stripHostPort(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		return strings.TrimSpace(host)
+	}
+	return strings.Trim(raw, "[]")
 }
 
 func firstNonBlank(values ...string) string {
