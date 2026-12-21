@@ -1167,7 +1167,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp legacy_ref(event, scope) when is_map(event) do
     case {Reference.extract("events", event), EventDeviceReference.resolve(event, scope)} do
-      {{:guest, {target, _, _}, _}, %{uid: target, guest: guest} = ref} when is_binary(guest) -> ref
+      {{:guest, {target, _, _}, :plugin}, %{uid: target, guest: guest} = ref} when is_binary(guest) -> ref
       {{:device, uid}, %{uid: uid} = ref} -> %{ref | guest: nil}
       {{:unresolved, "missing_reference"}, %{} = ref} -> %{ref | guest: nil}
       _ -> nil
@@ -1298,6 +1298,9 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         }
     end
   end
+
+  defp resolve_metric_host(%{device_uid: host, snmp?: false} = ctx, nil) when is_binary(host),
+    do: %{ctx | device_href: nil, interfaces_href: nil}
 
   defp resolve_metric_host(ctx, _scope), do: ctx
 

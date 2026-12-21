@@ -11,6 +11,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Observability.StatefulAlertEngine.Record
   alias ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher
   alias ServiceRadar.Observability.StatefulAlertRule
@@ -93,7 +95,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   } do
     for {id, message} <- [
           {"conflicting-guest-1", "Guest pressure reported by a different host"},
-          {"unverified-guest-1", "Guest disk pressure without a known producer"}
+          {"unverified-guest-1", "Guest disk pressure without a known producer"},
+          {"assigned-guest-1", "Guest memory pressure from an unattested assignment"}
         ] do
       {:ok, lv, html} = live(conn, ~p"/events/#{id}")
 
@@ -286,6 +289,17 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     assert html =~ "Outbound traffic"
     assert html =~ "B/s"
     refute html =~ "SNMP metrics for interface"
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a source-only reader keeps the measurement chart without an unresolved device link", %{conn: conn} do
+    user = source_only_user(operator_user_fixture())
+    {:ok, view, _} = live(log_in_user(conn, user), ~p"/events/network-test")
+    html = render_async(view, 5000)
+
+    assert html =~ "event-anomaly-metric-0"
+    refute has_element?(view, "a", "Open device")
+    refute html =~ "/devices/node.example"
   end
 
   @tag :web_ng_shared_fixture_db
@@ -662,6 +676,34 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   defp unwrap_page({:ok, results}) when is_list(results), do: results
   defp unwrap_page(_), do: []
 
+  defp source_only_user(user) do
+    permissions = ["observability.events.view"]
+    actor = system_actor()
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "Event source reader #{System.unique_integer([:positive])}",
+          description: "Event reader without inventory access",
+          permissions: permissions
+        },
+        actor: actor,
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    user =
+      user
+      |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: actor)
+      |> Ash.update!()
+
+    RBAC.clear_process_cache()
+    RBAC.Cache.put(user.id, MapSet.new(permissions))
+    user
+  end
+
   defmodule EventShowSRQLStub do
     @moduledoc false
     @behaviour ServiceRadarWebNG.SRQLBehaviour
@@ -718,6 +760,27 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
             "message" => "Guest disk pressure without a known producer",
             "device_uid" => "sr:50000000-0000-4000-8000-000000000003",
             "metadata" => %{"guest_id" => 12}
+          }
+
+          {:ok, %{"results" => [row]}}
+
+        String.contains?(query, "in:events") and String.contains?(query, "assigned-guest-1") ->
+          row = %{
+            "id" => "assigned-guest-1",
+            "time" => "2025-04-01T12:00:00Z",
+            "message" => "Guest memory pressure from an unattested assignment",
+            "device" => %{"uid" => "sr:50000000-0000-4000-8000-000000000004"},
+            "metadata" => %{
+              "service_radar" => %{
+                "plugin_id" => "60000000-0000-4000-8000-000000000001",
+                "agent_id" => "agent-example-01",
+                "partition_id" => "default",
+                "source_type" => "proxmox-inventory"
+              }
+            },
+            "unmapped" => %{
+              "condition_key" => "proxmox:guest_memory:sr:50000000-0000-4000-8000-000000000004:qemu:21"
+            }
           }
 
           {:ok, %{"results" => [row]}}
