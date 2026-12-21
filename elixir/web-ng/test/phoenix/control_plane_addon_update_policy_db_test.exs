@@ -43,9 +43,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneAddonUpdatePolicyDBTest do
     {:ok, _} = Application.ensure_all_started(:req)
 
     listener =
-      start_supervised!(
-        {Bandit, plug: ControlPlaneRuntimeRouter, scheme: :http, ip: {127, 0, 0, 1}, port: 0}
-      )
+      start_supervised!({Bandit, plug: ControlPlaneRuntimeRouter, scheme: :http, ip: {127, 0, 0, 1}, port: 0})
 
     {:ok, {_addr, port}} = ThousandIsland.listener_info(listener)
     %{port: port, addon_id: addon_id, other_addon_id: other_addon_id}

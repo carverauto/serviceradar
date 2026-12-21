@@ -45,10 +45,10 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneAddonUpdatePolicyTest do
       end
 
     conn =
-      if body != nil do
-        put_req_header(conn, "content-type", "application/json")
-      else
+      if body == nil do
         conn
+      else
+        put_req_header(conn, "content-type", "application/json")
       end
 
     conn =

@@ -70,8 +70,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneAddonUpdatePolicy do
       respond(conn, 503, %{status: "storage_unavailable"})
   end
 
-  defp apply_policy(conn, addon_id, %{"update_policy" => update_policy} = document)
-       when map_size(document) == 1 do
+  defp apply_policy(conn, addon_id, %{"update_policy" => update_policy} = document) when map_size(document) == 1 do
     case AddonUpdatePolicy.apply_policy(addon_id, update_policy) do
       {:ok, result} ->
         respond(conn, 200, %{data: result})
