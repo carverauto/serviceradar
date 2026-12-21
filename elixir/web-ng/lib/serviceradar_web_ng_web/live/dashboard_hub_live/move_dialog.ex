@@ -24,15 +24,26 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog do
     if String.trim(query) == "" do
       {:noreply, assign(socket, choices: [], page: 0, more?: false, query: query)}
     else
-      result = choices(socket, query, 0)
-      {:noreply, assign(socket, choices: result.entries, page: 0, more?: result.more?, query: query)}
+      case choices(socket, query, 0) do
+        {:ok, result} ->
+          {:noreply, assign(socket, choices: result.entries, page: 0, more?: result.more?, query: query, error: nil)}
+
+        {:error, message} ->
+          {:noreply, assign(socket, query: query, error: message)}
+      end
     end
   end
 
   def handle_event("more", _params, socket) do
     page = socket.assigns.page + 1
-    result = choices(socket, socket.assigns.query, page)
-    {:noreply, assign(socket, choices: socket.assigns.choices ++ result.entries, page: page, more?: result.more?)}
+
+    case choices(socket, socket.assigns.query, page) do
+      {:ok, result} ->
+        {:noreply, assign(socket, choices: socket.assigns.choices ++ result.entries, page: page, more?: result.more?)}
+
+      {:error, message} ->
+        {:noreply, assign(socket, :error, message)}
+    end
   end
 
   def handle_event("move", %{"to" => target}, socket) do
@@ -59,7 +70,9 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog do
   defp kind("package"), do: :package
 
   defp choices(socket, query, page) do
-    Catalog.folder_choices(socket.assigns.scope, query, page: page, outside: moving_folder(socket.assigns.item))
+    {:ok, Catalog.folder_choices(socket.assigns.scope, query, page: page, outside: moving_folder(socket.assigns.item))}
+  rescue
+    error -> {:error, "Could not load folders: #{Exception.message(error)}"}
   end
 
   defp moving_folder(%{type: "folder", id: id}), do: id

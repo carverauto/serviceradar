@@ -8,6 +8,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   and applicable templates separately. Paths filter the recursive results
   from `ServiceRadar.Dashboards.FolderTree` through an authorized folder read
   so they never name folders the viewer cannot see.
+
+  A collection the viewer is not allowed to read is empty; any other failed
+  read raises, so a caller never shows a failure as an empty folder.
   """
 
   import Ash.Expr, only: [expr: 1, ref: 1]
@@ -207,7 +210,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   see, paged, each result carrying its visible folder path.
 
   `filters` is a list of `{field, value}` constraints that must all hold, each
-  a case-insensitive substring match: `:title`, `:description`, `:slug`,
+  a case-insensitive substring match: `:title` (the displayed title; for a
+  package instance its name, else its package's name, else its route slug),
+  `:description`, `:slug`,
   `:type` (`folder`, `authored` or `package`), `:status`, or `:text` (any of
   those). A kind that has no such field matches nothing for that constraint.
   """
@@ -287,7 +292,12 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   defp authored_match(_field, _value), do: expr(false)
 
   defp package_match(:title, {pattern, _text}) do
-    expr(ilike(name, ^pattern) or ilike(dashboard_package.name, ^pattern))
+    expr(
+      ilike(name, ^pattern) or
+        (is_nil(name) and
+           (ilike(dashboard_package.name, ^pattern) or
+              ((is_nil(dashboard_package.name) or dashboard_package.name == "") and ilike(route_slug, ^pattern))))
+    )
   end
 
   defp package_match(:description, {pattern, _text}), do: expr(ilike(dashboard_package.description, ^pattern))
@@ -441,7 +451,8 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   defp read(query, scope) do
     case Ash.read(query, scope: scope) do
       {:ok, records} -> records
-      {:error, _reason} -> []
+      {:error, %Ash.Error.Forbidden{}} -> []
+      {:error, error} -> raise error
     end
   end
 

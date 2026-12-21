@@ -203,7 +203,8 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   defp read_list(scope, query) do
     case Ash.read(query, scope: scope) do
       {:ok, records} -> records
-      {:error, _reason} -> []
+      {:error, %Ash.Error.Forbidden{}} -> []
+      {:error, error} -> raise error
     end
   end
 

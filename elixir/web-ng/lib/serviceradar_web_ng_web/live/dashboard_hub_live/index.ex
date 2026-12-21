@@ -78,8 +78,11 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
     {:noreply,
      socket
      |> assign(:loading?, false)
-     |> put_flash(:error, "Could not load dashboards: #{inspect(reason)}")}
+     |> put_flash(:error, "Could not load dashboards: #{load_error(reason)}")}
   end
+
+  defp load_error({%{__exception__: true} = error, _stacktrace}), do: Exception.message(error)
+  defp load_error(reason), do: inspect(reason)
 
   @impl true
   def handle_info({:catalog_changed, message, nil}, socket) do
@@ -227,7 +230,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
     <.live_component
       :if={@moving}
       module={MoveDialog}
-      id="catalog-move"
+      id={"catalog-move-#{@moving.type}-#{@moving.id}"}
       item={@moving}
       scope={@current_scope}
     />

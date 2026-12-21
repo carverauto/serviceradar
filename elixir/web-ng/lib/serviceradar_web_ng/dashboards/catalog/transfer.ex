@@ -17,7 +17,8 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   private dashboard of another user is never exported. Package instances are
   not exported; they are signed artifacts published separately. Rows cached
   by a dashboard's source queries are query results, so export omits them and
-  import drops any a document carries.
+  import drops any a document carries. Panel layouts are kept exactly,
+  including overlapping ones the workbench produced.
 
   Import is create-only and idempotent. A folder is matched by slug under its
   parent and a dashboard by its definition slug; anything that already exists
@@ -241,7 +242,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
     |> Enum.reduce_while({:ok, []}, fn {raw, index}, {:ok, acc} ->
       item_path = "#{path}[#{index}]"
 
-      with {:ok, spec} <- Definition.validate(raw, item_path),
+      with {:ok, spec} <- Definition.validate(raw, item_path, overlap: :allow),
            {:ok, template?} <- validate_template_flag(Map.get(raw, "folder_template", false), item_path) do
         {:cont, {:ok, [{%{spec | metadata: without_sample_rows(spec.metadata)}, template?} | acc]}}
       else

@@ -126,6 +126,7 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
 
       assert {:error, message} = Definition.validate(raw, "overlap.json")
       assert message =~ "overlap"
+      assert {:ok, %{panels: [_, _]}} = Definition.validate(raw, "overlap.json", overlap: :allow)
     end
 
     test "accepts panels tiled without overlap" do
@@ -287,11 +288,24 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
             {definition(%{"panels" => [panel(%{"display_config" => "big"})]}), "display_config"},
             {definition(%{"panels" => [panel(%{"visual_config" => 1})]}), "visual_config"},
             {definition(%{"panels" => [panel(%{"position" => "first"})]}), "position"},
-            {definition(%{"panels" => [panel(%{"position" => -1})]}), "position"}
+            {definition(%{"panels" => [panel(%{"position" => -1})]}), "position"},
+            {definition(%{"panels" => [panel(%{"data_binding" => false})]}), "data_binding"},
+            {definition(%{"panels" => [panel(%{"data_binding" => %{"value_field" => %{"x" => 1}}})]}), "value_field"},
+            {definition(%{"panels" => [panel(%{"data_binding" => %{"label_field" => 7}})]}), "label_field"},
+            {definition(%{"variables" => %{"site" => %{"options" => [%{}]}}}), "site"},
+            {definition(%{"variables" => %{"site" => %{"default" => ["a"]}}}), "site"}
           ] do
         assert {:error, message} = Definition.validate(raw, "typed.json")
         assert message =~ field
       end
+    end
+
+    test "accepts unset bindings and scalar variable settings" do
+      binding = %{"label_field" => nil, "status_field" => "", "value_field" => "loss"}
+      variables = %{"site" => %{"options" => ["a", 2, true], "default" => "a", "label" => "Site"}}
+      raw = definition(%{"variables" => variables, "panels" => [panel(%{"data_binding" => binding})]})
+
+      assert {:ok, %{variables: ^variables, panels: [%{data_binding: ^binding}]}} = Definition.validate(raw, "ok.json")
     end
   end
 

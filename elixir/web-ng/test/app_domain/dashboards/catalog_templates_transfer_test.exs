@@ -136,7 +136,14 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
           {%{"dashboards" => [put_in(gate_wall(ctx.tag, "sfo"), ["panels", Access.at(0), "position"], "first")]},
            "folders[1].dashboards[0]"},
           {%{"dashboards" => [put_in(gate_wall(ctx.tag, "sfo"), ["panels", Access.at(0), "position"], -1)]},
-           "folders[1].dashboards[0]"}
+           "folders[1].dashboards[0]"},
+          {%{"dashboards" => [Map.put(gate_wall(ctx.tag, "sfo"), "variables", %{"gate" => %{"options" => [%{}]}})]},
+           "folders[1].dashboards[0]"},
+          {%{
+             "dashboards" => [
+               put_in(gate_wall(ctx.tag, "sfo"), ["panels", Access.at(0), "data_binding"], %{"value_field" => %{}})
+             ]
+           }, "folders[1].dashboards[0]"}
         ] do
       document = catalog_document(ctx.tag)
       document = update_in(document, ["folders"], fn [first, second] -> [first, Map.merge(second, bad)] end)
@@ -158,20 +165,24 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
       {"Uptime by host", "in:devices limit:20", :bar,
        %{"label_field" => "hostname", "value_field" => "uptime", "dataset" => "source"}}
     ]
-    |> Enum.with_index()
-    |> Enum.each(fn {{title, query, visual, binding}, index} ->
+    |> Enum.with_index(2)
+    |> Enum.each(fn {{title, query, visual, binding}, position} ->
       panel!(source, %{
         title: title,
         srql_query: query,
         visual_type: visual,
         data_binding: binding,
-        layout: %{"x" => 0, "y" => index * 4, "w" => 12, "h" => 4},
-        position: index
+        layout: %{"x" => 0, "y" => position * 4, "w" => 12, "h" => 4},
+        position: position
       })
     end)
 
-    output = SourceQueries.panel_attrs_from_output(%{source | panels: []}, source_query, :bar, %{})
-    panel!(source, Map.merge(output, %{layout: %{"x" => 0, "y" => 12, "w" => 12, "h" => 4}, position: 3}))
+    table = SourceQueries.panel_attrs_from_output(%{source | panels: []}, source_query, :table, %{})
+    panel!(source, table)
+    bar = SourceQueries.panel_attrs_from_output(%{source | panels: [table]}, source_query, :bar, %{})
+    panel!(source, bar)
+    assert {Map.take(table.layout, ~w(x y w h)), Map.take(bar.layout, ~w(x y w h))} ==
+             {%{"x" => 0, "y" => 0, "w" => 12, "h" => 8}, %{"x" => 4, "y" => 0, "w" => 4, "h" => 4}}
 
     {:ok, document} = Transfer.export(ctx.scope, ctx.t1.id)
     [%{"dashboards" => [exported]}] = document["folders"]
@@ -194,7 +205,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
     {:ok, source} = Dashboards.get_authored_dashboard(ctx.scope, source.id, load: [:panels])
     assert panel_shapes(copy) == panel_shapes(source)
-    assert length(copy.panels) == 4
+    assert length(copy.panels) == 5
     assert [copied_source] = copy.metadata["source_queries"]
     assert copied_source["srql_query"] == source_query.srql_query
     refute Map.has_key?(copied_source, "sample_rows")

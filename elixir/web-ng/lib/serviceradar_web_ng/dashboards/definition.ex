@@ -39,7 +39,9 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
       `empty_value`) are not checked, so a panel built in the workbench
       survives export and import.
     * Optional attributes must have the type the resource stores, so an import
-      is refused before its first write rather than failing midway.
+      is refused before its first write rather than failing midway. A binding
+      `*_field` entry is a field name, null or empty; a variable's options,
+      default and label are scalars, which is what the dashboard renders.
   """
 
   alias ServiceRadar.Dashboards.DashboardPanel
@@ -85,9 +87,16 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   Validates a decoded definition map.
 
   `source` names where it came from, so an error can point at a file.
+
+  Options: `overlap: :allow` accepts panels that share grid cells. A catalog
+  transfer carries dashboards built in the workbench, whose layouts may
+  overlap, and must reproduce them as they are; a shipped or uploaded
+  definition file is still refused.
   """
-  @spec validate(map(), String.t()) :: {:ok, t()} | {:error, String.t()}
-  def validate(raw, source) when is_map(raw) do
+  @spec validate(map(), String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
+  def validate(raw, source, opts \\ [])
+
+  def validate(raw, source, opts) when is_map(raw) do
     with :ok <- validate_version(raw, source),
          {:ok, slug} <- required_string(raw, "slug", source),
          :ok <- validate_slug(slug, source),
@@ -96,7 +105,8 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          :ok <- optional_type(raw, "default_time_range", :string, source),
          :ok <- optional_type(raw, "metadata", :object, source),
          :ok <- optional_type(raw, "variables", :object, source),
-         {:ok, panels} <- validate_panels(raw, source) do
+         :ok <- validate_variables(Map.get(raw, "variables") || %{}, source),
+         {:ok, panels} <- validate_panels(raw, source, opts) do
       {:ok,
        %{
          version: raw["version"],
@@ -111,7 +121,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  def validate(_raw, source), do: {:error, "#{source}: definition must be a JSON object"}
+  def validate(_raw, source, _opts), do: {:error, "#{source}: definition must be a JSON object"}
 
   defp validate_version(%{"version" => version}, source) when is_integer(version) do
     if version in @supported_versions do
@@ -150,7 +160,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_panels(%{"panels" => panels}, source) when is_list(panels) and panels != [] do
+  defp validate_panels(%{"panels" => panels}, source, opts) when is_list(panels) and panels != [] do
     panels
     |> Enum.with_index()
     |> Enum.reduce_while({:ok, []}, fn {panel, index}, {:ok, acc} ->
@@ -163,8 +173,10 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
       {:ok, validated} ->
         validated = Enum.reverse(validated)
 
-        with :ok <- refute_overlap(validated, source) do
+        if Keyword.get(opts, :overlap) == :allow do
           {:ok, validated}
+        else
+          with :ok <- refute_overlap(validated, source), do: {:ok, validated}
         end
 
       {:error, reason} ->
@@ -172,7 +184,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_panels(_raw, source), do: {:error, "#{source}: \"panels\" must be a non-empty array"}
+  defp validate_panels(_raw, source, _opts), do: {:error, "#{source}: \"panels\" must be a non-empty array"}
 
   defp validate_panel(panel, index, source) when is_map(panel) do
     where = "#{source} panel #{index}"
@@ -184,7 +196,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          :ok <- optional_type(panel, "display_config", :object, where),
          :ok <- optional_type(panel, "visual_config", :object, where),
          :ok <- validate_position(Map.get(panel, "position"), where),
-         binding = Map.get(panel, "data_binding") || %{},
+         binding = if(is_nil(panel["data_binding"]), do: %{}, else: panel["data_binding"]),
          :ok <- validate_binding(binding, query, where) do
       {:ok,
        %{
@@ -248,23 +260,45 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   defp validate_position(_position, where), do: {:error, "#{where}: position must be a non-negative integer"}
 
   defp validate_binding(binding, query, where) when is_map(binding) do
-    binding
-    |> Enum.filter(fn {key, field} ->
-      projects_fields?(query) and String.ends_with?(to_string(key), "_field") and is_binary(field) and field != ""
-    end)
-    |> Enum.reject(fn {_key, field} -> selects_field?(query, field) end)
-    |> case do
-      [] ->
-        :ok
+    fields = Enum.filter(binding, fn {key, _field} -> String.ends_with?(to_string(key), "_field") end)
 
-      [{key, field} | _] ->
-        {:error,
-         "#{where}: binding #{inspect(key)} names #{inspect(field)}, which the panel's " <>
-           "query does not select: #{query}"}
+    case Enum.find(fields, fn {_key, field} -> not (is_nil(field) or is_binary(field)) end) do
+      {key, field} ->
+        {:error, "#{where}: binding #{inspect(key)} must be a field name, not #{inspect(field)}"}
+
+      nil ->
+        fields
+        |> Enum.filter(fn {_key, field} -> projects_fields?(query) and is_binary(field) and field != "" end)
+        |> Enum.reject(fn {_key, field} -> selects_field?(query, field) end)
+        |> case do
+          [] ->
+            :ok
+
+          [{key, field} | _] ->
+            {:error,
+             "#{where}: binding #{inspect(key)} names #{inspect(field)}, which the panel's " <>
+               "query does not select: #{query}"}
+        end
     end
   end
 
   defp validate_binding(_binding, _query, where), do: {:error, "#{where}: data_binding must be a JSON object"}
+
+  defp validate_variables(variables, source) do
+    case Enum.find(variables, fn {_name, config} -> not valid_variable?(config) end) do
+      nil -> :ok
+      {name, _config} -> {:error, "#{source}: variable #{inspect(name)} needs scalar options, default and label"}
+    end
+  end
+
+  defp valid_variable?(config) when is_map(config) do
+    Enum.all?(List.wrap(Map.get(config, "options")), &scalar?/1) and scalar?(Map.get(config, "default")) and
+      scalar?(Map.get(config, "label"))
+  end
+
+  defp valid_variable?(_config), do: true
+
+  defp scalar?(value), do: is_nil(value) or is_binary(value) or is_number(value) or is_boolean(value)
 
   defp projects_fields?(query), do: String.contains?(query, "stats:")
 
