@@ -97,7 +97,16 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
       Task.async(fn ->
         DirectSession.run(fn session ->
           [[true]] = Postgrex.query!(session, "SELECT pg_try_advisory_lock(74526, 0)", []).rows
-          Process.sleep(60_000)
+
+          try do
+            receive do
+              :release -> :ok
+            after
+              60_000 -> :ok
+            end
+          after
+            Postgrex.query(session, "SELECT pg_advisory_unlock_all()", [])
+          end
         end)
       end)
 
@@ -112,7 +121,9 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
                  [base]
                ).rows
     after
-      Task.shutdown(holder, :brutal_kill)
+      send(holder.pid, :release)
+      Task.shutdown(holder, 5_000)
+      await_lock_released()
     end
   end
 
@@ -155,23 +166,29 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
              DirectSession.run(fn owner ->
                [[true]] = Postgrex.query!(owner, "SELECT pg_try_advisory_lock(74526, 0)", []).rows
 
-               assert :ok =
-                        DirectSession.run(fn stale -> PublisherWorker.drain(stale, base, 0) end)
+               try do
+                 assert :ok =
+                          DirectSession.run(fn stale -> PublisherWorker.drain(stale, base, 0) end)
 
-               assert [[0, "pending", nil, nil, true], [0, "pending", nil, nil, true]] =
-                        Repo.query!(
-                          """
-                          SELECT attempts, status, claimed_by, error,
-                                 not_before < now() - interval '30 seconds'
-                          FROM platform.exposure_snapshot_scopes
-                          WHERE scope_ord IN ($1, $2) ORDER BY scope_ord
-                          """,
-                          [base, base + 1]
-                        ).rows
+                 assert [[0, "pending", nil, nil, true], [0, "pending", nil, nil, true]] =
+                          Repo.query!(
+                            """
+                            SELECT attempts, status, claimed_by, error,
+                                   not_before < now() - interval '30 seconds'
+                            FROM platform.exposure_snapshot_scopes
+                            WHERE scope_ord IN ($1, $2) ORDER BY scope_ord
+                            """,
+                            [base, base + 1]
+                          ).rows
 
-               assert {:ok, %{scope_ord: ^base}} = Scopes.claim(base + 1)
-               :ok
+                 assert {:ok, %{scope_ord: ^base}} = Scopes.claim(base + 1)
+                 :ok
+               after
+                 Postgrex.query(owner, "SELECT pg_advisory_unlock_all()", [])
+               end
              end)
+
+    await_lock_released()
   end
 
   @tag sandbox: :unboxed
@@ -607,6 +624,29 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
       true ->
         Process.sleep(250)
         await_lock_held(attempts - 1)
+    end
+  end
+
+  defp await_lock_released(attempts \\ 60) do
+    [[held]] =
+      Repo.query!(
+        """
+        SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+          AND granted AND classid::bigint = 74526 AND objid = 0 AND objsubid = 2)
+        """,
+        []
+      ).rows
+
+    cond do
+      not held ->
+        :ok
+
+      attempts <= 1 ->
+        flunk("publisher session lock was not released by the holder")
+
+      true ->
+        Process.sleep(250)
+        await_lock_released(attempts - 1)
     end
   end
 end
