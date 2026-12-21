@@ -384,9 +384,6 @@ func newCameraRelayKeyframeGate(sps, pps []byte) *cameraRelayKeyframeGate {
 func (g *cameraRelayKeyframeGate) admit(au [][]byte) ([][]byte, bool) {
 	var idr, inBandSPS, inBandPPS bool
 	for _, nalu := range au {
-		if len(nalu) == 0 {
-			continue
-		}
 		// Switch on the raw type byte: only three of the 32 NAL types matter here.
 		switch nalu[0] & 0x1F {
 		case byte(codech264.NALUTypeSPS):
@@ -406,7 +403,7 @@ func (g *cameraRelayKeyframeGate) admit(au [][]byte) ([][]byte, bool) {
 		g.acquired.Store(true)
 	}
 
-	if !idr || (inBandSPS && inBandPPS) || len(g.sps) == 0 || len(g.pps) == 0 {
+	if !idr || (inBandSPS && inBandPPS) {
 		return au, true
 	}
 	return withCameraRelayParameterSets(au, g.sps, g.pps), true
