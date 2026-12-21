@@ -386,14 +386,16 @@ available and the health check reports a warning.
 Services that only need docs search, such as a website assistant, can call
 `POST /api/v1/docs/search` without MCP access.
 
-1. In **Settings → API Credentials**, create a client with only the
-   **Docs search** scope. It cannot be combined with other scopes, and its
-   tokens are refused on every other route.
-2. Exchange the client ID and secret at `POST /oauth/token` with
-   `grant_type=client_credentials`. Omit `scope` or send `scope=docs.search`.
-   Tokens last one hour.
-3. Send a JSON body with `query` and, optionally, `limit` and `expand`, which
-   take the same values as `search_docs`:
+1. In **Settings -> API Credentials**, create a client. Clear the default
+   **Read** selection and select **Docs search** alone. The token grants
+   access only to this endpoint.
+2. Send this client's ID and secret to `POST /oauth/token` using the
+   [curl example in step 3](#client-credentials-automation).
+   Omit `scope`, leave it empty, or send
+   exactly `scope=docs.search`. Any other value returns 400 `invalid_scope`.
+3. Use the returned `access_token` as a bearer token. Send a JSON body with
+   `query` and, optionally, `limit` and `expand`. These fields take the same
+   values as [`search_docs`](#docs-search).
 
 ```bash
 curl -X POST https://<host>/api/v1/docs/search \
@@ -403,9 +405,10 @@ curl -X POST https://<host>/api/v1/docs/search \
 ```
 
 The response is `{"hits": [...], "count": n}`. Each hit has `node_id`,
-`source`, `title`, `heading_path`, `url`, `score` and `text`. Invalid input
-returns 422 with the offending `field`. Each client may make 60 requests per
-minute. Revoking the client stops its tokens immediately.
+`source`, `title`, `heading_path` (a list), `url`, `score` and `text`. Invalid
+input returns 422 with the offending `field`. Each client may make 60 requests
+per minute. Further requests return 429 until the window resets. Revoking
+the client invalidates its tokens immediately.
 
 ## Resources (SRQL teaching documents)
 

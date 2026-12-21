@@ -11,7 +11,9 @@ against the API. The full, browsable specification is published at
 
 ## Authentication
 
-Every API request must be authenticated. There are two supported methods:
+For docs search, follow the [Docs search API](./mcp-integration.md#docs-search-api)
+instructions for its dedicated credential and rate limit. For general API
+requests, use one of these authentication methods.
 
 - **Session** — when the API is called from a logged-in browser session, the
   existing session cookie is used automatically. This is what the
