@@ -12,6 +12,7 @@ PLUGIN_TARGET = "//elixir/web-ng:plugin_config_cli_db_test"
 PROVISION_TARGET = "//rust/integration-db:provision_generation_web_ng"
 SHARED_FIXTURE_SOURCES = {
     "test/integration/camera_media_upload_db_test.exs",
+    "test/phoenix/control_plane_addon_update_policy_db_test.exs",
     "test/phoenix/control_plane_archive_bindings_db_test.exs",
     "test/phoenix/control_plane_archive_qualifications_db_test.exs",
     "test/phoenix/control_plane_media_worker_grants_db_test.exs",
