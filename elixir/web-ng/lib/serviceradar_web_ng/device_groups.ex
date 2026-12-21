@@ -148,28 +148,35 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   @doc """
   Maps lowercase, normalized group paths to ids, for CSV import. Paths that
   more than one group answers to (names differing only in case, or a name
-  containing `/`) map to `:ambiguous` instead of to one of them.
+  containing `/`) map to `:ambiguous` instead of to one of them. A group whose
+  path has an empty level (a name such as `a//b`) cannot be named by a path.
   """
   @spec ids_by_path([node_t()]) :: %{String.t() => String.t() | :ambiguous}
   def ids_by_path(nodes) do
     nodes
     |> Enum.group_by(&path_key(&1.path), & &1.id)
+    |> Map.delete(nil)
     |> Map.new(fn
       {key, [id]} -> {key, id}
       {key, _ids} -> {key, :ambiguous}
     end)
   end
 
-  @doc "The `ids_by_path/1` key a path (from the tree or `parse_paths/1`) is looked up by."
-  @spec path_key(String.t()) :: String.t()
-  def path_key(path), do: path |> String.downcase() |> normalize_path()
+  @doc """
+  The `ids_by_path/1` key a path (from the tree or `parse_paths/1`) is looked up
+  by, or nil when a level is empty: such a path names no group.
+  """
+  @spec path_key(String.t()) :: String.t() | nil
+  def path_key(path) do
+    levels = path |> String.downcase() |> String.split("/") |> Enum.map(&String.trim/1)
+    if "" in levels, do: nil, else: Enum.join(levels, @path_separator)
+  end
 
   @doc """
   Splits a CSV `device_groups` cell into group paths. Several groups are
   separated by `;` or `|`; a path uses `/` between levels. Blank entries name no
-  group. A path with an empty level (`Region//Gate`, `Region/`) is kept as
-  written, so it matches no group and is reported rather than resolved to
-  another one.
+  group. A path with an empty level (`Region//Gate`, `Region/`) is kept, and
+  `path_key/1` gives it no key, so it is reported rather than resolved.
   """
   @spec parse_paths(String.t() | nil) :: [String.t()]
   def parse_paths(nil), do: []

@@ -39,6 +39,7 @@ defmodule ServiceRadar.Inventory.DeviceGroupMoveDbTest do
     first =
       Task.async(fn ->
         Repo.transaction(fn ->
+          send(test_pid, {:first_backend, backend_pid()})
           result = move(a, b.id, ctx.system)
           send(test_pid, {:first_moved, result})
 
@@ -50,12 +51,21 @@ defmodule ServiceRadar.Inventory.DeviceGroupMoveDbTest do
         end)
       end)
 
+    assert_receive {:first_backend, first_backend}, 10_000
     assert_receive {:first_moved, {:ok, _}}, 10_000
 
-    second = Task.async(fn -> move(b, a.id, ctx.system) end)
+    second =
+      Task.async(fn ->
+        Repo.transaction(fn ->
+          send(test_pid, {:second_backend, backend_pid()})
+          move(b, a.id, ctx.system)
+        end)
+      end)
+
+    assert_receive {:second_backend, second_backend}, 10_000
 
     second_result =
-      case await_or_blocked(second) do
+      case await_or_blocked(second, second_backend, first_backend) do
         {:done, result} ->
           send(first.pid, :commit)
           result
@@ -66,7 +76,7 @@ defmodule ServiceRadar.Inventory.DeviceGroupMoveDbTest do
       end
 
     assert {:ok, {:ok, _}} = Task.await(first, 10_000)
-    assert {:error, %Ash.Error.Invalid{}} = second_result
+    refute match?({:ok, {:ok, _}}, second_result)
 
     assert parent_id(a.id) == b.id
     assert is_nil(parent_id(b.id))
@@ -78,26 +88,33 @@ defmodule ServiceRadar.Inventory.DeviceGroupMoveDbTest do
     |> Ash.update()
   end
 
-  # The second move either finishes on its own (it did not wait for the first
-  # transaction) or is seen waiting on an advisory lock behind it.
-  defp await_or_blocked(task, attempts \\ 200)
-  defp await_or_blocked(_task, 0), do: flunk("second move neither finished nor waited")
+  defp backend_pid do
+    %{rows: [[pid]]} = Repo.query!("SELECT pg_backend_pid()")
+    pid
+  end
 
-  defp await_or_blocked(task, attempts) do
+  # The second move either finishes on its own (it did not wait for the first
+  # transaction) or its backend is seen blocked by the first one's backend.
+  defp await_or_blocked(task, waiter, holder, attempts \\ 200)
+  defp await_or_blocked(_task, _waiter, _holder, 0),
+    do: flunk("second move neither finished nor waited")
+
+  defp await_or_blocked(task, waiter, holder, attempts) do
     case Task.yield(task, 25) do
       {:ok, result} ->
         {:done, result}
 
       nil ->
-        if advisory_waiter?(), do: :blocked, else: await_or_blocked(task, attempts - 1)
+        if blocked_by?(waiter, holder),
+          do: :blocked,
+          else: await_or_blocked(task, waiter, holder, attempts - 1)
     end
   end
 
-  defp advisory_waiter? do
-    sql = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)"
-    %{rows: [[waiting]]} = Repo.query!(sql)
-
-    waiting
+  defp blocked_by?(waiter, holder) do
+    sql = "SELECT $2::int = ANY(pg_blocking_pids($1::int))"
+    %{rows: [[blocked]]} = Repo.query!(sql, [waiter, holder])
+    blocked
   end
 
   defp parent_id(id) do

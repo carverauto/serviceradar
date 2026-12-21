@@ -19,14 +19,21 @@ defmodule ServiceRadarWebNG.DeviceGroupsTest do
     end
 
     test "a path with an empty level resolves to no group" do
-      nodes = DeviceGroups.flatten([group("r", "Region", nil), group("g", "Gate", "r")])
+      nodes =
+        DeviceGroups.flatten([
+          group("r", "Region", nil),
+          group("g", "Gate", "r"),
+          group("m", "Region//Gate", nil),
+          group("t", "Region/", nil)
+        ])
+
       index = DeviceGroups.ids_by_path(nodes)
 
       assert index[DeviceGroups.path_key("region/gate")] == "g"
 
       for cell <- ["Region//Gate", "Region/", "/Region", "/"] do
         assert [path] = DeviceGroups.parse_paths(cell)
-        refute Map.has_key?(index, DeviceGroups.path_key(path)), "#{cell} resolved to a group"
+        assert Map.fetch(index, DeviceGroups.path_key(path)) == :error, "#{cell} resolved to a group"
       end
     end
   end
