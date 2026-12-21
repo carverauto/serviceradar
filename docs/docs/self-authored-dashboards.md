@@ -19,12 +19,15 @@ React dashboard package with bespoke rendering code.
 
 ## Finding dashboards
 
-Open **Dashboards** from the sidebar. The dashboard library shows dashboards you
-own, dashboards shared with you, and dashboards available through your groups.
+Open **Dashboards** from the sidebar. Browse one folder at a time and use the
+breadcrumbs to go back. If someone shares a dashboard with you and you cannot
+see its folder, look under **All dashboards** at the root.
 
 From the library you can:
 
-- search dashboards with SRQL-style filters such as `in:dashboards`;
+- search across folders, authored dashboards and dashboard packages, or filter
+  with SRQL such as `in:dashboards type:package status:active`. Results are
+  paged and show only the parts of each path you can see.
 - open a dashboard by its generated seven-digit ID or optional slug;
 - mark dashboards as favorites;
 - set a personal default dashboard when more than one dashboard is available (this sets your sign-in homepage; see [Default Homepage After Sign-In](./auth-configuration.md#default-homepage-after-sign-in));
@@ -34,6 +37,47 @@ From the library you can:
 Dashboard slugs must start with a letter and may contain lowercase letters,
 numbers, and dashes. Pure seven-digit slugs are rejected because those route
 segments are reserved for generated dashboard IDs.
+
+## Organizing the catalog
+
+Choose **New folder** at the root or inside another folder. Use **Move to
+folder** on a folder, authored dashboard or package instance. You need edit
+access to the item and the destination folder. Existing dashboard links keep
+working after a move. Use **Move up** and **Move down** to reorder sibling
+folders. Before deleting a folder, move out all children, including archived
+dashboards.
+
+### Folder variables and templates
+
+Under **Edit folder**, enter one `name=value` per line in **Variables**.
+For example, set `site=west` on a parent and `site=annex` on a child.
+An authored dashboard in the child uses `annex` by default. A viewer's choice
+wins over the nearest visible folder value, which overrides the dashboard
+default. A folder value joins any restricted list of options. A name defined
+only on a folder becomes a string variable.
+
+To reuse an authored dashboard, open **Folder template** in its editor.
+Select a descendant folder and choose **Preview** before choosing **Make
+folder template**. Open the dashboard under **Folder templates** in a
+descendant to use that folder's variables. Edits apply everywhere because
+each folder opens the same dashboard. Package instances do not use folder
+variables or templates.
+
+### Transferring a folder tree
+
+Open a folder and choose **Export** to download JSON. The export follows
+visible folders and includes folder variables, template flags and the draft
+or active authored dashboards you can open that have panels. It skips package
+instances and access grants.
+
+At the destination folder or root, choose **Import**, select the JSON file
+(up to 8 MiB) and choose **Import here**. **New dashboards are shared**,
+so check the destination's [folder grants](#sharing-and-access) first.
+Import matches folders by slug under each parent and dashboards by slug
+across the catalog. It keeps existing matches, even empty dashboards, and
+adds missing items under matching folders. If an import stops partway through,
+earlier writes remain and you can retry the same file. Look for newly
+imported dashboards under **Reports** in their folders.
 
 ## Creating a dashboard
 
@@ -125,7 +169,14 @@ intentional layout choice.
 
 ## Sharing and access
 
-A dashboard's visibility decides who can open it:
+Open a folder's **Access** panel to grant a user or group view or edit access.
+Folder grants apply to the folder and descend through non-private folders.
+They add to direct grants on shared authored dashboards and shared package
+instances. A private folder blocks inheritance, and grants on that folder
+have no effect. Folder grants never extend access to private dashboards.
+Revoking a grant takes effect on the next request. Other grants still apply.
+
+Dashboard access is permission-aware:
 
 | Visibility | Who can open it |
 | --- | --- |

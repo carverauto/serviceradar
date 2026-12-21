@@ -4,12 +4,10 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   dashboard-catalog spec): one folder level per request, breadcrumbs, folder
   templates offered at a folder, and paged search with folder paths.
 
-  Nothing here loads the whole tree. A level is three bounded reads (child
-  folders, authored dashboards, package instances); a path is one recursive
-  query (`ServiceRadar.Dashboards.FolderTree`) plus one authorized read that
-  drops the folders the viewer may not list, so a path never names a folder the
-  viewer cannot see. Every dashboard and folder read runs with the viewer's
-  scope, so resource policies decide what is returned.
+  Level browsing pages child folders, authored dashboards, package instances
+  and applicable templates separately. Paths filter the recursive results
+  from `ServiceRadar.Dashboards.FolderTree` through an authorized folder read
+  so they never name folders the viewer cannot see.
   """
 
   import Ash.Expr, only: [expr: 1, ref: 1]

@@ -271,8 +271,8 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
     end
   end
 
-  # A dashboard carrying import provenance came in through the report importer,
-  # whether or not its definition declared itself a system report.
+  # Both report and catalog imports carry provenance even when their definitions
+  # omit the system report flag.
   defp system_report?(%{source_type: source_type}) when not is_nil(source_type), do: true
   defp system_report?(%{metadata: %{"system_report" => true}}), do: true
   defp system_report?(%{metadata: %{system_report: true}}), do: true

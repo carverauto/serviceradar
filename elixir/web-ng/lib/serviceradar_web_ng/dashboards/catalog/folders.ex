@@ -120,7 +120,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Folders do
     end
   end
 
-  @doc "Grants a user or group `:view` or `:edit` on a folder and everything below."
+  @doc "Records a user or group grant. See `ServiceRadar.Dashboards.Checks.FolderGrant` for inheritance."
   @spec grant(term(), String.t(), :user | :group, String.t(), :view | :edit) ::
           {:ok, FolderAccessGrant.t()} | {:error, term()}
   def grant(scope, folder_id, subject_type, subject_id, access)
