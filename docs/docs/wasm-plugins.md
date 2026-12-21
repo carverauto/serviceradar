@@ -451,6 +451,74 @@ The 16 MiB response body limit applies per item. Size the guest output buffer
 for the entire JSON response, including base64 expansion. If it does not fit,
 the host returns `-3` without partial results. Requests may already have run.
 
+### Streaming inventory descriptor batches (`emit_inventory_batch`)
+
+Declare `emit_inventory_batch` in `plugin.yaml` and approve it during import
+review. Use this capability for fleet-scale camera or inventory discovery so a
+single check run can stream bounded batches of descriptors mid-execution and
+keep the final `submit_result` payload compact (well below the 2 MiB
+`pluginMaxPayloadBytes` ceiling). Existing plugins that return
+`camera_descriptors` inside `submit_result` continue working unchanged.
+
+#### Host ABI contract (`serviceradar-sdk-go`)
+
+```go
+//go:wasmimport env emit_inventory_batch
+func hostEmitInventoryBatch(ptr uint32, size uint32) int32
+```
+
+Pass a UTF-8 JSON object up to 2 MiB (`pluginMaxPayloadBytes`):
+
+```json
+{
+  "schema": "serviceradar.camera_descriptor.v1",
+  "observed_at": "2026-12-21T12:00:00Z",
+  "camera_descriptors": [
+    {
+      "device_uid": "sr:camera-0001",
+      "vendor": "axis",
+      "camera_id": "cam-0001",
+      "display_name": "North Gate",
+      "source_origin": "rtsp://192.0.2.10:554",
+      "availability_status": "available",
+      "stream_profiles": [
+        {
+          "profile_name": "main",
+          "vendor_profile_id": "main-h264",
+          "source_origin": "rtsp://192.0.2.10:554",
+          "rtsp_transport": "tcp",
+          "codec_hint": "h264"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `camera_descriptors` is required, must contain 1 to 256 JSON objects per
+  call, and `schema` defaults to `serviceradar.camera_descriptor.v1` when
+  omitted.
+- Return codes follow the standard host ABI: `0` when every durable spool part
+  has been admitted, `-1` for invalid/empty/over-count payloads, `-2` when
+  `emit_inventory_batch` is not granted, `-3` when the payload exceeds 2 MiB
+  or an individual descriptor exceeds the durable edge record bound, and `-5`
+  when the durable spool or standing output grant is unavailable.
+- SDK wrapper (`github.com/carverauto/serviceradar-sdk-go/v2/sdk`):
+  `sdk.EmitCameraDescriptors(descriptors)` serializes the `InventoryBatch`
+  envelope with `schema: "serviceradar.camera_descriptor.v1"` and invokes
+  `env.emit_inventory_batch(ptr, size)`.
+- **Authoritative provenance and no-secret invariants**: The agent overwrites
+  and stamps authoritative provenance (`assignment_id`, `plugin_id`,
+  `package_id`, `package_version`, `content_hash`, `agent_id`, `partition`,
+  and `generation`) before spooling onto the durable
+  `serviceradar.plugin_results.batch` lane. Any guest-supplied provenance or
+  `discovery_assignment_id` claim is ignored. On Core,
+  `ServiceRadar.Edge.Projectors.WasmPluginResult` applies
+  `ServiceRadar.Camera.StreamAddressReduction.reduce/1` to every streamed
+  batch before handing it to `ServiceRadar.Camera.InventoryIngestor`, stripping
+  embedded credentials, RTSP/RTSPS media paths, and alias tokens before
+  persistence.
+
 ### Host-proxied unary gRPC (`grpc_request`)
 
 A plugin that declares the `grpc_request` capability can call the `grpc_unary`

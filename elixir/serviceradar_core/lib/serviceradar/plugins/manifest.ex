@@ -115,6 +115,7 @@ defmodule ServiceRadar.Plugins.Manifest do
     "log",
     "submit_result",
     "emit_telemetry",
+    "emit_inventory_batch",
     "http_request",
     "http_request_batch",
     "grpc_request",

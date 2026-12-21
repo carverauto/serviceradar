@@ -115,6 +115,9 @@ func (e *pluginExecution) instantiateHostModule(ctx context.Context, runtime waz
 		WithFunc(e.hostEmitTelemetry).
 		Export("emit_telemetry")
 	builder.NewFunctionBuilder().
+		WithFunc(e.hostEmitInventoryBatch).
+		Export("emit_inventory_batch")
+	builder.NewFunctionBuilder().
 		WithFunc(e.hostArtifactOpen).
 		Export("artifact_open")
 	builder.NewFunctionBuilder().

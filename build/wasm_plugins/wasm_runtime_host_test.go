@@ -109,6 +109,7 @@ type wasmHost struct {
 
 	results          []map[string]any
 	telemetry        [][]byte
+	inventoryBatches [][]byte
 	httpCalls        int
 	tcpCalls         int
 	memoryLimitPages uint32
@@ -214,6 +215,9 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 		stack[0] = 0
 	case "emit_telemetry":
 		h.telemetry = append(h.telemetry, read(stack[0], stack[1]))
+		stack[0] = 0
+	case "emit_inventory_batch":
+		h.inventoryBatches = append(h.inventoryBatches, read(stack[0], stack[1]))
 		stack[0] = 0
 	case "log":
 	case "http_request":

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -57,11 +58,206 @@ func (p *PushLoop) SetEdgePluginResultSpool(sp *RecordSpool) {
 	if sp != nil {
 		sp.SetTrustProvider(p.EdgeRecordTrustSnapshot)
 	}
+	if p.server != nil && p.server.pluginManager != nil {
+		p.server.pluginManager.admitInventoryBatch = p.admitPluginInventoryBatch
+	}
 	if sp == nil {
 		p.edgePluginResultSpool = nil
 		return
 	}
 	p.edgePluginResultSpool = sp
+}
+
+// admitPluginInventoryBatch durably spools one plugin-emitted camera/inventory
+// descriptor batch under the serviceradar.plugin_results.batch standing grant.
+// Return success to the guest only after every record part has reached the
+// durable spool. Provenance and agent identity are exclusively host-stamped.
+func (p *PushLoop) admitPluginInventoryBatch(signal PluginSignalInventoryBatch) error {
+	capability := p.edgePluginResultsCapability(time.Now())
+	if capability == nil {
+		return errPluginInventoryBatchUnavailable
+	}
+
+	assignmentID := strings.TrimSpace(signal.AssignmentID)
+	if assignmentID == "" || len(signal.CameraDescriptors) == 0 {
+		return errPluginInventoryInvalidPayload
+	}
+
+	var agentID, partition string
+	if p.server != nil && p.server.config != nil {
+		agentID = strings.TrimSpace(p.server.config.AgentID)
+		partition = strings.TrimSpace(p.server.config.Partition)
+	}
+
+	provenance := &edgev1.PluginResultProvenanceV1{
+		AssignmentId:    assignmentID,
+		PluginId:        strings.TrimSpace(signal.PluginID),
+		PluginPackageId: strings.TrimSpace(signal.PackageID),
+		PluginVersion:   strings.TrimSpace(signal.PackageVersion),
+		ContentHash:     strings.TrimSpace(signal.ContentHash),
+	}
+
+	labels := map[string]string{
+		"assignment_id": assignmentID,
+	}
+	if provenance.GetPluginId() != "" {
+		labels["plugin_id"] = provenance.GetPluginId()
+	}
+	if name := strings.TrimSpace(signal.PluginName); name != "" {
+		labels["plugin_name"] = name
+	}
+	if gen := strings.TrimSpace(signal.Generation); gen != "" {
+		labels["generation"] = gen
+	}
+	if agentID != "" {
+		labels["agent_id"] = agentID
+	}
+	if partition != "" {
+		labels["partition"] = partition
+	}
+
+	schema := strings.TrimSpace(signal.Schema)
+	if schema == "" {
+		schema = pluginInventoryCameraDescriptorSchema
+	}
+
+	descriptors := make([]*edgev1.PluginContractPayloadV1, 0, len(signal.CameraDescriptors))
+	for _, raw := range signal.CameraDescriptors {
+		descriptors = append(descriptors, &edgev1.PluginContractPayloadV1{
+			Schema:        schema,
+			SchemaVersion: 1,
+			PayloadJson:   append([]byte(nil), raw...),
+		})
+	}
+
+	serviceName := firstNonEmptyPluginTelemetry(signal.PluginName, signal.PluginID, assignmentID, "plugin")
+	observedAt := signal.ObservedAt
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
+	}
+
+	records, bodies, err := buildPluginInventoryBatchParts(
+		provenance,
+		descriptors,
+		labels,
+		serviceName,
+		observedAt,
+		capability,
+	)
+	if err != nil {
+		return err
+	}
+
+	var prepared []edgePreparedRecord
+	if err := prepareRecordParts(p.edgePluginResultSpool, records, bodies, &prepared); err != nil {
+		return err
+	}
+	for i, record := range records {
+		if err := prepared[i].append(p.edgePluginResultSpool, record, bodies[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func buildPluginInventoryBatchParts(
+	provenance *edgev1.PluginResultProvenanceV1,
+	descriptors []*edgev1.PluginContractPayloadV1,
+	labels map[string]string,
+	serviceName string,
+	observedAt time.Time,
+	capability *edgev1.EdgeSignedCapabilityV1,
+) ([]*edgev1.EdgeRecordV1, [][]byte, error) {
+	var records []*edgev1.EdgeRecordV1
+	var bodies [][]byte
+
+	remaining := descriptors
+	for len(remaining) > 0 {
+		n, record, body, err := longestPluginInventoryDescriptorPrefix(
+			provenance,
+			remaining,
+			labels,
+			serviceName,
+			observedAt,
+			capability,
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		if n == 0 {
+			return nil, nil, errPluginInventoryBatchTooLarge
+		}
+		records = append(records, record)
+		bodies = append(bodies, body)
+		remaining = remaining[n:]
+	}
+
+	return records, bodies, nil
+}
+
+func longestPluginInventoryDescriptorPrefix(
+	provenance *edgev1.PluginResultProvenanceV1,
+	descriptors []*edgev1.PluginContractPayloadV1,
+	labels map[string]string,
+	serviceName string,
+	observedAt time.Time,
+	capability *edgev1.EdgeSignedCapabilityV1,
+) (int, *edgev1.EdgeRecordV1, []byte, error) {
+	limit := len(descriptors)
+	// Fast upper bound estimate from raw JSON lengths so normal batches succeed
+	// on the first encode without unnecessary bisection.
+	budget := edgePluginResultsMaxPayloadBytes
+	for i, d := range descriptors {
+		budget -= len(d.GetPayloadJson()) + 64
+		if budget < 0 {
+			if i == 0 {
+				limit = 1
+			} else {
+				limit = i
+			}
+			break
+		}
+	}
+
+	bestN := 0
+	var bestRecord *edgev1.EdgeRecordV1
+	var bestBody []byte
+	var lastErr error
+
+	lo, hi := 1, limit
+	for mid := limit; lo <= hi; mid = lo + (hi-lo)/2 {
+		chunk := descriptors[:mid]
+		item := &edgev1.WasmPluginResultItemV1{
+			SchemaVersion:      1,
+			Status:             edgev1.PluginResultStatus_PLUGIN_RESULT_STATUS_OK,
+			Summary:            fmt.Sprintf("inventory batch (%d camera descriptors)", len(chunk)),
+			Labels:             labels,
+			ObservedAtUnixNano: observedAt.UnixNano(),
+			ServiceName:        serviceName,
+			ServiceType:        pluginInventoryBatchServiceType,
+			CameraDescriptors:  chunk,
+		}
+		batch := &edgev1.WasmPluginResultBatchV1{
+			Provenance: provenance,
+			Results:    []*edgev1.WasmPluginResultItemV1{item},
+		}
+		record, body, err := pluginResultEdgeRecord(batch, capability)
+		if err == nil {
+			bestN, bestRecord, bestBody = mid, record, body
+			lo = mid + 1
+			continue
+		}
+		lastErr = err
+		hi = mid - 1
+	}
+
+	if bestN == 0 {
+		if lastErr != nil && !pluginResultHeadMiss(lastErr) {
+			return 0, nil, nil, lastErr
+		}
+		return 0, nil, nil, errPluginInventoryBatchTooLarge
+	}
+	return bestN, bestRecord, bestBody, nil
 }
 
 // edgePluginResultsCapability is the current standing grant for the plugin
