@@ -60,7 +60,8 @@ func streamAxisRTSP(cfg StreamConfig, timeout time.Duration) error {
 	}
 	client.Session = session
 
-	if _, err := client.DoRequest("PLAY", client.Endpoint.RequestURI, nil); err != nil {
+	play, err := client.DoRequest("PLAY", client.Endpoint.RequestURI, nil)
+	if err != nil {
 		return err
 	}
 
@@ -79,6 +80,11 @@ func streamAxisRTSP(cfg StreamConfig, timeout time.Duration) error {
 	// suffix and allow for a four-byte header plus a full uint16 payload.
 	buf := make([]byte, 4+65535)
 	pending := buf[:0]
+	// For a bodyless PLAY the SDK returns any interleaved bytes read
+	// alongside the response headers in Body.
+	if play.ContentLength == 0 {
+		pending = append(pending, play.Body...)
+	}
 	idleReads := 0
 	lastHeartbeat := time.Now()
 	var sequence uint64
