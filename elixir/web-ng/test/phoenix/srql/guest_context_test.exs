@@ -224,7 +224,9 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
 
     Process.put(__MODULE__, {Map.put(data, :matches, [data.guest, other]), event})
     assert {{:ok, %{"results" => [^event]}}, ambiguous} = ResourceDetail.read("events", plain, scope, read)
+    assert_guest_lookup(drain_queries(scope))
     assert {:ok, %{"results" => [%{"resource_context" => collision}]}} = mcp.(plain <> " context:resource")
+    assert_guest_lookup(drain_queries(scope))
 
     for result <- [ambiguous, collision] do
       assert %{"resolution" => "ambiguous", "reason" => "multiple_matches"} = result
@@ -238,13 +240,31 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
   defp assert_page_reads(sql, params, scope) do
     assert_received {:source, ^sql, ^params}
 
-    for _ <- 1..8 do
-      assert_received {:query, "in:" <> _, %{scope: ^scope}}
-    end
+    queries =
+      for _ <- 1..8 do
+        assert_received {:query, "in:" <> _ = statement, %{scope: ^scope}}
+        statement
+      end
 
+    assert_guest_lookup(queries)
     refute_received {:source, _, _}
     refute_received {:query, _, _}
     refute_received {:assignments, _, _}
+  end
+
+  defp assert_guest_lookup(queries) do
+    assert [lookup] = Enum.filter(queries, &String.starts_with?(&1, "in:virtualization_guests vmid:"))
+    assert [_, "73"] = Regex.run(~r/ vmid:\(([^)]*)\)/, lookup)
+    assert [_, hosts] = Regex.run(~r/ host_id:\(([^)]*)\)/, lookup)
+    assert Enum.sort(String.split(hosts, ",")) == Enum.sort([@host_id, @peer_id])
+  end
+
+  defp drain_queries(scope) do
+    receive do
+      {:query, statement, %{scope: ^scope}} -> [statement | drain_queries(scope)]
+    after
+      0 -> []
+    end
   end
 
   test "one page of repeated signals resolves a peer and uses only guest availability", data do

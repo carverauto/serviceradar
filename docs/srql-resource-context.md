@@ -70,6 +70,16 @@ and device permissions adds eight scoped SRQL reads per page, including
 availability history and anomaly episodes. The twenty-row repeated-reference test
 exercises batching without a source timestamp, so it skips history.
 
+A temporary experiment timed 31 paired synthetic runs of the same
+one-row query through in-process `execute_srql`. The median was
+0.827 ms for the plain query and 3.634 ms with `context:resource`.
+The readers were synthetic, and the detail component was rendered
+separately and not timed. No transport, database or network was
+involved. These figures only compare application-layer overhead.
+They are not a database benchmark or a latency target. No browser
+session and no deployed database have been used for verification
+yet, so the deployment check below still applies.
+
 For a deployment check, alternate plain and projected requests over the
 same fixed interval, caller, page size and backend. Record elapsed time
 and reader counts separately from any side streams. Compare source IDs,
