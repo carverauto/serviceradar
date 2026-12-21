@@ -47,6 +47,26 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
+  test "projected guest replaces the legacy affected-device link without changing copied evidence", %{conn: conn} do
+    {:ok, lv, _html} = live(conn, ~p"/events/40000000-0000-4000-8000-000000000004")
+
+    guest = "sr:40000000-0000-4000-8000-000000000001"
+    target = "sr:40000000-0000-4000-8000-000000000002"
+    host = "sr:40000000-0000-4000-8000-000000000003"
+
+    for uid <- [guest, target, host] do
+      assert has_element?(lv, "#resource-context a[href='#{~p"/devices/#{uid}"}']")
+    end
+
+    refute has_element?(lv, "a", "View device")
+    render_click(lv, "copy_json", %{})
+    assert_push_event(lv, "clipboard", %{text: text})
+    source = Jason.decode!(text)
+    assert source["device"]["uid"] == target
+    refute Map.has_key?(source, "resource_context")
+  end
+
+  @tag :web_ng_shared_fixture_db
   test "renders an Affected Device link resolving a Proxmox guest bottleneck", %{conn: conn} do
     device = device_fixture(%{uid: @device_uid, hostname: "pve-node-01"})
 
@@ -625,6 +645,30 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     @impl true
     def query(query, _opts) when is_binary(query) do
       cond do
+        String.contains?(query, "40000000-0000-4000-8000-000000000004") and
+            String.contains?(query, "context:resource") ->
+          target = %{"uid" => "sr:40000000-0000-4000-8000-000000000002"}
+
+          row = %{
+            "id" => "40000000-0000-4000-8000-000000000004",
+            "message" => "Guest utilization exceeded the configured threshold",
+            "time" => "2025-04-01T12:00:00Z",
+            "device" => target,
+            "resource_context" => %{
+              "version" => 1,
+              "resolution" => "resolved",
+              "basis" => "cluster_guest",
+              "source_at" => "2025-04-01T12:00:00Z",
+              "identity_observed_at" => "2025-04-01T12:02:00Z",
+              "checked_at" => "2025-04-01T12:03:00Z",
+              "subject" => %{"kind" => "vm", "uid" => "sr:40000000-0000-4000-8000-000000000001"},
+              "collection_target" => target,
+              "resident_host" => %{"uid" => "sr:40000000-0000-4000-8000-000000000003"}
+            }
+          }
+
+          {:ok, %{"results" => [row]}}
+
         String.contains?(query, "in:events") and String.contains?(query, "sensor-test") ->
           finding = %{
             "type" => "anomaly",

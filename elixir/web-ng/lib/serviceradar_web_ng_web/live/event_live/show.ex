@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
   alias ServiceRadarWebNGWeb.Observability.EventDeviceReference
+  alias ServiceRadarWebNGWeb.Observability.ResourceDetail
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
@@ -32,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
      |> assign(:page_title, "Event Details")
      |> assign(:event_id, nil)
      |> assign(:event, nil)
+     |> assign(:resource_context, nil)
      |> assign(:signal_display, nil)
      |> assign(:device_ref, nil)
      |> assign(:related, %{log_id: nil, alert: nil, triggering_event_id: nil})
@@ -55,26 +57,39 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   @impl true
   def handle_params(%{"event_id" => event_id}, uri, socket) do
-    {event, error} = load_event(event_id, socket.assigns.current_scope)
-    stream_query = stream_query_for_event(event)
+    if connected?(socket), do: show_detail(event_id, uri, socket), else: {:noreply, socket}
+  end
+
+  defp show_detail(event_id, uri, socket) do
     detail_query = detail_query_for_event(event_id)
+
+    {result, context} =
+      ResourceDetail.read(
+        "events",
+        detail_query <> " limit:1",
+        socket.assigns.current_scope,
+        &srql_module().query(&1, &2)
+      )
+
+    {event, error} = load_event(result)
+    stream_query = stream_query_for_event(event)
 
     {stream, next_cursor, prev_cursor} =
       load_stream_page(stream_query, event, event_id, nil, socket.assigns.current_scope)
 
-    related = build_related(event, socket.assigns.current_scope)
+    related = build_related(event, socket.assigns.current_scope, context)
 
-    device_lookup_scope =
-      if connected?(socket), do: socket.assigns.current_scope
+    device_lookup_scope = if ResourceDetail.inventory?(socket.assigns.current_scope), do: socket.assigns.current_scope
 
     signal_display = build_signal_display(event, device_lookup_scope)
-    device_ref = build_device_ref(event, socket.assigns.current_scope)
+    device_ref = if is_nil(context) && device_lookup_scope, do: build_device_ref(event, device_lookup_scope)
     anomaly_context = event |> build_anomaly_context(device_ref) |> resolve_metric_host(device_lookup_scope)
 
     socket =
       socket
       |> assign(:event_id, event_id)
       |> assign(:event, event)
+      |> assign(:resource_context, context)
       |> assign(:signal_display, signal_display)
       |> assign(:device_ref, device_ref)
       |> assign(:related, related)
@@ -310,6 +325,11 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
             <div class="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-3 py-5 sm:px-5">
               <.event_message_hero event={@event} />
+              <ResourceDetail.panel
+                :if={@resource_context}
+                context={@resource_context}
+                timezone={@current_scope.user.timezone}
+              />
               <.event_context_panel event={@event} timezone={@current_scope.user.timezone} />
               <.affected_device
                 :if={is_map(@device_ref)}
@@ -356,10 +376,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   # -- data loading -----------------------------------------------------------
 
-  defp load_event(event_id, scope) do
-    query = detail_query_for_event(event_id) <> " limit:1"
-
-    case srql_module().query(query, %{scope: scope}) do
+  defp load_event(result) do
+    case result do
       {:ok, %{"results" => [event | _]}} when is_map(event) ->
         {event, nil}
 
@@ -3065,12 +3083,12 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp parse_group_by(_value), do: []
 
-  defp build_related(nil, _scope), do: %{log_id: nil, alert: nil, triggering_event_id: nil}
+  defp build_related(nil, _scope, _context), do: %{log_id: nil, alert: nil, triggering_event_id: nil}
 
-  defp build_related(event, scope) when is_map(event) do
+  defp build_related(event, scope, context) when is_map(event) do
     %{
       log_id: event |> log_id_from_event() |> existing_log_id(scope),
-      alert: fetch_alert(event, scope),
+      alert: if(is_nil(context), do: fetch_alert(event, scope)),
       triggering_event_id: triggering_event_id(event)
     }
   end

@@ -15,5 +15,5 @@
 ## 3. Consumers and rollout
 
 - [x] 3.1 Expose capability and compatible shapes in the SRQL catalog, builder and MCP discovery. Test query round trips and execute_srql parity under restricted permissions.
-- [ ] 3.2 Adopt in log, event and alert details. Test source-only fallback, exact device links, partial evidence and clear separation of current and historical observations.
+- [x] 3.2 Adopt in log, event and alert details. Test source-only fallback, exact device links, partial evidence and clear separation of current and historical observations.
 - [ ] 3.3 Document the query contract, compatibility probe and rollback. Verify a synthetic cross-host case through the UI and MCP, compare query counts and latency against plain pages, and confirm no writes or duplicate client-side matching.
