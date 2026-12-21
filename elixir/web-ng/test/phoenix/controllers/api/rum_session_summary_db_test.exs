@@ -14,13 +14,7 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
 
   @moduletag :web_ng_shared_fixture_db
 
-  @empty_summary %{
-    "session_started_at" => nil,
-    "page_count" => 0,
-    "device_type" => nil,
-    "entry_referrer_origin" => nil,
-    "pages" => []
-  }
+  @empty_summary %{"paths" => []}
 
   setup do
     RateLimiter.clear(:oauth_client_credentials, "127.0.0.1")
@@ -112,19 +106,17 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
           |> post("/api/v1/rum/session-summary", %{"session_id" => session_a})
           |> json_response(200)
 
-        assert summary["page_count"] == 2
-        assert summary["device_type"] == "desktop"
-        assert summary["entry_referrer_origin"] == "https://search.example.com"
-        assert summary["session_started_at"] == DateTime.to_iso8601(t0)
-
-        assert summary["pages"] == [
-                 %{"path" => "/horizon", "first_seen_at" => DateTime.to_iso8601(t0), "dwell_seconds" => 90},
-                 %{"path" => "/docs/edge-agent", "first_seen_at" => DateTime.to_iso8601(t1), "dwell_seconds" => nil}
-               ]
+        assert summary == %{"paths" => ["/horizon", "/docs/edge-agent"]}
+        assert Map.keys(summary) == ["paths"]
 
         encoded = Jason.encode!(summary)
 
         for forbidden <- [
+              "desktop",
+              "search.example.com",
+              "dwell",
+              "device",
+              "referrer",
               "203.0.113.55",
               "San Jose",
               "Test Transit",
@@ -187,21 +179,7 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
       |> post("/api/v1/rum/session-summary", %{"session_id" => session_id})
       |> json_response(200)
 
-    assert summary["session_started_at"] == DateTime.to_iso8601(first_seen_at)
-    assert summary["page_count"] == 50
-    assert Enum.map(summary["pages"], & &1["path"]) == Enum.map(1..50, &"/page-#{&1}")
-
-    assert hd(summary["pages"]) == %{
-             "path" => "/page-1",
-             "first_seen_at" => DateTime.to_iso8601(first_seen_at),
-             "dwell_seconds" => 1800
-           }
-
-    assert List.last(summary["pages"]) == %{
-             "path" => "/page-50",
-             "first_seen_at" => recent_start |> DateTime.shift(second: 500) |> DateTime.to_iso8601(),
-             "dwell_seconds" => nil
-           }
+    assert summary == %{"paths" => Enum.map(1..50, &"/page-#{&1}")}
   end
 
   test "bound client token is rejected on /mcp, /api/query, /api/srql/*, and every other API route" do
@@ -417,35 +395,6 @@ defmodule ServiceRadarWebNGWeb.Api.RumSessionSummaryDbTest do
       assert resp.status == 200
       assert resp.resp_body == unknown_resp.resp_body
     end
-  end
-
-  test "connection types the collector stores as device_type are not reported as a device" do
-    sys = system_actor()
-    operator = operator_user_fixture()
-    unique = System.unique_integer([:positive])
-
-    {:ok, wp} = create_web_property("Device #{unique}", "https://device-#{unique}.example.com", sys)
-
-    {:ok, client, secret} =
-      Credentials.create_web_property_client(wp.id, operator.id, name: "Device #{unique}", actor: sys)
-
-    token = exchange_bound_client_token!(client.id, secret)
-    session_id = "#{Ecto.UUID.generate()}-s9x1dd"
-
-    insert_rum_beacon!(wp, session_id, DateTime.shift(DateTime.utc_now(), minute: -5), %{
-      beacon_id: "b-etype-#{unique}",
-      path: "/pricing",
-      device_type: "4g"
-    })
-
-    summary =
-      token
-      |> bearer_json_conn()
-      |> post("/api/v1/rum/session-summary", %{"session_id" => session_id})
-      |> json_response(200)
-
-    assert summary["page_count"] == 1
-    assert summary["device_type"] == nil
   end
 
   test "the database confines rum.session_summary to bound clients and bound clients to rum.session_summary" do
