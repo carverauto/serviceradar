@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleLiveTest do
   alias ServiceRadarWebNG.CameraFleetSummary
   alias ServiceRadarWebNG.CameraRecordingSettings
   alias ServiceRadarWebNG.TestSupport.CameraRelaySessionManagerStub
+  alias ServiceRadarWebNGWeb.DeviceLive.DeviceResourceData
 
   # Boxed sandbox: every row below is rolled back with the test.
   @moduletag :web_ng_shared_fixture_db
@@ -91,6 +92,7 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleLiveTest do
 
   test "an operator removes a camera, sees it listed as removed, and restores it once its device is back", %{
     conn: conn,
+    scope: scope,
     system: system
   } do
     device = AshTestHelpers.device_fixture()
@@ -113,7 +115,8 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleLiveTest do
     assert has_element?(removed, "#flash-error", "device is deleted")
     assert %{retired_reason: "operator_removed"} = reload!(source, system)
 
-    {:ok, _} = Device.restore(device!(device.uid, system), %{allow_retained: true}, actor: system)
+    assert :ok = DeviceResourceData.restore(scope, device.uid)
+    assert %{retired_reason: "operator_removed"} = reload!(source, system)
 
     removed |> element("#{row}-restore") |> render_click()
     assert has_element?(removed, "#flash-info", "Restored")
