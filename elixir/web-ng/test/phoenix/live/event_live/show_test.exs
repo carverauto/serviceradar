@@ -292,12 +292,17 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
-  test "a source-only reader keeps the measurement chart without an unresolved device link", %{conn: conn} do
+  test "a reader without inventory keeps the source and measurement facts without an unresolved device link", %{
+    conn: conn
+  } do
     user = source_only_user(operator_user_fixture())
     {:ok, view, _} = live(log_in_user(conn, user), ~p"/events/network-test")
     html = render_async(view, 5000)
 
-    assert html =~ "event-anomaly-metric-0"
+    assert html =~ "Network change"
+    assert html =~ "network.bytes_sent"
+    assert html =~ "single measurement history for this time"
+    refute html =~ "event-anomaly-metric-0"
     refute has_element?(view, "a", "Open device")
     refute html =~ "/devices/node.example"
   end
@@ -714,8 +719,14 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     def query(query) when is_binary(query), do: query(query, %{})
 
     @impl true
-    def query(query, _opts) when is_binary(query) do
+    def query(query, opts) when is_binary(query) do
+      scope = opts[:scope]
+
       cond do
+        String.starts_with?(query, "in:devices") and match?(%ServiceRadarWebNG.Accounts.Scope{}, scope) and
+            ServiceRadarWebNG.SRQL.EntityAccess.authorize(query, scope) != :ok ->
+          {:error, :forbidden}
+
         String.contains?(query, "40000000-0000-4000-8000-000000000004") and
             String.contains?(query, "context:resource") ->
           target = %{"uid" => "sr:40000000-0000-4000-8000-000000000002"}
