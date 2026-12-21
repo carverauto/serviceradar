@@ -90,7 +90,7 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
         |> post("/api/v1/docs/search", params)
         |> json_response(422)
 
-      assert body["error"] == "invalid_argument"
+      assert body["error"] == "validation_error"
       assert body["field"] == field
     end
   end
@@ -102,6 +102,10 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
 
     {client, secret} = docs_client!()
     token = exchange_docs_token!(client.id, secret)
+
+    for opts <- [[], [token_type: "docs_search"], [token_type: ["docs_search"]]] do
+      assert {:error, _} = Guardian.verify_token(token, opts)
+    end
 
     denied = [
       token |> bearer_json_conn() |> post("/mcp", %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"}),
@@ -180,7 +184,7 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
       assert postgres.constraint == "oauth_clients_docs_search_scope_check"
     end
 
-    for scope <- ["read", "docs.search read", "mcp", ",", "docs.search,", " docs.search"] do
+    for scope <- [nil, "read", "docs.search read", "mcp", ",", "docs.search,", " docs.search"] do
       body =
         build_conn()
         |> post("/oauth/token", %{

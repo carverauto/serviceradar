@@ -24,7 +24,7 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchController do
         conn
         |> put_resp_header("cache-control", "no-store")
         |> put_status(:unprocessable_entity)
-        |> json(%{error: "invalid_argument", field: to_string(field), message: "#{field} #{message}"})
+        |> json(%{error: "validation_error", field: to_string(field), message: "#{field} #{message}"})
     end
   end
 end

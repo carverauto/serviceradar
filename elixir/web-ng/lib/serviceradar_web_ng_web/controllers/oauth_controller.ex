@@ -371,7 +371,7 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
   defp issue_docs_search_client_token(conn, client, params, actor) do
     scope = OAuthClient.docs_search_scope()
 
-    if params["scope"] in [nil, "", scope] do
+    if Map.get(params, "scope", "") in ["", scope] do
       OAuthClient.record_use(client, %{last_used_ip: get_client_ip(conn)}, actor: actor)
 
       case Guardian.create_docs_search_token(client, ttl: {@default_ttl_seconds, :second}) do
