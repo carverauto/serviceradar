@@ -705,7 +705,8 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
     # Package granting get_target_page automatically enables pagination and collapses 600 targets to 1 assignment.
     paginated_pkg = %{
       id: "pkg-axis-1",
-      approved_capabilities: ["get_config", "get_target_page", "submit_result"]
+      approved_capabilities: ["get_config", "get_target_page", "submit_result"],
+      manifest: %{"capabilities" => ["get_config", "get_target_page", "submit_result"]}
     }
 
     assert {:ok, %{desired_assignments: 1}} =
@@ -733,6 +734,24 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
     assert_receive {:planned, _policy, legacy_opts}
     assert legacy_opts[:paginated_targets] == false
     assert legacy_opts[:chunk_size] == 100
+
+    # An approval carried over from a version that declared get_target_page does
+    # not opt a version whose manifest no longer declares it into pagination.
+    stale_approval_pkg = %{
+      id: "pkg-axis-1",
+      approved_capabilities: ["get_config", "get_target_page", "submit_result"],
+      manifest: %{"capabilities" => ["get_config", "submit_result"]}
+    }
+
+    assert {:ok, %{desired_assignments: 6}} =
+             PluginTargetPolicyOps.reconcile_policy(
+               policy,
+               Keyword.put(base_opts, :plugin_package, stale_approval_pkg)
+             )
+
+    assert_receive {:planned, _policy, stale_opts}
+    assert stale_opts[:paginated_targets] == false
+    assert stale_opts[:chunk_size] == 100
   end
 
   test "PluginTargetPolicyOps ignores a caller-supplied paginated_targets override" do

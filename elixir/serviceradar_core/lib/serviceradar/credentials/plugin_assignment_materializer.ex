@@ -582,46 +582,62 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     |> Ash.read(actor: actor)
   end
 
+  # A candidate shares a rule's targets only while it has a live, bindable
+  # control session: the reconciler binds every assignment to that session's
+  # partition, so an agent without one could never receive its shard.
   defp candidate_selects_rule?(profile, rule, purpose, candidate, actor, opts) do
     uid = candidate_agent_uid(candidate)
-    rule_id = value_string(rule, [:id, "id"])
 
-    scope = %{uid: uid, gateway_id: candidate_gateway_id(candidate), partition_id: :unresolved}
+    with {:ok, partition_id} <- candidate_partition_id(uid, opts) do
+      scope = %{uid: uid, gateway_id: candidate_gateway_id(candidate), partition_id: partition_id}
 
-    with {:ok, scope} <- resolve_scope_partition(scope, [rule], opts),
-         true <- rule_covers_scope?(rule, scope) || {:ok, false},
-         {:ok, candidate_rules} <- rules_for_agent_scope(profile, uid, purpose, actor, opts),
-         {:ok, scope} <- resolve_scope_partition(scope, candidate_rules, opts) do
+      if is_binary(partition_id) and rule_covers_scope?(rule, scope) do
+        with {:ok, selected_rule_ids} <-
+               candidate_selected_rule_ids(profile, purpose, scope, actor, opts) do
+          {:ok, value_string(rule, [:id, "id"]) in selected_rule_ids}
+        end
+      else
+        {:ok, false}
+      end
+    end
+  end
+
+  # A scheduled pass supplies `:candidate_selection_cache` so each candidate's
+  # winning rules are resolved once per provider and purpose for the whole
+  # pass; recovery resolves them independently.
+  defp candidate_selected_rule_ids(profile, purpose, scope, actor, opts) do
+    cache = Keyword.get(opts, :candidate_selection_cache)
+    key = {CredentialIntegration.provider(profile), purpose, scope}
+
+    case cache && :ets.lookup(cache, key) do
+      [{^key, selected_rule_ids}] ->
+        {:ok, selected_rule_ids}
+
+      _miss ->
+        with {:ok, selected_rule_ids} <-
+               resolve_candidate_selected_rule_ids(profile, purpose, scope, actor, opts) do
+          if cache, do: :ets.insert(cache, {key, selected_rule_ids})
+          {:ok, selected_rule_ids}
+        end
+    end
+  end
+
+  defp resolve_candidate_selected_rule_ids(profile, purpose, scope, actor, opts) do
+    with {:ok, candidate_rules} <- rules_for_agent_scope(profile, scope.uid, purpose, actor, opts) do
       candidate_rules
       |> Enum.filter(&rule_covers_scope?(&1, scope))
-      |> then(&selected_rules_for_agent(profile, &1, uid, purpose))
+      |> then(&selected_rules_for_agent(profile, &1, scope.uid, purpose))
       |> case do
         {:ok, selected} ->
-          {:ok, Enum.any?(selected, &(value_string(&1, [:id, "id"]) == rule_id))}
+          {:ok, Enum.map(selected, &value_string(&1, [:id, "id"]))}
 
         {:error, {:equal_priority_credential_rule_conflict, _query, _priority}} ->
-          {:ok, false}
+          {:ok, []}
 
         {:error, _reason} = error ->
           error
       end
     end
-  end
-
-  defp resolve_scope_partition(%{partition_id: :unresolved} = scope, rules, opts) do
-    if Enum.any?(rules, &partition_scoped?/1) do
-      with {:ok, partition_id} <- candidate_partition_id(scope.uid, opts) do
-        {:ok, %{scope | partition_id: partition_id}}
-      end
-    else
-      {:ok, scope}
-    end
-  end
-
-  defp resolve_scope_partition(scope, _rules, _opts), do: {:ok, scope}
-
-  defp partition_scoped?(rule) do
-    raw_rule_value(rule, [:scope_type, "scope_type"]) in [:partition, "partition"]
   end
 
   defp rule_covers_scope?(rule, scope) do

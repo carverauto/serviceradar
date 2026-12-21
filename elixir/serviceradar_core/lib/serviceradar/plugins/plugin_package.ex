@@ -423,34 +423,36 @@ defmodule ServiceRadar.Plugins.PluginPackage do
   Returns the effective capabilities granted to a plugin package.
 
   Uses `approved_capabilities` when non-empty, falling back to the package
-  manifest's declared `capabilities`.
+  manifest's declared `capabilities`. `get_target_page` changes how targets
+  are delivered, so it is effective only while the manifest also declares it:
+  an approval carried over from a version that declared it does not opt a
+  version that no longer does into paginated delivery.
   """
   @spec effective_capabilities(map(), map() | nil) :: [String.t()]
   def effective_capabilities(package, manifest \\ nil)
 
   def effective_capabilities(package, manifest) when is_map(package) do
+    manifest = manifest || Map.get(package, :manifest) || Map.get(package, "manifest") || %{}
+
+    declared =
+      list_or_empty(Map.get(manifest, "capabilities") || Map.get(manifest, :capabilities))
+
     approved =
-      case Map.get(package, :approved_capabilities) || Map.get(package, "approved_capabilities") do
-        list when is_list(list) -> list
-        _ -> []
-      end
+      list_or_empty(
+        Map.get(package, :approved_capabilities) || Map.get(package, "approved_capabilities")
+      )
 
-    case approved do
-      [_ | _] ->
-        approved
+    granted = if approved == [], do: declared, else: approved
 
-      [] ->
-        manifest =
-          manifest || Map.get(package, :manifest) || Map.get(package, "manifest") || %{}
-
-        case Map.get(manifest, "capabilities") || Map.get(manifest, :capabilities) do
-          list when is_list(list) -> list
-          _ -> []
-        end
-    end
+    if "get_target_page" in declared,
+      do: granted,
+      else: List.delete(granted, "get_target_page")
   end
 
   def effective_capabilities(_package, _manifest), do: []
+
+  defp list_or_empty(list) when is_list(list), do: list
+  defp list_or_empty(_), do: []
 
   defp sync_producer_schedule_contracts(changeset, _context) do
     AfterAction.after_action_result(changeset, &ProducerScheduleCatalog.sync_package/1)

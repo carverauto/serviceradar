@@ -287,7 +287,8 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
         "get_target_page",
         "http_request_batch",
         "submit_result"
-      ]
+      ],
+      manifest: %{"capabilities" => ["get_config", "get_target_page", "submit_result"]}
     }
 
     assert {:ok, _summary} = materialize([rule], plugin_package: paginated_package)
@@ -314,7 +315,11 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
              PluginCredentialRuleReconcileWorker.reconcile_agents(agents,
                integration_catalog: [profile()],
                rules: [credential_rule(%{scope_type: :partition, scope_value: "site-west"})],
-               plugin_package: %{id: "pkg-example", approved_capabilities: ["get_target_page"]},
+               plugin_package: %{
+                 id: "pkg-example",
+                 approved_capabilities: ["get_target_page"],
+                 manifest: %{"capabilities" => ["get_target_page"]}
+               },
                partition_resolver: partition_resolver(),
                resolver: FleetFixture,
                rows: rows,
@@ -411,12 +416,37 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
       struct(ServiceRadar.Infrastructure.Agent, uid: "agent-c", gateway_id: "gw-2")
     ]
 
-    assert {:ok, _summary} = materialize([rule], connected_agents: connected_agents)
+    assert {:ok, _summary} =
+             materialize([rule],
+               connected_agents: connected_agents,
+               partition_resolver: partition_resolver()
+             )
 
     assert_receive {:reconcile, _policy, _input_defs, opts}
     assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-b"]
     assert opts[:restrict_agent_uid] == "agent-a"
     refute Keyword.has_key?(opts, :target_agent_uid)
+  end
+
+  test "a gateway-scoped rule leaves out a connected agent without a live control session" do
+    rule = credential_rule(%{scope_type: :gateway, scope_value: "gw-1"})
+
+    connected_agents = [
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-a", gateway_id: "gw-1"),
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-b", gateway_id: "gw-1"),
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-offline", gateway_id: "gw-1")
+    ]
+
+    sessions = %{"agent-a" => "site-west", "agent-b" => "site-west"}
+
+    assert {:ok, _summary} =
+             materialize([rule],
+               connected_agents: connected_agents,
+               partition_resolver: fn uid -> {:ok, Map.get(sessions, uid)} end
+             )
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-b"]
   end
 
   # Enters through reconcile_provider_for_agent/4, the function the reconcile

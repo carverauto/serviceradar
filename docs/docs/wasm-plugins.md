@@ -586,8 +586,8 @@ metadata alone cannot supply the targets.
 ### Target ownership across agents
 
 For a gateway- or partition-scoped credential rule, the planner distributes
-targets among connected agents where the rule wins for that query. This
-applies to both inline and paginated delivery. It prefers the explicit
+targets among connected agents with a live control session where the rule
+wins for that query. This applies to both inline and paginated delivery. It prefers the explicit
 recording or relay agent, then the longest matching recording subnet,
 site and zone affinity, and finally the native owner. Rendezvous hashing
 selects among equally eligible agents and keeps assignments stable across

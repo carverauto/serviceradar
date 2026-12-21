@@ -362,16 +362,14 @@ func TestHostGetTargetPageFallsBackToInlinePluginInputsAndFiltersByInputName(t *
 	})
 	require.NoError(t, err)
 
-	// Directly constructed assignment (no host_params_json, inline ParamsJSON only).
-	assignment := &pluginAssignment{
-		AssignmentID: "assign-inline",
-		PluginID:     "axis-camera",
-		Capabilities: map[string]bool{
-			"get_config":                  true,
-			pluginCapabilityGetTargetPage: true,
-		},
-		ParamsJSON: inlineParams,
-	}
+	// No host_params_json: the inline ParamsJSON items feed the page store.
+	assignment := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId: "assign-inline",
+		PluginId:     "axis-camera",
+		Capabilities: []string{"get_config", pluginCapabilityGetTargetPage},
+		ParamsJson:   inlineParams,
+	}, logger.NewTestLogger())
+	require.NoError(t, assignment.targetPagesErr)
 
 	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 8)
 	exec := newPluginExecution(nil, assignment)

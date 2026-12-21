@@ -353,7 +353,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
   end
 
   defp site_zone_candidates(row, eligible_agents) do
-    site = normalize_affinity_tag(row_nested_string(row, ["site", "region"]))
+    site = normalize_affinity_tag(row_nested_string(row, ["site"]))
     zone = normalize_affinity_tag(row_nested_string(row, ["zone"]))
 
     exact =
@@ -467,7 +467,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
     if is_binary(uid) and uid != "" do
       %{
         uid: uid,
-        sites: collect_affinity_tags(agent_map, metadata, ["site", "sites", "region", "regions"]),
+        sites: collect_affinity_tags(agent_map, metadata, ["site", "sites"]),
         zones: collect_affinity_tags(agent_map, metadata, ["zone", "zones"]),
         recording_subnets:
           collect_cidrs(agent_map, metadata, [

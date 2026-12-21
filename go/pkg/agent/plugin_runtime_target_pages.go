@@ -405,29 +405,10 @@ func stripInlineItemsFromPluginInputs(rawParams []byte) []byte {
 }
 
 func (e *pluginExecution) resolveTargetPageStore() (*pluginTargetPageStore, error) {
-	if e == nil {
+	if e == nil || e.assignment == nil {
 		return nil, nil
 	}
-	if e.assignment != nil {
-		if e.assignment.targetPagesErr != nil {
-			return nil, e.assignment.targetPagesErr
-		}
-		if e.assignment.targetPages != nil {
-			return e.assignment.targetPages, nil
-		}
-	}
-	inputs, isPluginInputsV1, err := parseCompactPluginInputsMetadata(e.configJSON)
-	if err != nil {
-		return nil, err
-	}
-	if !isPluginInputsV1 {
-		return nil, nil
-	}
-	store, _, err := parseInlinePluginInputsStore(inputs)
-	if err != nil {
-		return nil, err
-	}
-	return store, nil
+	return e.assignment.targetPages, e.assignment.targetPagesErr
 }
 
 func (e *pluginExecution) hostGetTargetPage(
