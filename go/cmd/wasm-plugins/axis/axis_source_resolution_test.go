@@ -25,6 +25,10 @@ const (
 		"root.StreamProfile.S0.Parameters=videocodec=h264&resolution=1920x1080&inventedtoken=" + fakeAxisMediaMarker + "\n" +
 		"root.StreamProfile.S1.Name=InventedSub\n" +
 		"root.StreamProfile.S1.Parameters=videocodec=h265&resolution=640x360\n"
+	fakeAxisProfileListJSON = `{"apiVersion":"1.0","method":"list","data":{"streamProfile":[` +
+		`{"name":"InventedMain","description":"Main","parameters":"videocodec=h264&resolution=1920x1080&inventedtoken=` + fakeAxisMediaMarker + `"},` +
+		`{"name":"InventedSub","description":"Sub","parameters":"videocodec=h265&resolution=640x360"}` +
+		`],"maxProfiles":26}}`
 	fakeAxisDeviceInfo = "SerialNumber=INVENTED0001\nProductFullName=AXIS Invented Model\n"
 	// fakeAxisMainURL is what the inventory reports for InventedMain without
 	// the D8 key: rtsp://<host>/axis-media/media.amp with the profile
@@ -70,6 +74,7 @@ func (c *fakeAxisCamera) handle(_ context.Context, req sdk.HTTPRequest) (*sdk.HT
 
 func newFakeAxisCamera(overrides map[string]fakeAxisRoute) *fakeAxisCamera {
 	routes := map[string]fakeAxisRoute{
+		"POST " + axisStreamProfilePath:     {status: http.StatusOK, body: fakeAxisProfileListJSON},
 		"GET " + fakeAxisProfileListPath:    {status: http.StatusOK, body: fakeAxisProfileList},
 		"GET /axis-cgi/basicdeviceinfo.cgi": {status: http.StatusOK, body: fakeAxisDeviceInfo},
 		"GET /axis-cgi/streamstatus.cgi":    {status: http.StatusOK, body: "Streams=0\n"},
@@ -160,7 +165,7 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 			config:    axisConfig(true),
 			profileID: "InventedMain",
 			routes: map[string]fakeAxisRoute{
-				"GET " + fakeAxisProfileListPath: {status: http.StatusUnauthorized},
+				"POST " + axisStreamProfilePath: {status: http.StatusUnauthorized},
 			},
 			wantClass: sdk.CameraSourceFailureAuthentication,
 		},
@@ -169,7 +174,7 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 			config:    axisConfig(true),
 			profileID: "InventedMain",
 			routes: map[string]fakeAxisRoute{
-				"GET " + fakeAxisProfileListPath: {err: errors.New("dial tcp: no route to host")},
+				"POST " + axisStreamProfilePath: {err: errors.New("dial tcp: no route to host")},
 			},
 			wantClass: sdk.CameraSourceFailureConnectFailed,
 		},
@@ -178,7 +183,7 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 			config:    axisConfig(true),
 			profileID: "InventedMain",
 			routes: map[string]fakeAxisRoute{
-				"GET " + fakeAxisProfileListPath: {err: context.DeadlineExceeded},
+				"POST " + axisStreamProfilePath: {err: context.DeadlineExceeded},
 			},
 			wantClass: sdk.CameraSourceFailureConnectTimeout,
 		},
@@ -209,8 +214,8 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 			if resolution.FailureClass != tc.wantClass {
 				t.Fatalf("failure_class = %q, want %q (detail %q)", resolution.FailureClass, tc.wantClass, resolution.FailureDetail)
 			}
-			if got := strings.Join(camera.requests, ","); got != "GET "+fakeAxisProfileListPath {
-				t.Fatalf("requests = %q, want one stream profile GET", got)
+			if got := strings.Join(camera.requests, ","); got != "POST "+axisStreamProfilePath {
+				t.Fatalf("requests = %q, want one stream profile POST", got)
 			}
 			if tc.wantClass != "" {
 				for _, secret := range []string{fakeAxisMediaMarker, "invented-p", "192.0.2."} {

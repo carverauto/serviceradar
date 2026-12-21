@@ -17,13 +17,24 @@ func TestBuildRTSPURL(t *testing.T) {
 }
 
 func TestMapAxisWSEvent(t *testing.T) {
-	payload := []byte(`{"params":{"notification":{"topic":"tns1:Device/IO/VirtualInput"}}}`)
+	ack := []byte(`{"apiVersion":"1.0","method":"events:configure","data":{}}`)
+	if got := mapAxisWSEvent(ack); got != nil {
+		t.Fatalf("expected events:configure ack to be ignored, got %+v", got)
+	}
+
+	payload := []byte(`{"apiVersion":"1.0","method":"events:notify","params":{"notification":{"topic":"tns1:Device/IO/VirtualInput","timestamp":1767225600000,"message":{"source":{"input":"1"},"data":{"active":"1"}}}}}`)
 	evt := mapAxisWSEvent(payload)
 	if evt == nil {
 		t.Fatalf("expected event, got nil")
 	}
-	if evt.Message == "" {
-		t.Fatalf("expected non-empty event message")
+	if evt.Message != "AXIS event: tns1:Device/IO/VirtualInput" {
+		t.Fatalf("unexpected event message: %q", evt.Message)
+	}
+	if evt.Time.UTC().Format(time.RFC3339) != "2026-01-01T00:00:00Z" {
+		t.Fatalf("unexpected event time: %v", evt.Time)
+	}
+	if evt.LogProvider != "axis-camera" || evt.LogName != "vapix_events" {
+		t.Fatalf("unexpected log metadata: provider=%q name=%q", evt.LogProvider, evt.LogName)
 	}
 	if evt.Unmapped == nil {
 		t.Fatalf("expected unmapped payload")
@@ -111,9 +122,11 @@ func TestCollectAxisEventsUsesCredentialFreeWebSocketURL(t *testing.T) {
 
 	var gotURL string
 	var gotHeaders map[string]string
-	axisEventWebSocketConnect = func(rawURL string, headers map[string]string, timeout time.Duration) (axisEventWebSocket, error) {
+	var gotSkipVerify bool
+	axisEventWebSocketConnect = func(rawURL string, headers map[string]string, timeout time.Duration, insecureSkipVerify bool) (axisEventWebSocket, error) {
 		gotURL = rawURL
 		gotHeaders = headers
+		gotSkipVerify = insecureSkipVerify
 		return &stubAxisEventWebSocket{}, nil
 	}
 
@@ -124,6 +137,7 @@ func TestCollectAxisEventsUsesCredentialFreeWebSocketURL(t *testing.T) {
 		"events",
 		"",
 		2*time.Second,
+		true,
 	)
 
 	if len(events) != 0 {
@@ -137,6 +151,21 @@ func TestCollectAxisEventsUsesCredentialFreeWebSocketURL(t *testing.T) {
 	}
 	if gotHeaders["Authorization"] != "Basic cm9vdDpzZWNyZXQ=" {
 		t.Fatalf("unexpected authorization header: %#v", gotHeaders)
+	}
+	if !gotSkipVerify {
+		t.Fatalf("expected insecureSkipVerify=true to propagate to websocket dialer")
+	}
+}
+
+func TestBuildSummaryIncludesCollectionError(t *testing.T) {
+	summary := buildSummary(ResultDetails{
+		Endpoints: []EndpointResult{
+			{Path: axisBasicDeviceInfoPath, Status: 401},
+		},
+		CollectionError: "/axis-cgi/basicdeviceinfo.cgi: HTTP 401",
+	})
+	if summary != "AXIS unknown-model: 0/1 endpoint checks ok, 0 streams (/axis-cgi/basicdeviceinfo.cgi: HTTP 401)" {
+		t.Fatalf("unexpected summary: %q", summary)
 	}
 }
 

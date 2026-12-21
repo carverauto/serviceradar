@@ -29,6 +29,10 @@
       "description": "Request timeout in milliseconds",
       "default": 30000
     },
+    "http_port": {
+      "type": "integer",
+      "description": "HTTP/HTTPS port for VAPIX requests (omitted when using the scheme default 80/443)"
+    },
     "rtsp_port": {
       "type": "integer",
       "description": "RTSP port (appended to the stream URL only when non-standard)",

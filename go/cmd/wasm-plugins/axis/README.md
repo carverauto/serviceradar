@@ -3,12 +3,13 @@
 ServiceRadar TinyGo/WASM plugin for AXIS cameras via VAPIX.
 
 ## Current Scope
-- Basic device identity polling (`basicdeviceinfo.cgi`)
-- API discovery probe (`apidiscovery.cgi`)
-- Stream endpoint discovery (profile/status probes + heuristic URLs)
-- Stream endpoint discovery from real `streamprofile.cgi?list` profile parsing
+- HTTP Digest (MD5 / SHA-256, `qop="auth"`) and Basic authentication for modern AXIS OS (10/11/12) and legacy firmware
+- Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
+- API discovery probe via `POST /axis-cgi/apidiscovery.cgi` (`getApiList`) with legacy `GET` fallback
+- Stream endpoint discovery via `POST /axis-cgi/streamprofile.cgi` (`list`) with `param.cgi` / legacy `streamprofile.cgi?list` fallbacks and default H.264 RTSP profile synthesis when no custom stream profiles are configured
 - Optional AXIS websocket event collection (`/vapix/ws-data-stream`) mapped to OCSF events
-  - Uses URL userinfo credentials through the host websocket bridge when credentials are configured
+  - Authenticates via Digest or Basic `Authorization` headers (never URL userinfo) and honors `insecure_skip_verify`
+  - Skips `events:configure` acknowledgments and maps `events:notify` frames with topic, timestamp, and source metadata
   - Supports comma/newline topic filters through `event_topic_filters`
 - Emits `serviceradar.plugin_result.v1` summary/details plus canonical
   `serviceradar.metric.v1` telemetry for AXIS health metrics
