@@ -763,6 +763,10 @@ approval it qualifies for. A failed background sync retries twice, after 2 and
 then 10 minutes. If the final attempt also fails, the next hourly sync is still
 scheduled.
 
+The following release-tag and retry rules cover Wasm repositories and the
+primary native add-on catalog. See [additional trusted catalogs](./native-addons.md#additional-trusted-catalogs)
+for other native sources.
+
 Background catalog sync prefers the deployed release tag. If GitHub returns 404
 for that tag, it falls back to recent releases and can import packages from those
 releases. Without a configured tag, it also scans recent releases. An interactive

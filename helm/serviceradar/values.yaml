@@ -1624,6 +1624,15 @@ webNg:
     # listing an id here auto-approves its imports, which is a policy choice
     # to make deliberately, not a default to inherit.
     autoApproveAddonIds: []
+    # Additional trusted native add-on catalog sources (OCI index artifacts,
+    # GitHub repositories, or HTTPS index URLs). Every artifact still undergoes
+    # Cosign + Rekor verification and agent-release Ed25519 verification.
+    extraSources: []
+    # Optional Kubernetes Secret supplying SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_JSON
+    # when extra catalog sources carry credentials or are managed out of band.
+    extraSourcesSecret: ""
+    extraSourcesSecretKey: "sources.json"
+    extraSourcesFile: ""
   host: ""
   # Canonical externally reachable HTTPS origin for web-ng (for example,
   # https://serviceradar.example.com). A trailing root slash is accepted and

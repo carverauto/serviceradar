@@ -78,11 +78,17 @@ defmodule ServiceRadarWebNG.Plugins.ImportFailureMessages do
 
   def reason_to_text({:artifact_http_error, status}), do: "plugin artifact download returned HTTP #{status}"
 
+  def reason_to_text({:catalog_index_http_error, status}), do: "catalog index endpoint returned HTTP #{status}"
+
   # One release's catalog index could not be read. Names the release and the
   # asset only: the asset's download URL may be pre-signed, and its query is a
   # credential.
   def reason_to_text({:release_index_unavailable, release_tag, asset_name, reason}) do
     "release #{release_tag} index #{asset_name} could not be loaded: #{reason_to_text(reason)}"
+  end
+
+  def reason_to_text({:catalog_source_unavailable, source_name, reason}) do
+    "catalog source #{source_name} could not be loaded: #{reason_to_text(reason)}"
   end
 
   def reason_to_text(:untrusted_oci_registry), do: "plugin registry is not trusted for this source"
