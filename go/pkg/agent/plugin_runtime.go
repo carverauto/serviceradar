@@ -52,6 +52,7 @@ const (
 	pluginCapabilityActionOnly         = "action-only:v1"
 	pluginCapabilityNotify             = "notify:v1"
 	pluginCapabilityGRPCRequest        = "grpc_request"
+	pluginCapabilityHTTPRequestBatch   = "http_request_batch"
 )
 
 const (

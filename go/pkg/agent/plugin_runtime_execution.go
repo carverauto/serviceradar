@@ -157,6 +157,9 @@ func (e *pluginExecution) instantiateHostModule(ctx context.Context, runtime waz
 		WithFunc(e.hostHTTPRequest).
 		Export("http_request")
 	builder.NewFunctionBuilder().
+		WithFunc(e.hostHTTPRequestBatch).
+		Export("http_request_batch")
+	builder.NewFunctionBuilder().
 		WithFunc(e.hostGRPCUnary).
 		Export("grpc_unary")
 	builder.NewFunctionBuilder().
