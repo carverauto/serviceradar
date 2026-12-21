@@ -101,6 +101,15 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   defp clear_stale_rendering(socket, request) do
     socket
     |> assign(:load_request, request)
+    |> assign(:dashboard, nil)
+    |> assign(:loading?, connected?(socket))
+    |> assign(:clone_targets, [])
+    |> assign(:settings_open?, false)
+    |> assign(:editing_panel_id, nil)
+    |> assign(:panel_preview, nil)
+    |> assign(:source_query_preview, nil)
+    |> assign(:pending_panel_save_params, nil)
+    |> assign(:dashboard_fork_prompt_open?, false)
     |> assign(:panel_results, %{})
     |> assign(:trend_results, %{})
     |> assign(:variable_values, %{})

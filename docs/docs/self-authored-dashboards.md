@@ -72,7 +72,9 @@ variables or templates.
 Open a folder and choose **Export** to download JSON. The export follows
 visible folders and includes folder variables, template flags and the draft
 or active authored dashboards you can open that have panels. It skips package
-instances and access grants.
+instances and access grants. An export is limited to 8 MiB, the most an
+import accepts; for a larger folder the export is refused, so export its
+subfolders separately.
 
 At the destination folder or root, choose **Import**, select the JSON file
 (up to 8 MiB) and choose **Import here**. **New dashboards are shared**,

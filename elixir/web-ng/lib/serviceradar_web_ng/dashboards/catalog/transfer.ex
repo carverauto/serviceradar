@@ -16,9 +16,10 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   (and nothing under a folder they may not) and dashboards they may open, so a
   private dashboard of another user is never exported. Package instances are
   not exported; they are signed artifacts published separately. A source
-  query caches result rows and a sample value per field; both are query
-  results, so export omits them and import drops any a document carries,
-  keeping each field's name and type. Panel layouts are kept exactly,
+  query also caches what its last run returned (rows, sample values, paths
+  into returned objects). Export and import keep only the keys that define the
+  query, its fields (name and type) and its outputs, so query results never
+  travel, including under keys added later. Panel layouts are kept exactly,
   including overlapping or off-grid ones the workbench stored.
 
   Import is create-only and idempotent. A folder is matched by slug under its
@@ -26,9 +27,10 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   is kept exactly as found (and descended into, for folders), so re-importing a
   document changes nothing. The whole document is validated before the first
   write, and the writes run in one transaction, so a failure leaves the
-  destination unchanged. Losing a creation race to a concurrent import rolls
-  the whole import back and runs it again, a few times at most; the rerun
-  finds and keeps the winner.
+  destination unchanged. Each dashboard's reference is allocated up front,
+  unused by stored dashboards and by the rest of the document. Losing a
+  creation race to a concurrent import rolls the whole import back and runs it
+  again, a few times at most; the rerun finds and keeps the winner.
 
   Dashboard slugs are unique across the deployment, so a document may not
   carry one twice. Export gives a dashboard without a slug one derived from
@@ -52,6 +54,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   @format "serviceradar.dashboard-catalog"
   @version 1
   @max_bytes 8 * 1024 * 1024
+  @source_query_keys ~w(id name srql_query compatible_visuals fields outputs)
+  @source_field_keys ~w(id name type aggregate_compatible compatible_aggregations)
+  @source_output_keys ~w(id visual_type intent label description summary default_binding)
   @slug_pattern ~r/^[a-z0-9]+(?:-[a-z0-9]+)*$/
   @max_name_length 200
   @max_slug_length 120
@@ -75,6 +80,23 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   end
 
   @doc """
+  Exports the subtree as the exact JSON bytes a download carries, with the
+  root folder's slug for the file name. A document larger than an import
+  accepts (`max_bytes/0`) is refused with `{:error, :too_large}`, so every
+  export can be imported again.
+  """
+  @spec export_file(term(), String.t()) :: {:ok, String.t(), binary()} | {:error, term()}
+  def export_file(scope, folder_id) do
+    with {:ok, %{"folders" => [root]} = document} <- export(scope, folder_id) do
+      body = Jason.encode!(document, pretty: true)
+      if byte_size(body) <= @max_bytes, do: {:ok, root["slug"], body}, else: {:error, :too_large}
+    end
+  end
+
+  @doc "The catalog document size limit shared by import and export, for messages."
+  def max_bytes_label, do: "#{div(@max_bytes, 1024 * 1024)} MiB"
+
+  @doc """
   Imports a document under `parent_id` (nil: the root).
 
   Returns counts of created and kept folders and dashboards.
@@ -94,8 +116,10 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
 
     result =
       Repo.transaction(fn ->
-        case import_folders(scope, parent_id, folders, counts) do
-          {:ok, counts} -> counts
+        with {:ok, refs} <- dashboard_refs(folders),
+             {:ok, counts} <- import_folders(scope, parent_id, folders, refs, counts) do
+          counts
+        else
           {:error, reason} -> Repo.rollback(reason)
         end
       end)
@@ -108,6 +132,14 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
         if attempt < @import_attempts and lost_race?(reason),
           do: run_import(scope, parent_id, folders, attempt + 1),
           else: {:error, format_error(reason)}
+    end
+  end
+
+  defp dashboard_refs(folders) do
+    slugs = all_dashboard_slugs(folders)
+
+    with {:ok, refs} <- SystemReports.allocate_dashboard_refs(length(slugs)) do
+      {:ok, slugs |> Enum.zip(refs) |> Map.new()}
     end
   end
 
@@ -191,25 +223,30 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   end
 
   defp without_query_results(%{"source_queries" => sources} = metadata) when is_list(sources) do
-    Map.put(metadata, "source_queries", Enum.map(sources, &source_without_results/1))
+    Map.put(metadata, "source_queries", for(source when is_map(source) <- sources, do: query_definition(source)))
   end
 
   defp without_query_results(metadata), do: metadata
 
-  defp source_without_results(source) when is_map(source) do
-    case Map.delete(source, "sample_rows") do
-      %{"fields" => fields} = source when is_list(fields) ->
-        Map.put(source, "fields", Enum.map(fields, &field_without_sample/1))
+  defp query_definition(source) do
+    source
+    |> Map.take(@source_query_keys)
+    |> keep_maps("fields", @source_field_keys)
+    |> keep_maps("outputs", @source_output_keys)
+  end
 
-      source ->
+  defp keep_maps(source, key, allowed) do
+    case Map.fetch(source, key) do
+      {:ok, entries} when is_list(entries) ->
+        Map.put(source, key, for(entry when is_map(entry) <- entries, do: Map.take(entry, allowed)))
+
+      {:ok, _not_a_list} ->
+        Map.put(source, key, [])
+
+      :error ->
         source
     end
   end
-
-  defp source_without_results(source), do: source
-
-  defp field_without_sample(field) when is_map(field), do: Map.drop(field, ["sample", :sample])
-  defp field_without_sample(field), do: field
 
   defp derived_slug(dashboard) do
     base = Folder.slugify(dashboard.title || "dashboard")
@@ -229,7 +266,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   # --- validation --------------------------------------------------------------
 
   defp check_size(body) when byte_size(body) <= @max_bytes, do: :ok
-  defp check_size(_body), do: {:error, "catalog document is larger than #{div(@max_bytes, 1024 * 1024)} MiB"}
+  defp check_size(_body), do: {:error, "catalog document is larger than #{max_bytes_label()}"}
 
   defp decode(body) do
     case Jason.decode(body) do
@@ -360,14 +397,14 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
 
   # --- import ------------------------------------------------------------------
 
-  defp import_folders(scope, parent_id, folders, counts) do
+  defp import_folders(scope, parent_id, folders, refs, counts) do
     existing = existing_children(parent_id)
 
     Enum.reduce_while(folders, {:ok, counts}, fn folder, {:ok, counts} ->
       case ensure_folder(scope, parent_id, folder, existing, counts) do
         {:ok, folder_id, counts} ->
-          with {:ok, counts} <- import_dashboards(scope, folder_id, folder.dashboards, counts),
-               {:ok, counts} <- import_folders(scope, folder_id, folder.folders, counts) do
+          with {:ok, counts} <- import_dashboards(scope, folder_id, folder.dashboards, refs, counts),
+               {:ok, counts} <- import_folders(scope, folder_id, folder.folders, refs, counts) do
             {:cont, {:ok, counts}}
           else
             error -> {:halt, error}
@@ -394,9 +431,14 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
     end
   end
 
-  defp import_dashboards(scope, folder_id, dashboards, counts) do
+  defp import_dashboards(scope, folder_id, dashboards, refs, counts) do
     Enum.reduce_while(dashboards, {:ok, counts}, fn {spec, template?}, {:ok, counts} ->
-      overrides = %{folder_id: folder_id, folder_template: template?, visibility: :shared}
+      overrides = %{
+        folder_id: folder_id,
+        folder_template: template?,
+        visibility: :shared,
+        dashboard_ref: Map.fetch!(refs, spec.slug)
+      }
 
       case SystemReports.ensure_definition(spec, %{source_type: :upload}, [scope: scope], overrides) do
         {:ok, _dashboard, :kept} -> {:cont, {:ok, Map.update!(counts, :dashboards_kept, &(&1 + 1))}}

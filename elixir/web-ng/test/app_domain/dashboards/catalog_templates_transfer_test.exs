@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
   alias ServiceRadarWebNG.Dashboards.Authored.Visuals
   alias ServiceRadarWebNG.Dashboards.Catalog.Transfer
+  alias ServiceRadarWebNG.Dashboards.SystemReports
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
@@ -26,6 +27,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
   @query "in:cameras group:${site} terminal:${terminal}"
   @result_marker "result-marker-5b1e"
+  @key_marker "keymarker7c2d"
   @panel_config [:data_binding, :display_config, :visual_config, :metadata, :builder_state, :field_metadata]
 
   setup do
@@ -206,6 +208,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     metadata = SourceQueries.upsert_source_metadata(%{}, source_query)
     source = authored!(ctx.scope, "Workbench #{ctx.tag}", folder_id: ctx.t1.id, metadata: metadata)
     assert Jason.encode!(source.metadata) =~ @result_marker
+    assert Jason.encode!(source.metadata) =~ @key_marker
 
     [
       {"Devices", "in:devices limit:10", :table, %{"dataset" => "panel_0a1b2c3d4e"},
@@ -238,6 +241,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
     {:ok, document} = Transfer.export(ctx.scope, ctx.t1.id)
     refute Jason.encode!(document) =~ @result_marker
+    refute Jason.encode!(document) =~ @key_marker
     [%{"dashboards" => [exported]}] = document["folders"]
     assert [%{"srql_query" => _} = exported_source] = exported["metadata"]["source_queries"]
     refute Map.has_key?(exported_source, "sample_rows")
@@ -245,8 +249,10 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
     carried =
       exported_source
-      |> Map.put("sample_rows", [%{"hostname" => @result_marker}])
-      |> Map.update!("fields", fn fields -> Enum.map(fields, &Map.put(&1, "sample", @result_marker)) end)
+      |> Map.merge(%{"sample_rows" => [%{"hostname" => @result_marker}], @key_marker => %{"rows" => 1}})
+      |> Map.update!("fields", fn fields ->
+        Enum.map(fields, &Map.merge(&1, %{"sample" => @result_marker, "json_paths" => [@key_marker]}))
+      end)
 
     document =
       put_in(document, ["folders", Access.at(0), "dashboards", Access.at(0), "metadata", "source_queries"], [carried])
@@ -267,14 +273,35 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     assert copied_source["srql_query"] == source_query.srql_query
     refute Map.has_key?(copied_source, "sample_rows")
     assert field_shapes(copied_source) == field_shapes(exported_source)
-    refute Jason.encode!(copy.metadata) =~ @result_marker
-    refute Jason.encode!(Enum.map(copy.panels, &Map.take(&1, @panel_config))) =~ @result_marker
+    stored = Jason.encode!([copy.metadata, Enum.map(copy.panels, &Map.take(&1, @panel_config))])
+    refute stored =~ @result_marker
+    refute stored =~ @key_marker
+
+    assert [%{srql_query: query, fields: [_, _, _]} = reopened] = SourceQueries.source_queries(copy)
+    assert query == source_query.srql_query
+
+    assert %{data_binding: %{"label_field" => "hostname", "value_field" => "total"}} =
+             SourceQueries.panel_attrs_from_output(copy, reopened, :bar, %{})
+  end
+
+  test "dashboard references are drawn unused by stored dashboards and by each other", ctx do
+    stored = authored!(ctx.scope, "Stored ref #{ctx.tag}", folder_id: ctx.t1.id).dashboard_ref
+    [first, second] = Enum.reject([9_999_981, 9_999_982, 9_999_983], &(&1 == stored)) |> Enum.take(2)
+    Process.put(:ref_draws, [stored, first, first, second])
+
+    draw = fn ->
+      [ref | rest] = Process.get(:ref_draws)
+      Process.put(:ref_draws, rest)
+      ref
+    end
+
+    assert {:ok, [^first, ^second]} = SystemReports.allocate_dashboard_refs(2, draw)
   end
 
   defp workbench_source do
     rows =
       Visuals.normalize_rows([
-        %{"hostname" => @result_marker, "total" => 42, "detail" => %{"site" => @result_marker}}
+        %{"hostname" => @result_marker, "total" => 42, "detail" => %{@key_marker => 1}}
       ])
 
     fields = Visuals.infer_fields(rows)

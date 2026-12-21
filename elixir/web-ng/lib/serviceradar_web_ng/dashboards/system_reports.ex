@@ -46,6 +46,8 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
 
   require Logger
 
+  @dashboard_refs 1_000_000..9_999_999
+
   @create_delay_ms 7_000
   @retry_delay_ms 30_000
 
@@ -280,6 +282,37 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
     end
   end
 
+  @doc """
+  Draws `count` dashboard references that no stored dashboard uses and that
+  differ from each other, for a caller creating many dashboards in one
+  transaction. `draw` yields candidates; a concurrent creator can still take
+  one before the insert, which the caller's transaction retry covers.
+  """
+  @spec allocate_dashboard_refs(non_neg_integer(), (-> integer())) :: {:ok, [integer()]} | {:error, term()}
+  def allocate_dashboard_refs(count, draw \\ fn -> Enum.random(@dashboard_refs) end) do
+    allocate_refs(count, draw, [], MapSet.new(), 8)
+  end
+
+  defp allocate_refs(count, _draw, refs, _taken, _rounds) when length(refs) >= count, do: {:ok, Enum.reverse(refs)}
+  defp allocate_refs(_count, _draw, _refs, _taken, 0), do: {:error, :dashboard_ref_generation_failed}
+
+  defp allocate_refs(count, draw, refs, taken, rounds) do
+    candidates =
+      draw
+      |> Stream.repeatedly()
+      |> Enum.take(count - length(refs))
+      |> Enum.uniq()
+      |> Enum.reject(&MapSet.member?(taken, &1))
+
+    %{rows: rows} =
+      Repo.query!("SELECT dashboard_ref FROM platform.authored_dashboards WHERE dashboard_ref = ANY($1)", [candidates])
+
+    stored = MapSet.new(rows, fn [ref] -> ref end)
+    fresh = Enum.reject(candidates, &MapSet.member?(stored, &1))
+    taken = taken |> MapSet.union(stored) |> MapSet.union(MapSet.new(fresh))
+    allocate_refs(count, draw, Enum.reverse(fresh, refs), taken, rounds - 1)
+  end
+
   defp create_dashboard(_ash_opts, _spec, _provenance, _overrides, attempts) when attempts >= 8 do
     {:error, :dashboard_ref_generation_failed}
   end
@@ -300,7 +333,7 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
     attrs =
       provenance
       |> Map.merge(%{
-        dashboard_ref: Enum.random(1_000_000..9_999_999),
+        dashboard_ref: Enum.random(@dashboard_refs),
         title: spec.title,
         description: spec.description,
         slug: spec.slug,
