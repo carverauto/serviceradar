@@ -43,6 +43,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:quality_options, @quality_options)
       |> assign(:stream_quality, @default_stream_quality)
       |> assign(:camera_tiles, [])
+      |> assign(:removed_camera_ids, MapSet.new())
       |> assign(:camera_relay_subscriptions, MapSet.new())
       |> assign(:camera_layout_open_in_flight?, false)
       |> assign(:camera_layout_opening_key, nil)
@@ -53,6 +54,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:can_remove_cameras?, CameraRemoval.can_manage?(scope))
       |> assign(:can_semantic_search?, CameraSemanticSearch.can_search?(scope))
       |> assign(:semantic_search_form, to_form(default_search_params(), as: :search))
+      |> assign(:semantic_search_input, nil)
       |> assign(:semantic_search_executed?, false)
       |> assign(:semantic_search_count, 0)
       |> assign(:semantic_search_error, nil)
@@ -548,8 +550,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   def handle_event("remove_camera", %{"id" => source_id}, socket) when is_binary(source_id) do
     case CameraRemoval.remove(socket, source_id) do
-      {:ok, socket} -> {:noreply, drop_camera_tile(socket, source_id)}
-      {:error, socket} -> {:noreply, socket}
+      {:ok, socket} ->
+        {:noreply, socket |> drop_camera_tile(source_id) |> refresh_semantic_search()}
+
+      {:error, socket} ->
+        {:noreply, socket}
     end
   end
 
@@ -582,6 +587,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     socket =
       socket
       |> assign(:semantic_search_form, to_form(form_params, as: :search))
+      |> assign(:semantic_search_input, search_input)
       |> execute_fleet_semantic_search(search_input, opts)
 
     {:noreply, socket}
@@ -591,6 +597,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     {:noreply,
      socket
      |> assign(:semantic_search_form, to_form(default_search_params(), as: :search))
+     |> assign(:semantic_search_input, nil)
      |> assign(:semantic_search_executed?, false)
      |> assign(:semantic_search_count, 0)
      |> assign(:semantic_search_error, nil)
@@ -600,6 +607,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   @impl true
   def handle_async(:camera_layout_open, {:ok, {count, quality, tiles}}, socket) do
+    tiles = reject_removed_tiles(tiles, socket.assigns.removed_camera_ids)
     Enum.each(tiles, &schedule_camera_refresh/1)
 
     socket =
@@ -875,11 +883,41 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   defp visible_camera_tiles(tiles, count), do: Enum.take(tiles, count)
 
-  # The removed camera's relays are closed by the removal; its viewport empties.
+  # The removed camera's relays are closed by the removal; its viewport empties,
+  # and a layout still opening cannot bring it back.
   defp drop_camera_tile(socket, source_id) do
-    tiles = Enum.reject(socket.assigns.camera_tiles, &(Map.get(&1, :camera_source_id) == source_id))
-    assign(socket, :camera_tiles, pad_camera_tiles(tiles, socket.assigns.layout_count))
+    removed = MapSet.put(socket.assigns.removed_camera_ids, source_id)
+    count = socket.assigns.layout_count
+
+    tiles = reject_removed_tiles(socket.assigns.camera_tiles, removed)
+
+    socket
+    |> assign(:removed_camera_ids, removed)
+    |> assign(:camera_tiles, pad_camera_tiles(tiles, count))
+    |> refresh_relay_notice(tiles, count)
   end
+
+  defp refresh_relay_notice(%{assigns: %{camera_layout_open_in_flight?: true}} = socket, _, _),
+    do: socket
+
+  defp refresh_relay_notice(socket, tiles, count) do
+    cameras = Enum.filter(tiles, &Map.has_key?(&1, :camera_source_id))
+    assign(socket, :relay_notice, camera_layout_notice(cameras, count))
+  end
+
+  defp reject_removed_tiles(tiles, removed),
+    do: Enum.reject(tiles, &MapSet.member?(removed, Map.get(&1, :camera_source_id)))
+
+  # Retained-footage hits carry the camera's retirement from search time, so a
+  # search already on the page is run again to label the removed camera's hits.
+  defp refresh_semantic_search(%{assigns: %{semantic_search_executed?: true}} = socket) do
+    case socket.assigns.semantic_search_input do
+      %{} = input -> execute_fleet_semantic_search(socket, input, search_opts(socket))
+      nil -> socket
+    end
+  end
+
+  defp refresh_semantic_search(socket), do: socket
 
   defp pad_camera_tiles(tiles, count) do
     tiles ++
