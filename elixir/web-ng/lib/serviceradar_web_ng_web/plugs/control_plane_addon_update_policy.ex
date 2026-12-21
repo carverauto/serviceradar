@@ -15,7 +15,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneAddonUpdatePolicy do
 
   @body_limit 4_096
   @addon_id_regex ~r/\A[a-z0-9][a-z0-9._-]{0,127}\z/
-  @allowed_keys ~w(update_policy explicit_version_pin)
 
   @impl Plug
   def init(opts), do: opts
@@ -39,7 +38,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneAddonUpdatePolicy do
 
   defp handle_get(conn, addon_id) do
     if valid_addon_id?(addon_id) do
-      case policy_module().get_policy(addon_id, []) do
+      case AddonUpdatePolicy.get_policy(addon_id) do
         {:ok, summary} ->
           respond(conn, 200, %{data: summary})
 
@@ -71,35 +70,26 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneAddonUpdatePolicy do
       respond(conn, 503, %{status: "storage_unavailable"})
   end
 
-  defp apply_policy(conn, addon_id, document) when is_map(document) do
-    unknown_keys = Map.keys(document) -- @allowed_keys
+  defp apply_policy(conn, addon_id, %{"update_policy" => update_policy} = document)
+       when map_size(document) == 1 do
+    case AddonUpdatePolicy.apply_policy(addon_id, update_policy) do
+      {:ok, result} ->
+        respond(conn, 200, %{data: result})
 
-    if unknown_keys == [] do
-      case policy_module().apply_policy(addon_id, document, []) do
-        {:ok, result} ->
-          respond(conn, 200, %{data: result})
+      {:error, :invalid_update_policy} ->
+        respond(conn, 422, %{status: "validation_error", reason: "invalid_update_policy"})
 
-        {:error, reason} when reason in [:invalid_update_policy, :invalid_explicit_version_pin] ->
-          respond(conn, 422, %{status: "validation_error", reason: Atom.to_string(reason)})
-
-        {:error, _reason} ->
-          respond(conn, 503, %{status: "storage_unavailable"})
-      end
-    else
-      respond(conn, 400, %{status: "invalid_request"})
+      {:error, _reason} ->
+        respond(conn, 503, %{status: "storage_unavailable"})
     end
+  end
+
+  defp apply_policy(conn, _addon_id, _document) do
+    respond(conn, 400, %{status: "invalid_request"})
   end
 
   defp valid_addon_id?(addon_id) when is_binary(addon_id), do: addon_id =~ @addon_id_regex
   defp valid_addon_id?(_), do: false
-
-  defp policy_module do
-    Application.get_env(
-      :serviceradar_web_ng,
-      :control_plane_addon_update_policy_module,
-      AddonUpdatePolicy
-    )
-  end
 
   defp respond(conn, status, payload) do
     conn

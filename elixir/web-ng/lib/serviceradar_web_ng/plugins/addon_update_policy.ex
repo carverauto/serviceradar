@@ -2,9 +2,12 @@ defmodule ServiceRadarWebNG.Plugins.AddonUpdatePolicy do
   @moduledoc """
   Generic add-on update policy management for control-plane runtime endpoints.
 
-  Applies an update policy (`:manual_pin` or `:track_latest_approved`) across
-  all `AddonAssignment` and `AddonProfile` records for a given `addon_id` and
-  cancels active automatic rollouts when switching to `:manual_pin`.
+  Applies an update policy (`manual_pin` or `track_latest_approved`) across all
+  `AddonAssignment` and `AddonProfile` records for a given `addon_id` in one
+  transaction, deriving `explicit_version_pin` from the policy. When switching
+  to `manual_pin`, active automatic rollouts are canceled after the pin commits;
+  the rollout coordinator rechecks a source's policy under lock before starting
+  an automatic rollout, so none can start from the stale tracking policy.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -15,7 +18,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonUpdatePolicy do
 
   require Ash.Query
 
-  @active_rollout_states [:pending, :running, :paused]
+  @active_rollout_states [:pending, :running, :paused, :rolling_back]
 
   @spec get_policy(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_policy(addon_id, opts \\ []) when is_binary(addon_id) do
@@ -34,16 +37,15 @@ defmodule ServiceRadarWebNG.Plugins.AddonUpdatePolicy do
     end
   end
 
-  @spec apply_policy(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def apply_policy(addon_id, attrs, opts \\ []) when is_binary(addon_id) and is_map(attrs) do
+  @spec apply_policy(String.t(), term(), keyword()) :: {:ok, map()} | {:error, term()}
+  def apply_policy(addon_id, raw_policy, opts \\ []) when is_binary(addon_id) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:control_plane_addon_policy))
 
-    with {:ok, update_policy, explicit_pin?} <- normalize_attrs(attrs),
-         {:ok, rollouts_canceled} <- maybe_cancel_auto_rollouts(addon_id, update_policy, actor),
-         {:ok, assignments_updated} <-
-           update_assignments(addon_id, update_policy, explicit_pin?, actor),
-         {:ok, profiles_updated} <-
-           update_profiles(addon_id, update_policy, explicit_pin?, actor) do
+    with {:ok, update_policy} <- parse_policy(raw_policy),
+         explicit_pin? = update_policy == :manual_pin,
+         {:ok, {assignments_updated, profiles_updated}} <-
+           update_sources(addon_id, update_policy, explicit_pin?, actor),
+         {:ok, rollouts_canceled} <- maybe_cancel_auto_rollouts(addon_id, update_policy, actor) do
       {:ok,
        %{
          addon_id: addon_id,
@@ -56,45 +58,48 @@ defmodule ServiceRadarWebNG.Plugins.AddonUpdatePolicy do
     end
   end
 
-  defp normalize_attrs(attrs) do
-    raw_policy = Map.get(attrs, :update_policy) || Map.get(attrs, "update_policy")
-
-    with {:ok, update_policy} <- parse_policy(raw_policy),
-         {:ok, explicit_pin?} <- parse_explicit_pin(attrs, update_policy) do
-      {:ok, update_policy, explicit_pin?}
-    end
-  end
-
-  defp parse_policy(:manual_pin), do: {:ok, :manual_pin}
   defp parse_policy("manual_pin"), do: {:ok, :manual_pin}
-  defp parse_policy(:track_latest_approved), do: {:ok, :track_latest_approved}
   defp parse_policy("track_latest_approved"), do: {:ok, :track_latest_approved}
   defp parse_policy(_), do: {:error, :invalid_update_policy}
 
-  defp parse_explicit_pin(attrs, update_policy) do
-    has_atom = Map.has_key?(attrs, :explicit_version_pin)
-    has_str = Map.has_key?(attrs, "explicit_version_pin")
-
-    raw =
-      cond do
-        has_atom -> Map.get(attrs, :explicit_version_pin)
-        has_str -> Map.get(attrs, "explicit_version_pin")
-        true -> update_policy == :manual_pin
+  defp update_sources(addon_id, update_policy, explicit_pin?, actor) do
+    Ash.transact([AddonAssignment, AddonProfile], fn ->
+      with {:ok, assignments} <- list_assignments(addon_id, actor),
+           {:ok, assignments_updated} <-
+             set_policy(assignments, update_policy, explicit_pin?, actor),
+           {:ok, profiles} <- list_profiles(addon_id, actor),
+           {:ok, profiles_updated} <- set_policy(profiles, update_policy, explicit_pin?, actor) do
+        {assignments_updated, profiles_updated}
       end
+    end)
+  end
 
-    case {update_policy, raw} do
-      {:manual_pin, true} -> {:ok, true}
-      {:track_latest_approved, false} -> {:ok, false}
-      _ -> {:error, :invalid_explicit_version_pin}
-    end
+  defp set_policy(sources, update_policy, explicit_pin?, actor) do
+    Enum.reduce_while(sources, {:ok, 0}, fn source, {:ok, count} ->
+      if source.update_policy == update_policy and source.explicit_version_pin == explicit_pin? do
+        {:cont, {:ok, count}}
+      else
+        source
+        |> Ash.Changeset.for_update(
+          :set_update_policy,
+          %{update_policy: update_policy, explicit_version_pin: explicit_pin?},
+          actor: actor
+        )
+        |> Ash.update()
+        |> case do
+          {:ok, _} -> {:cont, {:ok, count + 1}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end
+    end)
   end
 
   defp maybe_cancel_auto_rollouts(addon_id, :manual_pin, actor) do
     with {:ok, rollouts} <- list_active_auto_rollouts(addon_id, actor) do
       Enum.reduce_while(rollouts, {:ok, 0}, fn rollout, {:ok, count} ->
         case AddonRolloutCoordinator.cancel(rollout.id, actor: actor) do
-          {:ok, _} -> {:cont, {:ok, count + 1}}
-          {:error, :not_active} -> {:cont, {:ok, count}}
+          :ok -> {:cont, {:ok, count + 1}}
+          {:error, :rollout_not_active} -> {:cont, {:ok, count}}
           {:error, reason} -> {:halt, {:error, reason}}
         end
       end)
@@ -102,52 +107,6 @@ defmodule ServiceRadarWebNG.Plugins.AddonUpdatePolicy do
   end
 
   defp maybe_cancel_auto_rollouts(_addon_id, :track_latest_approved, _actor), do: {:ok, 0}
-
-  defp update_assignments(addon_id, update_policy, explicit_pin?, actor) do
-    with {:ok, assignments} <- list_assignments(addon_id, actor) do
-      Enum.reduce_while(assignments, {:ok, 0}, fn assignment, {:ok, count} ->
-        if assignment.update_policy == update_policy and
-             assignment.explicit_version_pin == explicit_pin? do
-          {:cont, {:ok, count}}
-        else
-          assignment
-          |> Ash.Changeset.for_update(
-            :update,
-            %{update_policy: update_policy, explicit_version_pin: explicit_pin?},
-            actor: actor
-          )
-          |> Ash.update()
-          |> case do
-            {:ok, _} -> {:cont, {:ok, count + 1}}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-        end
-      end)
-    end
-  end
-
-  defp update_profiles(addon_id, update_policy, explicit_pin?, actor) do
-    with {:ok, profiles} <- list_profiles(addon_id, actor) do
-      Enum.reduce_while(profiles, {:ok, 0}, fn profile, {:ok, count} ->
-        if profile.update_policy == update_policy and
-             profile.explicit_version_pin == explicit_pin? do
-          {:cont, {:ok, count}}
-        else
-          profile
-          |> Ash.Changeset.for_update(
-            :update,
-            %{update_policy: update_policy, explicit_version_pin: explicit_pin?},
-            actor: actor
-          )
-          |> Ash.update()
-          |> case do
-            {:ok, _} -> {:cont, {:ok, count + 1}}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-        end
-      end)
-    end
-  end
 
   defp list_assignments(addon_id, actor) do
     AddonAssignment

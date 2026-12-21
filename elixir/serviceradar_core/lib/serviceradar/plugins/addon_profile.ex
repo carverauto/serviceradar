@@ -131,6 +131,12 @@ defmodule ServiceRadar.Plugins.AddonProfile do
       accept [:last_reconciled_at, :last_reconcile_summary]
     end
 
+    update :set_update_policy do
+      description "Set the update policy and explicit pin without revalidating desired add-on state."
+      require_atomic? false
+      accept [:update_policy, :explicit_version_pin]
+    end
+
     update :restore_managed_update_policy do
       description "Restore a non-explicit trusted first-party source to managed updates."
       require_atomic? false

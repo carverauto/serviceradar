@@ -30,7 +30,11 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneAddonUpdatePolicyDBTest do
 
       for id <- [addon_id, other_addon_id] do
         ServiceRadar.Repo.query!("DELETE FROM platform.addon_rollouts WHERE addon_id = $1", [id])
-        ServiceRadar.Repo.query!("DELETE FROM platform.addon_assignments WHERE addon_id = $1", [id])
+
+        ServiceRadar.Repo.query!("DELETE FROM platform.addon_assignments WHERE addon_id = $1", [
+          id
+        ])
+
         ServiceRadar.Repo.query!("DELETE FROM platform.addon_profiles WHERE addon_id = $1", [id])
         ServiceRadar.Repo.query!("DELETE FROM platform.addon_packages WHERE addon_id = $1", [id])
       end
@@ -154,10 +158,34 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneAddonUpdatePolicyDBTest do
       )
       |> Ash.create!()
 
+    rolling_back =
+      AddonRollout
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          artifact_kind: :native_addon,
+          addon_id: ctx.addon_id,
+          source_type: :profile,
+          source_id: profile.id,
+          previous_package_id: pkg1.id,
+          candidate_package_id: pkg2.id,
+          trigger: :track_latest,
+          state: :rolling_back
+        },
+        actor: actor
+      )
+      |> Ash.create!()
+
     headers = [{"x-serviceradar-control-plane-authorization", "Bearer " <> @account_token}]
     url = "http://127.0.0.1:#{ctx.port}/v1/addons/#{ctx.addon_id}/update-policy"
 
-    pin_resp = Req.put!(url, headers: headers, json: %{"update_policy" => "manual_pin"}, retry: false)
+    before_resp = Req.get!(url, headers: headers, retry: false)
+    assert before_resp.status == 200
+    assert before_resp.body["data"]["active_auto_rollouts"] == 2
+
+    pin_resp =
+      Req.put!(url, headers: headers, json: %{"update_policy" => "manual_pin"}, retry: false)
+
     assert pin_resp.status == 200
 
     assert %{
@@ -167,7 +195,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneAddonUpdatePolicyDBTest do
                "explicit_version_pin" => true,
                "assignments_updated" => 1,
                "profiles_updated" => 1,
-               "rollouts_canceled" => 1
+               "rollouts_canceled" => 2
              }
            } = pin_resp.body
 
@@ -184,12 +212,33 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneAddonUpdatePolicyDBTest do
     reloaded_rollout = Ash.get!(AddonRollout, rollout.id, actor: actor)
     assert reloaded_rollout.state == :canceled
 
+    assert Ash.get!(AddonRollout, rolling_back.id, actor: actor).state == :canceled
+
     untouched_other = Ash.get!(AddonAssignment, other_assignment.id, actor: actor)
     assert untouched_other.update_policy == :track_latest_approved
 
     get_resp = Req.get!(url, headers: headers, retry: false)
     assert get_resp.status == 200
     assert get_resp.body["data"]["active_auto_rollouts"] == 0
+
+    assignment_id = assignment.id
+    profile_id = profile.id
+
+    assert [
+             %{
+               "id" => ^assignment_id,
+               "update_policy" => "manual_pin",
+               "explicit_version_pin" => true
+             }
+           ] = get_resp.body["data"]["assignments"]
+
+    assert [
+             %{
+               "id" => ^profile_id,
+               "update_policy" => "manual_pin",
+               "explicit_version_pin" => true
+             }
+           ] = get_resp.body["data"]["profiles"]
 
     unpin_resp =
       Req.put!(url,
