@@ -22,9 +22,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
 
     {:noreply,
      socket
-     |> assign(:selected_devices, updated)
-     |> assign(:select_all_matching, false)
-     |> assign(:total_matching_count, nil)}
+     |> reset_selection()
+     |> assign(:selected_devices, updated)}
   end
 
   def handle_event("toggle_select_all", _params, socket) do
@@ -47,13 +46,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
 
     {:noreply,
      socket
-     |> assign(:selected_devices, updated)
-     |> assign(:select_all_matching, false)
-     |> assign(:total_matching_count, nil)}
+     |> reset_selection()
+     |> assign(:selected_devices, updated)}
   end
 
   def handle_event("clear_selection", _params, socket) do
-    {:noreply, assign(socket, :selected_devices, MapSet.new())}
+    {:noreply, reset_selection(socket)}
   end
 
   def handle_event("launch_ansible_for_selection", _params, socket) do
@@ -155,10 +153,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
 
     socket =
       if current do
-        socket
-        |> assign(:select_all_matching, false)
-        |> assign(:selected_devices, MapSet.new())
-        |> assign(:total_matching_count, nil)
+        reset_selection(socket)
       else
         query = applied_query(socket)
         total = IndexData.get_total_matching_count(socket.assigns.current_scope, query)
@@ -252,14 +247,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
   def forget_stale_all_matching(socket) do
     if socket.assigns.select_all_matching and
          socket.assigns[:matching_count_query] != applied_query(socket) do
-      socket
-      |> assign(:select_all_matching, false)
-      |> assign(:selected_devices, MapSet.new())
-      |> assign(:total_matching_count, nil)
-      |> assign(:matching_count_query, nil)
+      reset_selection(socket)
     else
       socket
     end
+  end
+
+  def reset_selection(socket) do
+    socket
+    |> assign(:select_all_matching, false)
+    |> assign(:selected_devices, MapSet.new())
+    |> assign(:total_matching_count, nil)
+    |> assign(:matching_count_query, nil)
   end
 
   def reset_bulk_delete_modal(socket) do

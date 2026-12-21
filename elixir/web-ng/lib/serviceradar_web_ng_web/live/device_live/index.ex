@@ -66,10 +66,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
      |> assign(:device_stats_loading, true)
      |> assign(:device_stats_loaded, false)
      # Bulk selection
-     |> assign(:selected_devices, MapSet.new())
-     |> assign(:select_all_matching, false)
-     |> assign(:total_matching_count, nil)
-     |> assign(:matching_count_query, nil)
+     |> Selection.reset_selection()
      |> assign(:northbound_device_actions, [])
      |> assign(:northbound_device_actions_loading, connected?(socket))
      |> assign(:show_northbound_action_modal, false)

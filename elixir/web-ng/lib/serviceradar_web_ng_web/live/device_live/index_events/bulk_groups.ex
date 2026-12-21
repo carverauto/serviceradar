@@ -51,9 +51,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups do
       {:noreply,
        socket
        |> close()
-       |> assign(:selected_devices, MapSet.new())
-       |> assign(:select_all_matching, false)
-       |> assign(:total_matching_count, nil)
+       |> Selection.reset_selection()
        |> put_flash(:info, summary(result))}
     else
       false ->

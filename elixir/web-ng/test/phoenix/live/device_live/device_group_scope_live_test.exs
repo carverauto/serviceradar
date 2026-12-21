@@ -6,7 +6,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
       only for holders of `devices.groups.assign`, judged on current authority
       rather than the permissions the open page was mounted with;
     * an all-matching selection belongs to the query it was counted for: a
-      refresh keeps it, a changed query drops it before any bulk action runs;
+      refresh keeps it, a changed query or Clear selection drops it before any
+      bulk action runs;
     * the CSV import's `device_groups` column adds each row's device to the
       groups it names (paths matched case-insensitively);
     * a user whose write access comes from a device group grant sees Edit on
@@ -163,6 +164,28 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
 
       assert member_uids(group, system) == []
       assert {:ok, %{deleted_at: nil}} = Ash.get(Device, other.uid, actor: system)
+      assert {:ok, %{deleted_at: nil}} = Ash.get(Device, selected.uid, actor: system)
+    end
+
+    test "Clear selection drops it before any bulk action runs", %{conn: conn, marker: marker, system: system} do
+      group = group!(system, "#{marker}-site")
+      selected = device!("#{marker}-a")
+      conn = log_in_user(conn, AshTestHelpers.admin_user_fixture())
+
+      {:ok, view, _html} = live(conn, devices_path(selected.hostname))
+      render_click(view, "toggle_select_all_matching")
+      assert render(view) =~ "All 1 matching device(s) selected"
+
+      render_click(view, "clear_selection")
+      refute render(view) =~ "matching device(s) selected"
+
+      assert render_click(view, "apply_bulk_groups", %{
+               "groups" => %{"group_id" => group.id, "mode" => "add"}
+             }) =~ "Select at least one device first."
+
+      assert render_click(view, "confirm_bulk_delete") =~ "Select at least one device first."
+
+      assert member_uids(group, system) == []
       assert {:ok, %{deleted_at: nil}} = Ash.get(Device, selected.uid, actor: system)
     end
   end
