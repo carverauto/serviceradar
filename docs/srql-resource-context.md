@@ -5,6 +5,27 @@ Use this runbook to check a rollout against the
 The reference covers query shapes, guest matching, availability, evidence
 windows and coverage.
 
+## Check when the identity was observed
+
+For a resolved row, `resource_context.identity_observations` breaks down
+the UTC timestamps used to bind the subject. A direct device has only
+`subject_last_seen_at`, the last contact with that device. For a guest this
+is the guest device's last contact. The guest also has three other fields.
+
+- `collection_target_last_seen_at` records contact with the collection target.
+- `host_inventory_at` is the oldest host inventory observation used for
+  placement, including the original host lookup and verified cluster members.
+- `guest_inventory_at` records the guest inventory observation even when
+  runtime is unknown.
+
+The earliest value equals `identity_observed_at`. Use that summary to
+check the age of the whole binding. Contact and inventory times do not
+establish availability. A state change can predate the last contact.
+
+Unresolved, ambiguous and incomplete rows omit the breakdown. Older
+servers also omit it after rollback. Treat missing component times as
+unknown. Do not substitute the summary or an availability timestamp.
+
 ## Check compatibility as the caller
 
 1. Read `GET /api/srql/catalog` or call MCP `get_srql_catalog` with
