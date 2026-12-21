@@ -19,9 +19,9 @@ defmodule ServiceRadar.Identity.OAuthClientNotifier do
     :revoke_for_web_property
   ]
   @docs_search_actions [
-    :create_docs_search_client,
+    :create,
     :rotate_docs_search_client,
-    :revoke_docs_search_client
+    :revoke
   ]
 
   @impl Ash.Notifier
@@ -53,7 +53,11 @@ defmodule ServiceRadar.Identity.OAuthClientNotifier do
   end
 
   def notify(
-        %Notification{resource: OAuthClient, action: %{name: action_name}, data: record} =
+        %Notification{
+          resource: OAuthClient,
+          action: %{name: action_name},
+          data: %{scopes: ["docs.search"]} = record
+        } =
           notification
       )
       when action_name in @docs_search_actions do
@@ -80,9 +84,9 @@ defmodule ServiceRadar.Identity.OAuthClientNotifier do
   defp audit_action(:create_for_web_property), do: :create
   defp audit_action(:rotate_for_web_property), do: :rotate_secret
   defp audit_action(:revoke_for_web_property), do: :revoke
-  defp audit_action(:create_docs_search_client), do: :create
+  defp audit_action(:create), do: :create
   defp audit_action(:rotate_docs_search_client), do: :rotate_secret
-  defp audit_action(:revoke_docs_search_client), do: :revoke
+  defp audit_action(:revoke), do: :revoke
 
   defp format_datetime(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
   defp format_datetime(_), do: nil

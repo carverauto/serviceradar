@@ -75,11 +75,11 @@ defmodule ServiceRadar.Identity.AccessCredentialChangesTest do
 
       assert Ash.can?({personal, action}, owner, run_queries?: false)
       refute Ash.can?({bound, action}, owner, run_queries?: false)
-      refute Ash.can?({docs_search, action}, owner, run_queries?: false)
+      assert Ash.can?({docs_search, action}, owner, run_queries?: false)
     end
   end
 
-  test "only settings.api_credentials.manage reaches docs.search oauth client actions and personal create rejects docs.search" do
+  test "docs.search uses personal ownership and requires API credential management" do
     user_id = Ecto.UUID.generate()
 
     docs_search = %OAuthClient{
@@ -92,31 +92,28 @@ defmodule ServiceRadar.Identity.AccessCredentialChangesTest do
     manager = oauth_actor(user_id, :viewer, ["settings.api_credentials.manage"])
     viewer = oauth_actor(user_id, :admin, ["devices.view", "settings.networks.manage"])
 
-    list = Ash.Query.for_read(OAuthClient, :docs_search_clients, %{})
     by_user = Ash.Query.for_read(OAuthClient, :by_user, %{user_id: user_id})
     by_id = Ash.Query.for_read(OAuthClient, :by_id, %{id: docs_search.id})
 
-    assert visible(list, manager, docs_search) == [docs_search]
-    assert visible(list, viewer, docs_search) == []
-    assert visible(by_user, manager, docs_search) == []
-    assert visible(by_id, manager, docs_search) == []
+    assert visible(by_user, manager, docs_search) == [docs_search]
+    assert visible(by_id, manager, docs_search) == [docs_search]
+    assert visible(by_user, viewer, docs_search) == []
 
-    assert Ash.can?({OAuthClient, :create_docs_search_client}, manager, run_queries?: false)
-    refute Ash.can?({OAuthClient, :create_docs_search_client}, viewer, run_queries?: false)
-    assert Ash.can?({docs_search, :rotate_docs_search_client}, manager, run_queries?: false)
-    refute Ash.can?({docs_search, :rotate_docs_search_client}, viewer, run_queries?: false)
-    assert Ash.can?({docs_search, :revoke_docs_search_client}, manager, run_queries?: false)
-    refute Ash.can?({docs_search, :revoke_docs_search_client}, viewer, run_queries?: false)
+    for action <- [:rotate_docs_search_client, :revoke] do
+      assert Ash.can?({docs_search, action}, manager, run_queries?: false)
+      refute Ash.can?({docs_search, action}, viewer, run_queries?: false)
+    end
 
-    forbid_create_changeset =
+    create_changeset =
       Ash.Changeset.for_create(OAuthClient, :create, %{
-        name: "Invalid Personal Docs Client",
+        name: "Personal Docs Client",
         user_id: user_id,
         scopes: ["docs.search"],
         client_secret: "sr_synthetic_secret_value"
       })
 
-    refute Ash.can?(forbid_create_changeset, manager, run_queries?: false)
+    assert Ash.can?(create_changeset, manager, run_queries?: false)
+    refute Ash.can?(create_changeset, viewer, run_queries?: false)
   end
 
   test "only settings.networks.manage reaches the web-property-bound oauth client actions" do

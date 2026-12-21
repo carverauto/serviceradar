@@ -72,7 +72,15 @@ defmodule ServiceRadar.Identity.OAuthClient do
   @web_property_client_create_fields [:name, :description, :user_id, :web_property_id]
   @client_update_fields [:name, :description, :expires_at]
   @client_usage_fields [:last_used_ip]
-  @client_self_manage_actions [:update, :record_use, :revoke, :disable, :enable, :destroy]
+  @client_self_manage_actions [
+    :update,
+    :record_use,
+    :rotate_docs_search_client,
+    :revoke,
+    :disable,
+    :enable,
+    :destroy
+  ]
   @web_property_manage_actions [
     :by_web_property,
     :create_for_web_property,
@@ -283,6 +291,25 @@ defmodule ServiceRadar.Identity.OAuthClient do
       change atomic_update(:secret_version, expr(secret_version + 1))
     end
 
+    update :rotate_docs_search_client do
+      description "Atomically rotate the secret of an active docs.search OAuth client"
+      accept []
+
+      argument :client_secret, :string do
+        allow_nil? false
+        sensitive? true
+        description "The new raw client secret to hash and store"
+      end
+
+      filter expr(
+               is_nil(web_property_id) and "docs.search" in scopes and
+                 is_nil(revoked_at) and enabled == true
+             )
+
+      change RotateSecret
+      change atomic_update(:secret_version, expr(secret_version + 1))
+    end
+
     update :revoke do
       description "Revoke this client"
       # Non-atomic: uses function change to set multiple attributes
@@ -356,6 +383,7 @@ defmodule ServiceRadar.Identity.OAuthClient do
 
     # Users can create clients for themselves
     policy action(:create) do
+      forbid_if ServiceRadar.Identity.OAuthClient.Checks.RestrictedClientScope
       authorize_if ServiceRadar.Identity.OAuthClient.Checks.CreatingOwnClient
       authorize_if is_admin()
     end

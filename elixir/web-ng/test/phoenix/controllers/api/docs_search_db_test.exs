@@ -234,8 +234,24 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
     assert [_ | _] = json_response(allowed, 200)["hits"]
   end
 
-  test "revoking a docs.search client stops its secret and its issued tokens" do
-    {client, secret} = docs_client!()
+  test "rotating and revoking a docs.search client invalidate its secret and issued tokens" do
+    {original, old_secret} = docs_client!()
+    old_token = exchange_docs_token!(original.id, old_secret)
+    assert {:ok, client, secret} = Credentials.rotate_docs_search_client(original, actor: system_actor())
+
+    assert old_token
+           |> bearer_json_conn()
+           |> post("/api/v1/docs/search", %{"query" => "quokkabeacon"})
+           |> json_response(401)
+
+    assert build_conn()
+           |> post("/oauth/token", %{
+             "grant_type" => "client_credentials",
+             "client_id" => to_string(client.id),
+             "client_secret" => old_secret
+           })
+           |> json_response(401)
+
     token = exchange_docs_token!(client.id, secret)
 
     assert {:ok, _revoked} = OAuthClient.revoke(client, %{}, actor: system_actor())

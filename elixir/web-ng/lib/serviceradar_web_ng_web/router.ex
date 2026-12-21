@@ -228,6 +228,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :api_key_auth do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
+    plug(RejectScopedClientToken)
     plug(ApiAuth)
     # Confines CLI device-flow tokens to the routes their narrow scope was
     # granted for. Coarse client-credential scopes pass through to the
@@ -256,6 +257,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(McpWwwAuthenticate)
     # Register before_send before auth plugs so 401/403 still emit mcp_auth_failed.
     plug(McpSessionAudit)
+    plug(RejectScopedClientToken)
     plug(ApiAuth)
     plug(McpRequireUser)
     plug(RequireOauthScope, scope: "mcp")

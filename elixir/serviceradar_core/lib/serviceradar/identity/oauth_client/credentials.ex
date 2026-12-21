@@ -200,40 +200,6 @@ defmodule ServiceRadar.Identity.OAuthClient.Credentials do
   end
 
   @doc """
-  Creates a new dedicated `docs.search` OAuth client and returns
-  `{:ok, client, raw_secret}`.
-
-  Options:
-  - `:name` - Required. Display name for the client
-  - `:description` - Optional description
-  - `:scope` or `:actor` - Required authorization context
-  """
-  @spec create_docs_search_client(Ecto.UUID.t(), keyword()) ::
-          {:ok, OAuthClient.t(), raw_secret :: String.t()}
-          | {:error, term()}
-  def create_docs_search_client(user_id, opts) do
-    {raw_secret, _prefix} = generate_secret()
-    name = Keyword.fetch!(opts, :name)
-
-    params = %{
-      user_id: user_id,
-      name: name,
-      description: Keyword.get(opts, :description),
-      client_secret: raw_secret
-    }
-
-    case OAuthClient
-         |> Ash.Changeset.for_create(:create_docs_search_client, params)
-         |> Ash.create(auth_opts(opts)) do
-      {:ok, client} ->
-        {:ok, client, raw_secret}
-
-      {:error, error} ->
-        {:error, error}
-    end
-  end
-
-  @doc """
   Rotates the secret of an active `docs.search` OAuth client, incrementing its
   `secret_version` so previously issued tokens are invalidated immediately.
   """
@@ -252,18 +218,6 @@ defmodule ServiceRadar.Identity.OAuthClient.Credentials do
       {:error, error} ->
         {:error, error}
     end
-  end
-
-  @doc """
-  Revokes a `docs.search` OAuth client so neither its secret nor any previously
-  issued tokens can be used.
-  """
-  @spec revoke_docs_search_client(OAuthClient.t(), keyword()) ::
-          {:ok, OAuthClient.t()} | {:error, term()}
-  def revoke_docs_search_client(%OAuthClient{} = client, opts) do
-    client
-    |> Ash.Changeset.for_update(:revoke_docs_search_client, %{})
-    |> Ash.update(auth_opts(opts))
   end
 
   defp auth_opts(opts) do

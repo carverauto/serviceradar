@@ -1,7 +1,6 @@
 defmodule ServiceRadar.Identity.OAuthClient.Checks.RestrictedClientScope do
   @moduledoc """
-  Forbids creating a personal OAuth client with a reserved single-route scope
-  (`rum.session_summary` or `docs.search`).
+  Forbids creating a personal OAuth client with the web-property-only RUM scope.
   """
 
   use Ash.Policy.SimpleCheck
@@ -17,8 +16,7 @@ defmodule ServiceRadar.Identity.OAuthClient.Checks.RestrictedClientScope do
   def match?(_actor, %{changeset: %Ash.Changeset{} = changeset}, _opts) do
     scopes = Ash.Changeset.get_attribute(changeset, :scopes) || []
 
-    OAuthClient.rum_session_summary_scope() in scopes or
-      OAuthClient.docs_search_scope() in scopes
+    OAuthClient.rum_session_summary_scope() in scopes
   end
 
   def match?(_, _, _), do: false
