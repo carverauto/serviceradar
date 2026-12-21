@@ -20,7 +20,9 @@ type SignalSchemaRef struct {
 	PayloadKind            string
 }
 
-type OCSFEvent struct{}
+type OCSFEvent struct {
+	Unmapped map[string]any
+}
 
 type TelemetryRecord struct{}
 

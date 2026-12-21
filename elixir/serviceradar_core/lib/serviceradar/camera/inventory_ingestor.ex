@@ -1360,7 +1360,8 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     %{}
     |> maybe_put(
       :availability_status,
-      event_availability_status(latest_event) || status_availability(status, payload)
+      event_availability_status(latest_event) || descriptor_status(descriptor) ||
+        status_availability(status, payload)
     )
     |> maybe_put(
       :availability_reason,

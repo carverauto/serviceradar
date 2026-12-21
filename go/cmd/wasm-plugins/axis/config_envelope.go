@@ -17,11 +17,8 @@ const (
 )
 
 // pluginInputsEnvelope is the typed view of a serviceradar.plugin_inputs.v1
-// payload. The agent injects this for policy-driven, per-target camera
-// assignments: `template` carries the materialized base params (scheme,
-// timeout_ms, credentials, ...) while `inputs[].items[]` carry the resolved
-// SRQL targets. Host is derived per target from the item ip/hostname, mirroring
-// the proxmox plugin so the camera plugins never require an inline host.
+// payload. The template applies to the entire assignment, so each camera's
+// host comes from its resolved SRQL item when device targets are available.
 type pluginInputsEnvelope struct {
 	Schema   string             `json:"schema"`
 	Template json.RawMessage    `json:"template"`
@@ -44,6 +41,17 @@ type pluginInputItem struct {
 	UID       string `json:"uid"`
 	DeviceUID string `json:"device_uid"`
 	DeviceID  string `json:"device_id"`
+	MAC       string `json:"mac"`
+	Serial    string `json:"serial"`
+}
+
+// axisTarget is one resolved camera target carried by an assignment.
+type axisTarget struct {
+	Host     string
+	Hostname string
+	UID      string
+	MAC      string
+	Serial   string
 }
 
 func (item pluginInputItem) host() string {
@@ -54,6 +62,86 @@ func (item pluginInputItem) host() string {
 		item.Hostname,
 		item.Name,
 	)
+}
+
+func (item pluginInputItem) toTarget() axisTarget {
+	return axisTarget{
+		Host:     item.host(),
+		Hostname: firstNonBlank(item.Hostname, item.Name),
+		UID:      firstNonBlank(item.UID, item.DeviceUID, item.DeviceID),
+		MAC:      strings.TrimSpace(item.MAC),
+		Serial:   strings.TrimSpace(item.Serial),
+	}
+}
+
+// axisTargetBatch is the ordered, deduplicated set of camera targets an
+// assignment carries, indexed by every identifier a camera source resolution
+// request may name: serial, host/IP, hostname and device UID (case-insensitive),
+// plus MAC and serial normalized without separators (AXIS serial numbers are
+// the camera's MAC without separators).
+type axisTargetBatch struct {
+	Targets []axisTarget
+	byID    map[string]int
+}
+
+func newAxisTargetBatch(targets []axisTarget) axisTargetBatch {
+	batch := axisTargetBatch{Targets: targets, byID: make(map[string]int, len(targets)*6)}
+	for i, t := range targets {
+		for _, candidate := range []string{t.Serial, t.Host, t.Hostname, t.UID} {
+			batch.index("id:"+strings.ToLower(strings.TrimSpace(candidate)), candidate, i)
+		}
+		for _, candidate := range []string{t.MAC, t.Serial} {
+			batch.index("hex:"+normalizeHexIdentifier(candidate), candidate, i)
+		}
+	}
+	return batch
+}
+
+func (b axisTargetBatch) index(key, candidate string, i int) {
+	if strings.TrimSpace(candidate) == "" {
+		return
+	}
+	if _, exists := b.byID[key]; !exists {
+		b.byID[key] = i
+	}
+}
+
+// lookup returns the target identified by vendorCameraID, preferring an exact
+// identifier match over a normalized MAC/serial match.
+func (b axisTargetBatch) lookup(vendorCameraID string) (axisTarget, bool) {
+	needle := strings.TrimSpace(vendorCameraID)
+	if needle == "" {
+		return axisTarget{}, false
+	}
+	if i, ok := b.byID["id:"+strings.ToLower(needle)]; ok {
+		return b.Targets[i], true
+	}
+	if norm := normalizeHexIdentifier(needle); norm != "" {
+		if i, ok := b.byID["hex:"+norm]; ok {
+			return b.Targets[i], true
+		}
+	}
+	return axisTarget{}, false
+}
+
+func normalizeHexIdentifier(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		if ch == ':' || ch == '-' || ch == '.' || ch == ' ' {
+			continue
+		}
+		if ch >= 'a' && ch <= 'z' {
+			ch -= 'a' - 'A'
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
 }
 
 // defaultConfig returns the AXIS inventory plugin defaults. Timeout is left
@@ -82,59 +170,84 @@ func loadRawConfigBytes() (json.RawMessage, error) {
 }
 
 // decodeConfig parses the host-provided config, transparently handling both a
-// flat config object and a serviceradar.plugin_inputs.v1 envelope.
+// flat config object and a serviceradar.plugin_inputs.v1 envelope. Host is the
+// first resolvable target.
 func decodeConfig(raw []byte) (Config, error) {
+	cfg, _, err := decodeTargets(raw)
+	return cfg, err
+}
+
+// decodeTargets parses the host-provided config and returns all unique camera
+// targets in order. A flat config yields its inline host; a plugin_inputs
+// envelope merges its template over the defaults and yields every resolvable
+// device item in inputs[].items[] (falling back to the template host), so one
+// plugin assignment manages an entire batch of AXIS cameras. cfg.Host is the
+// first target.
+func decodeTargets(raw []byte) (Config, axisTargetBatch, error) {
 	cfg := defaultConfig()
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		normalizeTimeout(&cfg)
-		return cfg, nil
-	}
-
-	if looksLikePluginInputs(raw) {
-		if err := applyPluginInputs(raw, &cfg); err != nil {
-			return cfg, err
+	var targets []axisTarget
+	var err error
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		if looksLikePluginInputs(raw) {
+			targets, err = applyPluginInputs(raw, &cfg)
+		} else {
+			err = json.Unmarshal(raw, &cfg)
 		}
-	} else if err := json.Unmarshal(raw, &cfg); err != nil {
-		return cfg, err
+	}
+	normalizeTimeout(&cfg)
+	if err != nil {
+		return cfg, axisTargetBatch{}, err
 	}
 
-	normalizeTimeout(&cfg)
-	return cfg, nil
+	cfg.Host = strings.TrimSpace(cfg.Host)
+	if len(targets) > 0 {
+		cfg.Host = targets[0].Host
+	} else if cfg.Host != "" {
+		targets = []axisTarget{{Host: cfg.Host}}
+	}
+	return cfg, newAxisTargetBatch(targets), nil
 }
 
 // applyPluginInputs merges the envelope template over the defaulted config and
-// injects the per-target host from the first resolvable device item.
-func applyPluginInputs(raw []byte, cfg *Config) error {
+// returns the envelope's device targets.
+func applyPluginInputs(raw []byte, cfg *Config) ([]axisTarget, error) {
 	var env pluginInputsEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return err
+		return nil, err
 	}
 	if len(env.Template) > 0 {
 		if err := json.Unmarshal(env.Template, cfg); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if host := hostFromEnvelopeItems(env.Inputs); host != "" {
-		cfg.Host = host
-	}
-	return nil
+	return targetsFromEnvelopeItems(env.Inputs), nil
 }
 
-// hostFromEnvelopeItems returns the first usable host among device items,
-// preferring the `devices` entity when the input names an entity.
-func hostFromEnvelopeItems(inputs []pluginInputGroup) string {
+// targetsFromEnvelopeItems returns all deduplicated device targets across
+// envelope input groups, preserving order and preferring the `devices` entity
+// when named.
+func targetsFromEnvelopeItems(inputs []pluginInputGroup) []axisTarget {
+	seen := make(map[string]struct{})
+	var targets []axisTarget
 	for _, group := range inputs {
 		entity := strings.TrimSpace(group.Entity)
 		if entity != "" && !strings.EqualFold(entity, "devices") {
 			continue
 		}
 		for _, item := range group.Items {
-			if host := item.host(); host != "" {
-				return host
+			target := item.toTarget()
+			if target.Host == "" {
+				continue
 			}
+			key := strings.ToLower(target.Host)
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			targets = append(targets, target)
 		}
 	}
-	return ""
+	return targets
 }
 
 // hostFromRelaySourceURL extracts the host from an injected relay source URL

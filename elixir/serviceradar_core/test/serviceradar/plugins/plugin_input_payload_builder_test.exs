@@ -9,6 +9,7 @@ defmodule ServiceRadar.Plugins.PluginInputPayloadBuilderTest do
       %{
         uid: "sr:device:1",
         ip: "10.1.0.1",
+        mac: "02:00:5E:10:00:01",
         hostname: "axis-cam-1",
         vendor_name: "AXIS",
         tags: %{"brand" => "axis"},
@@ -36,6 +37,7 @@ defmodule ServiceRadar.Plugins.PluginInputPayloadBuilderTest do
            ] = PluginInputPayloadBuilder.normalize_rows("devices", rows)
 
     assert first["vendor"] == "AXIS"
+    assert first["mac"] == "02:00:5E:10:00:01"
     assert first["labels"] == %{"brand" => "axis"}
     refute Map.has_key?(first, "integration_id")
     assert first["provider_ref"] == "proxmox:guest:pve01:qemu:155"

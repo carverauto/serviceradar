@@ -4,7 +4,7 @@ import "github.com/carverauto/serviceradar-sdk-go/v2/sdk"
 
 const (
 	axisSignalSchemaProducerID             = "axis-camera"
-	axisSignalSchemaProducerVersion        = "0.1.5"
+	axisSignalSchemaProducerVersion        = "0.1.6"
 	axisSignalSchemaID                     = "com.carverauto.axis_camera.event_log"
 	axisSignalSchemaVersion                = "1.0.0"
 	axisSignalSchemaDisplayContractID      = "com.carverauto.axis_camera.event_log.display"
@@ -26,7 +26,7 @@ func axisSignalSchemaRef() sdk.SignalSchemaRef {
 	}
 }
 
-func emitAxisTelemetry(events []sdk.OCSFEvent, sourceInstance string) {
+func emitAxisTelemetry(events []sdk.OCSFEvent, cameraHost string) {
 	if len(events) == 0 {
 		return
 	}
@@ -34,13 +34,17 @@ func emitAxisTelemetry(events []sdk.OCSFEvent, sourceInstance string) {
 	ref := axisSignalSchemaRef()
 	records := make([]sdk.TelemetryRecord, 0, len(events))
 	for _, event := range events {
+		if event.Unmapped == nil {
+			event.Unmapped = map[string]interface{}{}
+		}
+		event.Unmapped["camera_host"] = cameraHost
 		records = append(records, sdk.NewOCSFTelemetryRecord(event).WithSignalSchemaRef(ref))
 	}
 
 	err := sdk.EmitTelemetry(sdk.TelemetryBatch{
 		Source: sdk.TelemetrySource{
 			SourceType:     axisSignalSchemaProducerID,
-			SourceInstance: sourceInstance,
+			SourceInstance: cameraHost,
 		},
 		Records: records,
 	})

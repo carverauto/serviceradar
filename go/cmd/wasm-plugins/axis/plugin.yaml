@@ -1,6 +1,6 @@
 id: axis-camera
 name: AXIS Camera
-version: 0.1.5
+version: 0.1.6
 description: Collects AXIS VAPIX camera health, inventory and stream metadata
 entrypoint: run_check
 runtime: wasi-preview1
@@ -36,8 +36,8 @@ permissions:
     - 8554
 resources:
   requested_memory_mb: 64
-  requested_cpu_ms: 2000
-  max_open_connections: 2
+  requested_cpu_ms: 15000
+  max_open_connections: 4
 signal_schemas:
   - id: com.carverauto.axis_camera.event_log
     version: 1.0.0

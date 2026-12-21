@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,13 +54,14 @@ type StreamInfo struct {
 }
 
 type CameraDescriptor struct {
-	DeviceUID      string                 `json:"device_uid"`
-	Vendor         string                 `json:"vendor"`
-	CameraID       string                 `json:"camera_id"`
-	DisplayName    string                 `json:"display_name,omitempty"`
-	SourceURL      string                 `json:"source_url,omitempty"`
-	StreamProfiles []CameraStreamProfile  `json:"stream_profiles,omitempty"`
-	Metadata       map[string]interface{} `json:"metadata,omitempty"`
+	DeviceUID          string                 `json:"device_uid"`
+	Vendor             string                 `json:"vendor"`
+	CameraID           string                 `json:"camera_id"`
+	DisplayName        string                 `json:"display_name,omitempty"`
+	SourceURL          string                 `json:"source_url,omitempty"`
+	StreamProfiles     []CameraStreamProfile  `json:"stream_profiles,omitempty"`
+	Metadata           map[string]interface{} `json:"metadata,omitempty"`
+	AvailabilityStatus string                 `json:"availability_status,omitempty"`
 }
 
 type CameraStreamProfile struct {
@@ -73,7 +75,7 @@ type CameraStreamProfile struct {
 }
 
 type ResultDetails struct {
-	CameraHost        string                 `json:"camera_host"`
+	CameraHost        string                 `json:"camera_host,omitempty"`
 	DeviceInfo        map[string]string      `json:"device_info,omitempty"`
 	DiscoveredAPIs    map[string]any         `json:"discovered_apis,omitempty"`
 	Streams           []StreamInfo           `json:"streams,omitempty"`
@@ -81,7 +83,7 @@ type ResultDetails struct {
 	StreamAuthMode    string                 `json:"stream_auth_mode,omitempty"`
 	CredentialRefID   string                 `json:"credential_reference_id,omitempty"`
 	Health            map[string]float64     `json:"health,omitempty"`
-	Endpoints         []EndpointResult       `json:"endpoints"`
+	Endpoints         []EndpointResult       `json:"endpoints,omitempty"`
 	CollectionError   string                 `json:"collection_error,omitempty"`
 	Enrichment        map[string]any         `json:"device_enrichment,omitempty"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
@@ -135,9 +137,10 @@ func run_check() {
 		_ = json.Unmarshal([]byte(`{"host":"x"}`), &initCfg)
 
 		cfg := defaultConfig()
+		var batch axisTargetBatch
 		err := rawErr
 		if err == nil {
-			cfg, err = decodeConfig(raw)
+			cfg, batch, err = decodeTargets(raw)
 		}
 		if err != nil {
 			sdk.Log.Warn("failed to load config: " + err.Error())
@@ -150,118 +153,312 @@ func run_check() {
 			sdk.Log.Warn("unreadable " + sdk.CameraStreamAddressesConfigKey + "; omitting stream addresses")
 		}
 
-		cfg.Host = strings.TrimSpace(cfg.Host)
-		if cfg.Host == "" {
+		if len(batch.Targets) == 0 {
 			return sdk.Unknown("configuration error: host is required"), nil
 		}
 
-		client, err := newAxisHTTPClient(cfg, 10*time.Second)
-		if err != nil {
-			return sdk.Unknown("configuration error: " + err.Error()), nil
-		}
-		scheme, _ := cfg.NormalizedScheme()
-
 		ctx := context.Background()
-		details := ResultDetails{
-			CameraHost: cfg.Host,
-			Endpoints:  make([]EndpointResult, 0, 6),
-			StreamAuthMode: normalizeStreamAuthMode(
-				cfg.StreamAuthMode,
-				cfg.PasswordSecretRef,
-			),
-			CredentialRefID: strings.TrimSpace(cfg.PasswordSecretRef),
-			Metadata: map[string]interface{}{
-				"plugin":             "axis-camera",
-				"base_url":           client.BaseURL(),
-				"discover_streams":   cfg.DiscoverStreams,
-				"collect_events":     cfg.CollectEvents,
-				"auth_configured":    client.HasCredentials(),
-				"collection_timeout": client.Timeout().String(),
-			},
+		if len(batch.Targets) == 1 {
+			return runSingleCameraCheck(ctx, cfg, omitAddresses)
 		}
-		resultEvents := make([]sdk.OCSFEvent, 0, 4)
-
-		basicInfo, basicRes := collectBasicDeviceInfo(ctx, client)
-		details.Endpoints = append(details.Endpoints, basicRes...)
-		if len(basicInfo) > 0 {
-			details.DeviceInfo = basicInfo
-		}
-
-		apis, apiRes := collectAPIDiscovery(ctx, client)
-		details.Endpoints = append(details.Endpoints, apiRes...)
-		if len(apis) > 0 {
-			details.DiscoveredAPIs = apis
-		}
-
-		if cfg.DiscoverStreams {
-			streams, streamRes :=
-				collectStreamInfo(
-					ctx,
-					client,
-					axisRTSPHost(cfg),
-					details.StreamAuthMode,
-					details.CredentialRefID,
-				)
-			details.Endpoints = append(details.Endpoints, streamRes...)
-			details.Streams = streams
-		}
-		if cfg.CollectEvents {
-			wsPath := axisEventsWSPath(cfg.EventSources)
-			authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
-			events, eventRes :=
-				collectAxisEvents(
-					scheme,
-					axisHTTPBaseHost(cfg),
-					authHeader,
-					cfg.EventSources,
-					cfg.EventTopicFilters,
-					client.Timeout(),
-					cfg.InsecureSkipVerify,
-				)
-			details.Endpoints = append(details.Endpoints, eventRes)
-			resultEvents = append(resultEvents, events...)
-		}
-
-		if client.UsedDigestAuth() {
-			details.Metadata["auth_scheme"] = "digest"
-		}
-
-		details.Enrichment = buildEnrichment(details)
-		details.CameraDescriptors = buildCameraDescriptors(details)
-		healthMetrics := buildHealthMetrics(details, len(resultEvents))
-		details.Health = healthMetricSnapshot(healthMetrics)
-		status := deriveStatus(details, healthMetrics)
-		if status == sdk.StatusCritical {
-			details.CollectionError = firstCollectionError(details.Endpoints)
-			if details.CollectionError == "" {
-				details.CollectionError = axisDeviceInfoUnavailable
-			}
-		}
-		summary := buildSummary(details)
-		if omitAddresses {
-			omitAxisStreamAddresses(&details)
-		}
-
-		detailsJSON, err := json.Marshal(details)
-		if err != nil {
-			return nil, fmt.Errorf("marshal details: %w", err)
-		}
-
-		result := sdk.NewResult().
-			WithStatus(status).
-			WithSummary(summary).
-			WithDetails(string(detailsJSON)).
-			WithLabel("camera_host", cfg.Host).
-			WithLabel("camera_scheme", scheme)
-
-		if model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName", "Brand"); model != "" {
-			result.WithLabel("camera_model", model)
-		}
-		emitAxisTelemetry(resultEvents, cfg.Host)
-		emitAxisMetricTelemetry(cfg.Host, healthMetrics)
-
-		return result, nil
+		return runMultiCameraCheck(ctx, cfg, batch.Targets, omitAddresses)
 	})
+}
+
+func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.OCSFEvent, map[string]metricPoint, sdk.Status, error) {
+	client, err := newAxisHTTPClient(cfg, 10*time.Second)
+	if err != nil {
+		return ResultDetails{}, nil, nil, sdk.StatusUnknown, err
+	}
+	scheme, _ := cfg.NormalizedScheme()
+
+	details := ResultDetails{
+		CameraHost: cfg.Host,
+		Endpoints:  make([]EndpointResult, 0, 6),
+		StreamAuthMode: normalizeStreamAuthMode(
+			cfg.StreamAuthMode,
+			cfg.PasswordSecretRef,
+		),
+		CredentialRefID: strings.TrimSpace(cfg.PasswordSecretRef),
+		Metadata: map[string]interface{}{
+			"plugin":             "axis-camera",
+			"base_url":           client.BaseURL(),
+			"discover_streams":   cfg.DiscoverStreams,
+			"collect_events":     cfg.CollectEvents,
+			"auth_configured":    client.HasCredentials(),
+			"collection_timeout": client.Timeout().String(),
+		},
+	}
+	resultEvents := make([]sdk.OCSFEvent, 0, 4)
+
+	basicInfo, basicRes := collectBasicDeviceInfo(ctx, client)
+	details.Endpoints = append(details.Endpoints, basicRes...)
+	if len(basicInfo) > 0 {
+		details.DeviceInfo = basicInfo
+	}
+
+	apis, apiRes := collectAPIDiscovery(ctx, client)
+	details.Endpoints = append(details.Endpoints, apiRes...)
+	if len(apis) > 0 {
+		details.DiscoveredAPIs = apis
+	}
+
+	if cfg.DiscoverStreams {
+		streams, streamRes :=
+			collectStreamInfo(
+				ctx,
+				client,
+				axisRTSPHost(cfg),
+				details.StreamAuthMode,
+				details.CredentialRefID,
+			)
+		details.Endpoints = append(details.Endpoints, streamRes...)
+		details.Streams = streams
+	}
+	if cfg.CollectEvents && ctx.Err() == nil {
+		wsPath := axisEventsWSPath(cfg.EventSources)
+		authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
+		events, eventRes :=
+			collectAxisEvents(
+				ctx,
+				scheme,
+				axisHTTPBaseHost(cfg),
+				authHeader,
+				cfg.EventSources,
+				cfg.EventTopicFilters,
+				client.Timeout(),
+				cfg.InsecureSkipVerify,
+			)
+		details.Endpoints = append(details.Endpoints, eventRes)
+		resultEvents = append(resultEvents, events...)
+	}
+
+	if client.UsedDigestAuth() {
+		details.Metadata["auth_scheme"] = "digest"
+	}
+
+	details.Enrichment = buildEnrichment(details)
+	details.CameraDescriptors = buildCameraDescriptors(details)
+	healthMetrics := buildHealthMetrics(details, len(resultEvents))
+	details.Health = healthMetricSnapshot(healthMetrics)
+	status := deriveStatus(details, healthMetrics)
+	if status == sdk.StatusCritical {
+		details.CollectionError = firstCollectionError(details.Endpoints)
+		if details.CollectionError == "" {
+			details.CollectionError = axisDeviceInfoUnavailable
+		}
+	}
+
+	return details, resultEvents, healthMetrics, status, nil
+}
+
+func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (*sdk.Result, error) {
+	details, resultEvents, healthMetrics, status, err := collectSingleCamera(ctx, cfg)
+	if err != nil {
+		return sdk.Unknown("configuration error: " + err.Error()), nil
+	}
+	scheme, _ := cfg.NormalizedScheme()
+	summary := buildSummary(details)
+	if omitAddresses {
+		omitAxisStreamAddresses(&details)
+	}
+
+	detailsJSON, err := json.Marshal(details)
+	if err != nil {
+		return nil, fmt.Errorf("marshal details: %w", err)
+	}
+
+	result := sdk.NewResult().
+		WithStatus(status).
+		WithSummary(summary).
+		WithDetails(string(detailsJSON)).
+		WithLabel("camera_host", cfg.Host).
+		WithLabel("camera_scheme", scheme)
+
+	if model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName", "Brand"); model != "" {
+		result.WithLabel("camera_model", model)
+	}
+	emitAxisTelemetry(resultEvents, cfg.Host)
+	emitAxisMetricTelemetry(cfg.Host, healthMetrics)
+
+	return result, nil
+}
+
+// axisFleetRunBudget bounds one multi-camera run. The plugin cannot read the
+// assignment deadline, so the budget fits inside the agent's default 10s run
+// timeout and leaves time to submit what was collected.
+const axisFleetRunBudget = 8 * time.Second
+
+const axisFleetBudgetExhausted = "fleet run budget exhausted before this camera was polled"
+
+type axisFleetBudget struct {
+	deadline time.Time
+}
+
+func newAxisFleetBudget() axisFleetBudget {
+	return axisFleetBudget{deadline: time.Now().Add(axisFleetRunBudget)}
+}
+
+// cameraWindow gives the next camera an equal share of the remaining budget
+// across the cameras still to contact and caps its request timeout to that
+// share, so one unreachable camera cannot consume the whole run. ok is false
+// once the budget is spent.
+func (b axisFleetBudget) cameraWindow(parent context.Context, cfg Config, camerasLeft int) (context.Context, Config, bool) {
+	left := time.Until(b.deadline)
+	if left <= 0 || camerasLeft <= 0 {
+		return nil, cfg, false
+	}
+	share := left / time.Duration(camerasLeft)
+	if timeout := cfg.ParsedTimeout(10 * time.Second); timeout < share {
+		share = timeout
+	}
+	share = share.Truncate(time.Millisecond)
+	if share <= 0 {
+		return nil, cfg, false
+	}
+	cfg.TimeoutMS = 0
+	cfg.Timeout = share.String()
+	return axisDeadlineContext{Context: parent, deadline: time.Now().Add(share)}, cfg, true
+}
+
+// axisDeadlineContext reports its deadline through Err without the timer
+// goroutine context.WithDeadline starts, which TinyGo's wasm target cannot
+// schedule. Every request checks Err before it is sent.
+type axisDeadlineContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c axisDeadlineContext) Deadline() (time.Time, bool) {
+	return c.deadline, true
+}
+
+func (c axisDeadlineContext) Err() error {
+	if !time.Now().Before(c.deadline) {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
+func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarget, omitAddresses bool) (*sdk.Result, error) {
+	scheme, err := baseCfg.NormalizedScheme()
+	if err != nil {
+		return sdk.Unknown("configuration error: " + err.Error()), nil
+	}
+
+	// The SDK allocates the full response buffer on every request, including
+	// auth probes. Bound VAPIX metadata reads within this Wasm instance.
+	previousLimit := sdk.HTTP.MaxResponseBytes
+	sdk.HTTP.MaxResponseBytes = 512 * 1024
+	defer func() { sdk.HTTP.MaxResponseBytes = previousLimit }()
+
+	fleetDetails := ResultDetails{
+		Streams:           make([]StreamInfo, 0, len(targets)),
+		CameraDescriptors: make([]CameraDescriptor, 0, len(targets)),
+		StreamAuthMode: normalizeStreamAuthMode(
+			baseCfg.StreamAuthMode,
+			baseCfg.PasswordSecretRef,
+		),
+		CredentialRefID: strings.TrimSpace(baseCfg.PasswordSecretRef),
+		Metadata: map[string]interface{}{
+			"plugin":           "axis-camera",
+			"multi_camera":     true,
+			"camera_count":     len(targets),
+			"discover_streams": baseCfg.DiscoverStreams,
+			"collect_events":   baseCfg.CollectEvents,
+			"auth_configured":  baseCfg.Username != "" || baseCfg.Password != "",
+		},
+	}
+
+	var okCount, warnCount int
+	var firstErr string
+	noteFailure := func(host, msg string) {
+		if firstErr == "" && msg != "" {
+			firstErr = host + ": " + msg
+		}
+	}
+	budget := newAxisFleetBudget()
+
+	for i, target := range targets {
+		// Reclaim the previous camera's buffers before polling the next.
+		if i > 0 {
+			runtime.GC()
+		}
+		targetCfg := baseCfg
+		targetCfg.Host = target.Host
+
+		camCtx, camCfg, ok := budget.cameraWindow(ctx, targetCfg, len(targets)-i)
+		if !ok {
+			noteFailure(target.Host, axisFleetBudgetExhausted)
+			continue
+		}
+		camDetails, camEvents, camMetrics, camStatus, camErr := collectSingleCamera(camCtx, camCfg)
+		if camErr != nil {
+			noteFailure(target.Host, camErr.Error())
+			continue
+		}
+
+		switch camStatus {
+		case sdk.StatusOK:
+			okCount++
+		case sdk.StatusWarning:
+			warnCount++
+		default:
+			noteFailure(target.Host, camDetails.CollectionError)
+		}
+
+		if camStatus == sdk.StatusOK || camStatus == sdk.StatusWarning {
+			availability := "available"
+			if camStatus == sdk.StatusWarning {
+				availability = "degraded"
+			}
+			for _, descriptor := range camDetails.CameraDescriptors {
+				descriptor.AvailabilityStatus = availability
+				fleetDetails.CameraDescriptors = append(fleetDetails.CameraDescriptors, descriptor)
+			}
+			fleetDetails.Streams = append(fleetDetails.Streams, camDetails.Streams...)
+		}
+
+		emitAxisTelemetry(camEvents, target.Host)
+		emitAxisMetricTelemetry(target.Host, camMetrics)
+	}
+
+	var fleetStatus sdk.Status
+	switch {
+	case okCount == len(targets):
+		fleetStatus = sdk.StatusOK
+	case okCount+warnCount == 0:
+		fleetStatus = sdk.StatusCritical
+		fleetDetails.CollectionError = firstErr
+	default:
+		fleetStatus = sdk.StatusWarning
+	}
+
+	summary := fmt.Sprintf(
+		"AXIS fleet: %d/%d cameras ok, %d streams",
+		okCount,
+		len(targets),
+		len(fleetDetails.Streams),
+	)
+	if fleetStatus == sdk.StatusCritical && fleetDetails.CollectionError != "" {
+		summary += " (" + fleetDetails.CollectionError + ")"
+	}
+
+	if omitAddresses {
+		omitAxisStreamAddresses(&fleetDetails)
+	}
+
+	detailsJSON, err := json.Marshal(fleetDetails)
+	if err != nil {
+		return nil, fmt.Errorf("marshal details: %w", err)
+	}
+
+	return sdk.NewResult().
+		WithStatus(fleetStatus).
+		WithSummary(summary).
+		WithDetails(string(detailsJSON)).
+		WithLabel("camera_scheme", scheme).
+		WithLabel("camera_count", strconv.Itoa(len(targets))), nil
 }
 
 //export stream_camera
@@ -497,6 +694,7 @@ func axisEventsWSPath(sources string) string {
 }
 
 func collectAxisEvents(
+	ctx context.Context,
 	scheme,
 	host,
 	authHeader,
@@ -540,7 +738,7 @@ func collectAxisEvents(
 
 	events := make([]sdk.OCSFEvent, 0, 4)
 	buf := make([]byte, 16384)
-	for i := 0; i < 8 && len(events) < 4; i++ {
+	for i := 0; i < 8 && len(events) < 4 && ctx.Err() == nil; i++ {
 		n, recvErr := conn.Recv(buf, 800*time.Millisecond)
 		if recvErr != nil || n <= 0 {
 			break
