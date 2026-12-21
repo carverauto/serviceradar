@@ -10,6 +10,7 @@ React/JS surface customer dashboards depend on).
 ```text
 serviceradar-cli auth      <login|status|logout>
 serviceradar-cli dashboard <init|build|dev|validate|manifest|publish|import|list|status>
+serviceradar-cli devices   <template|import>
 serviceradar-cli pack      <validate|build|keygen|sign|verify|index>
 serviceradar-cli plugin    <init|validate|publish|status|assignments|secrets|rules|controllers|apply>
 serviceradar-cli notifications <ensure-k8s-alerts>
@@ -153,6 +154,39 @@ and `/api/v1/cli/auth/token`. A 404 from either fails `--web` with
 
 `auth status` prints the resolved identity and granted scopes without leaking the token.
 `auth logout` removes a credential entry.
+
+## Import devices and cameras
+
+Generate a template locally with `serviceradar-cli devices template --format csv`
+or use the default JSON format. Replace the sample rows before importing.
+Each row needs an `ip` or `hostname`. JSON uses an object with a `devices`
+array and accepts tags as a list of strings. In CSV, separate tags with
+`|`, for example `vendor=axis|site=site-alpha`. The importer keeps extra CSV
+columns as metadata, including the inventory fields `name`, `mac`,
+`vendor_name`, `model` and `zone`.
+
+Both preview and import require a user-bound API token with `write` or
+`admin` scope and the user's `devices.import` permission. CLI login scopes
+alone cannot access this endpoint. Set `SERVICERADAR_TOKEN` or pass `--token`.
+
+```bash
+serviceradar-cli devices template > cameras.json
+# Edit cameras.json, then check the rows before writing.
+serviceradar-cli devices import --instance https://monitor.example.com --file cameras.json --dry-run --json
+```
+
+Use a `.json` or `.csv` file. Add `--partition <slug>` to supply a default
+for rows without a partition. A row's own partition takes precedence.
+Dry runs validate the input without DNS resolution, writes or credential
+rule reconciliation. Review `invalid` and `errors`, then repeat the command
+without `--dry-run` to create or update inventory.
+
+The CLI batches requests to `POST /api/admin/devices/import` automatically
+(up to 500 devices per request, including at most 100 hostname-only rows).
+Valid rows can commit even when others fail. Check `failed` and `errors` in
+the `--json` summary even after a successful exit. The final write batch
+requests one reconciliation for the whole import. `reconcile_enqueued`
+reports whether the job was queued. The summary omits SRQL rule matches.
 
 ## Edge onboarding
 
@@ -411,6 +445,7 @@ js/cli/
 │   ├── dashboard/                   # dashboard/{init,build,manifest,validate,
 │                                    #            dev,publish,import,list,status,
 │                                    #            resolve,css,css-plugin,index}.ts
+│   ├── devices/                     # device import and templates
 │   ├── edge/                        # agent, edge package/site/hub/install, collector, nats
 │   ├── notifications/               # notifications/ensure_k8s_alerts.ts
 │   └── plugin/                      # plugin init, validate, publish, apply

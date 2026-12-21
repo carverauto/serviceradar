@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   @moduledoc """
-  Creates manually entered inventory devices and upserts spreadsheet fields onto
-  a matching existing row (tags, metadata, hostname, and known type).
+  Creates inventory devices from manual entry and bulk imports.
+  See `upsert/2` for how imports merge with existing inventory.
   """
 
   alias Ash.Error.Changes.InvalidAttribute
@@ -64,8 +64,10 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   Creates a device, or merges spreadsheet fields onto a matching inventory row.
 
   A match is the deterministic manual UID, the primary IP, an IP identifier, or
-  hostname. Tags and metadata are merged; a known type is applied; an unknown
-  CSV type such as `kiosk` does not clobber a richer existing type.
+  hostname. Tags and metadata merge. A supplied name takes precedence over
+  the hostname, and a nonblank zone replaces the existing zone. IP, MAC,
+  vendor name and model only fill gaps. A known type replaces the current
+  type while an unknown value such as `kiosk` only fills a blank type.
   """
   @spec upsert(map() | nil, map()) :: {:ok, :created | :updated, struct()} | {:error, term()}
   def upsert(nil, _device_data), do: {:error, :missing_scope}
