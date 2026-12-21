@@ -177,6 +177,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             device_form={@device_form}
             device_snmp_credential={@device_snmp_credential}
             snmp_credential_form={@snmp_credential_form}
+            can_save_snmp={@current_scope.user.role in [:operator, :admin]}
+            can_clear_snmp={@current_scope.user.role == :admin}
           />
 
           <.device_tabs

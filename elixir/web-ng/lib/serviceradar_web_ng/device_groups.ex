@@ -8,12 +8,12 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   groups in the UI and in CSV imports, so they are built here once.
   """
 
+  alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceGroup
 
-  require Ash.Query
-
   @path_separator " / "
+  @assign_permission "devices.groups.assign"
 
   @type node_t :: %{
           id: String.t(),
@@ -22,12 +22,53 @@ defmodule ServiceRadarWebNG.DeviceGroups do
           type: atom(),
           parent_id: String.t() | nil,
           path: String.t(),
+          segments: [String.t()],
           depth: non_neg_integer(),
           member_count: non_neg_integer()
         }
 
-  @doc "The path separator used in group paths."
-  def path_separator, do: @path_separator
+  @doc """
+  A display label per group id: its path, or, where several groups share the
+  same path (a root named `A / B` and a group `B` under `A`), its path with
+  each level quoted, which group names being unique keeps distinct.
+  """
+  @spec labels([node_t()]) :: %{String.t() => String.t()}
+  def labels(nodes) do
+    counts = Enum.frequencies_by(nodes, & &1.path)
+
+    Map.new(nodes, fn node ->
+      label =
+        if counts[node.path] > 1,
+          do: Enum.map_join(node.segments, @path_separator, &~s("#{&1}")),
+          else: node.path
+
+      {node.id, label}
+    end)
+  end
+
+  @doc "`{label, id}` select options for every group, in tree order."
+  @spec options([node_t()]) :: [{String.t(), String.t()}]
+  def options(nodes) do
+    labels = labels(nodes)
+    Enum.map(nodes, &{Map.fetch!(labels, &1.id), &1.id})
+  end
+
+  @doc "Ids of the group and every group below it, following parent ids."
+  @spec subtree_ids([node_t()], String.t()) :: MapSet.t(String.t())
+  def subtree_ids(nodes, group_id) do
+    children = Enum.group_by(nodes, & &1.parent_id, & &1.id)
+    collect_subtree([group_id], children, MapSet.new())
+  end
+
+  defp collect_subtree([], _children, seen), do: seen
+
+  defp collect_subtree([id | rest], children, seen) do
+    if MapSet.member?(seen, id) do
+      collect_subtree(rest, children, seen)
+    else
+      collect_subtree(Map.get(children, id, []) ++ rest, children, MapSet.put(seen, id))
+    end
+  end
 
   @doc """
   Every group, depth-first in name order, each with its full path, depth and
@@ -55,7 +96,7 @@ defmodule ServiceRadarWebNG.DeviceGroups do
     ids = MapSet.new(groups, & &1.id)
     children = Enum.group_by(groups, &parent_key(&1, ids))
 
-    {nodes, seen} = walk(Map.get(children, :root, []), children, nil, 0, MapSet.new())
+    {nodes, seen} = walk(Map.get(children, :root, []), children, [], 0, MapSet.new())
     nodes ++ list_unreached(groups, children, seen)
   end
 
@@ -65,7 +106,7 @@ defmodule ServiceRadarWebNG.DeviceGroups do
         []
 
       [first | _] ->
-        {nodes, seen} = walk([first], children, nil, 0, seen)
+        {nodes, seen} = walk([first], children, [], 0, seen)
         nodes ++ list_unreached(groups, children, seen)
     end
   end
@@ -74,30 +115,31 @@ defmodule ServiceRadarWebNG.DeviceGroups do
 
   defp parent_key(%{parent_id: parent_id}, ids), do: if(MapSet.member?(ids, parent_id), do: parent_id, else: :root)
 
-  defp walk(groups, children, parent_path, depth, seen) do
+  defp walk(groups, children, parent_segments, depth, seen) do
     groups
     |> Enum.sort_by(&String.downcase(&1.name))
     |> Enum.reduce({[], seen}, fn group, {acc, seen} ->
       if MapSet.member?(seen, group.id) do
         {acc, seen}
       else
-        path = if parent_path, do: parent_path <> @path_separator <> group.name, else: group.name
-        node = to_node(group, path, depth)
+        segments = parent_segments ++ [group.name]
+        node = to_node(group, segments, depth)
         seen = MapSet.put(seen, group.id)
-        {below, seen} = walk(Map.get(children, group.id, []), children, path, depth + 1, seen)
+        {below, seen} = walk(Map.get(children, group.id, []), children, segments, depth + 1, seen)
         {acc ++ [node | below], seen}
       end
     end)
   end
 
-  defp to_node(group, path, depth) do
+  defp to_node(group, segments, depth) do
     %{
       id: group.id,
       name: group.name,
       desc: group.desc,
       type: group.type,
       parent_id: group.parent_id,
-      path: path,
+      path: Enum.join(segments, @path_separator),
+      segments: segments,
       depth: depth,
       member_count: member_count(group)
     }
@@ -176,16 +218,25 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   @doc """
   Adds every device to every group in `add_ids` and removes it from every
   group in `remove_ids`, through `Device :assign_to_group`.
+
+  `devices.groups.assign` is checked against the caller's current persisted
+  authority first, not the permissions cached on a long-lived scope, so a
+  revocation applies to an open page's next assignment.
   """
   @spec assign(term(), [String.t()], [String.t()], [String.t()]) ::
           {:ok, %{added: non_neg_integer(), removed: non_neg_integer()}} | {:error, term()}
   def assign(scope, device_uids, add_ids, remove_ids) do
-    Device
-    |> Ash.ActionInput.for_action(
-      :assign_to_group,
-      %{device_uids: device_uids, add_group_ids: add_ids, remove_group_ids: remove_ids},
-      scope: scope
-    )
-    |> Ash.run_action(scope: scope)
+    with {:ok, %{user: user, permissions: permissions}} <-
+           CurrentUserAuthority.authorize(scope, @assign_permission) do
+      scope = %{scope | user: user, permissions: permissions}
+
+      Device
+      |> Ash.ActionInput.for_action(
+        :assign_to_group,
+        %{device_uids: device_uids, add_group_ids: add_ids, remove_group_ids: remove_ids},
+        scope: scope
+      )
+      |> Ash.run_action(scope: scope)
+    end
   end
 end

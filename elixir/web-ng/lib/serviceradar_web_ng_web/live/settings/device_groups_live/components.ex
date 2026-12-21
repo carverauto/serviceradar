@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadarWebNG.DeviceGroups
+
   @permission_labels %{
     "devices.update" => "Edit devices",
     "devices.cameras.view" => "View cameras (not yet enforced)",
@@ -14,6 +16,8 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
   attr(:editing_group_id, :string, default: nil)
 
   def group_tree(assigns) do
+    assigns = assign(assigns, :labels, DeviceGroups.labels(assigns.groups))
+
     ~H"""
     <section id="device-group-tree" class="space-y-3">
       <h2 class="text-lg font-semibold">Groups</h2>
@@ -41,7 +45,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
                 variant="ghost"
                 phx-click="delete_group"
                 phx-value-id={group.id}
-                data-confirm={"Delete device group #{group.path}?"}
+                data-confirm={"Delete device group #{@labels[group.id]}?"}
               >
                 Delete
               </.ui_button>
@@ -86,7 +90,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
           type="select"
           label="Parent"
           prompt="(top level)"
-          options={Enum.map(@groups, &{&1.path, &1.id})}
+          options={DeviceGroups.options(@groups)}
         />
         <.input field={@group_form[:desc]} type="text" label="Description" />
         <div class="sm:col-span-3">
@@ -106,7 +110,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
   def grants(assigns) do
     assigns =
       assigns
-      |> assign(:group_paths, Map.new(assigns.groups, &{&1.id, &1.path}))
+      |> assign(:group_labels, DeviceGroups.labels(assigns.groups))
       |> assign(:user_group_names, Map.new(assigns.user_groups, &{&1.id, &1.name}))
 
     ~H"""
@@ -138,7 +142,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
               {Map.get(@user_group_names, grant.user_group_id, grant.user_group_id)}
             </td>
             <td class="py-2">
-              {Map.get(@group_paths, grant.device_group_id, grant.device_group_id)}
+              {Map.get(@group_labels, grant.device_group_id, grant.device_group_id)}
             </td>
             <td class="py-2">{Enum.map_join(grant.permissions, ", ", &permission_label/1)}</td>
             <td class="py-2 text-right">
@@ -174,7 +178,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
           type="select"
           label="Device group"
           prompt="Choose a device group"
-          options={Enum.map(@groups, &{&1.path, &1.id})}
+          options={DeviceGroups.options(@groups)}
         />
         <fieldset class="sm:col-span-2">
           <legend class="text-sm font-medium">Permissions</legend>
@@ -205,16 +209,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
   # A group cannot move under itself or its descendants; the server refuses it
   # too, this only keeps the obvious wrong choices out of the list.
   defp parent_options(groups, group_id) do
-    case Enum.find(groups, &(&1.id == group_id)) do
-      nil ->
-        Enum.map(groups, &{&1.path, &1.id})
-
-      group ->
-        prefix = group.path <> ServiceRadarWebNG.DeviceGroups.path_separator()
-
-        groups
-        |> Enum.reject(&(&1.id == group_id or String.starts_with?(&1.path, prefix)))
-        |> Enum.map(&{&1.path, &1.id})
-    end
+    excluded = DeviceGroups.subtree_ids(groups, group_id)
+    Enum.reject(DeviceGroups.options(groups), fn {_label, id} -> MapSet.member?(excluded, id) end)
   end
 end

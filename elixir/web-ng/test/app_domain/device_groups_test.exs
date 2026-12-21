@@ -60,9 +60,40 @@ defmodule ServiceRadarWebNG.DeviceGroupsTest do
       assert index[DeviceGroups.path_key("SOUTH")] == "t"
     end
 
+    test "subtree_ids follows parent ids, not path prefixes" do
+      nodes =
+        DeviceGroups.flatten([
+          group("a", "A", nil),
+          group("b", "B", "a"),
+          group("c", "C", "b"),
+          group("s", "A / B", nil)
+        ])
+
+      assert DeviceGroups.subtree_ids(nodes, "a") == MapSet.new(["a", "b", "c"])
+    end
+
     test "groups caught in a stored cycle are still listed, once each" do
       nodes = DeviceGroups.flatten([group("y", "Y", "x"), group("x", "X", "y")])
       assert Enum.map(nodes, &{&1.path, &1.depth}) == [{"X", 0}, {"X / Y", 1}]
+    end
+  end
+
+  describe "options/1 (group pickers)" do
+    test "labels groups by path and quotes each level only where two paths read alike" do
+      nodes =
+        DeviceGroups.flatten([
+          group("a", "A", nil),
+          group("b", "B", "a"),
+          group("s", "A / B", nil),
+          group("n", "North", nil)
+        ])
+
+      assert DeviceGroups.options(nodes) == [
+               {"A", "a"},
+               {~s("A" / "B"), "b"},
+               {~s("A / B"), "s"},
+               {"North", "n"}
+             ]
     end
   end
 

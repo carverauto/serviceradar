@@ -24,7 +24,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups do
       {:noreply,
        socket
        |> assign(:show_bulk_groups_modal, true)
-       |> assign(:bulk_groups_options, Enum.map(groups, &{&1.path, &1.id}))
+       |> assign(:bulk_groups_options, DeviceGroups.options(groups))
        |> assign(:bulk_groups_form, default_form())}
     else
       false ->
@@ -81,6 +81,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups do
     "Device groups updated: #{added} membership(s) added, #{removed} removed"
   end
 
+  defp error_message(:current_authority_denied), do: "You are not authorized to assign device groups"
   defp error_message(reason) when is_binary(reason), do: reason
   defp error_message(%{__exception__: true} = error), do: Exception.message(error)
   defp error_message(reason), do: inspect(reason)

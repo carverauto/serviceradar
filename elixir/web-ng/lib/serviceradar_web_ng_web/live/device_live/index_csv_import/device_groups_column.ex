@@ -83,6 +83,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport.DeviceGroupsColumn do
   defp apply_assignment(scope, uid, ids) do
     case DeviceGroups.assign(scope, [uid], Enum.uniq(ids), []) do
       {:ok, _result} -> :ok
+      {:error, :current_authority_denied} -> {:error, "not authorized to assign device groups"}
       {:error, %Ash.Error.Forbidden{}} -> {:error, "not authorized to assign device groups"}
       {:error, %{__exception__: true} = error} -> {:error, Exception.message(error)}
       {:error, reason} -> {:error, inspect(reason)}

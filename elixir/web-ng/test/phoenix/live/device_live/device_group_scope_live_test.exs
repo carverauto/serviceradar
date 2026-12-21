@@ -3,7 +3,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
   Device group scope in the device UI:
 
     * the device list's bulk Groups action adds and removes memberships, and
-      only for holders of `devices.groups.assign`;
+      only for holders of `devices.groups.assign`, judged on current authority
+      rather than the permissions the open page was mounted with;
     * the CSV import's `device_groups` column adds each row's device to the
       groups it names (paths matched case-insensitively);
     * a user whose write access comes from a device group grant sees Edit on
@@ -46,7 +47,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
     test "adds the selected devices to a group, then removes them", %{marker: marker, system: system} do
       group = group!(system, "#{marker}-site")
       uids = for n <- 1..2, do: device!("#{marker}-#{n}").uid
-      socket = socket_for(uids, ["devices.view", "devices.groups.assign"])
+      operator = AshTestHelpers.operator_user_fixture()
+      socket = socket_for(uids, operator, ["devices.view", "devices.groups.assign"])
 
       {:noreply, socket} =
         IndexEvents.handle_event("apply_bulk_groups", %{"groups" => %{"group_id" => group.id, "mode" => "add"}}, socket)
@@ -58,7 +60,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
         IndexEvents.handle_event(
           "apply_bulk_groups",
           %{"groups" => %{"group_id" => group.id, "mode" => "remove"}},
-          socket_for(uids, ["devices.view", "devices.groups.assign"])
+          socket_for(uids, operator, ["devices.view", "devices.groups.assign"])
         )
 
       assert socket.assigns.flash["info"] =~ "2 removed"
@@ -68,11 +70,32 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
     test "is refused without devices.groups.assign, even with devices.update", %{marker: marker, system: system} do
       group = group!(system, "#{marker}-site")
       uid = device!("#{marker}-1").uid
-      socket = socket_for([uid], ["devices.view", "devices.update", "devices.bulk_edit"])
+      viewer = AshTestHelpers.viewer_user_fixture()
+      socket = socket_for([uid], viewer, ["devices.view", "devices.update", "devices.bulk_edit"])
 
       {:noreply, opened} = IndexEvents.handle_event("open_bulk_groups_modal", %{}, socket)
       refute opened.assigns[:show_bulk_groups_modal]
       assert opened.assigns.flash["error"] =~ "not authorized"
+
+      {:noreply, applied} =
+        IndexEvents.handle_event("apply_bulk_groups", %{"groups" => %{"group_id" => group.id, "mode" => "add"}}, socket)
+
+      assert applied.assigns.flash["error"] =~ "not authorized"
+      assert member_uids(group, system) == []
+    end
+
+    test "is refused once devices.groups.assign is revoked, though the open page still holds it", %{
+      marker: marker,
+      system: system
+    } do
+      group = group!(system, "#{marker}-site")
+      uid = device!("#{marker}-1").uid
+      user = AshTestHelpers.operator_user_fixture()
+      socket = socket_for([uid], user, ["devices.view", "devices.groups.assign"])
+
+      user
+      |> Ash.Changeset.for_update(:update_role, %{role: :viewer}, actor: system)
+      |> Ash.update!()
 
       {:noreply, applied} =
         IndexEvents.handle_event("apply_bulk_groups", %{"groups" => %{"group_id" => group.id, "mode" => "add"}}, socket)
@@ -169,11 +192,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
     end
   end
 
-  defp socket_for(uids, permissions) do
-    scope = %Scope{
-      user: %{id: Ecto.UUID.generate(), email: "bulk-groups@example.test"},
-      permissions: MapSet.new(permissions)
-    }
+  defp socket_for(uids, user, permissions) do
+    scope = Scope.for_user(user, permissions: MapSet.new(permissions))
 
     %Socket{
       assigns: %{
