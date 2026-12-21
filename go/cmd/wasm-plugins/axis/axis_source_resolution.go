@@ -59,17 +59,104 @@ func handleAxisSourceResolution(raw []byte) bool {
 }
 
 func resolveAxisCameraSource(ctx context.Context, raw []byte, request sdk.CameraSourceResolutionRequest) (string, *axisSourceFailure) {
-	cfg, err := decodeConfig(raw)
+	cfg, targets, err := decodeTargets(raw)
 	if err != nil {
 		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration is not readable"}
 	}
-	cfg.Host = strings.TrimSpace(cfg.Host)
-	client, err := newAxisHTTPClient(cfg, 10*time.Second)
-	if err != nil {
+	if len(targets) == 0 {
 		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
 	}
 
-	return resolveAxisSourceFromCamera(ctx, client, cfg, request.VendorProfileID)
+	if len(targets) == 1 {
+		cfg.Host = targets[0].Host
+		client, clientErr := newAxisHTTPClient(cfg, 10*time.Second)
+		if clientErr != nil {
+			return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
+		}
+		return resolveAxisSourceFromCamera(ctx, client, cfg, request.VendorProfileID)
+	}
+
+	return resolveAxisSourceFromFleet(ctx, cfg, targets, request)
+}
+
+// resolveAxisSourceFromFleet locates the camera matching request.VendorCameraID
+// inside a multi-camera assignment. It first attempts an O(1) match using each
+// target's metadata (serial, normalized MAC, host, hostname, or device UID),
+// then falls back to probing device identity across targets when metadata is
+// incomplete.
+func resolveAxisSourceFromFleet(
+	ctx context.Context,
+	baseCfg Config,
+	targets []axisTarget,
+	request sdk.CameraSourceResolutionRequest,
+) (string, *axisSourceFailure) {
+	vendorCameraID := strings.TrimSpace(request.VendorCameraID)
+	for _, target := range targets {
+		if target.matchesVendorCameraID(vendorCameraID) {
+			targetCfg := baseCfg
+			targetCfg.Host = target.Host
+			client, err := newAxisHTTPClient(targetCfg, 10*time.Second)
+			if err != nil {
+				return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
+			}
+			return resolveAxisSourceFromCamera(ctx, client, targetCfg, request.VendorProfileID)
+		}
+	}
+
+	// Fallback: probe device identity on targets until we find the matching serial/MAC.
+	var anyContacted bool
+	var firstFailure *axisSourceFailure
+	normNeedle := normalizeHexIdentifier(vendorCameraID)
+
+	for _, target := range targets {
+		targetCfg := baseCfg
+		targetCfg.Host = target.Host
+		client, err := newAxisHTTPClient(targetCfg, 10*time.Second)
+		if err != nil {
+			continue
+		}
+		info, endpoints := collectBasicDeviceInfo(ctx, client)
+		if len(info) == 0 {
+			if firstFailure == nil {
+				firstFailure = classifyProbeEndpointsFailure(endpoints)
+			}
+			continue
+		}
+		anyContacted = true
+		if deviceInfoMatchesVendorCameraID(info, vendorCameraID, normNeedle) {
+			return resolveAxisSourceFromCamera(ctx, client, targetCfg, request.VendorProfileID)
+		}
+	}
+
+	if !anyContacted && firstFailure != nil {
+		return "", firstFailure
+	}
+	return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
+}
+
+func deviceInfoMatchesVendorCameraID(info map[string]string, vendorCameraID, normNeedle string) bool {
+	for _, key := range []string{"S.Nbr", "SerialNumber", "Serial"} {
+		if val := strings.TrimSpace(info[key]); val != "" && strings.EqualFold(val, vendorCameraID) {
+			return true
+		}
+	}
+	if normNeedle != "" {
+		for _, key := range []string{"S.Nbr", "SerialNumber", "Serial", "MACAddress", "root.Network.eth0.MACAddress", "Network.HWaddress", "root.Network.HWaddress"} {
+			if norm := normalizeHexIdentifier(info[key]); norm != "" && norm == normNeedle {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func classifyProbeEndpointsFailure(endpoints []EndpointResult) *axisSourceFailure {
+	for _, ep := range endpoints {
+		if ep.Status == 401 || ep.Status == 403 {
+			return &axisSourceFailure{sdk.CameraSourceFailureAuthentication, "the camera rejected the plugin credentials"}
+		}
+	}
+	return &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the camera could not be reached"}
 }
 
 // resolveAxisSourceFromCamera rebuilds the RTSP address the inventory reports

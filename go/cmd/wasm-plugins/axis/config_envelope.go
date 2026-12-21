@@ -44,6 +44,17 @@ type pluginInputItem struct {
 	UID       string `json:"uid"`
 	DeviceUID string `json:"device_uid"`
 	DeviceID  string `json:"device_id"`
+	MAC       string `json:"mac"`
+	Serial    string `json:"serial"`
+}
+
+// axisTarget is one resolved camera target carried by an assignment.
+type axisTarget struct {
+	Host     string
+	Hostname string
+	UID      string
+	MAC      string
+	Serial   string
 }
 
 func (item pluginInputItem) host() string {
@@ -54,6 +65,60 @@ func (item pluginInputItem) host() string {
 		item.Hostname,
 		item.Name,
 	)
+}
+
+func (item pluginInputItem) toTarget() axisTarget {
+	return axisTarget{
+		Host:     item.host(),
+		Hostname: firstNonBlank(item.Hostname, item.Name),
+		UID:      firstNonBlank(item.UID, item.DeviceUID, item.DeviceID),
+		MAC:      strings.TrimSpace(item.MAC),
+		Serial:   strings.TrimSpace(item.Serial),
+	}
+}
+
+// matchesVendorCameraID reports whether vendorCameraID identifies this target
+// by serial, normalized MAC (AXIS serial numbers are the camera's MAC without
+// separators), host/IP, hostname, or device UID.
+func (t axisTarget) matchesVendorCameraID(vendorCameraID string) bool {
+	needle := strings.TrimSpace(vendorCameraID)
+	if needle == "" {
+		return false
+	}
+	for _, candidate := range []string{t.Serial, t.Host, stripHostPort(t.Host), t.Hostname, t.UID} {
+		if candidate != "" && strings.EqualFold(strings.TrimSpace(candidate), needle) {
+			return true
+		}
+	}
+	normNeedle := normalizeHexIdentifier(needle)
+	if normNeedle != "" {
+		for _, candidate := range []string{t.MAC, t.Serial} {
+			if normCandidate := normalizeHexIdentifier(candidate); normCandidate != "" && normCandidate == normNeedle {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeHexIdentifier(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		if ch == ':' || ch == '-' || ch == '.' || ch == ' ' {
+			continue
+		}
+		if ch >= 'a' && ch <= 'z' {
+			ch -= 'a' - 'A'
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
 }
 
 // defaultConfig returns the AXIS inventory plugin defaults. Timeout is left
@@ -120,21 +185,89 @@ func applyPluginInputs(raw []byte, cfg *Config) error {
 	return nil
 }
 
-// hostFromEnvelopeItems returns the first usable host among device items,
-// preferring the `devices` entity when the input names an entity.
-func hostFromEnvelopeItems(inputs []pluginInputGroup) string {
+// decodeTargets parses the host-provided config and returns all unique camera
+// targets in order. A single flat config yields one target; a plugin_inputs
+// envelope yields every resolvable device item in inputs[].items[] so one
+// plugin assignment manages an entire batch of AXIS cameras.
+func decodeTargets(raw []byte) (Config, []axisTarget, error) {
+	cfg := defaultConfig()
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		normalizeTimeout(&cfg)
+		return cfg, nil, nil
+	}
+
+	if looksLikePluginInputs(raw) {
+		var env pluginInputsEnvelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			normalizeTimeout(&cfg)
+			return cfg, nil, err
+		}
+		if len(env.Template) > 0 {
+			if err := json.Unmarshal(env.Template, &cfg); err != nil {
+				normalizeTimeout(&cfg)
+				return cfg, nil, err
+			}
+		}
+		normalizeTimeout(&cfg)
+		targets := targetsFromEnvelopeItems(env.Inputs)
+		if len(targets) > 0 {
+			cfg.Host = targets[0].Host
+			return cfg, targets, nil
+		}
+		cfg.Host = strings.TrimSpace(cfg.Host)
+		if cfg.Host != "" {
+			return cfg, []axisTarget{{Host: cfg.Host}}, nil
+		}
+		return cfg, nil, nil
+	}
+
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		normalizeTimeout(&cfg)
+		return cfg, nil, err
+	}
+	normalizeTimeout(&cfg)
+	cfg.Host = strings.TrimSpace(cfg.Host)
+	if cfg.Host == "" {
+		return cfg, nil, nil
+	}
+	return cfg, []axisTarget{{Host: cfg.Host}}, nil
+}
+
+// targetsFromEnvelopeItems returns all deduplicated device targets across
+// envelope input groups, preserving order and preferring the `devices` entity
+// when named.
+func targetsFromEnvelopeItems(inputs []pluginInputGroup) []axisTarget {
+	seen := make(map[string]struct{})
+	var targets []axisTarget
 	for _, group := range inputs {
 		entity := strings.TrimSpace(group.Entity)
 		if entity != "" && !strings.EqualFold(entity, "devices") {
 			continue
 		}
 		for _, item := range group.Items {
-			if host := item.host(); host != "" {
-				return host
+			target := item.toTarget()
+			if target.Host == "" {
+				continue
 			}
+			key := strings.ToLower(target.Host)
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			targets = append(targets, target)
 		}
 	}
-	return ""
+	return targets
+}
+
+// hostFromEnvelopeItems returns the first usable host among device items,
+// preferring the `devices` entity when the input names an entity.
+func hostFromEnvelopeItems(inputs []pluginInputGroup) string {
+	targets := targetsFromEnvelopeItems(inputs)
+	if len(targets) == 0 {
+		return ""
+	}
+	return targets[0].Host
 }
 
 // hostFromRelaySourceURL extracts the host from an injected relay source URL

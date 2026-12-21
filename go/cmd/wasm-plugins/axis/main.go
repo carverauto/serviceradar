@@ -72,8 +72,20 @@ type CameraStreamProfile struct {
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
 }
 
+type CameraResultSummary struct {
+	CameraHost      string `json:"camera_host"`
+	DeviceUID       string `json:"device_uid,omitempty"`
+	Model           string `json:"model,omitempty"`
+	Serial          string `json:"serial,omitempty"`
+	Status          string `json:"status"`
+	StreamCount     int    `json:"stream_count"`
+	EventCount      int    `json:"event_count,omitempty"`
+	CollectionError string `json:"collection_error,omitempty"`
+}
+
 type ResultDetails struct {
-	CameraHost        string                 `json:"camera_host"`
+	CameraHost        string                 `json:"camera_host,omitempty"`
+	Cameras           []CameraResultSummary  `json:"cameras,omitempty"`
 	DeviceInfo        map[string]string      `json:"device_info,omitempty"`
 	DiscoveredAPIs    map[string]any         `json:"discovered_apis,omitempty"`
 	Streams           []StreamInfo           `json:"streams,omitempty"`
@@ -81,7 +93,7 @@ type ResultDetails struct {
 	StreamAuthMode    string                 `json:"stream_auth_mode,omitempty"`
 	CredentialRefID   string                 `json:"credential_reference_id,omitempty"`
 	Health            map[string]float64     `json:"health,omitempty"`
-	Endpoints         []EndpointResult       `json:"endpoints"`
+	Endpoints         []EndpointResult       `json:"endpoints,omitempty"`
 	CollectionError   string                 `json:"collection_error,omitempty"`
 	Enrichment        map[string]any         `json:"device_enrichment,omitempty"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
@@ -135,9 +147,10 @@ func run_check() {
 		_ = json.Unmarshal([]byte(`{"host":"x"}`), &initCfg)
 
 		cfg := defaultConfig()
+		var targets []axisTarget
 		err := rawErr
 		if err == nil {
-			cfg, err = decodeConfig(raw)
+			cfg, targets, err = decodeTargets(raw)
 		}
 		if err != nil {
 			sdk.Log.Warn("failed to load config: " + err.Error())
@@ -150,118 +163,272 @@ func run_check() {
 			sdk.Log.Warn("unreadable " + sdk.CameraStreamAddressesConfigKey + "; omitting stream addresses")
 		}
 
-		cfg.Host = strings.TrimSpace(cfg.Host)
-		if cfg.Host == "" {
+		if len(targets) == 0 {
 			return sdk.Unknown("configuration error: host is required"), nil
 		}
 
-		client, err := newAxisHTTPClient(cfg, 10*time.Second)
-		if err != nil {
-			return sdk.Unknown("configuration error: " + err.Error()), nil
-		}
-		scheme, _ := cfg.NormalizedScheme()
-
 		ctx := context.Background()
-		details := ResultDetails{
-			CameraHost: cfg.Host,
-			Endpoints:  make([]EndpointResult, 0, 6),
-			StreamAuthMode: normalizeStreamAuthMode(
-				cfg.StreamAuthMode,
-				cfg.PasswordSecretRef,
-			),
-			CredentialRefID: strings.TrimSpace(cfg.PasswordSecretRef),
-			Metadata: map[string]interface{}{
-				"plugin":             "axis-camera",
-				"base_url":           client.BaseURL(),
-				"discover_streams":   cfg.DiscoverStreams,
-				"collect_events":     cfg.CollectEvents,
-				"auth_configured":    client.HasCredentials(),
-				"collection_timeout": client.Timeout().String(),
-			},
+		if len(targets) == 1 {
+			cfg.Host = targets[0].Host
+			return runSingleCameraCheck(ctx, cfg, omitAddresses)
 		}
-		resultEvents := make([]sdk.OCSFEvent, 0, 4)
+		return runMultiCameraCheck(ctx, cfg, targets, omitAddresses)
+	})
+}
 
-		basicInfo, basicRes := collectBasicDeviceInfo(ctx, client)
-		details.Endpoints = append(details.Endpoints, basicRes...)
-		if len(basicInfo) > 0 {
-			details.DeviceInfo = basicInfo
+func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.OCSFEvent, map[string]metricPoint, sdk.Status, error) {
+	client, err := newAxisHTTPClient(cfg, 10*time.Second)
+	if err != nil {
+		return ResultDetails{}, nil, nil, sdk.StatusUnknown, err
+	}
+	scheme, _ := cfg.NormalizedScheme()
+
+	details := ResultDetails{
+		CameraHost: cfg.Host,
+		Endpoints:  make([]EndpointResult, 0, 6),
+		StreamAuthMode: normalizeStreamAuthMode(
+			cfg.StreamAuthMode,
+			cfg.PasswordSecretRef,
+		),
+		CredentialRefID: strings.TrimSpace(cfg.PasswordSecretRef),
+		Metadata: map[string]interface{}{
+			"plugin":             "axis-camera",
+			"base_url":           client.BaseURL(),
+			"discover_streams":   cfg.DiscoverStreams,
+			"collect_events":     cfg.CollectEvents,
+			"auth_configured":    client.HasCredentials(),
+			"collection_timeout": client.Timeout().String(),
+			"camera_scheme":      scheme,
+		},
+	}
+	resultEvents := make([]sdk.OCSFEvent, 0, 4)
+
+	basicInfo, basicRes := collectBasicDeviceInfo(ctx, client)
+	details.Endpoints = append(details.Endpoints, basicRes...)
+	if len(basicInfo) > 0 {
+		details.DeviceInfo = basicInfo
+	}
+
+	apis, apiRes := collectAPIDiscovery(ctx, client)
+	details.Endpoints = append(details.Endpoints, apiRes...)
+	if len(apis) > 0 {
+		details.DiscoveredAPIs = apis
+	}
+
+	if cfg.DiscoverStreams {
+		streams, streamRes :=
+			collectStreamInfo(
+				ctx,
+				client,
+				axisRTSPHost(cfg),
+				details.StreamAuthMode,
+				details.CredentialRefID,
+			)
+		details.Endpoints = append(details.Endpoints, streamRes...)
+		details.Streams = streams
+	}
+	if cfg.CollectEvents {
+		wsPath := axisEventsWSPath(cfg.EventSources)
+		authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
+		events, eventRes :=
+			collectAxisEvents(
+				scheme,
+				axisHTTPBaseHost(cfg),
+				authHeader,
+				cfg.EventSources,
+				cfg.EventTopicFilters,
+				client.Timeout(),
+				cfg.InsecureSkipVerify,
+			)
+		details.Endpoints = append(details.Endpoints, eventRes)
+		resultEvents = append(resultEvents, events...)
+	}
+
+	if client.UsedDigestAuth() {
+		details.Metadata["auth_scheme"] = "digest"
+	}
+
+	details.Enrichment = buildEnrichment(details)
+	details.CameraDescriptors = buildCameraDescriptors(details)
+	healthMetrics := buildHealthMetrics(details, len(resultEvents))
+	details.Health = healthMetricSnapshot(healthMetrics)
+	status := deriveStatus(details, healthMetrics)
+	if status == sdk.StatusCritical {
+		details.CollectionError = firstCollectionError(details.Endpoints)
+		if details.CollectionError == "" {
+			details.CollectionError = axisDeviceInfoUnavailable
+		}
+	}
+
+	return details, resultEvents, healthMetrics, status, nil
+}
+
+func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (*sdk.Result, error) {
+	details, resultEvents, healthMetrics, status, err := collectSingleCamera(ctx, cfg)
+	if err != nil {
+		return sdk.Unknown("configuration error: " + err.Error()), nil
+	}
+	scheme, _ := cfg.NormalizedScheme()
+	summary := buildSummary(details)
+	if omitAddresses {
+		omitAxisStreamAddresses(&details)
+	}
+
+	detailsJSON, err := json.Marshal(details)
+	if err != nil {
+		return nil, fmt.Errorf("marshal details: %w", err)
+	}
+
+	result := sdk.NewResult().
+		WithStatus(status).
+		WithSummary(summary).
+		WithDetails(string(detailsJSON)).
+		WithLabel("camera_host", cfg.Host).
+		WithLabel("camera_scheme", scheme)
+
+	if model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName", "Brand"); model != "" {
+		result.WithLabel("camera_model", model)
+	}
+	emitAxisTelemetry(resultEvents, cfg.Host)
+	emitAxisMetricTelemetry(cfg.Host, healthMetrics)
+
+	return result, nil
+}
+
+func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarget, omitAddresses bool) (*sdk.Result, error) {
+	scheme, err := baseCfg.NormalizedScheme()
+	if err != nil {
+		return sdk.Unknown("configuration error: " + err.Error()), nil
+	}
+
+	fleetDetails := ResultDetails{
+		Cameras:           make([]CameraResultSummary, 0, len(targets)),
+		Streams:           make([]StreamInfo, 0, len(targets)),
+		CameraDescriptors: make([]CameraDescriptor, 0, len(targets)),
+		StreamAuthMode: normalizeStreamAuthMode(
+			baseCfg.StreamAuthMode,
+			baseCfg.PasswordSecretRef,
+		),
+		CredentialRefID: strings.TrimSpace(baseCfg.PasswordSecretRef),
+		Metadata: map[string]interface{}{
+			"plugin":           "axis-camera",
+			"multi_camera":     true,
+			"camera_count":     len(targets),
+			"discover_streams": baseCfg.DiscoverStreams,
+			"collect_events":   baseCfg.CollectEvents,
+			"auth_configured":  baseCfg.Username != "" || baseCfg.Password != "",
+		},
+	}
+
+	var okCount, warnCount, critCount, totalEvents int
+	var firstErr string
+
+	for _, target := range targets {
+		targetCfg := baseCfg
+		targetCfg.Host = target.Host
+
+		camDetails, camEvents, camMetrics, camStatus, camErr := collectSingleCamera(ctx, targetCfg)
+		if camErr != nil {
+			critCount++
+			errMsg := camErr.Error()
+			if firstErr == "" {
+				firstErr = target.Host + ": " + errMsg
+			}
+			fleetDetails.Cameras = append(fleetDetails.Cameras, CameraResultSummary{
+				CameraHost:      target.Host,
+				DeviceUID:       target.UID,
+				Status:          string(sdk.StatusCritical),
+				CollectionError: errMsg,
+			})
+			continue
 		}
 
-		apis, apiRes := collectAPIDiscovery(ctx, client)
-		details.Endpoints = append(details.Endpoints, apiRes...)
-		if len(apis) > 0 {
-			details.DiscoveredAPIs = apis
-		}
-
-		if cfg.DiscoverStreams {
-			streams, streamRes :=
-				collectStreamInfo(
-					ctx,
-					client,
-					axisRTSPHost(cfg),
-					details.StreamAuthMode,
-					details.CredentialRefID,
-				)
-			details.Endpoints = append(details.Endpoints, streamRes...)
-			details.Streams = streams
-		}
-		if cfg.CollectEvents {
-			wsPath := axisEventsWSPath(cfg.EventSources)
-			authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
-			events, eventRes :=
-				collectAxisEvents(
-					scheme,
-					axisHTTPBaseHost(cfg),
-					authHeader,
-					cfg.EventSources,
-					cfg.EventTopicFilters,
-					client.Timeout(),
-					cfg.InsecureSkipVerify,
-				)
-			details.Endpoints = append(details.Endpoints, eventRes)
-			resultEvents = append(resultEvents, events...)
-		}
-
-		if client.UsedDigestAuth() {
-			details.Metadata["auth_scheme"] = "digest"
-		}
-
-		details.Enrichment = buildEnrichment(details)
-		details.CameraDescriptors = buildCameraDescriptors(details)
-		healthMetrics := buildHealthMetrics(details, len(resultEvents))
-		details.Health = healthMetricSnapshot(healthMetrics)
-		status := deriveStatus(details, healthMetrics)
-		if status == sdk.StatusCritical {
-			details.CollectionError = firstCollectionError(details.Endpoints)
-			if details.CollectionError == "" {
-				details.CollectionError = axisDeviceInfoUnavailable
+		switch camStatus {
+		case sdk.StatusOK:
+			okCount++
+		case sdk.StatusWarning:
+			warnCount++
+		default:
+			critCount++
+			if firstErr == "" && camDetails.CollectionError != "" {
+				firstErr = target.Host + ": " + camDetails.CollectionError
 			}
 		}
-		summary := buildSummary(details)
-		if omitAddresses {
-			omitAxisStreamAddresses(&details)
+
+		totalEvents += len(camEvents)
+		if len(camDetails.CameraDescriptors) > 0 && (len(camDetails.DeviceInfo) > 0 || len(camDetails.Streams) > 0) {
+			fleetDetails.CameraDescriptors = append(fleetDetails.CameraDescriptors, camDetails.CameraDescriptors...)
+		}
+		if len(camDetails.Streams) > 0 {
+			fleetDetails.Streams = append(fleetDetails.Streams, camDetails.Streams...)
 		}
 
-		detailsJSON, err := json.Marshal(details)
-		if err != nil {
-			return nil, fmt.Errorf("marshal details: %w", err)
+		camSummary := CameraResultSummary{
+			CameraHost:      target.Host,
+			DeviceUID:       firstNonEmpty(camDetails.DeviceInfo, "S.Nbr", "SerialNumber", "Serial"),
+			Model:           firstNonEmpty(camDetails.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName"),
+			Serial:          firstNonEmpty(camDetails.DeviceInfo, "S.Nbr", "SerialNumber", "Serial"),
+			Status:          string(camStatus),
+			StreamCount:     len(camDetails.Streams),
+			EventCount:      len(camEvents),
+			CollectionError: camDetails.CollectionError,
 		}
-
-		result := sdk.NewResult().
-			WithStatus(status).
-			WithSummary(summary).
-			WithDetails(string(detailsJSON)).
-			WithLabel("camera_host", cfg.Host).
-			WithLabel("camera_scheme", scheme)
-
-		if model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName", "Brand"); model != "" {
-			result.WithLabel("camera_model", model)
+		if camSummary.DeviceUID == "" {
+			camSummary.DeviceUID = target.UID
 		}
-		emitAxisTelemetry(resultEvents, cfg.Host)
-		emitAxisMetricTelemetry(cfg.Host, healthMetrics)
+		fleetDetails.Cameras = append(fleetDetails.Cameras, camSummary)
 
-		return result, nil
-	})
+		emitAxisTelemetry(camEvents, target.Host)
+		emitAxisMetricTelemetry(target.Host, camMetrics)
+	}
+
+	fleetHealth := map[string]metricPoint{
+		"camera_total":          {Value: float64(len(targets)), Unit: "count"},
+		"camera_ok_total":       {Value: float64(okCount), Unit: "count"},
+		"camera_warning_total":  {Value: float64(warnCount), Unit: "count"},
+		"camera_critical_total": {Value: float64(critCount), Unit: "count"},
+		"camera_ok_ratio":       {Value: float64(okCount) / float64(len(targets)), Unit: "ratio"},
+		"stream_total":          {Value: float64(len(fleetDetails.Streams)), Unit: "count"},
+		"event_total":           {Value: float64(totalEvents), Unit: "count"},
+	}
+	fleetDetails.Health = healthMetricSnapshot(fleetHealth)
+
+	var fleetStatus sdk.Status
+	switch {
+	case okCount == len(targets):
+		fleetStatus = sdk.StatusOK
+	case okCount+warnCount == 0:
+		fleetStatus = sdk.StatusCritical
+		fleetDetails.CollectionError = firstErr
+	default:
+		fleetStatus = sdk.StatusWarning
+	}
+
+	summary := fmt.Sprintf(
+		"AXIS fleet: %d/%d cameras ok, %d streams",
+		okCount,
+		len(targets),
+		len(fleetDetails.Streams),
+	)
+	if fleetStatus == sdk.StatusCritical && fleetDetails.CollectionError != "" {
+		summary += " (" + fleetDetails.CollectionError + ")"
+	}
+
+	if omitAddresses {
+		omitAxisStreamAddresses(&fleetDetails)
+	}
+
+	detailsJSON, err := json.Marshal(fleetDetails)
+	if err != nil {
+		return nil, fmt.Errorf("marshal details: %w", err)
+	}
+
+	return sdk.NewResult().
+		WithStatus(fleetStatus).
+		WithSummary(summary).
+		WithDetails(string(detailsJSON)).
+		WithLabel("camera_scheme", scheme).
+		WithLabel("camera_count", strconv.Itoa(len(targets))), nil
 }
 
 //export stream_camera
