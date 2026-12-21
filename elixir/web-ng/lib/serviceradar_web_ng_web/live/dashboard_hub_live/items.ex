@@ -26,27 +26,15 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   def load(scope, %{filters: [_ | _] = filters, page: page}) do
     context = preference_context(scope)
     result = Catalog.search(scope, filters, page)
-    editable = editable(scope, result.folders.entries, result.authored.entries, result.packages.entries)
 
     {:ok,
      %{
        mode: :search,
-       search: result,
-       folders:
-         Enum.map(
-           result.folders.entries,
-           &folder_item(&1, editable, Map.get(result.paths, &1.parent_id, []))
-         ),
+       folders: Enum.map(result.folders.entries, &folder_item(&1, nil, Map.get(result.paths, &1.parent_id, []))),
        authored:
-         Enum.map(
-           result.authored.entries,
-           &authored_item(&1, context, editable: editable, path: Map.get(result.paths, &1.folder_id, []))
-         ),
+         Enum.map(result.authored.entries, &authored_item(&1, context, path: Map.get(result.paths, &1.folder_id, []))),
        packages:
-         Enum.map(
-           result.packages.entries,
-           &package_item(&1, context, editable: editable, path: Map.get(result.paths, &1.folder_id, []))
-         ),
+         Enum.map(result.packages.entries, &package_item(&1, context, path: Map.get(result.paths, &1.folder_id, []))),
        more?: result.more?
      }}
   end
@@ -168,25 +156,13 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   end
 
   defp default_item(scope, context) do
-    case context.default_target do
-      {:authored, id} ->
-        case Dashboards.get_authored_dashboard(scope, id, load: []) do
-          {:ok, dashboard} -> authored_item(dashboard, context)
-          _ -> fallback_default_item(scope, context)
-        end
+    personal = if context.default_target, do: target_item(scope, context, homepage(context.default_target))
 
-      {:package, slug} ->
-        case Dashboards.get_enabled_instance_by_slug(slug, scope: scope) do
-          {:ok, instance} -> package_item(instance, context)
-          _ -> fallback_default_item(scope, context)
-        end
-
-      nil ->
-        fallback_default_item(scope, context)
-    end
+    personal || configured_default_item(scope, context) ||
+      target_item(scope, context, homepage({:package, @system_default_slug}))
   end
 
-  defp fallback_default_item(scope, context) do
+  defp configured_default_item(scope, context) do
     configured =
       DashboardInstance
       |> Ash.Query.for_read(:enabled)
@@ -197,19 +173,31 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
 
     case read_list(scope, configured) do
       [instance] -> package_item(instance, context)
-      [] -> system_default_item(scope, context)
+      [] -> nil
     end
   end
 
-  defp system_default_item(scope, context) do
-    case Dashboards.get_enabled_instance_by_slug(@system_default_slug, scope: scope) do
-      {:ok, instance} -> package_item(instance, context)
-      _ -> nil
+  defp target_item(scope, context, homepage) do
+    case Homepage.load_target(homepage, scope: scope) do
+      {:ok, {:authored, dashboard}} -> authored_item(dashboard, context)
+      {:ok, {:package, instance}} -> package_item(with_package(scope, instance), context)
+      :error -> nil
     end
+  end
+
+  defp with_package(scope, instance) do
+    case Ash.load(instance, :dashboard_package, scope: scope) do
+      {:ok, loaded} -> loaded
+      {:error, _reason} -> instance
+    end
+  end
+
+  defp homepage({type, id}) do
+    %{"kind" => "dashboard", "target_type" => Atom.to_string(type), "target_id" => id}
   end
 
   defp system_default_missing?(scope) do
-    not match?({:ok, _}, Dashboards.get_enabled_instance_by_slug(@system_default_slug, scope: scope))
+    Homepage.load_target(homepage({:package, @system_default_slug}), scope: scope) == :error
   end
 
   defp read_list(scope, query) do

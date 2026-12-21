@@ -8,7 +8,6 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
   use ServiceRadarWebNG.AshTestHelpers
 
   alias ServiceRadar.Dashboards.DashboardAccessGrant
-  alias ServiceRadar.Dashboards.DashboardPanel
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadar.Identity.UserGroupMembership
@@ -16,8 +15,8 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
-  alias ServiceRadarWebNG.Dashboards.Catalog.Transfer
   alias ServiceRadarWebNG.Dashboards.PackageFixtures
+  alias ServiceRadarWebNG.Homepage
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -45,6 +44,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
       east: east,
       site: site,
       grant: grant,
+      group: group,
       tag: tag
     }
   end
@@ -132,59 +132,38 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
     assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
   end
 
-  test "a dashboard made private stops honouring its direct grants until it is shared again", ctx do
-    dashboard = authored_in!(ctx.owner_scope, ctx.site, "Direct wall #{ctx.tag}", :shared)
-    add_panel!(dashboard)
+  test "a direct group grant opens a private authored dashboard; a folder grant alone does not", ctx do
+    private = authored_in!(ctx.owner_scope, ctx.site, "Private direct #{ctx.tag}", :private)
+    homepage = %{"kind" => "dashboard", "target_type" => "authored", "target_id" => private.id}
+
+    assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, private.id)
+    assert Homepage.audience_gap?(ctx.owner_scope, homepage, ctx.group.id)
 
     DashboardAccessGrant
-    |> Ash.Changeset.for_create(:create, %{
-      dashboard_id: dashboard.id,
-      subject_user_id: ctx.member.id,
-      access: :edit,
-      granted_by_id: ctx.owner.id
-    })
-    |> Ash.create!(actor: system_actor())
+    |> Ash.Changeset.for_create(
+      :set_group_access,
+      %{dashboard_id: private.id, subject_group_id: ctx.group.id, granted_by_id: ctx.owner.id, access: :view},
+      actor: system_actor(),
+      context: %{dashboard_group_access_boundary_owned: true}
+    )
+    |> Ash.create!()
 
-    assert member_reach(ctx, dashboard) == %{read?: true, edit?: true, search?: true, export?: true}
-
-    {:ok, private} = Dashboards.update_authored_dashboard(ctx.owner_scope, dashboard, %{visibility: :private})
-    assert member_reach(ctx, private) == %{read?: false, edit?: false, search?: false, export?: false}
-    assert {:ok, _} = Dashboards.get_authored_dashboard(ctx.owner_scope, private.id)
-
-    {:ok, reshared} = Dashboards.update_authored_dashboard(ctx.owner_scope, private, %{visibility: :shared})
-    assert member_reach(ctx, reshared) == %{read?: true, edit?: true, search?: true, export?: true}
+    assert {:ok, %{visibility: :private}} = Dashboards.get_authored_dashboard(ctx.member_scope, private.id)
+    refute Homepage.audience_gap?(ctx.owner_scope, homepage, ctx.group.id)
   end
 
-  defp member_reach(ctx, dashboard) do
-    {:ok, %{"folders" => folders}} = Transfer.export(ctx.member_scope, ctx.west.id)
-    found = Catalog.search(ctx.member_scope, text: dashboard.title)
-    edited = Dashboards.update_authored_dashboard(ctx.member_scope, dashboard, %{description: "edited"})
+  test "a homepage reached through an inherited folder grant is no audience gap", ctx do
+    shared = authored_in!(ctx.owner_scope, ctx.site, "Homepage wall #{ctx.tag}", :shared)
+    other_group = group_with_member!(ctx.owner)
+    homepage = %{"kind" => "dashboard", "target_type" => "authored", "target_id" => shared.id}
 
-    %{
-      read?: match?({:ok, _}, Dashboards.get_authored_dashboard(ctx.member_scope, dashboard.id)),
-      edit?: match?({:ok, _}, edited),
-      search?: dashboard.id in Enum.map(found.authored.entries, & &1.id),
-      export?: dashboard.title in exported_titles(folders)
-    }
-  end
+    refute Homepage.audience_gap?(ctx.owner_scope, homepage, ctx.group.id)
+    assert Homepage.audience_gap?(ctx.owner_scope, homepage, other_group.id)
 
-  defp exported_titles(folders) do
-    Enum.flat_map(folders, fn folder ->
-      Enum.map(folder["dashboards"], & &1["title"]) ++ exported_titles(folder["folders"])
-    end)
-  end
-
-  defp add_panel!(dashboard) do
-    DashboardPanel
-    |> Ash.Changeset.for_create(:create, %{
-      dashboard_id: dashboard.id,
-      title: "Devices",
-      srql_query: "in:devices limit:10",
-      visual_type: :table,
-      layout: %{"x" => 0, "y" => 0, "w" => 12, "h" => 4},
-      position: 0
-    })
-    |> Ash.create!(actor: system_actor())
+    {:ok, hidden} = Folders.create(ctx.owner_scope, ctx.west.id, %{"name" => "Hidden", "visibility" => "private"})
+    below_private = authored_in!(ctx.owner_scope, hidden, "Below hidden #{ctx.tag}", :shared)
+    below_homepage = %{"kind" => "dashboard", "target_type" => "authored", "target_id" => below_private.id}
+    assert Homepage.audience_gap?(ctx.owner_scope, below_homepage, ctx.group.id)
   end
 
   defp authored_in!(scope, folder, title, visibility) do

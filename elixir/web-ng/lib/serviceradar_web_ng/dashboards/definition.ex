@@ -32,7 +32,8 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
       import time rather than at validation time.
     * A data binding's `*_field` entries must name a field the panel's own query
       actually selects, when the query projects its fields with `stats:`. A
-      binding naming something absent renders an empty panel with no error. A
+      binding naming something absent renders an empty panel with no error. An
+      empty or null entry names nothing and is not checked, as in the builder. A
       query without `stats:` returns the entity's own columns, which its text
       does not name, and entries that are not fields (`dataset`, `aggregate`,
       `empty_value`) are not checked, so a panel built in the workbench
@@ -243,12 +244,14 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_position(position, _where) when is_nil(position) or is_integer(position), do: :ok
-  defp validate_position(_position, where), do: {:error, "#{where}: position must be an integer"}
+  defp validate_position(position, _where) when is_nil(position) or (is_integer(position) and position >= 0), do: :ok
+  defp validate_position(_position, where), do: {:error, "#{where}: position must be a non-negative integer"}
 
   defp validate_binding(binding, query, where) when is_map(binding) do
     binding
-    |> Enum.filter(fn {key, _field} -> projects_fields?(query) and String.ends_with?(to_string(key), "_field") end)
+    |> Enum.filter(fn {key, field} ->
+      projects_fields?(query) and String.ends_with?(to_string(key), "_field") and is_binary(field) and field != ""
+    end)
     |> Enum.reject(fn {_key, field} -> selects_field?(query, field) end)
     |> case do
       [] ->

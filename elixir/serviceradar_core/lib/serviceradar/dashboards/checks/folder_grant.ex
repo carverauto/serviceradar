@@ -150,4 +150,38 @@ defmodule ServiceRadar.Dashboards.Checks.FolderGrant do
       _ -> false
     end
   end
+
+  @doc """
+  Whether a grant to `group_id` on `folder_id` or an ancestor reaches
+  `folder_id`. Like `dashboard_folders_granted_to/2`, the walk stops at a
+  private folder, so a grant above one reaches nothing below it.
+  """
+  @spec group_granted?(term(), term()) :: boolean()
+  def group_granted?(group_id, folder_id) do
+    with {:ok, group_uuid} <- Ecto.UUID.dump(to_string(group_id)),
+         {:ok, folder_uuid} <- Ecto.UUID.dump(to_string(folder_id)) do
+      sql = """
+      WITH RECURSIVE chain(id, parent_id) AS (
+        SELECT f.id, f.parent_id FROM platform.dashboard_folders f
+        WHERE f.id = $2 AND f.visibility <> 'private'
+        UNION ALL
+        SELECT p.id, p.parent_id FROM platform.dashboard_folders p
+        JOIN chain ON p.id = chain.parent_id
+        WHERE p.visibility <> 'private'
+      )
+      SELECT EXISTS (
+        SELECT 1 FROM platform.dashboard_folder_access_grants g
+        JOIN chain ON g.folder_id = chain.id
+        WHERE g.subject_type = 'group' AND g.subject_group_id = $1
+      )
+      """
+
+      case SQL.query(Repo, sql, [group_uuid, folder_uuid]) do
+        {:ok, %{rows: [[true]]}} -> true
+        _ -> false
+      end
+    else
+      _ -> false
+    end
+  end
 end

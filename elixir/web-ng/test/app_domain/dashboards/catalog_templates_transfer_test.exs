@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
   alias ServiceRadarWebNG.Dashboards.Catalog.Transfer
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
   require Ash.Query
 
@@ -133,6 +134,8 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
           {%{"name" => String.duplicate("n", 201)}, "folders[1]: name"},
           {%{"dashboards" => [Map.put(gate_wall(ctx.tag, "sfo"), "variables", "site")]}, "folders[1].dashboards[0]"},
           {%{"dashboards" => [put_in(gate_wall(ctx.tag, "sfo"), ["panels", Access.at(0), "position"], "first")]},
+           "folders[1].dashboards[0]"},
+          {%{"dashboards" => [put_in(gate_wall(ctx.tag, "sfo"), ["panels", Access.at(0), "position"], -1)]},
            "folders[1].dashboards[0]"}
         ] do
       document = catalog_document(ctx.tag)
@@ -145,7 +148,9 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   end
 
   test "panels built in the workbench survive export and import", ctx do
-    source = authored!(ctx.scope, "Workbench #{ctx.tag}", folder_id: ctx.t1.id)
+    source_query = workbench_source()
+    metadata = SourceQueries.upsert_source_metadata(%{}, source_query)
+    source = authored!(ctx.scope, "Workbench #{ctx.tag}", folder_id: ctx.t1.id, metadata: metadata)
 
     [
       {"Devices", "in:devices limit:10", :table, %{"dataset" => "panel_0a1b2c3d4e"}},
@@ -165,9 +170,20 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
       })
     end)
 
-    {:ok, document} = Transfer.export(ctx.scope, ctx.t1.id)
-    {:ok, target} = Folders.create(ctx.scope, nil, %{"name" => "Copy #{ctx.tag}"})
+    output = SourceQueries.panel_attrs_from_output(%{source | panels: []}, source_query, :bar, %{})
+    panel!(source, Map.merge(output, %{layout: %{"x" => 0, "y" => 12, "w" => 12, "h" => 4}, position: 3}))
 
+    {:ok, document} = Transfer.export(ctx.scope, ctx.t1.id)
+    [%{"dashboards" => [exported]}] = document["folders"]
+    assert [%{"srql_query" => _} = exported_source] = exported["metadata"]["source_queries"]
+    refute Map.has_key?(exported_source, "sample_rows")
+
+    document =
+      put_in(document, ["folders", Access.at(0), "dashboards", Access.at(0), "metadata", "source_queries"], [
+        Map.put(exported_source, "sample_rows", [%{"total" => 42}])
+      ])
+
+    {:ok, target} = Folders.create(ctx.scope, nil, %{"name" => "Copy #{ctx.tag}"})
     assert {:ok, %{dashboards_created: 1}} = Transfer.import(ctx.scope, target.id, Jason.encode!(document))
 
     copy =
@@ -178,7 +194,23 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
     {:ok, source} = Dashboards.get_authored_dashboard(ctx.scope, source.id, load: [:panels])
     assert panel_shapes(copy) == panel_shapes(source)
-    assert length(copy.panels) == 3
+    assert length(copy.panels) == 4
+    assert [copied_source] = copy.metadata["source_queries"]
+    assert copied_source["srql_query"] == source_query.srql_query
+    refute Map.has_key?(copied_source, "sample_rows")
+  end
+
+  defp workbench_source do
+    preview = %{
+      fields: [%{"name" => "total", "type" => "number"}],
+      rows: [%{"total" => 42}],
+      compatible_visuals: ["bar"]
+    }
+
+    SourceQueries.source_from_preview(
+      %{"name" => "Device total", "srql_query" => "in:devices stats:\"count() as total\""},
+      preview
+    )
   end
 
   defp panel_shapes(dashboard) do

@@ -3,7 +3,9 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
 
   alias ServiceRadarWebNG.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.DefinitionLoader
+  alias ServiceRadarWebNG.Dashboards.DefinitionSerializer
   alias ServiceRadarWebNG.Dashboards.SystemReports
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
   @moduletag :db_free
 
@@ -246,6 +248,29 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
       assert {:ok, %{panels: [%{data_binding: ^binding}]}} = Definition.validate(raw, "workbench.json")
     end
 
+    test "accepts what the workbench saves for a numeric-only stats query, whose label is unset" do
+      fields = [%{"name" => "total", "type" => "number"}]
+      preview = %{fields: fields, rows: [%{"total" => 42}], compatible_visuals: ["bar"]}
+      params = %{"name" => "Device total", "srql_query" => "in:devices stats:\"count() as total\""}
+      source = SourceQueries.source_from_preview(params, preview)
+      attrs = SourceQueries.panel_attrs_from_output(%{id: nil, panels: []}, source, :bar, %{})
+
+      raw =
+        %{slug: "bench", title: "Bench", description: nil, default_time_range: nil, variables: %{}}
+        |> Map.put(:metadata, SourceQueries.upsert_source_metadata(%{}, source))
+        |> Map.put(:panels, [attrs])
+        |> DefinitionSerializer.serialize()
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      assert %{"label_field" => nil, "value_field" => "total"} = attrs.data_binding
+      assert {:ok, %{panels: [%{data_binding: %{"value_field" => "total"}}]}} = Definition.validate(raw, "bench.json")
+
+      unknown = put_in(raw, ["panels", Access.at(0), "data_binding", "value_field"], "missing")
+      assert {:error, message} = Definition.validate(unknown, "bench.json")
+      assert message =~ "missing"
+    end
+
     test "a stats query keeps its field check but ignores entries that are not fields" do
       binding = %{"label_field" => "addr", "value_field" => "loss", "dataset" => "source"}
       assert {:ok, _} = Definition.validate(definition(%{"panels" => [panel(%{"data_binding" => binding})]}), "s.json")
@@ -261,7 +286,8 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
             {definition(%{"default_time_range" => %{}}), "default_time_range"},
             {definition(%{"panels" => [panel(%{"display_config" => "big"})]}), "display_config"},
             {definition(%{"panels" => [panel(%{"visual_config" => 1})]}), "visual_config"},
-            {definition(%{"panels" => [panel(%{"position" => "first"})]}), "position"}
+            {definition(%{"panels" => [panel(%{"position" => "first"})]}), "position"},
+            {definition(%{"panels" => [panel(%{"position" => -1})]}), "position"}
           ] do
         assert {:error, message} = Definition.validate(raw, "typed.json")
         assert message =~ field
