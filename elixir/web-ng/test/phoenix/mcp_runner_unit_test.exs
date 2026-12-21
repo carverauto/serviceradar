@@ -76,7 +76,7 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
     defp reader(_statement, _opts), do: {:ok, %{"results" => [], "pagination" => %{"next_cursor" => nil}}}
 
     defp ago(minutes) do
-      DateTime.utc_now() |> DateTime.add(-minutes * 60, :second) |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+      DateTime.utc_now() |> DateTime.shift(minute: -minutes) |> DateTime.truncate(:second) |> DateTime.to_iso8601()
     end
   end
 

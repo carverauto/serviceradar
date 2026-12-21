@@ -320,8 +320,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   """
   def resource_context_available?(%{"context" => "resource"}, _draft), do: true
 
-  def resource_context_available?(state, draft),
-    do: resource_context_supported?(state) and represents?(state, draft)
+  def resource_context_available?(state, draft), do: resource_context_supported?(state) and represents?(state, draft)
 
   defp literal_value?(%{"op" => op, "value" => value}) do
     op in Catalog.resource_filter_ops() and String.match?(value, ~r/^[A-Za-z0-9 _.\/@-]*$/) and
