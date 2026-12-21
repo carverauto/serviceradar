@@ -419,6 +419,39 @@ defmodule ServiceRadar.Plugins.PluginPackage do
     identity :unique_plugin_version, [:plugin_id, :version]
   end
 
+  @doc """
+  Returns the effective capabilities granted to a plugin package.
+
+  Uses `approved_capabilities` when non-empty, falling back to the package
+  manifest's declared `capabilities`.
+  """
+  @spec effective_capabilities(map(), map() | nil) :: [String.t()]
+  def effective_capabilities(package, manifest \\ nil)
+
+  def effective_capabilities(package, manifest) when is_map(package) do
+    approved =
+      case Map.get(package, :approved_capabilities) || Map.get(package, "approved_capabilities") do
+        list when is_list(list) -> list
+        _ -> []
+      end
+
+    case approved do
+      [_ | _] ->
+        approved
+
+      [] ->
+        manifest =
+          manifest || Map.get(package, :manifest) || Map.get(package, "manifest") || %{}
+
+        case Map.get(manifest, "capabilities") || Map.get(manifest, :capabilities) do
+          list when is_list(list) -> list
+          _ -> []
+        end
+    end
+  end
+
+  def effective_capabilities(_package, _manifest), do: []
+
   defp sync_producer_schedule_contracts(changeset, _context) do
     AfterAction.after_action_result(changeset, &ProducerScheduleCatalog.sync_package/1)
   end

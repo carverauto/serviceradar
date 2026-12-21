@@ -467,3 +467,195 @@ func TestAssignmentExternalizesOversizedInlineParamsForGetTargetPage(t *testing.
 	}
 	assert.Equal(t, totalTargets, seen)
 }
+
+func TestHostGetTargetPageFailsClosedOnMissingOrMismatchedExternalEnvelope(t *testing.T) {
+	t.Parallel()
+
+	compactParams, err := json.Marshal(map[string]any{
+		"schema":         pluginInputsSchemaV1,
+		"policy_id":      "policy-fleet-cam",
+		"policy_version": 1,
+		"agent_id":       "agent-site-01",
+		"generated_at":   "2026-12-21T16:00:00Z",
+		"inputs": []map[string]any{
+			{
+				"name":        "targets",
+				"entity":      "devices",
+				"query":       "in:devices vendor:AXIS",
+				"chunk_index": 0,
+				"chunk_total": 1,
+				"chunk_hash":  strings.Repeat("a", 64),
+				"delivery":    pluginTargetDeliveryPaginated,
+				"item_count":  2400,
+				"items":       []any{},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 8)
+	reqBytes, err := json.Marshal(pluginTargetPageRequest{Limit: 100})
+	require.NoError(t, err)
+
+	// 1) Compact params declare 2,400 paginated targets, but host_params_json is absent.
+	missingHost := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId: "assign-missing-host",
+		PluginId:     "axis-camera",
+		Capabilities: []string{"get_config", pluginCapabilityGetTargetPage},
+		ParamsJson:   compactParams,
+	}, logger.NewTestLogger())
+	require.Error(t, missingHost.targetPagesErr)
+
+	code, resp := callPluginHostTargetPageWithRespLen(t, newPluginExecution(nil, missingHost), mod, reqBytes, 64*1024)
+	assert.Equal(t, pluginErrInternal, code)
+	assert.Nil(t, resp)
+
+	// 2) Host envelope item count disagrees with compact params item_count.
+	mismatchedCountHost, err := json.Marshal(map[string]any{
+		"schema": pluginTargetPagesSchema,
+		"inputs": []map[string]any{
+			{
+				"name":       "targets",
+				"chunk_hash": strings.Repeat("a", 64),
+				"item_count": 3,
+				"items":      syntheticCameraTargetItems(3),
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	mismatchCount := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId:   "assign-mismatch-count",
+		PluginId:       "axis-camera",
+		Capabilities:   []string{"get_config", pluginCapabilityGetTargetPage},
+		ParamsJson:     compactParams,
+		HostParamsJson: mismatchedCountHost,
+	}, logger.NewTestLogger())
+	require.Error(t, mismatchCount.targetPagesErr)
+
+	code, resp = callPluginHostTargetPageWithRespLen(t, newPluginExecution(nil, mismatchCount), mod, reqBytes, 64*1024)
+	assert.Equal(t, pluginErrInternal, code)
+	assert.Nil(t, resp)
+
+	// 3) Host envelope input name disagrees with compact params input name.
+	mismatchedNameHost, err := json.Marshal(map[string]any{
+		"schema": pluginTargetPagesSchema,
+		"inputs": []map[string]any{
+			{
+				"name":       "wrong_name",
+				"chunk_hash": strings.Repeat("a", 64),
+				"items":      syntheticCameraTargetItems(2400),
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	mismatchName := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId:   "assign-mismatch-name",
+		PluginId:       "axis-camera",
+		Capabilities:   []string{"get_config", pluginCapabilityGetTargetPage},
+		ParamsJson:     compactParams,
+		HostParamsJson: mismatchedNameHost,
+	}, logger.NewTestLogger())
+	require.Error(t, mismatchName.targetPagesErr)
+
+	code, resp = callPluginHostTargetPageWithRespLen(t, newPluginExecution(nil, mismatchName), mod, reqBytes, 64*1024)
+	assert.Equal(t, pluginErrInternal, code)
+	assert.Nil(t, resp)
+}
+
+func TestHostGetTargetPageShrinksPageToFitBufferWithoutStalling(t *testing.T) {
+	t.Parallel()
+
+	const totalTargets = 12
+	payloadPad := strings.Repeat("p", 8000)
+	items := make([]map[string]any, 0, totalTargets)
+	for i := range totalTargets {
+		items = append(items, map[string]any{
+			"uid":     fmt.Sprintf("sr:device:large-%02d", i+1),
+			"ip":      fmt.Sprintf("198.51.100.%d", i+1),
+			"padding": payloadPad,
+		})
+	}
+
+	hostParamsJSON, err := json.Marshal(map[string]any{
+		"schema": pluginTargetPagesSchema,
+		"inputs": []map[string]any{
+			{"name": "targets", "item_count": totalTargets, "items": items},
+		},
+	})
+	require.NoError(t, err)
+
+	assignment := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId:   "assign-shrink",
+		PluginId:       "axis-camera",
+		Capabilities:   []string{pluginCapabilityGetTargetPage},
+		HostParamsJson: hostParamsJSON,
+	}, logger.NewTestLogger())
+
+	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 8)
+	exec := newPluginExecution(nil, assignment)
+
+	// Ask for limit=500 into a 24 KiB buffer: each item is ~8 KiB so the host
+	// packs ~2 items per call and advances next_cursor until all 12 are read.
+	var seen []string
+	cursor := ""
+	pages := 0
+	for {
+		reqBytes, marshalErr := json.Marshal(pluginTargetPageRequest{Cursor: cursor, Limit: 500})
+		require.NoError(t, marshalErr)
+
+		n, page := callPluginHostTargetPageWithRespLen(t, exec, mod, reqBytes, 24*1024)
+		require.Positive(t, n)
+		require.NotEmpty(t, page.Items)
+		assert.Less(t, len(page.Items), totalTargets)
+		pages++
+		for _, raw := range page.Items {
+			var decoded map[string]any
+			require.NoError(t, json.Unmarshal(raw, &decoded))
+			seen = append(seen, decoded["uid"].(string))
+		}
+		if !page.HasMore {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	assert.Greater(t, pages, 1)
+	assert.Len(t, seen, totalTargets)
+}
+
+func TestPrepareTargetPagesRequiresExactSchemaAndCapability(t *testing.T) {
+	t.Parallel()
+
+	// Unrelated plugin config carrying an "inputs" key must not be parsed or rewritten.
+	unrelatedParams := []byte(`{"schema":"custom.plugin.v1","inputs":[{"name":"targets","delivery":"paginated","items":[{"uid":"sr:device:1"}]}]}`)
+
+	unrelated := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId: "assign-unrelated",
+		PluginId:     "custom-plugin",
+		Capabilities: []string{"get_config", pluginCapabilityGetTargetPage},
+		ParamsJson:   unrelatedParams,
+	}, logger.NewTestLogger())
+	assert.Nil(t, unrelated.targetPages)
+	assert.NoError(t, unrelated.targetPagesErr)
+	assert.Equal(t, unrelatedParams, unrelated.ParamsJSON)
+
+	// Legacy assignment without get_target_page short-circuits prepareTargetPages completely.
+	legacyInline, err := json.Marshal(map[string]any{
+		"schema": pluginInputsSchemaV1,
+		"inputs": []map[string]any{
+			{"name": "targets", "items": syntheticCameraTargetItems(5)},
+		},
+	})
+	require.NoError(t, err)
+
+	legacy := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId: "assign-legacy",
+		PluginId:     "axis-camera",
+		Capabilities: []string{"get_config", "submit_result"},
+		ParamsJson:   legacyInline,
+	}, logger.NewTestLogger())
+	assert.Nil(t, legacy.targetPages)
+	assert.NoError(t, legacy.targetPagesErr)
+	assert.Equal(t, legacyInline, legacy.ParamsJSON)
+}

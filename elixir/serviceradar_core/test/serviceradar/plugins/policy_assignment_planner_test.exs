@@ -1,8 +1,33 @@
 defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Plugins.PluginInputs
+  alias ServiceRadar.Plugins.PluginTargetPolicy
+  alias ServiceRadar.Plugins.PluginTargetPolicyOps
   alias ServiceRadar.Plugins.PolicyAssignmentPlanner
+
+  defmodule FakeResolver do
+    @moduledoc false
+    def resolve(_defs, opts), do: {:ok, Keyword.fetch!(opts, :resolved_inputs)}
+  end
+
+  defmodule CapturingPlanner do
+    @moduledoc false
+    def plan(policy, resolved_inputs, opts) do
+      send(opts[:test_pid], {:planned, policy, opts})
+      PolicyAssignmentPlanner.plan(policy, resolved_inputs, opts)
+    end
+  end
+
+  defmodule MemoryStore do
+    @moduledoc false
+    def list_policy_assignments(_policy_id, _actor, _opts), do: {:ok, []}
+    def create_assignment(spec, _actor), do: {:ok, spec}
+    def update_assignment(_existing, spec, _actor), do: {:ok, spec}
+    def disable_assignment(existing, _actor), do: {:ok, existing}
+    def list_enabled_assignments(_p, _a, _pkg, _actor), do: {:ok, []}
+  end
 
   test "plan generates deterministic per-agent assignment specs" do
     policy = %{
@@ -343,7 +368,10 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
              PolicyAssignmentPlanner.plan(policy, resolved_inputs,
                generated_at: "2026-12-21T16:00:00Z",
                target_agent_uid: "agent-site-1",
-               paginated_targets: true
+               plugin_package: %{
+                 id: "pkg-axis",
+                 approved_capabilities: ["get_config", "get_target_page", "submit_result"]
+               }
              )
 
     assert summary.generated_assignments == 1
@@ -508,5 +536,140 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
     assert displaced_between_existing == 0
     moved_to_new = Enum.count(owners_4, fn {_uid, agent} -> agent == "agent-4" end)
     assert moved_to_new > 80 and moved_to_new < 250
+  end
+
+  test "affinity sharding supports Agent structs and ignores generic subnets/cidrs metadata" do
+    policy = %{
+      policy_id: "policy-struct-agents",
+      policy_version: 1,
+      plugin_package_id: "pkg-axis"
+    }
+
+    eligible_agents = [
+      struct(Agent,
+        uid: "agent-generic-cidr",
+        metadata: %{
+          "site" => "site-other",
+          "subnets" => ["192.0.2.0/24"],
+          "cidrs" => ["192.0.2.0/24"]
+        }
+      ),
+      struct(Agent,
+        uid: "agent-site-owner",
+        metadata: %{"site" => "site-west", "zone" => "zone-a"}
+      ),
+      struct(Agent,
+        uid: "agent-rec-subnet",
+        metadata: %{"site" => "site-other", "recording_subnets" => ["198.51.100.0/24"]}
+      )
+    ]
+
+    rows = [
+      # Generic "subnets"/"cidrs" on agent-generic-cidr must NOT override site-west affinity.
+      %{
+        "uid" => "sr:device:cam-site",
+        "ip" => "192.0.2.10",
+        "site" => "site-west",
+        "zone" => "zone-a"
+      },
+      # Explicit "recording_subnets" on agent-rec-subnet overrides site-west affinity.
+      %{
+        "uid" => "sr:device:cam-rec",
+        "ip" => "198.51.100.10",
+        "site" => "site-west",
+        "zone" => "zone-a"
+      }
+    ]
+
+    inputs = [%{name: "targets", entity: "devices", query: "in:devices", rows: rows}]
+
+    assert {:ok, %{assignments: assignments}} =
+             PolicyAssignmentPlanner.plan(policy, inputs,
+               eligible_agents: eligible_agents,
+               paginated_targets: true,
+               generated_at: "2026-12-21T16:00:00Z"
+             )
+
+    owner_by_uid =
+      for assignment <- assignments,
+          %{"items" => items} <- assignment.params["inputs"],
+          item <- items,
+          into: %{} do
+        {item["uid"], assignment.agent_uid}
+      end
+
+    assert owner_by_uid["sr:device:cam-site"] == "agent-site-owner"
+    assert owner_by_uid["sr:device:cam-rec"] == "agent-rec-subnet"
+  end
+
+  test "PluginTargetPolicyOps derives paginated targets and chunk size from package capabilities" do
+    rows =
+      Enum.map(1..600, fn idx ->
+        %{
+          "uid" => "sr:device:cam-#{String.pad_leading(to_string(idx), 4, "0")}",
+          "agent_uid" => "agent-site-1",
+          "ip" => "192.0.2.#{rem(idx - 1, 250) + 1}"
+        }
+      end)
+
+    resolved_inputs = [
+      %{name: "targets", entity: "devices", query: "in:devices vendor:AXIS", rows: rows}
+    ]
+
+    policy =
+      struct(PluginTargetPolicy,
+        id: "policy-target-1",
+        plugin_package_id: "pkg-axis-1",
+        input_definitions: [
+          %{name: "targets", entity: "devices", query: "in:devices vendor:AXIS"}
+        ],
+        params_template: %{},
+        enabled: true,
+        interval_seconds: 60,
+        timeout_seconds: 10,
+        chunk_size: 100
+      )
+
+    base_opts = [
+      resolver: FakeResolver,
+      planner: CapturingPlanner,
+      store: MemoryStore,
+      partition_resolver: fn _agent_uid -> {:ok, "site-west"} end,
+      resolved_inputs: resolved_inputs,
+      generated_at: "2026-12-21T16:00:00Z",
+      test_pid: self()
+    ]
+
+    # Package granting get_target_page automatically enables pagination and collapses 600 targets to 1 assignment.
+    paginated_pkg = %{
+      id: "pkg-axis-1",
+      approved_capabilities: ["get_config", "get_target_page", "submit_result"]
+    }
+
+    assert {:ok, %{desired_assignments: 1}} =
+             PluginTargetPolicyOps.reconcile_policy(
+               policy,
+               Keyword.put(base_opts, :plugin_package, paginated_pkg)
+             )
+
+    assert_receive {:planned, _policy, paginated_opts}
+    assert paginated_opts[:paginated_targets] == true
+    assert paginated_opts[:chunk_size] == PluginInputs.paginated_default_chunk_size()
+
+    # Legacy package without get_target_page preserves legacy chunk_size (100) -> 6 assignments.
+    legacy_pkg = %{
+      id: "pkg-axis-1",
+      approved_capabilities: ["get_config", "submit_result"]
+    }
+
+    assert {:ok, %{desired_assignments: 6}} =
+             PluginTargetPolicyOps.reconcile_policy(
+               policy,
+               Keyword.put(base_opts, :plugin_package, legacy_pkg)
+             )
+
+    assert_receive {:planned, _policy, legacy_opts}
+    assert legacy_opts[:paginated_targets] == false
+    assert legacy_opts[:chunk_size] == 100
   end
 end

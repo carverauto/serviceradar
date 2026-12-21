@@ -92,6 +92,7 @@ defmodule ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker do
   @spec reconcile_agents([map()], keyword()) :: map()
   def reconcile_agents(agents, opts \\ []) when is_list(agents) do
     materializer = Keyword.get(opts, :materializer, PluginAssignmentMaterializer)
+    reconcile_opts = Keyword.put_new(opts, :connected_agents, agents)
 
     Enum.reduce(agents, empty_summary(), fn agent, acc ->
       case agent_uid(agent) do
@@ -99,7 +100,7 @@ defmodule ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker do
           %{acc | skipped_agents: acc.skipped_agents + 1}
 
         uid ->
-          case materializer.reconcile_all_for_agent(uid, opts) do
+          case materializer.reconcile_all_for_agent(uid, reconcile_opts) do
             {:ok, summary} ->
               acc
               |> Map.update!(:agents, &(&1 + 1))

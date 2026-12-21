@@ -251,4 +251,105 @@ defmodule ServiceRadar.Plugins.PluginInputsTest do
 
     assert {:error, _errors} = PluginInputs.validate(oversized_legacy)
   end
+
+  test "paginated validation rejects mixed-mode payloads, explicit inline delivery, and mismatched item_count" do
+    base = %{
+      "schema" => PluginInputs.schema_id(),
+      "policy_id" => "policy-1",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-21T16:00:00Z"
+    }
+
+    paginated_input = %{
+      "name" => "targets",
+      "entity" => "devices",
+      "query" => "in:devices",
+      "chunk_index" => 0,
+      "chunk_total" => 1,
+      "chunk_hash" => String.duplicate("a", 64),
+      "delivery" => "paginated",
+      "item_count" => 1,
+      "items" => [%{"uid" => "sr:device:1", "ip" => "192.0.2.1"}]
+    }
+
+    inline_input = %{
+      "name" => "other",
+      "entity" => "devices",
+      "query" => "in:devices",
+      "chunk_index" => 0,
+      "chunk_total" => 1,
+      "chunk_hash" => String.duplicate("b", 64),
+      "items" => [%{"uid" => "sr:device:2", "ip" => "192.0.2.2"}]
+    }
+
+    # Mixed-mode payload cannot use one paginated block to relax inline limits.
+    mixed = Map.put(base, "inputs", [paginated_input, inline_input])
+    refute PluginInputs.paginated_payload?(mixed)
+    assert {:error, _errors} = PluginInputs.validate(mixed)
+
+    # Explicit "delivery" => "inline" is not accepted.
+    explicit_inline =
+      Map.put(base, "inputs", [Map.put(inline_input, "delivery", "inline")])
+
+    assert {:error, _errors} = PluginInputs.validate(explicit_inline)
+
+    # Mismatched item_count against non-empty items is rejected.
+    mismatched_count =
+      Map.put(base, "inputs", [Map.put(paginated_input, "item_count", 5)])
+
+    assert {:error, errors} = PluginInputs.validate(mismatched_count)
+    assert Enum.any?(errors, &(&1 =~ "item_count"))
+  end
+
+  test "paginated mode enforces the 2 MiB Wasm limit on compact config and single target items" do
+    input = %{
+      "name" => "targets",
+      "entity" => "devices",
+      "query" => "in:devices"
+    }
+
+    # A 3 MiB template exceeds Wasm get_config bounds even after externalizing targets.
+    oversized_template_base = %{
+      "policy_id" => "policy-big-template",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-21T16:00:00Z",
+      "template" => %{"blob" => String.duplicate("t", 2_200_000)}
+    }
+
+    assert {:error, template_errors} =
+             PluginInputs.chunk_single_input_payloads(
+               oversized_template_base,
+               input,
+               [%{"uid" => "sr:device:1", "ip" => "192.0.2.1"}],
+               paginated_targets: true
+             )
+
+    assert Enum.any?(template_errors, &(&1 =~ "Wasm payload limit"))
+
+    # A single >2 MiB target cannot be fetched even with limit=1 and must be rejected.
+    normal_base = %{
+      "policy_id" => "policy-big-item",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-21T16:00:00Z"
+    }
+
+    oversized_item = %{
+      "uid" => "sr:device:huge",
+      "ip" => "198.51.100.1",
+      "blob" => String.duplicate("x", 2_200_000)
+    }
+
+    assert {:error, item_errors} =
+             PluginInputs.chunk_single_input_payloads(
+               normal_base,
+               input,
+               [oversized_item],
+               paginated_targets: true
+             )
+
+    assert Enum.any?(item_errors, &(&1 =~ "Wasm page payload limit"))
+  end
 end

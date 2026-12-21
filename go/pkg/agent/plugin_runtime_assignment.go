@@ -84,8 +84,10 @@ type pluginAssignment struct {
 
 	// targetPages holds externalized or inline policy target items outside
 	// Wasm linear memory so plugins with get_target_page stream one bounded
-	// page at a time.
+	// page at a time. targetPagesErr preserves any preparation failure so
+	// get_target_page fails closed instead of serving an empty feed.
 	targetPages            *pluginTargetPageStore
+	targetPagesErr         error
 	targetPagesFingerprint string
 
 	downloadMu sync.RWMutex

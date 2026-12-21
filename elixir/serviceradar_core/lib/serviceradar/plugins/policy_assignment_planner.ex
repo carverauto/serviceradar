@@ -18,6 +18,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.PluginInputPayloadBuilder
   alias ServiceRadar.Plugins.PluginInputs
+  alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.ValueUtils
 
   @type policy_config :: %{
@@ -74,7 +75,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
 
   defp build_assignments(policy, grouped, opts) do
     generated_at = Keyword.get(opts, :generated_at, DateTime.to_iso8601(DateTime.utc_now()))
-    paginated_targets? = Keyword.get(opts, :paginated_targets, false) == true
+    paginated_targets? = paginated_targets_enabled?(policy, opts)
 
     default_chunk_size =
       if paginated_targets?, do: PluginInputs.paginated_default_chunk_size(), else: 100
@@ -129,6 +130,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
          policy_id: policy_id,
          policy_version: policy_version,
          plugin_package_id: plugin_package_id,
+         plugin_package: ValueUtils.raw_value(policy, [:plugin_package, "plugin_package"]),
          params_template:
            ValueUtils.map_value(policy, [:params_template, "params_template"]) || %{},
          enabled: ValueUtils.bool_value(policy, [:enabled, "enabled"], true),
@@ -136,6 +138,20 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
            ValueUtils.int_value(policy, [:interval_seconds, "interval_seconds"], 60),
          timeout_seconds: ValueUtils.int_value(policy, [:timeout_seconds, "timeout_seconds"], 10)
        }}
+    end
+  end
+
+  defp paginated_targets_enabled?(policy, opts) do
+    case Keyword.fetch(opts, :paginated_targets) do
+      {:ok, value} ->
+        value == true
+
+      :error ->
+        package = Keyword.get(opts, :plugin_package) || Map.get(policy, :plugin_package)
+
+        PluginInputs.paginated_targets_capability() in PluginPackage.effective_capabilities(
+          package
+        )
     end
   end
 
@@ -417,24 +433,28 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
   end
 
   defp normalize_eligible_agent(agent) when is_map(agent) do
-    agent = MapUtils.stringify_keys(agent)
-    metadata = Map.get(agent, "metadata") || %{}
+    agent_map =
+      if is_struct(agent) do
+        agent |> Map.from_struct() |> MapUtils.stringify_keys()
+      else
+        MapUtils.stringify_keys(agent)
+      end
+
+    metadata = MapUtils.stringify_keys_or_empty(Map.get(agent_map, "metadata"))
 
     uid =
-      ValueUtils.string_value(agent, ["uid", "agent_uid", "agent_id"]) ||
+      ValueUtils.string_value(agent_map, ["uid", "agent_uid", "agent_id"]) ||
         ValueUtils.string_value(metadata, ["uid", "agent_uid", "agent_id"])
 
     if is_binary(uid) and uid != "" do
       %{
         uid: uid,
-        sites: collect_affinity_tags(agent, metadata, ["site", "sites", "region", "regions"]),
-        zones: collect_affinity_tags(agent, metadata, ["zone", "zones"]),
+        sites: collect_affinity_tags(agent_map, metadata, ["site", "sites", "region", "regions"]),
+        zones: collect_affinity_tags(agent_map, metadata, ["zone", "zones"]),
         recording_subnets:
-          collect_cidrs(agent, metadata, [
+          collect_cidrs(agent_map, metadata, [
             "recording_subnets",
-            "recording_cidrs",
-            "subnets",
-            "cidrs"
+            "recording_cidrs"
           ])
       }
     end

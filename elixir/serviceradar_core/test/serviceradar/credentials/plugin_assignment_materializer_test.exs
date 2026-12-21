@@ -284,18 +284,48 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
     assert opts[:target_agent_uid] == "agent-a"
   end
 
-  test "a partition-scoped rule with eligible_agents shards via restrict_agent_uid instead of duplicating all targets" do
+  test "a partition-scoped rule derives its sharding pool from connected_agents in that partition" do
     rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
 
-    eligible_agents = [
-      %{uid: "agent-a", site: "site-west", recording_subnets: ["192.0.2.0/24"]},
-      %{uid: "agent-b", site: "site-west", recording_subnets: ["198.51.100.0/24"]}
+    connected_agents = [
+      %{
+        uid: "agent-a",
+        partition_id: "site-west",
+        metadata: %{"recording_subnets" => ["192.0.2.0/24"]}
+      },
+      %{
+        uid: "agent-b",
+        partition_id: "site-west",
+        metadata: %{"recording_subnets" => ["198.51.100.0/24"]}
+      },
+      %{
+        uid: "agent-other-partition",
+        partition_id: "site-east",
+        metadata: %{"recording_subnets" => ["203.0.113.0/24"]}
+      }
     ]
 
-    assert {:ok, _summary} = materialize([rule], eligible_agents: eligible_agents)
+    assert {:ok, _summary} = materialize([rule], connected_agents: connected_agents)
 
     assert_receive {:reconcile, _policy, _input_defs, opts}
-    assert opts[:eligible_agents] == eligible_agents
+    assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-b"]
+    assert opts[:restrict_agent_uid] == "agent-a"
+    refute Keyword.has_key?(opts, :target_agent_uid)
+  end
+
+  test "a gateway-scoped rule derives its sharding pool from Agent structs matching gateway_id" do
+    rule = credential_rule(%{scope_type: :gateway, scope_value: "gw-1"})
+
+    connected_agents = [
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-a", gateway_id: "gw-1"),
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-b", gateway_id: "gw-1"),
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-c", gateway_id: "gw-2")
+    ]
+
+    assert {:ok, _summary} = materialize([rule], connected_agents: connected_agents)
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-b"]
     assert opts[:restrict_agent_uid] == "agent-a"
     refute Keyword.has_key?(opts, :target_agent_uid)
   end

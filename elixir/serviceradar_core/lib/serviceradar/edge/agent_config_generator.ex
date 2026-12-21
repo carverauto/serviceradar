@@ -2763,13 +2763,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   end
 
   defp effective_capabilities(%PluginPackage{} = package, manifest) do
-    approved = package.approved_capabilities || []
-
-    if approved == [] do
-      Map.get(manifest, "capabilities") || Map.get(manifest, :capabilities) || []
-    else
-      approved
-    end
+    PluginPackage.effective_capabilities(package, manifest)
   end
 
   @doc """

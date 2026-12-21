@@ -38,6 +38,7 @@ import (
 //   -5  : internal host serialization error
 
 const (
+	pluginInputsSchemaV1   = "serviceradar.plugin_inputs.v1"
 	defaultTargetPageLimit = 100
 	maxTargetPageLimit     = 500
 )
@@ -208,6 +209,9 @@ func extractInlineTargetItems(configJSON []byte, inputName string) ([]map[string
 	var env inlinePluginInputsEnvelope
 	if err := json.Unmarshal(configJSON, &env); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(env.Schema) != pluginInputsSchemaV1 {
+		return nil, nil
 	}
 
 	filterName := strings.TrimSpace(inputName)

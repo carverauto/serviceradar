@@ -4,10 +4,14 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Plugins.PluginInputs
+  alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.PluginTargetPolicy
   alias ServiceRadar.Plugins.PolicyAssignmentPlanner
   alias ServiceRadar.Plugins.PolicyAssignmentReconciler
   alias ServiceRadar.Plugins.SRQLInputResolver
+
+  require Ash.Query
 
   @policy_recovery_executor SystemActor.system(:plugin_policy_assignment_recovery_executor)
 
@@ -16,9 +20,10 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
     actor = Keyword.get(opts, :actor, SystemActor.system(:plugin_target_policy_preview))
 
     with {:ok, %PluginTargetPolicy{} = policy} <- PluginTargetPolicy.get_by_id(id, actor: actor),
+         planning_opts = policy_planning_opts(policy, opts, actor),
          {:ok, resolved_inputs} <- SRQLInputResolver.resolve(policy.input_definitions, opts),
          {:ok, %{assignments: assignments, summary: summary}} <-
-           PolicyAssignmentPlanner.plan(policy_to_plan(policy), resolved_inputs, opts) do
+           PolicyAssignmentPlanner.plan(policy_to_plan(policy), resolved_inputs, planning_opts) do
       sample_limit = Keyword.get(opts, :sample_limit, 10)
       sample = Enum.take(assignments, sample_limit)
       per_agent_counts = per_agent_counts(assignments)
@@ -46,10 +51,13 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
 
   @spec reconcile_policy(PluginTargetPolicy.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def reconcile_policy(%PluginTargetPolicy{} = policy, opts \\ []) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:plugin_target_policy_reconciler))
+    planning_opts = policy_planning_opts(policy, opts, actor)
+
     PolicyAssignmentReconciler.reconcile(
       policy_to_plan(policy),
       policy.input_definitions || [],
-      Keyword.put(opts, :chunk_size, policy.chunk_size)
+      planning_opts
     )
   end
 
@@ -112,6 +120,68 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
     policy
     |> Ash.Changeset.for_update(:update, attrs)
     |> Ash.update(actor: actor)
+  end
+
+  defp policy_planning_opts(policy, opts, actor) do
+    package = resolve_policy_package(policy, opts, actor)
+
+    paginated_targets? =
+      case Keyword.fetch(opts, :paginated_targets) do
+        {:ok, value} ->
+          value == true
+
+        :error ->
+          PluginInputs.paginated_targets_capability() in PluginPackage.effective_capabilities(
+            package
+          )
+      end
+
+    chunk_size =
+      cond do
+        is_integer(Keyword.get(opts, :chunk_size)) and Keyword.get(opts, :chunk_size) > 0 ->
+          Keyword.get(opts, :chunk_size)
+
+        paginated_targets? ->
+          PluginInputs.paginated_default_chunk_size()
+
+        true ->
+          policy.chunk_size
+      end
+
+    opts
+    |> Keyword.put(:paginated_targets, paginated_targets?)
+    |> Keyword.put(:chunk_size, chunk_size)
+  end
+
+  defp resolve_policy_package(policy, opts, actor) do
+    case Keyword.fetch(opts, :plugin_package) do
+      {:ok, package} ->
+        package
+
+      :error ->
+        case Map.get(policy, :plugin_package) do
+          %PluginPackage{} = package -> package
+          package when is_map(package) and not is_struct(package) -> package
+          _ -> load_policy_package(policy.plugin_package_id, actor)
+        end
+    end
+  end
+
+  defp load_policy_package(nil, _actor), do: nil
+
+  defp load_policy_package(package_id, actor) do
+    PluginPackage
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id == ^package_id)
+    |> Ash.read_one(actor: actor)
+    |> case do
+      {:ok, %PluginPackage{} = package} -> package
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  catch
+    :exit, _ -> nil
   end
 
   defp policy_to_plan(policy) do

@@ -138,3 +138,39 @@ func TestTargetsEachPageRejectsStalledCursor(t *testing.T) {
 		t.Fatalf("got err=%v, want ErrTargetPageInvalidCursor", err)
 	}
 }
+
+func TestTargetsEachPageInlineFallbackRequiresPluginInputsV1Schema(t *testing.T) {
+	t.Parallel()
+
+	unrelatedJSON, err := json.Marshal(map[string]any{
+		"schema": "custom.other.v1",
+		"inputs": []map[string]any{
+			{
+				"name":  "targets",
+				"items": []map[string]any{{"uid": "sr:device:1", "ip": "192.0.2.1"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal unrelated config: %v", err)
+	}
+
+	client := NewTargetPageClient(func(TargetPageRequest) (TargetPage, error) {
+		return TargetPage{}, ErrTargetPageUnsupported
+	})
+
+	var got int
+	err = client.EachPage(TargetPageOptions{
+		Limit:              10,
+		FallbackConfigJSON: unrelatedJSON,
+	}, func(page TargetPage) error {
+		got += len(page.Items)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EachPage returned error: %v", err)
+	}
+	if got != 0 {
+		t.Fatalf("got %d items from unrelated schema, want 0", got)
+	}
+}

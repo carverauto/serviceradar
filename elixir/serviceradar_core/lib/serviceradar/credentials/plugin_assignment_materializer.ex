@@ -26,6 +26,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   alias ServiceRadar.Plugins.IntegrationCatalog
   alias ServiceRadar.Plugins.LatestApprovedPluginPackage
   alias ServiceRadar.Plugins.PluginInputs
+  alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.PolicyAssignmentReconciler
   alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.Plugins.ValueUtils
@@ -515,7 +516,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
         |> Keyword.put(:chunk_size, metadata_int(rule, "chunk_size", default_chunk_size))
         |> Keyword.put(:single_assignment, single_assignment?)
         |> Keyword.put(:paginated_targets, paginated_targets?)
-        |> put_agent_sharding_opts(rule, agent_id, single_assignment?, opts)
+        |> put_agent_sharding_opts(rule, agent_id, single_assignment?, actor, opts)
         # A policy id is shared by every agent covered by a credential rule.
         # This invocation is for one agent only, so stale-row retraction must
         # not disable assignments owned by another agent in the same rule.
@@ -525,39 +526,139 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     end
   end
 
-  defp put_agent_sharding_opts(reconcile_opts, rule, agent_id, single_assignment?, opts) do
-    eligible_agents = Keyword.get(opts, :eligible_agents)
+  defp put_agent_sharding_opts(reconcile_opts, rule, agent_id, single_assignment?, actor, opts) do
+    if not single_assignment? and is_nil(rule_scope_agent(rule)) do
+      case eligible_agents_for_rule(rule, agent_id, actor, opts) do
+        eligible_agents when length(eligible_agents) > 1 ->
+          reconcile_opts
+          |> Keyword.delete(:target_agent_uid)
+          |> Keyword.put(:eligible_agents, eligible_agents)
+          |> Keyword.put(:restrict_agent_uid, agent_id)
 
-    if not single_assignment? and is_nil(rule_scope_agent(rule)) and
-         is_list(eligible_agents) and eligible_agents != [] do
-      reconcile_opts
-      |> Keyword.delete(:target_agent_uid)
-      |> Keyword.put(:eligible_agents, eligible_agents)
-      |> Keyword.put(:restrict_agent_uid, agent_id)
+        _single_or_empty ->
+          Keyword.put(reconcile_opts, :target_agent_uid, agent_id)
+      end
     else
       Keyword.put(reconcile_opts, :target_agent_uid, agent_id)
     end
   end
 
+  # Derives the sharding pool for a gateway- or partition-scoped rule so both
+  # scheduled reconciliation and single-agent recovery shard deterministically
+  # across the same in-scope agents.
+  defp eligible_agents_for_rule(rule, agent_id, actor, opts) do
+    case Keyword.get(opts, :eligible_agents) do
+      explicit when is_list(explicit) and explicit != [] ->
+        explicit
+
+      _ ->
+        candidates = candidate_agents(actor, opts)
+        scoped = Enum.filter(candidates, &agent_in_rule_scope?(&1, rule, opts))
+
+        if scoped != [] and not Enum.any?(scoped, &(candidate_agent_uid(&1) == agent_id)) do
+          case Enum.find(candidates, &(candidate_agent_uid(&1) == agent_id)) do
+            nil -> [agent_id | scoped]
+            current -> [current | scoped]
+          end
+        else
+          scoped
+        end
+    end
+  end
+
+  defp candidate_agents(actor, opts) do
+    case Keyword.fetch(opts, :connected_agents) do
+      {:ok, agents} when is_list(agents) -> agents
+      _ -> load_connected_agents(actor)
+    end
+  end
+
+  defp load_connected_agents(actor) do
+    Agent
+    |> Ash.Query.for_read(:connected, %{}, actor: actor)
+    |> Ash.read(actor: actor)
+    |> case do
+      {:ok, agents} when is_list(agents) -> agents
+      _ -> []
+    end
+  rescue
+    _ -> []
+  catch
+    :exit, _ -> []
+  end
+
+  defp agent_in_rule_scope?(agent, rule, opts) do
+    uid = candidate_agent_uid(agent)
+
+    if is_binary(uid) and uid != "" do
+      case {raw_rule_value(rule, [:scope_type, "scope_type"]),
+            value_string(rule, [:scope_value, "scope_value"])} do
+        {scope, value} when scope in [:gateway, "gateway"] and is_binary(value) and value != "" ->
+          candidate_gateway_id(agent) == value
+
+        {scope, value}
+        when scope in [:partition, "partition"] and is_binary(value) and value != "" ->
+          candidate_partition_id(agent, uid, opts) == value
+
+        _ ->
+          false
+      end
+    else
+      false
+    end
+  end
+
+  defp candidate_agent_uid(uid) when is_binary(uid), do: String.trim(uid)
+
+  defp candidate_agent_uid(agent) when is_map(agent) do
+    value_string(agent, [:uid, "uid", :agent_uid, "agent_uid", :agent_id, "agent_id"])
+  end
+
+  defp candidate_agent_uid(_), do: nil
+
+  defp candidate_gateway_id(agent) when is_map(agent) do
+    value_string(agent, [:gateway_id, "gateway_id"])
+  end
+
+  defp candidate_gateway_id(_), do: nil
+
+  defp candidate_partition_id(agent, uid, opts) do
+    case Keyword.get(opts, :partition_resolver) do
+      resolver when is_function(resolver, 1) ->
+        normalize_resolved_partition(resolver.(uid))
+
+      _ ->
+        case safe_registry_partition(uid) do
+          partition when is_binary(partition) and partition != "" ->
+            partition
+
+          _ ->
+            # Never trust persisted Agent DB rows for partition membership; only
+            # plain maps injected in database-free tests may supply a test partition.
+            if is_map(agent) and not is_struct(agent) do
+              value_string(agent, [:partition_id, "partition_id", :partition, "partition"])
+            end
+        end
+    end
+  end
+
+  defp safe_registry_partition(uid) do
+    registry_partition(uid)
+  rescue
+    _ -> nil
+  catch
+    :exit, _ -> nil
+  end
+
+  defp normalize_resolved_partition({:ok, partition}) when is_binary(partition), do: partition
+  defp normalize_resolved_partition(partition) when is_binary(partition), do: partition
+  defp normalize_resolved_partition(_), do: nil
+
   defp package_supports_paginated_targets?(package) when is_map(package) do
-    PluginInputs.paginated_targets_capability() in effective_package_capabilities(package)
+    PluginInputs.paginated_targets_capability() in PluginPackage.effective_capabilities(package)
   end
 
   defp package_supports_paginated_targets?(_package), do: false
-
-  defp effective_package_capabilities(package) do
-    approved =
-      ValueUtils.list_value(package, [:approved_capabilities, "approved_capabilities"]) || []
-
-    case approved do
-      [_ | _] ->
-        approved
-
-      _ ->
-        manifest = ValueUtils.map_value(package, [:manifest, "manifest"]) || %{}
-        ValueUtils.list_value(manifest, [:capabilities, "capabilities"]) || []
-    end
-  end
 
   defp maybe_skip_policy_rejection(consumer, reason, acc) do
     if CredentialIntegration.failure_mode(consumer) == "skip" and policy_rejection?(reason) do
