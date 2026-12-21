@@ -88,6 +88,19 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
+  test "a legacy guest reference whose device and condition key disagree links neither as a collection target", %{
+    conn: conn
+  } do
+    {:ok, lv, html} = live(conn, ~p"/events/conflicting-guest-1")
+
+    assert html =~ "Guest pressure reported by a different host"
+    refute has_element?(lv, "#event-collection-target")
+    refute html =~ "Affected device"
+    refute has_element?(lv, "a", "View collection target")
+    refute has_element?(lv, "a", "View device")
+  end
+
+  @tag :web_ng_shared_fixture_db
   test "renders Horizon PathSense card with plausibility band, score, and BGP facts", %{conn: conn} do
     {:ok, lv, html} = live(conn, ~p"/events/horizon-bgp-pathsense-1")
 
@@ -675,6 +688,19 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
               "subject" => %{"kind" => "vm", "uid" => "sr:40000000-0000-4000-8000-000000000001"},
               "collection_target" => target,
               "resident_host" => %{"uid" => "sr:40000000-0000-4000-8000-000000000003"}
+            }
+          }
+
+          {:ok, %{"results" => [row]}}
+
+        String.contains?(query, "in:events") and String.contains?(query, "conflicting-guest-1") ->
+          row = %{
+            "id" => "conflicting-guest-1",
+            "time" => "2025-04-01T12:00:00Z",
+            "message" => "Guest pressure reported by a different host",
+            "device" => %{"uid" => "sr:50000000-0000-4000-8000-000000000001"},
+            "unmapped" => %{
+              "condition_key" => "proxmox:guest_memory:sr:50000000-0000-4000-8000-000000000002:qemu:9"
             }
           }
 

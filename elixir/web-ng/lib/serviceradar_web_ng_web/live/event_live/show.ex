@@ -82,7 +82,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     device_lookup_scope = if ResourceDetail.inventory?(socket.assigns.current_scope), do: socket.assigns.current_scope
 
     signal_display = build_signal_display(event, device_lookup_scope)
-    device_ref = if is_nil(context) && device_lookup_scope, do: build_device_ref(event, device_lookup_scope)
+    device_ref = if is_nil(context) && device_lookup_scope, do: legacy_ref(build_device_ref(event, device_lookup_scope))
     affected_ref = if device_ref && is_nil(device_ref.guest), do: device_ref
     anomaly_context = event |> build_anomaly_context(affected_ref) |> resolve_metric_host(device_lookup_scope)
 
@@ -1167,6 +1167,11 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   defp build_device_ref(event, scope) when is_map(event), do: EventDeviceReference.resolve(event, scope)
 
   defp build_device_ref(_event, _scope), do: nil
+
+  defp legacy_ref(%{guest: guest, uid: uid, condition_uid: condition_uid}) when is_binary(guest) and uid != condition_uid,
+    do: nil
+
+  defp legacy_ref(ref), do: ref
 
   # -- anomaly context / metric panels -----------------------------------------
 

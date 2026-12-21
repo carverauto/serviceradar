@@ -49,7 +49,7 @@ defmodule ServiceRadarWebNGWeb.Observability.EventDeviceReferenceTest do
       }
 
       # uid comes from the structured field; guest is still surfaced from the key.
-      assert %{uid: @device_uid, guest: "qemu:9", via: :structured} =
+      assert %{uid: @device_uid, guest: "qemu:9", condition_uid: ^other_uid, via: :structured} =
                EventDeviceReference.extract(event)
     end
 

@@ -72,6 +72,7 @@ defmodule ServiceRadarWebNGWeb.Observability.EventDeviceReference do
   @type t :: %{
           uid: String.t(),
           guest: String.t() | nil,
+          condition_uid: String.t() | nil,
           via: :structured | :anomaly_series_key | :condition_key
         }
 
@@ -82,17 +83,17 @@ defmodule ServiceRadarWebNGWeb.Observability.EventDeviceReference do
   @spec extract(map()) :: t() | nil
   def extract(event) when is_map(event) do
     condition_key = first_binary(event, @condition_key_paths)
-    guest = guest_label(condition_key)
+    ref = %{guest: guest_label(condition_key), condition_uid: uid_from_key(condition_key)}
 
     cond do
       uid = explicit_structured_uid(event) ->
-        %{uid: uid, guest: guest, via: :structured}
+        Map.merge(ref, %{uid: uid, via: :structured})
 
       uid = anomaly_identity_uid(event) ->
-        %{uid: uid, guest: guest, via: :anomaly_series_key}
+        Map.merge(ref, %{uid: uid, via: :anomaly_series_key})
 
-      uid = uid_from_key(condition_key) ->
-        %{uid: uid, guest: guest, via: :condition_key}
+      uid = ref.condition_uid ->
+        Map.merge(ref, %{uid: uid, via: :condition_key})
 
       true ->
         nil
