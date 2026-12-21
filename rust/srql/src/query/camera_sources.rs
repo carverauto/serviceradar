@@ -2,7 +2,7 @@
 //!
 //! Dashboards discover cameras here before opening a relay viewer session through
 //! the host camera API. Each row carries the camera's owning device, availability
-//! and the relay-eligible stream profiles a viewer can open.
+//! and relay-eligible stream profiles, even for explicitly requested retired sources.
 //!
 //! Source URLs, per-profile URL overrides and free-form metadata are never
 //! selected: RTSP URLs routinely embed device credentials, and the relay opens
