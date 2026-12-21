@@ -123,7 +123,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
       {:ok, devices, []} = csv |> csv_file!() |> IndexCsvImport.parse_csv_file()
       scope = Scope.for_user(AshTestHelpers.admin_user_fixture())
 
-      assert {:error, %{created: 2, errors: [error]}} = IndexCsvImport.import_devices(scope, devices)
+      assert {:error, %{created: 2, errors: [], group_errors: [error]}} = IndexCsvImport.import_devices(scope, devices)
       assert error =~ "no such group: #{marker}-nowhere"
 
       [uid_a] = uids_for_hostname("#{marker}-a.example.com")

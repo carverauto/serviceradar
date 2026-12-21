@@ -389,14 +389,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
       <div :if={is_map(@import_result)} class="mt-4 space-y-3" role="status" aria-live="polite">
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="font-medium text-sm">Import finished</h4>
-          <.ui_badge
-            size="sm"
-            variant={
-              if @import_result.failed + @import_result.skipped_count > 0,
-                do: "warning",
-                else: "success"
-            }
-          >
+          <.ui_badge size="sm" variant={if import_outcome_label(@import_result) == "Success", do: "success", else: "warning"}>
             {import_outcome_label(@import_result)}
           </.ui_badge>
           <.ui_badge
@@ -441,6 +434,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
           <h5 class="text-xs font-medium text-sr-muted mb-1">Failures</h5>
           <ul class="list-disc pl-5 text-sm space-y-0.5">
             <li :for={error <- @import_result.errors}>{error}</li>
+          </ul>
+        </div>
+
+        <div :if={@import_result[:group_errors] not in [nil, []]} id="import-group-errors">
+          <h5 class="text-xs font-medium text-sr-muted mb-1">
+            Imported, but device groups not applied
+          </h5>
+          <ul class="list-disc pl-5 text-sm space-y-0.5">
+            <li :for={error <- @import_result.group_errors}>{error}</li>
           </ul>
         </div>
 
@@ -596,12 +598,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
 
   # The badge must not read "success" when rows failed. Counts stay in the tiles;
   # this is only the one-word verdict beside the heading.
+  defp import_outcome_label(%{dry_run: true, group_errors: [_ | _]}), do: "Dry run found errors"
   defp import_outcome_label(%{dry_run: true, failed: 0, skipped_count: 0}), do: "Dry run passed"
   defp import_outcome_label(%{dry_run: true}), do: "Dry run found errors"
 
   defp import_outcome_label(%{failed: failed, skipped_count: skipped}) when failed + skipped > 0,
     do: "Completed with errors"
 
+  defp import_outcome_label(%{group_errors: [_ | _]}), do: "Completed with errors"
   defp import_outcome_label(_result), do: "Success"
 
   defp preview_partition(value, _default) when is_binary(value) and value != "", do: value

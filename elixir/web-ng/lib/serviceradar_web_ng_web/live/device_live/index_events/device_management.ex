@@ -322,8 +322,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
   def apply_import_result(socket, {:ok, {created, updated}}), do: finish_import(socket, created, updated, [], %{})
 
-  def apply_import_result(socket, {:error, %{created: created, updated: updated, errors: errors}}),
-    do: finish_import(socket, created, updated, errors, %{})
+  def apply_import_result(socket, {:error, %{created: _, updated: _, errors: _} = summary}),
+    do: finish_import_summary(socket, summary)
 
   # An unrecognised shape is still a finished import: report it rather than
   # leaving the modal spinning forever.
@@ -338,14 +338,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       Map.get(summary, :created, 0),
       Map.get(summary, :updated, 0),
       Map.get(summary, :errors, []),
-      %{
-        failed: Map.get(summary, :failed),
-        dry_run: Map.get(summary, :dry_run, false),
-        valid: Map.get(summary, :valid, 0),
-        reconcile_enqueued: Map.get(summary, :reconcile_enqueued, false),
-        chunks: Map.get(summary, :chunks, 1),
-        credential_preview: Map.get(summary, :credential_preview)
-      }
+      summary
     )
   end
 
@@ -385,6 +378,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       dry_run: dry_run?,
       reconcile_enqueued: Map.get(meta, :reconcile_enqueued, false),
       chunks: Map.get(meta, :chunks, 1),
+      group_errors: Map.get(meta, :group_errors, []),
       summary: summary_text,
       # Verbatim from parse time: each already names its row and reason, and the
       # list already summarises any overflow beyond the reported cap.

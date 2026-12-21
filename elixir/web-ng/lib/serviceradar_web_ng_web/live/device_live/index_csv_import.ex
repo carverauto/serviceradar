@@ -511,21 +511,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   defp do_import_devices(prepared_rows, scope, persist_device) do
     groups = DeviceGroupsColumn.index(scope, for({:device, row} <- prepared_rows, do: row))
 
-    {created, updated, errors} =
-      Enum.reduce(prepared_rows, {0, 0, []}, fn
-        {:device, device_data}, acc ->
-          device_data
-          |> process_device_import(scope, acc, persist_device)
-          |> DeviceGroupsColumn.after_row(scope, device_data, groups, &row_label/1)
+    {{created, updated, errors}, group_errors} =
+      Enum.reduce(prepared_rows, {{0, 0, []}, []}, fn
+        {:device, device_data}, {totals, group_errors} ->
+          {totals, device} = process_device_import(device_data, scope, totals, persist_device)
+          {totals, DeviceGroupsColumn.after_row(device, scope, device_data, groups, &row_label/1, group_errors)}
 
-        {:error, error}, {created, updated, errors} ->
-          {created, updated, [error | errors]}
+        {:error, error}, {{created, updated, errors}, group_errors} ->
+          {{created, updated, [error | errors]}, group_errors}
       end)
 
-    if errors == [] do
+    if errors == [] and group_errors == [] do
       {:ok, {created, updated}}
     else
-      {:error, %{created: created, updated: updated, errors: Enum.reverse(errors)}}
+      {:error,
+       %{
+         created: created,
+         updated: updated,
+         errors: Enum.reverse(errors),
+         group_errors: Enum.reverse(group_errors)
+       }}
     end
   end
 

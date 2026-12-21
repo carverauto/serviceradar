@@ -10,6 +10,12 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
   Keys carry a namespace (`@namespace`) that changes whenever the shape of the
   cached value does, so an entry written in an older shape is never returned.
 
+  Every invalidation advances a generation (one per user, plus one for
+  `invalidate_all/0`) before deleting. A loader reads `generation/1` before it
+  queries and passes it to `put/3`; an entry is only returned while the
+  generation it was loaded under is still current, so a load that an
+  invalidation overtook can never be served from the cache.
+
   This ETS table is the only resolver cache. Every BEAM process observes the
   same TTL-bound entries and invalidation broadcasts; there is no process-local
   permission cache.
@@ -38,12 +44,17 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
     key = key(user_id)
 
     case safe_lookup(key) do
-      [{^key, %AuthorizationContext{} = context, expiry}] ->
-        if System.monotonic_time(:second) < expiry do
-          {:ok, context}
-        else
-          safe_delete(key)
-          :miss
+      [{^key, %AuthorizationContext{} = context, expiry, loaded_under}] ->
+        cond do
+          System.monotonic_time(:second) >= expiry ->
+            safe_delete(key)
+            :miss
+
+          loaded_under != generation(user_id) ->
+            :miss
+
+          true ->
+            {:ok, context}
         end
 
       _ ->
@@ -53,20 +64,38 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
 
   def get(_), do: :miss
 
-  @doc "Store a user's authorization context in the cache."
+  @typedoc "Opaque: the invalidation generation a load started under."
+  @type generation :: {non_neg_integer(), non_neg_integer()}
+
+  @doc "The user's current invalidation generation; read it before loading."
+  @spec generation(String.t()) :: generation()
+  def generation(user_id) when is_binary(user_id) do
+    {counter({:generation, :all}), counter({:generation, user_id})}
+  end
+
+  @doc "Store a context loaded under the user's current generation."
   @spec put(String.t(), AuthorizationContext.t()) :: :ok
-  def put(user_id, %AuthorizationContext{} = context) when is_binary(user_id) do
-    ttl = ttl_seconds()
-    expiry = System.monotonic_time(:second) + ttl
-    safe_insert(key(user_id), context, expiry)
+  def put(user_id, context) when is_binary(user_id), do: put(user_id, context, generation(user_id))
+
+  def put(_, _), do: :ok
+
+  @doc """
+  Store a context loaded under `generation`. If the user was invalidated since,
+  the entry is never returned.
+  """
+  @spec put(String.t(), AuthorizationContext.t(), generation()) :: :ok
+  def put(user_id, %AuthorizationContext{} = context, generation) when is_binary(user_id) do
+    expiry = System.monotonic_time(:second) + ttl_seconds()
+    safe_insert({key(user_id), context, expiry, generation})
     :ok
   end
 
-  def put(_, _), do: :ok
+  def put(_, _, _), do: :ok
 
   @doc "Remove a specific user's cached authorization context."
   @spec invalidate(String.t()) :: :ok
   def invalidate(user_id) when is_binary(user_id) do
+    advance({:generation, user_id})
     safe_delete(key(user_id))
     :ok
   end
@@ -76,6 +105,7 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
   @doc "Clear the entire permission cache."
   @spec invalidate_all() :: :ok
   def invalidate_all do
+    advance({:generation, :all})
     safe_delete_all()
     :ok
   end
@@ -102,9 +132,13 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
     now = System.monotonic_time(:second)
 
     :ets.foldl(
-      fn {key, _context, expiry}, acc ->
-        if now >= expiry, do: :ets.delete(@table, key)
-        acc
+      fn
+        {key, _context, expiry, _generation}, acc ->
+          if now >= expiry, do: :ets.delete(@table, key)
+          acc
+
+        _generation_counter, acc ->
+          acc
       end,
       :ok,
       @table
@@ -158,10 +192,25 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
     ArgumentError -> []
   end
 
-  defp safe_insert(key, context, expiry) do
-    :ets.insert(@table, {key, context, expiry})
+  defp safe_insert(entry) do
+    :ets.insert(@table, entry)
   rescue
     ArgumentError -> :ok
+  end
+
+  defp counter(key) do
+    case :ets.lookup(@table, key) do
+      [{^key, value}] -> value
+      [] -> 0
+    end
+  rescue
+    ArgumentError -> 0
+  end
+
+  defp advance(key) do
+    :ets.update_counter(@table, key, 1, {key, 0})
+  rescue
+    ArgumentError -> 0
   end
 
   defp safe_delete(key) do
@@ -171,7 +220,7 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
   end
 
   defp safe_delete_all do
-    :ets.delete_all_objects(@table)
+    :ets.match_delete(@table, {{@namespace, :_}, :_, :_, :_})
   rescue
     ArgumentError -> :ok
   end

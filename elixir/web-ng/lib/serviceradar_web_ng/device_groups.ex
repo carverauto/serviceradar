@@ -8,9 +8,15 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   groups in the UI and in CSV imports, so they are built here once.
   """
 
-  alias ServiceRadar.Identity.CurrentUserAuthority
+  use Boundary,
+    top_level?: true,
+    deps: [ServiceRadarWebNG.RBAC],
+    exports: :all
+
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceGroup
+  alias ServiceRadarWebNG.RBAC
 
   @path_separator " / "
   @assign_permission "devices.groups.assign"
@@ -56,18 +62,8 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   @doc "Ids of the group and every group below it, following parent ids."
   @spec subtree_ids([node_t()], String.t()) :: MapSet.t(String.t())
   def subtree_ids(nodes, group_id) do
-    children = Enum.group_by(nodes, & &1.parent_id, & &1.id)
-    collect_subtree([group_id], children, MapSet.new())
-  end
-
-  defp collect_subtree([], _children, seen), do: seen
-
-  defp collect_subtree([id | rest], children, seen) do
-    if MapSet.member?(seen, id) do
-      collect_subtree(rest, children, seen)
-    else
-      collect_subtree(Map.get(children, id, []) ++ rest, children, MapSet.put(seen, id))
-    end
+    parents = Map.new(nodes, &{&1.id, &1.parent_id})
+    MapSet.new(AuthorizationContext.descendant_ids([group_id], parents))
   end
 
   @doc """
@@ -226,10 +222,7 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   @spec assign(term(), [String.t()], [String.t()], [String.t()]) ::
           {:ok, %{added: non_neg_integer(), removed: non_neg_integer()}} | {:error, term()}
   def assign(scope, device_uids, add_ids, remove_ids) do
-    with {:ok, %{user: user, permissions: permissions}} <-
-           CurrentUserAuthority.authorize(scope, @assign_permission) do
-      scope = %{scope | user: user, permissions: permissions}
-
+    with {:ok, scope} <- RBAC.authorize_current(scope, [@assign_permission]) do
       Device
       |> Ash.ActionInput.for_action(
         :assign_to_group,

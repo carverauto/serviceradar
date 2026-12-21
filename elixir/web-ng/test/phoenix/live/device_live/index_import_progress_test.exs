@@ -67,6 +67,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexImportProgressTest do
       refute socket.assigns.importing
     end
 
+    test "a row imported without its device groups counts as imported, not failed" do
+      result =
+        {:error, %{created: 1, updated: 0, errors: [], group_errors: ["Row 2: no such group: Nowhere"]}}
+
+      {:noreply, socket} = Index.handle_async(:import_devices, {:ok, result}, importing_socket())
+
+      result = socket.assigns.import_result
+      assert result.created == 1
+      assert result.failed == 0
+      assert result.group_errors == ["Row 2: no such group: Nowhere"]
+    end
+
     test "rows skipped while reading the file are reported with their reasons" do
       skipped = ["Row 4 skipped: missing hostname and ip", "... and 2 more row(s) skipped"]
 

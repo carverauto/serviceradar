@@ -81,7 +81,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups do
     "Device groups updated: #{added} membership(s) added, #{removed} removed"
   end
 
-  defp error_message(:current_authority_denied), do: "You are not authorized to assign device groups"
+  defp error_message(:permission_revoked), do: "You are not authorized to assign device groups"
   defp error_message(reason) when is_binary(reason), do: reason
   defp error_message(%{__exception__: true} = error), do: Exception.message(error)
   defp error_message(reason), do: inspect(reason)

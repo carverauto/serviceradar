@@ -59,6 +59,15 @@ defmodule ServiceRadar.Identity.RBAC.AuthorizationContext do
     |> Map.new(fn {key, roots} -> {key, subtree_ids(roots, children)} end)
   end
 
+  @doc """
+  The sorted, unique ids of `roots` and every group below them, where `parents`
+  maps each device group id to its parent id. A cycle in stored data ends the
+  walk instead of looping.
+  """
+  @spec descendant_ids([String.t()], %{optional(String.t()) => String.t() | nil}) :: [String.t()]
+  def descendant_ids(roots, parents) when is_list(roots) and is_map(parents),
+    do: subtree_ids(roots, children_index(parents))
+
   defp children_index(parents) do
     Enum.reduce(parents, %{}, fn
       {_id, nil}, acc -> acc

@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb do
       ServiceRadarWebNG.Auth,
       ServiceRadarWebNG.Collectors,
       ServiceRadarWebNG.Dashboards,
+      ServiceRadarWebNG.DeviceGroups,
       ServiceRadarWebNG.Edge,
       ServiceRadarWebNG.Homepage,
       ServiceRadarWebNG.Mcp,

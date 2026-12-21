@@ -76,18 +76,14 @@ defmodule ServiceRadar.Identity.RBAC do
   expanded to every descendant group. `[]` when there are none.
 
   A `%User{}` and a map actor carrying a user `:id` (the web-ng scope actor) both
-  resolve through the cached authorization context, so a revoked grant stops
-  applying on the next check rather than when the actor map is rebuilt. Other
-  actors (system, service accounts) hold no grants.
+  resolve by user id through the cached authorization context, and a cache miss
+  rebuilds it from the persisted user, never from the actor value, which may be
+  older than the user's current profile. A revoked grant therefore stops
+  applying on the next check. Other actors (system, service accounts) hold no
+  grants.
   """
   @spec granted_device_group_ids(term(), String.t(), keyword()) :: [String.t()]
   def granted_device_group_ids(actor, key, opts \\ [])
-
-  def granted_device_group_ids(%User{} = user, key, opts) when is_binary(key) do
-    user
-    |> authorization_context(opts)
-    |> AuthorizationContext.device_group_ids(key)
-  end
 
   def granted_device_group_ids(%{role: :system}, _key, _opts), do: []
 
@@ -99,7 +95,7 @@ defmodule ServiceRadar.Identity.RBAC do
 
       :miss ->
         case load_user(user_id, opts) do
-          %User{} = user -> granted_device_group_ids(user, key, opts)
+          %User{} = user -> user |> put_context(opts) |> AuthorizationContext.device_group_ids(key)
           nil -> []
         end
     end
@@ -117,8 +113,9 @@ defmodule ServiceRadar.Identity.RBAC do
   end
 
   defp put_context(user, opts) do
+    generation = Cache.generation(user.id)
     context = query_context(user, opts)
-    Cache.put(user.id, context)
+    Cache.put(user.id, context, generation)
     context
   end
 

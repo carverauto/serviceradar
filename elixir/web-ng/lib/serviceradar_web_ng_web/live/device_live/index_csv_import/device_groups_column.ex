@@ -36,19 +36,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport.DeviceGroupsColumn do
   end
 
   @doc """
-  Applies the row's groups once its device is persisted and folds any failure
-  into the import's error list.
+  Applies the row's groups once its device is persisted (`device` is nil when
+  the row itself failed) and adds any failure to `group_errors`. A group
+  failure is kept apart from the row's own result: the device was still
+  imported.
   """
-  def after_row({totals, nil}, _scope, _row, _index, _label), do: totals
+  def after_row(nil, _scope, _row, _index, _label, group_errors), do: group_errors
 
-  def after_row({totals, device}, scope, %{device_groups: paths} = row, index, label) do
+  def after_row(device, scope, %{device_groups: paths} = row, index, label, group_errors) do
     case assign(scope, device, paths, index) do
-      :ok -> totals
-      {:error, message} -> add_error(totals, "#{label.(row)}: device groups: #{message}")
+      :ok -> group_errors
+      {:error, message} -> ["#{label.(row)}: #{message}" | group_errors]
     end
   end
 
-  def after_row({totals, _device}, _scope, _row, _index, _label), do: totals
+  def after_row(_device, _scope, _row, _index, _label, group_errors), do: group_errors
 
   defp assign(_scope, _device, _paths, {:error, _reason}), do: {:error, "device groups could not be loaded"}
 
@@ -83,12 +85,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport.DeviceGroupsColumn do
   defp apply_assignment(scope, uid, ids) do
     case DeviceGroups.assign(scope, [uid], Enum.uniq(ids), []) do
       {:ok, _result} -> :ok
-      {:error, :current_authority_denied} -> {:error, "not authorized to assign device groups"}
+      {:error, :permission_revoked} -> {:error, "not authorized to assign device groups"}
       {:error, %Ash.Error.Forbidden{}} -> {:error, "not authorized to assign device groups"}
       {:error, %{__exception__: true} = error} -> {:error, Exception.message(error)}
       {:error, reason} -> {:error, inspect(reason)}
     end
   end
-
-  defp add_error({created, updated, errors}, message), do: {created, updated, [message | errors]}
 end
