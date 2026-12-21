@@ -346,6 +346,12 @@ func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarg
 		return sdk.Unknown("configuration error: " + err.Error()), nil
 	}
 
+	// The SDK allocates the full response buffer on every request, including
+	// auth probes. Bound VAPIX metadata reads within this Wasm instance.
+	previousLimit := sdk.HTTP.MaxResponseBytes
+	sdk.HTTP.MaxResponseBytes = 512 * 1024
+	defer func() { sdk.HTTP.MaxResponseBytes = previousLimit }()
+
 	fleetDetails := ResultDetails{
 		Streams:           make([]StreamInfo, 0, len(targets)),
 		CameraDescriptors: make([]CameraDescriptor, 0, len(targets)),
@@ -374,8 +380,7 @@ func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarg
 	budget := newAxisFleetBudget()
 
 	for i, target := range targets {
-		// Each SDK HTTP request allocates a 4 MiB response buffer. Reclaim
-		// the previous camera's buffers before TinyGo grows past the Wasm limit.
+		// Reclaim the previous camera's buffers before polling the next.
 		if i > 0 {
 			runtime.GC()
 		}
