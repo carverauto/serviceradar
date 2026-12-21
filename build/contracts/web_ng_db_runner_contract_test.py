@@ -87,6 +87,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/controllers/api/device_controller_test.exs",
     "test/phoenix/controllers/api/device_batch_facts_controller_test.exs",
     "test/phoenix/controllers/api/device_facts_controller_test.exs",
+    "test/phoenix/controllers/api/device_import_controller_test.exs",
     "test/phoenix/controllers/api/device_remove_facts_controller_test.exs",
     "test/phoenix/controllers/api/device_source_fact_controller_test.exs",
     "test/phoenix/controllers/api/edge_controller_test.exs",
