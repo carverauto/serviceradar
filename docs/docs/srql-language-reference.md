@@ -215,8 +215,19 @@ preserved at that limit. Aggregations, field selection, streaming and Arrow
 output are unsupported.
 
 ```srql
-in:events time:last_1h context:resource limit:10
+in:events context:resource time:last_1h sort:time:desc limit:10
 ```
+
+In the visual builder, choose **Resource context** under **Context**.
+Supported filter edits keep that selection. Switching to an incompatible
+source clears it. To edit a query like the one above in the builder, include
+one supported sort and an explicit limit. Use the text editor if the builder
+cannot preserve every part of the query.
+
+MCP clients can call `get_srql_catalog` with `entity` set to the source.
+If the entity advertises `resource_context`, include its `token` in the
+query passed to `execute_srql`. The catalog omits this option when the
+caller lacks either required permission.
 
 Each row includes a version 1 `resource_context`. Check `resolution` before
 using `subject.uid`. A `resolved` row identifies one device UID in
