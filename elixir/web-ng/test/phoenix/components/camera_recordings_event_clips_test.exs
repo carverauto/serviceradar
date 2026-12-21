@@ -36,6 +36,17 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
     assert text_of(doc, "#camera-recordings-evidence") =~ "Secured by Integrity"
     assert text_of(doc, "#camera-switcher-active") =~ "Secured by Integrity"
     assert text_of(doc, "#camera-switcher-item-second") =~ "Latest available block secured"
+
+    assert has_selector?(
+             doc,
+             "#camera-switcher-active [data-role='camera-integrity-lock'][data-profile='production']"
+           )
+
+    assert has_selector?(
+             doc,
+             "#camera-switcher-item-second [data-role='camera-integrity-lock'][data-profile='production']"
+           )
+
     assert has_selector?(doc, "#camera-timeline-receipt-track span")
     refute has_selector?(doc, "#camera-timeline-manage-drawer")
     holds = assigns |> Map.put(:timeline_manage_drawer_open?, true) |> render_recordings_doc()
@@ -52,11 +63,80 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
       refute text_of(test_doc, selector) =~ "Secured"
     end
 
+    assert has_selector?(
+             test_doc,
+             "#camera-switcher-active [data-role='camera-integrity-lock'][data-profile='test']"
+           )
+
+    assert has_selector?(
+             test_doc,
+             "#camera-switcher-item-second [data-role='camera-integrity-lock'][data-profile='test']"
+           )
+
     refute has_selector?(test_doc, "#camera-timeline-receipt-track .bg-sr-brand")
     assert text_of(test_doc, "#camera-timeline-holds-coverage") =~ "Test environment"
     live = assigns |> Map.put(:live_mode?, true) |> render_recordings_doc()
     refute has_selector?(live, "#camera-recordings-evidence")
     refute has_selector?(live, "#camera-switcher-evidence")
+
+    assert has_selector?(
+             live,
+             "#camera-switcher-active [data-role='camera-integrity-lock'][data-profile='production']"
+           )
+
+    assert has_selector?(
+             live,
+             "#camera-switcher-item-second [data-role='camera-integrity-lock'][data-profile='production']"
+           )
+  end
+
+  test "event clip cards show lock badges only for receipted catalog entries" do
+    clips = sample_clips()
+
+    secured = %CameraRecordingEvidence{
+      state: :partial,
+      profile: "production",
+      covered: 1,
+      total: 2,
+      entries: MapSet.new(["entry-1"]),
+      latest: MapSet.new(),
+      bands: [%{top: 10.0, height: 20.0}]
+    }
+
+    prod_doc =
+      clips
+      |> page_assigns(%{recording_evidence: secured})
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert has_selector?(
+             prod_doc,
+             "#camera-clip-card-evt-person-1 [data-role='clip-integrity-lock'][data-profile='production']"
+           )
+
+    assert has_selector?(
+             prod_doc,
+             "#camera-clip-card-evt-vehicle-1 [data-role='clip-integrity-lock'][data-profile='production']"
+           )
+
+    refute has_selector?(prod_doc, "#camera-clip-card-rec-seg-1 [data-role='clip-integrity-lock']")
+
+    trial = %{secured | state: :test, profile: "test"}
+
+    test_doc =
+      clips
+      |> page_assigns(%{recording_evidence: trial})
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert has_selector?(
+             test_doc,
+             "#camera-clip-card-evt-person-1 [data-role='clip-integrity-lock'][data-profile='test']"
+           )
+
+    assert text_of(test_doc, "#camera-clip-card-evt-person-1 [data-role='clip-integrity-lock']") =~ "Test"
+    refute text_of(test_doc, "#camera-clip-card-evt-person-1 [data-role='clip-integrity-lock']") =~ "Secured"
+    refute has_selector?(test_doc, "#camera-clip-card-rec-seg-1 [data-role='clip-integrity-lock']")
   end
 
   test "partial or unknown coverage never earns the full-coverage badge" do
