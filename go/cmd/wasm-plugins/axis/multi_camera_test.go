@@ -184,6 +184,9 @@ func TestAxisMultiCameraInventoryPollsAllTargetsInOneAssignment(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
 		t.Fatalf("decode details: %v", err)
 	}
+	if !details.InventoryComplete {
+		t.Fatal("all three cameras reported but fleet inventory was incomplete")
+	}
 	if len(details.CameraDescriptors) != 3 {
 		t.Fatalf("camera_descriptors = %d, want 3", len(details.CameraDescriptors))
 	}
@@ -241,6 +244,9 @@ func TestAxisMultiCameraPartialFailureStillPublishesHealthyCameras(t *testing.T)
 	}
 	var details ResultDetails
 	_ = json.Unmarshal([]byte(result.Details), &details)
+	if details.InventoryComplete {
+		t.Fatal("failed authentication on one camera must leave fleet inventory incomplete")
+	}
 	if len(details.CameraDescriptors) != 1 || details.CameraDescriptors[0].CameraID != "02005E100011" {
 		t.Fatalf("expected only healthy camera descriptor, got %+v", details.CameraDescriptors)
 	}

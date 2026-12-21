@@ -58,7 +58,7 @@ go_library(
 go_test(
     name = "inventory_complete_test",
     srcs = glob(["*.go"]),
-    args = ["-test.run=^Test(AxisInventoryReportsUnusableDeviceInfo|AxisReadableCameraReportsCompleteInventory)"],
+    args = ["-test.run=^Test(AxisInventoryReportsUnusableDeviceInfo|AxisReadableCameraReportsCompleteInventory|AxisMultiCameraInventoryPollsAllTargetsInOneAssignment|AxisMultiCameraPartialFailureStillPublishesHealthyCameras)"],
     importpath = "github.com/carverauto/serviceradar/contrib/plugins/go/axis",
     deps = [
         ":inventory_sdk",
