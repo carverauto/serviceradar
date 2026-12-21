@@ -409,7 +409,8 @@ func collectAPIDiscovery(ctx context.Context, client cameraHTTPGetter) (map[stri
 	if postRes, supported := postJSONEndpoint(ctx, client, axisAPIDiscoveryPath, apiDiscoveryListBody); supported {
 		if postRes.Error == "" && postRes.Status == http.StatusOK {
 			res = postRes
-		} else if postRes.Status == http.StatusMethodNotAllowed || postRes.Status == http.StatusNotFound {
+		} else if postRes.Status == http.StatusBadRequest || postRes.Status == http.StatusMethodNotAllowed ||
+			postRes.Status == http.StatusNotFound {
 			res = getEndpoint(ctx, client, axisAPIDiscoveryPath)
 		} else {
 			res = postRes

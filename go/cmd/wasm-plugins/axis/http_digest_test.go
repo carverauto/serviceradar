@@ -36,6 +36,45 @@ type syntheticAxisOS11Camera struct {
 	digestAuthorizedCount  int
 	wwwAuthenticateOffered int
 	basicAuthorizations    int
+	deviceInfoMethods      []string
+	invalidVAPIXRequests   []string
+}
+
+// vapixMethod checks a JSON-RPC body against the AXIS VAPIX contract for path:
+// apiVersion "1.x", one of the documented methods, and for streamprofile.cgi
+// list a params.streamProfileName array. It returns the decoded method when
+// the body is valid.
+func (c *syntheticAxisOS11Camera) vapixMethod(path string, body []byte) (string, bool) {
+	var req struct {
+		APIVersion string `json:"apiVersion"`
+		Method     string `json:"method"`
+		Params     *struct {
+			StreamProfileName *[]string `json:"streamProfileName"`
+		} `json:"params"`
+	}
+	valid := json.Unmarshal(body, &req) == nil && strings.HasPrefix(req.APIVersion, "1.")
+	if valid {
+		switch path {
+		case axisBasicDeviceInfoPath:
+			valid = req.Method == "getAllProperties" || req.Method == "getAllUnrestrictedProperties"
+		case axisAPIDiscoveryPath:
+			valid = req.Method == "getApiList"
+		case axisStreamProfilePath:
+			valid = req.Method == "list" && req.Params != nil && req.Params.StreamProfileName != nil
+		}
+	}
+	if !valid {
+		c.mu.Lock()
+		c.invalidVAPIXRequests = append(c.invalidVAPIXRequests, path+" "+string(body))
+		c.mu.Unlock()
+		return "", false
+	}
+	return req.Method, true
+}
+
+var vapixInvalidRequestResponse = &sdk.HTTPResponse{
+	Status: http.StatusOK,
+	Body:   []byte(`{"apiVersion":"1.0","error":{"code":4002,"message":"invented invalid request"}}`),
 }
 
 var digestNonceCountPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
@@ -156,11 +195,23 @@ func (c *syntheticAxisOS11Camera) handle(_ context.Context, req sdk.HTTPRequest)
 		c.mu.Unlock()
 	}
 
+	if method == http.MethodPost {
+		vapixMethod, ok := c.vapixMethod(parsed.Path, req.Body)
+		if !ok {
+			return vapixInvalidRequestResponse, nil
+		}
+		if parsed.Path == axisBasicDeviceInfoPath {
+			c.mu.Lock()
+			c.deviceInfoMethods = append(c.deviceInfoMethods, vapixMethod)
+			c.mu.Unlock()
+			if vapixMethod == "getAllProperties" && !c.allowAllProperties {
+				return &sdk.HTTPResponse{Status: http.StatusUnauthorized}, nil
+			}
+		}
+	}
+
 	switch {
 	case method == http.MethodPost && parsed.Path == axisBasicDeviceInfoPath:
-		if strings.Contains(string(req.Body), `"getAllProperties"`) && !c.allowAllProperties {
-			return &sdk.HTTPResponse{Status: http.StatusUnauthorized}, nil
-		}
 		return &sdk.HTTPResponse{
 			Status: http.StatusOK,
 			Body: []byte(`{
@@ -316,6 +367,12 @@ func TestAxisOS11DigestInventoryAndDefaultStream(t *testing.T) {
 			if camera.basicAuthorizations != 0 {
 				t.Fatalf("camera offering Digest received %d Basic authorizations", camera.basicAuthorizations)
 			}
+			if len(camera.invalidVAPIXRequests) != 0 {
+				t.Fatalf("camera received requests outside the VAPIX contract: %q", camera.invalidVAPIXRequests)
+			}
+			if got := strings.Join(camera.deviceInfoMethods, ","); got != "getAllProperties,getAllUnrestrictedProperties" {
+				t.Fatalf("basicdeviceinfo methods = %q, want getAllProperties then getAllUnrestrictedProperties", got)
+			}
 			if camera.digestAuthorizedCount < 4 {
 				t.Fatalf("expected multiple Digest-authenticated calls, got %d", camera.digestAuthorizedCount)
 			}
@@ -373,6 +430,9 @@ func TestAxisOS11SourceResolutionWithDigestAndDefaultProfile(t *testing.T) {
 	if resolution.URL != wantURL {
 		t.Fatalf("resolved url = %q, want %q (failure=%q %q)", resolution.URL, wantURL, resolution.FailureClass, resolution.FailureDetail)
 	}
+	if len(camera.invalidVAPIXRequests) != 0 {
+		t.Fatalf("camera received requests outside the VAPIX contract: %q", camera.invalidVAPIXRequests)
+	}
 }
 
 func TestAxisWebSocketDigestHeaderSelection(t *testing.T) {
@@ -407,6 +467,17 @@ func TestAxisWebSocketDigestHeaderSelection(t *testing.T) {
 	}
 	if !camera.verifyDigest(http.MethodGet, "/vapix/ws-data-stream?sources=events", header) {
 		t.Fatalf("generated websocket Digest header failed verification: %q", header)
+	}
+}
+
+func TestParseDigestChallengeSkipsUnsupportedQOP(t *testing.T) {
+	header := `Digest realm="AXIS_TEST", nonce="n2", algorithm=SHA-256, qop="auth-int", Digest realm="AXIS_TEST", nonce="n1", algorithm=MD5, qop="auth"`
+	ch, ok := parseDigestChallenge(header)
+	if !ok || ch.nonce != "n1" {
+		t.Fatalf("challenge = %+v, %v; want the MD5 qop=auth challenge n1", ch, ok)
+	}
+	if _, ok := parseDigestChallenge(`Digest realm="AXIS_TEST", nonce="n3", algorithm=MD5`); !ok {
+		t.Fatal("expected a challenge without qop to remain usable")
 	}
 }
 
@@ -557,5 +628,71 @@ func TestAxisHTTPClientFallsBackToBasicWithoutDigestChallenge(t *testing.T) {
 	wantSequence := []string{"", wantBasic, wantBasic}
 	if strings.Join(authorizations, "|") != strings.Join(wantSequence, "|") {
 		t.Fatalf("authorizations = %q, want unauthenticated probe then Basic", authorizations)
+	}
+}
+
+func TestAxisHTTPClientSwitchesFromDigestToBasic(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Host = "192.0.2.20"
+	cfg.Scheme = "https"
+	cfg.Username = fakeDigestUser
+	cfg.Password = fakeDigestPassword
+	client, err := newAxisHTTPClient(cfg, 0)
+	if err != nil {
+		t.Fatalf("newAxisHTTPClient: %v", err)
+	}
+
+	wantBasic := "Basic " + base64.StdEncoding.EncodeToString([]byte(fakeDigestUser+":"+fakeDigestPassword))
+	digestOffered := true
+	var authorizations []string
+	handler := func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+		auth := req.Headers["Authorization"]
+		authorizations = append(authorizations, auth)
+		switch {
+		case digestOffered && strings.HasPrefix(auth, "Digest "):
+			return &sdk.HTTPResponse{Status: http.StatusOK}, nil
+		case digestOffered:
+			return &sdk.HTTPResponse{
+				Status: http.StatusUnauthorized,
+				Headers: map[string]string{
+					"Www-Authenticate": `Digest realm="` + fakeDigestRealm + `", nonce="` + fakeDigestNonce + `", qop="auth"`,
+				},
+			}, nil
+		case auth == wantBasic:
+			return &sdk.HTTPResponse{Status: http.StatusOK}, nil
+		default:
+			return &sdk.HTTPResponse{
+				Status:  http.StatusUnauthorized,
+				Headers: map[string]string{"Www-Authenticate": `Basic realm="` + fakeDigestRealm + `"`},
+			}, nil
+		}
+	}
+
+	var wsHeader string
+	_, err = sdk.RunLocalHost(sdk.LocalHostOptions{ConfigJSON: []byte(`{}`), HTTPHandler: handler}, func() error {
+		if _, getErr := client.GetContext(context.Background(), axisBasicDeviceInfoPath); getErr != nil {
+			return getErr
+		}
+		digestOffered = false
+		for i := 0; i < 2; i++ {
+			resp, getErr := client.GetContext(context.Background(), axisBasicDeviceInfoPath)
+			if getErr != nil {
+				return getErr
+			}
+			if resp.Status != http.StatusOK {
+				t.Errorf("request %d after the switch: status %d", i, resp.Status)
+			}
+		}
+		wsHeader = client.BuildWebSocketAuthHeader(context.Background(), "/vapix/ws-data-stream?sources=events")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunLocalHost: %v", err)
+	}
+	if len(authorizations) != 5 || authorizations[3] != wantBasic || authorizations[4] != wantBasic {
+		t.Fatalf("authorizations = %q; want Basic on every request after the camera switched to Basic", authorizations)
+	}
+	if wsHeader != wantBasic {
+		t.Fatalf("websocket authorization = %q, want Basic", wsHeader)
 	}
 }

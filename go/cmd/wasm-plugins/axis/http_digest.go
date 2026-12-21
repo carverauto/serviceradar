@@ -170,6 +170,7 @@ func (c *axisHTTPClient) answerChallenge(method, rawURL, wwwAuthenticate string)
 	if c.useBasic {
 		return ""
 	}
+	c.digest = nil
 	c.useBasic = true
 	return c.basicHeader
 }
@@ -345,6 +346,9 @@ func parseDigestChallenge(header string) (*digestChallenge, bool) {
 	for _, candidate := range candidates {
 		ch := parseSingleDigestParams(candidate)
 		if ch.realm == "" || ch.nonce == "" {
+			continue
+		}
+		if strings.TrimSpace(ch.qop) != "" && selectDigestQOP(ch.qop) == "" {
 			continue
 		}
 		_, normalized, ok := digestHasher(ch.algorithm)

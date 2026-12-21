@@ -351,3 +351,35 @@ func TestAxisInventoryReportsUnusableDeviceInfo(t *testing.T) {
 		t.Fatalf("collection_error = %q, summary = %q", details.CollectionError, result.Summary)
 	}
 }
+
+func TestAxisAPIDiscoveryFallsBackToGETWhenPOSTIsRejected(t *testing.T) {
+	camera := newFakeAxisCamera(map[string]fakeAxisRoute{
+		"POST " + axisAPIDiscoveryPath: {status: http.StatusBadRequest},
+		"GET " + axisAPIDiscoveryPath:  {status: http.StatusOK, body: `{"apiVersion":"1.0","apis":{"streamprofile":{"version":"1.0"}}}`},
+	})
+
+	report := decodeAxisInventoryDetails(t, runAxisCheck(t, axisConfig(false), camera))
+	if report.DiscoveredAPIs["apis"] == nil {
+		t.Fatalf("discovered_apis = %#v, want the legacy GET payload", report.DiscoveredAPIs)
+	}
+	for _, endpoint := range report.Endpoints {
+		if endpoint.Path == axisAPIDiscoveryPath && endpoint.Status != http.StatusOK {
+			t.Fatalf("api discovery endpoint = %+v, want the GET result", endpoint)
+		}
+	}
+}
+
+func decodeAxisInventoryDetails(t *testing.T, capture sdk.LocalHostCapture) ResultDetails {
+	t.Helper()
+	var result struct {
+		Details string `json:"details"`
+	}
+	if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	var details ResultDetails
+	if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+		t.Fatalf("decode details: %v", err)
+	}
+	return details
+}
