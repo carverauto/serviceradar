@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadar.Camera.Thumbnail
+  alias ServiceRadarWebNG.CameraRecordingEvidence
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents, as: Evidence
@@ -698,13 +699,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   source={@source}
                 />
               </span>
-              <span
-                class={[
-                  "size-2 shrink-0 rounded-full",
-                  if(@recorder_running?, do: "bg-rose-500", else: "bg-emerald-500")
-                ]}
-                title={if(@recorder_running?, do: "Recording", else: "Active")}
-              ></span>
+              <span class="flex shrink-0 items-center gap-1.5">
+                <Evidence.camera_lock
+                  :if={CameraRecordingEvidence.covered?(@recording_evidence)}
+                  profile={@recording_evidence.profile}
+                  live={@live_mode?}
+                />
+                <span
+                  class={[
+                    "size-2 shrink-0 rounded-full",
+                    if(@recorder_running?, do: "bg-rose-500", else: "bg-emerald-500")
+                  ]}
+                  title={if(@recorder_running?, do: "Recording", else: "Active")}
+                ></span>
+              </span>
             </div>
             <p class="mt-0.5 truncate text-[10px] text-sr-muted">
               {camera_subtitle(@source)}
@@ -742,13 +750,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                       latest
                     />
                   </div>
-                  <span
-                    class={[
-                      "size-2 shrink-0 rounded-full",
-                      camera_status_dot_class(cam)
-                    ]}
-                    title={camera_status_title(cam)}
-                  ></span>
+                  <span class="flex shrink-0 items-center gap-1.5">
+                    <Evidence.camera_lock
+                      :if={@recording_evidence && MapSet.member?(@recording_evidence.latest, cam.id)}
+                      profile={@recording_evidence.profile}
+                      live={@live_mode?}
+                    />
+                    <span
+                      class={[
+                        "size-2 shrink-0 rounded-full",
+                        camera_status_dot_class(cam)
+                      ]}
+                      title={camera_status_title(cam)}
+                    ></span>
+                  </span>
                 </.link>
               </li>
             </ul>
@@ -1298,8 +1313,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   class="flex items-center gap-1.5"
                 >
                   <span class={[
-                    "mx-0.5 h-3 w-[3px] shrink-0",
-                    if(@recording_evidence.profile == "test", do: "bg-sr-muted", else: "bg-sr-brand")
+                    "mx-0.5 h-3 w-[4px] shrink-0 rounded-full",
+                    if(@recording_evidence.profile == "test",
+                      do: "bg-amber-400/85",
+                      else: "bg-sr-brand"
+                    )
                   ]}></span>
                   <span>
                     {if(@recording_evidence.profile == "test",
@@ -2283,6 +2301,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   {format_confidence_pct(clip.confidence)}
                 </span>
               </span>
+
+              <%!-- Bottom-right Integrity receipt lock badge --%>
+              <Evidence.clip_lock
+                :if={CameraRecordingEvidence.clip_covered?(@recording_evidence, clip)}
+                profile={@recording_evidence.profile}
+              />
             </div>
 
             <div class="flex items-center justify-between gap-1 px-1.5 py-1 text-[10px]">
