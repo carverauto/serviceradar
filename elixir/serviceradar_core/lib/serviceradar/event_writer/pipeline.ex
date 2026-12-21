@@ -892,10 +892,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       {:logs, &String.starts_with?(&1, "logs.")},
       {:flow_attribution, &String.starts_with?(&1, "events.flow.attribution")},
       {:events, &String.starts_with?(&1, "events.")},
-      # Native NATS MQTT camera ingress: specific vendor processors precede the
-      # generic :mqtt_events home batcher for the MQTT_EVENTS stream.
-      {:axis_mqtt_events, &axis_mqtt_events_subject?/1},
-      {:mqtt_events, &mqtt_events_subject?/1},
+      {:axis_mqtt_events, &mqtt_events_subject?/1},
       # MUST precede the generic :telemetry rule below -- both match a
       # "telemetry." prefix, and find_value/2 takes the first match.
       {:edge_record_recovery, &(&1 == "telemetry.edge-record-recovery.v1")},
@@ -978,9 +975,6 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   defp mtr_results_subject?(subject),
     do: subject == "mtr.results" or String.starts_with?(subject, "mtr.results.")
 
-  defp axis_mqtt_events_subject?(subject),
-    do: subject == "mqtt.events.axis" or String.starts_with?(subject, "mqtt.events.axis.")
-
   defp mqtt_events_subject?(subject),
     do: subject == "mqtt.events" or String.starts_with?(subject, "mqtt.events.")
 
@@ -1005,7 +999,6 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   defp get_processor(:events), do: Events
   defp get_processor(:axis_mqtt_events), do: AxisMqttEvents
-  defp get_processor(:mqtt_events), do: Default
   defp get_processor(:pdns_ocsf), do: PowerDNS
   defp get_processor(:falco), do: ServiceRadar.EventWriter.Processors.FalcoEvents
   defp get_processor(:trivy), do: ServiceRadar.EventWriter.Processors.TrivyReports

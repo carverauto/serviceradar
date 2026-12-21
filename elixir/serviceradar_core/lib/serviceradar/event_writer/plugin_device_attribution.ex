@@ -50,6 +50,7 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
   alias ServiceRadar.EventWriter.DeviceCorrelationCache
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
+  alias ServiceRadar.Inventory.Identity.HardwareSerial
   alias ServiceRadar.Plugins.Manifest
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
@@ -212,10 +213,12 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
 
   @doc """
   Attribute MQTT-ingested OCSF event rows to canonical `sr:` device UIDs by
-  matching hardware serial, normalized MAC address, integration ID, or IP
-  address in batch (strongest identifier wins: `hardware_serial` > `mac` >
-  `integration_id` > `ip`). An identifier shared by more than one active device
-  (for example, the same IP in two partitions) is ambiguous and never resolves.
+  matching the manufacturer-scoped hardware serial (`axis:<SERIAL>`, as
+  `HardwareSerial` stores it), normalized MAC address, camera integration ID,
+  or the device's inventory IP address in batch (strongest identifier wins:
+  `hardware_serial` > `mac` > `integration_id` > `ip`). A value shared by more
+  than one active device (for example, the same IP in two partitions) is
+  ambiguous and never resolves.
 
   Rows that already carry a canonical `sr:` `device.uid` pass through untouched.
   Unresolved rows keep their existing `device.uid` and never fall back to an
@@ -225,8 +228,8 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
 
   - `:actor` - defaults to a system actor.
   - `:loader` - module answering `lookup_device_identities/2` (default: this
-    module, which queries `DeviceIdentifier` for active non-deleted devices and
-    caches hits/misses in `DeviceCorrelationCache`). A custom loader bypasses
+    module, which queries `DeviceIdentifier`, or `Device.ip` for `:ip`, for
+    active non-deleted devices and caches hits/misses in `DeviceCorrelationCache`). A custom loader bypasses
     the cache.
   """
   @spec attribute_mqtt_event_rows([map()], keyword()) :: [map()]
@@ -639,7 +642,7 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
       ip = text(map_get(device, "ip"))
 
       []
-      |> maybe_append_identity(:hardware_serial, serial && String.upcase(serial))
+      |> maybe_append_identity(:hardware_serial, axis_hardware_serial(serial))
       |> maybe_append_identity(:mac, mac)
       |> maybe_append_identity(:integration_id, serial && "axis:camera:" <> serial)
       |> maybe_append_identity(:integration_id, camera_id && "axis:camera:" <> camera_id)
@@ -649,6 +652,13 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
   end
 
   defp mqtt_identity_candidates(_row), do: []
+
+  defp axis_hardware_serial(serial) do
+    case HardwareSerial.normalize_serial(serial) do
+      {:ok, normalized} -> "axis:" <> normalized
+      :error -> nil
+    end
+  end
 
   defp maybe_append_identity(acc, _type, nil), do: acc
   defp maybe_append_identity(acc, _type, ""), do: acc
@@ -694,9 +704,9 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
   end
 
   @doc false
-  # Default loader for MQTT device identities: queries `DeviceIdentifier` by
-  # `{identifier_type, identifier_value}` in bounded chunks and filters to
-  # active (non-deleted) devices.
+  # Default loader for MQTT device identities: resolves `:ip` against active
+  # devices' inventory address and every other type against `DeviceIdentifier`,
+  # in bounded chunks. A value matching more than one active device is dropped.
   @spec lookup_device_identities([{atom(), String.t()}], term()) :: %{
           {atom(), String.t()} => String.t()
         }
@@ -707,29 +717,40 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
       values
       |> Enum.uniq()
       |> Enum.chunk_every(@read_chunk_size)
-      |> Enum.reduce(acc, fn chunk, inner_acc ->
-        identifiers =
-          DeviceIdentifier
-          |> Ash.Query.filter(identifier_type == ^id_type and identifier_value in ^chunk)
-          |> Ash.read!(actor: actor, page: false)
-
-        active =
-          identifiers
-          |> Enum.map(& &1.device_id)
-          |> Enum.uniq()
-          |> active_device_uids(actor)
-
-        identifiers
-        |> Enum.filter(&MapSet.member?(active, &1.device_id))
-        |> Enum.group_by(& &1.identifier_value, & &1.device_id)
-        |> Enum.reduce(inner_acc, fn {value, device_ids}, map_acc ->
-          case Enum.uniq(device_ids) do
-            [device_id] -> Map.put(map_acc, {id_type, value}, device_id)
-            _ambiguous -> map_acc
-          end
-        end)
+      |> Enum.flat_map(&identity_matches(id_type, &1, actor))
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.reduce(acc, fn {value, device_uids}, map_acc ->
+        case Enum.uniq(device_uids) do
+          [device_uid] -> Map.put(map_acc, {id_type, value}, device_uid)
+          _ambiguous -> map_acc
+        end
       end)
     end)
+  end
+
+  defp identity_matches(:ip, values, actor) do
+    Device
+    |> Ash.Query.for_read(:read, %{include_deleted: false})
+    |> Ash.Query.filter(ip in ^values)
+    |> Ash.stream!(actor: actor)
+    |> Enum.map(&{&1.ip, &1.uid})
+  end
+
+  defp identity_matches(id_type, values, actor) do
+    identifiers =
+      DeviceIdentifier
+      |> Ash.Query.filter(identifier_type == ^id_type and identifier_value in ^values)
+      |> Ash.read!(actor: actor, page: false)
+
+    active =
+      identifiers
+      |> Enum.map(& &1.device_id)
+      |> Enum.uniq()
+      |> active_device_uids(actor)
+
+    for identifier <- identifiers,
+        MapSet.member?(active, identifier.device_id),
+        do: {identifier.identifier_value, identifier.device_id}
   end
 
   # -- helpers ------------------------------------------------------------------

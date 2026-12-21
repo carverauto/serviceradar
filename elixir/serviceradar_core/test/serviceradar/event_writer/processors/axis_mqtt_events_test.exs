@@ -19,6 +19,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
   @serial_uid "sr:11111111-2222-4333-8444-555555555501"
   @mac_uid "sr:11111111-2222-4333-8444-555555555502"
   @ip_uid "sr:11111111-2222-4333-8444-555555555503"
+  @hardware_serial_uid "sr:11111111-2222-4333-8444-555555555504"
 
   defmodule IdentityLoader do
     @moduledoc false
@@ -29,6 +30,8 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
         # and the AXIS plugin reports the serial as the vendor camera id.
         {:integration_id, "axis:camera:02005E100001"} =>
           "sr:11111111-2222-4333-8444-555555555501",
+        # HardwareSerial stores "<vendor namespace>:<uppercased alphanumerics>".
+        {:hardware_serial, "axis:AXCAM0007"} => "sr:11111111-2222-4333-8444-555555555504",
         {:mac, "02005E100002"} => "sr:11111111-2222-4333-8444-555555555502",
         {:ip, "192.0.2.53"} => "sr:11111111-2222-4333-8444-555555555503"
       }
@@ -149,17 +152,18 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
       ack =
         JetStreamAck.parse("$JS.ACK.MQTT_EVENTS.event-writer.1.10.10.#{publish_ns}.0")
 
-      payload =
+      payload = fn timestamp ->
         Jason.encode!(%{
           "topic" => "tns1:Device/Trigger/DigitalInput",
-          "timestamp" => "not-a-time",
+          "timestamp" => timestamp,
           "serial" => "02005E109999",
           "message" => %{"source" => %{}, "data" => %{"logical_state" => true}}
         })
+      end
 
-      delivery = fn received_at, delivery_count ->
+      delivery = fn timestamp, received_at, delivery_count ->
         %{
-          data: payload,
+          data: payload.(timestamp),
           metadata: %{
             subject: "mqtt.events.axis.site-alpha.cam-999.trigger",
             jetstream_ack: %{ack | delivery_count: delivery_count},
@@ -168,17 +172,38 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
         }
       end
 
-      first = AxisMqttEvents.parse_message(delivery.(~U[2026-01-01 00:00:01Z], 1))
-      redelivered = AxisMqttEvents.parse_message(delivery.(~U[2026-01-01 00:05:00Z], 2))
+      # A string that is no time, and a microsecond epoch beyond the millisecond range.
+      for timestamp <- ["not-a-time", 1_767_225_600_123_000] do
+        first = AxisMqttEvents.parse_message(delivery.(timestamp, ~U[2026-01-01 00:00:01Z], 1))
 
-      assert first.time == DateTime.from_unix!(publish_ns, :nanosecond)
-      assert redelivered.time == first.time
-      assert redelivered.id == first.id
+        redelivered =
+          AxisMqttEvents.parse_message(delivery.(timestamp, ~U[2026-01-01 00:05:00Z], 2))
+
+        assert first.time == DateTime.from_unix!(publish_ns, :nanosecond)
+        assert redelivered.time == first.time
+        assert redelivered.id == first.id
+      end
 
       assert AxisMqttEvents.parse_message(%{
-               data: payload,
+               data: payload.("not-a-time"),
                metadata: %{subject: "mqtt.events.axis.site-alpha.cam-999.trigger"}
              }) == nil
+    end
+
+    test "resolves device.uid by the manufacturer-scoped hardware serial inventory stores" do
+      message = %{
+        data:
+          Jason.encode!(%{
+            "topic" => "tns1:Device/Trigger/DigitalInput",
+            "timestamp" => 1_767_225_604_000,
+            "serial" => "axcam-0007",
+            "message" => %{"source" => %{}, "data" => %{"logical_state" => true}}
+          }),
+        metadata: %{subject: "mqtt.events.axis.site-alpha.cam-007.trigger"}
+      }
+
+      assert [row] = AxisMqttEvents.build_rows([message], loader: IdentityLoader)
+      assert row.device["uid"] == @hardware_serial_uid
     end
 
     test "resolves device.uid via MAC and IP when serial is absent, with serial > MAC > IP precedence" do
@@ -354,7 +379,20 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
     end
 
     test "Pipeline routes mqtt.events.axis.> messages to :axis_mqtt_events batcher and AxisMqttEvents processor" do
-      assert Pipeline.home_batcher(Config.mqtt_events_stream()) == :mqtt_events
+      prev = Application.get_env(:serviceradar, :nats_mqtt_enabled)
+
+      on_exit(fn ->
+        if is_nil(prev),
+          do: Application.delete_env(:serviceradar, :nats_mqtt_enabled),
+          else: Application.put_env(:serviceradar, :nats_mqtt_enabled, prev)
+      end)
+
+      Application.put_env(:serviceradar, :nats_mqtt_enabled, true)
+      home = Pipeline.home_batcher(Config.mqtt_events_stream())
+
+      assert [%{name: "MQTT_EVENTS"}] =
+               Enum.filter(Config.load().streams, &(Pipeline.home_batcher(&1) == home))
+
       assert Pipeline.processor_for_batcher(:axis_mqtt_events) == AxisMqttEvents
       assert :axis_mqtt_events in Pipeline.warehouse_batchers()
 

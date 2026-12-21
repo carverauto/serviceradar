@@ -309,12 +309,13 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   defp publication_timestamp(_ack), do: {:error, :missing_timestamp}
 
   # Values >= 10^12 are Unix milliseconds (AXIS OS standard); smaller values are Unix seconds.
-  defp epoch_to_datetime(value) when value >= 1_000_000_000_000 do
-    DateTime.from_unix!(value, :millisecond)
-  end
-
   defp epoch_to_datetime(value) do
-    DateTime.from_unix!(value, :second)
+    unit = if value >= 1_000_000_000_000, do: :millisecond, else: :second
+
+    case DateTime.from_unix(value, unit) do
+      {:ok, dt} -> dt
+      {:error, _reason} -> nil
+    end
   end
 
   defp classify_severity(topic, data) do

@@ -102,12 +102,13 @@ messages at its size limit and expires messages after 24 hours.
 EventWriter routes `mqtt.events.axis.<site>.<camera_id>.<topic>` to the AXIS
 processor. Each JSON object needs a nonblank `topic` and objects for both
 `message.source` and `message.data`. If the payload lacks a usable `timestamp`,
-EventWriter uses the JetStream publication time. It drops malformed envelopes
-and events with neither timestamp.
+EventWriter uses the JetStream publication time. It drops malformed envelopes,
+subjects for other vendors, and events with neither timestamp.
 
 Look for OCSF Event Log Activity records with `log_provider=axis-camera` and
-`log_name=mqtt_events`. EventWriter uses inventory identifiers to resolve
-`device.uid` and skips ambiguous matches.
+`log_name=mqtt_events`. EventWriter resolves `device.uid` from the camera's
+hardware serial, MAC address, camera integration ID or inventory IP address,
+and skips ambiguous matches.
 
 ### Native add-on record relay
 
