@@ -50,6 +50,31 @@ before retrying. Keeping the device's own IP is allowed, and the same IP in a
 different partition does not conflict. A soft-deleted device does not reserve
 its former address.
 
+## Bulk Import Cameras
+
+With `devices.import` permission, select **Bulk Import Cameras** on Devices,
+Cameras, or Settings > Networks > Credentials. All three open the same dialog
+on Devices.
+
+1. Download `cameras-template.csv` and replace the sample rows. Supply an
+   `ip` or `hostname` for each camera. Use `|` between tags. A row's
+   `partition` overrides the partition selected in the dialog. Keep passwords
+   out of the CSV and manage them in [Credentials](./credentials.md).
+2. Upload one CSV file (up to 10 MB) and select **Preview**. Select **Dry run
+   only** and then **Validate** to check rows without writing inventory.
+   Review skipped rows and validation errors before selecting **Done**.
+3. Reopen the dialog, upload the corrected file and preview it again. Leave
+   **Dry run only** unchecked and select **Import**. More than 250 parsed
+   rows run in the background. Keep the dialog open to follow progress.
+4. Check the created, updated, failed and skipped counts. Valid rows can
+   commit even if others fail. After the last chunk, the importer requests
+   one credential rule reconciliation if any rows were written.
+
+With `settings.credentials.manage`, you can review active SRQL rule matches
+before import and for successfully written rows afterward. For unmatched
+cameras, use the rule creation link to open a new rule with the target query
+filled in. Review the query, credential and scope before saving.
+
 ## Device Type and Integration Convergence
 
 A later integration inference can replace an earlier inferred device type. An

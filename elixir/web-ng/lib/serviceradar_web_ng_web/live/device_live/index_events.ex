@@ -33,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents do
     close_import_modal
     validate_csv
     set_import_partition
+    toggle_import_dry_run
     preview_csv
     import_csv
     dismiss_import_result

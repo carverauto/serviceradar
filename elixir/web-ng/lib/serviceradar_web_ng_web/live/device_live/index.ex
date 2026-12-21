@@ -107,15 +107,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
      |> assign(:csv_errors, [])
      |> assign(:csv_warnings, [])
      |> assign(:importing, false)
+     |> assign(:import_preset, :devices)
+     |> assign(:import_dry_run, false)
+     |> assign(:import_progress, nil)
+     |> assign(:import_job_id, nil)
+     |> assign(:import_credential_preview, nil)
      |> assign(:import_result, nil)
      |> assign(:import_skipped, [])
+     |> assign(:import_skipped_count, 0)
+     |> assign(:csv_skipped_count, 0)
      |> assign(:import_partition, "default")
      |> assign(:import_partition_error, nil)
      |> assign(:import_partition_options, [{"Default", "default"}])
      |> allow_upload(:csv_file,
        accept: ~w(.csv),
        max_entries: 1,
-       max_file_size: 5_000_000
+       max_file_size: 10_000_000
      )
      |> SRQLPage.init("devices", default_limit: @default_limit)
      |> IndexEvents.maybe_load_northbound_device_actions()}
@@ -125,11 +132,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
   def handle_params(params, uri, socket) do
     params = maybe_put_new_devices_query(socket.assigns.live_action, params)
 
-    {:noreply,
-     socket
-     |> cancel_device_refresh_timer()
-     |> remember_list_params(params, uri)
-     |> refresh_devices(list_params: params)}
+    socket =
+      socket
+      |> cancel_device_refresh_timer()
+      |> remember_list_params(params, uri)
+      |> refresh_devices(list_params: params)
+      |> maybe_open_import_from_params(params)
+
+    {:noreply, socket}
   end
 
   @impl true
@@ -145,6 +155,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
 
   def handle_info({:device_deleted, _uid}, socket) do
     {:noreply, schedule_device_refresh(socket)}
+  end
+
+  def handle_info({:bulk_device_import_progress, import_id, progress}, socket) do
+    {:noreply, DeviceManagement.apply_import_progress(socket, import_id, progress)}
+  end
+
+  def handle_info({:bulk_device_import_completed, import_id, summary}, socket) do
+    {:noreply, DeviceManagement.apply_background_import_completed(socket, import_id, summary)}
+  end
+
+  def handle_info({:bulk_device_import_failed, import_id, %{error: error}}, socket) do
+    {:noreply, DeviceManagement.apply_background_import_failed(socket, import_id, error)}
   end
 
   def handle_info(:refresh_devices_from_pubsub, socket) do
@@ -284,4 +306,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
   end
 
   defp maybe_put_new_devices_query(_live_action, params), do: params
+
+  defp maybe_open_import_from_params(socket, %{"import" => "cameras"}) do
+    if connected?(socket) and not socket.assigns.show_import_modal do
+      DeviceManagement.open_import_modal_from_params(socket, :cameras)
+    else
+      socket
+    end
+  end
+
+  defp maybe_open_import_from_params(socket, _params), do: socket
 end

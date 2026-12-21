@@ -698,7 +698,9 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
 
   defp normalize_mac(_value), do: nil
 
-  defp parse_type_id(type) when is_binary(type) do
+  @doc false
+  @spec parse_type_id(term()) :: non_neg_integer()
+  def parse_type_id(type) when is_binary(type) do
     case type |> String.trim() |> String.downcase() do
       "server" -> 1
       "desktop" -> 2
@@ -712,7 +714,7 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
     end
   end
 
-  defp parse_type_id(_type), do: 0
+  def parse_type_id(_type), do: 0
 
   defp normalize_tags(nil), do: %{}
   defp normalize_tags(tags) when is_map(tags), do: tags

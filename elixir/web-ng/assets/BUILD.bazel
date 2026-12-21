@@ -876,3 +876,20 @@ js_test(
         "no-remote-cache",
     ],
 )
+
+# Browser download from the rendered import dialog without a shared database.
+js_test(
+    name = "camera_import_browser_test",
+    size = "medium",
+    args = ["$(rootpath //elixir/web-ng:camera_import_browser_fixture)"],
+    data = [
+        ":node_modules/@playwright/test",
+        "//elixir/web-ng:camera_import_browser_fixture",
+    ],
+    entry_point = "camera_import_browser.cjs",
+    env = {"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"},
+    exec_properties = {
+        "container-image": "docker://registry.carverauto.dev/serviceradar/playwright-rbe@sha256:bdfda2a8fdf48707c5e50a49bd3e06d8d0c759153dc8ee057d8a81c3450bb3e9",
+    },
+    tags = ["acceptance_test", "external", "no-local", "no-remote-cache"],
+)

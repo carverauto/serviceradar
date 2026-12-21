@@ -2,12 +2,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport
+
   # Import CSV Modal Component
   attr(:uploads, :any, required: true)
   attr(:csv_preview, :any, default: nil)
   attr(:csv_errors, :list, default: [])
   attr(:csv_warnings, :list, default: [])
   attr(:importing, :boolean, default: false)
+  attr(:import_preset, :atom, default: :devices)
+  attr(:import_dry_run, :boolean, default: false)
+  attr(:import_progress, :any, default: nil)
+  attr(:import_credential_preview, :any, default: nil)
   attr(:import_result, :any, default: nil)
   attr(:import_partition, :string, default: "default")
   attr(:import_partition_error, :string, default: nil)
@@ -15,13 +22,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
 
   def import_csv_modal(assigns) do
     ~H"""
-    <.ui_modal id="import_csv_modal" size="lg" on_cancel="close_import_modal">
-      <:title>Import Devices from CSV</:title>
+    <.ui_modal
+      id="import_csv_modal"
+      size="lg"
+      on_cancel="close_import_modal"
+      show_close={not @importing}
+    >
+      <:title>
+        {if @import_preset == :cameras, do: "Bulk Import Cameras", else: "Import Devices from CSV"}
+      </:title>
       <p class="text-sm text-sr-muted">
-        Upload a CSV file to bulk import devices. Rows that match an existing
-        inventory device in the same partition (IP or hostname) merge tags and
-        extra columns onto that device. The same IP can exist in more than one
-        partition so isolation scans and monitoring scans can report independently.
+        Upload a CSV file to bulk import cameras or network devices (supports 8,000+ rows in
+        bounded background chunks). Rows matching an existing inventory device in the same
+        partition merge tags and metadata, and matching SRQL credential rules reconcile
+        automatically after import.
       </p>
 
       <!-- Error Display -->
@@ -63,7 +77,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
       >
         <h4 class="font-medium text-sm mb-2">CSV Format</h4>
         <p class="text-xs text-sr-muted mb-3">
-          Your CSV file should include the following columns:
+          Include at least an <span class="font-mono">ip</span>
+          or <span class="font-mono">hostname</span>
+          column. Camera fleets can include vendor, model, MAC, zone, and tags for SRQL credential rules:
         </p>
         <div class="sr-ui-table-shell">
           <table class={ui_table_class(size: "xs")}>
@@ -76,35 +92,49 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
             </thead>
             <tbody class="text-xs">
               <tr>
+                <td class="font-mono">ip</td>
+                <td>
+                  <.ui_badge size="xs" variant="warning">Either</.ui_badge>
+                </td>
+                <td>IPv4/IPv6 address (preferred for large camera imports)</td>
+              </tr>
+              <tr>
                 <td class="font-mono">hostname</td>
                 <td>
                   <.ui_badge size="xs" variant="warning">Either</.ui_badge>
                 </td>
                 <td>
-                  Device hostname (resolved to an IP when the ip column is empty; max 100 per import)
+                  Device hostname (resolved via DNS when ip is empty; bounded per chunk)
                 </td>
               </tr>
               <tr>
-                <td class="font-mono">ip</td>
+                <td class="font-mono">name, mac</td>
                 <td>
-                  <.ui_badge size="xs" variant="warning">Either</.ui_badge>
+                  <.ui_badge size="xs" variant="ghost">No</.ui_badge>
                 </td>
-                <td>IP address</td>
+                <td>Display name and MAC address (e.g. 02:00:00:00:00:10)</td>
+              </tr>
+              <tr>
+                <td class="font-mono">vendor_name, model</td>
+                <td>
+                  <.ui_badge size="xs" variant="ghost">No</.ui_badge>
+                </td>
+                <td>Hardware vendor and model (e.g. Axis, Camera Model A)</td>
               </tr>
               <tr>
                 <td class="font-mono">type</td>
                 <td>
                   <.ui_badge size="xs" variant="ghost">No</.ui_badge>
                 </td>
-                <td>Device type (server, workstation, router, etc.)</td>
+                <td>Device type (camera, IOT, server, router, switch, firewall, etc.)</td>
               </tr>
               <tr>
-                <td class="font-mono">partition</td>
+                <td class="font-mono">zone, partition</td>
                 <td>
                   <.ui_badge size="xs" variant="ghost">No</.ui_badge>
                 </td>
                 <td>
-                  Network partition slug. Overrides the selector below when present (e.g. lab).
+                  Site/zone label and network partition slug (overrides selector below when present)
                 </td>
               </tr>
               <tr>
@@ -112,7 +142,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
                 <td>
                   <.ui_badge size="xs" variant="ghost">No</.ui_badge>
                 </td>
-                <td>Pipe-separated tags (env=prod|team=ops)</td>
+                <td>Pipe-separated tags (vendor=axis|role=camera|site=site-alpha)</td>
               </tr>
             </tbody>
           </table>
@@ -120,6 +150,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
       </div>
 
       <.form
+        :if={is_nil(@import_result)}
         for={%{}}
         id="import-partition-form"
         phx-change="set_import_partition"
@@ -137,6 +168,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
           class={ui_field_class()}
           placeholder="default"
           autocomplete="off"
+          disabled={@importing}
         />
         <datalist id="import-partition-slugs">
           <%= for {name, slug} <- @partition_options do %>
@@ -147,11 +179,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
       </.form>
 
       <!-- File Upload -->
-      <.form for={%{}} phx-change="validate_csv" phx-submit="preview_csv" class="space-y-4">
+      <.form
+        :if={is_nil(@import_result)}
+        for={%{}}
+        phx-change="validate_csv"
+        phx-submit="preview_csv"
+        class="space-y-4"
+      >
         <div class="flex flex-col gap-1.5">
           <label class="flex items-center justify-between gap-2">
             <span class="text-sm font-medium text-sr-ink">Upload CSV File</span>
-            <span class="text-xs text-sr-muted">Max 5MB</span>
+            <span class="text-xs text-sr-muted">Max 10MB</span>
           </label>
           <.live_file_input
             upload={@uploads.csv_file}
@@ -188,21 +226,95 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
         </div>
       </.form>
 
+      <!-- Live Background Chunked Import Progress -->
+      <div
+        :if={@importing and is_map(@import_progress)}
+        id="import-progress-panel"
+        class="mt-4 space-y-2 rounded-lg border border-sr-hairline bg-sr-subtle/40 p-3"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="font-medium text-sr-ink">
+            {progress_status_label(@import_progress)}
+          </span>
+          <span class="font-mono text-sr-muted">
+            {@import_progress.processed} / {@import_progress.total} ({@import_progress.percent}%)
+          </span>
+        </div>
+        <div
+          class="h-2 w-full overflow-hidden rounded-full bg-sr-subtle"
+          role="progressbar"
+          aria-valuenow={@import_progress.percent}
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <div
+            class="h-full rounded-full bg-sr-brand transition-all duration-200"
+            style={"width: #{@import_progress.percent}%"}
+          >
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-3 text-xs text-sr-muted">
+          <span>Chunk {@import_progress.chunk_index} / {@import_progress.total_chunks}</span>
+          <span>Created: {@import_progress.created}</span>
+          <span>Updated: {@import_progress.updated}</span>
+          <span>Failed: {@import_progress.failed}</span>
+        </div>
+      </div>
+
       <!-- Preview Table -->
-      <div :if={is_list(@csv_preview) and @csv_preview != []} class="mt-4">
-        <div class="flex items-center justify-between mb-2">
+      <div :if={is_list(@csv_preview) and @csv_preview != []} class="mt-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <h4 class="font-medium text-sm">
             Preview ({length(@csv_preview)} device(s))
           </h4>
-          <.ui_badge size="sm" variant="success">Ready to import</.ui_badge>
+          <div class="flex flex-wrap items-center gap-2">
+            <.ui_badge
+              :if={IndexCsvImport.background_import?(@csv_preview)}
+              id="import-background-mode-badge"
+              size="sm"
+              variant="info"
+            >
+              Background chunked ({chunk_count(@csv_preview)} chunks)
+            </.ui_badge>
+            <.ui_badge size="sm" variant="success">Ready to import</.ui_badge>
+          </div>
         </div>
+
+        <.credential_rule_preview_panel
+          :if={is_map(@import_credential_preview)}
+          preview={@import_credential_preview}
+        />
+
+        <.form
+          for={%{}}
+          id="import-dry-run-form"
+          phx-change="toggle_import_dry_run"
+          class="flex items-center gap-2 text-xs text-sr-ink"
+        >
+          <input
+            id="import-dry-run-toggle"
+            type="checkbox"
+            name="dry_run"
+            value="true"
+            checked={@import_dry_run}
+            disabled={@importing}
+            class="checkbox checkbox-xs"
+          />
+          <label for="import-dry-run-toggle">
+            Dry run only (validate rows and preview credential rules without writing to inventory)
+          </label>
+        </.form>
+
         <div class="sr-ui-table-shell">
           <table class={ui_table_class(size: "xs")}>
             <thead>
               <tr class="bg-sr-subtle">
                 <th>Hostname</th>
                 <th>IP</th>
-                <th>Partition</th>
+                <th>Vendor / Model</th>
+                <th>Zone / Partition</th>
                 <th>Type</th>
                 <th>Tags</th>
               </tr>
@@ -212,8 +324,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
                 <tr class="hover:bg-sr-subtle/60">
                   <td class="font-mono text-xs">{device.hostname}</td>
                   <td class="font-mono text-xs">{device.ip}</td>
+                  <td class="text-xs">{vendor_model_label(device)}</td>
                   <td class="font-mono text-xs">
-                    {preview_partition(device.partition, @import_partition)}
+                    {zone_partition_label(device, @import_partition)}
                   </td>
                   <td class="text-xs">{device.type}</td>
                   <td class="text-xs">{Enum.join(device.tags || [], ", ")}</td>
@@ -221,7 +334,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
               <% end %>
               <%= if length(@csv_preview) > 20 do %>
                 <tr>
-                  <td colspan="5" class="text-center text-xs text-sr-muted py-2">
+                  <td colspan="6" class="text-center text-xs text-sr-muted py-2">
                     ... and {length(@csv_preview) - 20} more
                   </td>
                 </tr>
@@ -231,15 +344,32 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
         </div>
       </div>
 
-      <div class="mt-4 flex items-center gap-2 text-xs text-sr-muted">
-        <.icon name="hero-arrow-down-tray" class="size-4" />
-        <a
-          href="data:text/csv;charset=utf-8,hostname,ip,type,partition,tags%0Ahost01.example.com,192.0.2.64,server,default,env=prod|team=infra%0Ahost02.example.com,198.51.100.83,router,lab,"
-          class="text-sr-brand hover:underline"
-          download="devices-template.csv"
-        >
-          Download CSV template
-        </a>
+      <div
+        :if={is_nil(@import_result)}
+        class="mt-4 flex flex-wrap items-center gap-4 text-xs text-sr-muted"
+      >
+        <div class="flex items-center gap-1.5">
+          <.icon name="hero-arrow-down-tray" class="size-4" />
+          <a
+            id="download-camera-csv-template"
+            href={IndexCsvImport.camera_csv_template_data_uri()}
+            class="font-medium text-sr-brand hover:underline"
+            download="cameras-template.csv"
+          >
+            Download Camera CSV template
+          </a>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <.icon name="hero-arrow-down-tray" class="size-4" />
+          <a
+            id="download-device-csv-template"
+            href={IndexCsvImport.device_csv_template_data_uri()}
+            class="text-sr-brand hover:underline"
+            download="devices-template.csv"
+          >
+            Download Device CSV template
+          </a>
+        </div>
       </div>
 
       <!-- Result summary. Shown once the import has finished, and dismissed only
@@ -248,8 +378,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
       <div :if={is_map(@import_result)} class="mt-4 space-y-3" role="status" aria-live="polite">
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="font-medium text-sm">Import finished</h4>
-          <.ui_badge size="sm" variant={if @import_result.failed > 0, do: "warning", else: "success"}>
+          <.ui_badge
+            size="sm"
+            variant={
+              if @import_result.failed + @import_result.skipped_count > 0,
+                do: "warning",
+                else: "success"
+            }
+          >
             {import_outcome_label(@import_result)}
+          </.ui_badge>
+          <.ui_badge
+            :if={Map.get(@import_result, :reconcile_enqueued)}
+            id="import-reconcile-enqueued-badge"
+            size="sm"
+            variant="info"
+          >
+            Credential rule reconcile enqueued
           </.ui_badge>
         </div>
 
@@ -272,9 +417,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
           </div>
           <div class="rounded border border-sr-hairline p-2">
             <div class="text-xs text-sr-muted">Skipped while reading</div>
-            <div class="text-lg font-semibold">{length(@import_result.skipped)}</div>
+            <div class="text-lg font-semibold">{@import_result.skipped_count}</div>
           </div>
         </div>
+
+        <.credential_rule_preview_panel
+          :if={is_map(@import_credential_preview)}
+          preview={@import_credential_preview}
+        />
 
         <div :if={@import_result.errors != []}>
           <h5 class="text-xs font-medium text-sr-muted mb-1">Failures</h5>
@@ -321,7 +471,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
           <%= if @importing do %>
             <.icon name="hero-arrow-path" class="size-4 animate-spin" /> Importing…
           <% else %>
-            <.icon name="hero-arrow-up-tray" class="size-4" /> Import {length(@csv_preview)} Device(s)
+            <.icon name="hero-arrow-up-tray" class="size-4" />
+            {import_action_label(@import_dry_run, length(@csv_preview))}
           <% end %>
         </.ui_button>
         <.ui_button
@@ -336,15 +487,116 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
     """
   end
 
+  attr(:preview, :map, required: true)
+
+  defp credential_rule_preview_panel(assigns) do
+    ~H"""
+    <div
+      :if={@preview.authorized}
+      id="import-credential-rule-preview"
+      class="rounded-lg border border-sr-hairline bg-sr-subtle/40 p-3 space-y-2"
+    >
+      <%= if @preview.matched_rules != [] do %>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 text-xs font-medium text-sr-ink">
+            <.icon name="hero-key" class="size-4 text-sr-brand" />
+            <span>
+              SRQL Credential Rules: {length(@preview.matched_rules)} matching rule(s)
+              ({@preview.matched_device_count} / {@preview.total_devices} device(s) covered)
+            </span>
+          </div>
+          <.link
+            :if={@preview.unmatched_device_count > 0}
+            navigate={@preview.new_rule_path}
+            class="text-xs font-medium text-sr-brand hover:underline"
+          >
+            Create rule for unmatched devices
+          </.link>
+        </div>
+        <ul class="space-y-1 text-xs">
+          <li
+            :for={rule <- Enum.take(@preview.matched_rules, 5)}
+            class="flex flex-wrap items-center justify-between gap-2 rounded bg-sr-surface px-2.5 py-1.5 border border-sr-hairline"
+          >
+            <div class="min-w-0">
+              <span class="font-medium text-sr-ink">{rule.name}</span>
+              <span class="text-sr-muted"> · {rule.provider} ({rule.scope_type}: {rule.scope_value})</span>
+              <div class="font-mono text-[11px] text-sr-muted truncate">{rule.target_query}</div>
+            </div>
+            <.ui_badge size="xs" variant="success">{rule.matched_count} matched</.ui_badge>
+          </li>
+        </ul>
+      <% else %>
+        <div
+          id="import-unmatched-credential-rules"
+          class="flex flex-wrap items-start justify-between gap-3"
+        >
+          <div class="space-y-1 text-xs">
+            <div class="flex items-center gap-1.5 font-medium text-sr-ink">
+              <.icon name="hero-exclamation-triangle" class="size-4 text-warning" />
+              <span>0 matching credential rules</span>
+            </div>
+            <p class="text-sr-muted">
+              No active SRQL credential rules match this batch yet. Create one so edge agents
+              automatically discover and collect telemetry from these devices:
+            </p>
+            <code class="block rounded bg-sr-surface px-2 py-1 font-mono text-[11px] text-sr-ink border border-sr-hairline">
+              {@preview.suggested_target_query}
+            </code>
+          </div>
+          <.ui_button
+            id="create-matching-credential-rule-link"
+            navigate={@preview.new_rule_path}
+            variant="outline"
+            size="xs"
+          >
+            <.icon name="hero-plus" class="size-3.5" /> Create Matching Rule
+          </.ui_button>
+        </div>
+      <% end %>
+    </div>
+    """
+  end
+
+  defp import_action_label(true, count), do: "Validate #{count} Device(s) (Dry Run)"
+  defp import_action_label(false, count), do: "Import #{count} Device(s)"
+
+  defp progress_status_label(%{status: :queued}), do: "Queued background import job…"
+  defp progress_status_label(_progress), do: "Importing devices in background chunks…"
+
+  defp chunk_count(devices) when is_list(devices) do
+    length(BulkDeviceImporter.chunk_devices(devices))
+  end
+
+  defp vendor_model_label(device) do
+    [Map.get(device, :vendor_name), Map.get(device, :model)]
+    |> Enum.filter(&(is_binary(&1) and String.trim(&1) != ""))
+    |> Enum.join(" / ")
+  end
+
+  defp zone_partition_label(device, default_partition) do
+    partition = preview_partition(Map.get(device, :partition), default_partition)
+
+    case Map.get(device, :zone) do
+      zone when is_binary(zone) and zone != "" -> "#{zone} (#{partition})"
+      _ -> partition
+    end
+  end
+
   # The badge must not read "success" when rows failed. Counts stay in the tiles;
   # this is only the one-word verdict beside the heading.
-  defp import_outcome_label(%{failed: failed}) when failed > 0, do: "Completed with errors"
+  defp import_outcome_label(%{dry_run: true, failed: 0, skipped_count: 0}), do: "Dry run passed"
+  defp import_outcome_label(%{dry_run: true}), do: "Dry run found errors"
+
+  defp import_outcome_label(%{failed: failed, skipped_count: skipped}) when failed + skipped > 0,
+    do: "Completed with errors"
+
   defp import_outcome_label(_result), do: "Success"
 
   defp preview_partition(value, _default) when is_binary(value) and value != "", do: value
   defp preview_partition(_value, default), do: default || "default"
 
-  defp error_to_string(:too_large), do: "File is too large (max 5MB)"
+  defp error_to_string(:too_large), do: "File is too large (max 10MB)"
   defp error_to_string(:not_accepted), do: "Invalid file type (only .csv allowed)"
   defp error_to_string(:too_many_files), do: "Only one file allowed"
   defp error_to_string(err), do: inspect(err)
