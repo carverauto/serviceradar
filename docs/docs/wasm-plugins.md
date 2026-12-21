@@ -594,17 +594,20 @@ metadata alone cannot supply the targets.
 
 ### Target ownership across agents
 
-For a gateway- or partition-scoped credential rule, the planner distributes
-targets among connected agents with a live control session where the rule
-wins for that query. This applies to both inline and paginated delivery.
-It prefers the explicit recording or relay agent, then the longest matching recording subnet,
-site and zone affinity, and finally the native owner. Rendezvous hashing
-selects among equally eligible agents and keeps assignments stable across
-reconciliations.
+For multi-target credential rules scoped to a gateway or partition, the
+planner distributes targets among connected agents with a live control
+session where the rule wins for that query. This applies to both inline
+and paginated delivery. Single-target integrations require agent scope.
+The planner prefers the explicit recording or relay agent, then the longest
+matching recording subnet, site and zone affinity, and finally the native
+owner. Rendezvous hashing selects among equally eligible agents and keeps
+assignments stable across reconciliations.
 
-An ordinary paginated target policy keeps each target's native owner.
-Only targets without an owner are distributed among agents that already
-own targets in the same policy.
+For an ordinary target policy with the `get_target_page` grant, the planner
+keeps each target's native owner. It distributes unowned targets among agents
+that already own targets in the same policy. It then chooses inline or
+paginated delivery for each agent, so a change in an agent's pagination
+support alone does not move its targets.
 
 ### Host-proxied unary gRPC (`grpc_request`)
 

@@ -61,8 +61,10 @@ type TargetPageClient struct {
 	fetch TargetPageFetcher
 }
 
-// Targets is the package-level paginated target reader mirroring Log / HTTP.
-var Targets = TargetPageClient{}
+// Targets reads inline inputs by default. Use NewTargetPageClient for host calls.
+//
+//nolint:gochecknoglobals // The SDK exposes Targets.EachPage alongside Log without requiring client setup.
+var Targets TargetPageClient
 
 // NewTargetPageClient constructs a client backed by a custom host fetcher.
 func NewTargetPageClient(fetch TargetPageFetcher) TargetPageClient {

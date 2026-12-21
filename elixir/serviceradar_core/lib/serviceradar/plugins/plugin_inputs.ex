@@ -537,10 +537,9 @@ defmodule ServiceRadar.Plugins.PluginInputs do
   end
 
   @doc """
-  Checks the final guest configuration of an assignment whose targets were
-  externalized into a `serviceradar.plugin_target_pages.v1` host envelope:
-  after every delivery transformation it must still fit the Wasm payload
-  limit, because `get_config` hands it to the guest whole.
+  Checks the compact guest configuration after target externalization.
+  Run overrides are attached later, so the agent checks the merged size
+  again before returning the whole configuration through `get_config`.
   """
   @spec validate_externalized_wasm_config(map(), map() | nil) :: :ok | {:error, [String.t()]}
   def validate_externalized_wasm_config(wasm_params, %{"schema" => @target_pages_schema_id})
