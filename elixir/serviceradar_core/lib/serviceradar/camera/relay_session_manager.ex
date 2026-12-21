@@ -11,6 +11,9 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
   different owner. Any other ambiguous relay keeps the adoption refusal. A
   non-force close still waits while that session has viewers or the profile
   epoch has an unexpired consumer.
+
+  Opening a relay of a retired camera source is refused with
+  `{:error, :camera_retired}`.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -34,6 +37,7 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
 
     with :ok <- authorize_requester(requester),
          {:ok, %Source{} = source} <- Source.get_by_id(camera_source_id, read_opts),
+         :ok <- refuse_retired(source),
          {:ok, %StreamProfile{}} <-
            StreamProfile.get_for_relay(stream_profile_id, camera_source_id, read_opts),
          :ok <- validate_source_assignment(source),
@@ -465,6 +469,11 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
         {:error, :control_gateway_unavailable}
     end
   end
+
+  # A retired camera (device deleted, removed by an operator or by its vendor) is
+  # never streamed; its recordings stay reachable through the recording paths.
+  defp refuse_retired(%Source{retired_at: nil}), do: :ok
+  defp refuse_retired(%Source{}), do: {:error, :camera_retired}
 
   # The stored gateway is only a hint; resolve_current_source_gateway/3 asks the
   # agent's live control session for the authoritative gateway node.

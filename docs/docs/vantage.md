@@ -88,6 +88,40 @@ TLS (mTLS), keeping camera VLANs isolated from the control plane:
 | **Outage resilience** | Local recording continues uninterrupted if upstream connectivity or AI services restart. |
 | **Timeline provenance** | Coverage bands clearly distinguish local, archived, pending-archive, gap, and retention-deleted spans. |
 
+## Missing and removed cameras
+
+On `/cameras`, choose **Remove camera** on an open tile to remove the
+camera from live views while keeping its device in inventory. Open
+**Removed cameras** (`/cameras/removed`) to see when and why a camera was
+removed or to select **Restore**. Both actions require `devices.delete`.
+If the device is still deleted, restore it first. The **Still reported by
+vendor** badge means the vendor reported the camera again after removal
+and the camera remains removed.
+
+The **Camera Operations** card counts all cameras you can see across the
+fleet, including **Missing** cameras as offline. It excludes removed cameras.
+What brings a camera back depends on why it disappeared.
+
+- **Operator removal.** Only an explicit camera restore brings it back.
+  Vendor reports and device restores leave it removed.
+- **Device deletion.** Deleting a device, including automatic cleanup,
+  retires its cameras. An operator restoring the device brings back cameras
+  retired for this reason. Automatic rediscovery does not. Merging devices
+  does not retire cameras.
+- **Vendor omission.** A complete inventory that names at least one camera
+  marks omitted cameras from the same assignment **Missing**. A later
+  complete, nonempty inventory that still omits a camera after the grace
+  period retires it. A new report clears the missing state or reverses
+  vendor removal. To change the 24-hour default, set
+  `camera_missing_grace_hours` through `PATCH /api/v2/device-cleanup-settings/{id}`.
+
+Removal stops continuous recording and closes live relays. Opening a new
+relay returns HTTP 409 (`camera_retired`). An old live link shows a removal
+notice. With recording access, you can still play retained footage from
+**Removed cameras** and find it in semantic search results marked **Removed**.
+[Recording retention and holds](./camera-recording.md) still apply. The
+camera stays in the removed list even after its last recording expires.
+
 ## Smart Alerts and Detection Zones
 
 The investigation console at `/cameras/:camera_source_id/recordings` pairs live

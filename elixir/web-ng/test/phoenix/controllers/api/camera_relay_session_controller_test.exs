@@ -170,6 +170,20 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       assert body["error"] == "agent_offline"
     end
 
+    test "returns 409 camera_retired when the camera was removed", %{conn: conn} do
+      Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, {:error, :camera_retired})
+
+      conn =
+        post(conn, ~p"/api/camera-relay-sessions", %{
+          "camera_source_id" => Ecto.UUID.generate(),
+          "stream_profile_id" => Ecto.UUID.generate()
+        })
+
+      body = json_response(conn, 409)
+      assert body["error"] == "camera_retired"
+      assert body["message"] =~ "removed"
+    end
+
     test "passes insecure skip verify when requested", %{conn: conn} do
       camera_source_id = Ecto.UUID.generate()
       stream_profile_id = Ecto.UUID.generate()

@@ -352,6 +352,16 @@ func TestAxisInventoryReportsUnusableDeviceInfo(t *testing.T) {
 	if details.CollectionError == "" || !strings.Contains(result.Summary, details.CollectionError) {
 		t.Fatalf("collection_error = %q, summary = %q", details.CollectionError, result.Summary)
 	}
+	if details.InventoryComplete {
+		t.Fatal("an unreadable camera reported a complete inventory")
+	}
+}
+
+func TestAxisReadableCameraReportsCompleteInventory(t *testing.T) {
+	details := decodeAxisInventoryDetails(t, runAxisCheck(t, axisConfig(true), newFakeAxisCamera(nil)))
+	if len(details.CameraDescriptors) == 0 || !details.InventoryComplete {
+		t.Fatalf("descriptors = %d, inventory_complete = %v", len(details.CameraDescriptors), details.InventoryComplete)
+	}
 }
 
 func TestAxisAPIDiscoveryFallsBackToGETWhenPOSTIsRejected(t *testing.T) {

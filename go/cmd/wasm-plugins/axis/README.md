@@ -79,6 +79,10 @@ For a `CRITICAL` inventory result, check the summary or `details.collection_erro
 for the first endpoint failure or a missing device identity. A 405 from the
 optional `streamstatus.cgi` probe does not count as a failed endpoint.
 
+The plugin sets `details.inventory_complete` to `true` only when every
+configured camera returns a descriptor with OK or warning status. See
+[Missing and removed cameras](../../../../docs/docs/vantage.md#missing-and-removed-cameras).
+
 ## Stream Source Resolution
 
 When a camera stream opens, the agent runs `run_check` with the host-owned

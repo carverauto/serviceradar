@@ -1,9 +1,9 @@
 # gazelle:ignore
 #
 # This is a TinyGo plugin in its own Go module. Production is compiled to wasip1
-# by //build/wasm_plugins, not rules_go; the focused rules_go target below only
-# guards the emitted signal-schema contract. See go.mod for the SDK pin.
-load("@io_bazel_rules_go//go:def.bzl", "go_test")
+# by //build/wasm_plugins, not rules_go; rules_go tests cover signal schema and
+# inventory completeness. See go.mod for the SDK pin.
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -37,4 +37,31 @@ go_test(
         "plugin.yaml",
     ],
     deps = ["//build/wasm_plugins/testsdk:sdk"],
+)
+
+go_library(
+    name = "inventory_sdk",
+    testonly = True,
+    srcs = glob(["vendor/github.com/carverauto/serviceradar-sdk-go/v2/sdk/*.go"]),
+    importpath = "github.com/carverauto/serviceradar-sdk-go/v2/sdk",
+    visibility = ["//visibility:private"],
+)
+
+go_library(
+    name = "inventory_axisref",
+    testonly = True,
+    srcs = ["//go/cmd/wasm-plugins/axis/internal/axisref:srcs"],
+    importpath = "github.com/carverauto/serviceradar/contrib/plugins/go/axis/internal/axisref",
+    visibility = ["//visibility:private"],
+)
+
+go_test(
+    name = "inventory_complete_test",
+    srcs = glob(["*.go"]),
+    args = ["-test.run=^Test(AxisInventoryReportsUnusableDeviceInfo|AxisReadableCameraReportsCompleteInventory|AxisMultiCameraInventoryPollsAllTargetsInOneAssignment|AxisMultiCameraPartialFailureStillPublishesHealthyCameras)"],
+    importpath = "github.com/carverauto/serviceradar/contrib/plugins/go/axis",
+    deps = [
+        ":inventory_sdk",
+        ":inventory_axisref",
+    ],
 )

@@ -2036,10 +2036,19 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "assigned_gateway_id",
         "vendor_camera_id",
         "last_event_type",
-        "viewable"
+        "viewable",
+        "lifecycle_state",
+        "retired_reason",
+        "include_retired"
       ],
+      # Retired cameras are hidden unless the query asks: `include_retired:true`, or a
+      # `lifecycle_state` / `retired_reason` filter. Missing cameras stay listed.
+      boolean_fields: ["viewable", "include_retired"],
       known_values: %{
-        "viewable" => ["true", "false"]
+        "viewable" => ["true", "false"],
+        "include_retired" => ["true", "false"],
+        "lifecycle_state" => ["active", "missing", "retired"],
+        "retired_reason" => ["device_deleted", "vendor_removed", "operator_removed"]
       },
       downsample: false
     },

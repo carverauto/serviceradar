@@ -934,12 +934,19 @@ in:public_endpoints ip:198.51.100.10
 
 ### camera_sources
 
-Camera inventory for relay viewing: each camera's owning device, availability and
-the relay-eligible stream profiles a viewer can open through the dashboard camera
-API. `source_url`, per-profile `source_url_override`, and `metadata` are never
+Camera inventory includes each camera's owning device, availability and
+relay-eligible stream profiles. A retired camera can still match
+`viewable:true` if it has such a profile, but it cannot open a live relay.
+`source_url`, per-profile `source_url_override`, and `metadata` are never
 returned. RTSP URLs often embed credentials, and the relay opens the upstream
 stream on the agent, so a viewer never needs them. Filtering or sorting on those
 fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
+
+[Removed cameras](./vantage.md#missing-and-removed-cameras) are hidden by
+default. Use `include_retired:true` (or `include_deleted:true`) to include
+them. Filtering on `lifecycle_state` or `retired_reason` also disables the
+default exclusion. Missing cameras stay listed with `availability_status`
+`missing`, so `availability:available` never matches them.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
@@ -952,6 +959,12 @@ fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
 | `assigned_gateway_id` | `gateway_id` | Last known gateway on the relay path; a hint, since opening a relay resolves the agent's live gateway |
 | `last_event_type` | | Type of the camera's last event |
 | `viewable` | `relay_eligible`, `has_viewable_profile` | `true` for cameras with at least one relay-eligible profile |
+| `lifecycle_state` | | `active`, `missing` or `retired`; derived (retired wins over missing). Supports `!` and lists |
+| `retired_reason` | | `device_deleted`, `vendor_removed` or `operator_removed` |
+| `include_retired` | | Control token: `true` also returns retired cameras |
+
+Each row also carries `missing_since`, `retired_at`, `retired_reason` and
+`lifecycle_state`, and can be sorted by `missing_since` or `retired_at`.
 
 Each row carries `stream_profiles`: a list of `{id, profile_name, vendor_profile_id,
 codec_hint, container_hint, rtsp_transport, last_seen_at}` for relay-eligible
@@ -961,8 +974,10 @@ Examples:
 
 ```srql
 in:camera_sources viewable:true sort:display_name:asc
-in:camera_sources availability:available vendor:ubiquiti
+in:camera_sources lifecycle_state:active availability:available vendor:ubiquiti
 in:cameras device_uid:(dev-a,dev-b)
+in:cameras lifecycle_state:missing sort:missing_since:asc
+in:cameras include_retired:true retired_reason:operator_removed
 ```
 
 ### services

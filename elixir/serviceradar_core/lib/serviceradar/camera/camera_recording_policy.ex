@@ -791,6 +791,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicy do
       args: [:camera_source_id, :stream_profile_id]
 
     define :list_for_camera, action: :for_camera, args: [:camera_source_id]
+    define :list_continuous_for_recording, action: :continuous_for_recording
   end
 
   actions do
@@ -800,6 +801,16 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicy do
       argument :id, :uuid, allow_nil?: false
       get? true
       filter expr(id == ^arg(:id))
+    end
+
+    read :continuous_for_recording do
+      description """
+      Continuous policies of cameras that are not retired: what
+      `ContinuousManager` records. A retired camera is never recorded, and its
+      running recorder stops once its policy leaves this list.
+      """
+
+      filter expr(mode == :continuous and is_nil(camera_source.retired_at))
     end
 
     read :by_camera_profile do
