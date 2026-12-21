@@ -666,7 +666,7 @@ func TestPrepareTargetPagesRequiresExactSchemaAndCapability(t *testing.T) {
 		ParamsJson:   unrelatedParams,
 	}, logger.NewTestLogger())
 	assert.Nil(t, unrelated.targetPages)
-	assert.NoError(t, unrelated.targetPagesErr)
+	require.NoError(t, unrelated.targetPagesErr)
 	assert.Equal(t, unrelatedParams, unrelated.ParamsJSON)
 
 	// Legacy assignment without get_target_page short-circuits prepareTargetPages completely.
@@ -685,7 +685,7 @@ func TestPrepareTargetPagesRequiresExactSchemaAndCapability(t *testing.T) {
 		ParamsJson:   legacyInline,
 	}, logger.NewTestLogger())
 	assert.Nil(t, legacy.targetPages)
-	assert.NoError(t, legacy.targetPagesErr)
+	require.NoError(t, legacy.targetPagesErr)
 	assert.Equal(t, legacyInline, legacy.ParamsJSON)
 }
 
@@ -727,7 +727,7 @@ func TestHostTargetEnvelopeRequiresMatchingCompactDescriptor(t *testing.T) {
 			ParamsJson:     compact,
 			HostParamsJson: hostJSON,
 		}, logger.NewTestLogger())
-		assert.Error(t, assignment.targetPagesErr, name)
+		require.Error(t, assignment.targetPagesErr, name)
 		assert.Nil(t, assignment.targetPages, name)
 	}
 }

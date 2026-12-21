@@ -2156,8 +2156,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       Map.get(package.manifest || %{}, :capabilities) || []
   end
 
-  defp capability_title("get_target_page"),
-    do: "Sensitive: allows reading assigned targets. Must be explicitly approved."
+  defp capability_title("get_target_page"), do: "Sensitive: allows reading assigned targets. Must be explicitly approved."
 
   defp capability_title(capability) do
     if sensitive_capability?(capability),
