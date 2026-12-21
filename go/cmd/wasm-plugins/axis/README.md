@@ -39,7 +39,19 @@ Each bundle contains the canonical import shape:
 
 ## Config
 
-For rule-based assignments, the agent supplies the target and credentials.
+For rule-based assignments, the agent supplies the credentials and camera
+targets in a `serviceradar.plugin_inputs.v1` envelope. One assignment can poll
+all cameras in `inputs[].items[]` that share the same credentials and settings.
+The plugin prefers the IP address and keeps the first item for each distinct
+host, ignoring case.
+
+With one target, `run_check` returns the single-camera result. With multiple
+targets, it combines descriptors and streams from cameras reporting `OK` or
+`WARNING` in `details.camera_descriptors` and `details.streams`. Health metrics
+and events carry `camera_host` so you can identify the camera. The fleet is
+`OK` when every camera is OK, `CRITICAL` when none report OK or WARNING, and
+`WARNING` otherwise. The summary counts only OK cameras as successful.
+
 The following example shows inventory settings for a camera behind a proxy.
 A port in `host` takes precedence over `http_port` for VAPIX requests and
 WebSocket events. RTSP ignores that port and uses `rtsp_port` independently.
@@ -65,9 +77,13 @@ optional `streamstatus.cgi` probe does not count as a failed endpoint.
 
 When a camera stream opens, the agent runs `run_check` with the host-owned
 config key `_serviceradar_camera_source_resolution_request`
-(`serviceradar.camera_source_resolution_request.v1`). The plugin then does no
-inventory work: it reads `streamprofile.cgi?list` (one GET, because the media
-parameters live on the camera), rebuilds the address the inventory reports for
+(`serviceradar.camera_source_resolution_request.v1`). For a fleet, the plugin
+matches `vendor_camera_id` against the supplied serial, MAC address, host,
+hostname or device UID. If no identifier matches, it probes only cameras
+whose input lacks a MAC address. Including `mac` in device rows lets the
+plugin match an AXIS serial derived from the MAC without an identity probe.
+
+The plugin reads the selected camera's stream profiles, rebuilds the address for
 the requested `vendor_profile_id` (an empty id selects the first profile), puts
 the configured `username`/`password` in the URL userinfo, percent-encoded, and
 submits only a `serviceradar.camera_source_resolution.v1` document. Without

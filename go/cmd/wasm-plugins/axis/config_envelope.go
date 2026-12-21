@@ -17,11 +17,8 @@ const (
 )
 
 // pluginInputsEnvelope is the typed view of a serviceradar.plugin_inputs.v1
-// payload. The agent injects this for policy-driven, per-target camera
-// assignments: `template` carries the materialized base params (scheme,
-// timeout_ms, credentials, ...) while `inputs[].items[]` carry the resolved
-// SRQL targets. Host is derived per target from the item ip/hostname, mirroring
-// the proxmox plugin so the camera plugins never require an inline host.
+// payload. The template applies to the entire assignment, so each camera's
+// host comes from its resolved SRQL item when device targets are available.
 type pluginInputsEnvelope struct {
 	Schema   string             `json:"schema"`
 	Template json.RawMessage    `json:"template"`

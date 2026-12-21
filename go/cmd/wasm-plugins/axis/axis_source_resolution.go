@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 
@@ -116,6 +117,10 @@ func resolveAxisSourceFromFleet(
 	budget := newAxisFleetBudget()
 
 	for i, target := range candidates {
+		// As in fleet polling, release the previous probe's HTTP buffers.
+		if i > 0 {
+			runtime.GC()
+		}
 		targetCfg := baseCfg
 		targetCfg.Host = target.Host
 		probeCtx, probeCfg, ok := budget.cameraWindow(ctx, targetCfg, len(candidates)-i)

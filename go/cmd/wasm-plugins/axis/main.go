@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -371,6 +372,11 @@ func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarg
 	budget := newAxisFleetBudget()
 
 	for i, target := range targets {
+		// Each SDK HTTP request allocates a 4 MiB response buffer. Reclaim
+		// the previous camera's buffers before TinyGo grows past the Wasm limit.
+		if i > 0 {
+			runtime.GC()
+		}
 		targetCfg := baseCfg
 		targetCfg.Host = target.Host
 
