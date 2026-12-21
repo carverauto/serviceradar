@@ -370,9 +370,8 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
 
   defp issue_docs_search_client_token(conn, client, params, actor) do
     scope = OAuthClient.docs_search_scope()
-    requested_scopes = parse_scopes(params["scope"])
 
-    if requested_scopes != [] and requested_scopes != [scope] do
+    if params["scope"] not in [nil, "", scope] do
       error_response(conn, 400, "invalid_scope", "Requested scope is not permitted for this client")
     else
       OAuthClient.record_use(client, %{last_used_ip: get_client_ip(conn)}, actor: actor)

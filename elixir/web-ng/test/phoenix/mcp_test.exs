@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.McpTest do
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.Mcp
+  alias ServiceRadarWebNG.TestSupport.DocsBundleFixture
   alias ServiceRadarWebNGWeb.FeatureFlags
 
   @moduletag :web_ng_shared_fixture_db
@@ -311,13 +312,18 @@ defmodule ServiceRadarWebNGWeb.McpTest do
       page = "https://docs.example.test/#{source}/docs/rum"
 
       chunks = [
-        docs_chunk(page, "", "RUM instrumentation", ["RUM instrumentation"], "Measure page loads with gorillabeacon.",
+        DocsBundleFixture.chunk(
+          page,
+          "",
+          "RUM instrumentation",
+          ["RUM instrumentation"],
+          "Measure page loads with gorillabeacon.",
           parent: "",
           position: 0,
           summary: "Real user monitoring.",
           placements: [%{"path" => ["Observability", "RUM"], "order" => 1}]
         ),
-        docs_chunk(
+        DocsBundleFixture.chunk(
           page,
           "install",
           "Install the snippet",
@@ -326,7 +332,7 @@ defmodule ServiceRadarWebNGWeb.McpTest do
           parent: page,
           position: 1
         ),
-        docs_chunk(
+        DocsBundleFixture.chunk(
           page,
           "sampling",
           "Sampling",
@@ -337,7 +343,7 @@ defmodule ServiceRadarWebNGWeb.McpTest do
         )
       ]
 
-      path = write_docs_bundle!(tmp_dir, source, chunks)
+      path = DocsBundleFixture.write!(tmp_dir, source, chunks)
       assert {:ok, ^source, :loaded} = ServiceRadar.Docs.BundleLoader.load(path)
 
       %{docs_source: source, docs_page: page}
@@ -451,48 +457,6 @@ defmodule ServiceRadarWebNGWeb.McpTest do
     body = json_response(post(authed(client, secret), "/mcp", tool_call(tool, args)), 200)
     refute body["result"]["isError"], "#{tool} failed: #{inspect(body)}"
     body["result"]["content"] |> hd() |> Map.fetch!("text") |> Jason.decode!()
-  end
-
-  # A bundle in the release format (manifest.json + chunks.ndjson), as //docs:docs_bundle writes it.
-  defp docs_chunk(page, anchor, title, heading_path, body, opts) do
-    node_id = if anchor == "", do: page, else: "#{page}##{anchor}"
-
-    %{
-      "chunk_key" => "#{page}##{anchor}:1",
-      "url" => node_id,
-      "title" => title,
-      "heading_path" => heading_path,
-      "body" => body,
-      "content_hash" => :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower),
-      "node_id" => node_id,
-      "parent_id" => Keyword.fetch!(opts, :parent),
-      "position" => Keyword.fetch!(opts, :position),
-      "sidebar_placements" => Keyword.get(opts, :placements, []),
-      "summary" => Keyword.get(opts, :summary)
-    }
-  end
-
-  defp write_docs_bundle!(dir, source, chunks) do
-    ndjson = Enum.map_join(chunks, "", &(Jason.encode!(&1) <> "\n"))
-
-    manifest = %{
-      "source" => source,
-      "version" => "1.0.0",
-      "commit" => nil,
-      "format" => 1,
-      "chunk_count" => length(chunks),
-      "sha256" => :sha256 |> :crypto.hash(ndjson) |> Base.encode16(case: :lower)
-    }
-
-    path = Path.join(dir, "#{source}.tar")
-
-    :ok =
-      :erl_tar.create(String.to_charlist(path), [
-        {~c"manifest.json", Jason.encode!(manifest)},
-        {~c"chunks.ndjson", ndjson}
-      ])
-
-    path
   end
 
   defmodule QueryProbe do

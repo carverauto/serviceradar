@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
   alias ServiceRadar.Repo
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNG.TestSupport.DocsBundleFixture
 
   @moduletag :web_ng_shared_fixture_db
   @moduletag :tmp_dir
@@ -21,11 +22,16 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
     page = "https://docs.example.test/#{source}/docs/rum"
 
     chunks = [
-      docs_chunk(page, "", "RUM instrumentation", ["RUM instrumentation"], "Measure page loads with quokkabeacon.",
+      DocsBundleFixture.chunk(
+        page,
+        "",
+        "RUM instrumentation",
+        ["RUM instrumentation"],
+        "Measure page loads with quokkabeacon.",
         parent: "",
         position: 0
       ),
-      docs_chunk(
+      DocsBundleFixture.chunk(
         page,
         "install",
         "Install the snippet",
@@ -36,7 +42,7 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
       )
     ]
 
-    path = write_docs_bundle!(tmp_dir, source, chunks)
+    path = DocsBundleFixture.write!(tmp_dir, source, chunks)
     assert {:ok, ^source, :loaded} = BundleLoader.load(path)
 
     %{docs_page: page}
@@ -174,7 +180,7 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
       assert postgres.constraint == "oauth_clients_docs_search_scope_check"
     end
 
-    for scope <- ["read", "docs.search read", "mcp"] do
+    for scope <- ["read", "docs.search read", "mcp", ",", "docs.search,", " docs.search"] do
       body =
         build_conn()
         |> post("/oauth/token", %{
@@ -186,6 +192,21 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
         |> json_response(400)
 
       assert body["error"] == "invalid_scope"
+    end
+
+    for scope <- ["", "docs.search"] do
+      body =
+        build_conn()
+        |> post("/oauth/token", %{
+          "grant_type" => "client_credentials",
+          "client_id" => to_string(client.id),
+          "client_secret" => secret,
+          "scope" => scope
+        })
+        |> json_response(200)
+
+      assert body["scope"] == "docs.search"
+      assert {:ok, _claims} = Guardian.verify_docs_search_token(body["access_token"])
     end
   end
 
@@ -200,8 +221,11 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
       RateLimiter.clear(:docs_search, to_string(client_b.id))
     end)
 
-    {limit, _window} = RateLimiter.resolve_bucket(:docs_search)
-    Enum.each(1..limit, fn _ -> RateLimiter.record(:docs_search, to_string(client_a.id)) end)
+    assert RateLimiter.resolve_bucket(:docs_search) == {60, 60}
+    Enum.each(1..59, fn _ -> RateLimiter.record(:docs_search, to_string(client_a.id)) end)
+
+    sixtieth = token_a |> bearer_json_conn() |> post("/api/v1/docs/search", %{"query" => "quokkabeacon"})
+    assert [_ | _] = json_response(sixtieth, 200)["hits"]
 
     denied = token_a |> bearer_json_conn() |> post("/api/v1/docs/search", %{"query" => "quokkabeacon"})
     assert json_response(denied, 429)["error"] == "rate_limited"
@@ -281,46 +305,5 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
         {:error, error} -> Repo.rollback(error)
       end
     end)
-  end
-
-  defp docs_chunk(page, anchor, title, heading_path, body, opts) do
-    node_id = if anchor == "", do: page, else: "#{page}##{anchor}"
-
-    %{
-      "chunk_key" => "#{page}##{anchor}:1",
-      "url" => node_id,
-      "title" => title,
-      "heading_path" => heading_path,
-      "body" => body,
-      "content_hash" => :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower),
-      "node_id" => node_id,
-      "parent_id" => Keyword.fetch!(opts, :parent),
-      "position" => Keyword.fetch!(opts, :position),
-      "sidebar_placements" => [],
-      "summary" => nil
-    }
-  end
-
-  defp write_docs_bundle!(dir, source, chunks) do
-    ndjson = Enum.map_join(chunks, "", &(Jason.encode!(&1) <> "\n"))
-
-    manifest = %{
-      "source" => source,
-      "version" => "1.0.0",
-      "commit" => nil,
-      "format" => 1,
-      "chunk_count" => length(chunks),
-      "sha256" => :sha256 |> :crypto.hash(ndjson) |> Base.encode16(case: :lower)
-    }
-
-    path = Path.join(dir, "#{source}.tar")
-
-    :ok =
-      :erl_tar.create(String.to_charlist(path), [
-        {~c"manifest.json", Jason.encode!(manifest)},
-        {~c"chunks.ndjson", ndjson}
-      ])
-
-    path
   end
 end
