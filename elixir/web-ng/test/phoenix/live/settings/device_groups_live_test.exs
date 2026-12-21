@@ -54,6 +54,9 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLiveTest do
     assert render(view) =~ "#{marker}-region / #{marker}-site"
 
     render_click(view, "edit_group", %{"id" => site.id})
+    assert has_element?(view, "#device-group-create-form #group_name")
+    assert has_element?(view, "#device-group-edit-form #edit_group_name")
+    refute has_element?(view, "#device-group-edit-form #group_name")
 
     view
     |> form("#device-group-edit-form", group: %{name: "#{marker}-renamed", parent_id: ""})
@@ -107,7 +110,10 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLiveTest do
     assert render_click(view, "delete_group", %{"id" => with_children.id}) =~
              "still has child groups"
 
+    render_click(view, "edit_group", %{"id" => leaf.id})
+    assert has_element?(view, "#device-group-edit-form")
     render_click(view, "delete_group", %{"id" => leaf.id})
+    refute has_element?(view, "#device-group-edit-form")
 
     assert {:ok, _} = Ash.get(DeviceGroup, with_members.id, actor: system)
     assert {:ok, _} = Ash.get(DeviceGroup, with_children.id, actor: system)

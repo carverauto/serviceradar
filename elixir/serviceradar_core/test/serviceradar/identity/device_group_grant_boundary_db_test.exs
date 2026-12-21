@@ -16,6 +16,8 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantBoundaryDbTest do
   alias ServiceRadar.Identity.DeviceGroupGrantPolicy
   alias ServiceRadar.Identity.PrivilegedMembership
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
+  alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.UserGroup
@@ -53,6 +55,7 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantBoundaryDbTest do
     flush_audits()
 
     %{
+      marker: marker,
       scope: %{user: admin},
       member: member,
       membership: membership,
@@ -114,6 +117,34 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantBoundaryDbTest do
              PrivilegedMembership.remove(ctx.scope, ctx.membership.id, audit_opts(self()))
 
     assert ids(ctx.member, "devices.update") == []
+  end
+
+  test "a grant change clears contexts of users no membership snapshot would name", ctx do
+    assert {:ok, grant} =
+             DeviceGroupGrantPolicy.create(
+               ctx.scope,
+               %{
+                 user_group_id: ctx.user_group.id,
+                 device_group_id: ctx.child.id,
+                 permissions: ["devices.update"]
+               },
+               audit_opts(self())
+             )
+
+    system = SystemActor.system(:device_group_grant_boundary_db_test)
+    outsider = user!(system, ctx.marker, "outsider", ["devices.view"])
+
+    stale = %AuthorizationContext{
+      permissions: MapSet.new(["devices.view"]),
+      device_group_ids: %{"devices.update" => [ctx.child.id]}
+    }
+
+    :ok = Cache.put(outsider.id, stale)
+    assert ids(outsider, "devices.update") == [ctx.child.id]
+
+    assert {:ok, _} = DeviceGroupGrantPolicy.delete(ctx.scope, grant.id, audit_opts(self()))
+
+    assert ids(outsider, "devices.update") == []
   end
 
   test "a caller without settings.rbac.manage cannot grant", ctx do

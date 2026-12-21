@@ -3,17 +3,17 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantPolicy do
   Transaction boundary for device group grant lifecycle mutations.
 
   Each mutation reconstructs the caller's authority (`settings.rbac.manage`)
-  from persistence, runs in its own transaction, and after commit invalidates
-  the cached authorization context of every member of the affected user group
-  and records an audit event (`ServiceRadar.Identity.PrivilegeMutationEffects`).
-  Revoking a grant therefore applies on the member's next request, not after
-  the cache TTL.
+  from persistence, runs in its own transaction, and after commit records an
+  audit event (`ServiceRadar.Identity.PrivilegeMutationEffects`) and clears every
+  cached authorization context on every node. Grant changes are rare, and
+  clearing everything also covers a member who joined the user group while the
+  mutation was in flight. Revoking a grant therefore applies on the member's
+  next request, not after the cache TTL.
   """
 
-  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.DeviceGroupGrant
   alias ServiceRadar.Identity.PrivilegeMutationEffects
-  alias ServiceRadar.Identity.UserGroupMembership
+  alias ServiceRadar.Identity.RBAC
 
   @permission "settings.rbac.manage"
   @boundary_context %{privilege_boundary_owned: true}
@@ -47,7 +47,12 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantPolicy do
 
   def delete(_scope, _grant_id, _opts), do: {:error, :invalid_attributes}
 
-  defp boundary(scope, opts, tx_fun), do: PrivilegeMutationEffects.run(scope, @permission, tx_fun, opts)
+  defp boundary(scope, opts, tx_fun) do
+    with {:ok, grant} <- PrivilegeMutationEffects.run(scope, @permission, tx_fun, opts) do
+      RBAC.invalidate_all_caches()
+      {:ok, grant}
+    end
+  end
 
   defp create_in_transaction(actor, attrs) do
     attrs = Map.take(attrs, [:user_group_id, :device_group_id, :permissions, :metadata])
@@ -55,9 +60,8 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantPolicy do
     with {:ok, grant} <-
            DeviceGroupGrant
            |> Ash.Changeset.for_create(:create, attrs, actor: actor, context: @boundary_context)
-           |> Ash.create(actor: actor),
-         {:ok, user_ids} <- member_ids(grant.user_group_id) do
-      {:ok, grant, user_ids, audit_opts(:create, grant, actor, %{})}
+           |> Ash.create(actor: actor) do
+      {:ok, grant, [], audit_opts(:create, grant, actor, %{})}
     end
   end
 
@@ -68,21 +72,19 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantPolicy do
          {:ok, updated} <-
            grant
            |> Ash.Changeset.for_update(:update, attrs, actor: actor, context: @boundary_context)
-           |> Ash.update(actor: actor),
-         {:ok, user_ids} <- member_ids(grant.user_group_id) do
+           |> Ash.update(actor: actor) do
       details = %{from_permissions: grant.permissions, to_permissions: updated.permissions}
-      {:ok, updated, user_ids, audit_opts(:update, updated, actor, details)}
+      {:ok, updated, [], audit_opts(:update, updated, actor, details)}
     end
   end
 
   defp delete_in_transaction(actor, grant_id) do
     with {:ok, grant} <- locked_grant(actor, grant_id),
-         {:ok, user_ids} <- member_ids(grant.user_group_id),
          :ok <-
            grant
            |> Ash.Changeset.for_destroy(:destroy, %{}, actor: actor, context: @boundary_context)
            |> Ash.destroy(actor: actor) do
-      {:ok, grant, user_ids, audit_opts(:delete, grant, actor, %{})}
+      {:ok, grant, [], audit_opts(:delete, grant, actor, %{})}
     end
   end
 
@@ -94,20 +96,6 @@ defmodule ServiceRadar.Identity.DeviceGroupGrantPolicy do
     |> case do
       {:ok, nil} -> {:error, :device_group_grant_not_found}
       result -> result
-    end
-  end
-
-  # Whose cached context to invalidate is an effect of the mutation the caller is
-  # already authorized for, not a read the caller makes, so it runs as the system.
-  defp member_ids(user_group_id) do
-    actor = SystemActor.system(:device_group_grant_policy)
-
-    UserGroupMembership
-    |> Ash.Query.for_read(:for_group_privilege_boundary, %{group_id: user_group_id}, actor: actor)
-    |> Ash.read(actor: actor)
-    |> case do
-      {:ok, memberships} -> {:ok, Enum.map(memberships, & &1.user_id)}
-      {:error, _reason} = error -> error
     end
   end
 

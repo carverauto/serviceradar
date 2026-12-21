@@ -45,7 +45,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
         |> assign(:load_error, nil)
         |> assign(:editing_group_id, nil)
         |> assign(:group_form, group_form(%{}))
-        |> assign(:edit_form, group_form(%{}))
+        |> assign(:edit_form, edit_form(%{}))
         |> assign(:grant_form, grant_form(%{}))
         |> assign(:scopable_permissions, AuthorizationContext.scopable_permissions())
 
@@ -82,7 +82,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
     case DeviceGroups.get(socket.assigns.current_scope, id) do
       {:ok, group} ->
         params = %{"name" => group.name, "desc" => group.desc || "", "parent_id" => group.parent_id || ""}
-        {:noreply, socket |> assign(:editing_group_id, id) |> assign(:edit_form, group_form(params))}
+        {:noreply, socket |> assign(:editing_group_id, id) |> assign(:edit_form, edit_form(params))}
 
       {:error, error} ->
         {:noreply, put_flash(socket, :error, error_message(error))}
@@ -107,7 +107,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
       {:error, error} ->
         {:noreply,
          socket
-         |> assign(:edit_form, group_form(params))
+         |> assign(:edit_form, edit_form(params))
          |> put_flash(:error, error_message(error))}
     end
   end
@@ -247,11 +247,13 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
          {:ok, user_groups} <- read_user_groups(scope),
          {:ok, grants} <- read_grants(scope) do
       labels = DeviceGroups.labels(groups)
+      parents = Map.new(groups, &{&1.id, &1.parent_id})
       user_group_names = Map.new(user_groups, &{&1.id, &1.name})
 
       socket
       |> assign(:group_options, DeviceGroups.options(groups))
-      |> assign(:group_parents, Map.new(groups, &{&1.id, &1.parent_id}))
+      |> assign(:group_parents, parents)
+      |> update(:editing_group_id, fn id -> if Map.has_key?(parents, id), do: id end)
       |> assign(:user_group_options, Enum.map(user_groups, &{&1.name, &1.id}))
       |> assign(:grant_ids, Map.new(grants, &{{&1.user_group_id, &1.device_group_id}, &1.id}))
       |> stream(:groups, Enum.map(groups, &Map.put(&1, :label, labels[&1.id])), reset: true)
@@ -295,6 +297,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
   defp blank_to_nil(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
 
   defp group_form(params), do: to_form(params, as: :group)
+  defp edit_form(params), do: to_form(params, as: :group, id: "edit_group")
   defp grant_form(params), do: to_form(params, as: :grant)
 
   defp error_message(:current_authority_denied), do: "You are not authorized to manage device group grants"

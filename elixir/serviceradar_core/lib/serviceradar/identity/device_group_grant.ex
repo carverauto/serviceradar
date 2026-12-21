@@ -11,8 +11,8 @@ defmodule ServiceRadar.Identity.DeviceGroupGrant do
 
   Grants only widen access: an actor holding the fleet-wide key is unaffected.
   Writes go through `ServiceRadar.Identity.DeviceGroupGrantPolicy`, which needs
-  `settings.rbac.manage`, invalidates the cached authorization context of every
-  member of the user group after commit, and records an audit event.
+  `settings.rbac.manage`, clears every cached authorization context after
+  commit, and records an audit event.
   """
 
   use Ash.Resource,

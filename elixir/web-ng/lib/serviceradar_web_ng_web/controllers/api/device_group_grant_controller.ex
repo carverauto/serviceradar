@@ -4,8 +4,8 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceGroupGrantController do
   device group and its descendants.
 
   Writes go through `ServiceRadar.Identity.DeviceGroupGrantPolicy`, which
-  re-checks `settings.rbac.manage`, invalidates the affected members' cached
-  authorization and records an audit event.
+  re-checks `settings.rbac.manage`, clears cached authorization on every node
+  and records an audit event.
   """
 
   use ServiceRadarWebNGWeb, :controller
