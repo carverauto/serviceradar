@@ -3,12 +3,10 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
   Chunked bulk device and camera import service shared by Web-NG LiveView,
   the bulk import Oban worker, and API workflows.
 
-  Processes arbitrarily large batches (8,000+ rows) in bounded chunks (default
-  250 rows, capped at 500 rows and 100 hostname-only rows per chunk), tracks
-  progress across chunks, caps retained per-row error strings to bound memory,
-  supports dry-run validation, and triggers a single coalesced
-  `PluginCredentialRuleReconcileWorker.enqueue_immediate/0` after the final
-  chunk commits.
+  Processes batches in bounded chunks (see `chunk_devices/2`), tracks progress,
+  limits retained error messages, and supports dry-run validation. When
+  reconciliation is enabled and at least one row was written, the importer
+  requests one reconciliation after processing the final chunk.
   """
 
   alias Ash.Error.Changes.InvalidAttribute

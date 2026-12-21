@@ -2,7 +2,7 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
   @moduledoc """
   Evaluates which active `ServiceRadar.Credentials.NetworkCredentialRule` SRQL
   target queries match a batch of previewed or imported devices, and suggests a
-  pre-filled SRQL target query when zero rules match.
+  target query based on unmatched devices when any remain.
 
   Authorization is enforced via Ash policies when reading
   `NetworkCredentialRule` with the caller's `scope`. Callers lacking

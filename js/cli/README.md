@@ -186,7 +186,17 @@ The CLI batches requests to `POST /api/admin/devices/import` automatically
 Valid rows can commit even when others fail. Check `failed` and `errors` in
 the `--json` summary even after a successful exit. The final write batch
 requests one reconciliation for the whole import. `reconcile_enqueued`
-reports whether the job was queued. The summary omits SRQL rule matches.
+reports whether the job was queued.
+
+With `settings.credentials.manage`, the API can also return
+`matching_credential_rules` for valid dry-run rows or successfully written
+rows. The CLI sums each rule's `matched_count` by rule ID across batches.
+An empty list means the preview found no matches. An omitted field means
+no preview was returned.
+
+For unmatched devices, the CLI prints `suggested_target_query` when the API
+supplies a single distinct suggestion across batches. Review that SRQL query
+in `/settings/networks/credentials/new` before saving a rule.
 
 ## Edge onboarding
 

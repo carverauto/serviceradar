@@ -29,7 +29,7 @@
 - [ ] 5.4 Update plugin manifest, Elixir display contracts, and operator documentation for 8,000-camera sharded deployments and NATS MQTT event setup
 
 ## 6. Bulk Camera Onboarding and SRQL Credential Rule Integration
-- [ ] 6.1 Extend `DeviceLive.IndexCsvImport` (and shared bulk device import service) with camera-relevant columns (`mac`, `vendor_name`, `model`, `zone`, optional port metadata) and chunked Oban background bulk upsert supporting 8,000+ rows with progress reporting
-- [ ] 6.2 Add a downloadable camera CSV template and "Bulk Import Cameras" entrypoint accessible from `/cameras`, `/devices`, and `/settings/networks/credentials`
-- [ ] 6.3 Add pre/post-import SRQL credential rule match preview (with 1-click link to create a pre-filled SRQL credential rule when unmatched) and automatic coalesced `PluginCredentialRuleReconcileWorker` enqueue on import completion
-- [ ] 6.4 Add `serviceradar-cli devices import --file <cameras.json|cameras.csv>` in `js/cli/` (`@carverauto/serviceradar-cli`) with JSON + CSV support, dry-run validation, and auto-reconcile backed by a shared bulk import API endpoint (the SRQL rule match summary follows 6.3's preview API), plus synthetic multi-thousand-row import + SRQL reconciliation tests
+- [x] 6.1 Extend `DeviceLive.IndexCsvImport` (and shared bulk device import service) with camera-relevant columns (`mac`, `vendor_name`, `model`, `zone`, optional port metadata) and chunked Oban background bulk upsert supporting 8,000+ rows with progress reporting
+- [x] 6.2 Add a downloadable camera CSV template and "Bulk Import Cameras" entrypoint accessible from `/cameras`, `/devices`, and `/settings/networks/credentials`
+- [x] 6.3 Add pre/post-import SRQL credential rule match preview (with 1-click link to create a pre-filled SRQL credential rule when unmatched) and automatic coalesced `PluginCredentialRuleReconcileWorker` enqueue on import completion
+- [x] 6.4 Add `serviceradar-cli devices import --file <cameras.json|cameras.csv>` in `js/cli/` (`@carverauto/serviceradar-cli`) with JSON + CSV support, dry-run validation, and auto-reconcile backed by a shared bulk import API endpoint (the SRQL rule match summary follows 6.3's preview API), plus synthetic multi-thousand-row import + SRQL reconciliation tests

@@ -4,11 +4,9 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
   imports.
 
   Runs on `:web_maintenance` (a web-ng-only queue so core-elx never attempts to
-  load `ServiceRadarWebNG` worker modules), processes devices in bounded
-  250-500 row chunks via `ServiceRadarWebNG.Devices.BulkDeviceImporter`,
-  broadcasts live chunk progress and completion over `ServiceRadar.PubSub`, and
-  enqueues a single coalesced `PluginCredentialRuleReconcileWorker` run once the
-  final chunk commits.
+  load `ServiceRadarWebNG` worker modules). Delegates chunking and reconciliation
+  to `ServiceRadarWebNG.Devices.BulkDeviceImporter` and broadcasts progress and
+  completion over `ServiceRadar.PubSub`.
 
   Rows are written as the requesting user, whose current authority is reloaded
   when the job runs, so a background import is subject to the same inventory
