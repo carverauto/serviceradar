@@ -26,7 +26,7 @@
 
 ## 6. Surfaces
 - [x] 6.1 Add the `search_docs` MCP tool and update the MCP instructions. Test node IDs in results, access without SRQL permissions, rate limits and audit entries.
-- [ ] 6.2 Add `POST /api/v1/docs/search` with the `docs.search` single-route scope (#7536 mechanism). Test refusal on other routes and per-client limits.
+- [x] 6.2 Add `POST /api/v1/docs/search` with the `docs.search` single-route scope (#7536 mechanism). Test refusal on other routes and per-client limits.
 - [ ] 6.3 Issue the serviceradar-web `docs.search` client on demo and store it in a Secret.
 
 ## 7. Docs and follow-ups

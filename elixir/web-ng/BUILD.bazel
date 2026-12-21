@@ -598,6 +598,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/controllers/api/device_controller_test.exs",
         "test/phoenix/controllers/api/device_remove_facts_controller_test.exs",
         "test/phoenix/controllers/api/device_source_fact_controller_test.exs",
+        "test/phoenix/controllers/api/docs_search_db_test.exs",
         "test/phoenix/controllers/api/edge_controller_test.exs",
         "test/phoenix/controllers/api/identity_controller_test.exs",
         "test/phoenix/controllers/api/managed_component_adoption_db_test.exs",
