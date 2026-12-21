@@ -77,7 +77,7 @@ The chart deploys the following components:
 | Web-NG | Phoenix LiveView dashboard | 4000 |
 | Agent | In-cluster Go agent | 50051 (gRPC) |
 | Datasvc | KV store service | - |
-| NATS | JetStream messaging | 4222 |
+| NATS | JetStream messaging | 4222, plus [optional MQTT](../../docs/docs/helm-configuration.md#native-nats-mqtt) |
 | CNPG | App database cluster | 5432 |
 | CNPG PgBouncer Pooler | Optional CNPG-managed connection pooler | 5432 |
 | Dgraph | Topology graph (Zero + Alpha). Disable with `dgraph.enabled=false` and set `dgraph.external.host` to reuse an existing cluster. | 9080 (gRPC), 8080 (HTTP) |

@@ -93,6 +93,22 @@ record onto `otel.traces.raw`, `logs.otel`, `otel.metrics.raw`, and
 `ServiceRadar.Edge.Projectors.FlowAttribution` and
 `ServiceRadar.Edge.Projectors.OtlpRelay`.
 
+### AXIS camera events
+
+With [native MQTT enabled](./helm-configuration.md#native-nats-mqtt), JetStream
+captures `mqtt.events.>` in `MQTT_EVENTS`. The stream discards the oldest
+messages at its size limit and expires messages after 24 hours.
+
+EventWriter routes `mqtt.events.axis.<site>.<camera_id>.<topic>` to the AXIS
+processor. Each JSON object needs a nonblank `topic` and objects for both
+`message.source` and `message.data`. If the payload lacks a usable `timestamp`,
+EventWriter uses the JetStream publication time. It drops malformed envelopes
+and events with neither timestamp.
+
+Look for OCSF Event Log Activity records with `log_provider=axis-camera` and
+`log_name=mqtt_events`. EventWriter uses inventory identifiers to resolve
+`device.uid` and skips ambiguous matches.
+
 ### Native add-on record relay
 
 Core supports the `serviceradar.addon.record` contract. To enable delivery,
