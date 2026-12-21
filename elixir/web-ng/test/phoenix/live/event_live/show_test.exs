@@ -67,18 +67,24 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
-  test "renders an Affected Device link resolving a Proxmox guest bottleneck", %{conn: conn} do
+  test "a source-only Proxmox guest reference links its collection target, never as the affected device", %{
+    conn: conn
+  } do
     device = device_fixture(%{uid: @device_uid, hostname: "pve-node-01"})
 
     {:ok, lv, html} = live(conn, ~p"/events/#{@event_id}")
 
-    # Links to the resolved device details page.
-    assert has_element?(lv, "a[href='#{~p"/devices/#{@device_uid}"}']", "View device")
-    # Surfaces the resolved device hostname and the guest identifier for context.
-    assert html =~ "Affected device"
-    assert html =~ device.hostname
-    assert html =~ "qemu:116"
-    assert html =~ @device_uid
+    assert has_element?(
+             lv,
+             "#event-collection-target a[href='#{~p"/devices/#{@device_uid}"}']",
+             "View collection target"
+           )
+
+    assert has_element?(lv, "#event-collection-target", device.hostname)
+    assert has_element?(lv, "#event-collection-target", "qemu:116")
+    assert has_element?(lv, "#event-collection-target", @device_uid)
+    refute html =~ "Affected device"
+    refute has_element?(lv, "a", "View device")
   end
 
   @tag :web_ng_shared_fixture_db
@@ -166,7 +172,12 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     # guest label must still render (no crash, no broken page).
     {:ok, lv, html} = live(conn, ~p"/events/#{@event_id}")
 
-    assert has_element?(lv, "a[href='#{~p"/devices/#{@device_uid}"}']", "View device")
+    assert has_element?(
+             lv,
+             "#event-collection-target a[href='#{~p"/devices/#{@device_uid}"}']",
+             "View collection target"
+           )
+
     assert html =~ "qemu:116"
   end
 

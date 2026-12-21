@@ -83,7 +83,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
     signal_display = build_signal_display(event, device_lookup_scope)
     device_ref = if is_nil(context) && device_lookup_scope, do: build_device_ref(event, device_lookup_scope)
-    anomaly_context = event |> build_anomaly_context(device_ref) |> resolve_metric_host(device_lookup_scope)
+    affected_ref = if device_ref && is_nil(device_ref.guest), do: device_ref
+    anomaly_context = event |> build_anomaly_context(affected_ref) |> resolve_metric_host(device_lookup_scope)
 
     socket =
       socket
@@ -1081,6 +1082,34 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   attr(:device_ref, :map, required: true)
   attr(:anomaly_context, :map, default: nil)
 
+  defp affected_device(%{device_ref: %{guest: guest}} = assigns) when is_binary(guest) do
+    assigns = assign(assigns, :label, device_ref_label(assigns.device_ref))
+
+    ~H"""
+    <div
+      id="event-collection-target"
+      class="overflow-hidden rounded-sr-surface border border-sr-line shadow-sr-surface"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-5">
+        <div class="min-w-0">
+          <span class="font-sans text-xs font-medium uppercase tracking-wide text-sr-muted block mb-1">
+            Collection target
+          </span>
+          <div class="text-sm font-medium text-sr-ink truncate">{@label}</div>
+          <div class="mt-0.5 text-xs font-mono text-sr-muted break-all">{@device_ref.uid}</div>
+          <div class="mt-0.5 text-xs text-sr-muted">
+            Reported for guest <span class="font-mono">{@device_ref.guest}</span>.
+            The affected guest is not verified in current inventory.
+          </div>
+        </div>
+        <.ui_button navigate={~p"/devices/#{@device_ref.uid}"} variant="outline" size="sm">
+          View collection target →
+        </.ui_button>
+      </div>
+    </div>
+    """
+  end
+
   defp affected_device(assigns) do
     ctx = assigns.anomaly_context || %{}
     device_href = Map.get(ctx, :device_href) || ~p"/devices/#{assigns.device_ref.uid}"
@@ -1104,9 +1133,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
             Affected device
           </span>
           <div class="text-sm font-medium text-sr-ink truncate">{@label}</div>
-          <div :if={@device_ref.guest} class="mt-0.5 text-xs font-mono text-sr-muted">
-            Guest {@device_ref.guest}
-          </div>
           <div class="mt-0.5 text-xs font-mono text-sr-muted break-all">
             {@device_ref.uid}
           </div>
@@ -1135,8 +1161,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   end
 
   defp device_ref_label(%{hostname: hostname}) when is_binary(hostname) and hostname != "", do: hostname
-
-  defp device_ref_label(%{guest: guest}) when is_binary(guest) and guest != "", do: "Proxmox guest #{guest}"
 
   defp device_ref_label(%{uid: uid}), do: uid
 

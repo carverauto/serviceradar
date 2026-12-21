@@ -15,7 +15,7 @@ defmodule ServiceRadarWebNGWeb.Observability.ResourceDetail do
     case Catalog.resource_context(entity, scope) do
       %{"version" => 1, "token" => token} ->
         case run.(query <> " " <> token, %{scope: scope}) do
-          {:error, reason} when reason in [:unsupported_read_model, :unsupported_resource_context] ->
+          {:error, :unsupported_read_model} ->
             split(run.(query, %{scope: scope}), false)
 
           result ->
@@ -58,15 +58,16 @@ defmodule ServiceRadarWebNGWeb.Observability.ResourceDetail do
           <.user_time id="resource-checked" value={@context["checked_at"]} timezone={@timezone} />
         </span>
       </div>
+      <div class="flex flex-wrap gap-x-5 gap-y-2">
+        <.device
+          :if={@subject}
+          label={if @subject["kind"] == "device", do: "Device", else: "Current guest"}
+          device={@subject}
+        />
+        <.device label="Collection target" device={@context["collection_target"]} />
+        <.device :if={@subject} label="Current host" device={@context["resident_host"]} />
+      </div>
       <div :if={@subject} class="space-y-2">
-        <div class="flex flex-wrap gap-x-5 gap-y-2">
-          <.device
-            label={if @subject["kind"] == "device", do: "Device", else: "Current guest"}
-            device={@subject}
-          />
-          <.device label="Collection target" device={@context["collection_target"]} />
-          <.device label="Current host" device={@context["resident_host"]} />
-        </div>
         <p class="text-xs text-sr-muted">
           Identity observed
           <.user_time
@@ -180,6 +181,18 @@ defmodule ServiceRadarWebNGWeb.Observability.ResourceDetail do
 
   defp coverage(%{"coverage" => "complete", "items" => []}), do: "No matches in this check"
   defp coverage(%{"coverage" => "complete"}), do: "Complete"
-  defp coverage(%{"coverage" => "partial"}), do: "Partial results · some records may be missing"
+  defp coverage(%{"coverage" => "partial"} = data) do
+    reasons = Map.get(data, "reasons", [])
+
+    notes =
+      for {true, note} <- [
+            {"conflict" in reasons, "conflicting probe reports"},
+            {reasons != ["conflict"], "some records may be missing"}
+          ],
+          do: note
+
+    Enum.join(["Partial results" | notes], " · ")
+  end
+
   defp coverage(_), do: "Check unavailable"
 end

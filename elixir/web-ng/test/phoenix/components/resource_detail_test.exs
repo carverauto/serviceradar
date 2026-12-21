@@ -99,18 +99,56 @@ defmodule ServiceRadarWebNGWeb.Observability.ResourceDetailTest do
     refute html =~ "Same-device alerts"
   end
 
-  test "an unresolved event retains originating alerts without assigning them to a device" do
+  test "an unresolved event keeps originating alerts and the verified collection target, without a subject" do
     ctx =
-      Map.put(@ctx, "source_links", %{
-        "alerts" => %{"coverage" => "complete", "items" => [%{"time" => @checked, "id" => @id}]}
+      Map.merge(@ctx, %{
+        "subject" => %{"uid" => @guest, "kind" => "vm"},
+        "resident_host" => %{"uid" => @host},
+        "collection_target" => %{"uid" => @collector},
+        "source_links" => %{
+          "alerts" => %{"coverage" => "complete", "items" => [%{"time" => @checked, "id" => @id}]}
+        }
       })
 
     html = render_panel(ctx)
     assert html =~ "Conflicting matches"
     assert html =~ "Alerts originating from this event"
     assert html =~ "/alerts/#{@id}"
-    refute html =~ "/devices/"
+
+    assert html =~
+             ~r/Collection target<\/span>\s*<a[^>]+href="\/devices\/#{Regex.escape(URI.encode_www_form(@collector))}"/
+
+    assert [_] = Regex.scan(~r{href="/devices/}, html)
+    refute html =~ "Current guest"
+    refute html =~ "Current host"
     refute html =~ "Same-device alerts"
+  end
+
+  test "a family-level probe conflict is reported even when no listed item is flagged" do
+    item = %{"previous_state" => "available", "state" => "unavailable", "conflict" => false, "time" => @at}
+
+    family = fn reasons ->
+      Map.merge(@ctx, %{
+        "resolution" => "resolved",
+        "subject" => %{"uid" => @guest, "kind" => "device"},
+        "evidence" => %{
+          "transitions" => %{"coverage" => "partial", "reasons" => reasons, "items" => [item, item]}
+        }
+      })
+    end
+
+    html = render_panel(family.(["conflict"]))
+    assert html =~ "conflicting probe reports"
+    refute html =~ "some records may be missing"
+    refute html =~ "Conflicting reports"
+
+    html = render_panel(family.(["candidate_limit", "conflict"]))
+    assert html =~ "conflicting probe reports"
+    assert html =~ "some records may be missing"
+
+    html = render_panel(family.(["item_limit"]))
+    refute html =~ "conflicting probe reports"
+    assert html =~ "some records may be missing"
   end
 
   defp render_panel(context), do: render_component(&ResourceDetail.panel/1, context: context, timezone: "Etc/UTC")
