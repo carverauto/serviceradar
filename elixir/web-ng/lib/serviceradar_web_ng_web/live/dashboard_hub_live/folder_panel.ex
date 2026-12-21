@@ -94,6 +94,10 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
 
   def handle_event("upload_change", _params, socket), do: {:noreply, socket}
 
+  def handle_event("cancel_upload", %{"ref" => ref}, socket) do
+    {:noreply, cancel_upload(socket, :catalog, ref)}
+  end
+
   def handle_event("import", _params, socket) do
     scope = socket.assigns.scope
 
@@ -364,6 +368,24 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
       >
         <.live_file_input upload={@uploads.catalog} class={ui_field_class(size: "sm")} />
         <.ui_button type="submit" size="sm" variant="primary">Import here</.ui_button>
+        <div :for={entry <- @uploads.catalog.entries} class="flex w-full flex-wrap items-center gap-3 text-xs">
+          <span class="truncate text-sr-muted">{entry.client_name}</span>
+          <button
+            type="button"
+            phx-click="cancel_upload"
+            phx-value-ref={entry.ref}
+            phx-target={@myself}
+            class="text-sr-muted hover:text-sr-ink"
+          >
+            Remove
+          </button>
+          <span :for={error <- upload_errors(@uploads.catalog, entry)} class="text-sr-error">
+            {upload_error_message(error)}
+          </span>
+        </div>
+        <p :for={error <- upload_errors(@uploads.catalog)} class="w-full text-xs text-sr-error">
+          {upload_error_message(error)}
+        </p>
         <p class="w-full text-xs text-sr-muted">
           Creates folders and dashboards that do not exist yet; existing ones are kept as they are.
         </p>
@@ -371,6 +393,11 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
     </section>
     """
   end
+
+  defp upload_error_message(:too_large), do: "File is larger than #{Transfer.max_bytes_label()}"
+  defp upload_error_message(:not_accepted), do: "Only .json catalog documents are accepted"
+  defp upload_error_message(:too_many_files), do: "Upload one file at a time"
+  defp upload_error_message(error), do: "Upload failed: #{inspect(error)}"
 
   defp visibility_options,
     do: [{"Shared (grant holders)", "shared"}, {"Public (everyone)", "public"}, {"Private (only me)", "private"}]

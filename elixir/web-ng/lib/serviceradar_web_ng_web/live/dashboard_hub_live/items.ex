@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   alias ServiceRadar.Identity.Homepage
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Catalog
+  alias ServiceRadarWebNGWeb.SRQL.Builder, as: SRQLBuilder
 
   require Ash.Query
 
@@ -73,7 +74,8 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   @spec search_filters(String.t() | nil) :: [{atom(), String.t()}]
   def search_filters(query) when is_binary(query) do
     query
-    |> String.split(~r/\s+/, trim: true)
+    |> String.trim()
+    |> SRQLBuilder.tokenize()
     |> Enum.reject(&control_token?/1)
     |> Enum.flat_map(&search_filter/1)
   end

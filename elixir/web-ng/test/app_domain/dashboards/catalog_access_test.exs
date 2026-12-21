@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
   alias ServiceRadarWebNG.Dashboards.PackageFixtures
   alias ServiceRadarWebNG.Homepage
+  alias ServiceRadarWebNGWeb.DashboardHubLive.Items
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -176,6 +177,18 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
 
     assert bare.id in ids
     refute described.id in ids
+  end
+
+  test "a quoted title search stays one phrase", ctx do
+    west = authored_in!(ctx.owner_scope, ctx.site, "Gate West #{ctx.tag}", :shared)
+    east = authored_in!(ctx.owner_scope, ctx.site, "Gate East #{ctx.tag}", :shared)
+    {:ok, _} = Dashboards.update_authored_dashboard(ctx.owner_scope, east, %{description: "Faces West"})
+
+    filters = Items.search_filters(~s(in:dashboards title:"%Gate West%" limit:100))
+    ids = Enum.map(Catalog.search(ctx.owner_scope, filters).authored.entries, & &1.id)
+
+    assert west.id in ids
+    refute east.id in ids
   end
 
   test "a level of 51 folders comes 50 at a time, like grants on a folder", ctx do

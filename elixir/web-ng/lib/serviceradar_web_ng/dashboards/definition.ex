@@ -31,13 +31,14 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     * `visual_type` must be one the resource accepts, or the create fails at
       import time rather than at validation time.
     * A data binding's `*_field` entries must name a field the panel's own query
-      actually selects, when the query projects its fields with `stats:`. A
+      actually selects, when the query projects its fields with a `stats:`
+      token (not a longer key such as `rollup_stats:`). A
       binding naming something absent renders an empty panel with no error. An
       empty or null entry names nothing and is not checked, as in the builder. A
       query without `stats:` returns the entity's own columns, which its text
       does not name, and entries that are not fields (`dataset`, `aggregate`,
-      `empty_value`) are not checked, so a panel built in the workbench
-      survives export and import.
+      `empty_value`) are not checked. A catalog transfer skips this check: it
+      carries dashboards the product already stored, whatever their queries.
     * Optional attributes must have the type the resource stores, so an import
       is refused before its first write rather than failing midway. A binding
       `*_field` entry is a field name, null or empty; a variable's options,
@@ -115,8 +116,10 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   or reach past the grid, all of which the renderer fills in or clamps. A
   catalog transfer carries dashboards as stored and must reproduce their
   layouts exactly; a shipped or uploaded definition file keeps the strict grid
-  checks. In catalog mode a panel's `source_query_id`, when present, must name
-  a usable source query (`stored_source?/1`) in the same definition's
+  checks. For the same reason catalog mode does not judge whether a binding's
+  fields are selected by the panel's query; the binding type checks remain.
+  In catalog mode a panel's `source_query_id`, when present, must name a
+  usable source query (`stored_source?/1`) in the same definition's
   metadata, and no two usable source queries may share an id; the link is kept
   as the panel's source linkage. Without the option it is ignored.
   """
@@ -262,7 +265,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          :ok <- validate_position(Map.get(panel, "position"), where),
          binding = if(is_nil(panel["data_binding"]), do: %{}, else: panel["data_binding"]),
          :ok <- panel_config(&binding_scalars/2, binding, "data_binding", where),
-         :ok <- validate_binding(binding, query, where) do
+         :ok <- validate_binding(binding, query, where, catalog?(opts)) do
       validated = %{
         title: title,
         srql_query: query,
@@ -345,12 +348,15 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   defp validate_position(position, _where) when is_nil(position) or (is_integer(position) and position >= 0), do: :ok
   defp validate_position(_position, where), do: {:error, "#{where}: position must be a non-negative integer"}
 
-  defp validate_binding(binding, query, where) when is_map(binding) do
+  defp validate_binding(binding, query, where, catalog?) when is_map(binding) do
     fields = Enum.filter(binding, fn {key, _field} -> String.ends_with?(to_string(key), "_field") end)
 
     case Enum.find(fields, fn {_key, field} -> not (is_nil(field) or is_binary(field)) end) do
       {key, field} ->
         {:error, "#{where}: binding #{inspect(key)} must be a field name, not #{inspect(field)}"}
+
+      nil when catalog? ->
+        :ok
 
       nil ->
         fields
@@ -368,7 +374,8 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_binding(_binding, _query, where), do: {:error, "#{where}: data_binding must be a JSON object"}
+  defp validate_binding(_binding, _query, where, _catalog?),
+    do: {:error, "#{where}: data_binding must be a JSON object"}
 
   defp validate_variables(variables, source) do
     case Enum.find(variables, fn {_name, config} -> not valid_variable?(config) end) do
@@ -386,7 +393,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
 
   defp scalar?(value), do: is_nil(value) or is_binary(value) or is_number(value) or is_boolean(value)
 
-  defp projects_fields?(query), do: String.contains?(query, "stats:")
+  defp projects_fields?(query), do: Regex.match?(~r/(?:^|\s)stats:/, query)
 
   @doc """
   Whether an SRQL query selects `field`, as a stats alias, a group dimension, or

@@ -344,6 +344,27 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
       assert message =~ "missing"
     end
 
+    test "a query whose only stats-like key is rollup_stats: is not held to the projection check" do
+      rollup =
+        panel(%{
+          "srql_query" => "in:logs time:last_24h rollup_stats:severity",
+          "data_binding" => %{"value_field" => "total"}
+        })
+
+      assert {:ok, _} = Definition.validate(definition(%{"panels" => [rollup]}), "rollup.json")
+    end
+
+    test "a catalog transfer keeps a stored binding its query does not name, but not a non-string field" do
+      stored = definition(%{"panels" => [panel(%{"data_binding" => %{"value_field" => "nonexistent"}})]})
+
+      assert {:ok, %{panels: [%{data_binding: %{"value_field" => "nonexistent"}}]}} =
+               Definition.validate(stored, "c.json", catalog: true)
+
+      numeric = definition(%{"panels" => [panel(%{"data_binding" => %{"value_field" => 7}})]})
+      assert {:error, message} = Definition.validate(numeric, "c.json", catalog: true)
+      assert message =~ ~s(c.json panel 0: binding "value_field" must be a field name)
+    end
+
     test "a stats query keeps its field check but ignores entries that are not fields" do
       binding = %{"label_field" => "addr", "value_field" => "loss", "dataset" => "source"}
       assert {:ok, _} = Definition.validate(definition(%{"panels" => [panel(%{"data_binding" => binding})]}), "s.json")
