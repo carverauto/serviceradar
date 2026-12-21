@@ -70,16 +70,21 @@ defmodule ServiceRadar.WebRTC.IceCredentials do
   @doc """
   Dispatches `mint/2` to the configured backend after TTL normalization,
   subject binding and the per-actor/per-session rate limit.
+
+  `:now_ms` is the monotonic millisecond the rate limit judges the mint at
+  (default: the limiter's current monotonic time); it is not passed to the
+  backend.
   """
   @spec mint(term(), keyword()) ::
           {:ok, %{ice_servers: list(), expires_at: DateTime.t()}} | {:error, term()}
   def mint(subject, opts \\ []) do
     config = Application.get_env(:serviceradar_core, __MODULE__, [])
+    {now_ms, opts} = Keyword.pop(opts, :now_ms)
 
     # Backend `none` answers before the rate limiter, so a deployment without
     # TURN neither spends mint budget nor depends on the limiter process.
     with {:ok, module} <- backend_module(Keyword.get(config, :backend, :none)),
-         :ok <- MintLimiter.check(config, opts),
+         :ok <- MintLimiter.check(config, opts, now_ms),
          {:ok, ttl} <- ttl_seconds(config, opts) do
       opts =
         opts
@@ -220,9 +225,11 @@ defmodule ServiceRadar.WebRTC.IceCredentials.MintLimiter do
   @table :webrtc_ice_mint_counters
   @default_limit %{max_mints: 30, window_seconds: 60}
 
-  def check(config, opts) do
+  # `now_ms` nil reads the monotonic clock inside the limiter, serialized with
+  # the other checks.
+  def check(config, opts, now_ms \\ nil) do
     with {:ok, key} <- rate_key(opts) do
-      GenServer.call(__MODULE__, {:check, key, limit(config)})
+      GenServer.call(__MODULE__, {:check, key, limit(config), now_ms})
     end
   end
 
@@ -261,11 +268,11 @@ defmodule ServiceRadar.WebRTC.IceCredentials.MintLimiter do
 
   @impl GenServer
   def handle_call(
-        {:check, key, %{max_mints: max_mints, window_seconds: window_seconds}},
+        {:check, key, %{max_mints: max_mints, window_seconds: window_seconds}, now_ms},
         _from,
         table
       ) do
-    now = System.monotonic_time(:millisecond)
+    now = now_ms || System.monotonic_time(:millisecond)
     cutoff = now - window_seconds * 1_000
     drop_idle_keys(cutoff)
 

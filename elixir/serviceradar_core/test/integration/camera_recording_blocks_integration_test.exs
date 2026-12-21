@@ -1967,20 +1967,30 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
              )
 
     # 3. Also prove lease-expired (not explicitly released) claim satisfies writer retirement!
-    {:ok, short_claim} =
+    # The claim holds a long lease while the block is reserved, so the database
+    # calls before reserve_block cannot outlast it; the lease then runs out by
+    # moving its end before the database clock rather than by sleeping.
+    {:ok, expiring_claim} =
       RecorderOwnership.acquire(
         ctx.owner,
         Ecto.UUID.generate(),
         ctx.relay.media_ingest_id,
         Ecto.UUID.generate(),
-        1_500,
+        60_000,
         ctx.opts
       )
 
     {:ok, expired_block} =
-      RecorderOwnership.reserve_block(ctx.owner, short_claim, @clock, ctx.opts)
+      RecorderOwnership.reserve_block(ctx.owner, expiring_claim, @clock, ctx.opts)
 
-    Process.sleep(1_650)
+    assert {:error, :writer_not_retired} =
+             RecordingBlocks.freeze_historical(
+               expired_block,
+               Fixtures.recording_descriptor(expired_block),
+               ctx.opts
+             )
+
+    expire_recorder_lease!(expiring_claim)
 
     assert {:ok, expired_entry} =
              RecordingBlocks.freeze_historical(
@@ -4187,4 +4197,15 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       )
 
   defp digest(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
+
+  # The lease ends where the claim's lease_expires_at says, judged against the
+  # database clock; ending it a second ago is the clock passing that bound.
+  defp expire_recorder_lease!(claim) do
+    assert %{num_rows: 1} =
+             Repo.query!(
+               "UPDATE platform.camera_recorder_claims " <>
+                 "SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1",
+               [Ecto.UUID.dump!(claim.id)]
+             )
+  end
 end
