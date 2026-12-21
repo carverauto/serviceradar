@@ -900,8 +900,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     |> refresh_relay_notice(tiles, count)
   end
 
-  defp refresh_relay_notice(%{assigns: %{camera_layout_open_in_flight?: true}} = socket, _, _),
-    do: socket
+  defp refresh_relay_notice(%{assigns: %{camera_layout_open_in_flight?: true}} = socket, _, _), do: socket
 
   defp refresh_relay_notice(socket, tiles, count) do
     cameras = Enum.filter(tiles, &Map.has_key?(&1, :camera_source_id))
