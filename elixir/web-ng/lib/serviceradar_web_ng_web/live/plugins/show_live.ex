@@ -40,6 +40,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
   # list — omitting a requested sensitive capability denies it.
   @sensitive_capabilities ~w(
     http_request
+    http_request_batch
     grpc_request
     websocket_connect
     websocket_send
