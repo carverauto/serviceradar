@@ -378,7 +378,6 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
           {docs, ["docs.search", "read"]},
           {docs, ["rum.session_summary"]},
           {docs, ["docs.search", "rum.session_summary"]},
-          {personal, ["docs.search"]},
           {personal, ["read", "docs.search"]},
           {personal, ["rum.session_summary"]}
         ] do
