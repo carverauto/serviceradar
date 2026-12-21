@@ -1,12 +1,19 @@
 defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
-  use ExUnit.Case, async: true
+  @behaviour ServiceRadarWebNG.SRQLBehaviour
+
+  # The MCP acceptance test installs the SRQL module for the duration of the test.
+  use ExUnit.Case, async: false
+
+  import Phoenix.LiveViewTest
 
   alias Ash.Filter.Runtime
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Mcp.Runner
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.ResourceContext
+  alias ServiceRadarWebNGWeb.Observability.ResourceDetail
 
   @moduletag :db_free
   @target "sr:51b61d9a-76fd-4723-8848-9c57d9a127d0"
@@ -75,9 +82,15 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
   end
 
   defp project(data, events \\ [@event]) do
-    parent = self()
     permissions = Map.get(data, :permissions, ~w(devices.view observability.events.view))
     scope = %Scope{permissions: MapSet.new(permissions)}
+
+    assert {:ok, response} = execute(data, events, "in:events context:resource limit:20", scope)
+    Enum.map(response["results"], & &1["resource_context"])
+  end
+
+  defp execute(data, events, statement, scope) do
+    parent = self()
 
     query = fn stmt, opts ->
       send(parent, {:query, stmt, opts})
@@ -128,17 +141,130 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     end
 
     assert {:ok, plan} =
-             "in:events context:resource limit:20"
+             statement
              |> ServiceRadarSRQL.Native.translate(nil, nil, nil, nil)
              |> SRQL.decode_translation()
 
-    request = Map.merge(plan, %{"_scope" => scope, "_deadline" => System.monotonic_time(:millisecond) + 3000})
-    source = fn _ -> {:ok, %{"results" => events, "schema" => %{"columns" => ["metadata", "unmapped"]}}} end
+    source = fn source_plan ->
+      send(parent, {:source, source_plan["sql"], source_plan["params"]})
+      {:ok, %{"results" => events, "schema" => %{"columns" => ["metadata", "unmapped"]}}}
+    end
 
-    assert {:ok, %{"results" => rows}} =
-             ResourceContext.execute(request, source, query, Map.get(data, :reader, assignments))
+    if plan["read_model"] do
+      request = Map.merge(plan, %{"_scope" => scope, "_deadline" => System.monotonic_time(:millisecond) + 3000})
+      ResourceContext.execute(request, source, query, Map.get(data, :reader, assignments))
+    else
+      source.(plan)
+    end
+  end
 
-    Enum.map(rows, & &1["resource_context"])
+  @impl true
+  def query_request(%{"query" => statement, "scope" => scope}) do
+    {data, event} = Process.get(__MODULE__)
+    execute(data, [event], statement, scope)
+  end
+
+  test "detail and execute_srql agree on the guest across hosts without changing the source", data do
+    previous = Application.fetch_env(:serviceradar_web_ng, :srql_module)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, module} -> Application.put_env(:serviceradar_web_ng, :srql_module, module)
+        :error -> Application.delete_env(:serviceradar_web_ng, :srql_module)
+      end
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :srql_module, __MODULE__)
+    scope = %Scope{permissions: MapSet.new(~w(devices.view observability.events.view))}
+    event = Map.merge(@event, %{"id" => Ecto.UUID.generate(), "time" => at(90)})
+    Process.put(__MODULE__, {Map.merge(data, %{probes: [], episodes: []}), event})
+    plain = ~s(in:events id:"#{event["id"]}" time:[#{at(180)},#{at(1)}] limit:1)
+    mcp = fn q -> Runner.execute_srql(%{arguments: %{query: q}}, %{context: %{scope: scope}}) end
+
+    assert {:ok, %{"results" => [^event]}} = mcp.(plain)
+    assert_received {:source, sql, params}
+    refute_received {:query, _, _}
+    refute_received {:assignments, _, _}
+
+    read = fn q, %{scope: ^scope} -> query_request(%{"query" => q, "scope" => scope}) end
+    assert {{:ok, %{"results" => [^event]}}, ui} = ResourceDetail.read("events", plain, scope, read)
+    assert_page_reads(sql, params, scope)
+
+    assert {:ok, %{"results" => [row]}} = mcp.(plain <> " context:resource")
+    assert_page_reads(sql, params, scope)
+    {context, original} = Map.pop(row, "resource_context")
+    assert original == event
+
+    for result <- [context, ui] do
+      assert %{
+               "basis" => "cluster_guest",
+               "collection_target" => %{"uid" => @target},
+               "resident_host" => %{"uid" => @peer},
+               "subject" => %{"uid" => @guest, "available" => false}
+             } = result
+
+      assert %{
+               "transitions" => %{"coverage" => "complete", "items" => []},
+               "anomaly_episodes" => %{"coverage" => "complete", "items" => []}
+             } = result["evidence"]
+    end
+
+    html = render_component(&ResourceDetail.panel/1, context: ui, timezone: "UTC")
+
+    for {label, uid} <- [{"Current guest", @guest}, {"Collection target", @target}, {"Current host", @peer}] do
+      assert html =~ ~r/#{label}<\/span>\s*<a[^>]+href="\/devices\/#{Regex.escape(URI.encode_www_form(uid))}"/
+    end
+
+    other = %{
+      data.guest
+      | "host_id" => @host_id,
+        "id" => Ecto.UUID.generate(),
+        "device_uid" => "sr:" <> Ecto.UUID.generate()
+    }
+
+    Process.put(__MODULE__, {Map.put(data, :matches, [data.guest, other]), event})
+    assert {{:ok, %{"results" => [^event]}}, ambiguous} = ResourceDetail.read("events", plain, scope, read)
+    assert_guest_lookup(drain_queries(scope))
+    assert {:ok, %{"results" => [%{"resource_context" => collision}]}} = mcp.(plain <> " context:resource")
+    assert_guest_lookup(drain_queries(scope))
+
+    for result <- [ambiguous, collision] do
+      assert %{"resolution" => "ambiguous", "reason" => "multiple_matches"} = result
+      refute Map.has_key?(result, "subject")
+      refute Map.has_key?(result, "evidence")
+    end
+
+    assert render_component(&ResourceDetail.panel/1, context: ambiguous, timezone: "UTC") =~ "Conflicting matches"
+  end
+
+  defp assert_page_reads(sql, params, scope) do
+    assert_received {:source, ^sql, ^params}
+
+    queries =
+      for _ <- 1..8 do
+        assert_received {:query, "in:" <> _ = statement, %{scope: ^scope}}
+        statement
+      end
+
+    assert_guest_lookup(queries)
+    refute_received {:source, _, _}
+    refute_received {:query, _, _}
+    refute_received {:assignments, _, _}
+  end
+
+  defp assert_guest_lookup(queries) do
+    assert [lookup] = Enum.filter(queries, &String.starts_with?(&1, "in:virtualization_guests vmid:"))
+    assert [_, "73"] = Regex.run(~r/ vmid:\(([^)]*)\)/, lookup)
+    assert [_, hosts] = Regex.run(~r/ host_id:\(([^)]*)\)/, lookup)
+    assert Enum.sort(String.split(hosts, ",")) == Enum.sort([@host_id, @peer_id])
+  end
+
+  defp drain_queries(scope) do
+    receive do
+      {:query, statement, %{scope: ^scope}} -> [statement | drain_queries(scope)]
+    after
+      0 -> []
+    end
   end
 
   test "one page of repeated signals resolves a peer and uses only guest availability", data do
