@@ -103,6 +103,30 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
       assert applied.assigns.flash["error"] =~ "not authorized"
       assert member_uids(group, system) == []
     end
+
+    test "is refused when all matching devices are selected but their count is unknown", %{
+      marker: marker,
+      system: system
+    } do
+      group = group!(system, "#{marker}-site")
+      device!("#{marker}-1")
+      operator = AshTestHelpers.operator_user_fixture()
+
+      socket =
+        []
+        |> socket_for(operator, ["devices.view", "devices.groups.assign"])
+        |> Phoenix.Component.assign(select_all_matching: true, total_matching_count: nil)
+
+      {:noreply, opened} = IndexEvents.handle_event("open_bulk_groups_modal", %{}, socket)
+      refute opened.assigns[:show_bulk_groups_modal]
+      assert opened.assigns.flash["error"] =~ "Unable to determine selection size"
+
+      {:noreply, applied} =
+        IndexEvents.handle_event("apply_bulk_groups", %{"groups" => %{"group_id" => group.id, "mode" => "add"}}, socket)
+
+      assert applied.assigns.flash["error"] =~ "Unable to determine selection size"
+      assert member_uids(group, system) == []
+    end
   end
 
   describe "CSV import device_groups column" do

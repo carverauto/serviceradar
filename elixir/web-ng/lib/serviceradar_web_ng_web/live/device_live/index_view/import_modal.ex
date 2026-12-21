@@ -389,7 +389,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
       <div :if={is_map(@import_result)} class="mt-4 space-y-3" role="status" aria-live="polite">
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="font-medium text-sm">Import finished</h4>
-          <.ui_badge size="sm" variant={if import_outcome_label(@import_result) == "Success", do: "success", else: "warning"}>
+          <.ui_badge
+            size="sm"
+            variant={
+              if import_outcome_label(@import_result) == "Success", do: "success", else: "warning"
+            }
+          >
             {import_outcome_label(@import_result)}
           </.ui_badge>
           <.ui_badge

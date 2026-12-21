@@ -77,7 +77,8 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
 
   @doc "Store a context loaded under the user's current generation."
   @spec put(String.t(), AuthorizationContext.t()) :: :ok
-  def put(user_id, context) when is_binary(user_id), do: put(user_id, context, generation(user_id))
+  def put(user_id, context) when is_binary(user_id),
+    do: put(user_id, context, generation(user_id))
 
   def put(_, _), do: :ok
 

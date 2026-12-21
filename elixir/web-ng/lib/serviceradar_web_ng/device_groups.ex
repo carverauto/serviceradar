@@ -64,8 +64,7 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   parent id).
   """
   @spec subtree_ids(%{String.t() => String.t() | nil}, String.t()) :: MapSet.t(String.t())
-  def subtree_ids(parents, group_id),
-    do: MapSet.new(AuthorizationContext.descendant_ids([group_id], parents))
+  def subtree_ids(parents, group_id), do: MapSet.new(AuthorizationContext.descendant_ids([group_id], parents))
 
   @doc """
   Every group, depth-first in name order, each with its full path, depth and

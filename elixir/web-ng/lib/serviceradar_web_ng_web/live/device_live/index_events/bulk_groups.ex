@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups do
     scope = socket.assigns.current_scope
 
     with true <- RBAC.can?(scope, @permission),
+         :ok <- Selection.validate_device_selection(socket),
          {:ok, groups} <- DeviceGroups.list_tree(scope) do
       {:noreply,
        socket
@@ -44,6 +45,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups do
 
     with true <- RBAC.can?(scope, @permission),
          {:ok, group_id} <- chosen_group(params),
+         :ok <- Selection.validate_device_selection(socket),
          {:ok, [_ | _] = uids} <- Selection.selected_uids(socket),
          {:ok, result} <- assign_groups(scope, uids, group_id, Map.get(params, "mode")) do
       {:noreply,

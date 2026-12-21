@@ -96,6 +96,7 @@ defmodule ServiceRadar.Inventory.DeviceGroupMoveDbTest do
   # The second move either finishes on its own (it did not wait for the first
   # transaction) or its backend is seen blocked by the first one's backend.
   defp await_or_blocked(task, waiter, holder, attempts \\ 200)
+
   defp await_or_blocked(_task, _waiter, _holder, 0),
     do: flunk("second move neither finished nor waited")
 

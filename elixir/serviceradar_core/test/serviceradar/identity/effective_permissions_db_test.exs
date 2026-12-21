@@ -79,8 +79,12 @@ defmodule ServiceRadar.Identity.EffectivePermissionsDbTest do
     old_profile = profile!(actor, marker, ["devices.view", "services.update"])
     new_profile = profile!(actor, marker, ["devices.view"])
 
-    {:ok, stale} = User.update_role_profile(user, %{role_profile_id: old_profile.id}, actor: actor)
-    {:ok, _current} = User.update_role_profile(stale, %{role_profile_id: new_profile.id}, actor: actor)
+    {:ok, stale} =
+      User.update_role_profile(user, %{role_profile_id: old_profile.id}, actor: actor)
+
+    {:ok, _current} =
+      User.update_role_profile(stale, %{role_profile_id: new_profile.id}, actor: actor)
+
     RBAC.invalidate_user_cache(user.id)
 
     assert RBAC.permissions_for_user(stale) == MapSet.new(["devices.view"])
