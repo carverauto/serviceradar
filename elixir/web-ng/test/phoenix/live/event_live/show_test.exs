@@ -88,16 +88,21 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
-  test "a legacy guest reference whose device and condition key disagree links neither as a collection target", %{
+  test "an unverified legacy guest reference links no device as the affected guest or its collection target", %{
     conn: conn
   } do
-    {:ok, lv, html} = live(conn, ~p"/events/conflicting-guest-1")
+    for {id, message} <- [
+          {"conflicting-guest-1", "Guest pressure reported by a different host"},
+          {"unverified-guest-1", "Guest disk pressure without a known producer"}
+        ] do
+      {:ok, lv, html} = live(conn, ~p"/events/#{id}")
 
-    assert html =~ "Guest pressure reported by a different host"
-    refute has_element?(lv, "#event-collection-target")
-    refute html =~ "Affected device"
-    refute has_element?(lv, "a", "View collection target")
-    refute has_element?(lv, "a", "View device")
+      assert html =~ message
+      refute has_element?(lv, "#event-collection-target")
+      refute html =~ "Affected device"
+      refute has_element?(lv, "a", "View collection target")
+      refute has_element?(lv, "a", "View device")
+    end
   end
 
   @tag :web_ng_shared_fixture_db
@@ -706,6 +711,17 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
 
           {:ok, %{"results" => [row]}}
 
+        String.contains?(query, "in:events") and String.contains?(query, "unverified-guest-1") ->
+          row = %{
+            "id" => "unverified-guest-1",
+            "time" => "2025-04-01T12:00:00Z",
+            "message" => "Guest disk pressure without a known producer",
+            "device_uid" => "sr:50000000-0000-4000-8000-000000000003",
+            "metadata" => %{"guest_id" => 12}
+          }
+
+          {:ok, %{"results" => [row]}}
+
         String.contains?(query, "in:events") and String.contains?(query, "sensor-test") ->
           finding = %{
             "type" => "anomaly",
@@ -885,6 +901,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
         "metadata" => %{
           "logged_time" => "2026-07-04T12:05:00Z",
           "service_radar" => %{
+            "plugin_id" => "proxmox-inventory",
             "signal_schema" => %{
               "producer_id" => "proxmox-inventory",
               "producer_version" => "0.1.1",
