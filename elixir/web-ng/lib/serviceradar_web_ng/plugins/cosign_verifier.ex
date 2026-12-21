@@ -37,6 +37,8 @@ defmodule ServiceRadarWebNG.Plugins.CosignVerifier do
   @bundle_annotation "dev.sigstore.cosign/bundle"
   @log_id ~r/\A[0-9a-f]{64}\z/
   @digest ~r/\Asha256:[0-9a-f]{64}\z/
+  alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
+
   # Sigstore trust overrides that must not leak in from the server's environment.
   @trust_overrides ~w(
     SIGSTORE_REKOR_PUBLIC_KEY
@@ -85,36 +87,24 @@ defmodule ServiceRadarWebNG.Plugins.CosignVerifier do
   def verify(_artifact), do: {:error, :invalid_cosign_artifact}
 
   defp effective_config(artifact) do
-    base = Application.get_env(:serviceradar_web_ng, :first_party_plugin_import, [])
-    native = Application.get_env(:serviceradar_web_ng, :native_addon_import, [])
-
-    base
-    |> maybe_put_fallback(:registry_docker_config_json, Keyword.get(native, :registry_docker_config_json))
-    |> maybe_put_fallback(:registry_docker_config_file, Keyword.get(native, :registry_docker_config_file))
-    |> maybe_put_override(:cosign_public_key, Map.get(artifact, :cosign_public_key))
-    |> maybe_put_override(:cosign_public_key_file, Map.get(artifact, :cosign_public_key_file))
-    |> maybe_put_override(:registry_docker_config_json, Map.get(artifact, :registry_docker_config_json))
-    |> maybe_put_override(:registry_docker_config_file, Map.get(artifact, :registry_docker_config_file))
+    :serviceradar_web_ng
+    |> Application.get_env(:first_party_plugin_import, [])
+    |> with_source_cosign_key(artifact)
+    |> FirstPartyReleaseClient.with_source_registry_config(artifact)
   end
 
-  defp maybe_put_fallback(config, key, value) do
-    if present_string?(Keyword.get(config, key)) or not present_string?(value) do
+  defp with_source_cosign_key(config, artifact) do
+    key = FirstPartyReleaseClient.normalize_string(Map.get(artifact, :cosign_public_key))
+    file = FirstPartyReleaseClient.normalize_string(Map.get(artifact, :cosign_public_key_file))
+
+    if key || file do
       config
-    else
-      Keyword.put(config, key, value)
-    end
-  end
-
-  defp maybe_put_override(config, key, value) do
-    if present_string?(value) do
-      Keyword.put(config, key, value)
+      |> Keyword.put(:cosign_public_key, key)
+      |> Keyword.put(:cosign_public_key_file, file)
     else
       config
     end
   end
-
-  defp present_string?(value) when is_binary(value), do: String.trim(value) != ""
-  defp present_string?(_value), do: false
 
   defp verification_mode(signature_manifest, digest, trust) do
     case receipt_log_id(signature_manifest) do

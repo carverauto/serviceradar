@@ -330,7 +330,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
         version: Map.get(addon, :version)
       }
       |> maybe_put_attr(:source_name, Map.get(addon, :source_name))
-      |> maybe_put_attr(:source, Map.get(addon, :source))
 
     if cached_release_and_entry_match?(addon) do
       base

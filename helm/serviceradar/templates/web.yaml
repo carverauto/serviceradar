@@ -765,20 +765,6 @@ spec:
         - name: SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_FILE
           value: {{ $webNgNativeAddonImport.extraSourcesFile | quote }}
         {{- end }}
-        {{- if $webNgNativeAddonImport.registryDockerConfigSecret }}
-        - name: SERVICERADAR_NATIVE_ADDON_REGISTRY_DOCKER_CONFIG_JSON
-          valueFrom:
-            secretKeyRef:
-              name: {{ $webNgNativeAddonImport.registryDockerConfigSecret | quote }}
-              key: {{ default ".dockerconfigjson" $webNgNativeAddonImport.registryDockerConfigSecretKey | quote }}
-        {{- else if $webNgNativeAddonImport.registryDockerConfigJson }}
-        - name: SERVICERADAR_NATIVE_ADDON_REGISTRY_DOCKER_CONFIG_JSON
-          value: {{ $webNgNativeAddonImport.registryDockerConfigJson | quote }}
-        {{- end }}
-        {{- if $webNgNativeAddonImport.registryDockerConfigFile }}
-        - name: SERVICERADAR_NATIVE_ADDON_REGISTRY_DOCKER_CONFIG_FILE
-          value: {{ $webNgNativeAddonImport.registryDockerConfigFile | quote }}
-        {{- end }}
         {{- /* JetStream reservations the chart budget counted (serviceradar.jetstreamBudget)
              for the object stores web-ng creates. */}}
         {{- $webNgJs := (include "serviceradar.jetstreamBudget" . | fromJson).sizes }}

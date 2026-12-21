@@ -1265,14 +1265,6 @@ native_addon_import_overrides =
     :extra_sources_file,
     System.get_env("SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_FILE")
   )
-  |> maybe_put_env_simple.(
-    :registry_docker_config_json,
-    System.get_env("SERVICERADAR_NATIVE_ADDON_REGISTRY_DOCKER_CONFIG_JSON")
-  )
-  |> maybe_put_env_simple.(
-    :registry_docker_config_file,
-    System.get_env("SERVICERADAR_NATIVE_ADDON_REGISTRY_DOCKER_CONFIG_FILE")
-  )
 
 if native_addon_import_overrides != [] do
   config :serviceradar_web_ng,

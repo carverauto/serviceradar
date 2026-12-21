@@ -1633,13 +1633,6 @@ webNg:
     extraSourcesSecret: ""
     extraSourcesSecretKey: "sources.json"
     extraSourcesFile: ""
-    # Optional Docker config credentials for private OCI registries hosting
-    # native add-on catalogs or artifacts (falls back to
-    # webNg.firstPartyPluginImport.registryDockerConfig* when unset).
-    registryDockerConfigSecret: ""
-    registryDockerConfigSecretKey: ".dockerconfigjson"
-    registryDockerConfigJson: ""
-    registryDockerConfigFile: ""
   host: ""
   # Canonical externally reachable HTTPS origin for web-ng (for example,
   # https://serviceradar.example.com). A trailing root slash is accepted and

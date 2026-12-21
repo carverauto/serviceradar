@@ -224,7 +224,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   end
 
   defp do_run_sync(repo_url, limit, release_tag, addon_ids, auto_approve_addon_ids) do
-    discovery_attrs = maybe_put(%{}, :repo_url, repo_url)
+    discovery_attrs = maybe_put(%{include_extra_sources: false}, :repo_url, repo_url)
 
     case discover_addons(discovery_attrs, limit, release_tag) do
       {:ok, addons, filter_tag} ->

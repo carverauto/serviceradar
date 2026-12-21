@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -156,9 +158,24 @@ func TestDecodeKeyOrSignatureEncodings(t *testing.T) {
 	}
 }
 
-func startFakeTransitServer(t *testing.T, keyName string, pub ed25519.PublicKey, priv ed25519.PrivateKey) (*httptest.Server, string) {
+type fakeTransit struct {
+	srv      *httptest.Server
+	caPath   string
+	keyType  string
+	pubValue string
+	requests atomic.Int32
+}
+
+func startFakeTransitServer(t *testing.T, keyName string, pub ed25519.PublicKey, priv ed25519.PrivateKey) *fakeTransit {
 	t.Helper()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return startFakeTransitServerWithKey(t, keyName, "ed25519", base64.StdEncoding.EncodeToString(pub), priv)
+}
+
+func startFakeTransitServerWithKey(t *testing.T, keyName, keyType, pubValue string, priv ed25519.PrivateKey) *fakeTransit {
+	t.Helper()
+	ft := &fakeTransit{keyType: keyType, pubValue: pubValue}
+	ft.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ft.requests.Add(1)
 		if r.Header.Get("X-Vault-Token") != "test-transit-token" {
 			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
 			return
@@ -186,10 +203,11 @@ func startFakeTransitServer(t *testing.T, keyName string, pub ed25519.PublicKey,
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/transit/keys/"+keyName:
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"data": map[string]any{
+					"type":           ft.keyType,
 					"latest_version": 1,
 					"keys": map[string]any{
 						"1": map[string]any{
-							"public_key": base64.StdEncoding.EncodeToString(pub),
+							"public_key": ft.pubValue,
 						},
 					},
 				},
@@ -198,11 +216,21 @@ func startFakeTransitServer(t *testing.T, keyName string, pub ed25519.PublicKey,
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(srv.Close)
+	t.Cleanup(ft.srv.Close)
 
-	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-	caPath := writeFile(t, "transit-ca.crt", caPEM)
-	return srv, caPath
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ft.srv.Certificate().Raw})
+	ft.caPath = writeFile(t, "transit-ca.crt", caPEM)
+	return ft
+}
+
+func useFakeTransit(t *testing.T, ft *fakeTransit) {
+	t.Helper()
+	t.Setenv(privateKeyEnv, "")
+	t.Setenv(publicKeyEnv, "")
+	t.Setenv(transitKeyEnv, "agent-release")
+	t.Setenv("VAULT_ADDR", ft.srv.URL)
+	t.Setenv("VAULT_TOKEN", "test-transit-token")
+	t.Setenv("VAULT_CACERT", ft.caPath)
 }
 
 func TestTransitSignAndPublicKeyRoundTrip(t *testing.T) {
@@ -210,14 +238,7 @@ func TestTransitSignAndPublicKeyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	srv, caPath := startFakeTransitServer(t, "agent-release", pub, priv)
-
-	t.Setenv(privateKeyEnv, "")
-	t.Setenv(publicKeyEnv, "")
-	t.Setenv(transitKeyEnv, "agent-release")
-	t.Setenv("VAULT_ADDR", srv.URL)
-	t.Setenv("VAULT_TOKEN", "test-transit-token")
-	t.Setenv("VAULT_CACERT", caPath)
+	useFakeTransit(t, startFakeTransitServer(t, "agent-release", pub, priv))
 
 	var pubOut bytes.Buffer
 	if err := runPublicKey(&pubOut); err != nil {
@@ -244,35 +265,75 @@ func TestTransitSignAndPublicKeyRoundTrip(t *testing.T) {
 func TestTransitSignRejectsMismatchedPinnedPublicKey(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(nil)
 	otherPub, _, _ := ed25519.GenerateKey(nil)
-	srv, caPath := startFakeTransitServer(t, "agent-release", pub, priv)
-
-	t.Setenv(privateKeyEnv, "")
+	useFakeTransit(t, startFakeTransitServer(t, "agent-release", pub, priv))
 	t.Setenv(publicKeyEnv, hex.EncodeToString(otherPub))
-	t.Setenv(transitKeyEnv, "agent-release")
-	t.Setenv("VAULT_ADDR", srv.URL)
-	t.Setenv("VAULT_TOKEN", "test-transit-token")
-	t.Setenv("VAULT_CACERT", caPath)
 
 	artifactPath := writeFile(t, "mismatch.tar.gz", []byte("payload"))
-	if err := runSign([]string{"--artifact", artifactPath}, &bytes.Buffer{}); err == nil {
-		t.Fatal("expected transit sign to fail when returned signature does not match pinned public key")
+	err := runSign([]string{"--artifact", artifactPath}, &bytes.Buffer{})
+	if !errors.Is(err, errVerificationFailed) {
+		t.Fatalf("runSign error = %v, want %v", err, errVerificationFailed)
 	}
 }
 
-func TestTransitRejectsInvalidKeyNameAndMissingToken(t *testing.T) {
-	t.Setenv(privateKeyEnv, "")
-	t.Setenv(transitKeyEnv, "../escape")
-	t.Setenv("VAULT_ADDR", "https://127.0.0.1:8200")
-	t.Setenv("VAULT_TOKEN", "token")
-	artifactPath := writeFile(t, "bad.tar.gz", []byte("payload"))
-	if err := runSign([]string{"--artifact", artifactPath}, &bytes.Buffer{}); err == nil {
-		t.Fatal("expected invalid transit key name to fail")
-	}
+func TestTransitPublicKeyRejectsNonEd25519Representations(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	longKey := base64.StdEncoding.EncodeToString(append(bytes.Repeat([]byte{0x30}, 12), pub...))
 
-	t.Setenv(transitKeyEnv, "agent-release")
+	cases := []struct {
+		name     string
+		keyType  string
+		pubValue string
+	}{
+		{name: "non-ed25519 key type", keyType: "ecdsa-p256", pubValue: base64.StdEncoding.EncodeToString(pub)},
+		{name: "longer than 32 bytes", keyType: "ed25519", pubValue: longKey},
+		{name: "hex instead of base64", keyType: "ed25519", pubValue: hex.EncodeToString(pub)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ft := startFakeTransitServerWithKey(t, "agent-release", tc.keyType, tc.pubValue, priv)
+			useFakeTransit(t, ft)
+
+			var out bytes.Buffer
+			err := runPublicKey(&out)
+			if !errors.Is(err, errTransitKeyFailed) {
+				t.Fatalf("runPublicKey error = %v, want %v", err, errTransitKeyFailed)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("runPublicKey printed %q for a rejected key", out.String())
+			}
+		})
+	}
+}
+
+func TestTransitRejectsInvalidKeyNameWithoutRequest(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	ft := startFakeTransitServer(t, "agent-release", pub, priv)
+	useFakeTransit(t, ft)
+	t.Setenv(transitKeyEnv, "../escape")
+
+	artifactPath := writeFile(t, "bad.tar.gz", []byte("payload"))
+	err := runSign([]string{"--artifact", artifactPath}, &bytes.Buffer{})
+	if !errors.Is(err, errTransitKeyInvalid) {
+		t.Fatalf("runSign error = %v, want %v", err, errTransitKeyInvalid)
+	}
+	if n := ft.requests.Load(); n != 0 {
+		t.Fatalf("transit server received %d requests for an invalid key name", n)
+	}
+}
+
+func TestTransitRejectsMissingTokenWithoutRequest(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	ft := startFakeTransitServer(t, "agent-release", pub, priv)
+	useFakeTransit(t, ft)
 	t.Setenv("VAULT_TOKEN", "")
 	t.Setenv("BAO_TOKEN", "")
-	if err := runSign([]string{"--artifact", artifactPath}, &bytes.Buffer{}); err == nil {
-		t.Fatal("expected missing transit token to fail")
+
+	artifactPath := writeFile(t, "bad.tar.gz", []byte("payload"))
+	err := runSign([]string{"--artifact", artifactPath}, &bytes.Buffer{})
+	if !errors.Is(err, errTransitTokenMissing) {
+		t.Fatalf("runSign error = %v, want %v", err, errTransitTokenMissing)
+	}
+	if n := ft.requests.Load(); n != 0 {
+		t.Fatalf("transit server received %d requests without a token", n)
 	}
 }

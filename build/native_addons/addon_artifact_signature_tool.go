@@ -60,22 +60,22 @@ const (
 )
 
 var (
-	errUsage              = errors.New("usage")
-	errArtifactRequired   = errors.New("--artifact is required")
-	errSignatureRequired  = errors.New("--signature is required")
-	errPrivateKeyUnset    = errors.New(privateKeyEnv + " is not set")
-	errPublicKeyUnset     = errors.New(publicKeyEnv + " is not set")
-	errPrivateKeyLength   = errors.New("release private key must decode to an ed25519 private key (64 bytes) or seed (32 bytes)")
-	errPublicKeyLength    = errors.New("release public key must decode to 32 bytes")
-	errSignatureLength    = errors.New("signature must decode to 64 bytes")
-	errEncoding           = errors.New("value is not valid hex or base64")
-	errVerificationFailed = errors.New("signature verification failed")
-	errTransitAddrMissing = errors.New("VAULT_ADDR, BAO_ADDR, or OPENBAO_ADDR is required for transit signing")
+	errUsage               = errors.New("usage")
+	errArtifactRequired    = errors.New("--artifact is required")
+	errSignatureRequired   = errors.New("--signature is required")
+	errPrivateKeyUnset     = errors.New(privateKeyEnv + " is not set")
+	errPublicKeyUnset      = errors.New(publicKeyEnv + " is not set")
+	errPrivateKeyLength    = errors.New("release private key must decode to an ed25519 private key (64 bytes) or seed (32 bytes)")
+	errPublicKeyLength     = errors.New("release public key must decode to 32 bytes")
+	errSignatureLength     = errors.New("signature must decode to 64 bytes")
+	errEncoding            = errors.New("value is not valid hex or base64")
+	errVerificationFailed  = errors.New("signature verification failed")
+	errTransitAddrMissing  = errors.New("VAULT_ADDR, BAO_ADDR, or OPENBAO_ADDR is required for transit signing")
 	errTransitTokenMissing = errors.New("VAULT_TOKEN or BAO_TOKEN is required for transit signing")
-	errTransitKeyInvalid  = errors.New(transitKeyEnv + " must be a valid transit key name")
-	errTransitSignFailed  = errors.New("openbao transit sign failed")
-	errTransitKeyFailed   = errors.New("openbao transit public key lookup failed")
-	errTransitCACertParse = errors.New("unable to parse transit CA certificate")
+	errTransitKeyInvalid   = errors.New(transitKeyEnv + " must be a valid transit key name")
+	errTransitSignFailed   = errors.New("openbao transit sign failed")
+	errTransitKeyFailed    = errors.New("openbao transit public key lookup failed")
+	errTransitCACertParse  = errors.New("unable to parse transit CA certificate")
 )
 
 func main() {
@@ -348,6 +348,7 @@ func transitPublicKey() (ed25519.PublicKey, error) {
 
 	var response struct {
 		Data struct {
+			Type          string                    `json:"type"`
 			LatestVersion int                       `json:"latest_version"`
 			Keys          map[string]map[string]any `json:"keys"`
 		} `json:"data"`
@@ -360,6 +361,10 @@ func transitPublicKey() (ed25519.PublicKey, error) {
 		return nil, fmt.Errorf("%w: %s", errTransitKeyFailed, strings.Join(response.Errors, "; "))
 	}
 
+	if response.Data.Type != "ed25519" {
+		return nil, fmt.Errorf("%w: key type %q is not ed25519", errTransitKeyFailed, response.Data.Type)
+	}
+
 	version := response.Data.LatestVersion
 	if version == 0 {
 		version = 1
@@ -369,12 +374,9 @@ func transitPublicKey() (ed25519.PublicKey, error) {
 		return nil, fmt.Errorf("%w: missing key version %d", errTransitKeyFailed, version)
 	}
 	pubValue, _ := entry["public_key"].(string)
-	keyBytes, err := decodeKeyOrSignature(pubValue)
+	keyBytes, err := base64.StdEncoding.DecodeString(pubValue)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errTransitKeyFailed, err)
-	}
-	if len(keyBytes) > ed25519.PublicKeySize {
-		keyBytes = keyBytes[len(keyBytes)-ed25519.PublicKeySize:]
 	}
 	if len(keyBytes) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("%w: expected %d-byte public key, got %d", errTransitKeyFailed, ed25519.PublicKeySize, len(keyBytes))

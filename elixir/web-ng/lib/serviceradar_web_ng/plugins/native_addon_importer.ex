@@ -26,10 +26,12 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   alias ServiceRadar.Plugins.RetiredNativeAddons
   alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient, as: Client
 
+  require Logger
+
   Module.register_attribute(__MODULE__, :sobelow_skip, accumulate: true)
 
   @default_index_asset_name "serviceradar-native-addon-index.json"
-  @default_oci_index_media_type "application/vnd.serviceradar.native-addon.index.v1+json"
+  @oci_index_media_type "application/vnd.serviceradar.native-addon.index.v1+json"
   @default_recent_release_limit 10
   @max_bundle_bytes 64 * 1024 * 1024
   @max_index_bytes 4 * 1024 * 1024
@@ -52,43 +54,28 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   def list_recent_addons_with_summary(attrs, limit) when is_map(attrs) do
     case explicit_source(attrs) do
       {:ok, source} ->
-        with {:ok, addons} <- list_source_addons(source, limit: limit) do
+        with {:ok, listing} <- list_source_listing(source, limit) do
           {:ok,
-           %{
-             addons: addons,
-             indexed_releases: if(addons == [], do: 0, else: 1),
-             failed_releases: [],
-             scanned_releases: 1,
+           Map.merge(listing, %{
              index_asset_name: source.index_asset_name || index_asset_name(attrs),
              repo_url: source.locator
-           }}
+           })}
         end
 
       :none ->
         index_name = index_asset_name(attrs)
 
-        with {:ok, repo} <- import_repo(attrs),
-             {:ok, releases} <- Client.fetch_recent_releases(repo, limit),
-             {:ok, listing} <-
-               Client.collect_release_entries(releases, index_name, &release_addons(repo, &1, attrs)) do
-          primary_addons = Enum.reject(listing.entries, &RetiredNativeAddons.retired?(&1.addon_id))
+        with {:ok, repo} <- import_repo(attrs) do
+          primary = list_primary_listing(repo, index_name, limit, attrs)
 
-          {extra_addons, extra_indexed, extra_scanned, extra_failed} =
+          extras =
             if include_extra_sources?(attrs, repo.repo_url) do
-              collect_extra_source_addons(limit)
+              collect_extra_source_listings(limit)
             else
-              {[], 0, 0, []}
+              %{listing: empty_listing(), succeeded: 0}
             end
 
-          {:ok,
-           %{
-             addons: primary_addons ++ extra_addons,
-             indexed_releases: listing.indexed_releases + extra_indexed,
-             failed_releases: listing.failed_releases ++ extra_failed,
-             scanned_releases: length(releases) + extra_scanned,
-             index_asset_name: index_name,
-             repo_url: repo.repo_url
-           }}
+          merge_primary_and_extras(primary, extras, repo, index_name)
         end
 
       {:error, _reason} = error ->
@@ -111,15 +98,31 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
     inline = config |> Keyword.get(:extra_sources, []) |> List.wrap()
     from_file = read_extra_sources_file(Keyword.get(config, :extra_sources_file))
 
-    (inline ++ from_file)
-    |> Enum.with_index(1)
-    |> Enum.reduce([], fn {raw, idx}, acc ->
-      case normalize_source(raw, idx) do
-        {:ok, source} -> [source | acc]
-        {:error, _reason} -> acc
-      end
+    sources =
+      (inline ++ from_file)
+      |> Enum.with_index(1)
+      |> Enum.flat_map(fn {raw, idx} ->
+        case normalize_source(raw, idx) do
+          {:ok, source} ->
+            [source]
+
+          {:error, reason} ->
+            Logger.warning("Ignoring invalid native add-on catalog source ##{idx}", reason: inspect(reason))
+            []
+        end
+      end)
+
+    duplicates =
+      sources
+      |> Enum.frequencies_by(& &1.name)
+      |> Enum.filter(fn {_name, count} -> count > 1 end)
+      |> MapSet.new(fn {name, _count} -> name end)
+
+    Enum.each(duplicates, fn name ->
+      Logger.warning("Ignoring native add-on catalog sources sharing the name #{name}")
     end)
-    |> Enum.reverse()
+
+    Enum.reject(sources, &MapSet.member?(duplicates, &1.name))
   end
 
   @doc """
@@ -127,20 +130,70 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   """
   @spec list_source_addons(map(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def list_source_addons(source, opts \\ []) when is_map(source) do
-    with {:ok, source} <- ensure_normalized_source(source) do
-      limit = Keyword.get(opts, :limit) || source.sync_release_limit || @default_recent_release_limit
+    with {:ok, listing} <- list_source_listing(source, Keyword.get(opts, :limit, @default_recent_release_limit)) do
+      {:ok, listing.addons}
+    end
+  end
 
+  defp list_source_listing(source, limit) do
+    with {:ok, source} <- ensure_normalized_source(source) do
       case source.type do
         :oci ->
-          list_oci_source_addons(source)
+          source |> list_oci_source_addons() |> single_index_listing()
 
         :https ->
-          list_https_source_addons(source)
+          source |> list_https_source_addons() |> single_index_listing()
 
         :github ->
           list_github_source_addons(source, limit)
       end
     end
+  end
+
+  defp single_index_listing({:ok, addons}),
+    do: {:ok, %{addons: addons, indexed_releases: 1, failed_releases: [], scanned_releases: 1}}
+
+  defp single_index_listing({:error, _reason} = error), do: error
+
+  defp empty_listing, do: %{addons: [], indexed_releases: 0, failed_releases: [], scanned_releases: 0}
+
+  defp list_primary_listing(repo, index_name, limit, attrs) do
+    with {:ok, releases} <- Client.fetch_recent_releases(repo, limit),
+         {:ok, listing} <-
+           Client.collect_release_entries(releases, index_name, &release_addons(repo, &1, attrs)) do
+      {:ok,
+       %{
+         addons: Enum.reject(listing.entries, &RetiredNativeAddons.retired?(&1.addon_id)),
+         indexed_releases: listing.indexed_releases,
+         failed_releases: listing.failed_releases,
+         scanned_releases: length(releases)
+       }}
+    end
+  end
+
+  defp merge_primary_and_extras({:ok, primary}, %{listing: extra}, repo, index_name) do
+    {:ok, primary |> merge_listings(extra) |> Map.merge(%{index_asset_name: index_name, repo_url: repo.repo_url})}
+  end
+
+  defp merge_primary_and_extras({:error, _reason} = error, %{succeeded: 0}, _repo, _index_name), do: error
+
+  defp merge_primary_and_extras({:error, reason}, extras, repo, index_name) do
+    failure = %{
+      release_tag: repo.repo_url,
+      asset_name: index_name,
+      reason: {:catalog_source_unavailable, repo.repo_url, reason}
+    }
+
+    merge_primary_and_extras({:ok, %{empty_listing() | failed_releases: [failure]}}, extras, repo, index_name)
+  end
+
+  defp merge_listings(left, right) do
+    %{
+      addons: left.addons ++ right.addons,
+      indexed_releases: left.indexed_releases + right.indexed_releases,
+      failed_releases: left.failed_releases ++ right.failed_releases,
+      scanned_releases: left.scanned_releases + right.scanned_releases
+    }
   end
 
   @doc """
@@ -296,20 +349,18 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   end
 
   defp include_extra_sources?(attrs, primary_repo_url) do
-    case fetch_value(attrs, [:include_extra_sources, "include_extra_sources"]) do
-      false -> false
-      "false" -> false
-      true -> true
-      "true" -> true
+    case Map.get(attrs, :include_extra_sources, Map.get(attrs, "include_extra_sources")) do
+      value when value in [false, "false"] -> false
+      value when value in [true, "true"] -> true
       _ -> primary_repo_url == configured_repo_url()
     end
   end
 
-  defp collect_extra_source_addons(limit) do
-    Enum.reduce(configured_extra_sources(), {[], 0, 0, []}, fn source, {addons, indexed, scanned, failed} ->
-      case list_source_addons(source, limit: limit) do
-        {:ok, source_addons} ->
-          {addons ++ source_addons, indexed + 1, scanned + 1, failed}
+  defp collect_extra_source_listings(limit) do
+    Enum.reduce(configured_extra_sources(), %{listing: empty_listing(), succeeded: 0}, fn source, acc ->
+      case list_source_listing(source, limit) do
+        {:ok, listing} ->
+          %{listing: merge_listings(acc.listing, listing), succeeded: acc.succeeded + 1}
 
         {:error, reason} ->
           failure = %{
@@ -318,16 +369,14 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
             reason: {:catalog_source_unavailable, source.name, reason}
           }
 
-          {addons, indexed, scanned + 1, failed ++ [failure]}
+          failed = %{empty_listing() | failed_releases: [failure], scanned_releases: 1}
+          %{acc | listing: merge_listings(acc.listing, failed)}
       end
     end)
   end
 
   defp explicit_source(attrs) do
     cond do
-      is_map(fetch_value(attrs, [:source, "source"])) ->
-        ensure_normalized_source(fetch_value(attrs, [:source, "source"]))
-
       source_name = Client.normalize_string(fetch_value(attrs, [:source_name, "source_name"])) ->
         case Enum.find(configured_extra_sources(), &(&1.name == source_name)) do
           nil -> {:error, {:unknown_catalog_source, source_name}}
@@ -357,7 +406,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   defp normalize_source(raw, idx) when is_list(raw), do: raw |> Map.new() |> normalize_source(idx)
 
   defp normalize_source(raw, idx) when is_map(raw) do
-    type = normalize_source_type(raw)
+    type = normalize_source_type(source_string(raw, [:type, "type"]))
     oci_ref = source_string(raw, [:oci_ref, "oci_ref"])
     repo_url = source_string(raw, [:repo_url, "repo_url"])
     index_url = source_string(raw, [:index_url, "index_url"])
@@ -381,10 +430,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
          repo_url: repo_url,
          index_url: index_url,
          index_asset_name: source_string(raw, [:index_asset_name, "index_asset_name"]),
-         index_media_type:
-           source_string(raw, [:index_media_type, "index_media_type"]) || @default_oci_index_media_type,
-         release_tag: source_string(raw, [:release_tag, "release_tag"]),
-         sync_release_limit: parse_positive_int(fetch_value(raw, [:sync_release_limit, "sync_release_limit"])),
          oci_registry: source_string(raw, [:oci_registry, "oci_registry"]),
          cosign_public_key: source_string(raw, [:cosign_public_key, "cosign_public_key"]),
          cosign_public_key_file: source_string(raw, [:cosign_public_key_file, "cosign_public_key_file"]),
@@ -399,24 +444,10 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
 
   defp normalize_source(_raw, _idx), do: {:error, :invalid_catalog_source}
 
-  defp normalize_source_type(raw) do
-    case source_string(raw, [:type, "type"]) do
-      "oci" -> :oci
-      "github" -> :github
-      "https" -> :https
-      nil -> infer_source_type(raw)
-      _ -> nil
-    end
-  end
-
-  defp infer_source_type(raw) do
-    cond do
-      source_string(raw, [:oci_ref, "oci_ref"]) -> :oci
-      source_string(raw, [:repo_url, "repo_url"]) -> :github
-      source_string(raw, [:index_url, "index_url"]) -> :https
-      true -> nil
-    end
-  end
+  defp normalize_source_type("oci"), do: :oci
+  defp normalize_source_type("github"), do: :github
+  defp normalize_source_type("https"), do: :https
+  defp normalize_source_type(_type), do: nil
 
   defp source_string(map, keys) do
     case fetch_value(map, keys) do
@@ -425,21 +456,10 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
     end
   end
 
-  defp parse_positive_int(value) when is_integer(value) and value > 0, do: value
-
-  defp parse_positive_int(value) when is_binary(value) do
-    case Integer.parse(String.trim(value)) do
-      {int, ""} when int > 0 -> int
-      _ -> nil
-    end
-  end
-
-  defp parse_positive_int(_value), do: nil
-
   @sobelow_skip ["Traversal.FileModule"]
   defp resolve_source_token(raw) do
     cond do
-      token = source_string(raw, [:token, "token", :github_token, "github_token", :bearer_token, "bearer_token"]) ->
+      token = source_string(raw, [:token, "token"]) ->
         token
 
       env_name = source_string(raw, [:token_env, "token_env"]) ->
@@ -516,14 +536,11 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
          :ok <- Client.validate_oci_registry(ref.registry, repo),
          {:ok, manifest, manifest_digest} <- Client.fetch_oci_manifest(repo, ref),
          {:ok, _receipt} <- Client.verify_cosign_signature(repo, source.oci_ref, manifest_digest),
-         {:ok, layer} <- Client.find_layer(manifest, source.index_media_type),
+         {:ok, layer} <- Client.find_layer(manifest, @oci_index_media_type),
          layer_digests = manifest_layer_digests(manifest),
          {:ok, blob} <- fetch_layer_blob(repo, ref, Map.get(layer, "digest"), layer_digests, @max_index_bytes),
          {:ok, index} <- Client.decode_index(blob) do
-      tag =
-        Client.normalize_string(Map.get(index, "release_tag")) ||
-          source.release_tag ||
-          ref.reference
+      tag = Client.normalize_string(Map.get(index, "release_tag")) || ref.reference
 
       release = %{"tag_name" => tag, "html_url" => nil}
       {:ok, index, release}
@@ -532,36 +549,37 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
 
   defp list_https_source_addons(source) do
     with {:ok, repo} <- source_repo_context(source),
-         {:ok, index} <- Client.fetch_https_index(source.index_url, bearer_token: source.token) do
-      tag = Client.normalize_string(Map.get(index, "release_tag")) || source.release_tag || source.name
+         {:ok, index} <- fetch_https_index(source) do
+      tag = Client.normalize_string(Map.get(index, "release_tag")) || source.name
       release = %{"tag_name" => tag, "html_url" => source.index_url}
       {:ok, summarize_index_addons(repo, release, index, source.name)}
     end
   end
 
   defp list_github_source_addons(source, limit) do
-    with {:ok, repo} <- source_repo_context(source) do
-      attrs = maybe_put_map(%{}, :index_asset_name, source.index_asset_name)
+    attrs = maybe_put_map(%{}, :index_asset_name, source.index_asset_name)
+    index_name = index_asset_name(attrs)
 
-      if is_binary(source.release_tag) and source.release_tag != "" do
-        with {:ok, release} <- Client.fetch_release(repo, source.release_tag),
-             {:ok, index} <- fetch_release_index(repo, release, attrs) do
-          {:ok, summarize_index_addons(repo, release, index, source.name)}
-        end
-      else
-        index_name = index_asset_name(attrs)
-
-        with {:ok, releases} <- Client.fetch_recent_releases(repo, limit),
-             {:ok, listing} <-
-               Client.collect_release_entries(releases, index_name, fn release ->
-                 with {:ok, index} <- fetch_release_index(repo, release, attrs) do
-                   {:ok, summarize_index_addons(repo, release, index, source.name)}
-                 end
-               end) do
-          {:ok, listing.entries}
-        end
-      end
+    with {:ok, repo} <- source_repo_context(source),
+         {:ok, releases} <- Client.fetch_recent_releases(repo, limit),
+         {:ok, listing} <-
+           Client.collect_release_entries(releases, index_name, fn release ->
+             with {:ok, index} <- fetch_release_index(repo, release, attrs) do
+               {:ok, summarize_index_addons(repo, release, index, source.name)}
+             end
+           end) do
+      {:ok,
+       %{
+         addons: listing.entries,
+         indexed_releases: listing.indexed_releases,
+         failed_releases: listing.failed_releases,
+         scanned_releases: length(releases)
+       }}
     end
+  end
+
+  defp fetch_https_index(source) do
+    Client.fetch_https_index(source.index_url, bearer_token: source.token, max_bytes: @max_index_bytes)
   end
 
   defp summarize_index_addons(repo, release, index, source_name) do
@@ -670,7 +688,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
           end
 
         :https ->
-          with {:ok, index} <- Client.fetch_https_index(repo.source.index_url, bearer_token: repo.token),
+          with {:ok, index} <- fetch_https_index(repo.source),
                {:ok, found} <- find_entry(index, requested_addon_id, requested_version) do
             tag = Client.normalize_string(Map.get(index, "release_tag")) || release_tag
             {:ok, %{"tag_name" => tag, "html_url" => repo.source.index_url}, found}
@@ -756,9 +774,9 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
 
   defp manifest_layer_digests(manifest) do
     manifest
-    |> Map.get("layers", [])
+    |> Client.manifest_layers()
     |> Enum.map(&Map.get(&1, "digest"))
-    |> Enum.reject(&is_nil/1)
+    |> Enum.filter(&is_binary/1)
     |> MapSet.new()
   end
 
@@ -773,7 +791,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
         {:error, {:digest_not_in_manifest, digest}}
 
       true ->
-        case Client.fetch_oci_blob(repo, ref, digest) do
+        case Client.fetch_oci_blob(repo, ref, digest, max_bytes: max_bytes) do
           {:ok, blob} when byte_size(blob) > max_bytes ->
             {:error, :artifact_too_large}
 
@@ -950,7 +968,8 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
     NativeAddonArtifactMirror.mirror_fun(addon_id, version, opts)
   end
 
-  defp addon_id(manifest, entry), do: Client.normalize_string(Map.get(manifest, "id")) || entry_string(entry, "addon_id")
+  defp addon_id(manifest, entry),
+    do: Client.normalize_string(Map.get(manifest, "id")) || entry_string(entry, "addon_id")
 
   defp version(manifest, entry),
     do: Client.normalize_string(Map.get(manifest, "version")) || entry_string(entry, "version")
