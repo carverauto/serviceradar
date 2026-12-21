@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   alias ServiceRadarWebNGWeb.Observability.AnomalyChart
   alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
+  alias ServiceRadarWebNGWeb.Observability.ResourceDetail
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
@@ -27,6 +28,8 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
      |> assign(:page_title, "Alert Details")
      |> assign(:alert_id, nil)
      |> assign(:alert, nil)
+     |> assign(:resource_context, nil)
+     |> assign(:source_device_links?, false)
      |> assign(:error, nil)
      |> assign(:alert_record, nil)
      |> assign(:action_states, AlertActions.action_states(nil))
@@ -53,10 +56,23 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
 
   @impl true
   def handle_params(%{"alert_id" => alert_id}, uri, socket) do
-    {alert, error} = load_alert(alert_id, socket.assigns.current_scope, connected?(socket))
+    if connected?(socket), do: show_detail(alert_id, uri, socket), else: {:noreply, socket}
+  end
+
+  defp show_detail(alert_id, uri, socket) do
+    detail_query = detail_query_for_alert(alert_id)
+
+    {result, context} =
+      ResourceDetail.read(
+        "alerts",
+        detail_query <> " limit:1",
+        socket.assigns.current_scope,
+        &srql_module().query(&1, &2)
+      )
+
+    {alert, error} = load_alert(result, alert_id, socket.assigns.current_scope)
     chart = alert_chart_context(alert)
     stream_query = stream_query_for_alert(alert)
-    detail_query = detail_query_for_alert(alert_id)
 
     {stream, next_cursor, prev_cursor} =
       load_stream_page(stream_query, alert, alert_id, nil, socket.assigns.current_scope)
@@ -65,6 +81,8 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
      socket
      |> assign(:alert_id, alert_id)
      |> assign(:alert, alert)
+     |> assign(:resource_context, context)
+     |> assign(:source_device_links?, is_nil(context) and ResourceDetail.inventory?(socket.assigns.current_scope))
      |> assign(:chart_context, chart)
      |> AnomalyChart.assign_chart(chart, srql_module())
      |> assign(:error, error)
@@ -294,10 +312,19 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
               can_manage?={@can_manage_alerts?}
               timezone={@current_scope.user.timezone}
             />
-            <.alert_meta_strip alert={@alert} timezone={@current_scope.user.timezone} />
+            <.alert_meta_strip
+              source_links?={@source_device_links?}
+              alert={@alert}
+              timezone={@current_scope.user.timezone}
+            />
 
             <div class="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-3 py-5 sm:px-5">
               <.alert_message_hero alert={@alert} />
+              <ResourceDetail.panel
+                :if={@resource_context}
+                context={@resource_context}
+                timezone={@current_scope.user.timezone}
+              />
               <AnomalyChart.chart
                 :if={@chart_context}
                 ctx={@chart_context}
@@ -307,6 +334,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
               />
               <.stateful_incident_summary
                 :if={stateful_incident?(@alert)}
+                source_links?={@source_device_links?}
                 alert={@alert}
                 timezone={@current_scope.user.timezone}
               />
@@ -319,7 +347,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
                 error={@deliveries_error}
                 timezone={@current_scope.user.timezone}
               />
-              <.related_links alert={@alert} />
+              <.related_links source_links?={@source_device_links?} alert={@alert} />
               <.alert_raw_toggle alert={@alert} open?={@show_raw_json} />
             </div>
           </section>
@@ -423,33 +451,19 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
 
   # -- data loading -----------------------------------------------------------
 
-  defp load_alert(alert_id, scope, connected?) do
-    query = detail_query_for_alert(alert_id) <> " limit:1"
-
-    case srql_module().query(query, %{scope: scope}) do
+  defp load_alert(result, alert_id, scope) do
+    case result do
       {:ok, %{"results" => [alert | _]}} when is_map(alert) ->
         {alert, nil}
 
       {:ok, %{"results" => []}} ->
-        if connected? do
-          fallback_load_alert(alert_id, scope, "Alert not found.")
-        else
-          {nil, nil}
-        end
+        fallback_load_alert(alert_id, scope, "Alert not found.")
 
       {:ok, _} ->
-        if connected? do
-          fallback_load_alert(alert_id, scope, "Unexpected response format")
-        else
-          {nil, nil}
-        end
+        fallback_load_alert(alert_id, scope, "Unexpected response format")
 
       {:error, reason} ->
-        if connected? do
-          fallback_load_alert(alert_id, scope, "Failed to load alert: #{format_error(reason)}")
-        else
-          {nil, nil}
-        end
+        fallback_load_alert(alert_id, scope, "Failed to load alert: #{format_error(reason)}")
     end
   end
 
@@ -721,6 +735,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
     """
   end
 
+  attr :source_links?, :boolean, required: true
   attr :alert, :map, required: true
   attr :timezone, :string, required: true
 
@@ -747,10 +762,11 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
             href: alerts_filter_href("source_type", source_type)
           },
           %{
-            label: "Device",
+            label: "Reported device",
             value: short_device(device_uid),
             mono?: true,
-            href: if(is_binary(device_uid) and device_uid != "", do: ~p"/devices/#{device_uid}"),
+            href:
+              if(assigns.source_links? and is_binary(device_uid) and device_uid != "", do: ~p"/devices/#{device_uid}"),
             title: device_uid
           },
           %{label: "Agent", value: agent, mono?: true, href: nil},
@@ -1238,6 +1254,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
     """
   end
 
+  attr :source_links?, :boolean, required: true
   attr :alert, :map, required: true
   attr :timezone, :string, required: true
 
@@ -1331,7 +1348,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
             </div>
             <.link
               :if={
-                part.key == "device" and is_binary(part.value) and
+                @source_links? and part.key == "device" and is_binary(part.value) and
                   String.starts_with?(part.value, "sr:")
               }
               navigate={~p"/devices/#{part.value}"}
@@ -1341,7 +1358,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
             </.link>
             <div
               :if={
-                not (part.key == "device" and is_binary(part.value) and
+                not (@source_links? and part.key == "device" and is_binary(part.value) and
                        String.starts_with?(part.value, "sr:"))
               }
               class="mt-0.5 break-all font-mono text-[12px] leading-snug text-sr-ink"
@@ -1556,11 +1573,12 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
     end)
   end
 
+  attr :source_links?, :boolean, required: true
   attr :alert, :map, required: true
 
   defp related_links(assigns) do
     event_id = Map.get(assigns.alert, "event_id")
-    device_uid = Map.get(assigns.alert, "device_uid")
+    device_uid = if assigns.source_links?, do: Map.get(assigns.alert, "device_uid")
 
     assigns =
       assigns

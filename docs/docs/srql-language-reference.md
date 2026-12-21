@@ -208,6 +208,17 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
 
 ## Resource context
 
+Log, event and alert details request resource context automatically when
+you have `devices.view` and the deployment supports it. Without either,
+you can still open records you have permission to read. The context stays
+separate from copied or exported source data, rule drafts and stream queries.
+
+In **Current inventory**, **Checked** shows when ServiceRadar looked for a
+match. See **Later observations for this device** for historical probe
+changes, alerts and anomaly episodes within the displayed intervals. Check
+each list for partial results or conflicting reports. On event details,
+**Alerts originating from this event** can appear even without a device match.
+
 Add `context:resource` to a scoped Web-NG JSON row query for `logs`, `events`
 or `alerts`. Each page requires access to the source and `devices.view`.
 The page limit is capped at 20. Source fields, row order and cursors are
