@@ -7,36 +7,6 @@ import (
 	"strings"
 )
 
-// Paginated Target Feed Wire Contract (env.get_target_page)
-//
-// External TinyGo SDK implementations (github.com/carverauto/serviceradar-sdk-go/v2/sdk)
-// bind the host import:
-//
-//   //go:wasmimport env get_target_page
-//   func hostGetTargetPage(reqPtr, reqLen, respPtr, respLen uint32) int32
-//
-// Request JSON (optional; reqLen==0 uses defaults):
-//
-//   {"cursor": "", "limit": 100, "input_name": ""}
-//
-// Response JSON (written into respPtr..respPtr+respLen, <= 2 MiB):
-//
-//   {
-//     "cursor": "0",
-//     "limit": 100,
-//     "items": [ { "uid": "sr:device:0001", "ip": "192.0.2.1" } ],
-//     "next_cursor": "100",
-//     "total": 2000,
-//     "has_more": true
-//   }
-//
-// Return codes:
-//   > 0 : byte length written to respPtr
-//   -1  : invalid request JSON, negative limit, or invalid/out-of-range cursor
-//   -2  : get_target_page capability not granted
-//   -3  : request or response exceeds buffer / pluginMaxPayloadBytes (2 MiB)
-//   -5  : internal host serialization error
-
 const (
 	pluginInputsSchemaV1    = "serviceradar.plugin_inputs.v1"
 	targetDeliveryPaginated = "paginated"
@@ -101,7 +71,7 @@ func NewTargetPageClient(fetch TargetPageFetcher) TargetPageClient {
 
 // EachPage iterates all target pages until exhausted or fn returns an error.
 // When the host does not support get_target_page (nil fetcher or
-// ErrTargetPageUnsupported), EachPage transparently falls back to paginating
+// ErrTargetPageUnsupported on the first request), EachPage falls back to paging
 // inline serviceradar.plugin_inputs.v1 items from opts.FallbackConfigJSON.
 func (c TargetPageClient) EachPage(opts TargetPageOptions, fn func(TargetPage) error) error {
 	if fn == nil {

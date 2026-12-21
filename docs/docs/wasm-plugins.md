@@ -537,38 +537,65 @@ chunks capped at 100 targets per assignment by default (up to 500 targets and
 targets per edge agent, declare `get_target_page` in `plugin.yaml` and approve
 it during import review.
 
-When a package grants `get_target_page`:
+Agents that support the host call advertise `get_target_page`. With that
+grant, the planner defaults to 5,000 targets per chunk, with a maximum of
+10,000 per input and 16 MB per assignment payload. Each target must fit in
+a single 2 MiB page with its response metadata.
 
-- The control plane raises the per-assignment target ceiling (defaulting to
-  5,000 targets per assignment, up to 10,000) and externalizes the target items
-  into the assignment's host-only `serviceradar.plugin_target_pages.v1`
-  envelope (`host_params_json`) so `get_config` stays compact while the agent
-  retains the full target list outside Wasm linear memory.
-- The guest calls `get_target_page(reqPtr, reqLen, respPtr, respLen)` with an
-  optional JSON request `{"cursor": "", "limit": 100, "input_name": ""}`. The
-  agent clamps `limit` to 1..500 (default 100), validates the cursor, and
-  returns `{"cursor", "limit", "items", "next_cursor", "total", "has_more"}`
-  bounded to 2 MiB per page.
-- Calling `get_target_page` on an assignment with inline `inputs[].items[]`
-  falls back safely to paginating those inline items, and plugins that do not
-  declare `get_target_page` keep legacy inline chunking unchanged.
-- When multiple eligible edge agents cover a site, zone, or recording subnet,
-  `PolicyAssignmentPlanner` assigns targets deterministically by explicit
-  recording/relay agent ownership, longest-prefix recording subnet match,
-  site/zone affinity, and Rendezvous (HRW) consistent hashing so sharding
-  remains stable across reconciles. A gateway- or partition-scoped credential
-  rule shards across the connected agents for which it is the winning rule. An
-  ordinary target policy keeps each target's native agent and shards only
-  targets without one, across the agents that already own targets of that
-  policy.
-- The agent accepts a host target envelope only when the compact
-  `get_config` params describe each input block exactly (name, entity, query,
-  chunk position, chunk hash, `delivery: "paginated"` and a matching
-  `item_count`). A missing or inconsistent envelope makes `get_target_page`
-  fail rather than return an empty feed, and the final compact config must
-  stay within 2 MiB.
+The agent keeps the target list outside Wasm memory in the host-only
+`serviceradar.plugin_target_pages.v1` envelope (`host_params_json`).
+The control plane limits the compact configuration to 2 MiB. In `get_config`,
+`delivery: "paginated"` and `item_count` describe each input. Its empty
+`items` array does not mean the feed is empty.
 
-Agents that support this capability advertise `get_target_page`.
+The agent compares each compact input with its host block in order, checking
+the name, entity, query, chunk index, chunk total, chunk hash and item count.
+
+TinyGo guests can import the host call with this signature.
+
+```go
+//go:wasmimport env get_target_page
+func hostGetTargetPage(reqPtr, reqLen, respPtr, respLen uint32) int32
+```
+
+Pass a JSON request such as `{"cursor":"","limit":100,"input_name":""}`.
+Set `reqLen` to zero to use the defaults. An empty input name selects all inputs.
+An omitted or zero limit selects 100 items. The host caps positive limits
+at 500 and rejects negative limits.
+
+The return value gives the number of JSON bytes written. The response
+includes `cursor`, `limit`, `items`, `next_cursor`, `total` and `has_more`.
+The host returns as many consecutive items as fit within both `respLen` and
+2 MiB, up to the requested limit. Even a short page can have more results.
+While `has_more` is true, pass `next_cursor` unchanged as the next `cursor`
+and keep the same input selection.
+
+| Return code | Meaning |
+| --- | --- |
+| `-1` | Invalid request, cursor or memory range |
+| `-2` | Capability denied |
+| `-3` | Request too large or insufficient space for even one item or the empty response |
+| `-5` | Target store unavailable, including a missing or rejected host envelope |
+
+The host can also page inline `serviceradar.plugin_inputs.v1` items.
+In the Go test SDK, `Targets.EachPage` uses `FallbackConfigJSON` for inline
+data. Use `NewTargetPageClient(fetch)` to supply a host fetcher. Only an
+unsupported first call triggers inline fallback during iteration. Compact
+metadata alone cannot supply the targets.
+
+### Target ownership across agents
+
+For a gateway- or partition-scoped credential rule, the planner distributes
+targets among connected agents where the rule wins for that query. This
+applies to both inline and paginated delivery. It prefers the explicit
+recording or relay agent, then the longest matching recording subnet,
+site and zone affinity, and finally the native owner. Rendezvous hashing
+selects among equally eligible agents and keeps assignments stable across
+reconciliations.
+
+An ordinary paginated target policy keeps each target's native owner.
+Only targets without an owner are distributed among agents that already
+own targets in the same policy.
 
 ### Host-proxied unary gRPC (`grpc_request`)
 

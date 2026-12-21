@@ -135,10 +135,13 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLiveRenderTest do
       |> rendered_to_string()
       |> LazyHTML.from_document()
       |> LazyHTML.query(".sr-ui-badge-warning")
-      |> LazyHTML.text()
 
-    assert warnings =~ "get_target_page"
-    refute warnings =~ "get_config"
+    assert LazyHTML.text(warnings) =~ "get_target_page"
+    refute LazyHTML.text(warnings) =~ "get_config"
+    target = Enum.find(warnings, &(LazyHTML.text(&1) =~ "get_target_page"))
+    assert [title] = LazyHTML.attribute(target, "title")
+    assert title =~ "assigned targets"
+    refute title =~ "network egress"
   end
 
   test "viewer details omit upload controls and upload credentials" do
