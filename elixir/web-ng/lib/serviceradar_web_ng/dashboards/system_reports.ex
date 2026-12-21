@@ -320,6 +320,7 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
         variables: spec.variables
       })
       |> Map.merge(overrides)
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     fn ->
       with {:ok, dashboard} <-
