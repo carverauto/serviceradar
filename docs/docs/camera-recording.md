@@ -750,6 +750,17 @@ max-age=300`. Playlist, init, and fragment endpoints forbid HTTP `Range` headers
 | `GET /api/cameras/:camera_source_id/timeline/blocks/:entry_id/fragments/:index?source=` | Serves verified fragment `0..4095` (`<= 4 MiB`) with `Content-Type: video/mp4` and `X-Recording-Copy`. |
 | `GET /api/cameras/:camera_source_id/timeline/thumbnails/:kind/:id.jpg` | Serves a bounded JPEG clip thumbnail (`<= 64 KiB`, `Content-Type: image/jpeg`, `Cache-Control: private, max-age=300`) for a playable non-quarantined `block` (`RecordingCatalogEntry`) scoped to `:camera_source_id` (`:id` accepts `<uuid>` or `<uuid>.jpg`). Returns `400 invalid_request` on invalid kind/UUID and `404 thumbnail_not_found` when absent, cross-camera, quarantined, or purged on terminal retention deletion. |
 
+A client shows a camera that is not playing live with
+`GET /api/cameras/:camera_source_id/snapshot`, which needs only the live-video
+permission `devices.cameras.view`. A viewer who also holds
+`devices.cameras.recordings.view` gets the newest playable clip thumbnail when
+its block started within the last 5 minutes; otherwise the camera's cached still
+is served, up to 24 hours old. A `200` is a JPEG with `Cache-Control: private,
+no-store`, `X-Camera-Captured-At` (when the image was taken) and
+`X-Camera-Image-Source` (`recording` or `cache`). A camera with no still answers
+`404 snapshot_not_available` with its availability status, and a removed camera
+answers `409 camera_retired`.
+
 #### Source modes, SHA-256 verification, and `X-Recording-Copy`
 
 - **`source=auto` (default):** Attempts a `present` local NVR copy first (`2 s`

@@ -61,6 +61,8 @@ defmodule ServiceRadar.Security.RateLimiter do
     rum_session_summary: [limit: 120, window_seconds: 60],
     remote_access_ssh_certificate_issue: [limit: 10, window_seconds: 60],
     automation_callback_grant: [limit: 30, window_seconds: 60],
+    # A 64-tile camera wall loads one still per tile and refreshes each.
+    camera_snapshot: [limit: 600, window_seconds: 60],
     api_default: [limit: 120, window_seconds: 60]
   }
 

@@ -539,6 +539,45 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineControllerDBTest do
     assert json_response(bad_id, 400) == %{"error" => "invalid_request"}
   end
 
+  test "a camera snapshot uses a fresh recording thumbnail only for a viewer who may view recordings",
+       %{live_only_conn: live_only_conn, actor: actor} do
+    ctx = create_timeline_fixture(actor)
+    jpeg = <<0xFF, 0xD8, 0xFF, 0xE0, "synthetic-block-thumbnail", 0xFF, 0xD9>>
+
+    ctx.local_entry
+    |> Ash.Changeset.for_update(:set_thumbnail, %{thumbnail_jpeg: jpeg}, actor: actor)
+    |> Ash.update!(actor: actor)
+
+    {viewer, _profile} =
+      user_with_permissions(
+        ["devices.view", "devices.cameras.view", "devices.cameras.recordings.view"],
+        actor
+      )
+
+    path = "/api/cameras/#{ctx.source.id}/snapshot"
+
+    get_at = fn conn, now ->
+      conn |> put_private(:camera_poster_opts, now: now) |> get(path)
+    end
+
+    soon = DateTime.shift(@base_dt, minute: 1)
+    response = get_at.(authed_conn(viewer), soon)
+
+    assert response.status == 200
+    assert response.resp_body == jpeg
+    assert get_resp_header(response, "x-camera-image-source") == ["recording"]
+
+    assert get_resp_header(response, "x-camera-captured-at") == [
+             DateTime.to_iso8601(DateTime.shift(@base_dt, second: 5))
+           ]
+
+    assert %{"error" => "snapshot_not_available"} =
+             live_only_conn |> get_at.(soon) |> json_response(404)
+
+    assert %{"error" => "snapshot_not_available"} =
+             viewer |> authed_conn() |> get_at.(DateTime.shift(@base_dt, hour: 1)) |> json_response(404)
+  end
+
   defp authed_conn(user), do: log_in_user(build_conn(), user)
 
   defp create_timeline_fixture(actor) do
