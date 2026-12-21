@@ -9,8 +9,9 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
 
   `200` is the JPEG, with `x-camera-captured-at` (ISO 8601) and
   `x-camera-image-source`. A camera with no still answers `404` with
-  `snapshot_not_available` and its availability status, for the client to show
-  in place of an image.
+  `snapshot_not_available`, its availability status and a `reason`, for the
+  client to show in place of an image. The reason is `pending` while the camera
+  is being asked, and `retry-after` says when asking again can help.
   """
 
   use ServiceRadarWebNGWeb, :controller
@@ -62,11 +63,13 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
     |> send_resp(200, still.image)
   end
 
-  defp respond(:none, conn, source) do
+  defp respond({:none, reason}, conn, source) do
     conn
+    |> put_resp_header("retry-after", if(reason == "pending", do: "5", else: "60"))
     |> put_status(:not_found)
     |> json(%{
       error: "snapshot_not_available",
+      reason: reason,
       availability_status: CameraLifecycleView.availability_status(source, source.availability_status)
     })
   end

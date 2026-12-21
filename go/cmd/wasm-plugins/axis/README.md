@@ -134,6 +134,21 @@ opens streams through the resolver. With it, every stream and profile reports
 `source_origin` (for example `rtsp://192.0.2.20`) and no media path,
 `source_url`, `source_url_override` or raw VAPIX response bodies.
 
+## Camera Snapshots
+
+When a viewer needs a still of a camera that is not playing live, the agent runs
+`run_check` with the host-owned config key `_serviceradar_camera_snapshot_request`
+(`serviceradar.camera_snapshot_request.v1`, naming the `vendor_camera_id`). The
+plugin then does no inventory work and submits only a
+`serviceradar.camera_snapshot.v1` document: a JPEG of at most 256 KiB as
+`image_base64`, or a `failure_class`. The document never carries an address, a
+credential or the vendor's error text.
+
+The image is `GET /axis-cgi/jpg/image.cgi?compression=40&resolution=640x360`. A
+camera that answers HTTP 400 because it does not offer that size is asked once
+more for `640x480`. The account needs only viewer rights. In a fleet, the camera
+is matched as it is for stream source resolution.
+
 ## Required Capabilities
 
 See `capabilities` and `permissions` in the [inventory](plugin.yaml) and

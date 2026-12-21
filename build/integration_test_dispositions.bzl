@@ -36,6 +36,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/bgp/ingestor_db_test.exs",
     "test/serviceradar/camera/inventory_lifecycle_db_test.exs",
     "test/serviceradar/camera/lifecycle_db_test.exs",
+    "test/serviceradar/camera/edge_snapshot_db_test.exs",
     "test/serviceradar/camera/poster_db_test.exs",
     "test/serviceradar/camera/source_lifecycle_db_test.exs",
     "test/serviceradar/camera/stream_address_ingest_test.exs",

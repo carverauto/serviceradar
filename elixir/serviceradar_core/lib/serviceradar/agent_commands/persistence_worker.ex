@@ -19,6 +19,7 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
   alias ServiceRadar.Automation.Northbound.CommandResultHandler,
     as: NorthboundCommandResultHandler
 
+  alias ServiceRadar.Camera.EdgeSnapshot
   alias ServiceRadar.ControlRepo
   alias ServiceRadar.Edge.AgentCommandRecordPolicy
   alias ServiceRadar.Edge.AgentReleaseManager
@@ -27,6 +28,8 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
 
   require Logger
 
+  # The lane after the five result consumers (`StatusSupervisor`).
+  @camera_snapshot_lane 5
   @cleanup_command_types ["awx.delete_callback_credential", "awx.cancel_job"]
   @result_coordination_supervisor ServiceRadar.AgentCommands.ResultCoordinationTaskSupervisor
   @result_coordination_shutdown_ms 65_000
@@ -68,6 +71,8 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
       result_persister: Keyword.get(opts, :result_persister, &persist_result/2),
       persisted_result_broadcaster:
         Keyword.get(opts, :persisted_result_broadcaster, &PubSub.broadcast_persisted_result/1),
+      camera_snapshot_consumer:
+        Keyword.get(opts, :camera_snapshot_consumer, &EdgeSnapshot.handle_command_result/2),
       result_consumers:
         Keyword.get(opts, :result_consumers, [
           &safe_maybe_ingest_mtr_result/1,
@@ -93,7 +98,8 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
     {:ok,
      %{
        state
-       | ack_consumer: ordered_consumer(state.ack_consumer, 2, :ack),
+       | camera_snapshot_consumer: camera_snapshot_consumer(state.camera_snapshot_consumer),
+         ack_consumer: ordered_consumer(state.ack_consumer, 2, :ack),
          progress_consumers: ordered_consumers(state.progress_consumers, :progress),
          result_consumers: ordered_consumers(state.result_consumers, :result)
      }}
@@ -113,6 +119,14 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
         if kind == :result,
           do: safe_call_result_consumer(consumer, data),
           else: safe_call_update_consumer(consumer, data, kind)
+      end)
+    end
+  end
+
+  defp camera_snapshot_consumer(consumer) do
+    fn data, image ->
+      ConsumerWorker.enqueue(@camera_snapshot_lane, fn ->
+        safe_call_result_consumer(&consumer.(&1, image), data)
       end)
     end
   end
@@ -166,6 +180,10 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
   end
 
   def handle_info({:command_result, data}, state) do
+    # A camera still leaves the result here: a command row and its broadcast are
+    # readable by operators who may not view the camera.
+    {data, camera_image} = EdgeSnapshot.split_result(data)
+
     # Agent text and payload strings are scrubbed before the row is written or
     # any consumer sees them: older agents return raw errors quoting URLs.
     safe_data =
@@ -190,6 +208,9 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
       safe_dispatch_result_coordination(safe_data, state)
 
       Enum.each(Map.get(state, :result_consumers, []), &safe_call_result_consumer(&1, safe_data))
+
+      if safe_data[:command_type] == EdgeSnapshot.command_type(),
+        do: state.camera_snapshot_consumer.(safe_data, camera_image)
     end
 
     {:noreply, state}

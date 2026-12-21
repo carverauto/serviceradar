@@ -32,7 +32,7 @@ defmodule ServiceRadar.Camera.PosterDbTest do
   test "a cached still is served with its capture time for a day, then not at all", %{
     source: source
   } do
-    assert :none = Poster.fetch(source, now: @now)
+    assert {:none, _reason} = Poster.fetch(source, now: @now)
 
     captured_at = DateTime.shift(@now, hour: -23)
     source |> claim!(@now) |> store!(@jpeg, captured_at)
@@ -40,7 +40,7 @@ defmodule ServiceRadar.Camera.PosterDbTest do
     assert {:ok, %{image: @jpeg, captured_at: ^captured_at, source: :cache}} =
              Poster.fetch(source, now: @now)
 
-    assert :none = Poster.fetch(source, now: DateTime.shift(@now, hour: 2))
+    assert {:none, _reason} = Poster.fetch(source, now: DateTime.shift(@now, hour: 2))
   end
 
   test "a camera's next request can be claimed once until it is due", %{source: source} do
@@ -61,7 +61,7 @@ defmodule ServiceRadar.Camera.PosterDbTest do
       assert_raise Ash.Error.Invalid, fn -> store!(row, bad, @now) end
     end
 
-    assert :none = Poster.fetch(source, now: @now)
+    assert {:none, _reason} = Poster.fetch(source, now: @now)
   end
 
   defp claim!(source, at) do

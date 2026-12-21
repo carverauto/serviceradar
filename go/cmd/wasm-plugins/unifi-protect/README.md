@@ -97,6 +97,23 @@ opens streams through the resolver. With it, every stream and profile reports
 `source_url_override`, `streams[].url`, `cameras[].channels`, alias metadata or
 raw controller response bodies.
 
+## Camera Snapshots
+
+When a viewer needs a still of a camera that is not playing live, the agent runs
+`run_check` with the host-owned config key `_serviceradar_camera_snapshot_request`
+(`serviceradar.camera_snapshot_request.v1`, naming the `vendor_camera_id`). The
+plugin then does no inventory work and submits only a
+`serviceradar.camera_snapshot.v1` document: a JPEG of at most 256 KiB as
+`image_base64`, or a `failure_class`. The document never carries an address, a
+credential or the vendor's error text.
+
+The image is
+`GET /proxy/protect/integration/v1/cameras/{id}/snapshot?highQuality=false`. A
+controller without that API answers HTTP 404 and is asked for
+`/proxy/protect/api/cameras/{id}/snapshot` instead. Configure `api_key`: an
+assignment that signs in with a username and password answers `api_key_required`,
+because a sign-in for every still would reach the controller's login limit.
+
 ## Live Controller Smoke Test
 
 You can validate the plugin against a real Protect controller with the gated Go smoke test:

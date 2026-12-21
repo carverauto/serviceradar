@@ -149,7 +149,7 @@ func getEndpoint(ctx context.Context, client cameraHTTPGetter, path string) Endp
 //export run_check
 func run_check() {
 	raw, rawErr := loadRawConfigBytes()
-	if handleAxisSourceResolution(raw) {
+	if handleAxisSourceResolution(raw) || handleAxisSnapshot(raw) {
 		return
 	}
 

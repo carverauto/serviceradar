@@ -72,11 +72,14 @@ func resolveAxisCameraSource(ctx context.Context, raw []byte, request sdk.Camera
 		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
 	}
 
-	if len(batch.Targets) == 1 {
-		return resolveAxisSourceFromTarget(ctx, cfg, request.VendorProfileID)
+	if len(batch.Targets) > 1 {
+		var failure *axisSourceFailure
+		ctx, cfg, failure = locateAxisFleetTarget(ctx, cfg, batch, request.VendorCameraID)
+		if failure != nil {
+			return "", failure
+		}
 	}
-
-	return resolveAxisSourceFromFleet(ctx, cfg, batch, request)
+	return resolveAxisSourceFromTarget(ctx, cfg, request.VendorProfileID)
 }
 
 // resolveAxisSourceFromPaginatedFleet scans get_target_page pages without
@@ -142,25 +145,25 @@ func resolveAxisSourceFromTarget(ctx context.Context, cfg Config, profileID stri
 	return resolveAxisSourceFromCamera(ctx, client, cfg, profileID)
 }
 
-// resolveAxisSourceFromFleet locates the camera matching request.VendorCameraID
-// inside a multi-camera assignment by direct identifier lookup. Only targets
-// the assignment carries no MAC for are probed for their device identity, within
-// the fleet run budget.
-func resolveAxisSourceFromFleet(
+// locateAxisFleetTarget finds the camera a vendor camera id names inside a
+// multi-camera assignment by direct identifier lookup, and returns the context
+// and config to contact it with. Only targets the assignment carries no MAC for
+// are probed for their device identity, within the fleet run budget.
+func locateAxisFleetTarget(
 	ctx context.Context,
 	baseCfg Config,
 	batch axisTargetBatch,
-	request sdk.CameraSourceResolutionRequest,
-) (string, *axisSourceFailure) {
+	vendorCameraID string,
+) (context.Context, Config, *axisSourceFailure) {
 	notFound := &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
-	vendorCameraID := strings.TrimSpace(request.VendorCameraID)
+	vendorCameraID = strings.TrimSpace(vendorCameraID)
 	if vendorCameraID == "" {
-		return "", notFound
+		return ctx, baseCfg, notFound
 	}
 	if target, ok := batch.lookup(vendorCameraID); ok {
 		targetCfg := baseCfg
 		targetCfg.Host = target.Host
-		return resolveAxisSourceFromTarget(ctx, targetCfg, request.VendorProfileID)
+		return ctx, targetCfg, nil
 	}
 
 	candidates := make([]axisTarget, 0, len(batch.Targets))
@@ -203,15 +206,15 @@ func resolveAxisSourceFromFleet(
 		}
 		resolveCtx, resolveCfg, ok := budget.cameraWindow(ctx, targetCfg, 1)
 		if !ok {
-			return "", &axisSourceFailure{sdk.CameraSourceFailureConnectTimeout, "the camera did not answer in time"}
+			return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureConnectTimeout, "the camera did not answer in time"}
 		}
-		return resolveAxisSourceFromTarget(resolveCtx, resolveCfg, request.VendorProfileID)
+		return resolveCtx, resolveCfg, nil
 	}
 
 	if !anyContacted && firstFailure != nil {
-		return "", firstFailure
+		return ctx, baseCfg, firstFailure
 	}
-	return "", notFound
+	return ctx, baseCfg, notFound
 }
 
 func deviceInfoMatchesVendorCameraID(info map[string]string, vendorCameraID, normNeedle string) bool {

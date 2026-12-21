@@ -755,11 +755,28 @@ A client shows a camera that is not playing live with
 permission `devices.cameras.view`. A viewer who also holds
 `devices.cameras.recordings.view` gets the newest playable clip thumbnail when
 its block started within the last 5 minutes; otherwise the camera's cached still
-is served, up to 24 hours old. A `200` is a JPEG with `Cache-Control: private,
+is served, up to 24 hours old. When neither is fresh, ServiceRadar asks the
+camera's agent for a new still and serves the older one meanwhile. A `200` is a JPEG with `Cache-Control: private,
 no-store`, `X-Camera-Captured-At` (when the image was taken) and
 `X-Camera-Image-Source` (`recording` or `cache`). A camera with no still answers
-`404 snapshot_not_available` with its availability status, and a removed camera
-answers `409 camera_retired`.
+`404 snapshot_not_available` with its availability status, a `reason` and
+`Retry-After`, and a removed camera answers `409 camera_retired`.
+
+The agent runs the plugin assignment that discovered the camera, with that
+assignment's stored credential, and the plugin reads one image of at most 256
+KiB from the UniFi Protect snapshot API or VAPIX `jpg/image.cgi`. A camera is
+asked at most once a minute, and at most once every 5 minutes after it answers
+or fails, however many viewers there are. Reasons a client may show include:
+
+| Reason | Meaning |
+| --- | --- |
+| `pending` | The camera is being asked. Ask again shortly. |
+| `camera_missing` | The vendor system no longer reports the camera. |
+| `agent_offline` | The camera's agent is not connected. |
+| `agent_upgrade_required` | The agent is too old to fetch a still. |
+| `snapshot_unsupported` | No plugin assignment can fetch one, or the plugin is too old (needs AXIS camera 0.1.7 or UniFi Protect camera 0.1.6). |
+| `api_key_required` | The UniFi Protect assignment signs in with a username and password. Give it an API key. |
+| `authentication_failed` | The camera or controller refused the credential. |
 
 #### Source modes, SHA-256 verification, and `X-Recording-Copy`
 

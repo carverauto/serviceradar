@@ -48,8 +48,12 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotControllerDBTest do
     conn = fn -> viewer_conn(["devices.view", "devices.cameras.view"], actor) end
     path = ~p"/api/cameras/#{source.id}/snapshot"
 
-    assert %{"error" => "snapshot_not_available", "availability_status" => "available"} =
-             conn.() |> get(path) |> json_response(404)
+    # The invented camera has no plugin assignment to ask.
+    assert %{
+             "error" => "snapshot_not_available",
+             "availability_status" => "available",
+             "reason" => "snapshot_unsupported"
+           } = conn.() |> get(path) |> json_response(404)
 
     cache_still!(source, DateTime.utc_now(), actor)
 

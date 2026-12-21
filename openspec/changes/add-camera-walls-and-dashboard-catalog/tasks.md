@@ -41,7 +41,9 @@ stay near 500 lines; split a module before it grows past that.
 - [ ] 5.2 `RelaySessionManager.request_open` enforces it and returns `live_budget_exhausted`; host exposes the budget.
 - [ ] 5.3 Client: IntersectionObserver admission, promote/demote, profile choice by tile size; replace the client constants in `dashboard_camera.js`.
 - [ ] 5.4 Snapshot endpoint: relay keyframe, then recording thumbnail, then cache.
+  - Built without the relay keyframe source: a keyframe is H.264, and nothing in the deployment turns one into a JPEG on request. A recording thumbnail also needs `devices.cameras.recordings.view`. Tick when the database tests have passed in CI and the keyframe source is accepted as dropped or is built.
 - [ ] 5.5 Edge snapshot through the agent (UniFi Protect snapshot API, VAPIX `jpg/image.cgi`), rate-limited and cached per camera.
+  - Built. Tick when the database tests have passed in CI and a still has been fetched from a real UniFi Protect and AXIS camera.
 - [ ] 5.6 Tests and a load check: a 64-tile page with a budget of 16 opens at most 16 sessions (checked on the server).
 
 ## 6. Dashboard SDK (phase 6; `serviceradar-sdk-dashboard` and `js/cli`)

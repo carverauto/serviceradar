@@ -33,7 +33,7 @@ defmodule ServiceRadar.AgentCommands.StatusSupervisor do
     if is_integer(shards) and shards in 1..64 do
       consumer_count =
         Enum.max([
-          5,
+          6,
           length(Keyword.get(opts, :result_consumers, [])),
           length(Keyword.get(opts, :progress_consumers, []))
         ])
