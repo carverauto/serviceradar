@@ -147,8 +147,6 @@ func syntheticCameraTargetItems(count int) []map[string]any {
 }
 
 func TestHostGetTargetPageRequiresCapability(t *testing.T) {
-	t.Parallel()
-
 	exec, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 8)
 	rawReq, err := json.Marshal(pluginTargetPageRequest{Cursor: "", Limit: 10})
 	require.NoError(t, err)
@@ -159,8 +157,6 @@ func TestHostGetTargetPageRequiresCapability(t *testing.T) {
 }
 
 func TestHostGetTargetPageStreams2400SyntheticTargetsAcrossPages(t *testing.T) {
-	t.Parallel()
-
 	const totalTargets = 2400
 	items := syntheticCameraTargetItems(totalTargets)
 
@@ -264,8 +260,6 @@ func TestHostGetTargetPageStreams2400SyntheticTargetsAcrossPages(t *testing.T) {
 }
 
 func TestHostGetTargetPageClampsLimitAndRejectsInvalidCursors(t *testing.T) {
-	t.Parallel()
-
 	assignment := newExternalTargetPagesAssignment(t, "assign-clamp", syntheticCameraTargetItems(620))
 
 	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 16)
@@ -329,8 +323,6 @@ func TestHostGetTargetPageClampsLimitAndRejectsInvalidCursors(t *testing.T) {
 }
 
 func TestHostGetTargetPageFallsBackToInlinePluginInputsAndFiltersByInputName(t *testing.T) {
-	t.Parallel()
-
 	inlineParams, err := json.Marshal(map[string]any{
 		"schema":         pluginInputsSchemaV1,
 		"policy_id":      "policy-inline",
@@ -426,8 +418,6 @@ func TestAssignmentGenerationTracksTargetPagesChanges(t *testing.T) {
 }
 
 func TestAssignmentExternalizesOversizedInlineParamsForGetTargetPage(t *testing.T) {
-	t.Parallel()
-
 	// Build an inline serviceradar.plugin_inputs.v1 payload > 2 MiB to confirm
 	// that newPluginAssignment strips inline items out of ParamsJSON so
 	// get_config fits in Wasm linear memory while get_target_page streams them.
@@ -498,8 +488,6 @@ func TestAssignmentExternalizesOversizedInlineParamsForGetTargetPage(t *testing.
 }
 
 func TestHostGetTargetPageFailsClosedOnMissingOrMismatchedExternalEnvelope(t *testing.T) {
-	t.Parallel()
-
 	compactParams, err := json.Marshal(map[string]any{
 		"schema":         pluginInputsSchemaV1,
 		"policy_id":      "policy-fleet-cam",
@@ -605,8 +593,6 @@ func TestHostGetTargetPageFailsClosedOnMissingOrMismatchedExternalEnvelope(t *te
 }
 
 func TestHostGetTargetPageShrinksPageToFitBufferWithoutStalling(t *testing.T) {
-	t.Parallel()
-
 	const totalTargets = 12
 	payloadPad := strings.Repeat("p", 8000)
 	items := make([]map[string]any, 0, totalTargets)
@@ -731,8 +717,6 @@ func TestHostTargetEnvelopeRequiresMatchingCompactDescriptor(t *testing.T) {
 }
 
 func TestInlinePaginatedDescriptorWithoutItemCountFailsClosed(t *testing.T) {
-	t.Parallel()
-
 	params := []byte(`{"schema":"serviceradar.plugin_inputs.v1","inputs":[` +
 		`{"name":"targets","delivery":"paginated","items":[]}]}`)
 
@@ -751,8 +735,6 @@ func TestInlinePaginatedDescriptorWithoutItemCountFailsClosed(t *testing.T) {
 }
 
 func TestHostGetTargetPagePacksLongestPrefixThatFitsExactly(t *testing.T) {
-	t.Parallel()
-
 	// Items whose JSON carries characters a default Go JSON encoder would
 	// HTML-escape: the measured size must be the size written.
 	items := make([]map[string]any, 0, 12)
