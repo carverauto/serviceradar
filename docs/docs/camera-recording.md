@@ -309,8 +309,9 @@ Projection (`C1a`)** panel live before saving:
   readback verification, compared against trailing measured provider throughput
   and archive goodput.
 - **Projected `blocks/day`** against the member's volume block cap (`max_blocks`).
-- **Active continuous sessions** on the target member against the session limit
-  (`max_sessions`, default `1`..`16` via `SERVICERADAR_NVR_MAX_SESSIONS`).
+- **Active continuous sessions** on the target member against its session limit
+  (`max_sessions`). Helm sets `SERVICERADAR_NVR_MAX_SESSIONS` from
+  `nvr.maxSessions` (1 to 16 per replica, chart default 1).
 - **Object effective retention & `days_to_capacity`** across policies.
 - **Simulated nominal bitrate (`nominal_bitrate_kbps`, preview-only):** When a
   stream profile has not been measured yet (`unknown until recorded`), entering a
