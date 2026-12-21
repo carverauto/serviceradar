@@ -373,9 +373,11 @@ defmodule ServiceRadarWebNGWeb.Api.DocsSearchDbTest do
 
     for {client, scopes} <- [
           {bound, ["docs.search"]},
+          {bound, ["docs.search", "rum.session_summary"]},
           {bound, ["read"]},
           {docs, ["docs.search", "read"]},
-          {docs, []},
+          {docs, ["rum.session_summary"]},
+          {docs, ["docs.search", "rum.session_summary"]},
           {personal, ["docs.search"]},
           {personal, ["read", "docs.search"]},
           {personal, ["rum.session_summary"]}
