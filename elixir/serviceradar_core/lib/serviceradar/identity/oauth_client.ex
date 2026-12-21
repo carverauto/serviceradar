@@ -1,12 +1,14 @@
 defmodule ServiceRadar.Identity.OAuthClient do
   @moduledoc """
-  OAuth2 clients for personal API access, web property session summaries, and
+  OAuth2 clients for personal API access, web property session summaries and
   docs search.
 
   A client bound to a web property can hold only the scope returned by
-  `rum_session_summary_scope/0`. A dedicated docs-search client is unbound and
-  can hold only the scope returned by `docs_search_scope/0`. Personal clients
-  cannot hold either scope.
+  `rum_session_summary_scope/0`. Personal clients cannot hold that scope.
+
+  A client holding the scope returned by `docs_search_scope/0` must hold only
+  that scope and must not be bound to a web property. Its tokens reach only
+  `POST /api/v1/docs/search`.
 
   ## Personal clients
 
@@ -37,6 +39,8 @@ defmodule ServiceRadar.Identity.OAuthClient do
   - `write` - Create and modify resources
   - `admin` - Full administrative access (requires admin user)
   - `mcp` - Call the MCP server at `/mcp` (still subject to the caller's RBAC)
+  - `docs.search` - Call `POST /api/v1/docs/search` and nothing else. It cannot
+    be combined with other scopes.
 
   ## Security
 
@@ -66,7 +70,6 @@ defmodule ServiceRadar.Identity.OAuthClient do
 
   @client_create_fields [:name, :description, :scopes, :expires_at, :user_id]
   @web_property_client_create_fields [:name, :description, :user_id, :web_property_id]
-  @docs_search_client_create_fields [:name, :description, :user_id]
   @client_update_fields [:name, :description, :expires_at]
   @client_usage_fields [:last_used_ip]
   @client_self_manage_actions [:update, :record_use, :revoke, :disable, :enable, :destroy]
@@ -76,18 +79,12 @@ defmodule ServiceRadar.Identity.OAuthClient do
     :rotate_for_web_property,
     :revoke_for_web_property
   ]
-  @docs_search_manage_actions [
-    :docs_search_clients,
-    :create_docs_search_client,
-    :rotate_docs_search_client,
-    :revoke_docs_search_client
-  ]
 
   @doc "Canonical OAuth2 scope for web-property-bound RUM session-summary credentials."
   @spec rum_session_summary_scope() :: String.t()
   def rum_session_summary_scope, do: @rum_session_summary_scope
 
-  @doc "Canonical OAuth2 scope for single-route docs-search credentials."
+  @doc "Canonical OAuth2 scope for docs-search-only credentials."
   @spec docs_search_scope() :: String.t()
   def docs_search_scope, do: @docs_search_scope
 
@@ -99,7 +96,10 @@ defmodule ServiceRadar.Identity.OAuthClient do
     check_constraints do
       check_constraint :scopes, "oauth_clients_web_property_scope_check",
         message:
-          "web-property-bound clients must only hold rum.session_summary, docs.search clients must be unbound with only docs.search, and other unbound clients cannot hold either"
+          "web-property-bound clients must only hold rum.session_summary and unbound clients cannot hold it"
+
+      check_constraint :scopes, "oauth_clients_docs_search_scope_check",
+        message: "docs.search must be the only scope of an unbound client"
 
       check_constraint :secret_version, "oauth_clients_secret_version_positive",
         message: "must be at least 1"
@@ -111,19 +111,15 @@ defmodule ServiceRadar.Identity.OAuthClient do
     define :get_by_prefix, action: :by_prefix, args: [:prefix]
     define :list_by_user, action: :by_user, args: [:user_id]
     define :list_by_web_property, action: :by_web_property, args: [:web_property_id]
-    define :list_docs_search_clients, action: :docs_search_clients
     define :list_active, action: :active
     define :authenticate, action: :authenticate, args: [:client_id, :client_secret]
     define :create
     define :create_for_web_property
-    define :create_docs_search_client
     define :update
     define :record_use
     define :rotate_for_web_property
-    define :rotate_docs_search_client
     define :revoke
     define :revoke_for_web_property
-    define :revoke_docs_search_client
     define :disable
     define :enable
     define :destroy
@@ -145,22 +141,12 @@ defmodule ServiceRadar.Identity.OAuthClient do
 
     read :by_user do
       argument :user_id, :uuid, allow_nil?: false
-
-      filter expr(
-               user_id == ^arg(:user_id) and is_nil(web_property_id) and
-                 "docs.search" not in scopes
-             )
+      filter expr(user_id == ^arg(:user_id) and is_nil(web_property_id))
     end
 
     read :by_web_property do
       argument :web_property_id, :uuid, allow_nil?: false
       filter expr(web_property_id == ^arg(:web_property_id))
-      prepare build(sort: [inserted_at: :desc])
-    end
-
-    read :docs_search_clients do
-      description "All dedicated docs.search OAuth clients"
-      filter expr(is_nil(web_property_id) and "docs.search" in scopes)
       prepare build(sort: [inserted_at: :desc])
     end
 
@@ -228,10 +214,8 @@ defmodule ServiceRadar.Identity.OAuthClient do
              field: :scopes,
              message: "rum.session_summary is only permitted on web-property-bound clients"}
 
-          @docs_search_scope in scopes ->
-            {:error,
-             field: :scopes,
-             message: "docs.search is only permitted on dedicated docs-search clients"}
+          @docs_search_scope in scopes and scopes != [@docs_search_scope] ->
+            {:error, field: :scopes, message: "docs.search cannot be combined with other scopes"}
 
           true ->
             :ok
@@ -273,30 +257,6 @@ defmodule ServiceRadar.Identity.OAuthClient do
       end
     end
 
-    create :create_docs_search_client do
-      description "Create a dedicated docs.search OAuth client"
-      accept @docs_search_client_create_fields
-
-      argument :client_secret, :string do
-        allow_nil? false
-        sensitive? true
-        description "The raw client secret to hash and store"
-      end
-
-      change set_attribute(:web_property_id, nil)
-      change set_attribute(:scopes, [@docs_search_scope])
-      change set_attribute(:secret_version, 1)
-
-      change fn changeset, _context ->
-        AccessCredentialChanges.init_secret(changeset,
-          argument: :client_secret,
-          hash_attribute: :secret_hash,
-          prefix_attribute: :secret_prefix,
-          hash_fun: &Bcrypt.hash_pwd_salt/1
-        )
-      end
-    end
-
     update :update do
       accept @client_update_fields
     end
@@ -323,25 +283,6 @@ defmodule ServiceRadar.Identity.OAuthClient do
       change atomic_update(:secret_version, expr(secret_version + 1))
     end
 
-    update :rotate_docs_search_client do
-      description "Atomically rotate the secret of an active docs.search OAuth client"
-      accept []
-
-      argument :client_secret, :string do
-        allow_nil? false
-        sensitive? true
-        description "The new raw client secret to hash and store"
-      end
-
-      filter expr(
-               is_nil(web_property_id) and "docs.search" in scopes and
-                 is_nil(revoked_at) and enabled == true
-             )
-
-      change RotateSecret
-      change atomic_update(:secret_version, expr(secret_version + 1))
-    end
-
     update :revoke do
       description "Revoke this client"
       # Non-atomic: uses function change to set multiple attributes
@@ -356,14 +297,6 @@ defmodule ServiceRadar.Identity.OAuthClient do
       description "Revoke a web-property-bound OAuth client"
       accept []
       filter expr(not is_nil(web_property_id))
-      change set_attribute(:enabled, false)
-      change atomic_update(:revoked_at, expr(now()))
-    end
-
-    update :revoke_docs_search_client do
-      description "Revoke a docs.search OAuth client"
-      accept []
-      filter expr(is_nil(web_property_id) and "docs.search" in scopes)
       change set_attribute(:enabled, false)
       change atomic_update(:revoked_at, expr(now()))
     end
@@ -414,38 +347,22 @@ defmodule ServiceRadar.Identity.OAuthClient do
       forbid_if always()
     end
 
-    # Dedicated docs.search clients are managed from `/settings/api-credentials`
-    # by operators holding `settings.api_credentials.manage`. Their actions only
-    # reach `docs.search` clients, personal read and manage policies exclude them,
-    # and the DB check constraint prevents personal clients from ever holding
-    # `docs.search`.
-    bypass action(@docs_search_manage_actions) do
-      authorize_if @api_credentials_check
-    end
-
-    policy action(@docs_search_manage_actions) do
-      forbid_if always()
-    end
-
-    # Users can read their own unbound personal clients
+    # Users can read their own unbound clients
     policy action_type(:read) do
       forbid_if expr(not is_nil(web_property_id))
-      forbid_if expr("docs.search" in scopes)
       authorize_if expr(user_id == ^actor(:id))
       authorize_if is_admin()
     end
 
-    # Users can create personal clients for themselves
+    # Users can create clients for themselves
     policy action(:create) do
-      forbid_if ServiceRadar.Identity.OAuthClient.Checks.RestrictedClientScope
       authorize_if ServiceRadar.Identity.OAuthClient.Checks.CreatingOwnClient
       authorize_if is_admin()
     end
 
-    # Users can update/revoke/delete their own unbound personal clients
+    # Users can update/revoke/delete their own unbound clients
     policy action(@client_self_manage_actions) do
       forbid_if expr(not is_nil(web_property_id))
-      forbid_if expr("docs.search" in scopes)
       authorize_if expr(user_id == ^actor(:id))
       authorize_if is_admin()
     end

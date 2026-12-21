@@ -600,6 +600,19 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
               <span class="text-sm font-medium text-sr-ink">MCP</span>
               <span class="text-xs text-sr-muted">- Call the MCP server at /mcp</span>
             </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                name="client[scopes][]"
+                value="docs.search"
+                checked={"docs.search" in scopes}
+                class={ui_checkbox_class()}
+              />
+              <span class="text-sm font-medium text-sr-ink">Docs search</span>
+              <span class="text-xs text-sr-muted">
+                - Only POST /api/v1/docs/search. Select it alone.
+              </span>
+            </label>
           </div>
         </div>
 

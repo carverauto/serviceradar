@@ -381,6 +381,32 @@ Search uses BM25 when it can detect preloaded `pg_textsearch` and both
 search indexes. Otherwise, PostgreSQL full-text ranking keeps search
 available and the health check reports a warning.
 
+#### Docs search API
+
+Services that only need docs search, such as a website assistant, can call
+`POST /api/v1/docs/search` without MCP access.
+
+1. In **Settings → API Credentials**, create a client with only the
+   **Docs search** scope. It cannot be combined with other scopes, and its
+   tokens are refused on every other route.
+2. Exchange the client ID and secret at `POST /oauth/token` with
+   `grant_type=client_credentials`. Omit `scope` or send `scope=docs.search`.
+   Tokens last one hour.
+3. Send a JSON body with `query` and, optionally, `limit` and `expand`, which
+   take the same values as `search_docs`:
+
+```bash
+curl -X POST https://<host>/api/v1/docs/search \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "install the edge agent", "limit": 5, "expand": "section"}'
+```
+
+The response is `{"hits": [...], "count": n}`. Each hit has `node_id`,
+`source`, `title`, `heading_path`, `url`, `score` and `text`. Invalid input
+returns 422 with the offending `field`. Each client may make 60 requests per
+minute. Revoking the client stops its tokens immediately.
+
 ## Resources (SRQL teaching documents)
 
 These are MCP resources (`resources/list` / `resources/read`), not tools.

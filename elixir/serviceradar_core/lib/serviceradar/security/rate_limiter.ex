@@ -57,8 +57,8 @@ defmodule ServiceRadar.Security.RateLimiter do
     ## Client API
     oauth_authorization_code: [limit: 30, window_seconds: 60],
     mcp: [limit: 60, window_seconds: 60],
-    docs_search: [limit: 120, window_seconds: 60],
     rum_session_summary: [limit: 120, window_seconds: 60],
+    docs_search: [limit: 60, window_seconds: 60],
     remote_access_ssh_certificate_issue: [limit: 10, window_seconds: 60],
     automation_callback_grant: [limit: 30, window_seconds: 60],
     api_default: [limit: 120, window_seconds: 60]

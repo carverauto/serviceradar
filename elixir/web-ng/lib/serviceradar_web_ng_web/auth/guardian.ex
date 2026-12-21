@@ -15,8 +15,11 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   - "api" - API tokens issued for a user
   - "rum_session_summary" - Web property tokens with an `oauth_client:<id>`
     subject, verified by `verify_rum_session_summary_token/1`
-  - "docs_search" - Single-route docs-search tokens with an `oauth_client:<id>`
+  - "docs_search" - `docs.search` client tokens with an `oauth_client:<id>`
     subject, verified by `verify_docs_search_token/1`
+
+  The last two are scoped client tokens: `verify_token/1,2` refuses them, and
+  `verify_scoped_client_token/1` accepts either.
 
   ## Token Revocation
 
@@ -42,7 +45,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   @default_api_token_ttl {1, :hour}
   @rum_session_summary_token_type "rum_session_summary"
   @docs_search_token_type "docs_search"
-  @docs_search_scope OAuthClient.docs_search_scope()
+  @scoped_client_token_types [@rum_session_summary_token_type, @docs_search_token_type]
 
   @doc """
   Returns the subject identifier for a user.
@@ -60,8 +63,8 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
     {:ok, "oauth_client:#{id}"}
   end
 
-  def subject_for_token(%OAuthClient{id: id, web_property_id: nil, scopes: [@docs_search_scope]}, _claims) do
-    {:ok, "oauth_client:#{id}"}
+  def subject_for_token(%OAuthClient{id: id} = client, _claims) do
+    if docs_search_client?(client), do: {:ok, "oauth_client:#{id}"}, else: {:error, :invalid_resource}
   end
 
   def subject_for_token(_, _) do
@@ -140,19 +143,28 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
     {:ok, claims}
   end
 
-  def build_claims(claims, %OAuthClient{web_property_id: nil, scopes: [@docs_search_scope]} = client, _opts) do
-    claims =
-      claims
-      |> Map.put("typ", @docs_search_token_type)
-      |> Map.put("client_id", to_string(client.id))
-      |> Map.put("secret_version", client.secret_version || 1)
-      |> Map.put("scope", @docs_search_scope)
-      |> Map.put("scopes", [@docs_search_scope])
+  def build_claims(claims, %OAuthClient{web_property_id: nil} = client, _opts) do
+    if docs_search_client?(client) do
+      scope = OAuthClient.docs_search_scope()
 
-    {:ok, claims}
+      {:ok,
+       claims
+       |> Map.put("typ", @docs_search_token_type)
+       |> Map.put("client_id", to_string(client.id))
+       |> Map.put("secret_version", client.secret_version || 1)
+       |> Map.put("scope", scope)
+       |> Map.put("scopes", [scope])}
+    else
+      {:error, :invalid_resource}
+    end
   end
 
   def build_claims(claims, _resource, _opts), do: {:ok, claims}
+
+  defp docs_search_client?(%OAuthClient{web_property_id: nil, scopes: scopes}),
+    do: scopes == [OAuthClient.docs_search_scope()]
+
+  defp docs_search_client?(_client), do: false
 
   @doc """
   Verifies claims after token decode.
@@ -177,6 +189,14 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
 
   defp verify_token_type(claims, nil) do
     if Map.get(claims, "typ") in @default_allowed_token_types do
+      :ok
+    else
+      {:error, :invalid_token_type}
+    end
+  end
+
+  defp verify_token_type(claims, expected_types) when is_list(expected_types) do
+    if Map.get(claims, "typ") in expected_types do
       :ok
     else
       {:error, :invalid_token_type}
@@ -281,15 +301,11 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   end
 
   @doc """
-  Creates a narrow, non-user bearer token for a dedicated `docs.search`
-  OAuth client.
-
-  Uses the dedicated `typ: "docs_search"` token type and
-  `sub: "oauth_client:<id>"` subject so `verify_token/1,2` (used by `/mcp`,
-  `/api/query`, `/api/srql/*`, and every other API route) rejects it before any
-  RBAC or scope check runs.
+  Creates a bearer token for a `docs.search` OAuth client. Like the RUM token it
+  has its own `typ` and an `oauth_client:<id>` subject, so every route except
+  `POST /api/v1/docs/search` rejects it.
   """
-  def create_docs_search_token(%OAuthClient{web_property_id: nil, scopes: [@docs_search_scope]} = client, opts \\ []) do
+  def create_docs_search_token(%OAuthClient{} = client, opts \\ []) do
     ttl = Keyword.get(opts, :ttl, @default_api_token_ttl)
     encode_and_sign(client, %{}, token_type: @docs_search_token_type, ttl: ttl)
   end
@@ -299,6 +315,14 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   """
   def verify_docs_search_token(token) when is_binary(token) do
     decode_and_verify(token, %{}, token_type: @docs_search_token_type)
+  end
+
+  @doc """
+  Verifies a bearer token of any scoped client type (`rum_session_summary` or
+  `docs_search`) and returns its claims.
+  """
+  def verify_scoped_client_token(token) when is_binary(token) do
+    decode_and_verify(token, %{}, token_type: @scoped_client_token_types)
   end
 
   @doc """

@@ -107,6 +107,30 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentialsTest do
       assert client
       assert Enum.sort(client.scopes) == ["mcp", "read", "write"]
     end
+
+    test "Docs search creates a docs.search-only client and cannot be combined", %{conn: conn, user: user} do
+      {:ok, lv, _html} = live(conn, ~p"/settings/api-credentials")
+      render_click(lv, "open_create_modal")
+
+      lv
+      |> form("#create-api-client-modal form", %{
+        "client" => %{"name" => "Mixed Docs Client", "scopes" => ["read", "docs.search"]}
+      })
+      |> render_submit()
+
+      refute has_element?(lv, "#api-client-secret-modal")
+
+      lv
+      |> form("#create-api-client-modal form", %{
+        "client" => %{"name" => "Docs Client", "scopes" => ["docs.search"]}
+      })
+      |> render_submit()
+
+      assert has_element?(lv, "#api-client-secret-modal")
+
+      {:ok, clients} = OAuthClient.list_by_user(user.id, actor: user)
+      assert [%{scopes: ["docs.search"]}] = Enum.filter(clients, &(&1.name =~ "Docs Client"))
+    end
   end
 
   describe "delete_client" do

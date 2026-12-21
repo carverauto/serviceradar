@@ -22,8 +22,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.McpWwwAuthenticate
   alias ServiceRadarWebNGWeb.Plugs.RateLimit
   alias ServiceRadarWebNGWeb.Plugs.RateLimit.Bodies
-  alias ServiceRadarWebNGWeb.Plugs.RejectDocsSearchToken
-  alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
+  alias ServiceRadarWebNGWeb.Plugs.RejectScopedClientToken
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
   alias ServiceRadarWebNGWeb.Plugs.RequireOauthScope
   alias ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth
@@ -123,8 +122,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :api do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
-    plug(RejectRumSessionSummaryToken)
-    plug(RejectDocsSearchToken)
+    plug(RejectScopedClientToken)
   end
 
   pipeline :oauth_token do
@@ -230,7 +228,6 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :api_key_auth do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
-    plug(RejectDocsSearchToken)
     plug(ApiAuth)
     # Confines CLI device-flow tokens to the routes their narrow scope was
     # granted for. Coarse client-credential scopes pass through to the
@@ -259,7 +256,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(McpWwwAuthenticate)
     # Register before_send before auth plugs so 401/403 still emit mcp_auth_failed.
     plug(McpSessionAudit)
-    plug(RejectDocsSearchToken)
     plug(ApiAuth)
     plug(McpRequireUser)
     plug(RequireOauthScope, scope: "mcp")
@@ -275,7 +271,6 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :rum_session_summary_api do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
-    plug(RejectDocsSearchToken)
     plug(RumSessionSummaryAuth)
 
     plug(RateLimit,
@@ -285,14 +280,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     )
   end
 
-  # Scoped read-only docs search endpoint for dedicated `docs.search` OAuth
-  # clients. Deliberately excludes session auth, API keys, user access tokens,
-  # `rum.session_summary` tokens, and coarse OAuth scopes; rate-limited per
-  # OAuth client after authentication.
+  # Docs search for `docs.search` OAuth clients such as the serviceradar.cloud
+  # site assistant. Like the RUM pipeline it excludes session auth, API keys,
+  # user tokens and coarse OAuth scopes, and is rate-limited per client.
   pipeline :docs_search_api do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
-    plug(RejectRumSessionSummaryToken)
     plug(DocsSearchAuth)
 
     plug(RateLimit,
@@ -318,8 +311,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :api_token_auth do
     plug(:accepts, ["json"])
     plug(SecurityHeaders)
-    plug(RejectRumSessionSummaryToken)
-    plug(RejectDocsSearchToken)
+    plug(RejectScopedClientToken)
   end
 
   # Deliberately excludes fetch_session, current-user/JWT authentication, and
@@ -327,8 +319,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   # bearer and rebuilds current authority from immutable persisted identity.
   pipeline :automation_callback do
     plug(ServiceRadarWebNGWeb.Plugs.AutomationCallbackResponseHeaders)
-    plug(RejectRumSessionSummaryToken)
-    plug(RejectDocsSearchToken)
+    plug(RejectScopedClientToken)
     plug(ServiceRadarWebNGWeb.Plugs.AutomationCallbackRequestGuard)
     plug(SecurityHeaders)
   end
@@ -347,8 +338,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:put_root_layout, html: {ServiceRadarWebNGWeb.Layouts, :root})
     plug(:put_secure_browser_headers, %{"content-security-policy" => @csp})
     plug(SecurityHeaders)
-    plug(RejectRumSessionSummaryToken)
-    plug(RejectDocsSearchToken)
+    plug(RejectScopedClientToken)
   end
 
   # Token-scope gate for the CLI dashboard-publish endpoints. Layered on top of
@@ -479,8 +469,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :notification_callback do
     plug(:accepts, ["json", "urlencoded"])
     plug(SecurityHeaders)
-    plug(RejectRumSessionSummaryToken)
-    plug(RejectDocsSearchToken)
+    plug(RejectScopedClientToken)
   end
 
   # Its own bucket, not the action-link one. A provider retrying a delivery must
@@ -509,8 +498,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   pipeline :csp_report do
     plug(:accepts, ["json", "csp-report", "reports+json"])
     plug(SecurityHeaders)
-    plug(RejectRumSessionSummaryToken)
-    plug(RejectDocsSearchToken)
+    plug(RejectScopedClientToken)
   end
 
   scope "/", ServiceRadarWebNGWeb do
