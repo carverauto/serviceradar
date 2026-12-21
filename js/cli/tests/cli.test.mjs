@@ -77,7 +77,7 @@ test("validate accepts a clean dashboard config", async () => {
   assert.match(stdout, /manifest id com\.example\.dashboard@1\.0\.0/)
 })
 
-test("validate accepts fixtures with a fixtureResolver for offline chips", async () => {
+test("validate accepts the dev harness keys: fixtures, a fixtureResolver and camera mock options", async () => {
   const projectDir = await mkdtemp(join(tmpdir(), "sr-dashboard-validate-resolver-"))
   await execFileAsync("mkdir", ["-p", join(projectDir, "src")])
   await execFileAsync("mkdir", ["-p", join(projectDir, "fixtures")])
@@ -89,6 +89,7 @@ test("validate accepts fixtures with a fixtureResolver for offline chips", async
     renderer: {entry: "src/main.jsx"},
     fixtures: {steady: "fixtures/steady.json"},
     fixtureResolver: "fixtures/resolve.js",
+    harness: {camera: {cameras: 120, budget: 4, heldElsewhere: 2}},
   }))
 
   const {stdout} = await execFileAsync(process.execPath, [cliPath.pathname, "validate"], {cwd: projectDir})

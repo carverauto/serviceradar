@@ -123,6 +123,34 @@ Return a fixture name to switch to, an array of frames (or `{frames}`) to show
 instead, or nothing to leave the frames unchanged. The module is imported through
 Vite, so it can import project code.
 
+### Harness camera mock
+
+`api.camera` in the harness plays a canvas test pattern instead of a relay
+session and mocks the camera host API offline:
+
+- `resolveSet` pages a synthetic estate of airport cameras ("Terminal B Gate 12
+  Cam 3") by cursor. It evaluates `in:cameras` with an optional `group:A|B|C`,
+  and the walls `all-cameras` and `concourses` (panels `a`, `b`, `c`; a wall
+  without `panel_id` resolves its first panel). Every 11th camera is `missing`
+  and every 17th retired: retired cameras are never listed, and opening one
+  (for example `harness-cam-017`) fails with `camera_retired`.
+- `budget()` reports the viewer's live budget, and the renderer's session cap
+  follows it. Opens past the budget left by sessions held in other tabs fail
+  with `live_budget_exhausted`.
+- `wall`, `playback` and `snapshot` render into the package's element and check
+  `camera.stream.view`, `camera.recordings.view` and `camera.snapshot.view`.
+
+Set the estate size and budget in `dashboard.config.mjs`:
+
+```js
+export default {
+  harness: {camera: {cameras: 120, budget: 4, heldElsewhere: 2}},
+}
+```
+
+`budget: null` models a host that issues no budget (nine sessions). Camera ids
+outside the estate still open and play.
+
 ### Offline use
 
 `npm run dev` loads Mapbox GL and deck.gl from the project's `node_modules`, so
@@ -469,6 +497,9 @@ js/cli/
 │   ├── harness.js
 │   ├── dev.js                       # HMR runtime
 │   ├── camera.js                    # offline camera API mock
+│   ├── camera-estate.js             # synthetic cameras, walls, set paging
+│   ├── camera-views.js              # wall, playback and poster mocks
+│   ├── camera-draw.js               # canvas test pattern
 │   ├── runtime.js                   # offline action / event / refresh mocks
 │   └── dev.css
 ├── schemas/

@@ -103,6 +103,7 @@ async function devCommandHmr({projectDir, config, options}: DevContext): Promise
     fixtures,
     fixtureResolver,
     mapboxToken,
+    camera: config.harness?.camera || {},
   })
 
   const httpHost = options.host || DEFAULT_HOST
@@ -291,6 +292,8 @@ interface HarnessRenderInput {
   fixtures: Record<string, string>
   fixtureResolver: string
   mapboxToken: string
+  // `harness.camera` from dashboard.config.mjs: options for harness/camera.js.
+  camera: Record<string, unknown>
 }
 
 // `fixtureResolver` in dashboard.config.mjs names a module whose `resolveFixture`
@@ -306,12 +309,13 @@ function resolveFixtureResolverUrl(projectDir: string, config: any): string {
   return "/" + relativeUrl(projectDir, path)
 }
 
-function renderDevHarnessHtml({entry, manifest, samples, fixtures, fixtureResolver, mapboxToken}: HarnessRenderInput): string {
+function renderDevHarnessHtml({entry, manifest, samples, fixtures, fixtureResolver, mapboxToken, camera}: HarnessRenderInput): string {
   const initialState = {
     manifest,
     samples,
     fixtures,
     fixtureResolver,
+    camera,
     initialFixture: Object.keys(fixtures || {})[0] || "",
     mapboxToken,
     settings: {},

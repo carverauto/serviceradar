@@ -1,5 +1,14 @@
 # `@carverauto/serviceradar-cli` Changelog
 
+## Unreleased
+
+- The `dashboard dev` harness mocks the camera wall host API: paged
+  `camera.resolveSet` over a synthetic camera estate with missing and retired
+  cameras, `camera.budget()` with `live_budget_exhausted` refusals, and
+  `camera.wall`, `camera.playback` and `camera.snapshot`. Configure it with
+  `harness.camera` in `dashboard.config.mjs`. The renderer session cap now
+  follows the mock's live budget (default 16; nine with `budget: null`).
+
 ## 0.3.0
 
 - Solution Pack authoring and signing CLI: `serviceradar-cli pack <validate|build|keygen|sign|verify|index>`
