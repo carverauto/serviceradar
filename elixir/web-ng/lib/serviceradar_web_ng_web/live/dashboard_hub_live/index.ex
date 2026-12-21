@@ -302,8 +302,8 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
 
     <div
       :if={
-        @view.folders == [] and @view.authored == [] and @view.packages == [] and
-          @view.templates == []
+        @request.page == 0 and @view.folders == [] and @view.authored == [] and @view.packages == [] and
+          @view.templates == [] and @view.favorites == []
       }
       class="rounded-sr-surface border border-sr-line bg-sr-surface p-6 text-sm text-sr-muted"
     >

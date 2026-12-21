@@ -87,6 +87,25 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   end
 
   @doc """
+  Whether a stored source query is usable: the dashboard editor loads exactly
+  these and discards the rest, so a panel can only be linked to one of them.
+  """
+  @spec stored_source?(term()) :: boolean()
+  def stored_source?(source) when is_map(source) do
+    is_binary(source["id"]) and is_binary(source["name"]) and is_binary(source["srql_query"]) and
+      is_list(source["fields"]) and is_list(source["compatible_visuals"]) and is_list(source["outputs"])
+  end
+
+  def stored_source?(_source), do: false
+
+  @doc "Ids of the usable source queries in dashboard metadata, in stored order."
+  @spec usable_source_ids(term()) :: [String.t()]
+  def usable_source_ids(%{"source_queries" => sources}) when is_list(sources),
+    do: for(source <- sources, stored_source?(source), do: source["id"])
+
+  def usable_source_ids(_metadata), do: []
+
+  @doc """
   Validates a decoded definition map.
 
   `source` names where it came from, so an error can point at a file.
@@ -97,8 +116,9 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   catalog transfer carries dashboards as stored and must reproduce their
   layouts exactly; a shipped or uploaded definition file keeps the strict grid
   checks. In catalog mode a panel's `source_query_id`, when present, must name
-  a source query in the same definition's metadata; it is kept as the panel's
-  source linkage. Without the option it is ignored.
+  a usable source query (`stored_source?/1`) in the same definition's
+  metadata, and no two usable source queries may share an id; the link is kept
+  as the panel's source linkage. Without the option it is ignored.
   """
   @spec validate(map(), String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def validate(raw, source, opts \\ [])
@@ -168,8 +188,14 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   end
 
   defp validate_panels(%{"panels" => panels} = raw, source, opts) when is_list(panels) and panels != [] do
-    source_ids = catalog?(opts) and source_query_ids(raw)
+    with {:ok, source_ids} <- linkable_source_ids(raw, source, opts) do
+      validate_panel_list(panels, source, opts, source_ids)
+    end
+  end
 
+  defp validate_panels(_raw, source, _opts), do: {:error, "#{source}: \"panels\" must be a non-empty array"}
+
+  defp validate_panel_list(panels, source, opts, source_ids) do
     panels
     |> Enum.with_index()
     |> Enum.reduce_while({:ok, []}, fn {panel, index}, {:ok, acc} ->
@@ -193,14 +219,18 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_panels(_raw, source, _opts), do: {:error, "#{source}: \"panels\" must be a non-empty array"}
-
   defp catalog?(opts), do: Keyword.get(opts, :catalog, false)
 
-  defp source_query_ids(raw) do
-    case get_in(raw, ["metadata", "source_queries"]) do
-      sources when is_list(sources) -> for %{"id" => id} when is_binary(id) <- sources, do: id
-      _ -> []
+  defp linkable_source_ids(raw, source, opts) do
+    if catalog?(opts) do
+      ids = usable_source_ids(Map.get(raw, "metadata"))
+
+      case ids -- Enum.uniq(ids) do
+        [] -> {:ok, ids}
+        [id | _] -> {:error, "#{source}: source query id #{inspect(id)} appears more than once"}
+      end
+    else
+      {:ok, false}
     end
   end
 

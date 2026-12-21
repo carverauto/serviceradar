@@ -41,6 +41,17 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
     )
   end
 
+  defp usable_source(id) do
+    %{
+      "id" => id,
+      "name" => "Source #{id}",
+      "srql_query" => "in:devices limit:5",
+      "fields" => [],
+      "compatible_visuals" => [],
+      "outputs" => []
+    }
+  end
+
   describe "slug" do
     test "refuses a slug the builder would refuse" do
       for slug <- ["Fleet_Report", "-leading", "trailing-", "double--dash", "9starts-with-digit"] do
@@ -154,7 +165,7 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
 
   describe "source query linkage" do
     test "a catalog panel keeps a link to a source query of its own dashboard" do
-      metadata = %{"source_queries" => [%{"id" => "src_a"}]}
+      metadata = %{"source_queries" => [usable_source("src_a")]}
       raw = definition(%{"metadata" => metadata, "panels" => [panel(%{"source_query_id" => "src_a"})]})
 
       assert {:ok, %{panels: [%{metadata: %{"source_query_id" => "src_a"}}]}} =
@@ -165,13 +176,29 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
     end
 
     test "a catalog panel naming another source or a non-string is refused at its location" do
-      metadata = %{"source_queries" => [%{"id" => "src_a"}]}
+      metadata = %{"source_queries" => [usable_source("src_a")]}
 
       for link <- ["src_b", 7] do
         raw = definition(%{"metadata" => metadata, "panels" => [panel(%{"source_query_id" => link})]})
         assert {:error, message} = Definition.validate(raw, "linked.json", catalog: true)
         assert message =~ "linked.json panel 0: source_query_id"
       end
+    end
+
+    test "a link to a source the editor would discard is refused" do
+      metadata = %{"source_queries" => [%{"id" => "src_a"}]}
+      raw = definition(%{"metadata" => metadata, "panels" => [panel(%{"source_query_id" => "src_a"})]})
+
+      assert {:error, message} = Definition.validate(raw, "linked.json", catalog: true)
+      assert message =~ ~s(linked.json panel 0: source_query_id "src_a" names no source query)
+    end
+
+    test "two usable source queries sharing an id are refused" do
+      metadata = %{"source_queries" => [usable_source("src_a"), usable_source("src_a")]}
+      raw = definition(%{"metadata" => metadata})
+
+      assert {:error, message} = Definition.validate(raw, "linked.json", catalog: true)
+      assert message =~ ~s(linked.json: source query id "src_a" appears more than once)
     end
 
     test "accepts panels tiled without overlap" do

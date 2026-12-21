@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   alias ServiceRadarWebNG.Dashboards.Catalog.Transfer
   alias ServiceRadarWebNG.Dashboards.SystemReports
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
   require Ash.Query
@@ -285,6 +286,35 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
     assert %{data_binding: %{"label_field" => "hostname", "value_field" => "total"}} =
              SourceQueries.panel_attrs_from_output(copy, reopened, :bar, %{})
+  end
+
+  test "a panel cloned into another dashboard exports without its link and imports", ctx do
+    source_query = workbench_source()
+    metadata = SourceQueries.upsert_source_metadata(%{}, source_query)
+    origin = authored!(ctx.scope, "Origin #{ctx.tag}", folder_id: ctx.t1.id, metadata: metadata)
+    linked = panel!(origin, SourceQueries.panel_attrs_from_output(%{origin | panels: []}, source_query, :table, %{}))
+    assert linked.metadata["source_query_id"] == source_query.id
+
+    clone = authored!(ctx.scope, "Clone #{ctx.tag}", folder_id: ctx.t1.id)
+    {:ok, clone} = Dashboards.get_authored_dashboard(ctx.scope, clone.id, load: [:panels])
+    {:ok, cloned} = Dashboards.create_authored_panel(ctx.scope, PanelParams.duplicate_attrs(linked, clone))
+    assert cloned.metadata["source_query_id"] == source_query.id
+
+    {:ok, document} = Transfer.export(ctx.scope, ctx.t1.id)
+    [%{"dashboards" => exported}] = document["folders"]
+    links = Map.new(exported, fn %{"title" => title, "panels" => [panel]} -> {title, panel["source_query_id"]} end)
+    assert links == %{origin.title => source_query.id, clone.title => nil}
+
+    {:ok, target} = Folders.create(ctx.scope, nil, %{"name" => "Clone copy #{ctx.tag}"})
+    assert {:ok, %{dashboards_created: 2}} = Transfer.import(ctx.scope, target.id, Jason.encode!(document))
+
+    copy =
+      AuthoredDashboard
+      |> Ash.Query.filter(title == ^origin.title and id != ^origin.id)
+      |> Ash.Query.load(:panels)
+      |> Ash.read_one!(actor: system_actor())
+
+    assert %{panel_count: 1} = SourceQueries.find_source(copy, source_query.id)
   end
 
   test "dashboard references are drawn unused by stored dashboards and by each other", ctx do

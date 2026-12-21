@@ -21,8 +21,10 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   query, its fields (name and type) and its outputs, so query results never
   travel, including under keys added later. Panel layouts are kept exactly as
   stored, including missing, partial, overlapping or off-grid ones. A panel
-  built from a source query carries that link as `source_query_id`, which must
-  name a source query of the same dashboard; no other panel metadata travels.
+  built from a source query carries that link as `source_query_id` only when
+  its dashboard holds a usable source query (`Definition.stored_source?/1`)
+  with that id, and import refuses a link naming anything else; source queries
+  the editor would discard are dropped. No other panel metadata travels.
 
   Import is create-only and idempotent. A folder is matched by slug under its
   parent and a dashboard by its definition slug; anything that already exists
@@ -225,7 +227,13 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   end
 
   defp without_query_results(%{"source_queries" => sources} = metadata) when is_list(sources) do
-    Map.put(metadata, "source_queries", for(source when is_map(source) <- sources, do: query_definition(source)))
+    usable =
+      sources
+      |> Enum.filter(&Definition.stored_source?/1)
+      |> Enum.uniq_by(& &1["id"])
+      |> Enum.map(&query_definition/1)
+
+    Map.put(metadata, "source_queries", usable)
   end
 
   defp without_query_results(metadata), do: metadata
