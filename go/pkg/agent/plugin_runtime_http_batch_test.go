@@ -152,7 +152,7 @@ func TestHostHTTPRequestBatchRunsConcurrentlyWithBoundedWorkers(t *testing.T) {
 	})
 	elapsed := time.Since(start)
 
-	require.Greater(t, code, int32(0))
+	require.Positive(t, code)
 	require.NotNil(t, resp)
 	require.Len(t, resp.Results, 12)
 
@@ -201,7 +201,7 @@ func TestHostHTTPRequestBatchIsolatesAllowlistAndTimeoutFailures(t *testing.T) {
 		MaxConcurrency: 4,
 	})
 
-	require.Greater(t, code, int32(0))
+	require.Positive(t, code)
 	require.NotNil(t, resp)
 	require.Len(t, resp.Results, 4)
 
@@ -241,7 +241,7 @@ func TestHostHTTPRequestBatchEnforcesPhaseOneItemLimit(t *testing.T) {
 	assert.Equal(t, pluginErrInvalid, emptyCode)
 
 	code, resp := callPluginHostHTTPBatch(t, exec, mod, pluginHTTPBatchTestRequest{Requests: batchOf(128)})
-	require.Greater(t, code, int32(0))
+	require.Positive(t, code)
 	require.NotNil(t, resp)
 	require.Len(t, resp.Results, 128)
 	for i, item := range resp.Results {
@@ -268,7 +268,7 @@ func TestHostHTTPRequestBatchIsolatesMalformedItems(t *testing.T) {
 		},
 	})
 
-	require.Greater(t, code, int32(0))
+	require.Positive(t, code)
 	require.NotNil(t, resp)
 	require.Len(t, resp.Results, 4)
 
