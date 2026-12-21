@@ -454,7 +454,7 @@ the host returns `-3` without partial results. Requests may already have run.
 ### Streaming inventory descriptor batches (`emit_inventory_batch`)
 
 Declare `emit_inventory_batch` in `plugin.yaml` and approve it during import
-review. Use this capability for fleet-scale camera or inventory discovery so a
+review. Use this capability for fleet-scale camera discovery so a
 single check run can stream bounded batches of descriptors mid-execution and
 keep the final `submit_result` payload compact (well below the 2 MiB
 `pluginMaxPayloadBytes` ceiling). Existing plugins that return
@@ -467,7 +467,13 @@ keep the final `submit_result` payload compact (well below the 2 MiB
 func hostEmitInventoryBatch(ptr uint32, size uint32) int32
 ```
 
-Pass a UTF-8 JSON object up to 2 MiB (`pluginMaxPayloadBytes`):
+Pass one UTF-8 JSON object up to 2 MiB. The agent automatically splits a
+batch across `EdgeRecordV1` records at descriptor boundaries to fit the
+durable record size limit. Each descriptor must fit in a single record.
+
+Send only non-secret stream origins. The agent spools descriptor JSON
+before Core reduces stream addresses, so omit credentials, media paths
+and alias tokens from the batch.
 
 ```json
 {
@@ -500,17 +506,18 @@ Pass a UTF-8 JSON object up to 2 MiB (`pluginMaxPayloadBytes`):
   omitted. The payload must be exactly one JSON document; trailing data is
   rejected.
 - Camera availability comes only from each descriptor's `availability_status`
-  (or a matching camera event). A descriptor without one leaves the camera's
-  stored availability unchanged; a successful batch is not health evidence.
+  for streamed batches. Omitting it preserves stored availability even when
+  the batch succeeds.
 - Return codes follow the standard host ABI: `0` when every durable spool part
   has been admitted, `-1` for invalid/empty/over-count payloads, `-2` when
   `emit_inventory_batch` is not granted, `-3` when the payload exceeds 2 MiB
   or an individual descriptor exceeds the durable edge record bound, and `-5`
   when the durable spool or standing output grant is unavailable.
-- SDK wrapper (`github.com/carverauto/serviceradar-sdk-go/v2/sdk`):
-  `sdk.EmitCameraDescriptors(descriptors)` serializes the `InventoryBatch`
-  envelope with `schema: "serviceradar.camera_descriptor.v1"` and invokes
-  `env.emit_inventory_batch(ptr, size)`.
+- The contract for `github.com/carverauto/serviceradar-sdk-go/v2/sdk` calls
+  for `sdk.EmitCameraDescriptors(descriptors)` to serialize the slice in an
+  `InventoryBatch` envelope with the camera schema above and call
+  `env.emit_inventory_batch(ptr, size)`. Check that your SDK version provides
+  the helper. The in-tree `build/wasm_plugins/testsdk` package is a test double.
 - **Authoritative provenance and no-secret invariants**: The agent overwrites
   and stamps authoritative provenance (`assignment_id`, `plugin_id`,
   `package_id`, `package_version`, `content_hash`, `agent_id`, `partition`,
@@ -519,12 +526,8 @@ Pass a UTF-8 JSON object up to 2 MiB (`pluginMaxPayloadBytes`):
   `discovery_assignment_id` claim is ignored, and Core drops descriptor-level
   agent and gateway routing claims (`assigned_agent_id`, `agent_id`,
   `assigned_gateway_id`, `gateway_id` and their camelCase forms), assigning each
-  camera to the authenticated producing agent. On Core,
-  `ServiceRadar.Edge.Projectors.WasmPluginResult` applies
-  `ServiceRadar.Camera.StreamAddressReduction.reduce/1` to every streamed
-  batch before handing it to `ServiceRadar.Camera.InventoryIngestor`, stripping
-  embedded credentials, RTSP/RTSPS media paths, and alias tokens before
-  persistence.
+  camera to the authenticated producing agent. See the
+  [data pipeline](./data-pipeline.md) for Core routing.
 
 ### Host-proxied unary gRPC (`grpc_request`)
 

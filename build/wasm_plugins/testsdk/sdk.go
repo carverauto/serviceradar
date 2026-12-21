@@ -14,8 +14,7 @@ const (
 var errEmptyInventoryBatch = errors.New("inventory batch requires at least one camera descriptor")
 
 // SignalSchemaRef exactly mirrors the package-managed display reference in the
-// SDK pinned in go/cmd/wasm-plugins/axis/go.mod. The rest of this file is the smallest
-// compile-only surface needed to build the real plugin signal_schema.go files.
+// SDK pinned in go/cmd/wasm-plugins/axis/go.mod.
 type SignalSchemaRef struct {
 	ProducerID             string
 	ProducerVersion        string
@@ -76,8 +75,8 @@ func (b InventoryBatch) Serialize() ([]byte, error) {
 
 var emitInventoryBatchHook func([]byte) error
 
-// EmitCameraDescriptors serializes a bounded batch of camera descriptors for
-// env.emit_inventory_batch and passes it to the host transport.
+// EmitCameraDescriptors serializes the host payload for the optional test hook.
+// Without a hook, success covers serialization only.
 func EmitCameraDescriptors[T any](descriptors []T) error {
 	if len(descriptors) == 0 {
 		return errEmptyInventoryBatch

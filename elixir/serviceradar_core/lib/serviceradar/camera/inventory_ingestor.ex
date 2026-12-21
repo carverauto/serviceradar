@@ -2,9 +2,9 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   @moduledoc """
   Ingests camera discovery descriptors from plugin results into normalized inventory.
 
-  `ServiceRadar.Observability.PluginResultIngestor` hands this handler a plugin
-  result already reduced by `ServiceRadar.Camera.StreamAddressReduction`, so no
-  stream address reaches inventory. Inventory keeps only non-secret stream facts
+  Both check results and streamed batches must arrive already reduced by
+  `ServiceRadar.Camera.StreamAddressReduction` so no stream address reaches
+  inventory. Inventory keeps only non-secret stream facts
   (design D3 of `resolve-camera-stream-sources-at-edge`):
 
     * each profile's `source_origin`: the origin a plugin reports

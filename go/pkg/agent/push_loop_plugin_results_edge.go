@@ -30,11 +30,11 @@ import (
 )
 
 // Wasm plugin results ride one standing-grant contract
-// (serviceradar.plugin_results.batch) through this producer. Results are
+// (serviceradar.plugin_results.batch) through this producer. Check results are
 // grouped by their host-stamped provenance into one batch per assignment run
 // set; the provenance comes from the host's assignment record and loaded
 // module bytes, never from the guest payload, so core can key the result to
-// its assignment's own service identity. A result stays queued until the
+// its assignment's own service identity. A check result stays queued until the
 // spool has admitted every part that formed a valid record; built parts keep
 // the event ids they were first built with across spool retries.
 
@@ -52,8 +52,8 @@ const (
 var errPluginResultTooLarge = errors.New("plugin result exceeds the durable record body bound")
 
 // SetEdgePluginResultSpool connects the plugin-results producer to the
-// shared attributed lane owner. Call before Start; with a nil spool plugin results
-// are held as they are without a grant.
+// shared attributed lane owner. Call before Start. With a nil spool, check
+// results stay queued and streaming inventory admission is unavailable.
 func (p *PushLoop) SetEdgePluginResultSpool(sp *RecordSpool) {
 	if sp != nil {
 		sp.SetTrustProvider(p.EdgeRecordTrustSnapshot)

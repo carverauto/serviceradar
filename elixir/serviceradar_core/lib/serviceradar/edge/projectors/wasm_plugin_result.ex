@@ -1,12 +1,12 @@
 defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
   @moduledoc """
-  Projects `serviceradar.plugin_results.batch` edge records into
-  `ServiceRadar.Observability.PluginResultIngestor`.
+  Projects `serviceradar.plugin_results.batch` edge records under the four-way
+  outcome contract (`applied`, `settled`, `refused`, `retryable`).
 
-  Each typed result item is turned back into the `serviceradar.plugin_result.v1`
-  payload map and gateway status, and ingested via
-  `PluginResultIngestor.ingest_durable/3` under the four-way outcome contract
-  (`applied`, `settled`, `refused`, `retryable`).
+  A `plugin-inventory-batch` item's status describes transport success.
+  Passing it through as check health would mark discovered cameras available.
+  Other items retain the `serviceradar.plugin_result.v1` payload and gateway
+  status contract of `ServiceRadar.Observability.PluginResultIngestor.ingest_durable/3`.
 
   Before projecting, the record's standing grant is re-checked
   (`OutputGrants.check_current/5`); a grant that is not current refuses the
