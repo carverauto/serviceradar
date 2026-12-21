@@ -343,16 +343,16 @@ func TestHostEmitInventoryBatchSplitsLargeBatchAcrossEdgeRecordParts(t *testing.
 // Core projects them into Camera.InventoryIngestor and checks the camera
 // identities, reduced profiles and host-derived routing. Regenerate with
 // EDGE_GOLDEN_UPDATE=1.
-var pluginInventoryStreamFixtures = []string{
-	"plugin_inventory_stream_part1_body.bin",
-	"plugin_inventory_stream_part2_body.bin",
-}
-
 func TestHostEmitInventoryBatchCoreFixture(t *testing.T) {
+	fixtures := []string{
+		"plugin_inventory_stream_part1_body.bin",
+		"plugin_inventory_stream_part2_body.bin",
+	}
+
 	sp := openTestEdgeSpool(t)
 	_, exec, mod := newInventoryBatchHostExecution(t, sp, true, 4)
 
-	for part := range pluginInventoryStreamFixtures {
+	for part := range fixtures {
 		descriptors := make([]any, 0, 2)
 		for i := range 2 {
 			idx := part*2 + i + 1
@@ -382,10 +382,10 @@ func TestHostEmitInventoryBatchCoreFixture(t *testing.T) {
 
 	stored, err := sp.Unresolved()
 	require.NoError(t, err)
-	require.Len(t, stored, len(pluginInventoryStreamFixtures))
+	require.Len(t, stored, len(fixtures))
 	for i, s := range stored {
 		record := &edgev1.EdgeRecordV1{}
 		require.NoError(t, gproto.Unmarshal(s.Body, record))
-		agentGolden(t, pluginInventoryStreamFixtures[i], recordBody(t, record))
+		agentGolden(t, fixtures[i], recordBody(t, record))
 	}
 }

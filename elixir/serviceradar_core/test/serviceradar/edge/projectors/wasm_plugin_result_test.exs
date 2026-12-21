@@ -208,6 +208,7 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResultTest do
     for _ <- 1..50 do
       assert_receive {:device_sync_status, %{available: nil}}
     end
+
     assert length(profiles) == 50
 
     for source <- sources do

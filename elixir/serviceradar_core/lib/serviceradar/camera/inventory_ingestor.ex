@@ -585,32 +585,35 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       :skip
     else
       {:ok, device_uid,
-       %{
-         uid: device_uid,
-         type: "camera",
-         type_id: 7,
-         name:
-           first_present([
-             string_value(descriptor, ["display_name", "displayName", "name"]),
-             descriptor_vendor_camera_id(descriptor),
-             device_uid
-           ]),
-         hostname: descriptor_hostname(descriptor),
-         ip: descriptor_ip(descriptor),
-         mac: descriptor_mac(descriptor),
-         vendor_name: string_value(descriptor, ["vendor"]),
-         model: descriptor_model(descriptor),
-         discovery_sources: [@camera_discovery_source],
-         is_managed: true,
-         is_active: true,
-         last_seen_time: observed_at,
-         metadata:
-           %{}
-           |> maybe_put("camera_vendor_camera_id", descriptor_vendor_camera_id(descriptor))
-           |> maybe_put("camera_host", descriptor_hostname(descriptor))
-           |> maybe_put("camera_metadata", map_value(descriptor, ["metadata"]))
-       }
-       |> maybe_put(:is_available, descriptor_available?(descriptor, status))}
+       maybe_put(
+         %{
+           uid: device_uid,
+           type: "camera",
+           type_id: 7,
+           name:
+             first_present([
+               string_value(descriptor, ["display_name", "displayName", "name"]),
+               descriptor_vendor_camera_id(descriptor),
+               device_uid
+             ]),
+           hostname: descriptor_hostname(descriptor),
+           ip: descriptor_ip(descriptor),
+           mac: descriptor_mac(descriptor),
+           vendor_name: string_value(descriptor, ["vendor"]),
+           model: descriptor_model(descriptor),
+           discovery_sources: [@camera_discovery_source],
+           is_managed: true,
+           is_active: true,
+           last_seen_time: observed_at,
+           metadata:
+             %{}
+             |> maybe_put("camera_vendor_camera_id", descriptor_vendor_camera_id(descriptor))
+             |> maybe_put("camera_host", descriptor_hostname(descriptor))
+             |> maybe_put("camera_metadata", map_value(descriptor, ["metadata"]))
+         },
+         :is_available,
+         descriptor_available?(descriptor, status)
+       )}
     end
   end
 
