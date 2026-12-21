@@ -9,6 +9,7 @@ defmodule ServiceRadar.Dashboards.DashboardAccessGrant do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.Dashboards.Changes.RequireGroupAccessBoundary
+  alias ServiceRadar.Dashboards.Changes.SharePrivateDashboard
   alias ServiceRadar.Dashboards.Checks.ActorCanEditDashboardChild
   alias ServiceRadar.Dashboards.Checks.ActorCanEditDashboardTarget
   alias ServiceRadar.Identity.User
@@ -65,6 +66,7 @@ defmodule ServiceRadar.Dashboards.DashboardAccessGrant do
       accept @fields -- [:subject_type, :subject_group_id]
       change set_attribute(:subject_type, :user)
       validate fn changeset, _context -> validate_subject(changeset, :user) end
+      change SharePrivateDashboard
       upsert? true
       upsert_identity :unique_user_grant
       upsert_fields [:access, :granted_by_id, :metadata, :updated_at]

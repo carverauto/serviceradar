@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Sharing do
       alias ServiceRadar.Identity.UserGroup
       alias ServiceRadar.Identity.UserGroupMembership
       alias ServiceRadarWebNG.Dashboards.GroupAccess
+      alias ServiceRadarWebNG.Dashboards.UserAccess
 
       require Ash.Query
 
@@ -41,9 +42,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Sharing do
           |> access_grant_attrs()
           |> Map.put_new(:granted_by_id, owner_id(scope))
 
-        DashboardAccessGrant
-        |> Ash.Changeset.for_create(:create, attrs)
-        |> create(scope)
+        UserAccess.grant(scope, attrs)
       end
 
       def grant_dashboard_to_user(_scope, _attrs), do: {:error, :invalid_attributes}
