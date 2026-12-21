@@ -176,9 +176,9 @@ func (c *axisHTTPClient) answerChallenge(method, rawURL, wwwAuthenticate string)
 }
 
 // BuildWebSocketAuthHeader produces an Authorization header for the AXIS VAPIX
-// WebSocket handshake. When credentials are configured it reuses a cached
-// Digest challenge (or fetches one via a lightweight HTTP probe to the same
-// path), falling back to Basic auth only when no Digest challenge is offered.
+// WebSocket handshake. It reuses the scheme negotiated over HTTP. Without
+// cached authentication, it probes the same path over HTTP and falls back
+// to Basic if the probe fails or yields no usable Digest challenge.
 func (c *axisHTTPClient) BuildWebSocketAuthHeader(ctx context.Context, wsPath string) string {
 	if c == nil || !c.HasCredentials() {
 		return ""

@@ -3,7 +3,7 @@
 ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
 ## Current Scope
-- VAPIX prefers HTTP Digest (MD5 or SHA-256, `qop="auth"`) and falls back to Basic when no supported Digest challenge is available.
+- VAPIX prefers SHA-256 Digest over MD5 Digest. It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
 - API discovery probe via `POST /axis-cgi/apidiscovery.cgi` (`getApiList`) with legacy `GET` fallback
 - Stream endpoint discovery via `POST /axis-cgi/streamprofile.cgi` (`list`) with `param.cgi` / legacy `streamprofile.cgi?list` fallbacks and default H.264 RTSP profile synthesis when no custom stream profiles are configured
