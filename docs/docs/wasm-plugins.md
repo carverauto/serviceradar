@@ -534,13 +534,17 @@ and alias tokens from the batch.
 Legacy policy-driven assignments deliver inline `serviceradar.plugin_inputs.v1`
 chunks capped at 100 targets per assignment by default (up to 500 targets and
 1 MB per payload). For fleet-scale plugins that manage hundreds or thousands of
-targets per edge agent, declare `get_target_page` in `plugin.yaml` and approve
-it during import review.
+targets per edge agent, declare `get_target_page` in `plugin.yaml`. Import
+review highlights this capability because it grants access to assigned
+targets. A blank approval list accepts all requested capabilities. If you
+specify a list, include `get_target_page` to enable pagination.
 
 Agents that support the host call advertise `get_target_page`. With that
-grant, the planner defaults to 5,000 targets per chunk, with a maximum of
-10,000 per input and 16 MB per assignment payload. Each target must fit in
-a single 2 MiB page with its response metadata.
+grant, target policies use 5,000 targets per chunk by default, ignoring
+the policy's inline chunk size. Credential rules can override that default
+with `chunk_size` in rule metadata. The planner limits each input to
+10,000 targets and each assignment payload to 16 MB. It reserves 256 bytes
+of the 2 MiB page for response metadata when checking an individual target.
 
 The agent keeps the target list outside Wasm memory in the host-only
 `serviceradar.plugin_target_pages.v1` envelope (`host_params_json`).
@@ -587,8 +591,8 @@ metadata alone cannot supply the targets.
 
 For a gateway- or partition-scoped credential rule, the planner distributes
 targets among connected agents with a live control session where the rule
-wins for that query. This applies to both inline and paginated delivery. It prefers the explicit
-recording or relay agent, then the longest matching recording subnet,
+wins for that query. This applies to both inline and paginated delivery.
+It prefers the explicit recording or relay agent, then the longest matching recording subnet,
 site and zone affinity, and finally the native owner. Rendezvous hashing
 selects among equally eligible agents and keeps assignments stable across
 reconciliations.

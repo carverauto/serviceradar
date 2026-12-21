@@ -59,8 +59,8 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
     do: {:error, ["policy must be an object and resolved inputs must be a list"]}
 
   @doc """
-  The agents that `plan/3` gives an assignment to for these resolved inputs,
-  by each row's own agent ownership.
+  Returns the native owners of the resolved rows before `plan/3` applies
+  agent overrides, sharding or recovery filters.
   """
   @spec resolved_agent_uids([map()]) :: MapSet.t(String.t())
   def resolved_agent_uids(resolved_inputs) when is_list(resolved_inputs) do
