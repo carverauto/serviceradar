@@ -48,7 +48,11 @@ func TestGenerateNATSConfigMQTTListener(t *testing.T) {
 	t.Run("enabled with TLS by default on port 8883", func(t *testing.T) {
 		cfg := base()
 		cfg.MQTTEnabled = true
-		mqtt := mqttBlock(t, parse(t, cfg))
+		cfg.MaxPingsOut = 5
+		parsed := parse(t, cfg)
+		mqtt := mqttBlock(t, parsed)
+
+		require.Equal(t, int64(5), parsed["ping_max"])
 
 		require.Equal(t, int64(8883), mqtt["port"])
 		require.Equal(t, map[string]any{

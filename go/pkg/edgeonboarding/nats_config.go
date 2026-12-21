@@ -247,7 +247,7 @@ trace: true
 # Connection settings
 max_payload: {{ .MaxPayload }}
 ping_interval: "{{ .PingInterval }}s"
-max_pings_outstanding: {{ .MaxPingsOut }}
+ping_max: {{ .MaxPingsOut }}
 `
 
 // GenerateNATSConfig generates a nats-server configuration file.
