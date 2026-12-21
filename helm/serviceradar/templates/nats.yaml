@@ -21,22 +21,11 @@
 {{- $mqttTls := default (dict) $mqtt.tls -}}
 {{- $mqttTlsEnabled := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.enabled" "value" $mqttTls.enabled "default" true)) "true" -}}
 {{- $mqttAllowInsecure := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.allowInsecurePlaintext" "value" $mqttTls.allowInsecurePlaintext "default" false)) "true" -}}
-{{- $mqttTlsVerifyRaw := get $mqttTls "verify" -}}
-{{- $mqttTlsVerify := "false" -}}
-{{- if not (kindIs "invalid" $mqttTlsVerifyRaw) -}}
-  {{- if kindIs "bool" $mqttTlsVerifyRaw -}}
-    {{- $mqttTlsVerify = ternary "true" "false" $mqttTlsVerifyRaw -}}
-  {{- else if and (kindIs "string" $mqttTlsVerifyRaw) (eq (lower $mqttTlsVerifyRaw) "optional") -}}
-    {{- $mqttTlsVerify = "optional" -}}
-  {{- else if $mqttEnabled -}}
-    {{- fail (printf "nats.mqtt.tls.verify must be true, false, or \"optional\", got %v" $mqttTlsVerifyRaw) -}}
-  {{- end -}}
-{{- end -}}
+{{- $mqttTlsVerify := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.verify" "value" $mqttTls.verify "default" false)) "true" -}}
 {{- $mqttCertFile := default "/etc/serviceradar/certs/nats.pem" $mqttTls.certFile -}}
 {{- $mqttKeyFile := default "/etc/serviceradar/certs/nats-key.pem" $mqttTls.keyFile -}}
 {{- $mqttCaFile := default "/etc/serviceradar/certs/root.pem" $mqttTls.caFile -}}
 {{- $mqttMaxPayload := "" -}}
-{{- $natsBrokerMaxPayload := "" -}}
 {{- if $mqttEnabled -}}
 {{- if or (lt $mqttPort 1) (gt $mqttPort 65535) -}}
   {{- fail (printf "nats.mqtt.port must be between 1 and 65535, got %d" $mqttPort) -}}
@@ -45,13 +34,8 @@
 {{- if and (not $mqttTlsEnabled) (not $mqttAllowInsecure) -}}
   {{- fail "nats.mqtt.tls.enabled=false requires explicit nats.mqtt.tls.allowInsecurePlaintext=true (lab-only); TLS is required by default for MQTT" -}}
 {{- end -}}
-{{- if and (not $mqttTlsEnabled) (ne $mqttTlsVerify "false") -}}
+{{- if and (not $mqttTlsEnabled) $mqttTlsVerify -}}
   {{- fail "nats.mqtt.tls.verify cannot be enabled when nats.mqtt.tls.enabled=false" -}}
-{{- end -}}
-{{- if and (not (kindIs "invalid" $nats.maxPayload)) (ne (toString $nats.maxPayload) "") -}}
-  {{- $natsBrokerMaxPayload = printf "%d" (int64 (include "serviceradar.natsSizeBytes" (dict "value" $nats.maxPayload "what" "nats.maxPayload"))) -}}
-{{- else -}}
-  {{- $natsBrokerMaxPayload = "1048576" -}}
 {{- end -}}
 {{- end -}}
 {{- $clusterName := default "serviceradar" $nats.clusterName -}}
@@ -230,9 +214,6 @@ spec:
           server_name: ${POD_NAME}
           listen: 0.0.0.0:4222
           http: 0.0.0.0:8222
-          {{- if $natsBrokerMaxPayload }}
-          max_payload: {{ $natsBrokerMaxPayload }}
-          {{- end }}
 
           jetstream {
             store_dir: /data/jetstream
@@ -266,11 +247,9 @@ spec:
               cert_file: {{ $mqttCertFile | quote }}
               key_file: {{ $mqttKeyFile | quote }}
               ca_file: {{ $mqttCaFile | quote }}
-              {{- if eq $mqttTlsVerify "true" }}
+              {{- if $mqttTlsVerify }}
               verify: true
               verify_and_map: true
-              {{- else if eq $mqttTlsVerify "optional" }}
-              verify: "optional"
               {{- else }}
               verify: false
               {{- end }}

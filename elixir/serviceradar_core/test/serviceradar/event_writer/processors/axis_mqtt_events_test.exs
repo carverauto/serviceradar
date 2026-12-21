@@ -12,6 +12,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
 
   alias Broadway.Message
   alias ServiceRadar.EventWriter.Config
+  alias ServiceRadar.EventWriter.JetStreamAck
   alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.AxisMqttEvents
 
@@ -24,7 +25,10 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
 
     def lookup_device_identities(pairs, _actor) do
       known = %{
-        {:hardware_serial, "02005E100001"} => "sr:11111111-2222-4333-8444-555555555501",
+        # Camera.InventoryIngestor registers "<vendor>:camera:<vendor_camera_id>",
+        # and the AXIS plugin reports the serial as the vendor camera id.
+        {:integration_id, "axis:camera:02005E100001"} =>
+          "sr:11111111-2222-4333-8444-555555555501",
         {:mac, "02005E100002"} => "sr:11111111-2222-4333-8444-555555555502",
         {:ip, "192.0.2.53"} => "sr:11111111-2222-4333-8444-555555555503"
       }
@@ -112,13 +116,69 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
         metadata: %{subject: "mqtt.events.axis.site-alpha.cam-001.tampering"}
       }
 
-      assert [first, second] =
-               AxisMqttEvents.build_rows([active_tamper, cleared_tamper], loader: IdentityLoader)
+      cleared_boolean = %{
+        data:
+          Jason.encode!(%{
+            "topic" => "tns1:VideoSource/tnsaxis:Tampering",
+            "timestamp" => "2026-06-01T12:10:00Z",
+            "serial" => "02005E100001",
+            "message" => %{
+              "source" => %{"VideoSourceConfigurationToken" => "1"},
+              "data" => %{"tampering" => false}
+            }
+          }),
+        metadata: %{subject: "mqtt.events.axis.site-alpha.cam-001.tampering"}
+      }
+
+      assert [first, second, third] =
+               AxisMqttEvents.build_rows([active_tamper, cleared_tamper, cleared_boolean],
+                 loader: IdentityLoader
+               )
 
       assert first.severity_id == 4
       assert first.severity == "High"
       assert second.severity_id == 1
       assert second.severity == "Informational"
+      assert third.severity_id == 1
+      assert third.severity == "Informational"
+    end
+
+    test "uses the JetStream publication time when the payload has no usable timestamp, so a redelivery keeps its identity" do
+      publish_ns = 1_767_225_600_123_000_000
+
+      ack =
+        JetStreamAck.parse("$JS.ACK.MQTT_EVENTS.event-writer.1.10.10.#{publish_ns}.0")
+
+      payload =
+        Jason.encode!(%{
+          "topic" => "tns1:Device/Trigger/DigitalInput",
+          "timestamp" => "not-a-time",
+          "serial" => "02005E109999",
+          "message" => %{"source" => %{}, "data" => %{"logical_state" => true}}
+        })
+
+      delivery = fn received_at, delivery_count ->
+        %{
+          data: payload,
+          metadata: %{
+            subject: "mqtt.events.axis.site-alpha.cam-999.trigger",
+            jetstream_ack: %{ack | delivery_count: delivery_count},
+            received_at: received_at
+          }
+        }
+      end
+
+      first = AxisMqttEvents.parse_message(delivery.(~U[2026-01-01 00:00:01Z], 1))
+      redelivered = AxisMqttEvents.parse_message(delivery.(~U[2026-01-01 00:05:00Z], 2))
+
+      assert first.time == DateTime.from_unix!(publish_ns, :nanosecond)
+      assert redelivered.time == first.time
+      assert redelivered.id == first.id
+
+      assert AxisMqttEvents.parse_message(%{
+               data: payload,
+               metadata: %{subject: "mqtt.events.axis.site-alpha.cam-999.trigger"}
+             }) == nil
     end
 
     test "resolves device.uid via MAC and IP when serial is absent, with serial > MAC > IP precedence" do
@@ -196,6 +256,31 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
         metadata: %{subject: "mqtt.events.axis.site-alpha.cam-001.envelope"}
       }
 
+      topic_only = %{
+        data: Jason.encode!(%{"topic" => "tampering", "timestamp" => 1_767_225_610_000}),
+        metadata: %{subject: "mqtt.events.axis.site-alpha.cam-001.tampering"}
+      }
+
+      invalid_data = %{
+        data:
+          Jason.encode!(%{
+            "topic" => "tampering",
+            "timestamp" => 1_767_225_610_000,
+            "message" => %{"source" => %{}, "data" => "invalid"}
+          }),
+        metadata: %{subject: "mqtt.events.axis.site-alpha.cam-001.tampering"}
+      }
+
+      missing_topic_segment = %{
+        data:
+          Jason.encode!(%{
+            "topic" => "tampering",
+            "timestamp" => 1_767_225_610_000,
+            "message" => %{"source" => %{}, "data" => %{"tampering" => "1"}}
+          }),
+        metadata: %{subject: "mqtt.events.axis.site-alpha"}
+      }
+
       valid_sibling = %{
         data:
           Jason.encode!(%{
@@ -209,7 +294,15 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
 
       assert [row] =
                AxisMqttEvents.build_rows(
-                 [malformed_json, malformed_array, malformed_envelope, valid_sibling],
+                 [
+                   malformed_json,
+                   malformed_array,
+                   malformed_envelope,
+                   topic_only,
+                   invalid_data,
+                   missing_topic_segment,
+                   valid_sibling
+                 ],
                  loader: IdentityLoader
                )
 
@@ -218,6 +311,9 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEventsTest do
       assert_receive {:dropped, %{count: 1}, %{reason: :invalid_json}}
       assert_receive {:dropped, %{count: 1}, %{reason: :payload_not_object}}
       assert_receive {:dropped, %{count: 1}, %{reason: :invalid_message_envelope}}
+      assert_receive {:dropped, %{count: 1}, %{reason: :invalid_message_envelope}}
+      assert_receive {:dropped, %{count: 1}, %{reason: :invalid_message_envelope}}
+      assert_receive {:dropped, %{count: 1}, %{reason: :invalid_subject}}
     end
   end
 

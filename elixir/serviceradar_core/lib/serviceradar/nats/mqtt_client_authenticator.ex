@@ -3,6 +3,11 @@ defmodule ServiceRadar.NATS.MqttClientAuthenticator do
   Authenticates camera MQTT clients connecting with username/password over TLS
   against the unified CNPG credential model (`platform.network_credential_secrets`).
 
+  Only dedicated broker credentials are admitted: provider `"nats-mqtt"` with
+  credential kind `:username_password`, whose `metadata` carries the `"vendor"`
+  and `"site"` publish scope. Credentials for other integrations (for example
+  camera management passwords) never become broker publishing credentials.
+
   Never reads credentials from Kubernetes Secrets, Helm values, or environment
   variables. Plaintext (non-TLS) MQTT authentication requests are refused by
   default unless `:nats_mqtt_allow_insecure_plaintext` is explicitly set to
@@ -10,8 +15,8 @@ defmodule ServiceRadar.NATS.MqttClientAuthenticator do
 
   Admitted clients receive strict publish-only NATS permissions from
   `ServiceRadar.NATS.MqttClientPermissions` scoped to
-  `mqtt.events.<vendor>.<site>.>` (or `mqtt.events.<vendor>.<site>.<device>.>`)
-  with `subscribe.deny: [">"]` and a bounded payload limit.
+  `mqtt.events.<vendor>.<site>.>` with `subscribe.deny: [">"]` and a bounded
+  payload limit.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -21,7 +26,8 @@ defmodule ServiceRadar.NATS.MqttClientAuthenticator do
   require Ash.Query
   require Logger
 
-  @mqtt_providers ["mqtt", "nats-mqtt", "axis-camera"]
+  @mqtt_provider "nats-mqtt"
+  @mqtt_credential_kind :username_password
   @default_grant_ttl_seconds 43_200
 
   @type auth_decision :: {:allow, map()} | {:deny, String.t()}
@@ -91,7 +97,8 @@ defmodule ServiceRadar.NATS.MqttClientAuthenticator do
     NetworkCredentialSecret
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(
-      provider in ^@mqtt_providers and username == ^username and rotation_state != :disabled
+      provider == ^@mqtt_provider and credential_kind == ^@mqtt_credential_kind and
+        username == ^username and rotation_state != :disabled
     )
     |> Ash.read(actor: actor, page: false)
   end
@@ -117,7 +124,8 @@ defmodule ServiceRadar.NATS.MqttClientAuthenticator do
   defp evaluate_candidates(credentials, username, password, opts) do
     match =
       Enum.find(credentials, fn cred ->
-        active_credential?(cred) and
+        mqtt_credential?(cred) and
+          active_credential?(cred) and
           credential_username(cred) == username and
           password_matches?(cred, password)
       end)
@@ -132,18 +140,14 @@ defmodule ServiceRadar.NATS.MqttClientAuthenticator do
   end
 
   defp build_grant(cred, opts) do
-    vendor = credential_scope_field(cred, {:vendor, "vendor", :mqtt_vendor, "mqtt_vendor"})
-    site = credential_scope_field(cred, {:site, "site", :mqtt_site, "mqtt_site"})
+    metadata = Map.get(cred, :metadata) || %{}
+    perm_opts = maybe_put_opt([], :max_payload, Keyword.get(opts, :max_payload))
 
-    device_id =
-      credential_scope_field(cred, {:device_id, "device_id", :mqtt_device_id, "mqtt_device_id"})
-
-    perm_opts =
-      []
-      |> maybe_put_opt(:device_id, device_id)
-      |> maybe_put_opt(:max_payload, Keyword.get(opts, :max_payload))
-
-    case MqttClientPermissions.callout_permissions(vendor, site, perm_opts) do
+    case MqttClientPermissions.callout_permissions(
+           Map.get(metadata, "vendor"),
+           Map.get(metadata, "site"),
+           perm_opts
+         ) do
       {:ok, permissions} ->
         now = Keyword.get(opts, :now, System.system_time(:second))
 
@@ -167,16 +171,14 @@ defmodule ServiceRadar.NATS.MqttClientAuthenticator do
   defp tls_admitted?(_request, true), do: true
   defp tls_admitted?(_request, _allow_insecure), do: false
 
-  defp active_credential?(cred) when is_map(cred) do
-    state = Map.get(cred, :rotation_state) || Map.get(cred, "rotation_state")
-    state not in [:disabled, "disabled"]
+  defp mqtt_credential?(cred) do
+    Map.get(cred, :provider) == @mqtt_provider and
+      Map.get(cred, :credential_kind) == @mqtt_credential_kind
   end
 
-  defp active_credential?(_), do: false
+  defp active_credential?(cred), do: Map.get(cred, :rotation_state) != :disabled
 
-  defp credential_username(cred) when is_map(cred) do
-    Map.get(cred, :username) || Map.get(cred, "username")
-  end
+  defp credential_username(cred), do: Map.get(cred, :username)
 
   defp password_matches?(cred, candidate_password) do
     case extract_password(cred) do
@@ -189,48 +191,18 @@ defmodule ServiceRadar.NATS.MqttClientAuthenticator do
   end
 
   defp extract_password(cred) do
-    payload =
-      decode_secret_payload(Map.get(cred, :secret_payload) || Map.get(cred, "secret_payload"))
-
-    case payload do
-      %{} = map ->
-        map["password"] || map["mqtt_password"] || map[:password] || map[:mqtt_password]
-
-      value when is_binary(value) ->
-        value
-
-      _ ->
-        nil
+    case decode_secret_payload(Map.get(cred, :secret_payload)) do
+      %{"password" => password} -> password
+      _ -> nil
     end
   end
-
-  defp credential_scope_field(cred, {atom_key, str_key, mqtt_atom_key, mqtt_str_key}) do
-    metadata = Map.get(cred, :metadata) || Map.get(cred, "metadata") || %{}
-
-    payload =
-      decode_secret_payload(Map.get(cred, :secret_payload) || Map.get(cred, "secret_payload"))
-
-    lookup_scope(metadata, mqtt_str_key, str_key, mqtt_atom_key, atom_key) ||
-      lookup_scope(payload, mqtt_str_key, str_key, mqtt_atom_key, atom_key) ||
-      Map.get(cred, str_key) ||
-      Map.get(cred, atom_key)
-  end
-
-  defp lookup_scope(%{} = map, mqtt_str_key, str_key, mqtt_atom_key, atom_key) do
-    Map.get(map, mqtt_str_key) ||
-      Map.get(map, str_key) ||
-      Map.get(map, mqtt_atom_key) ||
-      Map.get(map, atom_key)
-  end
-
-  defp lookup_scope(_other, _mqtt_str_key, _str_key, _mqtt_atom_key, _atom_key), do: nil
 
   defp decode_secret_payload(%{} = map), do: map
 
   defp decode_secret_payload(binary) when is_binary(binary) do
     case Jason.decode(binary) do
       {:ok, %{} = map} -> map
-      _ -> binary
+      _ -> nil
     end
   end
 

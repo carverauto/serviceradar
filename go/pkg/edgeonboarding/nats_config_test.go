@@ -1,9 +1,9 @@
 package edgeonboarding
 
 import (
-	"strings"
 	"testing"
 
+	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,22 +24,48 @@ func TestGenerateNATSConfigMQTTListener(t *testing.T) {
 		return cfg
 	}
 
-	t.Run("disabled by default", func(t *testing.T) {
-		out, err := GenerateNATSConfig(base())
-		require.NoError(t, err)
-		require.NotContains(t, string(out), "mqtt {")
-	})
-
-	t.Run("enabled with TLS by default", func(t *testing.T) {
-		cfg := base()
-		cfg.MQTTEnabled = true
+	parse := func(t *testing.T, cfg *NATSServerConfig) map[string]any {
+		t.Helper()
 		out, err := GenerateNATSConfig(cfg)
 		require.NoError(t, err)
-		rendered := string(out)
-		require.Contains(t, rendered, "mqtt {")
-		require.Contains(t, rendered, "port: 8883")
-		require.Contains(t, rendered, "cert_file: /etc/nats/server.pem")
-		require.Contains(t, rendered, "verify: false")
+		parsed, err := conf.Parse(string(out))
+		require.NoError(t, err)
+		return parsed
+	}
+
+	mqttBlock := func(t *testing.T, parsed map[string]any) map[string]any {
+		t.Helper()
+		block, ok := parsed["mqtt"].(map[string]any)
+		require.True(t, ok, "generated config must contain an mqtt block")
+		return block
+	}
+
+	t.Run("disabled by default", func(t *testing.T) {
+		parsed := parse(t, base())
+		require.NotContains(t, parsed, "mqtt")
+	})
+
+	t.Run("enabled with TLS by default on port 8883", func(t *testing.T) {
+		cfg := base()
+		cfg.MQTTEnabled = true
+		mqtt := mqttBlock(t, parse(t, cfg))
+
+		require.Equal(t, int64(8883), mqtt["port"])
+		require.Equal(t, map[string]any{
+			"cert_file": "/etc/nats/server.pem",
+			"key_file":  "/etc/nats/server-key.pem",
+			"ca_file":   "/etc/nats/ca.pem",
+			"verify":    false,
+		}, mqtt["tls"])
+	})
+
+	t.Run("opt-in mTLS renders a boolean verify on the MQTT listener", func(t *testing.T) {
+		cfg := base()
+		cfg.MQTTEnabled = true
+		cfg.MQTTTLSVerify = true
+		tls, ok := mqttBlock(t, parse(t, cfg))["tls"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, true, tls["verify"])
 	})
 
 	t.Run("refuses plaintext without explicit lab opt-in", func(t *testing.T) {
@@ -56,11 +82,7 @@ func TestGenerateNATSConfigMQTTListener(t *testing.T) {
 		cfg.MQTTPort = 1883
 		cfg.MQTTTLSEnabled = false
 		cfg.MQTTAllowInsecurePlaintext = true
-		out, err := GenerateNATSConfig(cfg)
-		require.NoError(t, err)
-		rendered := string(out)
-		require.Contains(t, rendered, "mqtt {\n  port: 1883\n}")
-		require.False(t, strings.Contains(rendered[strings.Index(rendered, "mqtt {"):], "tls {"))
+		require.Equal(t, map[string]any{"port": int64(1883)}, mqttBlock(t, parse(t, cfg)))
 	})
 
 	t.Run("requires JetStream when MQTT is enabled", func(t *testing.T) {

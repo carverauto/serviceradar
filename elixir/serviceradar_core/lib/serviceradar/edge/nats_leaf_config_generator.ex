@@ -41,8 +41,11 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   - `:direct_leaf_identities` - assignment-scoped identities and their derived
     subject scopes to render as local NATS authorization users
   - `:mqtt` - opt-in native NATS MQTT 3.1.1 listener map (`enabled`, `port`,
-    `tls`, `allow_insecure_plaintext`, `verify`, `max_payload`). Disabled by
-    default; TLS is required unless `allow_insecure_plaintext: true` is set.
+    `tls`, `allow_insecure_plaintext`, `cert_file`, `key_file`, `ca_file`).
+    Disabled by default. The leaf has no authorization callout, so a TLS
+    listener requires verified client certificates mapped to local
+    authorization users (`verify_and_map`); plaintext is refused unless
+    `allow_insecure_plaintext: true` is set.
 
   ## Returns
 
@@ -82,7 +85,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
         do: "/etc/serviceradar/managed-components/#{managed_root}/current/upstream_client"
 
     mqtt_opts = Keyword.get(opts, :mqtt) || Map.get(leaf_server, :mqtt)
-    {mqtt_max_payload_line, mqtt_block} = render_mqtt_listener(mqtt_opts, local_tls)
+    mqtt_block = render_mqtt_listener(mqtt_opts, local_tls)
 
     """
     # NATS Leaf Server Configuration
@@ -92,7 +95,6 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
     server_name: #{server_name}
     logfile: "/var/log/nats/nats.log"
     debug: #{debug}
-    #{mqtt_max_payload_line}
 
     # Listen for local clients (collectors)
     listen: #{local_listen}
@@ -157,7 +159,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   # The hub authenticates the leaf by its mTLS certificate; no creds file ships.
   defp render_credentials_line(_), do: ""
 
-  defp render_mqtt_listener(nil, _local_tls), do: {"", ""}
+  defp render_mqtt_listener(nil, _local_tls), do: ""
 
   defp render_mqtt_listener(mqtt, local_tls) when is_map(mqtt) do
     enabled = map_bool(mqtt, :enabled, false)
@@ -166,10 +168,8 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
       port = map_value(mqtt, :port) || 8883
       tls_enabled = map_bool(mqtt, :tls, true)
       allow_insecure = map_bool(mqtt, :allow_insecure_plaintext, false)
-      verify = map_value(mqtt, :verify)
-      max_payload = map_value(mqtt, :max_payload) || 65_536
 
-      validate_mqtt_options!(port, tls_enabled, allow_insecure, verify, max_payload)
+      validate_mqtt_options!(port, tls_enabled, allow_insecure)
 
       cert_file =
         map_value(mqtt, :cert_file) ||
@@ -191,69 +191,42 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
 
       tls_block =
         if tls_enabled do
-          verify_lines =
-            case verify do
-              true ->
-                "        verify: true\n        verify_and_map: true"
-
-              "optional" ->
-                ~s(        verify: "optional")
-
-              _ ->
-                "        verify: false"
-            end
-
           """
               tls {
                   cert_file: #{nats_string(cert_file)}
                   key_file: #{nats_string(key_file)}
                   ca_file: #{nats_string(ca_file)}
-          #{verify_lines}
+                  verify: true
+                  verify_and_map: true
               }
           """
         else
           ""
         end
 
-      block = """
+      """
 
       # Native MQTT 3.1.1 listener for site-local camera event push
       mqtt {
           port: #{port}
       #{tls_block}}
       """
-
-      {"max_payload: #{max_payload}", block}
     else
-      {"", ""}
+      ""
     end
   end
 
-  defp render_mqtt_listener(_mqtt, _local_tls), do: {"", ""}
+  defp render_mqtt_listener(_mqtt, _local_tls), do: ""
 
-  defp validate_mqtt_options!(port, tls_enabled, allow_insecure, verify, max_payload) do
+  defp validate_mqtt_options!(port, tls_enabled, allow_insecure) do
     if not (is_integer(port) and port >= 1 and port <= 65_535) do
       raise ArgumentError,
             "mqtt port must be an integer between 1 and 65535, got: #{inspect(port)}"
     end
 
-    if not (is_integer(max_payload) and max_payload > 0) do
-      raise ArgumentError,
-            "mqtt max_payload must be a positive integer, got: #{inspect(max_payload)}"
-    end
-
     if not tls_enabled and not allow_insecure do
       raise ArgumentError,
             "mqtt tls: false requires explicit allow_insecure_plaintext: true (lab-only)"
-    end
-
-    if verify not in [nil, false, true, "optional"] do
-      raise ArgumentError,
-            "mqtt verify must be true, false, or \"optional\", got: #{inspect(verify)}"
-    end
-
-    if not tls_enabled and verify in [true, "optional"] do
-      raise ArgumentError, "mqtt verify cannot be enabled when tls is false"
     end
   end
 

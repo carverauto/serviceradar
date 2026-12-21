@@ -428,14 +428,19 @@ all be on, matching templates/nats.yaml.
 {{/*
 "true" when the chart NATS broker and its native MQTT 3.1.1 listener are both
 enabled. Opt-in (default false) so existing clusters and JetStream budgets are
-unaffected until explicitly enabled.
+unaffected until explicitly enabled. MQTT clients authenticate through the
+NATS authorization callout, so nats.certificateAuthorization.enabled must be on.
 */}}
 {{- define "serviceradar.natsMqttEnabled" -}}
 {{- $nats := default dict .Values.nats -}}
 {{- $natsEnabled := or (not (hasKey $nats "enabled")) $nats.enabled -}}
 {{- $mqtt := default dict (get $nats "mqtt") -}}
 {{- $mqttEnabled := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.enabled" "value" (get $mqtt "enabled") "default" false)) "true" -}}
-{{- ternary "true" "false" (and $natsEnabled $mqttEnabled) -}}
+{{- $enabled := and $natsEnabled $mqttEnabled -}}
+{{- if and $enabled (ne (include "serviceradar.natsCertificateAuthorizationEnabled" .) "true") -}}
+{{- fail "nats.mqtt.enabled=true requires nats.certificateAuthorization.enabled=true: MQTT clients authenticate through the NATS authorization callout" -}}
+{{- end -}}
+{{- ternary "true" "false" $enabled -}}
 {{- end -}}
 
 {{/*

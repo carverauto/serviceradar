@@ -15,7 +15,6 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
 
   @behaviour ServiceRadar.EventWriter.Processor
 
-  alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.EventWriter.PluginDeviceAttribution
   alias ServiceRadar.EventWriter.Processors.Events
@@ -103,8 +102,9 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
     subject = normalize_string(metadata[:base_subject] || metadata[:subject]) || ""
 
     with {:ok, payload} <- decode_payload(data),
-         {:ok, normalized} <- validate_axis_payload(payload, subject) do
-      build_ocsf_row(normalized, payload, metadata, subject, data)
+         {:ok, normalized} <- validate_axis_payload(payload, subject),
+         {:ok, event_time} <- parse_axis_timestamp(payload["timestamp"], metadata) do
+      build_ocsf_row(normalized, payload, event_time, subject, data)
     else
       {:error, reason} ->
         emit_drop(reason, subject)
@@ -136,44 +136,39 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   end
 
   defp validate_axis_payload(payload, subject) do
-    {site, camera_id, subject_topic} = parse_subject_context(subject)
-    topic = normalize_string(payload["topic"]) || subject_topic
-    raw_message = Map.get(payload, "message")
+    with {:ok, site, camera_id} <- parse_subject_context(subject),
+         {:ok, topic} <- fetch_topic(payload),
+         {:ok, source, data_map} <- fetch_message(payload) do
+      serial = extract_serial(payload, source)
 
-    cond do
-      is_nil(topic) ->
-        {:error, :missing_topic}
-
-      not is_nil(raw_message) and not is_map(raw_message) ->
-        {:error, :invalid_message_envelope}
-
-      is_nil(raw_message) and not Map.has_key?(payload, "topic") ->
-        {:error, :missing_axis_envelope}
-
-      true ->
-        message_map = raw_message || %{}
-        source = map_or_empty(message_map["source"])
-        data_map = map_or_empty(message_map["data"])
-        serial = extract_serial(payload, source)
-        mac = extract_mac(payload, source, serial)
-        ip = extract_ip(payload, source)
-
-        {:ok,
-         %{
-           topic: topic,
-           site: site,
-           camera_id: camera_id || serial || "unknown",
-           serial: serial,
-           mac: mac,
-           ip: ip,
-           source: source,
-           data: data_map
-         }}
+      {:ok,
+       %{
+         topic: topic,
+         site: site,
+         camera_id: camera_id,
+         serial: serial,
+         mac: extract_mac(payload, source, serial),
+         ip: extract_ip(payload, source),
+         source: source,
+         data: data_map
+       }}
     end
   end
 
-  defp build_ocsf_row(normalized, payload, metadata, subject, raw_data) do
-    event_time = parse_axis_timestamp(payload["timestamp"], metadata[:received_at])
+  defp fetch_topic(payload) do
+    case normalize_string(payload["topic"]) do
+      nil -> {:error, :missing_topic}
+      topic -> {:ok, topic}
+    end
+  end
+
+  defp fetch_message(%{"message" => %{"source" => source, "data" => data}})
+       when is_map(source) and is_map(data),
+       do: {:ok, source, data}
+
+  defp fetch_message(_payload), do: {:error, :invalid_message_envelope}
+
+  defp build_ocsf_row(normalized, payload, event_time, subject, raw_data) do
     {severity_id, severity} = classify_severity(normalized.topic, normalized.data)
     event_id = deterministic_event_id(subject, normalized, event_time, raw_data)
     initial_uid = initial_device_uid(normalized)
@@ -269,44 +264,31 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   end
 
   # Parses `mqtt.events.axis.<site>.<camera_id>.<topic_segments...>`
-  defp parse_subject_context(subject) when is_binary(subject) do
-    case String.split(subject, ".") do
-      ["mqtt", "events", "axis", site, camera_id | rest] ->
-        topic =
-          case rest do
-            [] -> nil
-            parts -> Enum.join(parts, "/")
-          end
-
-        {normalize_string(site), normalize_string(camera_id), normalize_string(topic)}
-
-      _ ->
-        {nil, nil, nil}
+  defp parse_subject_context(subject) do
+    with ["mqtt", "events", "axis", site, camera_id, _topic | _rest] <- String.split(subject, "."),
+         site when is_binary(site) <- normalize_string(site),
+         camera_id when is_binary(camera_id) <- normalize_string(camera_id) do
+      {:ok, site, camera_id}
+    else
+      _ -> {:error, :invalid_subject}
     end
   end
 
-  defp parse_axis_timestamp(value, received_at) do
-    cond do
-      is_integer(value) and value > 0 ->
-        epoch_to_datetime(value)
-
-      is_float(value) and value > 0 ->
-        epoch_to_datetime(trunc(value))
-
-      is_binary(value) ->
-        parse_timestamp_string(String.trim(value), received_at)
-
-      match?(%DateTime{}, received_at) ->
-        received_at
-
-      true ->
-        DateTime.utc_now()
+  defp parse_axis_timestamp(value, metadata) do
+    case payload_timestamp(value) do
+      %DateTime{} = dt -> {:ok, dt}
+      nil -> publication_timestamp(metadata[:jetstream_ack])
     end
   end
 
-  defp parse_timestamp_string("", received_at), do: fallback_timestamp(received_at)
+  defp payload_timestamp(value) when is_integer(value) and value > 0, do: epoch_to_datetime(value)
 
-  defp parse_timestamp_string(str, _received_at) do
+  defp payload_timestamp(value) when is_float(value) and value > 0,
+    do: epoch_to_datetime(trunc(value))
+
+  defp payload_timestamp(value) when is_binary(value) do
+    str = String.trim(value)
+
     case Integer.parse(str) do
       {num, ""} when num > 0 ->
         epoch_to_datetime(num)
@@ -314,10 +296,17 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
       _ ->
         case DateTime.from_iso8601(str) do
           {:ok, dt, _offset} -> dt
-          _ -> FieldParser.parse_timestamp(str)
+          _ -> nil
         end
     end
   end
+
+  defp payload_timestamp(_value), do: nil
+
+  defp publication_timestamp(%{timestamp: ns}) when is_integer(ns) and ns > 0,
+    do: {:ok, DateTime.from_unix!(ns, :nanosecond)}
+
+  defp publication_timestamp(_ack), do: {:error, :missing_timestamp}
 
   # Values >= 10^12 are Unix milliseconds (AXIS OS standard); smaller values are Unix seconds.
   defp epoch_to_datetime(value) when value >= 1_000_000_000_000 do
@@ -327,9 +316,6 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   defp epoch_to_datetime(value) do
     DateTime.from_unix!(value, :second)
   end
-
-  defp fallback_timestamp(%DateTime{} = dt), do: dt
-  defp fallback_timestamp(_), do: DateTime.utc_now()
 
   defp classify_severity(topic, data) do
     lower_topic = String.downcase(topic)
@@ -354,13 +340,13 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   end
 
   defp event_active?(data) when is_map(data) and map_size(data) > 0 do
-    indicator =
-      Enum.find_value(
+    key =
+      Enum.find(
         ["active", "tampering", "state", "logical_state", "triggered", "alarm", "detected"],
-        &Map.get(data, &1)
+        &(not is_nil(Map.get(data, &1)))
       )
 
-    case indicator do
+    case key && Map.get(data, key) do
       nil -> true
       val when val in [false, 0, "0", "false", "False", "FALSE", "inactive", "clear"] -> false
       _ -> true
@@ -432,9 +418,6 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
       subject: subject
     )
   end
-
-  defp map_or_empty(value) when is_map(value), do: value
-  defp map_or_empty(_), do: %{}
 
   defp normalize_string(value) when is_binary(value) do
     case String.trim(value) do

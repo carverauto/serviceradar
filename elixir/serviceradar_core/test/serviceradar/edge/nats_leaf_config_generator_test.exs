@@ -197,28 +197,24 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
 
     test "omits mqtt block by default" do
       config = NatsLeafConfigGenerator.generate_config(@site, @leaf)
-      refute config =~ "mqtt {"
+      assert mqtt_block(config) == nil
     end
 
-    test "renders TLS MQTT listener on port 8883 with bounded max_payload when enabled" do
-      config =
-        NatsLeafConfigGenerator.generate_config(@site, @leaf, mqtt: %{enabled: true})
+    test "renders a TLS MQTT listener on 8883 that only admits mapped client certificates" do
+      config = NatsLeafConfigGenerator.generate_config(@site, @leaf, mqtt: %{enabled: true})
 
-      assert config =~ "max_payload: 65536"
-      assert config =~ "mqtt {"
-      assert config =~ "port: 8883"
-      assert config =~ ~s(cert_file: "/etc/nats/certs/nats-server.pem")
-      assert config =~ "verify: false"
-    end
+      assert %{
+               "port" => "8883",
+               "tls" => %{
+                 "cert_file" => ~s("/etc/nats/certs/nats-server.pem"),
+                 "key_file" => ~s("/etc/nats/certs/nats-server-key.pem"),
+                 "ca_file" => ~s("/etc/nats/certs/ca-chain.pem"),
+                 "verify" => "true",
+                 "verify_and_map" => "true"
+               }
+             } == mqtt_block(config)
 
-    test "renders mTLS verification when verify is true" do
-      config =
-        NatsLeafConfigGenerator.generate_config(@site, @leaf,
-          mqtt: %{enabled: true, verify: true}
-        )
-
-      assert config =~ "verify: true"
-      assert config =~ "verify_and_map: true"
+      refute Enum.any?(String.split(config, "\n"), &String.starts_with?(&1, "max_payload"))
     end
 
     test "refuses plaintext MQTT without explicit allow_insecure_plaintext" do
@@ -233,10 +229,40 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
           mqtt: %{enabled: true, port: 1883, tls: false, allow_insecure_plaintext: true}
         )
 
-      assert config =~ "port: 1883"
-      [_, after_mqtt] = String.split(config, "mqtt {", parts: 2)
-      [mqtt_section, _] = String.split(after_mqtt, "leafnodes {", parts: 2)
-      refute mqtt_section =~ "tls {"
+      assert %{"port" => "1883"} == mqtt_block(config)
+    end
+  end
+
+  # Reads the top-level `mqtt { ... }` block of a generated NATS config into a
+  # nested map of `key => value` strings, so assertions bind to that listener.
+  defp mqtt_block(config) do
+    lines =
+      config
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == "" or String.starts_with?(&1, "#")))
+
+    case Enum.drop_while(lines, &(&1 != "mqtt {")) do
+      ["mqtt {" | rest] ->
+        {block, _rest} = parse_block(rest, %{})
+        block
+
+      [] ->
+        nil
+    end
+  end
+
+  defp parse_block(["}" | rest], acc), do: {acc, rest}
+
+  defp parse_block([line | rest], acc) do
+    case Regex.run(~r/\A([a-z_]+)\s*\{\z/, line) do
+      [_, key] ->
+        {child, rest} = parse_block(rest, %{})
+        parse_block(rest, Map.put(acc, key, child))
+
+      nil ->
+        [key, value] = String.split(line, ":", parts: 2)
+        parse_block(rest, Map.put(acc, String.trim(key), String.trim(value)))
     end
   end
 end

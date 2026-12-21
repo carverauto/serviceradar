@@ -48,10 +48,19 @@ tests:
           content:
             name: SERVICERADAR_JS_MQTT_EVENTS_MAX_BYTES
 
-  - it: renders a TLS MQTT listener, port 8883, and explicit max_payload when enabled
+  - it: refuses MQTT without the NATS authorization callout that authenticates its clients
     template: templates/nats.yaml
     set:
       nats.mqtt.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: nats\.mqtt\.enabled=true requires nats\.certificateAuthorization\.enabled=true
+
+  - it: renders a TLS MQTT listener on port 8883 with password authentication when enabled
+    template: templates/nats.yaml
+    set:
+      nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
     asserts:
       - contains:
           path: spec.ports
@@ -68,9 +77,9 @@ tests:
         documentSelector:
           path: kind
           value: StatefulSet
-      - matchRegex:
+      - notMatchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: 'max_payload: 1048576'
+          pattern: '(?m)^\s*max_payload:'
         documentSelector:
           path: kind
           value: StatefulSet
@@ -91,6 +100,7 @@ tests:
     template: templates/nats.yaml
     set:
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
       nats.mqtt.tls.verify: true
     asserts:
       - matchRegex:
@@ -100,23 +110,21 @@ tests:
           path: kind
           value: StatefulSet
 
-  - it: supports optional client certificate verification on the MQTT listener
+  - it: rejects a non-boolean MQTT client certificate verification mode
     template: templates/nats.yaml
     set:
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
       nats.mqtt.tls.verify: optional
     asserts:
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'mqtt \{\s+port: 8883\s+tls \{[^}]*verify: "optional"'
-        documentSelector:
-          path: kind
-          value: StatefulSet
+      - failedTemplate:
+          errorPattern: nats\.mqtt\.tls\.verify
 
   - it: refuses plaintext MQTT when tls.enabled is false without explicit lab opt-in
     template: templates/nats.yaml
     set:
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
       nats.mqtt.tls.enabled: false
     asserts:
       - failedTemplate:
@@ -126,6 +134,7 @@ tests:
     template: templates/nats.yaml
     set:
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
       nats.mqtt.tls.enabled: false
       nats.mqtt.tls.allowInsecurePlaintext: true
       nats.mqtt.tls.verify: true
@@ -137,6 +146,7 @@ tests:
     template: templates/nats.yaml
     set:
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
       nats.mqtt.port: 1883
       nats.mqtt.tls.enabled: false
       nats.mqtt.tls.allowInsecurePlaintext: true
@@ -165,6 +175,7 @@ tests:
     template: templates/core.yaml
     set:
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
       nats.mqtt.maxPayload: 32768
       nats.mqtt.stream.maxBytes: 128Mi
       nats.mqtt.stream.replicas: 1
@@ -202,6 +213,7 @@ tests:
     template: templates/nats.yaml
     set:
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
       nats.mqtt.qos1.enabled: true
       nats.mqtt.qos1.maxBytes: 100Gi
     asserts:
@@ -213,6 +225,7 @@ tests:
     set:
       networkPolicy.enabled: true
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
       nats.mqtt.port: 8883
       nats.mqtt.networkPolicy.allowedCIDRs:
         - 192.0.2.0/24
@@ -249,6 +262,7 @@ tests:
     template: templates/cert-scripts-configmap.yaml
     set:
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: true
       nats.mqtt.tls.extraDnsNames:
         - mqtt.example.test
     asserts:

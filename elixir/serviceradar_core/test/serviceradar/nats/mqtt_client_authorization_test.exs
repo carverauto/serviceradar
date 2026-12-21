@@ -18,34 +18,19 @@ defmodule ServiceRadar.NATS.MqttClientAuthorizationTest do
 
   describe "MqttClientPermissions" do
     test "grants strict publish-only access to mqtt.events.<vendor>.<site>.> and denies all subscribes" do
-      assert {:ok, perms} = MqttClientPermissions.permissions("axis", "site-alpha")
-
-      assert perms.publish_allow == ["mqtt.events.axis.site-alpha.>"]
-      assert "$SYS.>" in perms.publish_deny
-      assert "events.>" in perms.publish_deny
-      assert perms.subscribe_allow == []
-      assert perms.subscribe_deny == [">"]
-      assert perms.allow_responses == false
-      assert perms.max_responses == 0
-      assert perms.max_payload == 65_536
-
       assert {:ok, callout} = MqttClientPermissions.callout_permissions("axis", "site-alpha")
       assert callout.publish == ["mqtt.events.axis.site-alpha.>"]
+      assert "$SYS.>" in callout.publish_deny
+      assert "events.>" in callout.publish_deny
       assert callout.subscribe == []
       assert callout.subscribe_deny == [">"]
       assert callout.payload == 65_536
       assert callout.subs == 0
-    end
 
-    test "supports optional per-camera device scoping" do
-      assert {:ok, callout} =
+      assert {:ok, %{payload: 32_768}} =
                MqttClientPermissions.callout_permissions("axis", "site-alpha",
-                 device_id: "cam-001",
                  max_payload: 32_768
                )
-
-      assert callout.publish == ["mqtt.events.axis.site-alpha.cam-001.>"]
-      assert callout.payload == 32_768
     end
 
     test "enforces cross-site isolation and blocks internal platform subjects" do
@@ -59,7 +44,7 @@ defmodule ServiceRadar.NATS.MqttClientAuthorizationTest do
       refute Config.nats_filter_covers?(allowed, "$SYS.REQ.USER.AUTH")
     end
 
-    test "rejects empty, wildcard, and delimiter-bearing vendor, site, or device segments" do
+    test "rejects empty, wildcard, and delimiter-bearing vendor or site segments" do
       bad_tokens = [
         nil,
         "",
@@ -76,18 +61,17 @@ defmodule ServiceRadar.NATS.MqttClientAuthorizationTest do
       ]
 
       for bad <- bad_tokens do
-        assert {:error, :invalid_vendor} = MqttClientPermissions.permissions(bad, "site-alpha")
-        assert {:error, :invalid_site} = MqttClientPermissions.permissions("axis", bad)
+        assert {:error, :invalid_vendor} =
+                 MqttClientPermissions.callout_permissions(bad, "site-alpha")
 
-        assert {:error, :invalid_device_id} =
-                 MqttClientPermissions.permissions("axis", "site-alpha", device_id: bad)
+        assert {:error, :invalid_site} = MqttClientPermissions.callout_permissions("axis", bad)
       end
 
       assert {:error, :invalid_max_payload} =
-               MqttClientPermissions.permissions("axis", "site-alpha", max_payload: 0)
+               MqttClientPermissions.callout_permissions("axis", "site-alpha", max_payload: 0)
 
       assert {:error, :invalid_max_payload} =
-               MqttClientPermissions.permissions("axis", "site-alpha", max_payload: -1)
+               MqttClientPermissions.callout_permissions("axis", "site-alpha", max_payload: -1)
     end
   end
 
@@ -163,6 +147,8 @@ defmodule ServiceRadar.NATS.MqttClientAuthorizationTest do
         {:ok,
          [
            %{
+             provider: "nats-mqtt",
+             credential_kind: :username_password,
              username: "cam-site-alpha",
              rotation_state: :active,
              metadata: %{"vendor" => "axis", "site" => "site-alpha"},
@@ -212,6 +198,8 @@ defmodule ServiceRadar.NATS.MqttClientAuthorizationTest do
         {:ok,
          [
            %{
+             provider: "nats-mqtt",
+             credential_kind: :username_password,
              username: "cam-site-alpha",
              rotation_state: :active,
              metadata: %{"vendor" => "axis", "site" => "site-alpha"},
@@ -227,6 +215,8 @@ defmodule ServiceRadar.NATS.MqttClientAuthorizationTest do
         {:ok,
          [
            %{
+             provider: "nats-mqtt",
+             credential_kind: :username_password,
              username: "cam-site-alpha",
              rotation_state: :disabled,
              metadata: %{"vendor" => "axis", "site" => "site-alpha"},
@@ -245,6 +235,8 @@ defmodule ServiceRadar.NATS.MqttClientAuthorizationTest do
         {:ok,
          [
            %{
+             provider: "nats-mqtt",
+             credential_kind: :username_password,
              username: "cam-site-alpha",
              rotation_state: :active,
              metadata: %{"vendor" => "axis", "site" => ">"},
@@ -260,6 +252,38 @@ defmodule ServiceRadar.NATS.MqttClientAuthorizationTest do
                )
     end
 
+    test "never admits a camera management credential as a broker publishing credential" do
+      request = %{
+        auth_method: :mqtt_credentials,
+        mqtt_client_id: "axis-cam-003",
+        username: "cam-site-alpha",
+        password: "correct-password",
+        tls_version: "1.3"
+      }
+
+      for {provider, kind} <- [
+            {"axis-camera", :username_password},
+            {"nats-mqtt", :api_token}
+          ] do
+        loader = fn _user ->
+          {:ok,
+           [
+             %{
+               provider: provider,
+               credential_kind: kind,
+               username: "cam-site-alpha",
+               rotation_state: :active,
+               metadata: %{"vendor" => "axis", "site" => "site-alpha"},
+               secret_payload: %{"password" => "correct-password"}
+             }
+           ]}
+        end
+
+        assert {:deny, "mqtt credentials rejected"} =
+                 MqttClientAuthenticator.authorize(request, credential_loader: loader)
+      end
+    end
+
     test "refuses plaintext MQTT credentials by default and admits only with explicit lab override" do
       plaintext_request = %{
         auth_method: :mqtt_credentials,
@@ -273,6 +297,8 @@ defmodule ServiceRadar.NATS.MqttClientAuthorizationTest do
         {:ok,
          [
            %{
+             provider: "nats-mqtt",
+             credential_kind: :username_password,
              username: "cam-lab",
              rotation_state: :active,
              metadata: %{"vendor" => "axis", "site" => "lab-01"},

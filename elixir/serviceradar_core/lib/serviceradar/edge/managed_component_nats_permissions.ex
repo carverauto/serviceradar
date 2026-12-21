@@ -7,12 +7,8 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
   def for_component(%{component_type: "mqtt-camera"} = component) do
     metadata = Map.get(component, :metadata) || %{}
-    vendor = component_attr(component, metadata, :vendor)
-    site = component_attr(component, metadata, :site)
-    device_id = component_attr(component, metadata, :device_id)
-    opts = if is_binary(device_id) and device_id != "", do: [device_id: device_id], else: []
 
-    case MqttClientPermissions.callout_permissions(vendor, site, opts) do
+    case MqttClientPermissions.callout_permissions(metadata["vendor"], metadata["site"]) do
       {:ok, permissions} -> permissions
       {:error, _reason} -> nil
     end
@@ -89,16 +85,5 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
         permissions != nil,
         into: %{},
         do: {certificate.fingerprint, permissions}
-  end
-
-  defp component_attr(component, metadata, key) when is_atom(key) do
-    str_key = Atom.to_string(key)
-    mqtt_str_key = "mqtt_" <> str_key
-
-    Map.get(component, key) ||
-      Map.get(component, str_key) ||
-      Map.get(metadata, mqtt_str_key) ||
-      Map.get(metadata, str_key) ||
-      Map.get(metadata, key)
   end
 end

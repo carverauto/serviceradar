@@ -214,7 +214,8 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
   Attribute MQTT-ingested OCSF event rows to canonical `sr:` device UIDs by
   matching hardware serial, normalized MAC address, integration ID, or IP
   address in batch (strongest identifier wins: `hardware_serial` > `mac` >
-  `integration_id` > `ip`).
+  `integration_id` > `ip`). An identifier shared by more than one active device
+  (for example, the same IP in two partitions) is ambiguous and never resolves.
 
   Rows that already carry a canonical `sr:` `device.uid` pass through untouched.
   Unresolved rows keep their existing `device.uid` and never fall back to an
@@ -640,8 +641,8 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
       []
       |> maybe_append_identity(:hardware_serial, serial && String.upcase(serial))
       |> maybe_append_identity(:mac, mac)
-      |> maybe_append_identity(:integration_id, serial && "axis:" <> serial)
-      |> maybe_append_identity(:integration_id, camera_id && "axis:" <> camera_id)
+      |> maybe_append_identity(:integration_id, serial && "axis:camera:" <> serial)
+      |> maybe_append_identity(:integration_id, camera_id && "axis:camera:" <> camera_id)
       |> maybe_append_identity(:ip, ip)
       |> Enum.uniq()
     end
@@ -718,11 +719,13 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttribution do
           |> Enum.uniq()
           |> active_device_uids(actor)
 
-        Enum.reduce(identifiers, inner_acc, fn identifier, map_acc ->
-          if MapSet.member?(active, identifier.device_id) do
-            Map.put_new(map_acc, {id_type, identifier.identifier_value}, identifier.device_id)
-          else
-            map_acc
+        identifiers
+        |> Enum.filter(&MapSet.member?(active, &1.device_id))
+        |> Enum.group_by(& &1.identifier_value, & &1.device_id)
+        |> Enum.reduce(inner_acc, fn {value, device_ids}, map_acc ->
+          case Enum.uniq(device_ids) do
+            [device_id] -> Map.put(map_acc, {id_type, value}, device_id)
+            _ambiguous -> map_acc
           end
         end)
       end)

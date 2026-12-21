@@ -344,7 +344,8 @@ nats:
     requireHybridKex: true
     tls:
       extraDnsNames: []
-  # Native NATS MQTT 3.1.1 listener (opt-in; requires JetStream).
+  # Native NATS MQTT 3.1.1 listener (opt-in; requires JetStream and
+  # nats.certificateAuthorization.enabled, whose callout authenticates clients).
   # Cameras and edge devices publish JSON events over TLS (default port 8883)
   # onto mqtt/events/<vendor>/<site>/<device>/<topic> -> NATS subject
   # mqtt.events.<vendor>.<site>.<device>.<topic>.
@@ -360,9 +361,8 @@ nats:
       # Explicit lab-only opt-in required when tls.enabled is false.
       allowInsecurePlaintext: false
       # Client certificate policy on the MQTT listener:
-      #   false      - username/password over TLS backed by CNPG credentials (default)
-      #   "optional" - allow both username/password and verified mTLS client certs
-      #   true       - require verified mTLS client certificates (high-assurance mode)
+      #   false - username/password over TLS backed by CNPG credentials (default)
+      #   true  - require verified mTLS client certificates (high-assurance mode)
       verify: false
       # Optional certificate path overrides inside the NATS pod (defaults to the
       # runtime NATS certificate under /etc/serviceradar/certs).
