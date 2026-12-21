@@ -100,6 +100,18 @@ defmodule ServiceRadar.Repo.Migrations.AddDeviceGroupMemberships do
     WHERE d.uid = m.device_uid
     """)
 
+    execute("""
+    UPDATE #{@prefix}.device_groups g
+    SET device_count = c.device_count
+    FROM (
+      SELECT group_id, count(*) AS device_count
+      FROM #{@prefix}.ocsf_devices
+      WHERE group_id IS NOT NULL
+      GROUP BY group_id
+    ) c
+    WHERE g.id = c.group_id
+    """)
+
     drop table(:device_group_memberships, prefix: @prefix)
   end
 end
