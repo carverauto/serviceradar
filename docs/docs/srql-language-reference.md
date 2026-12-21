@@ -268,9 +268,27 @@ An offline host must have no assigned guests. If the guest lacks a device UID,
 SRQL returns `unresolved` with `reason: no_match` and retains the verified
 `collection_target`.
 
-Host membership and guest inventory observations must be at most five minutes
-old. `identity_observed_at` can be older because it reports the earliest of
-those observations and the last-seen times of the collector and guest devices.
+For resolved rows, the JSON API and MCP `execute_srql` report the earliest
+UTC timestamp used for the match in `resource_context.identity_observed_at`.
+The optional `resource_context.identity_observations` object shows the inputs.
+A direct match includes only `subject_last_seen_at`, the device's last contact.
+For a guest, that field records the guest device's last contact and the
+object also includes the following times.
+
+- `collection_target_last_seen_at` records the collector device's last contact.
+- `host_inventory_at` records the standalone host observation or the earliest
+  observation across the original host lookup and all verified cluster members,
+  even if the member list has a newer observation for the original host.
+- `guest_inventory_at` records the guest inventory observation even when
+  runtime is unknown.
+
+Host and guest inventory observations must be at most five minutes old.
+Older device contact times can make the summary older. Contact times are
+independent of `subject.observed_at`, which dates the availability change.
+
+Rows without a resolved subject omit the breakdown. Older servers also
+omit it on resolved rows. Treat missing times as unknown. Do not infer
+them from the summary or availability.
 
 `subject.available` comes only from the guest device. When inventory reports
 a known state, `subject.runtime` and `subject.runtime_observed_at` describe it
