@@ -173,7 +173,9 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
             "1" => %{"field" => "message", "op" => "equals", "value" => "full"}
           },
           %{"0" => %{"field" => "message", "op" => "contains", "value" => "api_gateway"}},
-          %{"0" => %{"field" => "message", "op" => "not_contains", "value" => "api_gateway"}}
+          %{"0" => %{"field" => "message", "op" => "not_contains", "value" => "api_gateway"}},
+          %{"0" => %{"field" => "message", "op" => "contains", "value" => " err "}},
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => "   "}}
         ] do
       rejected = change.(socket, filters, "resource").assigns.srql
       assert rejected.draft == projected.draft
@@ -193,6 +195,10 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     pattern = Jason.decode!(json)["read_model"]["source"]
     assert pattern["sql"] =~ ~r/ilike/i
     assert Jason.encode!(pattern["params"]) =~ "%api_gateway%"
+
+    spaced = change.(socket, %{"0" => %{"field" => "message", "op" => "contains", "value" => "disk full"}}, "resource")
+    assert {:ok, spaced_json} = Native.translate(spaced.assigns.srql.draft, nil, nil, nil, "legacy")
+    assert Jason.encode!(Jason.decode!(spaced_json)["read_model"]["source"]["params"]) =~ "%disk full%"
 
     literal = change.(socket, %{"0" => %{"field" => "message", "op" => "equals", "value" => "api_gateway"}}, "resource")
     assert literal.assigns.srql.draft =~ "context:resource"
