@@ -10,18 +10,43 @@ agent gateway. The certificate and private key are encrypted in CNPG and are
 materialized only in the running add-on. The base agent bundle never contains
 these values or a NATS `.creds` file.
 
+## Running the lifecycle commands
+
+Issuing, activating, and revoking a direct-leaf identity are calls to
+`ServiceRadar.Edge.DirectLeafAccessProvisioner` in the running core release.
+Run them with the release's `rpc` command in the core container. The commands
+below are for Kubernetes. With Docker Compose, replace
+`kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx --` with
+`docker compose exec core-elx`.
+
+Each command prints the assignment ID, direct-access status, generation,
+expiry, and last error, or the error tuple if the call fails. It never prints
+certificate or key material. A printed map does not by itself mean the call
+succeeded: check the fields as described in each step, and stop on an error
+tuple.
+
 ## Lifecycle
 
 1. Select the EdgeSite in the add-on assignment and save the direct JetStream
    configuration. The assignment remains `pending`.
 2. Issue the assignment identity:
 
-   ```text
-   mix serviceradar.edge.direct_leaf issue --assignment-id <assignment-uuid>
+   ```bash
+   kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx -- \
+     /app/bin/serviceradar_core_elx rpc '
+     ServiceRadar.Edge.DirectLeafAccessProvisioner.issue("<assignment-uuid>")
+     |> case do
+       {:ok, a} -> Map.take(a, [:id, :direct_access_status, :direct_access_generation, :direct_access_expires_at, :direct_access_error])
+       error -> error
+     end
+     |> IO.inspect()'
    ```
 
-   The command prints status and generation metadata only; it never prints
-   certificate or key material.
+   Issuance succeeded only if `direct_access_expires_at` is populated and
+   `direct_access_error` is `"leaf_authorization_pending"`. If the expiry is
+   `nil` or the error shows any other reason, no identity was issued: stop and
+   fix the reported cause before continuing. The certificate is valid for 30
+   days. Note the printed `direct_access_generation`; step 5 needs it.
 
 3. Download a fresh bundle from the EdgeSite admin page. The generated
    `nats-leaf.conf` contains the assignment certificate identity and its exact
@@ -31,29 +56,52 @@ these values or a NATS `.creds` file.
    `serviceradar-nats` service. Verify the service is healthy before continuing.
 5. Mark the exact issued generation ready:
 
-   ```text
-   mix serviceradar.edge.direct_leaf mark-ready \
-     --assignment-id <assignment-uuid> --generation <generation>
+   ```bash
+   kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx -- \
+     /app/bin/serviceradar_core_elx rpc '
+     ServiceRadar.Edge.DirectLeafAccessProvisioner.mark_ready("<assignment-uuid>", <generation>)
+     |> case do
+       {:ok, a} -> Map.take(a, [:id, :direct_access_status, :direct_access_generation, :direct_access_expires_at, :direct_access_error])
+       error -> error
+     end
+     |> IO.inspect()'
    ```
 
    Only a matching `pending` generation with all encrypted identity fields can
-   transition to `ready`. The next agent configuration poll can then receive
+   transition to `ready`. Confirm that `direct_access_status` is `:ready` and
+   `direct_access_error` is `nil`. The next agent configuration poll can then receive
    the add-on-scoped mTLS material.
 
 ## Rotation and revocation
 
-Issuing again advances the generation, revokes the predecessor through the
-gateway, and returns the new assignment to `pending`. Regenerate and reinstall
-the leaf bundle before marking the new generation ready.
+To rotate the identity, repeat steps 2 through 5. Use the generation returned
+by the new issuance and reinstall the updated leaf bundle before marking it
+ready. Even a failed reissue can clear the old identity and trigger a
+revocation request.
 
-To disable direct access, switch the assignment back to gateway relay or run:
+To disable direct access, switch the assignment back to gateway relay or
+revoke the identity:
 
-```text
-mix serviceradar.edge.direct_leaf revoke --assignment-id <assignment-uuid> --reason "direct output disabled"
+```bash
+kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx -- \
+  /app/bin/serviceradar_core_elx rpc '
+  ServiceRadar.Edge.DirectLeafAccessProvisioner.revoke("<assignment-uuid>", reason: "direct output disabled")
+  |> case do
+    {:ok, a} -> Map.take(a, [:id, :direct_access_status, :direct_access_generation, :direct_access_expires_at, :direct_access_error])
+    error -> error
+  end
+  |> IO.inspect()'
 ```
 
-After revocation, regenerate and reinstall the EdgeSite bundle so the old
-certificate-CN authorization is removed from the leaf as well.
+For this command, confirm that `direct_access_status` is `:revoked` and
+`direct_access_expires_at` is `nil`. The `direct_access_error` field records
+the supplied reason, `"direct output disabled"`. Gateway revocation is
+best effort. Check the core logs for revocation warnings after rotation or
+revocation. After disabling direct access, regenerate and reinstall the
+EdgeSite bundle to remove the old certificate-CN authorization from the leaf.
 
 The leaf's upstream account credentials remain a leaf-to-platform concern;
 they are not delivered to the base agent or to the OTLP add-on.
+
+From a source checkout, `mix serviceradar.edge.direct_leaf` wraps the same
+three calls for development use.
