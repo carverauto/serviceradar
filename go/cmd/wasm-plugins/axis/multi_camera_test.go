@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
 )
@@ -19,6 +20,11 @@ type fleetMockCamera struct {
 	model    string
 	fullName string
 	failAuth bool
+	// identityDown fails the device identity endpoints while the stream
+	// profile endpoint still answers.
+	identityDown bool
+	// stalled never answers; each request waits out its own timeout.
+	stalled bool
 }
 
 type fleetMockHandler struct {
@@ -27,7 +33,7 @@ type fleetMockHandler struct {
 	requests map[string][]string
 }
 
-func (f *fleetMockHandler) handle(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+func (f *fleetMockHandler) handle(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
 	parsed, err := url.Parse(req.URL)
 	if err != nil {
 		return nil, err
@@ -48,6 +54,13 @@ func (f *fleetMockHandler) handle(_ context.Context, req sdk.HTTPRequest) (*sdk.
 	}
 	if cam.failAuth {
 		return &sdk.HTTPResponse{Status: http.StatusUnauthorized}, nil
+	}
+	if cam.stalled {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if cam.identityDown && parsed.Path != axisStreamProfilePath {
+		return &sdk.HTTPResponse{Status: http.StatusInternalServerError}, nil
 	}
 
 	switch {
@@ -168,9 +181,6 @@ func TestAxisMultiCameraInventoryPollsAllTargetsInOneAssignment(t *testing.T) {
 	if len(details.CameraDescriptors) != 3 {
 		t.Fatalf("camera_descriptors = %d, want 3", len(details.CameraDescriptors))
 	}
-	if len(details.Cameras) != 3 {
-		t.Fatalf("cameras = %d, want 3", len(details.Cameras))
-	}
 	if len(details.Streams) != 3 {
 		t.Fatalf("streams = %d, want 3", len(details.Streams))
 	}
@@ -227,9 +237,6 @@ func TestAxisMultiCameraPartialFailureStillPublishesHealthyCameras(t *testing.T)
 	_ = json.Unmarshal([]byte(result.Details), &details)
 	if len(details.CameraDescriptors) != 1 || details.CameraDescriptors[0].CameraID != "02005E100011" {
 		t.Fatalf("expected only healthy camera descriptor, got %+v", details.CameraDescriptors)
-	}
-	if details.Cameras[0].Status != string(sdk.StatusOK) || details.Cameras[1].Status != string(sdk.StatusCritical) {
-		t.Fatalf("unexpected per-camera statuses: %+v", details.Cameras)
 	}
 }
 
@@ -353,5 +360,152 @@ func TestAxisMultiCameraSourceResolutionUnknownCameraIsNotFound(t *testing.T) {
 	_ = json.Unmarshal(capture.ResultJSON, &resolution)
 	if resolution.FailureClass != sdk.CameraSourceFailureNotFound {
 		t.Fatalf("failure_class = %q, want %q", resolution.FailureClass, sdk.CameraSourceFailureNotFound)
+	}
+	if len(fleet.requests) != 0 {
+		t.Fatalf("cameras with known MACs must not be probed, got %v", fleet.requests)
+	}
+}
+
+func runFleetCheck(t *testing.T, fleet *fleetMockHandler, env map[string]any) (sdk.LocalHostCapture, string, string, ResultDetails) {
+	t.Helper()
+	rawCfg, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  rawCfg,
+		HTTPHandler: fleet.handle,
+	}, func() error {
+		run_check()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunLocalHost: %v", err)
+	}
+	var result struct {
+		Status  string `json:"status"`
+		Summary string `json:"summary"`
+		Details string `json:"details"`
+	}
+	if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	var details ResultDetails
+	if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+		t.Fatalf("decode details: %v", err)
+	}
+	return capture, result.Status, result.Summary, details
+}
+
+func TestAxisMultiCameraCriticalCameraPublishesNoDescriptorOrStreams(t *testing.T) {
+	fleet := &fleetMockHandler{
+		cameras: map[string]fleetMockCamera{
+			"192.0.2.11": {serial: "02005E100011", mac: "02:00:5E:10:00:11", model: "P3999-TEST", fullName: "AXIS P3999-TEST Dome"},
+			"192.0.2.12": {identityDown: true},
+		},
+	}
+
+	_, status, summary, details := runFleetCheck(t, fleet, multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-11", "ip": "192.0.2.11"},
+		{"uid": "sr:cam-12", "ip": "192.0.2.12"},
+	}, false))
+
+	if status != string(sdk.StatusWarning) {
+		t.Fatalf("status = %q, want WARNING", status)
+	}
+	if summary != "AXIS fleet: 1/2 cameras ok, 1 streams" {
+		t.Fatalf("summary = %q", summary)
+	}
+	if len(details.CameraDescriptors) != 1 || details.CameraDescriptors[0].CameraID != "02005E100011" {
+		t.Fatalf("camera without identity must not publish a host-derived descriptor, got %+v", details.CameraDescriptors)
+	}
+	if len(details.Streams) != 1 {
+		t.Fatalf("streams = %d, want only the healthy camera's stream", len(details.Streams))
+	}
+}
+
+func TestAxisMultiCameraStalledCameraDoesNotConsumeTheRun(t *testing.T) {
+	fleet := &fleetMockHandler{
+		cameras: map[string]fleetMockCamera{
+			"192.0.2.11": {stalled: true},
+			"192.0.2.12": {serial: "02005E100012", mac: "02:00:5E:10:00:12", model: "Q1999-TEST", fullName: "AXIS Q1999-TEST Thermal"},
+		},
+	}
+
+	start := time.Now()
+	_, status, summary, details := runFleetCheck(t, fleet, multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-11", "ip": "192.0.2.11"},
+		{"uid": "sr:cam-12", "ip": "192.0.2.12"},
+	}, false))
+	elapsed := time.Since(start)
+
+	if elapsed >= axisFleetRunBudget {
+		t.Fatalf("fleet run took %s, want under the %s run budget", elapsed, axisFleetRunBudget)
+	}
+	if status != string(sdk.StatusWarning) {
+		t.Fatalf("status = %q, want WARNING (summary=%q)", status, summary)
+	}
+	if len(details.CameraDescriptors) != 1 || details.CameraDescriptors[0].CameraID != "02005E100012" {
+		t.Fatalf("healthy camera after a stalled one must still publish, got %+v", details.CameraDescriptors)
+	}
+}
+
+func TestAxisMultiCameraEventTelemetryCarriesCameraHost(t *testing.T) {
+	originalDial := axisEventWebSocketConnect
+	defer func() { axisEventWebSocketConnect = originalDial }()
+	axisEventWebSocketConnect = func(string, map[string]string, time.Duration, bool) (axisEventWebSocket, error) {
+		return &scriptedAxisWebSocket{
+			responses: [][]byte{
+				[]byte(`{"apiVersion":"1.0","method":"events:configure","data":{}}`),
+				[]byte(`{"apiVersion":"1.0","method":"events:notify","params":{"notification":{"topic":"tns1:VideoSource/Motion","timestamp":1767225600000}}}`),
+			},
+		}, nil
+	}
+
+	fleet := &fleetMockHandler{
+		cameras: map[string]fleetMockCamera{
+			"192.0.2.11": {serial: "02005E100011", mac: "02:00:5E:10:00:11", model: "P3999-TEST", fullName: "AXIS P3999-TEST Dome"},
+			"192.0.2.12": {serial: "02005E100012", mac: "02:00:5E:10:00:12", model: "Q1999-TEST", fullName: "AXIS Q1999-TEST Thermal"},
+		},
+	}
+	env := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-11", "ip": "192.0.2.11"},
+		{"uid": "sr:cam-12", "ip": "192.0.2.12"},
+	}, false)
+	env["template"].(map[string]any)["collect_events"] = true
+
+	capture, _, _, _ := runFleetCheck(t, fleet, env)
+
+	var eventHosts []string
+	for _, raw := range capture.TelemetryJSON {
+		var batch struct {
+			Source  sdk.TelemetrySource `json:"source"`
+			Records []struct {
+				PayloadKind string          `json:"payload_kind"`
+				Payload     json.RawMessage `json:"payload"`
+			} `json:"records"`
+		}
+		if err := json.Unmarshal(raw, &batch); err != nil {
+			t.Fatalf("decode telemetry batch: %v", err)
+		}
+		for _, record := range batch.Records {
+			if record.PayloadKind != sdk.SignalSchemaPayloadKindOCSFEvent {
+				continue
+			}
+			var event struct {
+				Unmapped map[string]any `json:"unmapped"`
+			}
+			if err := json.Unmarshal(record.Payload, &event); err != nil {
+				t.Fatalf("decode event payload: %v", err)
+			}
+			host, _ := event.Unmapped["camera_host"].(string)
+			if host != batch.Source.SourceInstance {
+				t.Fatalf("event camera_host = %q in batch for %q", host, batch.Source.SourceInstance)
+			}
+			eventHosts = append(eventHosts, host)
+		}
+	}
+	if strings.Join(eventHosts, ",") != "192.0.2.11,192.0.2.12" {
+		t.Fatalf("event camera_host tags = %v, want one event per camera", eventHosts)
 	}
 }

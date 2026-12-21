@@ -72,20 +72,8 @@ type CameraStreamProfile struct {
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
 }
 
-type CameraResultSummary struct {
-	CameraHost      string `json:"camera_host"`
-	DeviceUID       string `json:"device_uid,omitempty"`
-	Model           string `json:"model,omitempty"`
-	Serial          string `json:"serial,omitempty"`
-	Status          string `json:"status"`
-	StreamCount     int    `json:"stream_count"`
-	EventCount      int    `json:"event_count,omitempty"`
-	CollectionError string `json:"collection_error,omitempty"`
-}
-
 type ResultDetails struct {
 	CameraHost        string                 `json:"camera_host,omitempty"`
-	Cameras           []CameraResultSummary  `json:"cameras,omitempty"`
 	DeviceInfo        map[string]string      `json:"device_info,omitempty"`
 	DiscoveredAPIs    map[string]any         `json:"discovered_apis,omitempty"`
 	Streams           []StreamInfo           `json:"streams,omitempty"`
@@ -147,10 +135,10 @@ func run_check() {
 		_ = json.Unmarshal([]byte(`{"host":"x"}`), &initCfg)
 
 		cfg := defaultConfig()
-		var targets []axisTarget
+		var batch axisTargetBatch
 		err := rawErr
 		if err == nil {
-			cfg, targets, err = decodeTargets(raw)
+			cfg, batch, err = decodeTargets(raw)
 		}
 		if err != nil {
 			sdk.Log.Warn("failed to load config: " + err.Error())
@@ -163,16 +151,15 @@ func run_check() {
 			sdk.Log.Warn("unreadable " + sdk.CameraStreamAddressesConfigKey + "; omitting stream addresses")
 		}
 
-		if len(targets) == 0 {
+		if len(batch.Targets) == 0 {
 			return sdk.Unknown("configuration error: host is required"), nil
 		}
 
 		ctx := context.Background()
-		if len(targets) == 1 {
-			cfg.Host = targets[0].Host
+		if len(batch.Targets) == 1 {
 			return runSingleCameraCheck(ctx, cfg, omitAddresses)
 		}
-		return runMultiCameraCheck(ctx, cfg, targets, omitAddresses)
+		return runMultiCameraCheck(ctx, cfg, batch.Targets, omitAddresses)
 	})
 }
 
@@ -198,7 +185,6 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 			"collect_events":     cfg.CollectEvents,
 			"auth_configured":    client.HasCredentials(),
 			"collection_timeout": client.Timeout().String(),
-			"camera_scheme":      scheme,
 		},
 	}
 	resultEvents := make([]sdk.OCSFEvent, 0, 4)
@@ -227,7 +213,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 		details.Endpoints = append(details.Endpoints, streamRes...)
 		details.Streams = streams
 	}
-	if cfg.CollectEvents {
+	if cfg.CollectEvents && ctx.Err() == nil {
 		wsPath := axisEventsWSPath(cfg.EventSources)
 		authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
 		events, eventRes :=
@@ -295,6 +281,62 @@ func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (
 	return result, nil
 }
 
+// axisFleetRunBudget bounds one multi-camera run. The plugin cannot read the
+// assignment deadline, so the budget fits inside the agent's default 10s run
+// timeout and leaves time to submit what was collected.
+const axisFleetRunBudget = 8 * time.Second
+
+const axisFleetBudgetExhausted = "fleet run budget exhausted before this camera was polled"
+
+type axisFleetBudget struct {
+	deadline time.Time
+}
+
+func newAxisFleetBudget() axisFleetBudget {
+	return axisFleetBudget{deadline: time.Now().Add(axisFleetRunBudget)}
+}
+
+// cameraWindow gives the next camera an equal share of the remaining budget
+// across the cameras still to contact and caps its request timeout to that
+// share, so one unreachable camera cannot consume the whole run. ok is false
+// once the budget is spent.
+func (b axisFleetBudget) cameraWindow(parent context.Context, cfg Config, camerasLeft int) (context.Context, Config, bool) {
+	left := time.Until(b.deadline)
+	if left <= 0 || camerasLeft <= 0 {
+		return nil, cfg, false
+	}
+	share := left / time.Duration(camerasLeft)
+	if timeout := cfg.ParsedTimeout(10 * time.Second); timeout < share {
+		share = timeout
+	}
+	share = share.Truncate(time.Millisecond)
+	if share <= 0 {
+		return nil, cfg, false
+	}
+	cfg.TimeoutMS = 0
+	cfg.Timeout = share.String()
+	return axisDeadlineContext{Context: parent, deadline: time.Now().Add(share)}, cfg, true
+}
+
+// axisDeadlineContext reports its deadline through Err without the timer
+// goroutine context.WithDeadline starts, which TinyGo's wasm target cannot
+// schedule. Every request checks Err before it is sent.
+type axisDeadlineContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c axisDeadlineContext) Deadline() (time.Time, bool) {
+	return c.deadline, true
+}
+
+func (c axisDeadlineContext) Err() error {
+	if !time.Now().Before(c.deadline) {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
 func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarget, omitAddresses bool) (*sdk.Result, error) {
 	scheme, err := baseCfg.NormalizedScheme()
 	if err != nil {
@@ -302,7 +344,6 @@ func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarg
 	}
 
 	fleetDetails := ResultDetails{
-		Cameras:           make([]CameraResultSummary, 0, len(targets)),
 		Streams:           make([]StreamInfo, 0, len(targets)),
 		CameraDescriptors: make([]CameraDescriptor, 0, len(targets)),
 		StreamAuthMode: normalizeStreamAuthMode(
@@ -320,26 +361,27 @@ func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarg
 		},
 	}
 
-	var okCount, warnCount, critCount, totalEvents int
+	var okCount, warnCount int
 	var firstErr string
+	noteFailure := func(host, msg string) {
+		if firstErr == "" && msg != "" {
+			firstErr = host + ": " + msg
+		}
+	}
+	budget := newAxisFleetBudget()
 
-	for _, target := range targets {
+	for i, target := range targets {
 		targetCfg := baseCfg
 		targetCfg.Host = target.Host
 
-		camDetails, camEvents, camMetrics, camStatus, camErr := collectSingleCamera(ctx, targetCfg)
+		camCtx, camCfg, ok := budget.cameraWindow(ctx, targetCfg, len(targets)-i)
+		if !ok {
+			noteFailure(target.Host, axisFleetBudgetExhausted)
+			continue
+		}
+		camDetails, camEvents, camMetrics, camStatus, camErr := collectSingleCamera(camCtx, camCfg)
 		if camErr != nil {
-			critCount++
-			errMsg := camErr.Error()
-			if firstErr == "" {
-				firstErr = target.Host + ": " + errMsg
-			}
-			fleetDetails.Cameras = append(fleetDetails.Cameras, CameraResultSummary{
-				CameraHost:      target.Host,
-				DeviceUID:       target.UID,
-				Status:          string(sdk.StatusCritical),
-				CollectionError: errMsg,
-			})
+			noteFailure(target.Host, camErr.Error())
 			continue
 		}
 
@@ -349,49 +391,17 @@ func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarg
 		case sdk.StatusWarning:
 			warnCount++
 		default:
-			critCount++
-			if firstErr == "" && camDetails.CollectionError != "" {
-				firstErr = target.Host + ": " + camDetails.CollectionError
-			}
+			noteFailure(target.Host, camDetails.CollectionError)
 		}
 
-		totalEvents += len(camEvents)
-		if len(camDetails.CameraDescriptors) > 0 && (len(camDetails.DeviceInfo) > 0 || len(camDetails.Streams) > 0) {
+		if camStatus == sdk.StatusOK || camStatus == sdk.StatusWarning {
 			fleetDetails.CameraDescriptors = append(fleetDetails.CameraDescriptors, camDetails.CameraDescriptors...)
-		}
-		if len(camDetails.Streams) > 0 {
 			fleetDetails.Streams = append(fleetDetails.Streams, camDetails.Streams...)
 		}
-
-		camSummary := CameraResultSummary{
-			CameraHost:      target.Host,
-			DeviceUID:       firstNonEmpty(camDetails.DeviceInfo, "S.Nbr", "SerialNumber", "Serial"),
-			Model:           firstNonEmpty(camDetails.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName"),
-			Serial:          firstNonEmpty(camDetails.DeviceInfo, "S.Nbr", "SerialNumber", "Serial"),
-			Status:          string(camStatus),
-			StreamCount:     len(camDetails.Streams),
-			EventCount:      len(camEvents),
-			CollectionError: camDetails.CollectionError,
-		}
-		if camSummary.DeviceUID == "" {
-			camSummary.DeviceUID = target.UID
-		}
-		fleetDetails.Cameras = append(fleetDetails.Cameras, camSummary)
 
 		emitAxisTelemetry(camEvents, target.Host)
 		emitAxisMetricTelemetry(target.Host, camMetrics)
 	}
-
-	fleetHealth := map[string]metricPoint{
-		"camera_total":          {Value: float64(len(targets)), Unit: "count"},
-		"camera_ok_total":       {Value: float64(okCount), Unit: "count"},
-		"camera_warning_total":  {Value: float64(warnCount), Unit: "count"},
-		"camera_critical_total": {Value: float64(critCount), Unit: "count"},
-		"camera_ok_ratio":       {Value: float64(okCount) / float64(len(targets)), Unit: "ratio"},
-		"stream_total":          {Value: float64(len(fleetDetails.Streams)), Unit: "count"},
-		"event_total":           {Value: float64(totalEvents), Unit: "count"},
-	}
-	fleetDetails.Health = healthMetricSnapshot(fleetHealth)
 
 	var fleetStatus sdk.Status
 	switch {
@@ -707,7 +717,8 @@ func collectAxisEvents(
 
 	events := make([]sdk.OCSFEvent, 0, 4)
 	buf := make([]byte, 16384)
-	for i := 0; i < 8 && len(events) < 4; i++ {
+	recvDeadline := time.Now().Add(timeout)
+	for i := 0; i < 8 && len(events) < 4 && time.Now().Before(recvDeadline); i++ {
 		n, recvErr := conn.Recv(buf, 800*time.Millisecond)
 		if recvErr != nil || n <= 0 {
 			break

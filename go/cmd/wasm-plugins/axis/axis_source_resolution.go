@@ -59,63 +59,74 @@ func handleAxisSourceResolution(raw []byte) bool {
 }
 
 func resolveAxisCameraSource(ctx context.Context, raw []byte, request sdk.CameraSourceResolutionRequest) (string, *axisSourceFailure) {
-	cfg, targets, err := decodeTargets(raw)
+	cfg, batch, err := decodeTargets(raw)
 	if err != nil {
 		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration is not readable"}
 	}
-	if len(targets) == 0 {
+	if len(batch.Targets) == 0 {
 		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
 	}
 
-	if len(targets) == 1 {
-		cfg.Host = targets[0].Host
-		client, clientErr := newAxisHTTPClient(cfg, 10*time.Second)
-		if clientErr != nil {
-			return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
-		}
-		return resolveAxisSourceFromCamera(ctx, client, cfg, request.VendorProfileID)
+	if len(batch.Targets) == 1 {
+		return resolveAxisSourceFromTarget(ctx, cfg, request.VendorProfileID)
 	}
 
-	return resolveAxisSourceFromFleet(ctx, cfg, targets, request)
+	return resolveAxisSourceFromFleet(ctx, cfg, batch, request)
+}
+
+func resolveAxisSourceFromTarget(ctx context.Context, cfg Config, profileID string) (string, *axisSourceFailure) {
+	client, err := newAxisHTTPClient(cfg, 10*time.Second)
+	if err != nil {
+		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
+	}
+	return resolveAxisSourceFromCamera(ctx, client, cfg, profileID)
 }
 
 // resolveAxisSourceFromFleet locates the camera matching request.VendorCameraID
-// inside a multi-camera assignment. It first attempts an O(1) match using each
-// target's metadata (serial, normalized MAC, host, hostname, or device UID),
-// then falls back to probing device identity across targets when metadata is
-// incomplete.
+// inside a multi-camera assignment by direct identifier lookup. Only targets
+// the assignment carries no MAC for are probed for their device identity, within
+// the fleet run budget.
 func resolveAxisSourceFromFleet(
 	ctx context.Context,
 	baseCfg Config,
-	targets []axisTarget,
+	batch axisTargetBatch,
 	request sdk.CameraSourceResolutionRequest,
 ) (string, *axisSourceFailure) {
+	notFound := &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
 	vendorCameraID := strings.TrimSpace(request.VendorCameraID)
-	for _, target := range targets {
-		if target.matchesVendorCameraID(vendorCameraID) {
-			targetCfg := baseCfg
-			targetCfg.Host = target.Host
-			client, err := newAxisHTTPClient(targetCfg, 10*time.Second)
-			if err != nil {
-				return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
-			}
-			return resolveAxisSourceFromCamera(ctx, client, targetCfg, request.VendorProfileID)
+	if vendorCameraID == "" {
+		return "", notFound
+	}
+	if target, ok := batch.lookup(vendorCameraID); ok {
+		targetCfg := baseCfg
+		targetCfg.Host = target.Host
+		return resolveAxisSourceFromTarget(ctx, targetCfg, request.VendorProfileID)
+	}
+
+	candidates := make([]axisTarget, 0, len(batch.Targets))
+	for _, target := range batch.Targets {
+		if target.MAC == "" {
+			candidates = append(candidates, target)
 		}
 	}
 
-	// Fallback: probe device identity on targets until we find the matching serial/MAC.
 	var anyContacted bool
 	var firstFailure *axisSourceFailure
 	normNeedle := normalizeHexIdentifier(vendorCameraID)
+	budget := newAxisFleetBudget()
 
-	for _, target := range targets {
+	for i, target := range candidates {
 		targetCfg := baseCfg
 		targetCfg.Host = target.Host
-		client, err := newAxisHTTPClient(targetCfg, 10*time.Second)
+		probeCtx, probeCfg, ok := budget.cameraWindow(ctx, targetCfg, len(candidates)-i)
+		if !ok {
+			break
+		}
+		client, err := newAxisHTTPClient(probeCfg, 10*time.Second)
 		if err != nil {
 			continue
 		}
-		info, endpoints := collectBasicDeviceInfo(ctx, client)
+		info, endpoints := collectBasicDeviceInfo(probeCtx, client)
 		if len(info) == 0 {
 			if firstFailure == nil {
 				firstFailure = classifyProbeEndpointsFailure(endpoints)
@@ -123,15 +134,20 @@ func resolveAxisSourceFromFleet(
 			continue
 		}
 		anyContacted = true
-		if deviceInfoMatchesVendorCameraID(info, vendorCameraID, normNeedle) {
-			return resolveAxisSourceFromCamera(ctx, client, targetCfg, request.VendorProfileID)
+		if !deviceInfoMatchesVendorCameraID(info, vendorCameraID, normNeedle) {
+			continue
 		}
+		resolveCtx, resolveCfg, ok := budget.cameraWindow(ctx, targetCfg, 1)
+		if !ok {
+			return "", &axisSourceFailure{sdk.CameraSourceFailureConnectTimeout, "the camera did not answer in time"}
+		}
+		return resolveAxisSourceFromTarget(resolveCtx, resolveCfg, request.VendorProfileID)
 	}
 
 	if !anyContacted && firstFailure != nil {
 		return "", firstFailure
 	}
-	return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
+	return "", notFound
 }
 
 func deviceInfoMatchesVendorCameraID(info map[string]string, vendorCameraID, normNeedle string) bool {
