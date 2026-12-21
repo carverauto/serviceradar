@@ -45,8 +45,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.BoomboxSidecarManagerTest do
         close_all_sidecars()
       after
         restore_env(:boombox_sidecar_test_pid, previous_test_pid)
-        :sys.replace_state(BoomboxSidecarManager, fn _ -> previous_sidecar_state end)
-        :sys.replace_state(AnalysisBranchManager, fn _ -> previous_analysis_state end)
+
+        try do
+          :sys.replace_state(AnalysisBranchManager, fn _ -> previous_analysis_state end)
+        after
+          :sys.replace_state(BoomboxSidecarManager, fn _ -> previous_sidecar_state end)
+        end
       end
     end)
 
