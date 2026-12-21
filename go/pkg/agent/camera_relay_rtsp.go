@@ -375,12 +375,10 @@ func newCameraRelayKeyframeGate(sps, pps []byte) *cameraRelayKeyframeGate {
 	return &cameraRelayKeyframeGate{sps: bytes.Clone(sps), pps: bytes.Clone(pps)}
 }
 
-// admit returns the access unit to emit, or false while the relay is still
-// waiting for its first decodable keyframe. Every emitted IDR carries SPS and
-// PPS ahead of its slices (using cached SDP or in-band parameter sets), so
-// mid-stream subscribers and NVR block boundaries can always decode the next
-// keyframe even when the camera only announces parameter sets out-of-band in
-// SDP.
+// admit returns false until an IDR and both parameter sets are available.
+// Any IDR can start a recording block or a viewer's stream. If either set
+// is missing from an IDR, supply the cached pair. SDP can seed the cache,
+// and any access unit can update either set in-band.
 func (g *cameraRelayKeyframeGate) admit(au [][]byte) ([][]byte, bool) {
 	var idr, inBandSPS, inBandPPS bool
 	for _, nalu := range au {
