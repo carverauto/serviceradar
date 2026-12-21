@@ -73,6 +73,21 @@ defmodule ServiceRadar.Identity.EffectivePermissionsDbTest do
     assert {:ok, ^permissions} = RBAC.effective_permissions(user, actor)
   end
 
+  test "a user record older than a profile change is answered and cached with the new profile",
+       %{actor: actor, marker: marker} do
+    user = user!(actor, marker)
+    old_profile = profile!(actor, marker, ["devices.view", "services.update"])
+    new_profile = profile!(actor, marker, ["devices.view"])
+
+    {:ok, stale} = User.update_role_profile(user, %{role_profile_id: old_profile.id}, actor: actor)
+    {:ok, _current} = User.update_role_profile(stale, %{role_profile_id: new_profile.id}, actor: actor)
+    RBAC.invalidate_user_cache(user.id)
+
+    assert RBAC.permissions_for_user(stale) == MapSet.new(["devices.view"])
+    assert {:ok, %{permissions: cached}} = RBAC.Cache.get(user.id)
+    assert cached == MapSet.new(["devices.view"])
+  end
+
   test "strict authority preserves the base profile when the user has no group memberships", %{
     actor: actor,
     marker: marker

@@ -59,12 +59,13 @@ defmodule ServiceRadarWebNG.DeviceGroups do
     Enum.map(nodes, &{Map.fetch!(labels, &1.id), &1.id})
   end
 
-  @doc "Ids of the group and every group below it, following parent ids."
-  @spec subtree_ids([node_t()], String.t()) :: MapSet.t(String.t())
-  def subtree_ids(nodes, group_id) do
-    parents = Map.new(nodes, &{&1.id, &1.parent_id})
-    MapSet.new(AuthorizationContext.descendant_ids([group_id], parents))
-  end
+  @doc """
+  Ids of the group and every group below it, following `parents` (group id to
+  parent id).
+  """
+  @spec subtree_ids(%{String.t() => String.t() | nil}, String.t()) :: MapSet.t(String.t())
+  def subtree_ids(parents, group_id),
+    do: MapSet.new(AuthorizationContext.descendant_ids([group_id], parents))
 
   @doc """
   Every group, depth-first in name order, each with its full path, depth and
@@ -193,9 +194,12 @@ defmodule ServiceRadarWebNG.DeviceGroups do
     |> Ash.create(scope: scope)
   end
 
+  @spec get(term(), String.t()) :: {:ok, DeviceGroup.t()} | {:error, term()}
+  def get(scope, id), do: Ash.get(DeviceGroup, id, scope: scope)
+
   @spec update(term(), String.t(), map()) :: {:ok, DeviceGroup.t()} | {:error, term()}
   def update(scope, id, attrs) do
-    with {:ok, group} <- Ash.get(DeviceGroup, id, scope: scope) do
+    with {:ok, group} <- get(scope, id) do
       group
       |> Ash.Changeset.for_update(:update, attrs, scope: scope)
       |> Ash.update(scope: scope)
@@ -204,7 +208,7 @@ defmodule ServiceRadarWebNG.DeviceGroups do
 
   @spec delete(term(), String.t()) :: :ok | {:error, term()}
   def delete(scope, id) do
-    with {:ok, group} <- Ash.get(DeviceGroup, id, scope: scope) do
+    with {:ok, group} <- get(scope, id) do
       group
       |> Ash.Changeset.for_destroy(:destroy, %{}, scope: scope)
       |> Ash.destroy(scope: scope)

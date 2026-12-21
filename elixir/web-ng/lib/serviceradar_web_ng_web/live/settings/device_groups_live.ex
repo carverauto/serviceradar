@@ -34,9 +34,14 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
       socket =
         socket
         |> assign(:page_title, "Device Groups")
-        |> assign(:groups, [])
-        |> assign(:user_groups, [])
-        |> assign(:grants, [])
+        |> assign(:group_options, [])
+        |> assign(:group_parents, %{})
+        |> assign(:user_group_options, [])
+        |> assign(:grant_ids, %{})
+        |> stream_configure(:groups, dom_id: &"device-group-#{&1.id}")
+        |> stream_configure(:grants, dom_id: &"device-group-grant-#{&1.id}")
+        |> stream(:groups, [])
+        |> stream(:grants, [])
         |> assign(:load_error, nil)
         |> assign(:editing_group_id, nil)
         |> assign(:group_form, group_form(%{}))
@@ -74,13 +79,13 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
   end
 
   def handle_event("edit_group", %{"id" => id}, socket) do
-    case Enum.find(socket.assigns.groups, &(&1.id == id)) do
-      nil ->
-        {:noreply, socket}
-
-      group ->
+    case DeviceGroups.get(socket.assigns.current_scope, id) do
+      {:ok, group} ->
         params = %{"name" => group.name, "desc" => group.desc || "", "parent_id" => group.parent_id || ""}
         {:noreply, socket |> assign(:editing_group_id, id) |> assign(:edit_form, group_form(params))}
+
+      {:error, error} ->
+        {:noreply, put_flash(socket, :error, error_message(error))}
     end
   end
 
@@ -121,7 +126,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
     scope = socket.assigns.current_scope
 
     result =
-      case existing_grant(socket.assigns.grants, user_group_id, device_group_id) do
+      case Map.get(socket.assigns.grant_ids, {user_group_id, device_group_id}) do
         nil ->
           DeviceGroupGrantPolicy.create(scope, %{
             user_group_id: user_group_id,
@@ -129,8 +134,8 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
             permissions: permissions
           })
 
-        grant ->
-          DeviceGroupGrantPolicy.update(scope, grant.id, %{permissions: permissions})
+        grant_id ->
+          DeviceGroupGrantPolicy.update(scope, grant_id, %{permissions: permissions})
       end
 
     case result do
@@ -213,16 +218,19 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
           </p>
 
           <Components.group_tree
-            groups={@groups}
+            groups={@streams.groups}
+            group_options={@group_options}
+            group_parents={@group_parents}
             group_form={@group_form}
             edit_form={@edit_form}
             editing_group_id={@editing_group_id}
           />
 
           <Components.grants
-            grants={@grants}
-            groups={@groups}
-            user_groups={@user_groups}
+            grants={@streams.grants}
+            any_grants?={@grant_ids != %{}}
+            group_options={@group_options}
+            user_group_options={@user_group_options}
             grant_form={@grant_form}
             scopable_permissions={@scopable_permissions}
           />
@@ -238,10 +246,16 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
     with {:ok, groups} <- DeviceGroups.list_tree(scope),
          {:ok, user_groups} <- read_user_groups(scope),
          {:ok, grants} <- read_grants(scope) do
+      labels = DeviceGroups.labels(groups)
+      user_group_names = Map.new(user_groups, &{&1.id, &1.name})
+
       socket
-      |> assign(:groups, groups)
-      |> assign(:user_groups, user_groups)
-      |> assign(:grants, grants)
+      |> assign(:group_options, DeviceGroups.options(groups))
+      |> assign(:group_parents, Map.new(groups, &{&1.id, &1.parent_id}))
+      |> assign(:user_group_options, Enum.map(user_groups, &{&1.name, &1.id}))
+      |> assign(:grant_ids, Map.new(grants, &{{&1.user_group_id, &1.device_group_id}, &1.id}))
+      |> stream(:groups, Enum.map(groups, &Map.put(&1, :label, labels[&1.id])), reset: true)
+      |> stream(:grants, Enum.map(grants, &grant_row(&1, labels, user_group_names)), reset: true)
       |> assign(:load_error, nil)
     else
       {:error, error} -> assign(socket, :load_error, "Could not load device groups: " <> error_message(error))
@@ -250,8 +264,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
 
   defp read_user_groups(scope) do
     UserGroup
-    |> Ash.Query.for_read(:read, %{}, scope: scope)
-    |> Ash.Query.sort(name: :asc)
+    |> Ash.Query.for_read(:device_group_grant_picker, %{}, scope: scope)
     |> Ash.read(scope: scope)
   end
 
@@ -261,8 +274,13 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive do
     |> Ash.read(scope: scope)
   end
 
-  defp existing_grant(grants, user_group_id, device_group_id) do
-    Enum.find(grants, &(&1.user_group_id == user_group_id and &1.device_group_id == device_group_id))
+  defp grant_row(grant, labels, user_group_names) do
+    %{
+      id: grant.id,
+      user_group: Map.get(user_group_names, grant.user_group_id, grant.user_group_id),
+      device_group: Map.get(labels, grant.device_group_id, grant.device_group_id),
+      permissions: grant.permissions
+    }
   end
 
   defp group_attrs(params) do

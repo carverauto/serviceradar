@@ -60,16 +60,10 @@ defmodule ServiceRadarWebNG.DeviceGroupsTest do
       assert index[DeviceGroups.path_key("SOUTH")] == "t"
     end
 
-    test "subtree_ids follows parent ids, not path prefixes" do
-      nodes =
-        DeviceGroups.flatten([
-          group("a", "A", nil),
-          group("b", "B", "a"),
-          group("c", "C", "b"),
-          group("s", "A / B", nil)
-        ])
+    test "subtree_ids follows parent ids and leaves other roots out" do
+      parents = %{"a" => nil, "b" => "a", "c" => "b", "s" => nil}
 
-      assert DeviceGroups.subtree_ids(nodes, "a") == MapSet.new(["a", "b", "c"])
+      assert DeviceGroups.subtree_ids(parents, "a") == MapSet.new(["a", "b", "c"])
     end
 
     test "groups caught in a stored cycle are still listed, once each" do

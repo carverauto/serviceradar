@@ -69,6 +69,11 @@ defmodule ServiceRadar.Identity.UserGroup do
       filter expr(id == ^arg(:id))
     end
 
+    read :device_group_grant_picker do
+      description "Id and name of every group, for choosing who a device group grant is for"
+      prepare build(select: [:id, :name], sort: [name: :asc])
+    end
+
     read :for_role_profile_boundary do
       argument :role_profile_id, :uuid, allow_nil?: false
       filter expr(role_profile_id == ^arg(:role_profile_id))
@@ -100,12 +105,8 @@ defmodule ServiceRadar.Identity.UserGroup do
     import ServiceRadar.Policies
 
     system_bypass()
-
-    policy action(:read) do
-      authorize_if @view_check
-      authorize_if @rbac_manage_check
-    end
-
+    action_with_permission(:read, @view_check)
+    action_with_permission(:device_group_grant_picker, @rbac_manage_check)
     action_with_permission(:for_privilege_boundary, @manage_check)
     action_with_permission(:for_role_profile_boundary, @rbac_manage_check)
 

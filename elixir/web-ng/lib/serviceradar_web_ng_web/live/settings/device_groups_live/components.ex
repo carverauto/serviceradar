@@ -10,24 +10,27 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
     "devices.cameras.recordings.view" => "View camera recordings (not yet enforced)"
   }
 
-  attr(:groups, :list, required: true)
+  attr(:groups, :any, required: true, doc: "stream of group rows, each with its picker label")
+  attr(:group_options, :list, required: true)
+  attr(:group_parents, :map, required: true)
   attr(:group_form, :any, required: true)
   attr(:edit_form, :any, required: true)
   attr(:editing_group_id, :string, default: nil)
 
   def group_tree(assigns) do
-    assigns = assign(assigns, :labels, DeviceGroups.labels(assigns.groups))
-
     ~H"""
     <section id="device-group-tree" class="space-y-3">
       <h2 class="text-lg font-semibold">Groups</h2>
 
-      <p :if={@groups == []} class="text-sm text-sr-muted">No device groups yet.</p>
+      <p :if={@group_options == []} class="text-sm text-sr-muted">No device groups yet.</p>
 
-      <ul :if={@groups != []} class="divide-y divide-sr-line rounded-sr-control border border-sr-line">
-        <li :for={group <- @groups} id={"device-group-#{group.id}"} class="px-3 py-2">
+      <ul
+        id="device-group-list"
+        phx-update="stream"
+        class="divide-y divide-sr-line rounded-sr-control border border-sr-line empty:hidden"
+      >
+        <li :for={{dom_id, group} <- @groups} id={dom_id} class="px-3 py-2">
           <div
-            :if={@editing_group_id != group.id}
             class="flex flex-wrap items-center justify-between gap-2"
             style={"padding-left: #{group.depth * 1.25}rem"}
           >
@@ -45,38 +48,38 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
                 variant="ghost"
                 phx-click="delete_group"
                 phx-value-id={group.id}
-                data-confirm={"Delete device group #{@labels[group.id]}?"}
+                data-confirm={"Delete device group #{group.label}?"}
               >
                 Delete
               </.ui_button>
             </div>
           </div>
-
-          <.form
-            :if={@editing_group_id == group.id}
-            for={@edit_form}
-            id="device-group-edit-form"
-            phx-submit="update_group"
-            class="grid gap-3 sm:grid-cols-3"
-          >
-            <.input field={@edit_form[:name]} type="text" label="Name" required />
-            <.input
-              field={@edit_form[:parent_id]}
-              type="select"
-              label="Parent"
-              prompt="(top level)"
-              options={parent_options(@groups, group.id)}
-            />
-            <.input field={@edit_form[:desc]} type="text" label="Description" />
-            <div class="flex gap-2 sm:col-span-3">
-              <.ui_button type="submit" size="sm" variant="primary">Save</.ui_button>
-              <.ui_button type="button" size="sm" variant="ghost" phx-click="cancel_edit_group">
-                Cancel
-              </.ui_button>
-            </div>
-          </.form>
         </li>
       </ul>
+
+      <.form
+        :if={@editing_group_id}
+        for={@edit_form}
+        id="device-group-edit-form"
+        phx-submit="update_group"
+        class="grid gap-3 rounded-sr-control border border-sr-brand/30 p-3 sm:grid-cols-3"
+      >
+        <.input field={@edit_form[:name]} type="text" label="Name" required />
+        <.input
+          field={@edit_form[:parent_id]}
+          type="select"
+          label="Parent"
+          prompt="(top level)"
+          options={parent_options(@group_options, @group_parents, @editing_group_id)}
+        />
+        <.input field={@edit_form[:desc]} type="text" label="Description" />
+        <div class="flex gap-2 sm:col-span-3">
+          <.ui_button type="submit" size="sm" variant="primary">Save</.ui_button>
+          <.ui_button type="button" size="sm" variant="ghost" phx-click="cancel_edit_group">
+            Cancel
+          </.ui_button>
+        </div>
+      </.form>
 
       <.form
         for={@group_form}
@@ -90,7 +93,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
           type="select"
           label="Parent"
           prompt="(top level)"
-          options={DeviceGroups.options(@groups)}
+          options={@group_options}
         />
         <.input field={@group_form[:desc]} type="text" label="Description" />
         <div class="sm:col-span-3">
@@ -101,18 +104,14 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
     """
   end
 
-  attr(:grants, :list, required: true)
-  attr(:groups, :list, required: true)
-  attr(:user_groups, :list, required: true)
+  attr(:grants, :any, required: true, doc: "stream of grant rows with display names resolved")
+  attr(:any_grants?, :boolean, required: true)
+  attr(:group_options, :list, required: true)
+  attr(:user_group_options, :list, required: true)
   attr(:grant_form, :any, required: true)
   attr(:scopable_permissions, :list, required: true)
 
   def grants(assigns) do
-    assigns =
-      assigns
-      |> assign(:group_labels, DeviceGroups.labels(assigns.groups))
-      |> assign(:user_group_names, Map.new(assigns.user_groups, &{&1.id, &1.name}))
-
     ~H"""
     <section id="device-group-grants" class="space-y-3">
       <h2 class="text-lg font-semibold">Grants</h2>
@@ -121,9 +120,9 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
         and device group that already have one replaces its permissions.
       </p>
 
-      <p :if={@grants == []} class="text-sm text-sr-muted">No grants yet.</p>
+      <p :if={not @any_grants?} class="text-sm text-sr-muted">No grants yet.</p>
 
-      <table :if={@grants != []} class="w-full text-sm">
+      <table class={["w-full text-sm", not @any_grants? && "hidden"]}>
         <thead>
           <tr class="text-left text-xs text-sr-muted">
             <th class="py-1">User group</th>
@@ -132,18 +131,10 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
             <th class="py-1"></th>
           </tr>
         </thead>
-        <tbody>
-          <tr
-            :for={grant <- @grants}
-            id={"device-group-grant-#{grant.id}"}
-            class="border-t border-sr-line"
-          >
-            <td class="py-2">
-              {Map.get(@user_group_names, grant.user_group_id, grant.user_group_id)}
-            </td>
-            <td class="py-2">
-              {Map.get(@group_labels, grant.device_group_id, grant.device_group_id)}
-            </td>
+        <tbody id="device-group-grant-rows" phx-update="stream">
+          <tr :for={{dom_id, grant} <- @grants} id={dom_id} class="border-t border-sr-line">
+            <td class="py-2">{grant.user_group}</td>
+            <td class="py-2">{grant.device_group}</td>
             <td class="py-2">{Enum.map_join(grant.permissions, ", ", &permission_label/1)}</td>
             <td class="py-2 text-right">
               <.ui_button
@@ -171,14 +162,14 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
           type="select"
           label="User group"
           prompt="Choose a user group"
-          options={Enum.map(@user_groups, &{&1.name, &1.id})}
+          options={@user_group_options}
         />
         <.input
           field={@grant_form[:device_group_id]}
           type="select"
           label="Device group"
           prompt="Choose a device group"
-          options={DeviceGroups.options(@groups)}
+          options={@group_options}
         />
         <fieldset class="sm:col-span-2">
           <legend class="text-sm font-medium">Permissions</legend>
@@ -208,8 +199,8 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
 
   # A group cannot move under itself or its descendants; the server refuses it
   # too, this only keeps the obvious wrong choices out of the list.
-  defp parent_options(groups, group_id) do
-    excluded = DeviceGroups.subtree_ids(groups, group_id)
-    Enum.reject(DeviceGroups.options(groups), fn {_label, id} -> MapSet.member?(excluded, id) end)
+  defp parent_options(options, parents, group_id) do
+    excluded = DeviceGroups.subtree_ids(parents, group_id)
+    Enum.reject(options, fn {_label, id} -> MapSet.member?(excluded, id) end)
   end
 end

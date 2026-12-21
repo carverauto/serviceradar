@@ -68,10 +68,12 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
   @type generation :: {non_neg_integer(), non_neg_integer()}
 
   @doc "The user's current invalidation generation; read it before loading."
-  @spec generation(String.t()) :: generation()
+  @spec generation(String.t() | nil) :: generation()
   def generation(user_id) when is_binary(user_id) do
     {counter({:generation, :all}), counter({:generation, user_id})}
   end
+
+  def generation(_user_id), do: {counter({:generation, :all}), 0}
 
   @doc "Store a context loaded under the user's current generation."
   @spec put(String.t(), AuthorizationContext.t()) :: :ok

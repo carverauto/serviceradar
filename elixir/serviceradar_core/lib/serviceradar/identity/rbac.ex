@@ -58,16 +58,19 @@ defmodule ServiceRadar.Identity.RBAC do
   The user's cached authorization context: fleet-wide permissions plus the
   device group ids each scopable key is granted on. `fresh?: true` bypasses the
   cache and refreshes it.
+
+  A miss is rebuilt from the user as persisted now, not from `user`, which may
+  predate a profile change. Only a user that no longer exists is answered from
+  `user`, and that answer is not cached.
   """
   @spec authorization_context(User.t(), keyword()) :: AuthorizationContext.t()
   def authorization_context(%User{} = user, opts \\ []) do
-    if Keyword.get(opts, :fresh?, false) do
-      put_context(user, opts)
-    else
-      case Cache.get(user.id) do
-        {:ok, %AuthorizationContext{} = cached} -> cached
-        :miss -> put_context(user, opts)
-      end
+    cached =
+      if Keyword.get(opts, :fresh?, false), do: :miss, else: Cache.get(user.id)
+
+    case cached do
+      {:ok, %AuthorizationContext{} = context} -> context
+      :miss -> publish_context(user.id, opts) || query_context(user, opts)
     end
   end
 
@@ -94,8 +97,8 @@ defmodule ServiceRadar.Identity.RBAC do
         AuthorizationContext.device_group_ids(cached, key)
 
       :miss ->
-        case load_user(user_id, opts) do
-          %User{} = user -> user |> put_context(opts) |> AuthorizationContext.device_group_ids(key)
+        case publish_context(user_id, opts) do
+          %AuthorizationContext{} = context -> AuthorizationContext.device_group_ids(context, key)
           nil -> []
         end
     end
@@ -112,11 +115,18 @@ defmodule ServiceRadar.Identity.RBAC do
     end
   end
 
-  defp put_context(user, opts) do
-    generation = Cache.generation(user.id)
-    context = query_context(user, opts)
-    Cache.put(user.id, context, generation)
-    context
+  defp publish_context(user_id, opts) do
+    generation = Cache.generation(user_id)
+
+    case load_user(user_id, opts) do
+      %User{} = user ->
+        context = query_context(user, opts)
+        Cache.put(user_id, context, generation)
+        context
+
+      nil ->
+        nil
+    end
   end
 
   defp query_context(user, opts) do

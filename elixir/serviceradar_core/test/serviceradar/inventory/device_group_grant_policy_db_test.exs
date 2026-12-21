@@ -185,6 +185,25 @@ defmodule ServiceRadar.Inventory.DeviceGroupGrantPolicyDbTest do
     end
   end
 
+  test "an RBAC manager reads user group names for the grant picker, not user groups at large",
+       ctx do
+    group = user_group!(ctx.system, ctx.marker)
+    manager = user!(ctx.system, ctx.marker, ["settings.rbac.manage"])
+
+    assert {:ok, picked} =
+             UserGroup
+             |> Ash.Query.for_read(:device_group_grant_picker, %{}, actor: manager)
+             |> Ash.read(actor: manager)
+
+    assert %{name: name, metadata: %Ash.NotLoaded{}} = Enum.find(picked, &(&1.id == group.id))
+    assert name == group.name
+
+    assert {:error, %Forbidden{}} =
+             UserGroup
+             |> Ash.Query.for_read(:read, %{}, actor: manager)
+             |> Ash.read(actor: manager)
+  end
+
   test "built-in profiles holding devices.update also hold devices.groups.assign", ctx do
     profiles =
       RoleProfile
