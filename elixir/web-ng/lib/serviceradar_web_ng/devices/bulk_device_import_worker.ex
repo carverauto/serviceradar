@@ -9,13 +9,17 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
   broadcasts live chunk progress and completion over `ServiceRadar.PubSub`, and
   enqueues a single coalesced `PluginCredentialRuleReconcileWorker` run once the
   final chunk commits.
+
+  Rows are written as the requesting user, whose current authority is reloaded
+  when the job runs, so a background import is subject to the same inventory
+  policies as an inline one. A job runs once: its failure broadcast is terminal.
   """
 
   use Oban.Worker,
     queue: :web_maintenance,
-    max_attempts: 3
+    max_attempts: 1
 
-  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadarWebNG.Devices.BulkDeviceImporter
 
@@ -69,7 +73,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
       "chunk_size" => Keyword.get(opts, :chunk_size, BulkDeviceImporter.default_chunk_size()),
       "dry_run" => Keyword.get(opts, :dry_run, false) == true,
       "reconcile" => Keyword.get(opts, :reconcile, true) == true,
-      "requested_by" => Keyword.get(opts, :requested_by)
+      "requested_by_user_id" => Keyword.get(opts, :requested_by_user_id)
     }
   end
 
@@ -82,16 +86,48 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
   end
 
   @doc false
-  @spec perform_args(map(), keyword()) :: :ok | {:error, term()}
+  @spec perform_args(map(), keyword()) :: :ok | {:error, term()} | {:cancel, term()}
   def perform_args(args, opts \\ []) when is_map(args) do
     import_id = Map.get(args, "import_id") || Ecto.UUID.generate()
+    broadcast_fn = Keyword.get(opts, :broadcast_fn, &default_broadcast/2)
+
+    case requesting_scope(args, opts) do
+      {:ok, scope} ->
+        run_import(scope, import_id, args, broadcast_fn, opts)
+
+      {:error, reason} ->
+        message = "requesting user is no longer authorized to import devices"
+        Logger.warning("Bulk device import refused import_id=#{import_id}: #{inspect(reason)}")
+        broadcast_fn.(import_id, {:bulk_device_import_failed, import_id, %{import_id: import_id, error: message}})
+        {:cancel, reason}
+    end
+  end
+
+  defp requesting_scope(args, opts) do
+    case Keyword.fetch(opts, :scope) do
+      {:ok, scope} ->
+        {:ok, scope}
+
+      :error ->
+        case Map.get(args, "requested_by_user_id") do
+          user_id when is_binary(user_id) and user_id != "" ->
+            case CurrentUserAuthority.authorize(%{user: %{id: user_id}}, ["devices.import"]) do
+              {:ok, %{user: user}} -> {:ok, %{actor: user}}
+              {:error, reason} -> {:error, reason}
+            end
+
+          _ ->
+            {:error, :missing_requesting_user}
+        end
+    end
+  end
+
+  defp run_import(scope, import_id, args, broadcast_fn, opts) do
     devices = Map.get(args, "devices") || []
     default_partition = Map.get(args, "default_partition") || "default"
     chunk_size = Map.get(args, "chunk_size") || BulkDeviceImporter.default_chunk_size()
     dry_run? = Map.get(args, "dry_run") == true
     reconcile? = Map.get(args, "reconcile", true) == true
-    broadcast_fn = Keyword.get(opts, :broadcast_fn, &default_broadcast/2)
-    scope = Keyword.get(opts, :scope, %{actor: SystemActor.system(:bulk_device_import)})
 
     importer_opts =
       opts
@@ -114,6 +150,13 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
         "chunks=#{summary.chunks} dry_run=#{summary.dry_run} reconcile_enqueued=#{summary.reconcile_enqueued}"
     )
 
+    summary =
+      BulkDeviceImporter.attach_credential_preview(
+        summary,
+        scope,
+        opts |> Keyword.take([:preview_fn]) |> Keyword.put(:default_partition, default_partition)
+      )
+
     broadcast_fn.(
       import_id,
       {:bulk_device_import_completed, import_id, Map.put(summary, :import_id, import_id)}
@@ -122,9 +165,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
     :ok
   rescue
     exception ->
-      import_id = Map.get(args, "import_id") || "unknown"
       message = Exception.message(exception)
-      broadcast_fn = Keyword.get(opts, :broadcast_fn, &default_broadcast/2)
 
       Logger.error("Bulk device import crashed import_id=#{import_id}: #{message}")
       broadcast_fn.(import_id, {:bulk_device_import_failed, import_id, %{import_id: import_id, error: message}})

@@ -2223,35 +2223,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   end
 
   defp apply_prefill_rule_params(defaults, params, profile) when is_map(params) do
-    defaults =
-      if scheduled_integration_profile?(profile) do
-        defaults
-      else
-        case params |> Map.get("target_query") |> to_string() |> String.trim() do
-          "" -> defaults
-          query -> Map.put(defaults, "target_query", query)
-        end
+    if scheduled_integration_profile?(profile) do
+      defaults
+    else
+      case params |> Map.get("target_query") |> to_string() |> String.trim() do
+        "" -> defaults
+        query -> Map.put(defaults, "target_query", query)
       end
-
-    allowed_scopes =
-      if is_map(profile), do: List.wrap(profile["scope_types"] || []), else: ~w(agent gateway partition)
-
-    defaults =
-      case params |> Map.get("scope_type") |> to_string() |> String.trim() do
-        scope_type when scope_type in ["agent", "gateway", "partition"] ->
-          if allowed_scopes == [] or scope_type in allowed_scopes do
-            Map.put(defaults, "scope_type", scope_type)
-          else
-            defaults
-          end
-
-        _ ->
-          defaults
-      end
-
-    case params |> Map.get("scope_value") |> to_string() |> String.trim() do
-      "" -> defaults
-      scope_value -> Map.put(defaults, "scope_value", scope_value)
     end
   end
 

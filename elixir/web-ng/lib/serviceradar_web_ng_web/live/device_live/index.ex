@@ -114,6 +114,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
      |> assign(:import_credential_preview, nil)
      |> assign(:import_result, nil)
      |> assign(:import_skipped, [])
+     |> assign(:import_skipped_count, 0)
+     |> assign(:csv_skipped_count, 0)
      |> assign(:import_partition, "default")
      |> assign(:import_partition_error, nil)
      |> assign(:import_partition_options, [{"Default", "default"}])
@@ -305,11 +307,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
 
   defp maybe_put_new_devices_query(_live_action, params), do: params
 
-  defp maybe_open_import_from_params(socket, %{"import" => mode}) when mode in ["cameras", "true", "1"] do
-    preset = if mode == "cameras", do: :cameras, else: :devices
-
+  defp maybe_open_import_from_params(socket, %{"import" => "cameras"}) do
     if connected?(socket) and not socket.assigns.show_import_modal do
-      DeviceManagement.open_import_modal_from_params(socket, preset)
+      DeviceManagement.open_import_modal_from_params(socket, :cameras)
     else
       socket
     end

@@ -89,8 +89,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   A row needs a hostname or an IP, not both — `ManualDeviceCreator` resolves a
   hostname-only device via DNS and accepts an IP-only device as-is.
   """
-  @sobelow_skip ["Traversal.FileModule"]
   def parse_csv_file(path) do
+    case parse_csv_file_with_skip_count(path) do
+      {:ok, devices, warnings, _skipped_count} -> {:ok, devices, warnings}
+      {:error, errors} -> {:error, errors}
+    end
+  end
+
+  @doc """
+  Same as `parse_csv_file/1`, but also returns the exact number of skipped rows.
+  `warnings` is capped, so its length is not that count.
+  """
+  @sobelow_skip ["Traversal.FileModule"]
+  def parse_csv_file_with_skip_count(path) do
     # Spreadsheet applications commonly prefix UTF-8 CSV files with a BOM.
     # It is not whitespace to String.trim/1, so leaving it attached to the
     # first header either rejects a hostname-only file or silently loses every
@@ -121,7 +132,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
 
           case devices do
             [] -> {:error, ["No valid device rows found in CSV" | warnings]}
-            _ -> {:ok, devices, warnings}
+            _ -> {:ok, devices, warnings, length(skipped)}
           end
         else
           {:error, ["CSV must include a hostname or ip column"]}

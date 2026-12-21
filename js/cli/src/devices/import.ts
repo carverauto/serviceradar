@@ -112,6 +112,7 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
 
   let hasRulePreview = false
   const ruleMatchesById = new Map<string, MatchingCredentialRule>()
+  const batchSuggestions = new Set<string>()
 
   for (const [batchIndex, chunk] of batches.entries()) {
     const isFinalBatch = batchIndex === totalBatches - 1
@@ -140,17 +141,16 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
     if (result.matching_credential_rules !== undefined) {
       hasRulePreview = true
       for (const rule of result.matching_credential_rules) {
-        const key = rule.id || `${rule.provider}:${rule.name}:${rule.target_query}`
-        const existing = ruleMatchesById.get(key)
+        const existing = ruleMatchesById.get(rule.id)
         if (existing) {
           existing.matched_count += rule.matched_count
         } else {
-          ruleMatchesById.set(key, {...rule})
+          ruleMatchesById.set(rule.id, {...rule})
         }
       }
     }
-    if (result.suggested_target_query && !summary.suggested_target_query) {
-      summary.suggested_target_query = result.suggested_target_query
+    if (result.suggested_target_query !== undefined) {
+      batchSuggestions.add(result.suggested_target_query)
     }
     for (const err of result.errors) {
       summary.errors.push(totalBatches > 1 ? `[batch ${batchIndex + 1}/${totalBatches}] ${err}` : err)
@@ -161,6 +161,10 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
         `Batch ${batchIndex + 1}/${totalBatches}: valid=${result.valid} created=${result.created} updated=${result.updated} failed=${result.failed}`,
       )
     }
+  }
+
+  if (batchSuggestions.size === 1) {
+    summary.suggested_target_query = batchSuggestions.values().next().value
   }
 
   if (hasRulePreview) {
@@ -294,27 +298,52 @@ function parseBatchResponse(status: number, payload: any): BatchImportResponse {
     reconcile_enqueued: flag("reconcile_enqueued"),
   }
 
-  if (Array.isArray(payload?.matching_credential_rules)) {
-    response.matching_credential_rules = payload.matching_credential_rules
-      .filter((r: any) => r && typeof r === "object")
-      .map((r: any) => ({
-        id: typeof r.id === "string" ? r.id : "",
-        name: typeof r.name === "string" ? r.name : "",
-        provider: typeof r.provider === "string" ? r.provider : "",
-        purpose: typeof r.purpose === "string" ? r.purpose : "",
-        target_query: typeof r.target_query === "string" ? r.target_query : "",
-        scope_type: typeof r.scope_type === "string" ? r.scope_type : "",
-        scope_value: typeof r.scope_value === "string" ? r.scope_value : "",
-        priority: Number.isInteger(r.priority) ? r.priority : 100,
-        matched_count: Number.isInteger(r.matched_count) && r.matched_count >= 0 ? r.matched_count : 0,
-      }))
+  if (payload?.matching_credential_rules !== undefined) {
+    const rules = payload.matching_credential_rules
+    if (!Array.isArray(rules)) {
+      throw new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "matching_credential_rules" field`)
+    }
+    response.matching_credential_rules = rules.map((rule: any) => parseMatchingRule(status, rule))
   }
 
-  if (typeof payload?.suggested_target_query === "string" && payload.suggested_target_query.trim() !== "") {
-    response.suggested_target_query = payload.suggested_target_query.trim()
+  if (payload?.suggested_target_query !== undefined) {
+    const query = payload.suggested_target_query
+    if (typeof query !== "string" || query.trim() === "") {
+      throw new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "suggested_target_query" field`)
+    }
+    response.suggested_target_query = query.trim()
   }
 
   return response
+}
+
+function parseMatchingRule(status: number, rule: any): MatchingCredentialRule {
+  const invalid = (key: string) =>
+    new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "matching_credential_rules[].${key}" field`)
+  if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
+    throw new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "matching_credential_rules" entry`)
+  }
+  const text = (key: string, allowEmpty = false): string => {
+    const value = rule[key]
+    if (typeof value !== "string" || (!allowEmpty && value.trim() === "")) throw invalid(key)
+    return value
+  }
+  const integer = (key: string, min?: number): number => {
+    const value = rule[key]
+    if (!Number.isInteger(value) || (min !== undefined && value < min)) throw invalid(key)
+    return value
+  }
+  return {
+    id: text("id"),
+    name: text("name"),
+    provider: text("provider"),
+    purpose: text("purpose", true),
+    target_query: text("target_query"),
+    scope_type: text("scope_type"),
+    scope_value: text("scope_value", true),
+    priority: integer("priority"),
+    matched_count: integer("matched_count", 0),
+  }
 }
 
 function detectFormat(filePath: string): "json" | "csv" {
@@ -478,12 +507,12 @@ function printHumanSummary(summary: {
       }
     } else {
       console.log("Matching credential rules: none")
-      if (summary.suggested_target_query) {
-        console.log(
-          `  Create a rule at /settings/networks/credentials/new with target query: ${summary.suggested_target_query}`,
-        )
-      }
     }
+  }
+  if (summary.suggested_target_query) {
+    console.log(
+      `  Create a rule for unmatched devices at /settings/networks/credentials/new with target query: ${summary.suggested_target_query}`,
+    )
   }
   if (summary.errors.length > 0) {
     for (const err of summary.errors.slice(0, 20)) {

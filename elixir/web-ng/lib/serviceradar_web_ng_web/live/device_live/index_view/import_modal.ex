@@ -22,7 +22,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
 
   def import_csv_modal(assigns) do
     ~H"""
-    <.ui_modal id="import_csv_modal" size="lg" on_cancel="close_import_modal">
+    <.ui_modal
+      id="import_csv_modal"
+      size="lg"
+      on_cancel="close_import_modal"
+      show_close={not @importing}
+    >
       <:title>
         {if @import_preset == :cameras, do: "Bulk Import Cameras", else: "Import Devices from CSV"}
       </:title>
@@ -373,7 +378,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
       <div :if={is_map(@import_result)} class="mt-4 space-y-3" role="status" aria-live="polite">
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="font-medium text-sm">Import finished</h4>
-          <.ui_badge size="sm" variant={if @import_result.failed > 0, do: "warning", else: "success"}>
+          <.ui_badge
+            size="sm"
+            variant={
+              if @import_result.failed + @import_result.skipped_count > 0,
+                do: "warning",
+                else: "success"
+            }
+          >
             {import_outcome_label(@import_result)}
           </.ui_badge>
           <.ui_badge
@@ -405,7 +417,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
           </div>
           <div class="rounded border border-sr-hairline p-2">
             <div class="text-xs text-sr-muted">Skipped while reading</div>
-            <div class="text-lg font-semibold">{length(@import_result.skipped)}</div>
+            <div class="text-lg font-semibold">{@import_result.skipped_count}</div>
           </div>
         </div>
 
@@ -573,9 +585,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
 
   # The badge must not read "success" when rows failed. Counts stay in the tiles;
   # this is only the one-word verdict beside the heading.
-  defp import_outcome_label(%{dry_run: true, failed: 0}), do: "Dry run passed"
+  defp import_outcome_label(%{dry_run: true, failed: 0, skipped_count: 0}), do: "Dry run passed"
   defp import_outcome_label(%{dry_run: true}), do: "Dry run found errors"
-  defp import_outcome_label(%{failed: failed}) when failed > 0, do: "Completed with errors"
+
+  defp import_outcome_label(%{failed: failed, skipped_count: skipped}) when failed + skipped > 0,
+    do: "Completed with errors"
+
   defp import_outcome_label(_result), do: "Success"
 
   defp preview_partition(value, _default) when is_binary(value) and value != "", do: value

@@ -7,6 +7,51 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreviewTest do
 
   @moduletag :db_free
 
+  # Hand-written SRQL ASTs in the shape `ServiceRadarSRQL.Native.parse_ast/1`
+  # emits (rust/srql/src/parser): field names lowercased, `%` in a tags/metadata
+  # or text value becomes `like`, a leading `!` negates, and `(a,b)` is a list.
+  @asts %{
+    "in:devices tags.vendor:axis tags.site:site-alpha" => [
+      {"tags.vendor", "eq", "axis"},
+      {"tags.site", "eq", "site-alpha"}
+    ],
+    "in:devices ip:192.0.2.0/24" => [{"ip", "eq", "192.0.2.0/24"}],
+    "in:devices vendor:Axis type:camera" => [{"vendor", "eq", "Axis"}, {"type", "eq", "camera"}],
+    "in:devices type:IOT" => [{"type", "eq", "IOT"}],
+    "in:devices type_id:7" => [{"type_id", "eq", "7"}],
+    "in:devices vendor_name:axis" => [{"vendor_name", "eq", "axis"}],
+    "in:devices vendor_name:%axis%" => [{"vendor_name", "like", "%axis%"}],
+    "in:devices tags.Vendor:axis" => [{"tags.vendor", "eq", "axis"}],
+    "in:devices mac:0200000000AA" => [{"mac", "eq", "0200000000AA"}],
+    "in:devices hostname:cam-%" => [{"hostname", "like", "cam-%"}],
+    "in:devices vendor_name:(Axis,Hanwha) !hostname:cam-dock-02" => [
+      {"vendor_name", "in", ["Axis", "Hanwha"]},
+      {"hostname", "not_eq", "cam-dock-02"}
+    ],
+    "in:devices metadata.location:north" => [{"metadata.location", "eq", "north"}],
+    "in:devices !metadata.location:north" => [{"metadata.location", "not_eq", "north"}],
+    "in:devices zone:site-alpha" => [{"zone", "eq", "site-alpha"}],
+    "in:devices tags.vendor:axis" => [{"tags.vendor", "eq", "axis"}]
+  }
+
+  defp parse_fn(query) do
+    case Map.fetch(@asts, query) do
+      {:ok, filters} ->
+        {:ok,
+         Jason.encode!(%{
+           "entity" => "devices",
+           "filters" => Enum.map(filters, fn {field, op, value} -> %{"field" => field, "op" => op, "value" => value} end)
+         })}
+
+      :error ->
+        {:error, "unsupported synthetic query #{query}"}
+    end
+  end
+
+  defp evaluate(devices, rules, opts \\ []) do
+    CredentialRuleMatchPreview.evaluate_rules(devices, rules, Keyword.put(opts, :parse_fn, &parse_fn/1))
+  end
+
   defp rule_fixture(overrides \\ %{}) do
     Map.merge(
       %{
@@ -44,6 +89,8 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreviewTest do
     )
   end
 
+  defp matched_ids(preview), do: Enum.map(preview.matched_rules, & &1.id)
+
   describe "evaluate_rules/3" do
     test "matches tag-scoped, CIDR-scoped, and vendor-scoped SRQL credential rules across 8,000 synthetic cameras" do
       cameras = Enum.map(1..8_000, &camera_row/1)
@@ -60,7 +107,7 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreviewTest do
           id: "rule-vendor",
           name: "Axis Vendor Rule",
           priority: 30,
-          target_query: ~s(in:devices vendor:"Axis" type:IOT)
+          target_query: "in:devices vendor:Axis type:camera"
         }),
         rule_fixture(%{
           id: "rule-disabled",
@@ -68,21 +115,77 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreviewTest do
           enabled: false,
           target_query: "in:devices tags.vendor:axis"
         }),
-        rule_fixture(%{
-          id: "rule-agent-scheduled",
-          name: "Scheduled Agent Integration",
-          target_query: "in:agents"
-        })
+        rule_fixture(%{id: "rule-agent-scheduled", name: "Scheduled Agent Integration", target_query: "in:agents"})
       ]
 
-      preview = CredentialRuleMatchPreview.evaluate_rules(cameras, rules)
+      preview = evaluate(cameras, rules)
 
       assert preview.authorized == true
       assert preview.total_devices == 8_000
       assert preview.matched_device_count == 8_000
       assert preview.unmatched_device_count == 0
-      assert Enum.map(preview.matched_rules, & &1.id) == ["rule-axis-alpha", "rule-cidr", "rule-vendor"]
+      assert matched_ids(preview) == ["rule-axis-alpha", "rule-cidr", "rule-vendor"]
       assert Enum.all?(preview.matched_rules, &(&1.matched_count == 8_000))
+    end
+
+    test "compares type by its stored string, as SRQL does, rather than by the OCSF type id" do
+      preview =
+        evaluate([camera_row(1)], [
+          rule_fixture(%{id: "rule-iot", target_query: "in:devices type:IOT"}),
+          rule_fixture(%{id: "rule-type-id", target_query: "in:devices type_id:7"})
+        ])
+
+      assert matched_ids(preview) == ["rule-type-id"]
+    end
+
+    test "equality and tag keys are case-sensitive while LIKE is not" do
+      devices = [camera_row(1), camera_row(2, %{tags: ["Vendor=axis"]})]
+
+      preview =
+        evaluate(devices, [
+          rule_fixture(%{id: "rule-eq", target_query: "in:devices vendor_name:axis"}),
+          rule_fixture(%{id: "rule-like", target_query: "in:devices vendor_name:%axis%"}),
+          rule_fixture(%{id: "rule-tag-key", target_query: "in:devices tags.Vendor:axis"})
+        ])
+
+      assert Enum.map(preview.matched_rules, &{&1.id, &1.matched_count}) == [
+               {"rule-like", 2},
+               {"rule-tag-key", 1}
+             ]
+    end
+
+    test "normalizes MAC addresses on both sides before comparing" do
+      preview =
+        evaluate([camera_row(1, %{mac: "02:00:00:00:00:aa"})], [
+          rule_fixture(%{id: "rule-mac", target_query: "in:devices mac:0200000000AA"})
+        ])
+
+      assert matched_ids(preview) == ["rule-mac"]
+    end
+
+    test "a rule on a field the SRQL device filter rejects matches nothing" do
+      preview = evaluate([camera_row(1)], [rule_fixture(%{id: "rule-zone", target_query: "in:devices zone:site-alpha"})])
+
+      assert preview.matched_rules == []
+    end
+
+    test "a rule whose target query does not parse matches nothing" do
+      preview = evaluate([camera_row(1)], [rule_fixture(%{id: "rule-bad", target_query: "in:devices ((("})])
+
+      assert preview.matched_rules == []
+      assert preview.unmatched_device_count == 1
+    end
+
+    test "nested metadata values are evaluated without raising" do
+      device = camera_row(1, %{metadata: %{"location" => %{"floor" => 2}, "tier" => 1}})
+
+      preview =
+        evaluate([device], [
+          rule_fixture(%{id: "rule-eq", target_query: "in:devices metadata.location:north"}),
+          rule_fixture(%{id: "rule-neq", target_query: "in:devices !metadata.location:north"})
+        ])
+
+      assert matched_ids(preview) == ["rule-neq"]
     end
 
     test "enforces partition scope matching and supports wildcard/negation filters" do
@@ -104,11 +207,11 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreviewTest do
           name: "Non-Dock Cameras",
           scope_type: :agent,
           scope_value: "agent-1",
-          target_query: "in:devices vendor_name:(axis,hanwha) !hostname:cam-dock-02"
+          target_query: "in:devices vendor_name:(Axis,Hanwha) !hostname:cam-dock-02"
         })
       ]
 
-      preview = CredentialRuleMatchPreview.evaluate_rules(devices, rules)
+      preview = evaluate(devices, rules)
 
       assert preview.matched_device_count == 1
       assert preview.unmatched_device_count == 1
@@ -121,19 +224,11 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreviewTest do
 
     test "reports zero matching rules and builds pre-filled SRQL target query link for unmatched batch" do
       beta_cameras = [
-        camera_row(1, %{
-          zone: "site-beta",
-          tags: ["vendor=axis", "site=site-beta", "role=camera"]
-        }),
-        camera_row(2, %{
-          zone: "site-beta",
-          tags: ["vendor=axis", "site=site-beta", "role=camera"]
-        })
+        camera_row(1, %{zone: "site-beta", tags: ["vendor=axis", "site=site-beta", "role=camera"]}),
+        camera_row(2, %{zone: "site-beta", tags: ["vendor=axis", "site=site-beta", "role=camera"]})
       ]
 
-      alpha_only_rule = rule_fixture()
-
-      preview = CredentialRuleMatchPreview.evaluate_rules(beta_cameras, [alpha_only_rule])
+      preview = evaluate(beta_cameras, [rule_fixture()])
 
       assert preview.authorized == true
       assert preview.matched_rules == []
@@ -149,27 +244,32 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreviewTest do
       assert decoded["target_query"] == "in:devices tags.vendor:axis tags.site:site-beta tags.role:camera"
     end
 
-    test "uses injected SRQLAst parse_fn when supplied" do
-      parse_fn = fn "in:devices tags.site:site-alpha" ->
-        {:ok,
-         Jason.encode!(%{
-           "entity" => "devices",
-           "filters" => [%{"field" => "tags.site", "op" => "eq", "value" => "site-alpha"}]
-         })}
-      end
+    test "the suggestion describes only the devices no rule matched" do
+      devices = [
+        camera_row(1),
+        camera_row(2, %{tags: ["vendor=axis", "site=site-beta"]}),
+        camera_row(3, %{tags: ["vendor=axis", "site=site-beta"]})
+      ]
 
-      rule = rule_fixture(%{target_query: "in:devices tags.site:site-alpha"})
+      preview = evaluate(devices, [rule_fixture()])
 
-      preview =
-        CredentialRuleMatchPreview.evaluate_rules([camera_row(1)], [rule], parse_fn: parse_fn)
+      assert preview.unmatched_device_count == 2
+      assert preview.suggested_target_query == "in:devices tags.vendor:axis tags.site:site-beta"
+    end
 
-      assert [%{id: "rule-axis-alpha", matched_count: 1}] = preview.matched_rules
+    test "suggests only clauses the SRQL device filter accepts" do
+      devices = [
+        camera_row(1, %{tags: ["Site=site-alpha"], vendor_name: "Axis", partition: "lab"}),
+        camera_row(2, %{tags: ["Site=site-alpha"], vendor_name: "Axis", partition: "lab"})
+      ]
+
+      assert CredentialRuleMatchPreview.suggest_target_query(devices) == "in:devices vendor_name:Axis partition:lab"
     end
   end
 
   describe "serialize_rules/1 and authorization fail-closed" do
     test "serialize_rules exposes only non-secret rule summary fields" do
-      preview = CredentialRuleMatchPreview.evaluate_rules([camera_row(1)], [rule_fixture()])
+      preview = evaluate([camera_row(1)], [rule_fixture()])
       [serialized] = CredentialRuleMatchPreview.serialize_rules(preview.matched_rules)
 
       assert serialized |> Map.keys() |> Enum.sort() == [

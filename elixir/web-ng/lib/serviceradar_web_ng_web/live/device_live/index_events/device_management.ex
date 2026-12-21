@@ -42,6 +42,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
     end
   end
 
+  def handle_event("close_import_modal", _params, %{assigns: %{importing: true}} = socket) do
+    {:noreply, socket}
+  end
+
   def handle_event("close_import_modal", _params, socket) do
     {:noreply,
      socket
@@ -50,6 +54,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
      |> assign(:csv_preview, nil)
      |> assign(:csv_errors, [])
      |> assign(:csv_warnings, [])
+     |> assign(:csv_skipped_count, 0)
      |> assign(:import_dry_run, false)
      |> assign(:import_progress, nil)
      |> assign(:import_job_id, nil)
@@ -112,6 +117,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
     end
   end
 
+  def handle_event("dismiss_import_result", _params, %{assigns: %{importing: true}} = socket) do
+    {:noreply, socket}
+  end
+
   def handle_event("dismiss_import_result", _params, socket) do
     # The summary is the only account of what the import did, so it is dismissed
     # explicitly rather than on a timer or a navigation. Clearing it is also when
@@ -127,6 +136,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
      |> assign(:show_import_modal, false)
      |> assign(:csv_preview, nil)
      |> assign(:csv_warnings, [])
+     |> assign(:csv_skipped_count, 0)
      |> assign(:csv_errors, [])
      |> push_patch(to: ~p"/devices")}
   end
@@ -152,6 +162,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
     end
   end
 
+  defp open_import_modal_assigns(%{assigns: %{importing: true}} = socket, _preset) do
+    assign(socket, :show_import_modal, true)
+  end
+
   defp open_import_modal_assigns(socket, preset) do
     socket
     |> unsubscribe_import_progress()
@@ -166,6 +180,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
     |> assign(:csv_preview, nil)
     |> assign(:csv_errors, [])
     |> assign(:csv_warnings, [])
+    |> assign(:csv_skipped_count, 0)
     |> assign(:import_partition_error, nil)
   end
 
@@ -230,18 +245,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       {:ok, entry} ->
         result =
           consume_uploaded_entry(socket, entry, fn %{path: path} ->
-            {:ok, IndexCsvImport.parse_csv_file(path)}
+            {:ok, IndexCsvImport.parse_csv_file_with_skip_count(path)}
           end)
 
         case result do
           # Parse warnings are kept apart from import errors: the preview still
           # shows the rows that parsed, so a partly-bad file is visibly partial,
           # but a later creation failure must not inherit the warning styling.
-          {:ok, devices, warnings} ->
+          {:ok, devices, warnings, skipped_count} ->
             {:noreply,
              socket
              |> assign(:csv_preview, devices)
              |> assign(:csv_warnings, warnings)
+             |> assign(:csv_skipped_count, skipped_count)
              |> assign(:csv_errors, [])
              |> refresh_credential_preview()}
 
@@ -250,6 +266,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
              socket
              |> assign(:csv_preview, nil)
              |> assign(:csv_warnings, [])
+             |> assign(:csv_skipped_count, 0)
              |> assign(:csv_errors, errors)
              |> assign(:import_credential_preview, nil)}
         end
@@ -279,9 +296,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
   @doc false
   def apply_background_import_failed(socket, import_id, error) do
     if socket.assigns[:import_job_id] == import_id do
+      progress = socket.assigns[:import_progress] || %{}
+
       socket
       |> unsubscribe_import_progress()
-      |> finish_import(0, 0, ["Background import failed: #{error}"], %{})
+      |> finish_import(
+        Map.get(progress, :created, 0),
+        Map.get(progress, :updated, 0),
+        ["Background import failed: #{error}"],
+        %{failed: Map.get(progress, :failed, 0) + 1}
+      )
     else
       socket
     end
@@ -319,7 +343,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
         dry_run: Map.get(summary, :dry_run, false),
         valid: Map.get(summary, :valid, 0),
         reconcile_enqueued: Map.get(summary, :reconcile_enqueued, false),
-        chunks: Map.get(summary, :chunks, 1)
+        chunks: Map.get(summary, :chunks, 1),
+        credential_preview: Map.get(summary, :credential_preview)
       }
     )
   end
@@ -327,13 +352,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
   defp finish_import(socket, created, updated, errors, meta) do
     dry_run? = Map.get(meta, :dry_run, false)
     failed = Map.get(meta, :failed) || length(errors)
+    skipped_count = socket.assigns[:import_skipped_count] || 0
 
     summary_text =
       if dry_run? do
         valid = Map.get(meta, :valid, 0)
-        "Dry run complete: #{valid} valid device(s), #{failed} error(s). No inventory rows were changed."
+
+        "Dry run complete: #{valid} valid device(s), #{failed + skipped_count} error(s). " <>
+          "No inventory rows were changed."
       else
         success_summary(created, updated)
+      end
+
+    socket =
+      if dry_run? do
+        socket
+      else
+        assign(socket, :import_credential_preview, Map.get(meta, :credential_preview))
       end
 
     socket
@@ -353,7 +388,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       summary: summary_text,
       # Verbatim from parse time: each already names its row and reason, and the
       # list already summarises any overflow beyond the reported cap.
-      skipped: socket.assigns[:import_skipped] || []
+      skipped: socket.assigns[:import_skipped] || [],
+      skipped_count: skipped_count
     })
   end
 
@@ -394,9 +430,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       _ = BulkDeviceImportWorker.subscribe(import_id)
     end
 
-    requested_by =
+    requested_by_user_id =
       case scope do
-        %{user: %{email: email}} -> to_string(email)
+        %{user: %{id: id}} when not is_nil(id) -> to_string(id)
         _ -> nil
       end
 
@@ -405,7 +441,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       default_partition: partition,
       dry_run: dry_run?,
       reconcile: not dry_run?,
-      requested_by: requested_by
+      requested_by_user_id: requested_by_user_id
     ]
 
     initial_progress = %{
@@ -429,33 +465,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
          |> assign(:import_progress, initial_progress)
          |> assign(:import_result, nil)
          |> assign(:csv_errors, [])
-         |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])}
-
-      {:error, :oban_unavailable} ->
-        # Fallback when Oban queues are disabled (e.g., dev/test without Oban):
-        # still execute in bounded chunks off the LiveView callback with live
-        # progress messages to this LiveView process.
-        _ = if connected?(socket), do: BulkDeviceImportWorker.unsubscribe(import_id)
-        lv_pid = self()
-
-        {:noreply,
-         socket
-         |> assign(:importing, true)
-         |> assign(:import_job_id, import_id)
-         |> assign(:import_progress, initial_progress)
-         |> assign(:import_result, nil)
-         |> assign(:csv_errors, [])
-         |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])
-         |> start_async(:import_devices, fn ->
-           BulkDeviceImporter.import_chunks(scope, devices,
-             default_partition: partition,
-             dry_run: dry_run?,
-             reconcile: not dry_run?,
-             on_progress: fn progress ->
-               send(lv_pid, {:bulk_device_import_progress, import_id, progress})
-             end
-           )
-         end)}
+         |> assign_import_skipped()}
 
       {:error, reason} ->
         _ = if connected?(socket), do: BulkDeviceImportWorker.unsubscribe(import_id)
@@ -474,14 +484,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
      # The rows dropped while READING the file are reported in the summary, so
      # hold on to them: the old success path cleared them before anyone could
      # read them.
-     |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])
+     |> assign_import_skipped()
      |> start_async(:import_devices, fn ->
-       BulkDeviceImporter.import_chunks(scope, devices,
-         default_partition: partition,
-         dry_run: dry_run?,
-         reconcile: not dry_run?
-       )
+       {:ok, summary} =
+         BulkDeviceImporter.import_chunks(scope, devices,
+           default_partition: partition,
+           dry_run: dry_run?,
+           reconcile: not dry_run?
+         )
+
+       {:ok, BulkDeviceImporter.attach_credential_preview(summary, scope, default_partition: partition)}
      end)}
+  end
+
+  defp assign_import_skipped(socket) do
+    socket
+    |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])
+    |> assign(:import_skipped_count, socket.assigns[:csv_skipped_count] || 0)
   end
 
   defp refresh_credential_preview(socket, devices \\ nil) do

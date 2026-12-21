@@ -51,7 +51,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ImportModalMarkupTest do
 
   defp finished_result(overrides \\ %{}) do
     Map.merge(
-      %{created: 12, updated: 3, failed: 0, errors: [], skipped: [], summary: nil},
+      %{created: 12, updated: 3, failed: 0, errors: [], skipped: [], skipped_count: 0, summary: nil},
       overrides
     )
   end
@@ -73,8 +73,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ImportModalMarkupTest do
   end
 
   describe "result summary" do
+    test "a dry run that rejected rows while reading the file does not report a pass" do
+      result = finished_result(%{dry_run: true, created: 0, updated: 0, failed: 0, skipped_count: 2})
+
+      html = render_component(&ImportModal.import_csv_modal/1, base_assigns(import_result: result))
+
+      assert html =~ "Dry run found errors"
+      refute html =~ "Dry run passed"
+    end
+
     test "result tiles render the created, updated, failed, and skipped counts" do
-      result = finished_result(%{created: 12, updated: 3, failed: 2, skipped: ["Row 5 skipped: missing ip"]})
+      result =
+        finished_result(%{created: 12, updated: 3, failed: 2, skipped: ["Row 5 skipped: missing ip"], skipped_count: 1})
 
       html =
         render_component(

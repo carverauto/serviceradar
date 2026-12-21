@@ -4,7 +4,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
 
   Accepts bounded batches (up to 500 devices per request, of which at most
   `IndexCsvImport.max_hostname_only_rows/0` may lack an IP) of device records,
-  upserts them via `ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport`, and
+  upserts them via `ServiceRadarWebNG.Devices.BulkDeviceImporter`, and
   optionally enqueues immediate SRQL credential-rule reconciliation so matching
   rules (such as `axis-camera`) materialize onto edge agents without waiting
   for the periodic timer. A non-dry-run request with `reconcile` set enqueues
@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
 
   alias ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter
   alias ServiceRadarWebNG.Devices.CredentialRuleMatchPreview
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
   alias ServiceRadarWebNG.RBAC
@@ -89,14 +90,10 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
     scope = get_scope(conn)
     importer = device_importer()
 
-    {created, updated, import_errors} =
-      case importer.(scope, req.valid, default_partition: req.default_partition) do
-        {:ok, {c, u}} -> {c, u, []}
-        {:error, %{created: c, updated: u, errors: errs}} -> {c, u, List.wrap(errs)}
-        {:error, reason} -> {0, 0, ["import failed: #{inspect(reason)}"]}
-      end
+    {:ok, summary} = importer.(scope, req.valid, default_partition: req.default_partition, reconcile: false)
+    %{created: created, updated: updated, failed: import_failed, persisted: persisted} = summary
 
-    all_errors = req.errors ++ import_errors
+    all_errors = req.errors ++ summary.errors
     reconcile_enqueued = maybe_enqueue_reconcile(req.reconcile)
 
     status = if created + updated == 0 and all_errors != [], do: :unprocessable_entity, else: :ok
@@ -109,12 +106,12 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
           "invalid" => length(req.errors),
           "created" => created,
           "updated" => updated,
-          "failed" => length(all_errors),
+          "failed" => length(req.errors) + import_failed,
           "errors" => all_errors,
           "reconcile_enqueued" => reconcile_enqueued
         },
         scope,
-        req.valid,
+        persisted,
         req.default_partition
       )
 
@@ -284,15 +281,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
   defp maybe_enqueue_reconcile(_reconcile), do: false
 
   defp device_importer do
-    Application.get_env(:serviceradar_web_ng, :device_bulk_importer, fn scope, devices, opts ->
-      IndexCsvImport.import_devices(
-        scope,
-        devices,
-        &ManualDeviceCreator.upsert/2,
-        &ManualDeviceCreator.resolve_hostname/1,
-        opts
-      )
-    end)
+    Application.get_env(:serviceradar_web_ng, :device_bulk_importer, &BulkDeviceImporter.import_chunks/3)
   end
 
   defp reconciler do
@@ -311,7 +300,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
         {:ok, %{authorized: true} = preview} ->
           payload
           |> Map.put("matching_credential_rules", CredentialRuleMatchPreview.serialize_rules(preview.matched_rules))
-          |> Map.put("suggested_target_query", preview.suggested_target_query)
+          |> maybe_put_suggested_target_query(preview)
 
         _ ->
           payload
@@ -320,6 +309,12 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
       payload
     end
   end
+
+  defp maybe_put_suggested_target_query(payload, %{unmatched_device_count: unmatched} = preview) when unmatched > 0 do
+    Map.put(payload, "suggested_target_query", preview.suggested_target_query)
+  end
+
+  defp maybe_put_suggested_target_query(payload, _preview), do: payload
 
   defp credential_rule_previewer do
     Application.get_env(

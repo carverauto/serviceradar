@@ -45,7 +45,10 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
         }
 
   @priority_suggestion_tags ~w(vendor site role zone env)
-  @control_fields MapSet.new(~w(include_inactive include_retired))
+  @suggestable_tag_key ~r/^[a-z0-9_-]{1,64}$/
+  @jsonb_key ~r/^[A-Za-z0-9_-]{1,64}$/
+  @control_fields ~w(include_inactive include_retired)
+  @negated_ops ~w(not_eq not_like not_in)
 
   @doc """
   Loads enabled `NetworkCredentialRule` records authorized for `scope` and
@@ -107,9 +110,15 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
 
     total = length(normalized_devices)
     matched_count = MapSet.size(matched_indices)
-    only_devices = Enum.map(normalized_devices, &elem(&1, 1))
-    suggested_query = suggest_target_query(only_devices, default_partition)
-    suggested_provider = suggest_provider(only_devices)
+
+    unmatched_devices =
+      for {index, device} <- normalized_devices, not MapSet.member?(matched_indices, index), do: device
+
+    suggestion_devices =
+      if unmatched_devices == [], do: Enum.map(normalized_devices, &elem(&1, 1)), else: unmatched_devices
+
+    suggested_query = build_suggested_query(suggestion_devices)
+    suggested_provider = suggest_provider(suggestion_devices)
 
     %{
       authorized: true,
@@ -156,18 +165,21 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
   end
 
   @doc """
-  Derives a concise SRQL target query matching a batch of devices, preferring
-  shared `tags.<key>` values (`vendor`, `site`, `role`, `zone`, `env`), then
-  shared `vendor_name`, `zone`, non-default `partition`, or camera `type_id:7`.
+  Derives a concise SRQL target query matching a batch of devices from clauses
+  the SRQL device filter supports: shared lowercase `tags.<key>` values
+  (preferring `vendor`, `site`, `role`, `zone`, `env`), then shared
+  `vendor_name`, non-default `partition`, or camera `type_id:7`.
   """
   @spec suggest_target_query([map()], String.t()) :: String.t()
-  def suggest_target_query(devices, default_partition \\ "default")
+  def suggest_target_query(devices, default_partition \\ "default") when is_list(devices) do
+    devices
+    |> Enum.map(&normalize_device(&1, default_partition))
+    |> build_suggested_query()
+  end
 
-  def suggest_target_query([], _default_partition), do: "in:devices"
+  defp build_suggested_query([]), do: "in:devices"
 
-  def suggest_target_query(devices, default_partition) when is_list(devices) do
-    normalized = Enum.map(devices, &normalize_device(&1, default_partition))
-
+  defp build_suggested_query(normalized) do
     tag_clauses = shared_tag_clauses(normalized)
     has_vendor_tag? = Enum.any?(tag_clauses, &String.starts_with?(&1, "tags.vendor:"))
 
@@ -177,7 +189,6 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
     extra_clauses =
       []
       |> maybe_append_clause(not has_vendor_tag?, "vendor_name", shared_value(normalized, & &1.vendor_name))
-      |> maybe_append_clause(not has_site_or_zone_tag?, "zone", shared_value(normalized, & &1.zone))
       |> maybe_append_partition_clause(normalized, has_site_or_zone_tag?)
 
     clauses = tag_clauses ++ extra_clauses
@@ -197,7 +208,7 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
       ManualDeviceCreator.coerce_partition(Keyword.get(opts, :default_partition, "default"))
 
     normalized = Enum.map(devices, &normalize_device(&1, default_partition))
-    suggested_query = suggest_target_query(normalized, default_partition)
+    suggested_query = build_suggested_query(normalized)
     suggested_provider = suggest_provider(normalized)
 
     %{
@@ -253,136 +264,26 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
   end
 
   defp parse_target_filters(query, opts) do
-    case parse_with_ast(query, opts) do
+    case SRQLAst.parse(query, Keyword.take(opts, [:parse_fn])) do
       {:ok, %{"filters" => filters}} when is_list(filters) ->
         {:ok, Enum.map(filters, &normalize_ast_filter/1)}
 
       {:ok, %{}} ->
         {:ok, []}
 
-      {:error, :nif_unavailable} ->
-        parse_fallback_filters(query)
-
-      {:error, {:parse_error, :nif_not_loaded}} ->
-        parse_fallback_filters(query)
-
       {:error, reason} ->
         {:error, reason}
     end
-  end
-
-  defp parse_with_ast(query, opts) do
-    case Keyword.fetch(opts, :parse_fn) do
-      {:ok, parse_fn} ->
-        SRQLAst.parse(query, parse_fn: parse_fn)
-
-      :error ->
-        if Code.ensure_loaded?(ServiceRadarSRQL.Native) and
-             function_exported?(ServiceRadarSRQL.Native, :parse_ast, 1) do
-          try do
-            SRQLAst.parse(query)
-          rescue
-            ErlangError -> {:error, :nif_unavailable}
-          catch
-            :error, :nif_not_loaded -> {:error, :nif_unavailable}
-          end
-        else
-          {:error, :nif_unavailable}
-        end
-    end
+  rescue
+    error -> {:error, error}
   end
 
   defp normalize_ast_filter(filter) when is_map(filter) do
     %{
-      field: to_string(Map.get(filter, "field") || Map.get(filter, :field) || ""),
-      op: to_string(Map.get(filter, "op") || Map.get(filter, :op) || "eq"),
-      value: Map.get(filter, "value", Map.get(filter, :value))
+      field: to_string(Map.get(filter, "field") || ""),
+      op: to_string(Map.get(filter, "op") || ""),
+      value: Map.get(filter, "value")
     }
-  end
-
-  # Pure-Elixir fallback parser for standard SRQL filter tokens when the Rustler
-  # NIF is unavailable (e.g., db_free unit tests without a compiled native .so).
-  defp parse_fallback_filters(query) when is_binary(query) do
-    filters =
-      query
-      |> String.trim()
-      |> tokenize_srql()
-      |> Enum.flat_map(fn token ->
-        case parse_token(token) do
-          :skip -> []
-          {:ok, filter} -> [filter]
-        end
-      end)
-
-    {:ok, filters}
-  end
-
-  defp tokenize_srql(query) do
-    ~r/(?:[^\s"']+|"[^"]*"|'[^']*')+/
-    |> Regex.scan(query)
-    |> Enum.map(&hd/1)
-  end
-
-  defp parse_token(token) do
-    {negated?, raw} =
-      case token do
-        "!" <> rest -> {true, rest}
-        "-" <> rest -> {true, rest}
-        other -> {false, other}
-      end
-
-    case String.split(raw, ":", parts: 2) do
-      [field, value] when field != "" and value != "" ->
-        lower_field = String.downcase(field)
-
-        if lower_field in ["in", "sort", "limit", "time"] do
-          :skip
-        else
-          build_token_filter(field, value, negated?)
-        end
-
-      _ ->
-        :skip
-    end
-  end
-
-  defp build_token_filter(field, value, negated?) do
-    trimmed = String.trim(value)
-
-    if String.starts_with?(trimmed, "(") and String.ends_with?(trimmed, ")") do
-      values =
-        trimmed
-        |> String.slice(1..-2//1)
-        |> String.split(",")
-        |> Enum.map(&(&1 |> String.trim() |> unquote_srql()))
-        |> Enum.reject(&(&1 == ""))
-
-      {:ok, %{field: field, op: if(negated?, do: "not_in", else: "in"), value: values}}
-    else
-      unquoted = unquote_srql(trimmed)
-
-      op =
-        cond do
-          negated? -> "neq"
-          String.contains?(unquoted, "%") or String.contains?(unquoted, "*") -> "like"
-          true -> "eq"
-        end
-
-      {:ok, %{field: field, op: op, value: unquoted}}
-    end
-  end
-
-  defp unquote_srql(value) do
-    cond do
-      String.starts_with?(value, "\"") and String.ends_with?(value, "\"") and byte_size(value) >= 2 ->
-        String.slice(value, 1..-2//1)
-
-      String.starts_with?(value, "'") and String.ends_with?(value, "'") and byte_size(value) >= 2 ->
-        String.slice(value, 1..-2//1)
-
-      true ->
-        value
-    end
   end
 
   defp in_rule_scope?(device, rule) do
@@ -391,7 +292,7 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
 
     case scope_type do
       :agent ->
-        device.agent_id in [nil, ""] or device.agent_id == scope_value
+        is_nil(device.agent_id) or device.agent_id == scope_value
 
       :partition ->
         device.partition == scope_value
@@ -408,170 +309,119 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
     Enum.all?(filters, &matches_filter?(device, &1))
   end
 
-  defp matches_filter?(device, %{field: field, op: op, value: value}) when is_binary(field) do
-    normalized_field = String.downcase(String.trim(field))
-    normalized_op = String.downcase(String.trim(to_string(op || "eq")))
-
-    cond do
-      MapSet.member?(@control_fields, normalized_field) ->
-        true
-
-      String.starts_with?(normalized_field, "tags.") ->
-        tag_key = String.replace_prefix(normalized_field, "tags.", "")
-        match_string_op(Map.get(device.tags, tag_key), normalized_op, value)
-
-      String.starts_with?(normalized_field, "metadata.") ->
-        meta_key = String.replace_prefix(normalized_field, "metadata.", "")
-        match_string_op(Map.get(device.metadata, meta_key), normalized_op, value)
-
-      normalized_field == "ip" ->
-        match_ip_op(device.ip, normalized_op, value)
-
-      normalized_field in ["vendor", "vendor_name"] ->
-        match_string_op(device.vendor_name, normalized_op, value)
-
-      normalized_field == "type" ->
-        match_type_op(device, normalized_op, value)
-
-      normalized_field == "type_id" ->
-        match_int_op(device.type_id, normalized_op, value)
-
-      normalized_field in ["is_active", "active"] ->
-        match_bool_op(true, normalized_op, value)
-
-      normalized_field in ["is_managed", "managed"] ->
-        match_bool_op(true, normalized_op, value)
-
-      normalized_field in ["hostname", "name", "mac", "model", "zone", "partition", "uid", "agent_id", "gateway_id"] ->
-        actual = Map.get(device, String.to_existing_atom(normalized_field))
-        match_string_op(actual, normalized_op, value)
-
-      true ->
-        false
+  defp matches_filter?(device, %{field: field, op: op, value: value}) do
+    case field_value(device, field) do
+      :control -> true
+      {:text, actual} -> text_match?(actual, op, value)
+      {:scalar_text, actual} -> not is_list(value) and text_match?(actual, op, value)
+      {:equality, actual} -> op in ["eq", "not_eq"] and text_match?(actual, op, value)
+      {:ip, actual} -> ip_match?(actual, op, value)
+      {:mac, actual} -> mac_match?(actual, op, value)
+      {:integer, actual} -> integer_match?(actual, op, value)
+      {:boolean, actual} -> boolean_match?(actual, op, value)
+      :unsupported -> false
     end
   end
 
-  defp matches_filter?(_device, _filter), do: false
+  defp field_value(_device, field) when field in @control_fields, do: :control
 
-  defp match_type_op(device, op, value) when is_list(value) do
-    matched = Enum.any?(value, &single_type_match?(device, &1))
-    apply_negation(matched, op)
+  defp field_value(device, field) when field in ["uid", "partition", "model"],
+    do: {:text, Map.get(device, String.to_existing_atom(field))}
+
+  defp field_value(device, field) when field in ["vendor_name", "vendor"], do: {:text, device.vendor_name}
+  defp field_value(device, "hostname"), do: {:scalar_text, device.hostname}
+  defp field_value(device, "agent_id"), do: {:equality, device.agent_id}
+  defp field_value(device, "gateway_id"), do: {:equality, device.gateway_id}
+  defp field_value(device, "ip"), do: {:ip, device.ip}
+  defp field_value(device, "mac"), do: {:mac, device.mac}
+  defp field_value(device, field) when field in ["type", "device_type"], do: {:text, device.type || "Unknown"}
+  defp field_value(device, "type_id"), do: {:integer, device.type_id}
+  defp field_value(_device, "is_active"), do: {:boolean, true}
+  defp field_value(device, "tags." <> key), do: jsonb_field(device.tags, key)
+  defp field_value(device, "metadata." <> key), do: jsonb_field(device.metadata, key)
+  defp field_value(_device, _field), do: :unsupported
+
+  defp jsonb_field(map, key) do
+    if Regex.match?(@jsonb_key, key), do: {:text, jsonb_text(Map.get(map, key))}, else: :unsupported
   end
 
-  defp match_type_op(device, op, value) do
-    matched =
-      case op do
-        o when o in ["contains", "like", "ilike", "not_like", "not_ilike"] ->
-          wildcard_match?(device.type, to_string(value))
+  defp jsonb_text(nil), do: nil
+  defp jsonb_text(value) when is_binary(value), do: value
+  defp jsonb_text(value) when is_boolean(value), do: to_string(value)
+  defp jsonb_text(value) when is_number(value), do: to_string(value)
+  defp jsonb_text(_structured), do: :structured
 
-        _ ->
-          single_type_match?(device, value)
-      end
+  defp text_match?(:structured, op, _value), do: op in @negated_ops
+  defp text_match?(actual, "eq", value) when is_binary(value), do: actual == value
+  defp text_match?(actual, "not_eq", value) when is_binary(value), do: actual != value
+  defp text_match?(nil, "like", _value), do: false
+  defp text_match?(actual, "like", value) when is_binary(value), do: like?(actual, value, true)
+  defp text_match?(nil, "not_like", _value), do: true
+  defp text_match?(actual, "not_like", value) when is_binary(value), do: not like?(actual, value, true)
+  defp text_match?(_actual, op, []) when op in ["in", "not_in"], do: true
+  defp text_match?(actual, "in", values) when is_list(values), do: actual in values
+  defp text_match?(actual, "not_in", values) when is_list(values), do: actual not in values
+  defp text_match?(_actual, _op, _value), do: false
 
-    apply_negation(matched, op)
+  defp like?(actual, pattern, case_insensitive?) do
+    regex_source = like_regex_source(String.graphemes(pattern), "")
+    flags = if case_insensitive?, do: "isu", else: "su"
+    Regex.match?(Regex.compile!("^" <> regex_source <> "$", flags), actual)
   end
 
-  defp single_type_match?(device, target) do
-    target_str = target |> to_string() |> String.trim() |> String.downcase()
-    device_type = String.downcase(device.type || "")
+  defp like_regex_source([], acc), do: acc
+  defp like_regex_source(["\\", char | rest], acc), do: like_regex_source(rest, acc <> Regex.escape(char))
+  defp like_regex_source(["%" | rest], acc), do: like_regex_source(rest, acc <> ".*")
+  defp like_regex_source(["_" | rest], acc), do: like_regex_source(rest, acc <> ".")
+  defp like_regex_source([char | rest], acc), do: like_regex_source(rest, acc <> Regex.escape(char))
 
-    cond do
-      target_str == "" ->
-        false
-
-      device_type == target_str ->
-        true
-
-      Integer.parse(target_str) == {device.type_id, ""} and device.type_id > 0 ->
-        true
-
-      parse_type_id(target_str) > 0 and parse_type_id(target_str) == device.type_id ->
-        true
-
-      true ->
-        false
-    end
-  end
-
-  defp match_int_op(actual, op, values) when is_list(values) do
-    matched =
-      Enum.any?(values, fn v ->
-        case parse_integer(v) do
-          {:ok, parsed} -> parsed == actual
+  defp ip_match?(actual, op, value) when op in ["eq", "not_eq"] and is_binary(value) do
+    case parse_cidr(value) do
+      {:ok, network, prefix} ->
+        case parse_address(actual) do
+          {:ok, address} -> op == "eq" == cidr_contains?(address, network, prefix)
           :error -> false
         end
-      end)
 
-    apply_negation(matched, op)
-  end
-
-  defp match_int_op(actual, op, value) do
-    matched =
-      case parse_integer(value) do
-        {:ok, parsed} -> parsed == actual
-        :error -> false
-      end
-
-    apply_negation(matched, op)
-  end
-
-  defp match_bool_op(actual, op, value) do
-    case normalize_bool(value) do
-      bool when is_boolean(bool) -> apply_negation(actual == bool, op)
-      _ -> false
+      :error ->
+        text_match?(actual, op, value)
     end
   end
 
-  defp match_ip_op("", _op, _value), do: false
-  defp match_ip_op(nil, _op, _value), do: false
+  defp ip_match?(actual, op, value) when op in ["like", "not_like"], do: text_match?(actual, op, value)
+  defp ip_match?(_actual, _op, _value), do: false
 
-  defp match_ip_op(ip, op, values) when is_list(values) do
-    matched = Enum.any?(values, &ip_matches_target?(ip, to_string(&1)))
-    apply_negation(matched, op)
-  end
-
-  defp match_ip_op(ip, op, value) when is_binary(value) do
-    matched =
-      if op in ["contains", "like", "ilike", "not_like", "not_ilike"] do
-        wildcard_match?(ip, value)
-      else
-        ip_matches_target?(ip, value)
-      end
-
-    apply_negation(matched, op)
-  end
-
-  defp match_ip_op(_ip, _op, _value), do: false
-
-  defp ip_matches_target?(ip, target) do
-    target = String.trim(target)
-
-    case String.split(target, "/", parts: 2) do
-      [network_str, prefix_str] ->
-        cidr_contains?(ip, network_str, prefix_str)
-
-      [_single] ->
-        String.downcase(ip) == String.downcase(target)
-    end
-  end
-
-  defp cidr_contains?(ip_str, network_str, prefix_str) do
-    with {:ok, ip_tuple} <- :inet.parse_strict_address(String.to_charlist(ip_str)),
-         {:ok, net_tuple} <- :inet.parse_strict_address(String.to_charlist(network_str)),
+  defp parse_cidr(value) do
+    with [network_str, prefix_str] <- String.split(String.trim(value), "/", parts: 2),
+         {:ok, network} <- parse_address(network_str),
          {prefix, ""} <- Integer.parse(prefix_str),
-         true <- tuple_size(ip_tuple) == tuple_size(net_tuple) do
-      bits = if tuple_size(ip_tuple) == 4, do: 32, else: 128
-
-      if prefix >= 0 and prefix <= bits do
-        shift = bits - prefix
-        ip_int = ip_to_int(ip_tuple)
-        net_int = ip_to_int(net_tuple)
-        ip_int >>> shift == net_int >>> shift
-      else
-        false
-      end
+         true <- prefix >= 0 and prefix <= address_bits(network) do
+      {:ok, network, prefix}
     else
-      _ -> false
+      _ -> :error
+    end
+  end
+
+  defp parse_address(nil), do: :error
+
+  defp parse_address(value) do
+    case :inet.parse_strict_address(String.to_charlist(value)) do
+      {:ok, address} -> {:ok, address}
+      {:error, _} -> :error
+    end
+  end
+
+  defp address_bits(address) when tuple_size(address) == 4, do: 32
+  defp address_bits(_address), do: 128
+
+  defp cidr_contains?(address, network, prefix) do
+    bits = address_bits(network)
+
+    if tuple_size(address) == tuple_size(network) do
+      shift = bits - prefix
+      ip_to_int(address) >>> shift == ip_to_int(network) >>> shift
+    else
+      false
     end
   end
 
@@ -582,101 +432,93 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
       (e <<< 48) + (f <<< 32) + (g <<< 16) + h
   end
 
-  defp match_string_op(nil, op, _value), do: negated_op?(op)
-  defp match_string_op("", op, _value), do: negated_op?(op)
+  defp mac_match?(actual, op, value) when op in ["eq", "not_eq", "like", "not_like"] and is_binary(value) do
+    wildcards? = op in ["like", "not_like"]
 
-  defp match_string_op(actual, op, values) when is_list(values) do
-    actual_down = actual |> to_string() |> String.trim() |> String.downcase()
+    case normalize_mac(value, wildcards?) do
+      "" ->
+        false
 
-    matched =
-      Enum.any?(values, fn v ->
-        v |> to_string() |> String.trim() |> String.downcase() == actual_down
-      end)
+      target ->
+        actual_norm = if is_nil(actual), do: nil, else: normalize_mac(actual, false)
 
-    apply_negation(matched, op)
-  end
-
-  defp match_string_op(actual, op, value) do
-    actual_str = actual |> to_string() |> String.trim()
-    target_str = value |> to_string() |> String.trim()
-
-    matched =
-      case op do
-        o when o in ["contains", "like", "ilike", "not_like", "not_ilike"] ->
-          wildcard_match?(actual_str, target_str)
-
-        _ ->
-          String.downcase(actual_str) == String.downcase(target_str)
-      end
-
-    apply_negation(matched, op)
-  end
-
-  defp wildcard_match?(actual, pattern) when is_binary(actual) and is_binary(pattern) do
-    down_actual = String.downcase(actual)
-    down_pattern = String.downcase(pattern)
-
-    if String.contains?(down_pattern, "%") or String.contains?(down_pattern, "*") do
-      regex_src =
-        down_pattern
-        |> Regex.escape()
-        |> String.replace("%", ".*")
-        |> String.replace("\\*", ".*")
-
-      case Regex.compile("^" <> regex_src <> "$") do
-        {:ok, regex} -> Regex.match?(regex, down_actual)
-        {:error, _} -> false
-      end
-    else
-      String.contains?(down_actual, down_pattern)
+        case op do
+          "eq" -> actual_norm == target
+          "not_eq" -> actual_norm != target
+          "like" -> not is_nil(actual_norm) and like?(actual_norm, target, false)
+          "not_like" -> is_nil(actual_norm) or not like?(actual_norm, target, false)
+        end
     end
   end
 
-  defp wildcard_match?(_actual, _pattern), do: false
+  defp mac_match?(_actual, _op, _value), do: false
 
-  defp apply_negation(matched, op) do
-    if negated_op?(op), do: not matched, else: matched
+  defp normalize_mac(value, wildcards?) do
+    value
+    |> String.graphemes()
+    |> Enum.filter(fn char -> Regex.match?(~r/^[0-9A-Fa-f]$/, char) or (wildcards? and char in ["%", "_"]) end)
+    |> Enum.join()
+    |> String.downcase()
   end
 
-  defp negated_op?(op), do: op in ["neq", "not_eq", "not_equals", "not_in", "not_like", "not_ilike"]
+  defp integer_match?(actual, op, value) when op in ["eq", "not_eq"] and is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} -> op == "eq" == (parsed == actual)
+      _ -> false
+    end
+  end
+
+  defp integer_match?(_actual, _op, _value), do: false
+
+  defp boolean_match?(actual, op, value) when op in ["eq", "not_eq"] and is_binary(value) do
+    case String.downcase(value) do
+      v when v in ["true", "1", "yes"] -> op == "eq" == (actual == true)
+      v when v in ["false", "0", "no"] -> op == "eq" == (actual == false)
+      _ -> false
+    end
+  end
+
+  defp boolean_match?(_actual, _op, _value), do: false
 
   defp normalize_device(device, default_partition) when is_map(device) do
     raw_partition = string_field(device, :partition)
-    partition = if raw_partition == "", do: default_partition, else: String.downcase(raw_partition)
+    partition = if is_nil(raw_partition), do: default_partition, else: String.downcase(raw_partition)
     type = string_field(device, :type)
 
     %{
       uid: string_field(device, :uid),
-      name: string_field(device, :name),
       hostname: string_field(device, :hostname),
       ip: string_field(device, :ip),
       mac: string_field(device, :mac),
       vendor_name: string_field(device, :vendor_name),
       model: string_field(device, :model),
-      zone: string_field(device, :zone),
       partition: partition,
       agent_id: string_field(device, :agent_id),
       gateway_id: string_field(device, :gateway_id),
       type: type,
-      type_id: parse_type_id(type),
+      type_id: device_type_id(device, type),
       tags: normalize_tags_map(Map.get(device, :tags) || Map.get(device, "tags")),
       metadata: normalize_metadata_map(Map.get(device, :metadata) || Map.get(device, "metadata"))
     }
   end
 
+  defp device_type_id(device, type) do
+    case Map.get(device, :type_id) || Map.get(device, "type_id") do
+      type_id when is_integer(type_id) -> type_id
+      _ -> ManualDeviceCreator.parse_type_id(type)
+    end
+  end
+
   defp normalize_tags_map(tags) when is_map(tags) do
-    Map.new(tags, fn {k, v} ->
-      {k |> to_string() |> String.trim() |> String.downcase(),
-       if(is_nil(v), do: "", else: v |> to_string() |> String.trim())}
-    end)
+    Map.new(tags, fn {k, v} -> {to_string(k), v} end)
   end
 
   defp normalize_tags_map(tags) when is_list(tags) do
     Enum.reduce(tags, %{}, fn tag, acc ->
       if is_binary(tag) do
         case String.split(tag, "=", parts: 2) do
-          [k, v] -> Map.put(acc, k |> String.trim() |> String.downcase(), String.trim(v))
-          [k] -> Map.put(acc, k |> String.trim() |> String.downcase(), "")
+          [k, v] -> Map.put(acc, String.trim(k), String.trim(v))
+          [k] -> Map.put(acc, String.trim(k), nil)
         end
       else
         acc
@@ -687,23 +529,16 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
   defp normalize_tags_map(_tags), do: %{}
 
   defp normalize_metadata_map(metadata) when is_map(metadata) do
-    Map.new(metadata, fn {k, v} ->
-      {k |> to_string() |> String.trim() |> String.downcase(),
-       if(is_nil(v), do: "", else: v |> to_string() |> String.trim())}
-    end)
+    Map.new(metadata, fn {k, v} -> {to_string(k), v} end)
   end
 
   defp normalize_metadata_map(_metadata), do: %{}
 
-  defp shared_tag_clauses([]), do: []
-
   defp shared_tag_clauses([first | rest]) do
     common_tags =
-      rest
-      |> Enum.reduce(first.tags, fn device, acc ->
-        Map.filter(acc, fn {k, v} -> v != "" and Map.get(device.tags, k) == v end)
-      end)
-      |> Enum.reject(fn {_k, v} -> v == "" end)
+      first.tags
+      |> Enum.filter(fn {k, v} -> Regex.match?(@suggestable_tag_key, k) and suggestable_value?(v) end)
+      |> Enum.filter(fn {k, v} -> Enum.all?(rest, &(Map.get(&1.tags, k) == v)) end)
       |> Map.new()
 
     ordered_keys =
@@ -723,19 +558,19 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
   defp shared_value([], _fun), do: nil
 
   defp shared_value(devices, fun) do
-    values =
-      devices
-      |> Enum.map(fun)
-      |> Enum.map(&String.trim/1)
-      |> Enum.uniq()
-
-    case values do
-      [single] when single != "" -> single
+    case devices |> Enum.map(fun) |> Enum.uniq() do
+      [single] -> if suggestable_value?(single), do: single
       _ -> nil
     end
   end
 
-  defp maybe_append_clause(clauses, true, field, value) when is_binary(value) and value != "" do
+  defp suggestable_value?(value) when is_binary(value) do
+    value != "" and not String.contains?(value, "%") and not String.starts_with?(value, ["<", ">"])
+  end
+
+  defp suggestable_value?(_value), do: false
+
+  defp maybe_append_clause(clauses, true, field, value) when is_binary(value) do
     clauses ++ ["#{field}:#{format_srql_value(value)}"]
   end
 
@@ -743,7 +578,7 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
 
   defp maybe_append_partition_clause(clauses, devices, false) do
     case shared_value(devices, & &1.partition) do
-      partition when is_binary(partition) and partition not in ["", "default"] ->
+      partition when is_binary(partition) and partition != "default" ->
         clauses ++ ["partition:#{format_srql_value(partition)}"]
 
       _ ->
@@ -763,7 +598,7 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
     vendors =
       devices
       |> Enum.map(fn device ->
-        vendor = Map.get(device.tags, "vendor") || device.vendor_name
+        vendor = tag_string(device.tags, "vendor") || device.vendor_name
         String.downcase(String.trim(vendor || ""))
       end)
       |> Enum.reject(&(&1 == ""))
@@ -778,11 +613,18 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
     end
   end
 
+  defp tag_string(tags, key) do
+    case Map.get(tags, key) do
+      value when is_binary(value) -> value
+      _ -> nil
+    end
+  end
+
   defp format_srql_value(value) do
     if Regex.match?(~r/^[A-Za-z0-9._-]+$/, value) do
       value
     else
-      escaped = String.replace(value, "\"", "\\\"")
+      escaped = value |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"")
       "\"#{escaped}\""
     end
   end
@@ -830,51 +672,14 @@ defmodule ServiceRadarWebNG.Devices.CredentialRuleMatchPreview do
 
   defp string_field(map, key) do
     case Map.get(map, key) || Map.get(map, Atom.to_string(key)) do
-      value when is_binary(value) -> String.trim(value)
-      _ -> ""
+      value when is_binary(value) ->
+        case String.trim(value) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      _ ->
+        nil
     end
   end
-
-  defp parse_integer(value) when is_integer(value), do: {:ok, value}
-
-  defp parse_integer(value) when is_binary(value) do
-    case Integer.parse(String.trim(value)) do
-      {parsed, ""} -> {:ok, parsed}
-      _ -> :error
-    end
-  end
-
-  defp parse_integer(_value), do: :error
-
-  defp normalize_bool(value) when is_boolean(value), do: value
-
-  defp normalize_bool(value) when is_binary(value) do
-    case String.downcase(String.trim(value)) do
-      "true" -> true
-      "1" -> true
-      "yes" -> true
-      "false" -> false
-      "0" -> false
-      "no" -> false
-      _ -> value
-    end
-  end
-
-  defp normalize_bool(value), do: value
-
-  defp parse_type_id(type) when is_binary(type) do
-    case type |> String.trim() |> String.downcase() do
-      "server" -> 1
-      "desktop" -> 2
-      "laptop" -> 3
-      "iot" -> 7
-      "camera" -> 7
-      "firewall" -> 9
-      "switch" -> 10
-      "router" -> 12
-      _ -> 0
-    end
-  end
-
-  defp parse_type_id(_type), do: 0
 end

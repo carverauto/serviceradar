@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
   alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Invalid
   alias ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker
+  alias ServiceRadarWebNG.Devices.CredentialRuleMatchPreview
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
 
   require Logger
@@ -52,7 +53,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           failed: non_neg_integer(),
           chunks: non_neg_integer(),
           errors: [String.t()],
-          reconcile_enqueued: boolean()
+          reconcile_enqueued: boolean(),
+          persisted: [map()]
         }
 
   @spec default_chunk_size() :: pos_integer()
@@ -128,7 +130,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           created: non_neg_integer(),
           updated: non_neg_integer(),
           failed: non_neg_integer(),
-          errors: [String.t()]
+          errors: [String.t()],
+          persisted: [map()]
         }
   def import_chunk(scope, devices, opts \\ []) when is_list(devices) do
     default_partition = ManualDeviceCreator.coerce_partition(Keyword.get(opts, :default_partition, "default"))
@@ -153,7 +156,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
         created: 0,
         updated: 0,
         failed: length(validation_errors),
-        errors: validation_errors
+        errors: validation_errors,
+        persisted: []
       }
     else
       resolve_fn = Keyword.get(opts, :resolve_hostname_fn, &ManualDeviceCreator.resolve_hostname/1)
@@ -161,13 +165,13 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
 
       prepared = resolve_hostname_rows(validated, resolve_fn, opts)
 
-      {created, updated, persist_errors_rev} =
-        Enum.reduce(prepared, {0, 0, []}, fn
+      {created, updated, persist_errors_rev, persisted_rev} =
+        Enum.reduce(prepared, {0, 0, [], []}, fn
           {:device, device_data}, acc ->
             persist_device(device_data, scope, acc, upsert_fn)
 
-          {:error, message}, {c, u, errs} ->
-            {c, u, [message | errs]}
+          {:error, message}, {c, u, errs, persisted} ->
+            {c, u, [message | errs], persisted}
         end)
 
       all_errors = validation_errors ++ Enum.reverse(persist_errors_rev)
@@ -179,7 +183,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
         created: created,
         updated: updated,
         failed: length(all_errors),
-        errors: all_errors
+        errors: all_errors,
+        persisted: Enum.reverse(persisted_rev)
       }
     end
   end
@@ -193,7 +198,6 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
   def import_chunks(scope, devices, opts \\ []) when is_list(devices) do
     dry_run? = Keyword.get(opts, :dry_run, false) == true
     reconcile? = Keyword.get(opts, :reconcile, true) == true
-    reconcile_on_empty? = Keyword.get(opts, :reconcile_on_empty?, false) == true
     reconcile_fn = Keyword.get(opts, :reconcile_fn, &PluginCredentialRuleReconcileWorker.enqueue_immediate/0)
     on_progress = Keyword.get(opts, :on_progress)
     max_errors = Keyword.get(opts, :max_reported_errors, @max_reported_errors)
@@ -210,7 +214,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
       updated: 0,
       failed: 0,
       errors: [],
-      errors_dropped: 0
+      errors_dropped: 0,
+      persisted_rev: []
     }
 
     acc =
@@ -230,7 +235,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           updated: state.updated + chunk_result.updated,
           failed: state.failed + chunk_result.failed,
           errors: next_errors,
-          errors_dropped: next_dropped
+          errors_dropped: next_dropped,
+          persisted_rev: Enum.reverse(chunk_result.persisted, state.persisted_rev)
         }
 
         maybe_report_progress(on_progress, %{
@@ -249,7 +255,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
       end)
 
     reconcile_enqueued =
-      if not dry_run? and reconcile? and (acc.created + acc.updated > 0 or reconcile_on_empty?) do
+      if not dry_run? and reconcile? and acc.created + acc.updated > 0 do
         enqueue_reconcile(reconcile_fn)
       else
         false
@@ -269,8 +275,28 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
        failed: acc.failed,
        chunks: total_chunks,
        errors: errors,
-       reconcile_enqueued: reconcile_enqueued
+       reconcile_enqueued: reconcile_enqueued,
+       persisted: Enum.reverse(acc.persisted_rev)
      }}
+  end
+
+  @doc """
+  Replaces a live import summary's `:persisted` devices with a post-import
+  `CredentialRuleMatchPreview` evaluated against the inventory rows the import
+  actually wrote. A dry run or an import that wrote nothing gets a nil preview.
+  """
+  @spec attach_credential_preview(map(), term(), keyword()) :: map()
+  def attach_credential_preview(summary, scope, opts \\ []) when is_map(summary) do
+    {persisted, summary} = Map.pop(summary, :persisted, [])
+    preview_fn = Keyword.get(opts, :preview_fn, &CredentialRuleMatchPreview.preview_batch/3)
+
+    preview =
+      if Map.get(summary, :dry_run) != true and persisted != [] do
+        {:ok, preview} = preview_fn.(scope, persisted, Keyword.take(opts, [:default_partition]))
+        preview
+      end
+
+    Map.put(summary, :credential_preview, preview)
   end
 
   defp clamp_chunk_size(size) when is_integer(size) and size > 0, do: min(size, @max_chunk_size)
@@ -380,23 +406,24 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
     {:error, "#{row_label(device)}: unable to resolve hostname '#{device.hostname}': #{inspect(reason)}"}
   end
 
-  defp persist_device(device_data, scope, {created, updated, errors}, upsert_fn) do
+  defp persist_device(device_data, scope, {created, updated, errors, persisted}, upsert_fn) do
     case upsert_fn.(scope, device_data) do
-      {:ok, :created, _device} ->
-        {created + 1, updated, errors}
+      {:ok, :created, device} ->
+        {created + 1, updated, errors, [device | persisted]}
 
-      {:ok, :updated, _device} ->
-        {created, updated + 1, errors}
+      {:ok, :updated, device} ->
+        {created, updated + 1, errors, [device | persisted]}
 
-      {:ok, _device} ->
-        {created + 1, updated, errors}
+      {:ok, device} ->
+        {created + 1, updated, errors, [device | persisted]}
 
       {:error, :already_exists} ->
-        {created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors]}
+        {created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors],
+         persisted}
 
       {:error, reason} ->
         Logger.warning("Bulk device import failed for #{row_label(device_data)}: #{inspect(reason)}")
-        {created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors]}
+        {created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors], persisted}
     end
   end
 

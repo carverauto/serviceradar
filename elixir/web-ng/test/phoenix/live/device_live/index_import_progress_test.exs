@@ -231,5 +231,56 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexImportProgressTest do
       assert result_socket.assigns.import_result.summary =~ "Dry run complete: 5 valid device(s)"
       assert result_socket.assigns.import_result.reconcile_enqueued == false
     end
+
+    test "closing the modal while a background import runs keeps the job tracked" do
+      socket = importing_socket(%{import_job_id: "job-running", import_progress: %{created: 10, updated: 0, failed: 0}})
+
+      {:noreply, after_close} = DeviceManagement.handle_event("close_import_modal", %{}, socket)
+
+      assert after_close.assigns.importing
+      assert after_close.assigns.import_job_id == "job-running"
+      assert after_close.assigns.show_import_modal
+
+      {:noreply, finished} =
+        Index.handle_info(
+          {:bulk_device_import_completed, "job-running",
+           %{created: 10, updated: 0, failed: 0, errors: [], dry_run: false}},
+          after_close
+        )
+
+      refute finished.assigns.importing
+      assert finished.assigns.import_result.created == 10
+    end
+
+    test "a background failure reports the rows earlier chunks already committed" do
+      socket =
+        importing_socket(%{
+          import_job_id: "job-crash",
+          import_progress: %{status: :running, created: 250, updated: 50, failed: 3, processed: 303}
+        })
+
+      {:noreply, failed} =
+        Index.handle_info({:bulk_device_import_failed, "job-crash", %{import_id: "job-crash", error: "boom"}}, socket)
+
+      refute failed.assigns.importing
+      assert failed.assigns.import_result.created == 250
+      assert failed.assigns.import_result.updated == 50
+      assert failed.assigns.import_result.failed == 4
+      assert ["Background import failed: boom"] = failed.assigns.import_result.errors
+    end
+
+    test "a dry run counts rows rejected while reading the file as errors" do
+      dry_summary = %{dry_run: true, valid: 1, invalid: 0, created: 0, updated: 0, failed: 0, errors: [], chunks: 1}
+
+      {:noreply, socket} =
+        Index.handle_async(
+          :import_devices,
+          {:ok, {:ok, dry_summary}},
+          importing_socket(%{import_skipped: ["Row 3 skipped: needs a hostname or an ip"], import_skipped_count: 14})
+        )
+
+      assert socket.assigns.import_result.skipped_count == 14
+      assert socket.assigns.import_result.summary =~ "1 valid device(s), 14 error(s)"
+    end
   end
 end

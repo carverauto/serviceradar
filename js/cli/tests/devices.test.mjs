@@ -389,3 +389,68 @@ test("devices import prints suggested target query when zero credential rules ma
     },
   )
 })
+
+test("devices import omits the aggregate suggestion when batch suggestions disagree", async () => {
+  const devices = Array.from({length: 501}, (_, i) => ({
+    ip: `192.0.2.${(i % 250) + 1}`,
+    tags: i < 500 ? ["site=site-alpha"] : ["site=site-beta"],
+  }))
+  const manifestPath = await writeManifest("sr-devices-split-suggest-", devices)
+
+  await withServer(
+    async (req, res) => {
+      const body = await readJsonBody(req)
+      const site = body.devices[0].tags[0].split("=")[1]
+      res.writeHead(200, {"content-type": "application/json"})
+      res.end(
+        JSON.stringify(
+          batchResult(body, {
+            matching_credential_rules: [],
+            suggested_target_query: `in:devices tags.site:${site}`,
+          }),
+        ),
+      )
+    },
+    async (instance) => {
+      const res = await runCli(importArgs(instance, manifestPath, "--json"))
+      assert.equal(res.code, 0, res.stderr)
+      const summary = JSON.parse(res.stdout)
+      assert.equal(summary.suggested_target_query, undefined)
+      assert.deepEqual(summary.matching_credential_rules, [])
+    },
+  )
+})
+
+test("devices import rejects a matching credential rule without an id", async () => {
+  const manifestPath = await writeManifest("sr-devices-bad-rule-", [{ip: "192.0.2.40"}])
+
+  await withServer(
+    async (req, res) => {
+      const body = await readJsonBody(req)
+      res.writeHead(200, {"content-type": "application/json"})
+      res.end(
+        JSON.stringify(
+          batchResult(body, {
+            matching_credential_rules: [
+              {
+                name: "Unnamed Source",
+                provider: "axis",
+                purpose: "camera_inventory",
+                target_query: "in:devices",
+                scope_type: "agent",
+                scope_value: "edge-agent-alpha",
+                priority: 10,
+                matched_count: 1,
+              },
+            ],
+          }),
+        ),
+      )
+    },
+    async (instance) => {
+      const res = await runCli(importArgs(instance, manifestPath, "--json"))
+      assert.notEqual(res.code, 0)
+      assert.match(res.stderr, /matching_credential_rules\[\]\.id/)
+    },
+  )
+})

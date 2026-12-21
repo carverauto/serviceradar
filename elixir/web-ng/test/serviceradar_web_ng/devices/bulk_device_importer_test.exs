@@ -9,15 +9,14 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
   @moduletag :db_free
 
   defp synthetic_camera(index, overrides \\ %{}) do
-    octet3 = div(index, 250)
-    octet4 = rem(index, 250) + 1
+    octet4 = rem(index, 254) + 1
 
     Map.merge(
       %{
-        ip: "198.51.#{rem(octet3, 255)}.#{octet4}",
+        ip: "198.51.100.#{octet4}",
         hostname: "cam-alpha-#{index}",
         name: "Camera #{index}",
-        mac: "02:00:00:00:#{hex2(rem(octet3, 255))}:#{hex2(octet4)}",
+        mac: "02:00:00:00:00:#{hex2(octet4)}",
         vendor_name: "Axis",
         model: "Camera Model A",
         type: "camera",
@@ -138,6 +137,36 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
       refute_received :unexpected_reconcile
     end
 
+    test "post-import credential preview sees only the rows that were persisted" do
+      test_pid = self()
+      devices = [synthetic_camera(1), synthetic_camera(2), synthetic_camera(3)]
+
+      upsert_fn = fn _scope, device ->
+        if device.source_line == 3 do
+          {:error, :synthetic_write_failure}
+        else
+          {:ok, :created, %{uid: "sr:cam-#{device.source_line}", ip: device.ip, tags: %{"site" => "site-alpha"}}}
+        end
+      end
+
+      {:ok, summary} =
+        BulkDeviceImporter.import_chunks(:scope, devices, upsert_fn: upsert_fn, reconcile_fn: fn -> {:ok, :enqueued} end)
+
+      summary =
+        BulkDeviceImporter.attach_credential_preview(summary, :scope,
+          default_partition: "default",
+          preview_fn: fn :scope, persisted, _opts ->
+            send(test_pid, {:previewed, Enum.map(persisted, & &1.uid)})
+            {:ok, %{authorized: true}}
+          end
+        )
+
+      assert summary.failed == 1
+      assert summary.credential_preview == %{authorized: true}
+      refute Map.has_key?(summary, :persisted)
+      assert_received {:previewed, ["sr:cam-2", "sr:cam-4"]}
+    end
+
     test "caps retained per-row error strings while preserving exact failed count" do
       bad_devices =
         Enum.map(1..12, fn idx ->
@@ -164,16 +193,16 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
           default_partition: "site-alpha",
           dry_run: false,
           reconcile: true,
-          requested_by: "ops@example.com"
+          requested_by_user_id: "00000000-0000-4000-8000-000000000001"
         )
 
       assert args["import_id"] == "import-123"
       assert args["default_partition"] == "site-alpha"
       assert args["dry_run"] == false
       assert args["reconcile"] == true
-      assert args["requested_by"] == "ops@example.com"
+      assert args["requested_by_user_id"] == "00000000-0000-4000-8000-000000000001"
       assert [device] = args["devices"]
-      assert device["ip"] == "198.51.0.2"
+      assert device["ip"] == "198.51.100.2"
       assert device["vendor_name"] == "Axis"
       assert Enum.all?(Map.keys(args), &is_binary/1)
       assert Enum.all?(Map.keys(device), &is_binary/1)
@@ -191,7 +220,12 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
 
       assert :ok =
                BulkDeviceImportWorker.perform_args(args,
+                 scope: :scope,
                  broadcast_fn: broadcast_fn,
+                 preview_fn: fn :scope, devices, _opts ->
+                   send(test_pid, {:post_import_preview, length(devices)})
+                   {:ok, %{authorized: true, total_devices: length(devices)}}
+                 end,
                  upsert_fn: fn _scope, _device -> {:ok, :created, %{}} end,
                  reconcile_fn: fn ->
                    send(test_pid, :worker_reconciled)
@@ -222,6 +256,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
 
       assert_received :worker_reconciled
       refute_received :worker_reconciled
+      assert_received {:post_import_preview, 600}
     end
 
     test "perform_args broadcasts failure when an unexpected error is raised" do
@@ -230,6 +265,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
 
       assert {:error, "boom"} =
                BulkDeviceImportWorker.perform_args(args,
+                 scope: :scope,
                  broadcast_fn: fn import_id, msg ->
                    send(test_pid, {:broadcast, import_id, msg})
                    :ok
@@ -239,6 +275,46 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
 
       assert_received {:broadcast, "import-crash",
                        {:bulk_device_import_failed, "import-crash", %{import_id: "import-crash", error: "boom"}}}
+    end
+
+    test "perform_args refuses a job with no requesting user instead of importing as the system" do
+      test_pid = self()
+      args = BulkDeviceImportWorker.build_job_args("import-anon", [synthetic_camera(1)])
+
+      assert {:cancel, :missing_requesting_user} =
+               BulkDeviceImportWorker.perform_args(args,
+                 broadcast_fn: fn import_id, msg ->
+                   send(test_pid, {:broadcast, import_id, msg})
+                   :ok
+                 end,
+                 upsert_fn: fn _scope, _device ->
+                   send(test_pid, :unexpected_upsert)
+                   {:ok, :created, %{}}
+                 end
+               )
+
+      assert_received {:broadcast, "import-anon", {:bulk_device_import_failed, "import-anon", %{error: _}}}
+      refute_received :unexpected_upsert
+    end
+
+    test "perform_args writes every row with the scope that requested the import" do
+      test_pid = self()
+      args = BulkDeviceImportWorker.build_job_args("import-scope", [synthetic_camera(1), synthetic_camera(2)])
+
+      assert :ok =
+               BulkDeviceImportWorker.perform_args(args,
+                 scope: :requesting_scope,
+                 broadcast_fn: fn _import_id, _msg -> :ok end,
+                 preview_fn: fn _scope, _devices, _opts -> {:ok, nil} end,
+                 reconcile_fn: fn -> {:ok, :enqueued} end,
+                 upsert_fn: fn scope, _device ->
+                   send(test_pid, {:upsert_scope, scope})
+                   {:ok, :created, %{}}
+                 end
+               )
+
+      assert_received {:upsert_scope, :requesting_scope}
+      assert_received {:upsert_scope, :requesting_scope}
     end
   end
 end
