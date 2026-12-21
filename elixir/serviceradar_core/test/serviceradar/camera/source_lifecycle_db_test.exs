@@ -58,6 +58,24 @@ defmodule ServiceRadar.Camera.SourceLifecycleDbTest do
     assert events(still_removed) == [{:active, :retired, "operator_removed", "user-operator"}]
   end
 
+  test "deleting the device of a vendor-removed camera retires it as device_deleted", ctx do
+    transition!(ctx.source, :retire, %{
+      reason: "vendor_removed",
+      changed_by: "system:test",
+      at: DateTime.utc_now()
+    })
+
+    soft_delete!(ctx.uid, "ui_delete", "user-deleter")
+
+    assert %{retired_reason: "device_deleted", retired_by: "user-deleter"} = reload!(ctx.source)
+
+    assert Enum.sort(events(ctx.source)) ==
+             Enum.sort([
+               {:active, :retired, "vendor_removed", "system:test"},
+               {:retired, :retired, "device_deleted", "user-deleter"}
+             ])
+  end
+
   test "a missing camera retired by a device delete records that it was missing", ctx do
     transition!(ctx.source, :mark_missing, %{changed_by: "system:test", at: DateTime.utc_now()})
     soft_delete!(ctx.uid, "ui_delete")
@@ -118,13 +136,16 @@ defmodule ServiceRadar.Camera.SourceLifecycleDbTest do
       assert {:error,
               %Postgrex.Error{
                 postgres: %{constraint: "camera_source_lifecycle_events_append_only"}
-              }} = Repo.query(sql, [id])
+              }} = Repo.query(sql, [id], mode: :savepoint)
     end
 
     assert {:error,
             %Postgrex.Error{
               postgres: %{constraint: "camera_source_lifecycle_events_camera_source_fkey"}
-            }} = Repo.query("DELETE FROM platform.camera_sources WHERE id = $1", [id])
+            }} =
+             Repo.query("DELETE FROM platform.camera_sources WHERE id = $1", [id],
+               mode: :savepoint
+             )
 
     assert [_retire] = events(ctx.source)
   end
@@ -143,6 +164,32 @@ defmodule ServiceRadar.Camera.SourceLifecycleDbTest do
              {:active, :retired, "device_deleted", "user-invented"},
              {:retired, :active, "operator_restore", "user-operator"}
            ]
+  end
+
+  test "a transition built from a stale read leaves the newer lifecycle and logs nothing", ctx do
+    stale =
+      transition!(ctx.source, :mark_missing, %{changed_by: "system:test", at: DateTime.utc_now()})
+
+    transition!(stale, :retire, %{
+      reason: "operator_removed",
+      changed_by: "user-operator",
+      at: DateTime.utc_now()
+    })
+
+    assert {:error, %Ash.Error.Invalid{}} =
+             stale
+             |> Ash.Changeset.for_update(
+               :retire,
+               %{reason: "vendor_removed", changed_by: "system:test", at: DateTime.utc_now()},
+               actor: system_actor()
+             )
+             |> Ash.update()
+
+    assert %{retired_reason: "operator_removed", retired_by: "user-operator"} =
+             reload!(ctx.source)
+
+    assert [{:active, :missing, _, _}, {:missing, :retired, "operator_removed", _}] =
+             events(ctx.source)
   end
 
   test ":viewable leaves retired cameras out and keeps missing ones", ctx do

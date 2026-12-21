@@ -943,7 +943,7 @@ available.
 | `assigned_gateway_id` | `gateway_id` | Last known gateway on the relay path; a hint, since opening a relay resolves the agent's live gateway |
 | `last_event_type` | | Type of the camera's last event |
 | `viewable` | `relay_eligible`, `has_viewable_profile` | `true` for cameras with at least one relay-eligible profile |
-| `lifecycle_state` | `lifecycle` | `active`, `missing` or `retired`; derived (retired wins over missing). Supports `!` and lists |
+| `lifecycle_state` | | `active`, `missing` or `retired`; derived (retired wins over missing). Supports `!` and lists |
 | `retired_reason` | | `device_deleted`, `vendor_removed` or `operator_removed` |
 | `include_retired` | | Control token: `true` also returns retired cameras |
 

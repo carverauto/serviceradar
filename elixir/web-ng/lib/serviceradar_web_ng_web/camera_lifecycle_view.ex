@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleView do
   """
 
   @relay_refused "This camera was removed, so it has no live view. Its retained recordings stay available."
+  @missing_reason "Its vendor no longer reports this camera, so it has no live view."
 
   @reason_labels %{
     "device_deleted" => "its device was deleted",
@@ -25,6 +26,19 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleView do
   @spec missing?(term()) :: boolean()
   def missing?(%{retired_at: nil, missing_since: %DateTime{}}), do: true
   def missing?(_source), do: false
+
+  @doc """
+  The availability status a reader shows: `"missing"` for a missing source,
+  otherwise `stored_status`. A missing source is never shown as available.
+  """
+  @spec availability_status(term(), String.t() | nil) :: String.t() | nil
+  def availability_status(source, stored_status) do
+    if missing?(source), do: "missing", else: stored_status
+  end
+
+  @doc "Why a missing camera has no live view."
+  @spec missing_reason() :: String.t()
+  def missing_reason, do: @missing_reason
 
   @doc "Why a camera was retired, as a clause (\"its device was deleted\")."
   @spec reason_label(String.t() | nil) :: String.t()
@@ -47,6 +61,23 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleView do
       session: nil,
       error: @relay_refused,
       retired: %{at: source.retired_at, reason: source.retired_reason}
+    }
+  end
+
+  @doc """
+  A live tile for a missing camera: listed but unavailable, with no session.
+  Its relay is never opened.
+  """
+  @spec missing_tile(map()) :: map()
+  def missing_tile(source) do
+    %{
+      camera_source_id: source.id,
+      label: source.display_name || source.vendor_camera_id || "Camera",
+      detail: "Missing camera",
+      source_status: "missing",
+      session: nil,
+      error: @missing_reason,
+      missing: %{since: source.missing_since}
     }
   end
 

@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadar.Camera.CameraRecordingPolicies
+  alias ServiceRadarWebNG.CameraRecordingSettings
 
   attr :storage_mode, :atom, default: :local_only
 
@@ -483,7 +484,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents do
                 value={source.id}
                 selected={@policy_form["camera_source_id"] == to_string(source.id)}
               >
-                {source.display_name || source.vendor_camera_id} ({source.device_uid})
+                {CameraRecordingSettings.camera_source_option_label(source)}
               </option>
             </select>
             <p

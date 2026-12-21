@@ -185,7 +185,7 @@ fn shows_retired(plan: &QueryPlan) -> Result<bool> {
                 }
                 shows |= parse_bool_filter(filter)?;
             }
-            "lifecycle_state" | "lifecycle" | "retired_reason" => shows = true,
+            "lifecycle_state" | "retired_reason" => shows = true,
             _ => {}
         }
     }
@@ -199,7 +199,7 @@ fn filter_condition(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<Optio
         "relay_eligible" | "viewable" | "has_viewable_profile" => {
             return viewable_condition(filter).map(Some);
         }
-        "lifecycle_state" | "lifecycle" => return lifecycle_condition(filter, binds).map(Some),
+        "lifecycle_state" => return lifecycle_condition(filter, binds).map(Some),
         _ => {}
     }
 
@@ -455,7 +455,7 @@ mod tests {
             "in:cameras include_retired:true limit:5",
             "in:cameras include_deleted:true limit:5",
             "in:cameras lifecycle_state:retired limit:5",
-            "in:cameras lifecycle:(active,retired) limit:5",
+            "in:cameras lifecycle_state:(active,retired) limit:5",
             "in:cameras retired_reason:device_deleted limit:5",
         ] {
             let (sql, binds) = to_sql_and_params(&plan(query)).expect("sql");
@@ -492,7 +492,7 @@ mod tests {
         );
 
         let (sql, _) =
-            to_sql_and_params(&plan("in:cameras !lifecycle:missing limit:5")).expect("sql");
+            to_sql_and_params(&plan("in:cameras !lifecycle_state:missing limit:5")).expect("sql");
         assert!(sql.contains("NOT ((CASE"), "{sql}");
 
         assert!(to_sql_and_params(&plan("in:cameras lifecycle_state:gone limit:5")).is_err());

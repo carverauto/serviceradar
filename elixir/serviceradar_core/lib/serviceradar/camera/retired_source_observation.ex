@@ -10,8 +10,8 @@ defmodule ServiceRadar.Camera.RetiredSourceObservation do
       its vendor still reports it (`Source :observe_retired`). Its device and its
       source fields stay as they are, so the deletion holds;
     * a source whose device is soft-deleted (a merge tombstone is not a deletion)
-      is retired as `device_deleted` if it is not retired yet, and is then
-      observed the same way;
+      is retired as `device_deleted`, including one retired as `vendor_removed`,
+      and is then observed the same way;
     * a descriptor with no source yet whose device is soft-deleted skips the
       device sync (`:device_deleted`); `settle/4` retires the source the ingestor
       then creates, so the camera's identity is kept without reviving the device;
@@ -53,7 +53,8 @@ defmodule ServiceRadar.Camera.RetiredSourceObservation do
   injected upsert) is left alone.
   """
   @spec settle(:live | :device_deleted, term(), DateTime.t(), map()) :: :ok | {:error, term()}
-  def settle(:device_deleted, %Source{retired_at: nil} = source, observed_at, actor) do
+  def settle(:device_deleted, %Source{retired_reason: reason} = source, observed_at, actor)
+      when reason not in @held_reasons do
     with {:ok, retired} <- retire(source, observed_at, actor),
          {:ok, _observed} <- observe(retired, observed_at, actor),
          do: :ok
@@ -81,13 +82,10 @@ defmodule ServiceRadar.Camera.RetiredSourceObservation do
       else: :live
   end
 
-  defp retire_and_observe(%Source{retired_at: nil} = source, observed_at, actor) do
+  defp retire_and_observe(source, observed_at, actor) do
     with {:ok, retired} <- retire(source, observed_at, actor),
          do: observed(retired, observed_at, actor)
   end
-
-  defp retire_and_observe(%Source{} = source, observed_at, actor),
-    do: observed(source, observed_at, actor)
 
   defp observed(source, observed_at, actor) do
     with {:ok, observed} <- observe(source, observed_at, actor),
@@ -115,10 +113,9 @@ defmodule ServiceRadar.Camera.RetiredSourceObservation do
   defp reactivate(source, actor) do
     args = %{changed_by: Lifecycle.label(actor), reason: "reported_again"}
 
-    case update(source, :reactivate, args, actor) do
-      {:ok, _source} -> :ok
-      {:error, _} = error -> error
-    end
+    source
+    |> update(:reactivate, args, actor)
+    |> Lifecycle.ignore_stale()
   end
 
   defp update(source, action, args, actor) do

@@ -100,6 +100,14 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
     assert :ok = ingest(ctx, [descriptor(kept)], @t0)
     assert :ok = ingest(ctx, [descriptor(kept)], later(@t0, 48))
 
+    outside_details = %{
+      "status" => "OK",
+      "inventory_complete" => true,
+      "details" => Jason.encode!(%{"camera_descriptors" => [descriptor(kept)]})
+    }
+
+    assert :ok = ingest_payload(ctx, outside_details, later(@t0, 49))
+
     assert %{lifecycle_state: :active} = reload!(omitted)
   end
 
@@ -114,6 +122,12 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
 
     assert {:refused, :missing_camera_identity, _} =
              ingest(ctx, [nameless], later(@t0, 1), complete: true)
+
+    blank_vendor = %{descriptor(camera.device_uid, "cam-blank-#{unique()}") | "vendor" => "  "}
+    blank_camera_id = descriptor(camera.device_uid, " ")
+
+    assert {:refused, :missing_camera_identity, _} =
+             ingest(ctx, [blank_vendor, blank_camera_id], later(@t0, 2), complete: true)
 
     assert %{lifecycle_state: :active, missing_since: nil} = reload!(camera)
     assert [] = events(camera)
@@ -173,12 +187,18 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
     %{"device_uid" => uid, "vendor" => @vendor, "camera_id" => camera_id, "name" => "Gate camera"}
   end
 
+  # The plugin result envelope: descriptors and the completeness declaration sit
+  # in the JSON-encoded `details`.
   defp ingest(ctx, descriptors, observed_at, opts \\ []) do
-    payload =
+    details =
       if opts[:complete],
         do: %{"camera_descriptors" => descriptors, "inventory_complete" => true},
         else: %{"camera_descriptors" => descriptors}
 
+    ingest_payload(ctx, %{"status" => "OK", "details" => Jason.encode!(details)}, observed_at)
+  end
+
+  defp ingest_payload(ctx, payload, observed_at) do
     InventoryIngestor.ingest(payload, ctx.status,
       actor: system_actor(),
       observed_at: observed_at,

@@ -9,8 +9,11 @@ defmodule ServiceRadar.Camera.Source do
   `:missing` when `missing_since` is set (complete vendor snapshots stopped
   reporting it), and `:active` otherwise (`lifecycle_state`). The `:retire`,
   `:mark_missing`, `:reactivate` and `:observe_retired` actions are the only
-  application writers of those fields, and each appends a
-  `ServiceRadar.Camera.SourceLifecycleEvent` in its transaction. Soft-deleting a
+  application writers of those fields. Each writes only while the row still holds
+  the lifecycle it was read with, and appends a
+  `ServiceRadar.Camera.SourceLifecycleEvent` in its transaction. `:retire` also
+  accepts a `vendor_removed` source, so a later device deletion takes precedence
+  over the vendor omission. Soft-deleting a
   device retires its sources from a database trigger (see the
   `add_camera_source_lifecycle` migration). `ServiceRadar.Camera.Lifecycle` is
   the operator-facing API.
@@ -56,8 +59,6 @@ defmodule ServiceRadar.Camera.Source do
 
   code_interface do
     define :get_by_id, action: :by_id, args: [:id]
-    define :list_viewable, action: :viewable
-    define :list_removed, action: :removed
     define :list_for_device, action: :for_device, args: [:device_uid]
     define :create_source, action: :create
     define :update_source, action: :update
@@ -122,7 +123,9 @@ defmodule ServiceRadar.Camera.Source do
       argument :at, :utc_datetime_usec, allow_nil?: false
 
       validate one_of(:reason, @retired_reasons)
-      validate absent(:retired_at), message: "camera source is already retired"
+
+      validate one_of(:retired_reason, ["vendor_removed"]),
+        message: "camera source is already retired"
 
       change set_attribute(:retired_reason, arg(:reason))
       change set_attribute(:retired_by, arg(:changed_by))
@@ -337,8 +340,4 @@ defmodule ServiceRadar.Camera.Source do
   identities do
     identity :unique_vendor_camera, [:vendor, :vendor_camera_id]
   end
-
-  @doc "Reasons a camera source can be retired for."
-  @spec retired_reasons() :: [String.t()]
-  def retired_reasons, do: @retired_reasons
 end

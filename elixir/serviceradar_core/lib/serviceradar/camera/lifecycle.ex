@@ -20,8 +20,6 @@ defmodule ServiceRadar.Camera.Lifecycle do
   system-only.
   """
 
-  import Ash.Expr
-
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.RetiredSourceRelays
   alias ServiceRadar.Camera.Source
@@ -129,23 +127,28 @@ defmodule ServiceRadar.Camera.Lifecycle do
         %{changed_by: changed_by, reason: "device_restored"},
         actor: @system_actor
       )
-      # Compare-and-set: a source removed by an operator since the read stays retired.
-      |> Ash.Changeset.filter(expr(retired_reason == "device_deleted"))
       |> Ash.update()
       |> case do
         {:ok, _source} -> {:cont, {:ok, count + 1}}
-        {:error, error} -> stale_or_error(error, count)
+        {:error, error} -> skip_stale(error, count)
       end
     end)
   end
 
-  defp stale_or_error(%Ash.Error.Invalid{errors: errors} = error, count) do
-    if Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1)),
-      do: {:cont, {:ok, count}},
-      else: {:halt, {:error, error}}
-  end
+  @doc false
+  # Lifecycle writes are compare-and-set (`RecordLifecycleEvent`): a write whose
+  # source changed lifecycle since it was read is skipped, not an error.
+  @spec ignore_stale({:ok, term()} | {:error, term()}) :: :ok | {:error, term()}
+  def ignore_stale({:ok, _record}), do: :ok
+  def ignore_stale({:error, error}), do: if(stale?(error), do: :ok, else: {:error, error})
 
-  defp stale_or_error(error, _count), do: {:halt, {:error, error}}
+  defp skip_stale(error, count),
+    do: if(stale?(error), do: {:cont, {:ok, count}}, else: {:halt, {:error, error}})
+
+  defp stale?(%Ash.Error.Invalid{errors: errors}),
+    do: Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+
+  defp stale?(_error), do: false
 
   defp transition(source, action, args) do
     source

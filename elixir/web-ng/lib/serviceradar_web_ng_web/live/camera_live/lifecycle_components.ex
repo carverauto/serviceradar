@@ -1,8 +1,8 @@
 defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
   @moduledoc """
   Camera lifecycle markup: the "Removed" label a retired camera carries wherever
-  its recordings are shown, the removed state a stale live link lands on, and
-  the missing marker.
+  its recordings are shown, with its retire time and reason, the removed state a
+  stale live link lands on, and the missing marker.
   """
   use ServiceRadarWebNGWeb, :html
 
@@ -41,6 +41,32 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
     >
       <.icon name="hero-question-mark-circle" class="size-3" /> Missing
     </span>
+    """
+  end
+
+  @doc "One line saying when and why a retired camera was removed."
+  attr :id, :string, required: true
+  attr :source, :map, required: true
+  attr :timezone, :string, default: "Etc/UTC"
+  attr :class, :string, default: nil
+
+  def removed_detail(assigns) do
+    ~H"""
+    <p
+      :if={CameraLifecycleView.retired?(@source)}
+      id={@id}
+      data-role="camera-removed-detail"
+      class={["text-[11px] text-amber-200", @class]}
+    >
+      Removed
+      <.user_time
+        id={"#{@id}-retired-at"}
+        value={@source.retired_at}
+        timezone={@timezone}
+        style={:compact}
+      />
+      because {CameraLifecycleView.reason_label(@source.retired_reason)}.
+    </p>
     """
   end
 

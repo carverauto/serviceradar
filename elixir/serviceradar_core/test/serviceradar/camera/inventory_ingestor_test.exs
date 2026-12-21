@@ -684,6 +684,55 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     refute_receive {:source_upsert, %{vendor_camera_id: "cam-lookup-fail"}}
   end
 
+  test "a refusal names every refused camera and the payload's other cameras still ingest" do
+    parent = self()
+
+    source_upsert = fn attrs, _actor ->
+      send(parent, {:source_upsert, attrs.vendor_camera_id})
+      {:ok, %{id: Ecto.UUID.generate()}}
+    end
+
+    device_sync = fn
+      %{"camera_id" => "cam-agent-" <> _}, _status, _observed_at, _actor ->
+        {:error, :agent_managed_source_device}
+
+      _descriptor, _status, _observed_at, _actor ->
+        :ok
+    end
+
+    payload = %{
+      "camera_descriptors" =>
+        for camera_id <- ["cam-agent-1", "cam-plain", "cam-agent-2"] do
+          %{
+            "device_uid" => "device-#{camera_id}",
+            "vendor" => "synthetic-cam",
+            "camera_id" => camera_id
+          }
+        end
+    }
+
+    assert {:refused, :agent_managed_source_device, %{refused_cameras: refused}} =
+             InventoryIngestor.ingest(payload, %{},
+               source_upsert: source_upsert,
+               profile_upsert: fn attrs, _actor -> {:ok, attrs} end,
+               resolve_device_uid: fn _descriptor, _status, _actor -> {:ok, nil} end,
+               device_sync: device_sync
+             )
+
+    assert refused ==
+             for(
+               camera_id <- ["cam-agent-1", "cam-agent-2"],
+               do: %{
+                 vendor: "synthetic-cam",
+                 vendor_camera_id: camera_id,
+                 reason: :agent_managed_source_device
+               }
+             )
+
+    assert_receive {:source_upsert, "cam-plain"}
+    refute_receive {:source_upsert, "cam-agent-" <> _}
+  end
+
   test "profiles keep only an origin, and the discovering assignment comes from host provenance" do
     # Invented addresses and ids.
     assignment_id = "3c9a1f7e-2b4d-4e8a-9c1b-5d6e7f8a9b01"

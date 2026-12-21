@@ -100,8 +100,4 @@ defmodule ServiceRadar.Camera.SourceLifecycleEvent do
       source_attribute :camera_source_id
     end
   end
-
-  @doc "Camera source lifecycle states."
-  @spec states() :: [atom()]
-  def states, do: @states
 end

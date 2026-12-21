@@ -8,13 +8,14 @@ defmodule ServiceRadar.Camera.InventoryIngestTally do
   ingested, and the outcome is then an error naming each camera that failed
   (`{:error, {:camera_inventory_sync_failed, failures}}`, retryable). Without
   failures, a refusal (an agent-managed device, an invalid update target) wins,
-  then a payload whose every descriptor lacked an identity is refused, and
-  anything else is applied.
+  carrying every refused camera in its metadata (`:refused_cameras`), then a
+  payload whose every descriptor lacked an identity is refused, and anything
+  else is applied. Refused cameras are logged by camera either way.
   """
 
   require Logger
 
-  defstruct applied: 0, skipped: 0, refused: nil, failures: []
+  defstruct applied: 0, skipped: 0, refusals: [], failures: []
 
   @type failure :: %{
           vendor: String.t() | nil,
@@ -23,10 +24,16 @@ defmodule ServiceRadar.Camera.InventoryIngestTally do
           reason: term()
         }
 
+  @type refusal :: %{
+          vendor: String.t() | nil,
+          vendor_camera_id: String.t() | nil,
+          reason: atom()
+        }
+
   @type t :: %__MODULE__{
           applied: non_neg_integer(),
           skipped: non_neg_integer(),
-          refused: nil | {:refused, atom(), map()},
+          refusals: [refusal()],
           failures: [failure()]
         }
 
@@ -34,22 +41,21 @@ defmodule ServiceRadar.Camera.InventoryIngestTally do
   def new, do: %__MODULE__{}
 
   @doc """
-  Adds one descriptor's result. `identity` is its `{vendor, vendor_camera_id}`;
-  `metadata` is what a refusal carries.
+  Adds one descriptor's result. `identity` is its `{vendor, vendor_camera_id}`.
   """
-  @spec add(t(), term(), {String.t() | nil, String.t() | nil}, map()) :: t()
-  def add(tally, {:applied, :ok}, _identity, _metadata), do: %{tally | applied: tally.applied + 1}
+  @spec add(t(), term(), {String.t() | nil, String.t() | nil}) :: t()
+  def add(tally, {:applied, :ok}, _identity), do: %{tally | applied: tally.applied + 1}
 
-  def add(tally, {:skipped_missing_identity, _reason}, _identity, _metadata),
+  def add(tally, {:skipped_missing_identity, _reason}, _identity),
     do: %{tally | skipped: tally.skipped + 1}
 
-  def add(tally, {:error, :agent_managed_source_device}, _identity, metadata),
-    do: refuse(tally, :agent_managed_source_device, metadata)
+  def add(tally, {:error, :agent_managed_source_device}, identity),
+    do: refuse(tally, :agent_managed_source_device, identity)
 
-  def add(tally, {:error, {:invalid_camera_update_target, _device, _attrs}}, _identity, metadata),
-    do: refuse(tally, :invalid_camera_update_target, metadata)
+  def add(tally, {:error, {:invalid_camera_update_target, _device, _attrs}}, identity),
+    do: refuse(tally, :invalid_camera_update_target, identity)
 
-  def add(tally, {:error, reason}, {vendor, vendor_camera_id}, _metadata) do
+  def add(tally, {:error, reason}, {vendor, vendor_camera_id}) do
     failure = %{
       vendor: vendor,
       vendor_camera_id: vendor_camera_id,
@@ -68,7 +74,13 @@ defmodule ServiceRadar.Camera.InventoryIngestTally do
   @doc "The handler outcome for a payload of `descriptor_count` descriptors."
   @spec outcome(t(), non_neg_integer(), map()) ::
           :ok | {:refused, atom(), map()} | {:error, {:camera_inventory_sync_failed, [failure()]}}
-  def outcome(%__MODULE__{failures: [_ | _] = failures}, _count, _metadata) do
+  def outcome(%__MODULE__{} = tally, count, metadata) do
+    refusals = Enum.reverse(tally.refusals)
+    log_refusals(refusals)
+    outcome(tally, refusals, count, metadata)
+  end
+
+  defp outcome(%__MODULE__{failures: [_ | _] = failures}, _refusals, _count, _metadata) do
     failures = Enum.reverse(failures)
 
     Logger.warning("Camera inventory ingest failed for some cameras",
@@ -79,16 +91,25 @@ defmodule ServiceRadar.Camera.InventoryIngestTally do
     {:error, {:camera_inventory_sync_failed, failures}}
   end
 
-  def outcome(%__MODULE__{refused: {:refused, _, _} = refused}, _count, _metadata), do: refused
+  defp outcome(_tally, [%{reason: reason} | _] = refusals, _count, metadata),
+    do: {:refused, reason, Map.put(metadata, :refused_cameras, refusals)}
 
-  def outcome(%__MODULE__{applied: 0, skipped: skipped}, count, metadata)
-      when skipped > 0 and skipped == count,
-      do: {:refused, :missing_camera_identity, Map.put(metadata, :skipped_count, skipped)}
+  defp outcome(%__MODULE__{applied: 0, skipped: skipped}, [], count, metadata)
+       when skipped > 0 and skipped == count,
+       do: {:refused, :missing_camera_identity, Map.put(metadata, :skipped_count, skipped)}
 
-  def outcome(%__MODULE__{}, _count, _metadata), do: :ok
+  defp outcome(%__MODULE__{}, [], _count, _metadata), do: :ok
 
-  defp refuse(%{refused: nil} = tally, reason, metadata),
-    do: %{tally | refused: {:refused, reason, metadata}}
+  defp refuse(tally, reason, {vendor, vendor_camera_id}) do
+    refusal = %{vendor: vendor, vendor_camera_id: vendor_camera_id, reason: reason}
+    %{tally | refusals: [refusal | tally.refusals]}
+  end
 
-  defp refuse(tally, _reason, _metadata), do: tally
+  defp log_refusals([]), do: :ok
+
+  defp log_refusals(refusals) do
+    Logger.warning("Camera inventory ingest refused some cameras",
+      refused_cameras: Enum.map(refusals, &"#{&1.vendor}/#{&1.vendor_camera_id}: #{&1.reason}")
+    )
+  end
 end

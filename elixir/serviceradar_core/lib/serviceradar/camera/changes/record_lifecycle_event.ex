@@ -4,6 +4,12 @@ defmodule ServiceRadar.Camera.Changes.RecordLifecycleEvent do
   lifecycle action, inside the action's transaction: a failed append rolls the
   transition back, so no lifecycle write can skip the log.
 
+  The write is a compare-and-set: it applies only while the row still holds the
+  `retired_reason` and missing state the action was built from, so a transition
+  computed from a stale read (an operator removal, a device deletion or a
+  reactivation that landed in between) fails with `Ash.Error.Changes.StaleRecord`
+  instead of overwriting it, and appends no event.
+
   The event carries the state before and after the action, the `:changed_by`
   argument as its actor, and the reason: the `:reason` argument when the action
   has one, else the `:reason` option.
@@ -16,12 +22,16 @@ defmodule ServiceRadar.Camera.Changes.RecordLifecycleEvent do
 
   use Ash.Resource.Change
 
+  import Ash.Expr
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.SourceLifecycleEvent
 
   @impl true
   def change(changeset, opts, _context) do
-    Ash.Changeset.after_action(changeset, fn changeset, record ->
+    changeset
+    |> expect_persisted_lifecycle(changeset.data)
+    |> Ash.Changeset.after_action(fn changeset, record ->
       if record_event?(changeset, opts) do
         append(changeset, record, opts)
       else
@@ -38,6 +48,18 @@ defmodule ServiceRadar.Camera.Changes.RecordLifecycleEvent do
   def state(%{retired_at: %DateTime{}}), do: :retired
   def state(%{missing_since: %DateTime{}}), do: :missing
   def state(_source), do: :active
+
+  defp expect_persisted_lifecycle(changeset, %{retired_reason: reason, missing_since: missing}) do
+    changeset
+    |> Ash.Changeset.filter(retired_reason_expr(reason))
+    |> Ash.Changeset.filter(missing_expr(missing))
+  end
+
+  defp retired_reason_expr(nil), do: expr(is_nil(retired_reason))
+  defp retired_reason_expr(reason), do: expr(retired_reason == ^reason)
+
+  defp missing_expr(nil), do: expr(is_nil(missing_since))
+  defp missing_expr(_missing_since), do: expr(not is_nil(missing_since))
 
   defp record_event?(changeset, opts) do
     if Keyword.get(opts, :only_first_observation, false),

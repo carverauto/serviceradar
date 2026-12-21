@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Ash.Page
+  alias ServiceRadar.Camera.Lifecycle, as: CameraLifecycle
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
@@ -356,8 +357,16 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   # Atomic Ash.update on a tombstoned row raises StaleRecord because the
   # primary read filters deleted_at. Restore through include_deleted bulk
   # update, same as MergeEngine.recreate_device/3. An operator is adding the
-  # device, so a retained tombstone (Device.retained_reasons/0) is restored too.
+  # device, so a retained tombstone (Device.retained_reasons/0) is restored too,
+  # and so are the cameras its deletion retired.
   defp restore_deleted(%Device{uid: uid} = device, scope) do
+    with {:ok, restored} <- restore_tombstone(device, scope),
+         {:ok, _reactivated} <- CameraLifecycle.reactivate_device_cameras(uid, scope: scope) do
+      {:ok, restored}
+    end
+  end
+
+  defp restore_tombstone(%Device{uid: uid} = device, scope) do
     query =
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: true})

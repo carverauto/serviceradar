@@ -176,6 +176,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   def format_error(reason) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason), do: inspect(reason)
 
+  defp open_tile(%{missing: %{}} = tile, _scope), do: tile
+
   defp open_tile(candidate, scope) do
     opts = maybe_put_insecure_skip_verify([scope: scope], candidate)
 
@@ -219,6 +221,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     profile = select_profile_for_quality(profiles, quality, layout_count, requested_profile_id)
 
     cond do
+      CameraLifecycleView.missing?(source) ->
+        CameraLifecycleView.missing_tile(source)
+
       is_nil(profile) ->
         nil
 
@@ -310,16 +315,11 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # the agent's live control-session gateway when it opens the relay.
   defp assigned_for_relay?(source), do: present?(Map.get(source, :assigned_agent_id))
 
-  defp preview_unavailable_reason(%{missing_since: %DateTime{}}), do: "Camera is missing: its vendor no longer reports it"
-
   defp preview_unavailable_reason(source) do
     if assigned_for_relay?(source),
       do: "No relay-capable stream profile",
       else: "Camera source has no assigned agent"
   end
-
-  # A missing camera (its vendor stopped reporting it) is listed but not available.
-  defp unavailable?(%{missing_since: %DateTime{}}), do: true
 
   defp unavailable?(source) do
     status =

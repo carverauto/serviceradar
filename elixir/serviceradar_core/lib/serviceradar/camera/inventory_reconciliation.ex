@@ -4,7 +4,7 @@ defmodule ServiceRadar.Camera.InventoryReconciliation do
   `add-camera-walls-and-dashboard-catalog`, design D2 writer 3).
 
   A plugin declares a result complete for its assignment with
-  `"inventory_complete": true` (on the result or in its `details`). Only such a
+  `"inventory_complete": true` in its `details`. Only such a
   result, and only for the assignment in its host-stamped provenance, can change
   the lifecycle of a source it omits:
 
@@ -67,8 +67,9 @@ defmodule ServiceRadar.Camera.InventoryReconciliation do
     actor = Keyword.fetch!(opts, :actor)
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
 
-    with {:ok, sources} <- unretired_sources(assignment_id, actor) do
-      grace_cutoff = DateTime.shift(now, hour: -grace_hours(actor))
+    with {:ok, hours} <- grace_hours(actor),
+         {:ok, sources} <- unretired_sources(assignment_id, actor) do
+      grace_cutoff = DateTime.shift(now, hour: -hours)
 
       failures =
         sources
@@ -79,18 +80,24 @@ defmodule ServiceRadar.Camera.InventoryReconciliation do
     end
   end
 
-  defp named?({vendor, camera_id}), do: is_binary(vendor) and is_binary(camera_id)
+  defp named?({vendor, camera_id}), do: present?(vendor) and present?(camera_id)
   defp named?(_identity), do: false
 
-  @doc "The grace window, in hours, from the deployment's cleanup settings."
-  @spec grace_hours(map()) :: pos_integer()
-  def grace_hours(actor) do
-    case DeviceCleanupSettings.get_settings(actor: actor) do
-      {:ok, %DeviceCleanupSettings{camera_missing_grace_hours: hours}} when is_integer(hours) ->
-        hours
+  defp present?(value) when is_binary(value), do: String.trim(value) != ""
+  defp present?(_value), do: false
 
-      _no_settings ->
-        @default_grace_hours
+  # Only an absent settings row means the default; a failed read must not apply a
+  # shorter, destructive window.
+  defp grace_hours(actor) do
+    case DeviceCleanupSettings.get_settings(actor: actor, not_found_error?: false) do
+      {:ok, %DeviceCleanupSettings{camera_missing_grace_hours: hours}} when is_integer(hours) ->
+        {:ok, hours}
+
+      {:ok, nil} ->
+        {:ok, @default_grace_hours}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -109,8 +116,9 @@ defmodule ServiceRadar.Camera.InventoryReconciliation do
       actor: actor
     )
     |> Ash.update()
+    |> Lifecycle.ignore_stale()
     |> case do
-      {:ok, _source} ->
+      :ok ->
         []
 
       {:error, reason} ->

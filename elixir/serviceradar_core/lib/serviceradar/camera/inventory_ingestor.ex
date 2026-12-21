@@ -132,7 +132,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       |> Enum.reduce(InventoryIngestTally.new(), fn descriptor, tally ->
         descriptor
         |> ingest_descriptor(context)
-        |> then(&InventoryIngestTally.add(tally, &1, source_identity(descriptor), metadata))
+        |> then(&InventoryIngestTally.add(tally, &1, source_identity(descriptor)))
       end)
       |> InventoryIngestTally.add_failures(reconcile_snapshot(context))
       |> InventoryIngestTally.outcome(length(context.descriptors), metadata)
@@ -203,6 +203,13 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
          profiles = normalize_profiles(descriptor, context.observed_at),
          {:ok, source_record} <- context.source_upsert.(source_attrs, context.actor),
          :ok <-
+           RetiredSourceObservation.settle(
+             lifecycle,
+             source_record,
+             context.observed_at,
+             context.actor
+           ),
+         :ok <-
            Enum.reduce_while(profiles, :ok, fn profile_attrs, :ok ->
              attrs = Map.put(profile_attrs, :camera_source_id, source_record.id)
 
@@ -210,14 +217,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
                {:ok, _profile} -> {:cont, :ok}
                {:error, reason} -> {:halt, {:error, reason}}
              end
-           end),
-         :ok <-
-           RetiredSourceObservation.settle(
-             lifecycle,
-             source_record,
-             context.observed_at,
-             context.actor
-           ) do
+           end) do
       {:applied, :ok}
     else
       {:observed_retired, _source_id} ->
@@ -247,10 +247,8 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     }
   end
 
-  defp inventory_complete?(payload) do
-    boolean_value(payload, ["inventory_complete"], false) or
-      boolean_value(details_payload_or_self(payload), ["inventory_complete"], false)
-  end
+  defp inventory_complete?(payload),
+    do: value(details_payload_or_self(payload), ["inventory_complete"]) == true
 
   defp device_sync_lifecycle(:ok), do: {:ok, :live}
   defp device_sync_lifecycle(:device_deleted), do: {:ok, :device_deleted}

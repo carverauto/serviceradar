@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
+  alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraRelayComponents
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
@@ -372,10 +373,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 <span
                   :if={Map.get(hit, :camera_retired_at)}
                   data-role="semantic-hit-camera-removed"
-                  title="This camera was removed; its retained recordings stay available"
-                  class="absolute bottom-2 right-2 rounded-md border border-amber-500/50 bg-black/75 px-2 py-0.5 text-[11px] font-semibold text-amber-200"
+                  class="absolute bottom-2 right-2 rounded-md bg-black/75"
                 >
-                  Removed
+                  <LifecycleComponents.removed_badge
+                    id={"#{dom_id}-removed-badge"}
+                    source={removed_source(hit)}
+                  />
                 </span>
               </div>
 
@@ -393,6 +396,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                     {hit.time_basis}
                   </span>
                 </div>
+
+                <LifecycleComponents.removed_detail
+                  id={"#{dom_id}-removed"}
+                  source={removed_source(hit)}
+                  timezone={@timezone}
+                />
 
                 <p
                   :if={present_caption?(hit)}
@@ -855,6 +864,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       for idx <- (length(open) + 1)..count//1 do
         %{label: "Camera #{idx}", detail: "Opening relay session", session: nil, error: "Opening camera relay"}
       end
+  end
+
+  defp removed_source(hit) do
+    %{
+      retired_at: Map.get(hit, :camera_retired_at),
+      retired_reason: Map.get(hit, :camera_retired_reason)
+    }
   end
 
   defp visible_camera_tiles(tiles, count), do: Enum.take(tiles, count)

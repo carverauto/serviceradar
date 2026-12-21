@@ -271,7 +271,8 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
               Map.put(acc, uuid, %{
                 display_name: fetch_val(row, :display_name),
                 device_uid: fetch_val(row, :device_uid),
-                retired_at: fetch_val(row, :retired_at)
+                retired_at: fetch_val(row, :retired_at),
+                retired_reason: fetch_val(row, :retired_reason)
               })
 
             _ ->
@@ -283,15 +284,21 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
     end
   end
 
-  # Each hit of a removed camera carries `camera_retired_at`, so result cards can
-  # label it. Vantage never receives the lifecycle fields.
+  # Each hit of a removed camera carries `camera_retired_at` and
+  # `camera_retired_reason`, so result cards can label it. Vantage never
+  # receives the lifecycle fields.
   defp mark_removed_cameras(%{results: results} = payload, sources) do
     marked =
       Enum.map(results, fn
         hit when is_map(hit) ->
           case Map.get(sources, to_string(fetch_val(hit, :camera_source_id))) do
-            %{retired_at: %DateTime{} = retired_at} -> Map.put(hit, :camera_retired_at, retired_at)
-            _ -> hit
+            %{retired_at: %DateTime{} = retired_at} = source ->
+              hit
+              |> Map.put(:camera_retired_at, retired_at)
+              |> Map.put(:camera_retired_reason, source.retired_reason)
+
+            _ ->
+              hit
           end
 
         hit ->
@@ -585,7 +592,8 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
       action_tags: action_tags,
       match_sources: match_sources,
       timeline_path: timeline_path,
-      camera_retired_at: fetch_val(hit, :camera_retired_at)
+      camera_retired_at: fetch_val(hit, :camera_retired_at),
+      camera_retired_reason: fetch_val(hit, :camera_retired_reason)
     }
   end
 
