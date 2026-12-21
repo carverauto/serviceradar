@@ -204,6 +204,8 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
            } = context
 
     assert is_binary(observed)
+    assert context["identity_observations"] == %{"subject_last_seen_at" => observed}
+    refute observed == context["subject"]["observed_at"]
 
     assert %{
              "coverage" => "complete",

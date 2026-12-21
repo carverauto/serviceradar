@@ -37,7 +37,12 @@ windows and coverage.
 
 ## Rollback
 
-Remove the modifier from saved queries and automated clients first. For
+If rolling back only the [identity observation fields](docs/srql-language-reference.md#resource-context),
+keep `context:resource` and verify that API and MCP clients can use
+`identity_observed_at` without `identity_observations`.
+
+To retire the entire projection, first remove the modifier from saved
+queries and automated clients. For
 built-in detail views, roll back the consumer to a source-only version
 before retiring resolver support. A missing capability keeps detail reads
 source-only. An explicit unsupported read model allows one plain retry.

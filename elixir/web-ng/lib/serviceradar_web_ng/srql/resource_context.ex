@@ -236,6 +236,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext do
         "resolution" => "resolved",
         "basis" => "direct_device",
         "identity_observed_at" => at,
+        "identity_observations" => %{"subject_last_seen_at" => at},
         "subject" => availability(subject, device, checked)
       }
     else

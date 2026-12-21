@@ -295,13 +295,37 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
     refute_received {:query, _, _}
   end
 
+  test "placement retains the oldest host observation and distinct contact times", d do
+    old = at(90)
+    recent = at(15)
+    [target, guest] = d.devices
+    devices = [%{target | "last_seen_time" => at(5)}, %{guest | "last_seen_time" => at(8)}]
+
+    for {initial, refreshed, peer} <- [{old, recent, recent}, {recent, old, recent}, {recent, recent, old}] do
+      host = %{d.host | "observed_at" => initial}
+      members = [%{d.host | "observed_at" => refreshed}, %{d.peer | "observed_at" => peer}]
+      assert [ctx] = project(Map.merge(d, %{host: host, members: members, devices: devices}))
+      assert ctx["identity_observed_at"] == old
+
+      assert ctx["identity_observations"] == %{
+               "host_inventory_at" => old,
+               "guest_inventory_at" => d.guest["observed_at"],
+               "collection_target_last_seen_at" => hd(devices)["last_seen_time"],
+               "subject_last_seen_at" => List.last(devices)["last_seen_time"]
+             }
+    end
+  end
+
   test "standalone host uses only its own VM number", data do
     host = Map.put(data.host, "cluster_id", nil)
-    guest = %{data.guest | "host_id" => @host_id}
+    guest = %{data.guest | "host_id" => @host_id, "runtime_state" => "unknown"}
 
-    assert [%{"basis" => "host_guest", "resident_host" => %{"uid" => @target}}] =
+    assert [%{"basis" => "host_guest", "resident_host" => %{"uid" => @target}} = ctx] =
              project(%{data | host: host, guest: guest})
 
+    assert ctx["identity_observations"]["host_inventory_at"] == host["observed_at"]
+    assert ctx["identity_observations"]["guest_inventory_at"] == guest["observed_at"]
+    refute Map.has_key?(ctx["subject"], "runtime")
     refute_received {:query, "in:virtualization_hosts cluster_id:" <> _, _}
   end
 
@@ -491,6 +515,7 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
         ] do
       assert [%{"reason" => ^reason, "collection_target" => %{"uid" => @target}} = ctx] = project(Map.merge(d, changes))
       refute Map.has_key?(ctx, "subject")
+      refute Map.has_key?(ctx, "identity_observations")
       refute Map.has_key?(ctx, "resident_host")
     end
   end
@@ -629,6 +654,7 @@ defmodule ServiceRadarWebNG.SRQL.GuestContextTest do
 
     for ctx <- contexts do
       assert ctx["subject"]["uid"] == @guest
+      assert map_size(ctx["identity_observations"]) == 4
       families = Map.values(ctx["evidence"]) ++ [ctx["source_links"]["alerts"]]
       assert length(families) == 4
       assert Enum.any?(families, &("byte_limit" in &1["reasons"]))

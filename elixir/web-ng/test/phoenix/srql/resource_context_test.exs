@@ -94,6 +94,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContextTest do
 
     assert %{"resolution" => "unresolved", "source_links" => %{"alerts" => %{"items" => [%{"id" => @id}]}}} = second
     refute Map.has_key?(second, "subject")
+    refute Map.has_key?(second, "identity_observations")
     assert_received {:read, "in:devices " <> _, %{scope: ^scope}}
     assert_received {:read, "in:alerts event_id:" <> _, %{scope: ^scope}}
     assert_received {:read, "in:alerts device_uid:" <> _, %{scope: ^scope}}
