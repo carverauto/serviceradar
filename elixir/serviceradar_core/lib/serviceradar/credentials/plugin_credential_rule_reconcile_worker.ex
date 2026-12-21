@@ -36,13 +36,28 @@ defmodule ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker do
   @doc """
   Enqueues an immediate credential-rule reconciliation run, pulling forward an
   already-scheduled future run when one exists.
+
+  Uniqueness spans only `scheduled` jobs, so a run that is already executing
+  (and may have scanned agents before the caller's writes committed) does not
+  absorb the request: a pending successor is inserted alongside it.
   """
   @spec enqueue_immediate() :: {:ok, Oban.Job.t()} | {:error, term()}
   def enqueue_immediate do
     if ObanSupport.available?() do
       %{}
-      |> new(replace: [scheduled: [:scheduled_at]])
+      |> new(
+        scheduled_at: DateTime.utc_now(),
+        unique: Keyword.put(SelfScheduling.successor_unique(), :period, :infinity),
+        replace: [scheduled: [:scheduled_at]]
+      )
       |> ObanSupport.safe_insert()
+      |> case do
+        {:ok, %Oban.Job{conflict?: true, state: state}} when state != "scheduled" ->
+          {:error, {:unique_conflict, state}}
+
+        result ->
+          result
+      end
     else
       {:error, :oban_unavailable}
     end

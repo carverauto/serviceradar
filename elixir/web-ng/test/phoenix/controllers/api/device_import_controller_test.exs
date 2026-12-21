@@ -79,7 +79,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
       conn =
         post(conn, ~p"/api/admin/devices/import", %{
           "dry_run" => true,
-          "cameras" => [
+          "devices" => [
             %{"ip" => "192.0.2.20", "vendor_name" => "Axis"},
             %{"name" => "Missing Address"}
           ]
@@ -94,6 +94,69 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
       assert length(body["errors"]) == 1
 
       refute_receive {:bulk_import_called, _, _}
+      refute_receive :reconcile_enqueued
+    end
+
+    test "reports malformed rows by index and keeps their valid siblings", %{conn: conn} do
+      conn =
+        post(conn, ~p"/api/admin/devices/import", %{
+          "dry_run" => true,
+          "devices" => [
+            %{"ip" => "192.0.2.21"},
+            %{"ip" => "192.0.2.22", "name" => 42},
+            %{"ip" => "192.0.2.999"},
+            %{"ip" => "192.0.2.23", "mac" => "not-a-mac"},
+            %{"ip" => "192.0.2.24", "tags" => [%{"vendor" => "axis"}]},
+            %{"ip" => "192.0.2.25", "tags" => %{"vendor" => "axis"}},
+            %{"ip" => "2001:db8::25", "mac" => "02-00-00-00-00-25"}
+          ]
+        })
+
+      body = json_response(conn, 200)
+      assert body["valid"] == 2
+      assert body["invalid"] == 5
+
+      assert Enum.map(body["errors"], &(&1 |> String.split(":") |> hd())) ==
+               ["Item 2", "Item 3", "Item 4", "Item 5", "Item 6"]
+
+      refute_receive {:bulk_import_called, _, _}
+    end
+
+    test "rejects more hostname-only devices than the importer resolves per request", %{conn: conn} do
+      devices = Enum.map(1..101, fn idx -> %{"hostname" => "cam-#{idx}.example.com"} end)
+
+      conn = post(conn, ~p"/api/admin/devices/import", %{"dry_run" => true, "devices" => devices})
+      body = json_response(conn, 400)
+      assert body["error"] == "invalid_request"
+      assert body["message"] =~ "maximum is 100"
+      refute_receive {:bulk_import_called, _, _}
+    end
+
+    test "enqueues requested reconciliation even when every row in the request fails", %{conn: conn} do
+      conn =
+        post(conn, ~p"/api/admin/devices/import", %{
+          "reconcile" => true,
+          "devices" => [%{"name" => "Missing Address"}]
+        })
+
+      body = json_response(conn, 422)
+      assert body["created"] == 0
+      assert body["failed"] == 1
+      assert body["reconcile_enqueued"] == true
+      refute_receive {:bulk_import_called, _, _}
+      assert_receive :reconcile_enqueued
+    end
+
+    test "does not reconcile when the request does not ask for it", %{conn: conn} do
+      conn =
+        post(conn, ~p"/api/admin/devices/import", %{
+          "reconcile" => false,
+          "devices" => [%{"ip" => "192.0.2.26"}]
+        })
+
+      body = json_response(conn, 200)
+      assert body["created"] == 1
+      assert body["reconcile_enqueued"] == false
       refute_receive :reconcile_enqueued
     end
 

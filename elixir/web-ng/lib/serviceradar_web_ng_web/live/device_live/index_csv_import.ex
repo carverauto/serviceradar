@@ -20,6 +20,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   @reserved_csv_columns ~w(hostname ip type tags partition)
 
   @doc false
+  def max_hostname_only_rows, do: @max_hostname_only_rows
+
+  @doc false
   # Phoenix.LiveView.uploaded_entries/2 returns `{completed, in_progress}`.
   # A list match on that tuple is the CaseClauseError that used to crash Preview.
   def completed_csv_upload_entry({[], []}), do: {:error, :no_file}
@@ -291,7 +294,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
     |> Enum.reject(&(&1 == ""))
   end
 
-  defp tag_pairs_as_metadata(tags) when is_list(tags) do
+  @doc false
+  def tag_pairs_as_metadata(tags) when is_list(tags) do
     Enum.reduce(tags, %{}, fn tag, acc ->
       case String.split(tag, "=", parts: 2) do
         [key, value] ->

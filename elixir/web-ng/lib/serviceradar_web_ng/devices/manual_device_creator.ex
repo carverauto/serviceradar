@@ -148,7 +148,7 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
       model: device_data.model,
       zone: device_data.zone,
       partition: device_data.partition,
-      name: device_data.name || device_data.hostname || device_data.ip,
+      name: device_data.name,
       type: device_data.type,
       type_id: parse_type_id(device_data.type),
       is_managed: true,
@@ -220,6 +220,8 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   end
 
   defp create_new_device(attrs, scope) do
+    attrs = Map.put_new_lazy(attrs, :name, fn -> Map.get(attrs, :hostname) || Map.get(attrs, :ip) end)
+
     Device
     |> Ash.Changeset.for_create(:create, attrs)
     |> Ash.create(scope: scope)
@@ -690,20 +692,11 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
       "server" -> 1
       "desktop" -> 2
       "laptop" -> 3
-      "tablet" -> 4
-      "mobile" -> 5
-      "virtual" -> 6
       "iot" -> 7
       "camera" -> 7
-      "browser" -> 8
       "firewall" -> 9
       "switch" -> 10
-      "hub" -> 11
       "router" -> 12
-      "ids" -> 13
-      "ips" -> 14
-      "load balancer" -> 15
-      "load_balancer" -> 15
       _ -> 0
     end
   end

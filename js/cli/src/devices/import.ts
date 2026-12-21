@@ -9,20 +9,16 @@ import {extname} from "node:path"
 
 import {adminRequest, requireAdminSession} from "../api.js"
 
-const DEFAULT_BATCH_SIZE = 250
+// Server bounds per request: total devices, and devices without an IP that the
+// server must resolve by DNS (IndexCsvImport's hostname-only limit).
 const MAX_BATCH_SIZE = 500
-const RESERVED_CSV_COLUMNS = new Set([
-  "name",
-  "hostname",
-  "ip",
-  "mac",
-  "vendor_name",
-  "model",
-  "zone",
-  "type",
-  "tags",
-  "partition",
-])
+const MAX_HOSTNAME_ONLY_PER_BATCH = 100
+const IMPORT_PATH = "/api/admin/devices/import"
+// Same reserved set as the Web-NG CSV importer: every other column, including
+// the first-class name/mac/vendor_name/model/zone fields, is also kept as metadata.
+const RESERVED_CSV_COLUMNS = new Set(["hostname", "ip", "type", "tags", "partition"])
+const ACCESS_HINT =
+  "devices import needs a user-bound API token with write or admin scope (CLI login scopes cannot reach this route) on an account holding the devices.import permission; pass it with --token or SERVICERADAR_TOKEN"
 
 export interface DeviceImportRecord {
   name?: string
@@ -34,7 +30,7 @@ export interface DeviceImportRecord {
   zone?: string
   type?: string
   partition?: string
-  tags?: string[] | Record<string, string | null>
+  tags?: string[]
   metadata?: Record<string, unknown>
 }
 
@@ -50,26 +46,25 @@ interface BatchImportResponse {
 }
 
 export async function importDevicesCommand(options: Record<string, any>): Promise<void> {
-  const filePath = String(options.file || options._?.[0] || "").trim()
+  const filePath = typeof options.file === "string" ? options.file.trim() : ""
   if (!filePath) {
     throw new Error("--file <cameras.json|cameras.csv> is required")
   }
 
-  const batchSize = parseBatchSize(options.batchSize ?? options["batch-size"])
   const dryRun = Boolean(options.dryRun ?? options["dry-run"])
-  const reconcile = !(options.noReconcile ?? options["no-reconcile"])
   const defaultPartition = typeof options.partition === "string" ? options.partition.trim() : ""
 
+  const format = detectFormat(filePath)
   const rawText = await readFile(filePath, "utf8")
-  const format = detectFormat(filePath, options.format, rawText)
   const devices = format === "csv" ? parseCsvDevices(rawText) : parseJsonDevices(rawText)
 
   if (devices.length === 0) {
     throw new Error(`no devices found in ${filePath}`)
   }
 
-  const session = await requireAdminSession(options)
-  const totalBatches = Math.ceil(devices.length / batchSize)
+  const session = await requireAdminSession(options, "plugins.manage", ACCESS_HINT)
+  const batches = chunkDevices(devices)
+  const totalBatches = batches.length
 
   const summary = {
     file: filePath,
@@ -86,40 +81,37 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
     errors: [] as string[],
   }
 
-  for (let batchIndex = 0; batchIndex < totalBatches; batchIndex++) {
-    const start = batchIndex * batchSize
-    const chunk = devices.slice(start, start + batchSize)
+  for (const [batchIndex, chunk] of batches.entries()) {
     const isFinalBatch = batchIndex === totalBatches - 1
 
     const body: Record<string, unknown> = {
       devices: chunk,
       dry_run: dryRun,
-      reconcile: isFinalBatch && reconcile,
+      reconcile: isFinalBatch && !dryRun,
     }
     if (defaultPartition) {
       body.default_partition = defaultPartition
     }
 
-    const {payload} = await adminRequest(session, "POST", "/api/admin/devices/import", body)
-    const result = payload as BatchImportResponse
+    const {status, payload} = await adminRequest(session, "POST", IMPORT_PATH, body, {
+      acceptStatuses: [422],
+      accessHint: ACCESS_HINT,
+    })
+    const result = parseBatchResponse(status, payload)
 
-    summary.valid += Number(result?.valid || 0)
-    summary.invalid += Number(result?.invalid || 0)
-    summary.created += Number(result?.created || 0)
-    summary.updated += Number(result?.updated || 0)
-    summary.failed += Number(result?.failed || 0)
-    summary.reconcile_enqueued = summary.reconcile_enqueued || Boolean(result?.reconcile_enqueued)
-    if (Array.isArray(result?.errors)) {
-      for (const err of result.errors) {
-        summary.errors.push(
-          totalBatches > 1 ? `[batch ${batchIndex + 1}/${totalBatches}] ${String(err)}` : String(err),
-        )
-      }
+    summary.valid += result.valid
+    summary.invalid += result.invalid
+    summary.created += result.created
+    summary.updated += result.updated
+    summary.failed += result.failed
+    summary.reconcile_enqueued = summary.reconcile_enqueued || result.reconcile_enqueued
+    for (const err of result.errors) {
+      summary.errors.push(totalBatches > 1 ? `[batch ${batchIndex + 1}/${totalBatches}] ${err}` : err)
     }
 
     if (!options.json && totalBatches > 1) {
       console.error(
-        `Batch ${batchIndex + 1}/${totalBatches}: valid=${result?.valid ?? 0} created=${result?.created ?? 0} updated=${result?.updated ?? 0} failed=${result?.failed ?? 0}`,
+        `Batch ${batchIndex + 1}/${totalBatches}: valid=${result.valid} created=${result.created} updated=${result.updated} failed=${result.failed}`,
       )
     }
   }
@@ -141,8 +133,8 @@ export async function templateCommand(options: Record<string, any>): Promise<voi
     console.log(
       [
         "ip,hostname,name,mac,vendor_name,model,type,zone,partition,tags",
-        "192.0.2.10,cam-lobby-01,Lobby Entrance Camera,02:00:00:00:00:10,Axis,Camera Model A,IOT,site-alpha,default,vendor=axis|role=camera",
-        "192.0.2.11,cam-dock-02,Loading Dock Camera,02:00:00:00:00:11,Axis,Camera Model B,IOT,site-alpha,default,vendor=axis|role=camera",
+        "192.0.2.10,cam-lobby-01,Lobby Entrance Camera,02:00:00:00:00:10,Axis,Camera Model A,IOT,site-alpha,default,vendor=axis|role=camera|site=site-alpha",
+        "192.0.2.11,cam-dock-02,Loading Dock Camera,02:00:00:00:00:11,Axis,Camera Model B,IOT,site-alpha,default,vendor=axis|role=camera|site=site-alpha",
       ].join("\n"),
     )
     return
@@ -166,7 +158,7 @@ export async function templateCommand(options: Record<string, any>): Promise<voi
             type: "IOT",
             zone: "site-alpha",
             partition: "default",
-            tags: ["vendor=axis", "role=camera"],
+            tags: ["vendor=axis", "role=camera", "site=site-alpha"],
             metadata: {building: "north"},
           },
           {
@@ -179,7 +171,7 @@ export async function templateCommand(options: Record<string, any>): Promise<voi
             type: "IOT",
             zone: "site-alpha",
             partition: "default",
-            tags: ["vendor=axis", "role=camera"],
+            tags: ["vendor=axis", "role=camera", "site=site-alpha"],
             metadata: {building: "south"},
           },
         ],
@@ -190,28 +182,71 @@ export async function templateCommand(options: Record<string, any>): Promise<voi
   )
 }
 
-function parseBatchSize(raw: unknown): number {
-  if (raw === undefined || raw === null || raw === "") {
-    return DEFAULT_BATCH_SIZE
+function chunkDevices(devices: DeviceImportRecord[]): DeviceImportRecord[][] {
+  const batches: DeviceImportRecord[][] = []
+  let current: DeviceImportRecord[] = []
+  let hostnameOnly = 0
+
+  for (const device of devices) {
+    const needsResolution = isHostnameOnly(device)
+    if (
+      current.length === MAX_BATCH_SIZE ||
+      (needsResolution && hostnameOnly === MAX_HOSTNAME_ONLY_PER_BATCH)
+    ) {
+      batches.push(current)
+      current = []
+      hostnameOnly = 0
+    }
+    current.push(device)
+    if (needsResolution) hostnameOnly++
   }
-  const parsed = Number(raw)
-  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_BATCH_SIZE) {
-    throw new Error(`--batch-size must be an integer between 1 and ${MAX_BATCH_SIZE}`)
-  }
-  return parsed
+  if (current.length > 0) batches.push(current)
+  return batches
 }
 
-function detectFormat(filePath: string, explicitFormat: unknown, content: string): "json" | "csv" {
-  if (typeof explicitFormat === "string" && explicitFormat.trim() !== "") {
-    const normalized = explicitFormat.trim().toLowerCase()
-    if (normalized === "json" || normalized === "csv") return normalized
-    throw new Error(`unsupported --format ${explicitFormat} (expected json or csv)`)
+function isHostnameOnly(device: DeviceImportRecord): boolean {
+  const text = (value: unknown) => (typeof value === "string" ? value.trim() : "")
+  return text(device?.ip) === "" && text(device?.hostname) !== ""
+}
+
+function parseBatchResponse(status: number, payload: any): BatchImportResponse {
+  const count = (key: string): number => {
+    const value = payload?.[key]
+    if (!Number.isInteger(value) || value < 0) {
+      throw new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "${key}" field`)
+    }
+    return value
   }
+  const flag = (key: string): boolean => {
+    const value = payload?.[key]
+    if (typeof value !== "boolean") {
+      throw new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "${key}" field`)
+    }
+    return value
+  }
+
+  const errors = payload?.errors
+  if (!Array.isArray(errors) || !errors.every((err) => typeof err === "string")) {
+    throw new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "errors" field`)
+  }
+
+  return {
+    dry_run: flag("dry_run"),
+    valid: count("valid"),
+    invalid: count("invalid"),
+    created: count("created"),
+    updated: count("updated"),
+    failed: count("failed"),
+    errors,
+    reconcile_enqueued: flag("reconcile_enqueued"),
+  }
+}
+
+function detectFormat(filePath: string): "json" | "csv" {
   const ext = extname(filePath).toLowerCase()
   if (ext === ".csv") return "csv"
   if (ext === ".json") return "json"
-  const trimmed = content.replace(/^\uFEFF/, "").trimStart()
-  return trimmed.startsWith("{") || trimmed.startsWith("[") ? "json" : "csv"
+  throw new Error(`--file must end in .json or .csv: ${filePath}`)
 }
 
 function parseJsonDevices(rawText: string): DeviceImportRecord[] {
@@ -223,12 +258,10 @@ function parseJsonDevices(rawText: string): DeviceImportRecord[] {
     throw new Error(`invalid JSON input: ${(error as Error).message}`)
   }
 
-  if (Array.isArray(parsed)) return parsed
-  if (parsed && typeof parsed === "object") {
-    if (Array.isArray(parsed.devices)) return parsed.devices
-    if (Array.isArray(parsed.cameras)) return parsed.cameras
+  if (parsed && typeof parsed === "object" && Array.isArray(parsed.devices)) {
+    return parsed.devices
   }
-  throw new Error("JSON input must be an array or an object containing a `devices` or `cameras` array")
+  throw new Error("JSON input must be an object containing a `devices` array (see `serviceradar-cli devices template`)")
 }
 
 function parseCsvDevices(rawText: string): DeviceImportRecord[] {

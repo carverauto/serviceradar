@@ -75,7 +75,7 @@ Add `event_mode` to `axis-camera` configuration:
 
 ### Decision 7: Bulk Camera Onboarding Integrated with SRQL Credential Rules
 Operators onboarding 10 to 8,000+ cameras should follow the same SRQL-driven workflow used everywhere else in ServiceRadar rather than registering cameras one-by-one:
-- **Credential rule first (or alongside import)**: In `/settings/networks/credentials`, operators create reusable CNPG credentials and SRQL-scoped credential rules (for example `in:devices tags.vendor:axis zone:site-alpha` or `in:devices ip:192.0.2.0/24`) binding the `axis-camera` consumer.
+- **Credential rule first (or alongside import)**: In `/settings/networks/credentials`, operators create reusable CNPG credentials and SRQL-scoped credential rules (for example `in:devices tags.vendor:axis tags.site:site-alpha` or `in:devices ip:192.0.2.0/24`) binding the `axis-camera` consumer.
 - **Bulk CSV/JSON camera import**: Extend the existing `DeviceLive.IndexCsvImport` pipeline (and expose a direct "Bulk Import Cameras" flow from `/cameras`, `/devices`, and `/settings/networks/credentials`, plus a matching API/CLI endpoint):
   - Support first-class columns (`ip`, `hostname`, `mac`, `vendor_name`, `model`, `type`, `zone`, `partition`, `tags`, and optional port/metadata fields) with a downloadable camera CSV template.
   - Process large imports (up to 10,000+ rows) via a chunked Oban/background bulk upsert with live progress, dry-run validation, and per-row error reporting instead of timing out inside a LiveView callback.

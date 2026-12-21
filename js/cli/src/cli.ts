@@ -150,7 +150,7 @@ Notification subcommands:
 
 Device subcommands:
   serviceradar-cli devices template [--format json|csv]
-  serviceradar-cli devices import --instance <url> --file <cameras.json|cameras.csv> [--partition <slug>] [--batch-size 250] [--dry-run] [--no-reconcile] [--json]
+  serviceradar-cli devices import --instance <url> --file <cameras.json|cameras.csv> [--partition <slug>] [--dry-run] [--json] [--token <user-bound write/admin API token>]
 
 Plugin subcommands:
   serviceradar-cli plugin init <name> [--template go|rust] [--plugin-id my-plugin] [--force]

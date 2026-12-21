@@ -2,11 +2,15 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
   @moduledoc """
   Bulk JSON device and camera onboarding API for CLI and automation workflows.
 
-  Accepts bounded batches (up to 500 devices per request) of device records,
+  Accepts bounded batches (up to 500 devices per request, of which at most
+  `IndexCsvImport.max_hostname_only_rows/0` may lack an IP) of device records,
   upserts them via `ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport`, and
   optionally enqueues immediate SRQL credential-rule reconciliation so matching
   rules (such as `axis-camera`) materialize onto edge agents without waiting
-  for the periodic timer.
+  for the periodic timer. A non-dry-run request with `reconcile` set enqueues
+  reconciliation even when its own rows all fail, so a multi-request import
+  that sets it only on its final request still reconciles rows committed by
+  earlier requests.
   """
 
   use ServiceRadarWebNGWeb, :controller
@@ -21,6 +25,8 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
 
   @permission "devices.import"
   @max_batch_size 500
+  @string_fields [:name, :hostname, :ip, :mac, :vendor_name, :model, :zone, :type]
+  @mac_pattern ~r/^[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){4}$/
 
   def create(conn, params) when is_map(params) do
     with :ok <- require_authenticated(conn),
@@ -51,7 +57,9 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
     end
   end
 
-  defp execute_import(conn, %{valid: [], errors: errors}) do
+  defp execute_import(conn, %{valid: [], errors: errors} = req) do
+    reconcile_enqueued = maybe_enqueue_reconcile(req.reconcile)
+
     conn
     |> put_status(:unprocessable_entity)
     |> json(%{
@@ -62,7 +70,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
       "updated" => 0,
       "failed" => length(errors),
       "errors" => errors,
-      "reconcile_enqueued" => false
+      "reconcile_enqueued" => reconcile_enqueued
     })
   end
 
@@ -78,7 +86,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
       end
 
     all_errors = req.errors ++ import_errors
-    reconcile_enqueued = maybe_enqueue_reconcile(req.reconcile, created + updated)
+    reconcile_enqueued = maybe_enqueue_reconcile(req.reconcile)
 
     status = if created + updated == 0 and all_errors != [], do: :unprocessable_entity, else: :ok
 
@@ -97,19 +105,12 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
   end
 
   defp parse_request(params) do
-    raw_items =
-      cond do
-        is_list(params["devices"]) -> params["devices"]
-        is_list(params["cameras"]) -> params["cameras"]
-        true -> nil
-      end
-
-    with {:ok, items} <- validate_items_list(raw_items),
+    with {:ok, items} <- validate_items_list(params["devices"]),
          {:ok, default_partition} <- parse_default_partition(params["default_partition"]),
          {:ok, dry_run} <- parse_bool(params["dry_run"], false, "dry_run"),
-         {:ok, reconcile} <- parse_bool(params["reconcile"], true, "reconcile") do
-      {valid, errors} = parse_rows(items, default_partition)
-
+         {:ok, reconcile} <- parse_bool(params["reconcile"], true, "reconcile"),
+         {valid, errors} = parse_rows(items, default_partition),
+         :ok <- validate_hostname_only_count(valid) do
       {:ok,
        %{
          valid: valid,
@@ -121,15 +122,24 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
     end
   end
 
-  defp validate_items_list(nil), do: {:error, :invalid_request, "devices must be a non-empty JSON array"}
-
-  defp validate_items_list([]), do: {:error, :invalid_request, "devices must be a non-empty JSON array"}
-
-  defp validate_items_list(items) when length(items) > @max_batch_size do
+  defp validate_items_list(items) when is_list(items) and length(items) > @max_batch_size do
     {:error, :invalid_request, "batch contains #{length(items)} devices; maximum is #{@max_batch_size} per request"}
   end
 
-  defp validate_items_list(items), do: {:ok, items}
+  defp validate_items_list(items) when is_list(items) and items != [], do: {:ok, items}
+
+  defp validate_items_list(_items), do: {:error, :invalid_request, "devices must be a non-empty JSON array"}
+
+  defp validate_hostname_only_count(valid) do
+    max_rows = IndexCsvImport.max_hostname_only_rows()
+    count = Enum.count(valid, &(&1.ip == "" and &1.hostname != ""))
+
+    if count > max_rows do
+      {:error, :invalid_request, "batch contains #{count} hostname-only devices; maximum is #{max_rows} per request"}
+    else
+      :ok
+    end
+  end
 
   defp parse_default_partition(nil), do: {:ok, "default"}
   defp parse_default_partition(""), do: {:ok, "default"}
@@ -168,32 +178,50 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
   end
 
   defp normalize_item(item, index, default_partition) do
-    ip = trim_string(item["ip"])
-    hostname = trim_string(item["hostname"])
-
-    if ip == "" and hostname == "" do
-      {:error, "Item #{index}: needs an ip or hostname"}
-    else
-      with {:ok, partition} <- normalize_row_partition(item["partition"], default_partition, index),
-           {:ok, tags} <- normalize_row_tags(item["tags"], index),
-           {:ok, metadata} <- normalize_row_metadata(item["metadata"], index) do
-        {:ok,
-         %{
-           name: trim_string(item["name"]),
-           hostname: hostname,
-           ip: ip,
-           mac: trim_string(item["mac"]),
-           vendor_name: trim_string(item["vendor_name"]),
-           model: trim_string(item["model"]),
-           zone: trim_string(item["zone"]),
-           partition: partition,
-           type: trim_string(item["type"]),
-           tags: tags,
-           metadata: merge_tag_pairs_into_metadata(tags, metadata),
-           source_line: index
-         }}
-      end
+    with {:ok, fields} <- normalize_string_fields(item, index),
+         :ok <- validate_address_present(fields, index),
+         :ok <- validate_ip(fields.ip, index),
+         :ok <- validate_mac(fields.mac, index),
+         {:ok, partition} <- normalize_row_partition(item["partition"], default_partition, index),
+         {:ok, tags} <- normalize_row_tags(item["tags"], index),
+         {:ok, metadata} <- normalize_row_metadata(item["metadata"], index) do
+      {:ok,
+       Map.merge(fields, %{
+         partition: partition,
+         tags: tags,
+         metadata: Map.merge(IndexCsvImport.tag_pairs_as_metadata(tags), metadata),
+         source_line: index
+       })}
     end
+  end
+
+  defp normalize_string_fields(item, index) do
+    Enum.reduce_while(@string_fields, {:ok, %{}}, fn field, {:ok, acc} ->
+      case Map.get(item, Atom.to_string(field)) do
+        nil -> {:cont, {:ok, Map.put(acc, field, "")}}
+        value when is_binary(value) -> {:cont, {:ok, Map.put(acc, field, String.trim(value))}}
+        _ -> {:halt, {:error, "Item #{index}: #{field} must be a string"}}
+      end
+    end)
+  end
+
+  defp validate_address_present(%{ip: "", hostname: ""}, index), do: {:error, "Item #{index}: needs an ip or hostname"}
+
+  defp validate_address_present(_fields, _index), do: :ok
+
+  defp validate_ip("", _index), do: :ok
+
+  defp validate_ip(ip, index) do
+    case :inet.parse_strict_address(String.to_charlist(ip)) do
+      {:ok, _} -> :ok
+      {:error, _} -> {:error, "Item #{index}: invalid ip '#{ip}'"}
+    end
+  end
+
+  defp validate_mac("", _index), do: :ok
+
+  defp validate_mac(mac, index) do
+    if Regex.match?(@mac_pattern, mac), do: :ok, else: {:error, "Item #{index}: invalid mac '#{mac}'"}
   end
 
   defp normalize_row_partition(nil, default_partition, _index), do: {:ok, default_partition}
@@ -212,78 +240,29 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
 
   defp normalize_row_tags(nil, _index), do: {:ok, []}
 
-  defp normalize_row_tags(tags, _index) when is_list(tags) do
-    normalized =
-      tags
-      |> Enum.map(fn
-        tag when is_binary(tag) -> String.trim(tag)
-        tag -> tag |> to_string() |> String.trim()
-      end)
-      |> Enum.reject(&(&1 == ""))
-
-    {:ok, normalized}
+  defp normalize_row_tags(tags, index) when is_list(tags) do
+    if Enum.all?(tags, &is_binary/1) do
+      {:ok, tags |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))}
+    else
+      {:error, "Item #{index}: tags must be a list of strings"}
+    end
   end
 
-  defp normalize_row_tags(tags, _index) when is_map(tags) do
-    normalized =
-      Enum.reduce(tags, %{}, fn {key, value}, acc ->
-        k = key |> to_string() |> String.trim()
-
-        if k == "" do
-          acc
-        else
-          v = if is_nil(value), do: nil, else: value |> to_string() |> String.trim()
-          Map.put(acc, k, v)
-        end
-      end)
-
-    {:ok, normalized}
-  end
-
-  defp normalize_row_tags(_tags, index), do: {:error, "Item #{index}: tags must be a list of strings or an object"}
+  defp normalize_row_tags(_tags, index), do: {:error, "Item #{index}: tags must be a list of strings"}
 
   defp normalize_row_metadata(nil, _index), do: {:ok, %{}}
   defp normalize_row_metadata(metadata, _index) when is_map(metadata), do: {:ok, metadata}
 
   defp normalize_row_metadata(_metadata, index), do: {:error, "Item #{index}: metadata must be an object"}
 
-  defp merge_tag_pairs_into_metadata(tags, metadata) when is_list(tags) do
-    tag_meta =
-      Enum.reduce(tags, %{}, fn tag, acc ->
-        case String.split(tag, "=", parts: 2) do
-          [k, v] ->
-            k = String.trim(k)
-            v = String.trim(v)
-            if k == "" or v == "", do: acc, else: Map.put(acc, k, v)
-
-          _ ->
-            acc
-        end
-      end)
-
-    Map.merge(tag_meta, metadata)
-  end
-
-  defp merge_tag_pairs_into_metadata(tags, metadata) when is_map(tags) do
-    tag_meta =
-      Enum.reduce(tags, %{}, fn {k, v}, acc ->
-        if is_binary(v) and v != "", do: Map.put(acc, k, v), else: acc
-      end)
-
-    Map.merge(tag_meta, metadata)
-  end
-
-  defp trim_string(value) when is_binary(value), do: String.trim(value)
-  defp trim_string(_value), do: ""
-
-  defp maybe_enqueue_reconcile(true, count) when count > 0 do
+  defp maybe_enqueue_reconcile(true) do
     case reconciler().() do
       {:ok, _} -> true
       _ -> false
     end
   end
 
-  defp maybe_enqueue_reconcile(_reconcile, _count), do: false
+  defp maybe_enqueue_reconcile(_reconcile), do: false
 
   defp device_importer do
     Application.get_env(:serviceradar_web_ng, :device_bulk_importer, fn scope, devices, opts ->
