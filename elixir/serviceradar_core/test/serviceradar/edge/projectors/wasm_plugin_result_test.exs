@@ -18,6 +18,18 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResultTest do
   @assignment_uuid "3c9a1f7e-2b4d-4e8a-9c1b-5d6e7f8a9b01"
   @network_scope_id Ecto.UUID.dump!("00000000-0000-4000-8000-000000000203")
 
+  @testdata Path.expand("../../../../../../proto/edge/v1/testdata", __DIR__)
+  @inventory_stream_fixtures ~w(
+    plugin_inventory_stream_part1_body.bin
+    plugin_inventory_stream_part2_body.bin
+  )
+  for file <- @inventory_stream_fixtures, do: @external_resource(Path.join(@testdata, file))
+
+  defp record_from_body(body) do
+    %WasmPluginResultBatchV1{results: results} = WasmPluginResultBatchV1.decode(body)
+    %{build_record(results) | payload: body}
+  end
+
   defp build_record(results, provenance_overrides \\ %{}) do
     provenance =
       struct(
@@ -58,16 +70,21 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResultTest do
 
   defp inventory_batch_item(descriptors, opts \\ []) do
     schema = Keyword.get(opts, :schema, "serviceradar.camera_descriptor.v1")
+    schema_version = Keyword.get(opts, :schema_version, 1)
 
     entries =
       Enum.map(descriptors, fn
         raw when is_binary(raw) ->
-          %PluginContractPayloadV1{schema: schema, schema_version: 1, payload_json: raw}
+          %PluginContractPayloadV1{
+            schema: schema,
+            schema_version: schema_version,
+            payload_json: raw
+          }
 
         map when is_map(map) ->
           %PluginContractPayloadV1{
             schema: schema,
-            schema_version: 1,
+            schema_version: schema_version,
             payload_json: Jason.encode!(map)
           }
       end)
@@ -117,7 +134,10 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResultTest do
       source_upsert: source_upsert,
       profile_upsert: profile_upsert,
       resolve_device_uid: fn _descriptor, _status, _actor -> nil end,
-      device_sync: fn _descriptor, _status, _observed_at, _actor -> :ok end
+      device_sync: fn _descriptor, status, _observed_at, _actor ->
+        send(parent, {:device_sync_status, status})
+        :ok
+      end
     ]
 
     for batch_idx <- 0..1 do
@@ -133,6 +153,10 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResultTest do
             "display_name" => "Synthetic Stream Camera #{cam_num}",
             # Forged assignment id must be ignored in favor of host provenance.
             "discovery_assignment_id" => "99999999-9999-4999-8999-999999999999",
+            "assigned_agent_id" => "agent-forged-#{cam_num}",
+            "agentId" => "agent-forged-camel-#{cam_num}",
+            "assigned_gateway_id" => "gateway-forged-#{cam_num}",
+            "gatewayId" => "gateway-forged-camel-#{cam_num}",
             # Secret-bearing stream URL and bearer path alias must be reduced before persistence.
             "source_url" =>
               "rtsp://viewer:SecretPass#{cam_num}@192.0.2.#{octet}:554/axis-media/media.amp?token=tok#{cam_num}",
@@ -180,11 +204,18 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResultTest do
       end
 
     assert length(sources) == 50
+
+    for _ <- 1..50 do
+      assert_receive {:device_sync_status, %{available: nil}}
+    end
     assert length(profiles) == 50
 
     for source <- sources do
       assert source.discovery_assignment_id == @assignment_uuid
       assert source.assigned_agent_id == "agent-camera-edge-1"
+      refute Map.has_key?(source, :assigned_gateway_id)
+      refute Map.has_key?(source, :availability_status)
+      refute Map.has_key?(source, :availability_reason)
       refute Map.has_key?(source, :source_url)
       refute Map.has_key?(source.metadata, "rtsp_alias")
       refute inspect(source) =~ "SecretPass"
@@ -203,10 +234,81 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResultTest do
     end
   end
 
+  test "projects the record bodies the agent host spools for streamed inventory batches" do
+    parent = self()
+
+    inventory_opts = [
+      source_upsert: fn attrs, _actor ->
+        send(parent, {:source_upsert, attrs})
+        {:ok, %{id: Ecto.UUID.generate()}}
+      end,
+      profile_upsert: fn attrs, _actor ->
+        send(parent, {:profile_upsert, attrs})
+        {:ok, attrs}
+      end,
+      resolve_device_uid: fn _descriptor, _status, _actor -> nil end,
+      device_sync: fn _descriptor, _status, _observed_at, _actor -> :ok end
+    ]
+
+    for file <- @inventory_stream_fixtures do
+      record = @testdata |> Path.join(file) |> File.read!() |> record_from_body()
+      assert {:ok, decoded} = WasmPluginResult.decode(record)
+
+      assert :ok =
+               WasmPluginResult.publish(
+                 record,
+                 decoded,
+                 publish_opts(inventory_ingestor_opts: inventory_opts)
+               )
+    end
+
+    sources =
+      for _ <- 1..4 do
+        assert_receive {:source_upsert, attrs}
+        attrs
+      end
+
+    profiles =
+      for _ <- 1..4 do
+        assert_receive {:profile_upsert, attrs}
+        attrs
+      end
+
+    refute_received {:source_upsert, _}
+
+    assert Enum.map(sources, &{&1.device_uid, &1.vendor_camera_id}) == [
+             {"sr:camera-fixture-01", "fixture-cam-01"},
+             {"sr:camera-fixture-02", "fixture-cam-02"},
+             {"sr:camera-fixture-03", "fixture-cam-03"},
+             {"sr:camera-fixture-04", "fixture-cam-04"}
+           ]
+
+    for source <- sources do
+      assert source.discovery_assignment_id == @assignment_uuid
+      assert source.assigned_agent_id == "agent-camera-edge-1"
+      refute Map.has_key?(source, :assigned_gateway_id)
+      refute Map.has_key?(source, :availability_status)
+    end
+
+    assert Enum.map(profiles, & &1.source_origin) == [
+             "rtsps://192.0.2.21:7441",
+             "rtsps://192.0.2.22:7441",
+             "rtsps://192.0.2.23:7441",
+             "rtsps://192.0.2.24:7441"
+           ]
+
+    for profile <- profiles do
+      assert profile.profile_name == "main"
+      refute inspect(profile) =~ "FixtureToken"
+    end
+  end
+
   test "refuses inventory batch items with empty, unknown-schema, or malformed camera_descriptors" do
     cases = [
       inventory_batch_item([]),
       inventory_batch_item([~s({"camera_id":"cam-1"})], schema: "serviceradar.other.v1"),
+      inventory_batch_item([~s({"camera_id":"cam-1"})], schema: ""),
+      inventory_batch_item([~s({"camera_id":"cam-1"})], schema_version: 2),
       inventory_batch_item(["not-json"]),
       inventory_batch_item([~s(["not-an-object"])])
     ]

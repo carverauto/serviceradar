@@ -116,15 +116,10 @@ func (p *PushLoop) admitPluginInventoryBatch(signal PluginSignalInventoryBatch) 
 		labels["partition"] = partition
 	}
 
-	schema := strings.TrimSpace(signal.Schema)
-	if schema == "" {
-		schema = pluginInventoryCameraDescriptorSchema
-	}
-
 	descriptors := make([]*edgev1.PluginContractPayloadV1, 0, len(signal.CameraDescriptors))
 	for _, raw := range signal.CameraDescriptors {
 		descriptors = append(descriptors, &edgev1.PluginContractPayloadV1{
-			Schema:        schema,
+			Schema:        pluginInventoryCameraDescriptorSchema,
 			SchemaVersion: 1,
 			PayloadJson:   append([]byte(nil), raw...),
 		})

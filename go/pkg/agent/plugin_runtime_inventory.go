@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -51,7 +52,6 @@ type PluginSignalInventoryBatch struct {
 	PackageVersion    string
 	ContentHash       string
 	Generation        string
-	Schema            string
 	CameraDescriptors []json.RawMessage
 	ObservedAt        time.Time
 }
@@ -125,12 +125,11 @@ func decodePluginInventoryBatch(
 	if err := decoder.Decode(&batch); err != nil {
 		return PluginSignalInventoryBatch{}, fmt.Errorf("%w: %w", errPluginInventoryInvalidPayload, err)
 	}
-
-	schema := strings.TrimSpace(batch.Schema)
-	if schema == "" {
-		schema = pluginInventoryCameraDescriptorSchema
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return PluginSignalInventoryBatch{}, fmt.Errorf("%w: trailing data after batch", errPluginInventoryInvalidPayload)
 	}
-	if schema != pluginInventoryCameraDescriptorSchema {
+
+	if schema := strings.TrimSpace(batch.Schema); schema != "" && schema != pluginInventoryCameraDescriptorSchema {
 		return PluginSignalInventoryBatch{}, fmt.Errorf("%w: unsupported schema %q", errPluginInventoryInvalidPayload, schema)
 	}
 
@@ -180,7 +179,6 @@ func decodePluginInventoryBatch(
 		PackageVersion:    strings.TrimSpace(assignment.Version),
 		ContentHash:       contentHash,
 		Generation:        strings.TrimSpace(assignment.generation),
-		Schema:            schema,
 		CameraDescriptors: descriptors,
 		ObservedAt:        observedAt,
 	}, nil

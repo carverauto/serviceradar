@@ -497,7 +497,11 @@ Pass a UTF-8 JSON object up to 2 MiB (`pluginMaxPayloadBytes`):
 
 - `camera_descriptors` is required, must contain 1 to 256 JSON objects per
   call, and `schema` defaults to `serviceradar.camera_descriptor.v1` when
-  omitted.
+  omitted. The payload must be exactly one JSON document; trailing data is
+  rejected.
+- Camera availability comes only from each descriptor's `availability_status`
+  (or a matching camera event). A descriptor without one leaves the camera's
+  stored availability unchanged; a successful batch is not health evidence.
 - Return codes follow the standard host ABI: `0` when every durable spool part
   has been admitted, `-1` for invalid/empty/over-count payloads, `-2` when
   `emit_inventory_batch` is not granted, `-3` when the payload exceeds 2 MiB
@@ -512,7 +516,10 @@ Pass a UTF-8 JSON object up to 2 MiB (`pluginMaxPayloadBytes`):
   `package_id`, `package_version`, `content_hash`, `agent_id`, `partition`,
   and `generation`) before spooling onto the durable
   `serviceradar.plugin_results.batch` lane. Any guest-supplied provenance or
-  `discovery_assignment_id` claim is ignored. On Core,
+  `discovery_assignment_id` claim is ignored, and Core drops descriptor-level
+  agent and gateway routing claims (`assigned_agent_id`, `agent_id`,
+  `assigned_gateway_id`, `gateway_id` and their camelCase forms), assigning each
+  camera to the authenticated producing agent. On Core,
   `ServiceRadar.Edge.Projectors.WasmPluginResult` applies
   `ServiceRadar.Camera.StreamAddressReduction.reduce/1` to every streamed
   batch before handing it to `ServiceRadar.Camera.InventoryIngestor`, stripping

@@ -603,14 +603,14 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
          discovery_sources: [@camera_discovery_source],
          is_managed: true,
          is_active: true,
-         is_available: descriptor_available?(descriptor, status),
          last_seen_time: observed_at,
          metadata:
            %{}
            |> maybe_put("camera_vendor_camera_id", descriptor_vendor_camera_id(descriptor))
            |> maybe_put("camera_host", descriptor_hostname(descriptor))
            |> maybe_put("camera_metadata", map_value(descriptor, ["metadata"]))
-       }}
+       }
+       |> maybe_put(:is_available, descriptor_available?(descriptor, status))}
     end
   end
 
@@ -759,13 +759,17 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp held_device_address(_device), do: %{}
 
   defp camera_device_update_attrs(%Device{} = device, attrs) when is_map(attrs) do
-    common_attrs = %{
-      is_available: attrs.is_available,
-      discovery_sources:
-        merge_discovery_sources(device.discovery_sources, attrs.discovery_sources),
-      metadata: merge_device_metadata(device.metadata, attrs.metadata),
-      last_seen_time: attrs.last_seen_time
-    }
+    common_attrs =
+      maybe_put(
+        %{
+          discovery_sources:
+            merge_discovery_sources(device.discovery_sources, attrs.discovery_sources),
+          metadata: merge_device_metadata(device.metadata, attrs.metadata),
+          last_seen_time: attrs.last_seen_time
+        },
+        :is_available,
+        Map.get(attrs, :is_available)
+      )
 
     if camera_classified_device?(device) do
       common_attrs

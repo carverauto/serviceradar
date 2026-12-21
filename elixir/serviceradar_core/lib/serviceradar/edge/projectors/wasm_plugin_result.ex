@@ -42,6 +42,10 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
 
   @inventory_batch_service_type "plugin-inventory-batch"
   @camera_descriptor_schema "serviceradar.camera_descriptor.v1"
+  @descriptor_routing_keys ~w(
+    assigned_agent_id assignedAgentId agent_id agentId
+    assigned_gateway_id assignedGatewayId gateway_id gatewayId
+  )
 
   @doc """
   Decodes and validates the batch of a plugin-results record: no source
@@ -217,8 +221,6 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
     with {:ok, descriptors} <- decode_inventory_camera_descriptors(item.camera_descriptors) do
       payload =
         %{
-          "status" => status_label(item.status),
-          "summary" => item.summary,
           "camera_descriptors" => descriptors,
           "labels" => item.labels || %{}
         }
@@ -228,6 +230,7 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
       status =
         item
         |> result_status(provenance, agent_id, partition, capabilities)
+        |> Map.put(:available, nil)
         |> StreamAddressReduction.reduce()
 
       item_inventory_outcome(InventoryIngestor.ingest(payload, status, inventory_ingestor_opts))
@@ -237,11 +240,16 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
   defp decode_inventory_camera_descriptors(entries) when is_list(entries) and entries != [] do
     entries
     |> Enum.reduce_while({:ok, []}, fn
-      %PluginContractPayloadV1{schema: schema, payload_json: json}, {:ok, acc}
-      when schema in [nil, "", @camera_descriptor_schema] and is_binary(json) ->
+      %PluginContractPayloadV1{
+        schema: @camera_descriptor_schema,
+        schema_version: 1,
+        payload_json: json
+      },
+      {:ok, acc}
+      when is_binary(json) ->
         case Jason.decode(json) do
           {:ok, descriptor} when is_map(descriptor) ->
-            {:cont, {:ok, [descriptor | acc]}}
+            {:cont, {:ok, [Map.drop(descriptor, @descriptor_routing_keys) | acc]}}
 
           _ ->
             {:halt, {:refused, :invalid_camera_inventory_payload}}

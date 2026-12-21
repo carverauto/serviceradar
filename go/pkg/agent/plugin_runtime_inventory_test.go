@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tetratelabs/wazero/api"
+	gproto "google.golang.org/protobuf/proto"
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
@@ -140,12 +141,14 @@ func TestHostEmitInventoryBatchRejectsInvalidAndOversizedPayloads(t *testing.T) 
 	assert.Equal(t, pluginErrTooLarge, exec.hostEmitInventoryBatch(t.Context(), mod, 0, pluginMaxPayloadBytes+1))
 
 	for name, payload := range map[string]string{
-		"invalid json":     `{"camera_descriptors":[`,
-		"empty list":       `{"camera_descriptors":[]}`,
-		"missing list":     `{"schema":"serviceradar.camera_descriptor.v1"}`,
-		"non-object entry": `{"camera_descriptors":["not-an-object"]}`,
-		"null entry":       `{"camera_descriptors":[null]}`,
-		"unknown schema":   `{"schema":"serviceradar.unknown.v1","camera_descriptors":[{"camera_id":"c1"}]}`,
+		"invalid json":         `{"camera_descriptors":[`,
+		"empty list":           `{"camera_descriptors":[]}`,
+		"missing list":         `{"schema":"serviceradar.camera_descriptor.v1"}`,
+		"non-object entry":     `{"camera_descriptors":["not-an-object"]}`,
+		"null entry":           `{"camera_descriptors":[null]}`,
+		"unknown schema":       `{"schema":"serviceradar.unknown.v1","camera_descriptors":[{"camera_id":"c1"}]}`,
+		"concatenated batches": `{"camera_descriptors":[{"camera_id":"c1"}]}{"camera_descriptors":[{"camera_id":"c2"}]}`,
+		"trailing garbage":     `{"camera_descriptors":[{"camera_id":"c1"}]} junk`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, pluginErrInvalid, callHostEmitInventoryBatch(t, exec, mod, []byte(payload)))
@@ -333,4 +336,56 @@ func TestHostEmitInventoryBatchSplitsLargeBatchAcrossEdgeRecordParts(t *testing.
 
 	assert.Equal(t, pluginErrTooLarge, callHostEmitInventoryBatch(t, exec, mod, hugeRaw))
 	assert.Len(t, spooledPluginResultBatches(t, sp), beforeCount)
+}
+
+// The streamed inventory fixture shared with core's WasmPluginResult projector
+// test: the record bodies the host spools for two emit_inventory_batch calls.
+// Core projects them into Camera.InventoryIngestor and checks the camera
+// identities, reduced profiles and host-derived routing. Regenerate with
+// EDGE_GOLDEN_UPDATE=1.
+var pluginInventoryStreamFixtures = []string{
+	"plugin_inventory_stream_part1_body.bin",
+	"plugin_inventory_stream_part2_body.bin",
+}
+
+func TestHostEmitInventoryBatchCoreFixture(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	_, exec, mod := newInventoryBatchHostExecution(t, sp, true, 4)
+
+	for part := range pluginInventoryStreamFixtures {
+		descriptors := make([]any, 0, 2)
+		for i := range 2 {
+			idx := part*2 + i + 1
+			descriptors = append(descriptors, map[string]any{
+				"device_uid":        fmt.Sprintf("sr:camera-fixture-%02d", idx),
+				"vendor":            "axis",
+				"camera_id":         fmt.Sprintf("fixture-cam-%02d", idx),
+				"display_name":      fmt.Sprintf("Fixture Camera %02d", idx),
+				"assigned_agent_id": "agent-forged",
+				"gateway_id":        "gateway-forged",
+				"stream_profiles": []map[string]any{{
+					"profile_name":        "main",
+					"vendor_profile_id":   "main-h264",
+					"source_url_override": fmt.Sprintf("rtsps://192.0.2.%d:7441/FixtureToken%02d", 20+idx, idx),
+					"rtsp_transport":      "tcp",
+				}},
+			})
+		}
+		raw, err := json.Marshal(map[string]any{
+			"schema":             pluginInventoryCameraDescriptorSchema,
+			"observed_at":        "2026-12-21T12:00:00Z",
+			"camera_descriptors": descriptors,
+		})
+		require.NoError(t, err)
+		require.Equal(t, pluginErrOK, callHostEmitInventoryBatch(t, exec, mod, raw))
+	}
+
+	stored, err := sp.Unresolved()
+	require.NoError(t, err)
+	require.Len(t, stored, len(pluginInventoryStreamFixtures))
+	for i, s := range stored {
+		record := &edgev1.EdgeRecordV1{}
+		require.NoError(t, gproto.Unmarshal(s.Body, record))
+		agentGolden(t, pluginInventoryStreamFixtures[i], recordBody(t, record))
+	}
 }
