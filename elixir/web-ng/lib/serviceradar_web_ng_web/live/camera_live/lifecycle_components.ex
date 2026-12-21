@@ -64,8 +64,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
         value={@source.retired_at}
         timezone={@timezone}
         style={:compact}
-      />
-      because {CameraLifecycleView.reason_label(@source.retired_reason)}.
+      /> because {CameraLifecycleView.reason_label(@source.retired_reason)}.
     </p>
     """
   end
