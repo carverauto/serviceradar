@@ -44842,7 +44842,7 @@
       "patch": {
         "callbacks": {},
         "deprecated": false,
-        "description": "/device-groups/:id operation on device-group resource",
+        "description": "Rename, retype or move a group (parent_id)",
         "parameters": [
           {
             "in": "path",
