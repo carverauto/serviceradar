@@ -165,7 +165,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
              "limit" => parts.limit,
              "filters" => parts.filters
            }) do
-        {state, []} -> validate_context_round_trip(context, tokens, state)
+        {state, []} -> validate_context_round_trip(context, query, state)
         {_state, stripped} -> {:error, {:unsupported_mode_filter_fields, stripped}}
       end
     end
@@ -304,6 +304,25 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   def resource_context_supported?(_), do: false
 
+  @doc """
+  Whether `state` builds exactly the tokens of `query`, so the builder shows
+  the draft without dropping or rewriting any part of it.
+  """
+  def represents?(%{} = state, query) when is_binary(query) do
+    Enum.sort(tokenize(String.trim(query))) == Enum.sort(tokenize(build(state)))
+  end
+
+  def represents?(_state, _query), do: false
+
+  @doc """
+  Whether the builder may offer `context:resource` for `draft`: the state is
+  already projected, or it is a supported plain state that shows the draft losslessly.
+  """
+  def resource_context_available?(%{"context" => "resource"}, _draft), do: true
+
+  def resource_context_available?(state, draft),
+    do: resource_context_supported?(state) and represents?(state, draft)
+
   defp literal_value?(%{"op" => op, "value" => value}) do
     String.match?(value, ~r/^[A-Za-z0-9 _.\/@-]*$/) and
       (op in ~w(equals not_equals) or not String.contains?(value, "_"))
@@ -331,10 +350,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp maybe_add_context(tokens, _, _, _), do: tokens
 
-  defp validate_context_round_trip("resource", tokens, state) do
-    if Enum.sort(["context:resource" | tokens]) == Enum.sort(tokenize(build(state))),
-      do: {:ok, state},
-      else: {:error, :unsupported_context_shape}
+  defp validate_context_round_trip("resource", query, state) do
+    if represents?(state, query), do: {:ok, state}, else: {:error, :unsupported_context_shape}
   end
 
   defp validate_context_round_trip(_, _, state), do: {:ok, state}
@@ -342,22 +359,19 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   defp split_context(tokens) do
     case Enum.split_with(tokens, &(token_key(&1) == "context")) do
       {[], _} -> {:ok, nil, tokens}
-      {[token], rest} -> resource_tokens(String.downcase(token), rest)
+      {["context:resource"], rest} -> resource_tokens(rest)
       _ -> {:error, :invalid_context}
     end
   end
 
-  defp resource_tokens(token, tokens) when token in ["context:resource", ~s(context:"resource")] do
-    with {["in:" <> source], rest} <- Enum.split_with(tokens, &(token_key(&1) == "in")),
-         entity = Map.get(%{"activity" => "events", "alert" => "alerts"}, source, source),
-         true <- Catalog.resource_source?(entity) do
-      {:ok, "resource", ["in:#{entity}" | rest]}
+  defp resource_tokens(tokens) do
+    with ["in:" <> source] <- Enum.filter(tokens, &(token_key(&1) == "in")),
+         true <- Catalog.resource_source?(source) do
+      {:ok, "resource", tokens}
     else
       _ -> {:error, :invalid_context}
     end
   end
-
-  defp resource_tokens(_, _), do: {:error, :invalid_context}
 
   # Drop filters whose field is illegal for the active mode. Unrestricted
   # entities (`filter_fields` empty → nil allowlist) keep every filter.

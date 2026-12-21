@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadarWebNGWeb.FeatureFlags
+  alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   # Embed all files in layouts/* within this module.
   # The default root.html.heex file contains the HTML
@@ -62,7 +63,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
 
     assigns =
       assign(assigns,
-        resource_context_scope: if(assigns.srql[:entity] in ~w(logs events alerts), do: current_scope),
+        resource_context_scope: if(Catalog.resource_source?(assigns.srql[:entity]), do: current_scope),
         signed_in?: signed_in?,
         current_path: current_path,
         page_title: page_title,
@@ -161,6 +162,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
               supported={Map.get(@srql, :builder_supported, true)}
               sync={Map.get(@srql, :builder_sync, true)}
               builder={Map.get(@srql, :builder, %{})}
+              draft={Map.get(@srql, :draft)}
               mode_notice={Map.get(@srql, :builder_mode_notice)}
             />
           </div>
@@ -514,6 +516,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
             supported={Map.get(@srql, :builder_supported, true)}
             sync={Map.get(@srql, :builder_sync, true)}
             builder={Map.get(@srql, :builder, %{})}
+            draft={Map.get(@srql, :draft)}
             mode_notice={Map.get(@srql, :builder_mode_notice)}
           />
         </div>

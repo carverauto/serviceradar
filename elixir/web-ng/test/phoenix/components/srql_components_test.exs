@@ -14,7 +14,7 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
 
   test "resource context survives filter edits and is offered only with both permissions" do
     scope = %{permissions: MapSet.new(~w(devices.view observability.events.view))}
-    assert {:ok, state} = Builder.parse(~s(in:activity CONTEXT:"Resource" time:last_1h sort:time:asc limit:7))
+    assert {:ok, state} = Builder.parse("in:events context:resource time:last_1h sort:time:asc limit:7")
     filters = [%{"field" => "severity", "op" => "equals", "value" => "High"}]
     updated = Builder.update(state, %{"filters" => filters})
     query = Builder.build(updated)
@@ -48,7 +48,11 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
           ~s(in:logs context:resource message:"disk,full" sort:timestamp:desc limit:5),
           ~s(in:logs context:resource !message:"disk,full" sort:timestamp:desc limit:5),
           "in:logs context:resource limit:1",
-          "in:events context:resource sort:time:desc"
+          "in:events context:resource sort:time:desc",
+          "in:activity context:resource sort:time:desc limit:5",
+          "in:events CONTEXT:resource sort:time:desc limit:5",
+          "in:events context:Resource sort:time:desc limit:5",
+          ~s(in:events context:"resource" sort:time:desc limit:5)
         ] do
       assert {:error, _} = Builder.parse(query)
     end
@@ -200,6 +204,49 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     source_only = change.(socket, %{"0" => %{"field" => "message", "op" => "equals", "value" => "100%"}}, "").assigns.srql
     refute source_only.draft =~ "context:"
     assert source_only.draft =~ "message:100%"
+  end
+
+  test "resource context is not offered for a plain draft the builder would rewrite" do
+    scope = %{permissions: MapSet.new(~w(devices.view observability.logs.view))}
+
+    open = fn draft ->
+      socket = Page.init(%Socket{}, "logs", default_limit: 20)
+
+      socket
+      |> Phoenix.Component.assign(:srql, %{socket.assigns.srql | draft: draft})
+      |> Page.handle_event("srql_builder_toggle", %{}, [])
+    end
+
+    selector_disabled = fn srql ->
+      (&SRQLComponents.srql_query_builder/1)
+      |> render_component(builder: srql.builder, draft: srql.draft, current_scope: scope)
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(~s(select[name="builder[context]"][disabled]))
+      |> Enum.count()
+    end
+
+    enable = &Page.handle_event(&1, "srql_builder_change", %{"builder" => %{"context" => "resource"}}, [])
+
+    windowed = "in:logs time:last_15m sort:timestamp:desc limit:5"
+    lossy = open.(windowed)
+    assert lossy.assigns.srql.builder_supported
+    assert selector_disabled.(lossy.assigns.srql) == 1
+    rejected = enable.(lossy).assigns.srql
+    assert rejected.draft == windowed
+    refute Map.has_key?(rejected.builder, "context")
+    assert rejected.builder_mode_notice =~ "Edit this query in the text editor"
+
+    typed =
+      "in:logs sort:timestamp:desc limit:5"
+      |> open.()
+      |> Page.handle_event("srql_change", %{"q" => windowed}, [])
+      |> enable.()
+
+    assert typed.assigns.srql.draft == windowed
+
+    lossless = open.("in:logs time:last_1h sort:timestamp:desc limit:5")
+    assert selector_disabled.(lossless.assigns.srql) == 0
+    assert enable.(lossless).assigns.srql.draft == "in:logs context:resource time:last_1h sort:timestamp:desc limit:5"
   end
 
   test "dashboard searches cannot opt in by switching the builder to alerts" do

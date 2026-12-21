@@ -8,6 +8,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
 
   @resource_context_edit_notice "Resource context accepts one plain value per listed field (letters, digits, spaces, . / @ -, and _ only with equals). Edit this query in the text editor."
 
+  @resource_context_draft_notice "The builder cannot show every part of this query, so resource context stays off. Edit this query in the text editor."
+
   def init(socket, entity, opts \\ []) when is_binary(entity) do
     default_limit = Keyword.get(opts, :default_limit, 100)
     builder_available = Keyword.get(opts, :builder_available, true)
@@ -297,10 +299,18 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
       previous = Map.get(srql, :builder, %{})
       {builder, stripped} = Builder.update_meta(previous, builder_params)
 
-      {builder, notice} =
-        if Builder.drops_resource_context?(previous, builder, builder_params),
-          do: {previous, @resource_context_edit_notice},
-          else: {builder, mode_strip_notice(stripped, Builder.mode(builder))}
+      {builder, notice, accepted} =
+        cond do
+          Builder.drops_resource_context?(previous, builder, builder_params) ->
+            {previous, @resource_context_edit_notice, false}
+
+          builder["context"] == "resource" and previous["context"] != "resource" and
+              not Builder.represents?(previous, srql[:draft]) ->
+            {previous, @resource_context_draft_notice, false}
+
+          true ->
+            {builder, mode_strip_notice(stripped, Builder.mode(builder)), true}
+        end
 
       updated =
         srql
@@ -308,7 +318,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
         |> Map.put(:builder_mode_notice, notice)
 
       updated =
-        if updated[:builder_supported] and updated[:builder_sync] do
+        if accepted and updated[:builder_supported] and updated[:builder_sync] do
           Map.put(updated, :draft, Builder.build(builder))
         else
           updated

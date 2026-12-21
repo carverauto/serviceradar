@@ -98,13 +98,19 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
              } = catalog["entities"][entity]["resource_context"]
 
       query = entity |> Builder.default_state() |> Map.put("context", "resource") |> Builder.build()
+      row = McpSRQLTranslationProbe.projected_row()
 
-      assert {:ok, %{"pagination" => %{"limit" => 20, "next_cursor" => cursor}}} =
+      assert {:ok, %{"results" => [^row], "pagination" => %{"limit" => 20, "next_cursor" => cursor}} = first} =
                Runner.execute_srql(%{arguments: %{query: query}}, allowed)
 
+      assert json_api(allowed, %{"query" => query}) == {200, first}
       assert is_binary(cursor)
       next = %{arguments: %{query: query, cursor: cursor}}
-      assert {:ok, %{"pagination" => %{"limit" => 20} = page}} = Runner.execute_srql(next, allowed)
+
+      assert {:ok, %{"results" => [^row], "pagination" => %{"limit" => 20} = page} = continued} =
+               Runner.execute_srql(next, allowed)
+
+      assert json_api(allowed, %{"query" => query, "cursor" => cursor}) == {200, continued}
       assert is_binary(page["prev_cursor"])
       refute page["next_cursor"] == cursor
 
@@ -113,8 +119,19 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
         refute restricted["entities"][entity]["resource_context"]
         refute restricted["version"] == catalog["version"]
         assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(next, revoked)
+        assert {403, %{"error" => "forbidden"}} = json_api(revoked, %{"query" => query, "cursor" => cursor})
       end
     end
+  end
+
+  defp json_api(%{context: %{scope: scope}}, params) do
+    conn =
+      :post
+      |> Plug.Test.conn("/api/query", params)
+      |> Plug.Conn.assign(:current_scope, scope)
+      |> ServiceRadarWebNGWeb.Api.QueryController.execute(params)
+
+    {conn.status, Jason.decode!(conn.resp_body)}
   end
 
   test "execute_srql uses an in-query limit unless the tool limit is explicitly set" do

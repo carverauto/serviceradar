@@ -1097,6 +1097,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   attr(:builder, :map, default: %{})
   attr(:mode_notice, :string, default: nil)
   attr(:current_scope, :map, default: nil)
+  attr(:draft, :string, default: nil)
 
   def srql_query_builder(assigns) do
     assigns = assign_new(assigns, :builder, fn -> %{} end)
@@ -1115,6 +1116,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
       assigns
       |> assign(:entities, Catalog.entities())
       |> assign(:context_option, Catalog.resource_context(entity, assigns[:current_scope]))
+      |> assign(:context_available, Builder.resource_context_available?(assigns.builder, assigns[:draft]))
       |> assign(:config, config)
       |> assign(:supports_downsample, supports_downsample)
       |> assign(:series_fields, series_fields)
@@ -1367,11 +1369,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                   <.query_builder_pill label="Context">
                     <.ui_inline_select
                       name="builder[context]"
-                      disabled={
-                        not @supported or
-                          (@builder["context"] != "resource" and
-                             not Builder.resource_context_supported?(@builder))
-                      }
+                      disabled={not @supported or not @context_available}
                     >
                       <option value="" selected={@builder["context"] != "resource"}>
                         Source only
@@ -1382,19 +1380,13 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                     </.ui_inline_select>
                   </.query_builder_pill>
                   <span
-                    :if={
-                      @builder["context"] == "resource" or
-                        Builder.resource_context_supported?(@builder)
-                    }
+                    :if={@context_available}
                     class="text-xs text-sr-muted"
                   >
                     JSON rows only · up to {@context_option["max_limit"]} per page
                   </span>
                   <span
-                    :if={
-                      @builder["context"] != "resource" and
-                        not Builder.resource_context_supported?(@builder)
-                    }
+                    :if={not @context_available}
                     class="text-xs text-sr-muted"
                   >
                     These filters need the query editor for context:resource
