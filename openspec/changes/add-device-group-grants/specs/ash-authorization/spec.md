@@ -1,15 +1,18 @@
 ## ADDED Requirements
 
 ### Requirement: Device Resource Authorization
-Device authorization SHALL evaluate a fleet-wide permission check first and,
-only when that check does not authorize, a resource-scoped check against the
-actor's granted device groups. The scoped check MUST be expressible as an Ash
-`exists()` expression over the device's group memberships so it composes as a
-filter and not only as a check on an already-loaded record. Read, create,
-destroy, and bulk actions retain their existing fleet-wide-only behavior under
-this change. Adding or removing a device's group memberships SHALL go through
-the existing `:assign_to_group` action, authorized only by the fleet-wide
-`devices.groups.assign` permission and not by the general update policy.
+Authorization of the ordinary device `:update` action SHALL evaluate the
+fleet-wide permission check first and, only when that check does not authorize,
+a resource-scoped check against the actor's granted device groups. The scoped
+check MUST be expressible as an Ash `exists()` expression over the device's
+group memberships, so an Ash bulk execution of `:update` is filtered by it and
+touches only granted rows. The scoped check SHALL apply to no other action:
+read, create, destroy, `:soft_delete`, `:restore`, `:gateway_restore` and every
+other bulk action (delete, restore, assignment) keep their existing fleet-wide
+checks. Adding or removing a device's group memberships SHALL go through the
+existing `:assign_to_group` action, authorized only by the fleet-wide
+`devices.groups.assign` permission and excluded from the general update
+policy.
 
 #### Scenario: Fleet-wide operator short-circuits the scoped check
 - **GIVEN** an actor holding fleet-wide `devices.update`
@@ -24,8 +27,13 @@ the existing `:assign_to_group` action, authorized only by the fleet-wide
 
 #### Scenario: Scoped authorization composes as a filter
 - **GIVEN** a scoped actor with a grant on one device group
-- **WHEN** a bulk update is run across devices spanning several groups
+- **WHEN** a bulk execution of `:update` is run across devices spanning several groups
 - **THEN** only devices inside the granted group SHALL be affected
+
+#### Scenario: Scoped grant does not reach other update-type actions
+- **GIVEN** a scoped actor whose only write access is a grant of `devices.update`
+- **WHEN** they soft-delete, restore or reassign a device inside the granted group, singly or in bulk
+- **THEN** the request SHALL be rejected as forbidden
 
 ### Requirement: Actor Authorization Context Loading
 The actor's authorization context SHALL carry, for each scopable permission key,

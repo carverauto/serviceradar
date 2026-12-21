@@ -36,10 +36,16 @@
   add/remove from the device list, the camera browser and CSV import. The
   existing `Device :assign_to_group` action evolves into membership add/remove
   behind a new `devices.groups.assign` permission, separate from general
-  update, that a scoped grant cannot confer.
+  update, that a scoped grant cannot confer. A migration grants it to every
+  built-in role and role profile that holds `devices.update` today.
+- The scoped branch applies only to the ordinary `Device :update` action (and
+  its Ash bulk execution, filtered to granted rows). `:soft_delete`,
+  `:restore`, `:gateway_restore` and every other bulk action keep their
+  existing fleet-wide checks.
 - **Not breaking**: the global permission check is retained as the first
-  `authorize_if`, so every existing operator and admin keeps exactly the access
-  they have today. The scoped path only ever *adds* access.
+  `authorize_if`, and the assignment permission is granted to every role that
+  can assign groups today, so every existing operator and admin keeps exactly
+  the access they have today. The scoped path only ever *adds* access.
 
 ## Impact
 - Affected specs: new `device-group-grants` (added), `ash-authorization`

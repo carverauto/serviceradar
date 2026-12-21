@@ -15,7 +15,8 @@ A folder SHALL have a name, a position among its siblings, an owner, a visibilit
 - **THEN** it is listed in that folder beside authored dashboards
 
 ### Requirement: Folder access is inherited
-The system SHALL authorize access to a dashboard as the union of the dashboard's own grants and the grants of every ancestor folder, and SHALL reuse the existing dashboard visibility and user/group grant model rather than introduce a second one.
+The system SHALL authorize access to a shared dashboard as the union of the dashboard's own grants and the grants of every ancestor folder, and SHALL reuse the existing dashboard visibility and user/group grant model rather than introduce a second one.
+A private dashboard (authored or package instance) SHALL stay private regardless of its folder: folder grants MUST NOT extend access to it, and the same rule SHALL apply to folder listings, template listings, search results and subtree export.
 A user SHALL NOT see a folder, or anything under it, unless some grant or visibility rule allows it. Removing a folder grant MUST take effect on the user's next request.
 
 #### Scenario: Grant on a regional folder
@@ -23,6 +24,12 @@ A user SHALL NOT see a folder, or anything under it, unless some grant or visibi
 - **WHEN** a member opens the hub
 - **THEN** they see "Region West" and every folder and dashboard under it
 - **AND** they do not see sibling regions
+
+#### Scenario: Private dashboard in a granted folder
+- **GIVEN** a private dashboard package instance placed in folder "Region West"
+- **AND** a user group granted view on "Region West" whose member is neither its owner nor an administrative-bypass holder
+- **WHEN** the member lists the folder, searches for the dashboard, opens it, or exports the folder subtree
+- **THEN** the dashboard is not listed, returned, opened or exported
 
 #### Scenario: Grant revoked
 - **WHEN** an admin removes the group's grant on "Region West"
@@ -37,7 +44,7 @@ The system SHALL resolve a dashboard's variables from its own variables overlaid
 - **THEN** the query runs with both values
 
 ### Requirement: Folder templates render per folder
-The system SHALL let a dashboard be marked as a folder template, SHALL list a template at every descendant folder, and SHALL render a template opened at a folder with that folder's resolved variables without copying the dashboard.
+The system SHALL let a dashboard be marked as a folder template, SHALL list a template at every descendant folder to users who may view the template, and SHALL render a template opened at a folder with that folder's resolved variables without copying the dashboard.
 Editing a template SHALL change it at every folder. Before saving a template, the editor SHALL preview what its queries resolve to at a folder the user picks.
 
 #### Scenario: One gate wall for every gate
@@ -57,7 +64,7 @@ The dashboard hub SHALL load one folder level at a time and SHALL provide search
 - **AND** the initial page load did not fetch the full tree
 
 ### Requirement: Folder trees import and export
-The system SHALL export a folder subtree, including folder variables, template flags and the definitions of the authored dashboards in it, to a portable document, and SHALL import such a document without overwriting existing folders or dashboards.
+The system SHALL export a folder subtree, including folder variables, template flags and the definitions of the authored dashboards in it that the exporting user may view (private dashboards of other users excluded), to a portable document, and SHALL import such a document without overwriting existing folders or dashboards.
 
 #### Scenario: Generate a catalog from a site list
 - **GIVEN** a document describing 40 airports, their terminals and their gates as folders with variables

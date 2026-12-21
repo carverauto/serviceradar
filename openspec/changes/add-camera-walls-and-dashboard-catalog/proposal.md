@@ -49,7 +49,8 @@ Three problems with how cameras are viewed today, all visible on the demo:
   - Operators can remove a camera directly from `/cameras`.
 - **Dashboard catalog.** A hierarchical folder tree for every dashboard kind
   (authored dashboards and dashboard package instances), with access grants
-  inherited down the tree, search across the whole catalog, and folder
+  inherited down the tree for shared dashboards (private dashboards stay
+  private), search across the whole catalog, and folder
   variables inherited by descendants. A dashboard marked as a folder template
   is offered at every descendant folder and renders with that folder's
   variables, so one "gate wall" definition serves hundreds of gates.
@@ -66,8 +67,8 @@ Three problems with how cameras are viewed today, all visible on the demo:
 - **Live at scale.** A server-issued live budget per viewer replaces the
   client-side constants. Only visible tiles hold live sessions; tiles over
   budget show snapshot posters; tile size picks the stream profile.
-- **Dashboard SDK.** Packages can resolve camera sets (by query, wall or
-  folder) with paging, render a saved wall, play recordings and timelines,
+- **Dashboard SDK.** Packages can resolve camera sets (by query or wall)
+  with paging, render a saved wall, play recordings and timelines,
   show snapshot posters through new host capabilities, and read the server's
   live budget instead of a constant of nine. The dev harness mocks all of it.
 - **Per-site camera access.** Completes `add-device-group-grants`, amended
@@ -114,7 +115,8 @@ Three problems with how cameras are viewed today, all visible on the demo:
   - `add-dashboard-sidebar-shell`: its "Camera Operations Multiview"
     requirement is amended in this PR so the default view is the user's wall.
   - `add-dashboard-package-access-control`: package instances placed in folders
-    use its instance access model; folder grants extend it, not a second model.
+    use its instance access model; folder grants extend access to shared
+    instances only (private stays private), not a second model.
   - `add-camera-retention-rules`: shares the `in:cameras` device-attribute
     filters added here.
 - Not breaking: existing authored dashboards, packages and the nine-tile SDK

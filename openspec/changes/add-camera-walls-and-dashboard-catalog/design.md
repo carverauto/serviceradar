@@ -91,9 +91,12 @@ dashboard summary is replaced by a scoped Ash aggregate.
 New resources `Dashboards.Folder` (`parent_id`, `name`, `slug`, `position`,
 `variables`, `owner`, `visibility`) and `Dashboards.FolderAccessGrant`
 (user or group, `:view | :edit`). `AuthoredDashboard` and `DashboardInstance`
-gain an optional `folder_id`. Effective access to a dashboard is the union of
-its own grants and those of its ancestor folders; visibility can only narrow
-inside a folder the viewer cannot see. Depth is unbounded; the hub loads one
+gain an optional `folder_id`. Effective access to a shared dashboard is the
+union of its own grants and those of its ancestor folders. A private dashboard
+stays private (owner and administrative bypass only) whatever its folder;
+folder grants never extend it, in listings, template listings, search or
+subtree export. Visibility can only narrow inside a folder the viewer cannot
+see. Depth is unbounded; the hub loads one
 folder level at a time plus search results, never the whole tree.
 
 - Alternative rejected: camera-only folders. Customers mix cameras with other
@@ -183,7 +186,7 @@ are how dashboards are organised. They stay separate concepts.
 
 New capabilities in the manifest allowlist: `camera.recordings.view` and
 `camera.snapshot.view`. `camera.stream.view` keeps its meaning. The host adds
-`api.camera.resolveSet({query | wall_id | folder_id, page})`, `api.camera.budget()`,
+`api.camera.resolveSet({query | wall_id, page})`, `api.camera.budget()`,
 `api.camera.snapshot(el, id)`, `api.camera.playback(el, id, range)`, and
 `api.camera.wall(el, wall_id)`. Each reuses the web-ng player hooks and is
 authorized server-side with the viewer's permissions. SDK `CameraGrid` pages

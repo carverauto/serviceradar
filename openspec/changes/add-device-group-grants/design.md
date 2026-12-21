@@ -77,18 +77,28 @@ ad-hoc selection but never for access.
 ### Additive policy, not a replacement
 
 ```elixir
-policy action_type(:update) do
+policy action(:update) do
   authorize_if @devices_update_check                       # unchanged
   authorize_if expr(exists(group_memberships,
     device_group_id in ^actor(:granted_device_group_ids_for, "devices.update")))
 end
+
+policy action(:assign_to_group) do
+  authorize_if @devices_groups_assign_check
+end
 ```
 
+The scoped branch is attached to the ordinary `:update` action only, not to
+`action_type(:update)`: `:soft_delete`, `:restore` and `:gateway_restore` are
+update-type actions too and keep their existing checks, so a scoped writer can
+never delete a device (and retire its cameras). `:assign_to_group` is removed
+from the general update policy and authorized only by its own permission.
 Ash `authorize_if` short-circuits on the first passing check, so a fleet-wide
 operator never pays for the second branch, and no existing user loses access.
 A user with *no* grants gets `[]`, so the `exists()` is false; a device with no
-memberships is unaffected either way. Because it is an `expr()`, it composes as
-a filter for reads and bulk actions.
+memberships is unaffected either way. Because it is an `expr()`, an Ash bulk
+execution of `:update` is filtered by it and touches only granted rows; every
+other bulk action (delete, restore, assignment) stays fleet-wide only.
 
 ### Load grants beside permissions, in the same cache
 
@@ -139,7 +149,10 @@ write") applies to membership too. The existing `Device :assign_to_group`
 action evolves from setting `group_id` into adding and removing memberships
 (bulk-capable); no parallel action is added. It gets its own policy on the
 non-scopable `devices.groups.assign` permission instead of the general
-`:update` policy, and `:update` accepts no membership input. A scoped user
+`:update` policy, and `:update` accepts no membership input. Every built-in
+role and role profile holding `devices.update` today can assign groups through
+`:assign_to_group`, so a migration grants each of them `devices.groups.assign`
+and no existing operator loses that ability. A scoped user
 therefore cannot add or remove memberships to change its own scope.
 Membership changes are offered in the device list, the camera browser and CSV
 import (a `device_groups` column naming one or more group paths).

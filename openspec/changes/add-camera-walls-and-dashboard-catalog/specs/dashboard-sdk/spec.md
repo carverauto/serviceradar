@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Packages resolve camera sets through the host
-The host camera API SHALL resolve a camera set for a package from an `in:cameras` query, a camera wall id or a dashboard folder id, returning one page at a time with a cursor, and the SDK SHALL expose it as `useCameraSet` with TypeScript types.
+The host camera API SHALL resolve a camera set for a package from an `in:cameras` query or a camera wall id, returning one page at a time with a cursor, and the SDK SHALL expose it as `useCameraSet` with TypeScript types.
 The host MUST return only cameras the viewer may view, applying the same default lifecycle rule as first-party camera views (retired cameras excluded, missing cameras included with their missing state and not counted as available), and MUST evaluate the query on the server with the viewer's permissions.
 
 #### Scenario: Package lists a terminal's cameras

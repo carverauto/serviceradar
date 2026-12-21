@@ -49,10 +49,13 @@ A given user group and device group pair MUST be unique.
 - **THEN** the request SHALL be rejected as forbidden
 
 ### Requirement: Scoped Device Write Authorization
-An actor SHALL be authorized to update a device when it holds the fleet-wide
-permission for that action, **or** when any device group the device belongs to,
-or an ancestor of one, has been granted to the actor with that same permission. Devices outside every
-granted group MUST remain unwritable by a scoped actor. The scoped path SHALL
+An actor SHALL be authorized to run the ordinary device `:update` action when it
+holds the fleet-wide `devices.update` permission, **or** when any device group
+the device belongs to, or an ancestor of one, has been granted to the actor with
+`devices.update`. A bulk execution of `:update` SHALL touch only the granted
+rows. The grant SHALL NOT authorize any other action, including `:soft_delete`,
+`:restore`, `:gateway_restore`, `:assign_to_group` and their bulk forms. Devices
+outside every granted group MUST remain unwritable by a scoped actor. The scoped path SHALL
 only widen access; no actor authorized before this change may lose access.
 
 #### Scenario: Scoped user updates a device inside its grant
@@ -139,11 +142,19 @@ from the device list, the camera browser and CSV import, through the existing
 authorized by it rather than by the general update policy, and the device
 `:update` action MUST NOT accept membership changes, so no scoped grant can
 change which groups a device belongs to.
+A migration MUST grant `devices.groups.assign` to every built-in role and role
+profile that holds `devices.update` when it runs, so no existing operator loses
+the ability to assign groups.
 
 #### Scenario: Bulk assignment from the device list
 - **GIVEN** a user holding `devices.groups.assign`
 - **WHEN** they select 40 devices and add them to "Gate B12"
 - **THEN** all 40 devices SHALL belong to "Gate B12" in addition to their other groups
+
+#### Scenario: Existing operators keep group assignment
+- **GIVEN** a role profile holding `devices.update` before this change
+- **WHEN** the migration runs
+- **THEN** the profile SHALL also hold `devices.groups.assign`
 
 #### Scenario: Scoped writer cannot change a device's group
 - **GIVEN** a user whose only write access is a grant of `devices.update` on "Gate B12"

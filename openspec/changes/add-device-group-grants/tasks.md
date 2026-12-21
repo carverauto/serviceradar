@@ -4,7 +4,7 @@
 - [ ] 1.3 Add the migration for the grants table with FKs to user groups and device groups, both `on_delete: :delete`.
 - [ ] 1.4 Register the resource on the `Identity` domain; policies restrict management to `settings.rbac.manage`.
 - [ ] 1.5 Restrict grant keys to the scopable set (`devices.update`, `devices.cameras.view`, `devices.cameras.recordings.view`).
-- [ ] 1.6 Add `devices.groups.assign` to the RBAC catalog; evolve the existing `Device :assign_to_group` into membership add/remove (bulk-capable) with its own policy on `devices.groups.assign`, separate from the general `:update` policy.
+- [ ] 1.6 Add `devices.groups.assign` to the RBAC catalog; evolve the existing `Device :assign_to_group` into membership add/remove (bulk-capable) with its own policy on `devices.groups.assign`, separate from the general `:update` policy; migration grants `devices.groups.assign` to every built-in role and role profile holding `devices.update`.
 - [ ] 1.7 Add `platform.device_group_memberships` (device_uid, device_group_id, unique pair, cascading FKs) and its Ash resource; `Device` and `DeviceGroup` relate through it; migrate every non-null `Device.group_id` into a membership and drop the column; update readers of `group_id`.
 
 ## 2. Authorization
@@ -12,7 +12,7 @@
 - [ ] 2.2 Load grants on the same path as `RBAC.permissions_for_user/2`; keep them in the same cache entry and bump the cache key namespace so stale entries from the old format cannot be read.
 - [ ] 2.3 Update every reader of the cached value for the new entry shape.
 - [ ] 2.4 Add a `granted_device_group` policy helper to `ServiceRadar.Policies`, alongside `partition_matches`, building the `exists()` over memberships for a permission key.
-- [ ] 2.5 Add the scoped `authorize_if` branch to `Inventory.Device`'s `:update` policy, after the existing fleet-wide check.
+- [ ] 2.5 Add the scoped `authorize_if` branch to a `policy action(:update)` on `Inventory.Device` (the ordinary `:update` action only), after the existing fleet-wide check; `:soft_delete`, `:restore`, `:gateway_restore` keep their existing checks and `:assign_to_group` leaves the general update policy.
 - [ ] 2.6 Extend cache invalidation to grant create/update/delete, user group membership changes, and device group creation, move and deletion.
 - [ ] 2.7 Expand grants to descendant groups when the context loads; cache `%{key => [device_group_id]}`; invalidate on group create/move/re-parent/delete (old and new ancestors).
 - [ ] 2.8 Expose the per-key granted group ids to camera policies (consumed by `add-camera-walls-and-dashboard-catalog`).
@@ -26,14 +26,14 @@
 
 ## 4. Tests
 - [ ] 4.1 Scoped user updates a device inside the grant, including one that is also in an ungranted group; is forbidden outside it and on a device with no group.
-- [ ] 4.2 A grant listing only `devices.update` does not confer `devices.delete`.
+- [ ] 4.2 A grant listing only `devices.update` does not confer `devices.delete`, `:soft_delete`, `:restore` or `:gateway_restore`.
 - [ ] 4.3 Existing fleet-wide operators and admins retain identical access (regression).
 - [ ] 4.4 Revoking a grant, and removing a user from the granted group, both take effect on the next request.
-- [ ] 4.5 Bulk update across mixed groups touches only granted rows (the filter-composition case).
+- [ ] 4.5 A bulk execution of `:update` across mixed groups touches only granted rows (the filter-composition case); bulk delete, restore and assignment stay forbidden to a scoped actor.
 - [ ] 4.6 Grant creation rejects permission keys outside the catalog and non-scopable keys.
 - [ ] 4.7 A grant on a parent group covers children, including a child created after the context was cached; moving a child out revokes on the next request.
 - [ ] 4.8 A camera-view grant does not authorize device updates; a scoped writer cannot add or remove memberships.
-- [ ] 4.9 Migration carries every existing `group_id` into exactly one membership.
+- [ ] 4.9 Migration carries every existing `group_id` into exactly one membership; every role and profile holding `devices.update` gains `devices.groups.assign`.
 
 ## 5. Docs
 - [ ] 5.1 Document scoped device access in `docs/docs/rbac-and-roles.md`, including that it widens rather than narrows, covers descendant groups, and that device reads stay fleet-wide while camera viewing can be scoped.
