@@ -76,6 +76,14 @@ defmodule ServiceRadar.Plugins.ManifestTest do
     assert "emit_inventory_batch" in parsed.capabilities
   end
 
+  test "accepts get_target_page capability in plugin manifest" do
+    manifest =
+      Map.update!(@valid_manifest, "capabilities", fn caps -> caps ++ ["get_target_page"] end)
+
+    assert {:ok, parsed} = Manifest.from_map(manifest)
+    assert "get_target_page" in parsed.capabilities
+  end
+
   test "every first-party Wasm package passes the same manifest contract" do
     for path <- @first_party_manifest_paths do
       assert {:ok, _manifest} = path |> File.read!() |> Manifest.from_yaml(), path

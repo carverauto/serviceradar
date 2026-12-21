@@ -259,6 +259,45 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
     assert summary.skips == %{}
     assert_receive {:reconcile, _policy, _input_defs, opts}
     assert opts[:target_agent_uid] == "agent-a"
+    assert opts[:paginated_targets] == false
+    assert opts[:chunk_size] == 100
+  end
+
+  test "a package declaring get_target_page enables paginated targets and elevates default chunk size" do
+    rule = credential_rule(%{})
+
+    paginated_package = %{
+      id: "pkg-axis-paginated",
+      approved_capabilities: [
+        "get_config",
+        "get_target_page",
+        "http_request_batch",
+        "submit_result"
+      ]
+    }
+
+    assert {:ok, _summary} = materialize([rule], plugin_package: paginated_package)
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert opts[:paginated_targets] == true
+    assert opts[:chunk_size] == 5_000
+    assert opts[:target_agent_uid] == "agent-a"
+  end
+
+  test "a partition-scoped rule with eligible_agents shards via restrict_agent_uid instead of duplicating all targets" do
+    rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
+
+    eligible_agents = [
+      %{uid: "agent-a", site: "site-west", recording_subnets: ["192.0.2.0/24"]},
+      %{uid: "agent-b", site: "site-west", recording_subnets: ["198.51.100.0/24"]}
+    ]
+
+    assert {:ok, _summary} = materialize([rule], eligible_agents: eligible_agents)
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert opts[:eligible_agents] == eligible_agents
+    assert opts[:restrict_agent_uid] == "agent-a"
+    refute Keyword.has_key?(opts, :target_agent_uid)
   end
 
   # Enters through reconcile_provider_for_agent/4, the function the reconcile

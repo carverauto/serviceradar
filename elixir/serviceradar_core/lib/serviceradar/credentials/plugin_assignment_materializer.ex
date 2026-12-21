@@ -25,6 +25,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Plugins.IntegrationCatalog
   alias ServiceRadar.Plugins.LatestApprovedPluginPackage
+  alias ServiceRadar.Plugins.PluginInputs
   alias ServiceRadar.Plugins.PolicyAssignmentReconciler
   alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.Plugins.ValueUtils
@@ -503,19 +504,58 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
       # per chunk against the same base URL. The manifest declares that; the
       # rule's chunk_size metadata must not be able to override it.
       single_assignment? = CredentialIntegration.single_target_cardinality?(consumer)
+      paginated_targets? = package_supports_paginated_targets?(package)
+
+      default_chunk_size =
+        if paginated_targets?, do: PluginInputs.paginated_default_chunk_size(), else: 100
 
       reconcile_opts =
         opts
         |> Keyword.put(:actor, actor)
-        |> Keyword.put(:chunk_size, metadata_int(rule, "chunk_size", 100))
+        |> Keyword.put(:chunk_size, metadata_int(rule, "chunk_size", default_chunk_size))
         |> Keyword.put(:single_assignment, single_assignment?)
-        |> Keyword.put(:target_agent_uid, agent_id)
+        |> Keyword.put(:paginated_targets, paginated_targets?)
+        |> put_agent_sharding_opts(rule, agent_id, single_assignment?, opts)
         # A policy id is shared by every agent covered by a credential rule.
         # This invocation is for one agent only, so stale-row retraction must
         # not disable assignments owned by another agent in the same rule.
         |> Keyword.put(:agent_scope, [agent_id])
 
       reconciler.reconcile(policy, input_defs, reconcile_opts)
+    end
+  end
+
+  defp put_agent_sharding_opts(reconcile_opts, rule, agent_id, single_assignment?, opts) do
+    eligible_agents = Keyword.get(opts, :eligible_agents)
+
+    if not single_assignment? and is_nil(rule_scope_agent(rule)) and
+         is_list(eligible_agents) and eligible_agents != [] do
+      reconcile_opts
+      |> Keyword.delete(:target_agent_uid)
+      |> Keyword.put(:eligible_agents, eligible_agents)
+      |> Keyword.put(:restrict_agent_uid, agent_id)
+    else
+      Keyword.put(reconcile_opts, :target_agent_uid, agent_id)
+    end
+  end
+
+  defp package_supports_paginated_targets?(package) when is_map(package) do
+    PluginInputs.paginated_targets_capability() in effective_package_capabilities(package)
+  end
+
+  defp package_supports_paginated_targets?(_package), do: false
+
+  defp effective_package_capabilities(package) do
+    approved =
+      ValueUtils.list_value(package, [:approved_capabilities, "approved_capabilities"]) || []
+
+    case approved do
+      [_ | _] ->
+        approved
+
+      _ ->
+        manifest = ValueUtils.map_value(package, [:manifest, "manifest"]) || %{}
+        ValueUtils.list_value(manifest, [:capabilities, "capabilities"]) || []
     end
   end
 

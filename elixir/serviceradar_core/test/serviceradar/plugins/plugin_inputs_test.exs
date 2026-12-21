@@ -171,4 +171,84 @@ defmodule ServiceRadar.Plugins.PluginInputsTest do
     assert message =~ "above the 1200 byte limit"
     assert message =~ "narrow the target query"
   end
+
+  test "paginated_targets delivers 2,400 synthetic targets in one payload and externalizes compactly" do
+    base = %{
+      "policy_id" => "policy-fleet-cam",
+      "policy_version" => 2,
+      "agent_id" => "agent-site-01",
+      "generated_at" => "2026-12-21T16:00:00Z",
+      "template" => %{"event_mode" => "mqtt_push"}
+    }
+
+    input = %{
+      "name" => "targets",
+      "entity" => "devices",
+      "query" => "in:devices vendor:AXIS"
+    }
+
+    items =
+      Enum.map(1..2_400, fn idx ->
+        octet = rem(idx - 1, 250) + 1
+        prefix = Enum.at(["192.0.2", "198.51.100", "203.0.113"], rem(div(idx - 1, 250), 3))
+
+        %{
+          "uid" => "sr:device:cam-#{String.pad_leading(to_string(idx), 4, "0")}",
+          "ip" => "#{prefix}.#{octet}",
+          "vendor" => "AXIS"
+        }
+      end)
+
+    # Legacy mode chunks into 24 payloads of 100 items without paginated delivery metadata.
+    assert {:ok, legacy_payloads} = PluginInputs.chunk_single_input_payloads(base, input, items)
+    assert length(legacy_payloads) == 24
+    refute Map.has_key?(hd(hd(legacy_payloads)["inputs"]), "delivery")
+
+    # Paginated mode keeps all 2,400 items in a single assignment payload.
+    assert {:ok, [paginated]} =
+             PluginInputs.chunk_single_input_payloads(base, input, items, paginated_targets: true)
+
+    assert PluginInputs.paginated_payload?(paginated)
+    assert :ok == PluginInputs.validate(paginated)
+
+    assert [%{"delivery" => "paginated", "item_count" => 2_400, "items" => delivered}] =
+             paginated["inputs"]
+
+    assert length(delivered) == 2_400
+
+    # Externalizing strips items out of wasm_params into the host-only target-pages envelope.
+    {wasm_params, host_params} = PluginInputs.externalize_paginated_targets(paginated)
+    assert :ok == PluginInputs.validate(wasm_params)
+    assert PluginInputs.payload_size_bytes(wasm_params) < 2_048
+
+    assert [%{"delivery" => "paginated", "item_count" => 2_400, "items" => []}] =
+             wasm_params["inputs"]
+
+    assert host_params["schema"] == PluginInputs.target_pages_schema_id()
+    assert [%{"items" => host_items}] = host_params["inputs"]
+    assert length(host_items) == 2_400
+  end
+
+  test "legacy validate still rejects inline payloads exceeding 500 items" do
+    oversized_legacy = %{
+      "schema" => PluginInputs.schema_id(),
+      "policy_id" => "policy-legacy",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-21T16:00:00Z",
+      "inputs" => [
+        %{
+          "name" => "targets",
+          "entity" => "devices",
+          "query" => "in:devices",
+          "chunk_index" => 0,
+          "chunk_total" => 1,
+          "chunk_hash" => String.duplicate("a", 64),
+          "items" => Enum.map(1..501, &%{"uid" => "sr:device:#{&1}", "ip" => "192.0.2.1"})
+        }
+      ]
+    }
+
+    assert {:error, _errors} = PluginInputs.validate(oversized_legacy)
+  end
 end

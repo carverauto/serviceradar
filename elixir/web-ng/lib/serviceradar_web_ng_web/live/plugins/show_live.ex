@@ -41,6 +41,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
   # sensitive capability denies it.
   @sensitive_capabilities ~w(
     emit_inventory_batch
+    get_target_page
     http_request
     http_request_batch
     grpc_request

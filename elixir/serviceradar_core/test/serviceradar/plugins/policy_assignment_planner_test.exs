@@ -305,4 +305,208 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
     assert message =~ "600 targets"
     assert message =~ "narrow the target query"
   end
+
+  test "paginated_targets plans 2,200 synthetic targets into one assignment per agent" do
+    policy = %{
+      policy_id: "policy-axis-fleet",
+      policy_version: 1,
+      plugin_package_id: "pkg-axis"
+    }
+
+    rows =
+      Enum.map(1..2_200, fn idx ->
+        octet = rem(idx - 1, 250) + 1
+        prefix = Enum.at(["192.0.2", "198.51.100", "203.0.113"], rem(div(idx - 1, 250), 3))
+
+        %{
+          "uid" => "sr:device:cam-#{String.pad_leading(to_string(idx), 4, "0")}",
+          "ip" => "#{prefix}.#{octet}",
+          "vendor" => "AXIS"
+        }
+      end)
+
+    resolved_inputs = [
+      %{name: "targets", entity: "devices", query: "in:devices vendor:AXIS", rows: rows}
+    ]
+
+    # Legacy plugin spawns 22 chunked assignments of 100 targets each.
+    assert {:ok, %{assignments: legacy}} =
+             PolicyAssignmentPlanner.plan(policy, resolved_inputs,
+               generated_at: "2026-12-21T16:00:00Z",
+               target_agent_uid: "agent-site-1"
+             )
+
+    assert length(legacy) == 22
+
+    # Paginated plugin collapses all 2,200 targets into 1 assignment.
+    assert {:ok, %{assignments: [assignment], summary: summary}} =
+             PolicyAssignmentPlanner.plan(policy, resolved_inputs,
+               generated_at: "2026-12-21T16:00:00Z",
+               target_agent_uid: "agent-site-1",
+               paginated_targets: true
+             )
+
+    assert summary.generated_assignments == 1
+    assert assignment.metadata["target_delivery"] == "paginated"
+    assert assignment.metadata["item_count"] == 2_200
+    assert :ok == PluginInputs.validate(assignment.params)
+  end
+
+  test "affinity sharding prefers recording agent, longest subnet prefix, site/zone, then consistent hash" do
+    policy = %{
+      policy_id: "policy-camera-shard",
+      policy_version: 1,
+      plugin_package_id: "pkg-axis"
+    }
+
+    eligible_agents = [
+      %{
+        uid: "agent-west-a",
+        site: "site-west",
+        zone: "zone-a",
+        recording_subnets: ["192.0.2.0/24"]
+      },
+      %{
+        uid: "agent-west-high",
+        site: "site-west",
+        zone: "zone-b",
+        recording_subnets: ["192.0.2.128/25"]
+      },
+      %{
+        uid: "agent-east-a",
+        site: "site-east",
+        zone: "zone-a",
+        recording_subnets: ["198.51.100.0/24"]
+      }
+    ]
+
+    rows = [
+      # Explicit recording_agent_uid overrides subnet and site.
+      %{
+        "uid" => "sr:device:explicit-rec",
+        "ip" => "192.0.2.10",
+        "site" => "site-west",
+        "recording_agent_uid" => "agent-east-a"
+      },
+      # 192.0.2.200 matches both /24 and /25; longest prefix /25 selects agent-west-high.
+      %{
+        "uid" => "sr:device:subnet-25",
+        "ip" => "192.0.2.200",
+        "site" => "site-east"
+      },
+      # 192.0.2.20 matches only 192.0.2.0/24 -> agent-west-a.
+      %{
+        "uid" => "sr:device:subnet-24",
+        "ip" => "192.0.2.20"
+      },
+      # No subnet match, exact site+zone affinity -> agent-east-a.
+      %{
+        "uid" => "sr:device:site-zone",
+        "ip" => "203.0.113.10",
+        "site" => "site-east",
+        "zone" => "zone-a"
+      }
+    ]
+
+    resolved_inputs = [
+      %{name: "targets", entity: "devices", query: "in:devices vendor:AXIS", rows: rows}
+    ]
+
+    assert {:ok, %{assignments: assignments}} =
+             PolicyAssignmentPlanner.plan(policy, resolved_inputs,
+               eligible_agents: eligible_agents,
+               paginated_targets: true,
+               generated_at: "2026-12-21T16:00:00Z"
+             )
+
+    owner_by_uid =
+      for assignment <- assignments,
+          %{"items" => items} <- assignment.params["inputs"],
+          item <- items,
+          into: %{} do
+        {item["uid"], assignment.agent_uid}
+      end
+
+    assert owner_by_uid["sr:device:explicit-rec"] == "agent-east-a"
+    assert owner_by_uid["sr:device:subnet-25"] == "agent-west-high"
+    assert owner_by_uid["sr:device:subnet-24"] == "agent-west-a"
+    assert owner_by_uid["sr:device:site-zone"] == "agent-east-a"
+  end
+
+  test "consistent hashing across eligible agents is deterministic and minimally disruptive on scale-out" do
+    policy = %{
+      policy_id: "policy-hrw-shard",
+      policy_version: 1,
+      plugin_package_id: "pkg-axis"
+    }
+
+    rows =
+      Enum.map(1..600, fn idx ->
+        %{
+          "uid" => "sr:device:cam-#{String.pad_leading(to_string(idx), 4, "0")}",
+          "ip" => "203.0.113.#{rem(idx - 1, 250) + 1}"
+        }
+      end)
+
+    inputs = [%{name: "targets", entity: "devices", query: "in:devices", rows: rows}]
+    agents_3 = ["agent-1", "agent-2", "agent-3"]
+
+    assert {:ok, %{assignments: first}} =
+             PolicyAssignmentPlanner.plan(policy, inputs,
+               eligible_agents: agents_3,
+               paginated_targets: true,
+               generated_at: "2026-12-21T16:00:00Z"
+             )
+
+    # Reversing input row order and eligible_agents order produces identical ownership.
+    reversed_inputs = [
+      %{name: "targets", entity: "devices", query: "in:devices", rows: Enum.reverse(rows)}
+    ]
+
+    assert {:ok, %{assignments: second}} =
+             PolicyAssignmentPlanner.plan(policy, reversed_inputs,
+               eligible_agents: Enum.reverse(agents_3),
+               paginated_targets: true,
+               generated_at: "2026-12-21T16:00:00Z"
+             )
+
+    owners = fn assignments ->
+      for assignment <- assignments,
+          %{"items" => items} <- assignment.params["inputs"],
+          item <- items,
+          into: %{} do
+        {item["uid"], assignment.agent_uid}
+      end
+    end
+
+    owners_3a = owners.(first)
+    owners_3b = owners.(second)
+    assert owners_3a == owners_3b
+    assert map_size(owners_3a) == 600
+
+    # Every agent receives a balanced share of the 600 targets.
+    counts_3 = Enum.frequencies(Map.values(owners_3a))
+    assert Enum.all?(agents_3, fn uid -> Map.get(counts_3, uid, 0) > 100 end)
+
+    # Adding a 4th agent only moves targets onto agent-4; targets staying on
+    # agent-1/2/3 never jump between existing agents (Rendezvous HRW guarantee).
+    assert {:ok, %{assignments: scaled}} =
+             PolicyAssignmentPlanner.plan(policy, inputs,
+               eligible_agents: agents_3 ++ ["agent-4"],
+               paginated_targets: true,
+               generated_at: "2026-12-21T16:00:00Z"
+             )
+
+    owners_4 = owners.(scaled)
+
+    displaced_between_existing =
+      Enum.count(owners_3a, fn {uid, old_agent} ->
+        new_agent = Map.fetch!(owners_4, uid)
+        new_agent != old_agent and new_agent != "agent-4"
+      end)
+
+    assert displaced_between_existing == 0
+    moved_to_new = Enum.count(owners_4, fn {_uid, agent} -> agent == "agent-4" end)
+    assert moved_to_new > 80 and moved_to_new < 250
+  end
 end

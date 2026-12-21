@@ -79,6 +79,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   alias ServiceRadar.Plugins.CredentialBrokerDelivery
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.PluginAssignment
+  alias ServiceRadar.Plugins.PluginInputs
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.ProxmoxHostAuthority
   alias ServiceRadar.Plugins.RetiredNativeAddons
@@ -1608,6 +1609,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
              resolved_params,
              assignment.id
            ),
+         capabilities = effective_capabilities(package, manifest),
+         {wasm_params, host_params} =
+           maybe_externalize_paginated_targets(wasm_params, host_params, capabilities),
          :ok <-
            ensure_proxmox_host_authority(
              package.plugin_id,
@@ -1625,7 +1629,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         entrypoint: package.entrypoint,
         runtime: package.runtime,
         outputs: package.outputs,
-        capabilities: effective_capabilities(package, manifest),
+        capabilities: capabilities,
         params: put_camera_stream_address_cutover(wasm_params, manifest),
         host_params: host_params,
         permissions: effective_permissions(assignment, package, manifest),
@@ -1941,6 +1945,19 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       {params, nil}
     end
   end
+
+  defp maybe_externalize_paginated_targets(wasm_params, nil, capabilities)
+       when is_map(wasm_params) and is_list(capabilities) do
+    if PluginInputs.paginated_targets_capability() in capabilities and
+         PluginInputs.paginated_payload?(wasm_params) do
+      PluginInputs.externalize_paginated_targets(wasm_params)
+    else
+      {wasm_params, nil}
+    end
+  end
+
+  defp maybe_externalize_paginated_targets(wasm_params, host_params, _capabilities),
+    do: {wasm_params, host_params}
 
   # The interface addresses each device reports, from which host authority picks
   # the one a multi-homed Proxmox node's certificate lists. Host authority asks

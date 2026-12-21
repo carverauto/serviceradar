@@ -54,6 +54,7 @@ const (
 	pluginCapabilityNotify             = "notify:v1"
 	pluginCapabilityGRPCRequest        = "grpc_request"
 	pluginCapabilityHTTPRequestBatch   = "http_request_batch"
+	pluginCapabilityGetTargetPage      = "get_target_page"
 )
 
 const (

@@ -14,10 +14,15 @@ defmodule ServiceRadar.Plugins.PluginInputs do
   alias ServiceRadar.Plugins.PayloadUtils
 
   @schema_id "serviceradar.plugin_inputs.v1"
+  @target_pages_schema_id "serviceradar.plugin_target_pages.v1"
+  @paginated_targets_capability "get_target_page"
   @soft_limit_bytes 262_144
   @hard_limit_bytes 1_000_000
+  @paginated_hard_limit_bytes 16_000_000
   @max_items_per_input 500
+  @paginated_max_items_per_input 10_000
   @default_chunk_size 100
+  @paginated_default_chunk_size 5_000
 
   @schema %{
     "type" => "object",
@@ -71,6 +76,60 @@ defmodule ServiceRadar.Plugins.PluginInputs do
     }
   }
 
+  @paginated_schema %{
+    "type" => "object",
+    "additionalProperties" => false,
+    "required" => [
+      "schema",
+      "policy_id",
+      "policy_version",
+      "agent_id",
+      "generated_at",
+      "inputs"
+    ],
+    "properties" => %{
+      "schema" => %{"type" => "string", "const" => @schema_id},
+      "policy_id" => %{"type" => "string", "minLength" => 1},
+      "policy_version" => %{"type" => "integer", "minimum" => 1},
+      "agent_id" => %{"type" => "string", "minLength" => 1},
+      "generated_at" => %{"type" => "string"},
+      "template" => %{"type" => "object"},
+      "inputs" => %{
+        "type" => "array",
+        "minItems" => 1,
+        "items" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => [
+            "name",
+            "entity",
+            "query",
+            "chunk_index",
+            "chunk_total",
+            "chunk_hash",
+            "items"
+          ],
+          "properties" => %{
+            "name" => %{"type" => "string", "minLength" => 1},
+            "entity" => %{"type" => "string", "minLength" => 1},
+            "query" => %{"type" => "string", "minLength" => 1},
+            "chunk_index" => %{"type" => "integer", "minimum" => 0},
+            "chunk_total" => %{"type" => "integer", "minimum" => 1},
+            "chunk_hash" => %{"type" => "string", "pattern" => "^[a-f0-9]{64}$"},
+            "delivery" => %{"type" => "string", "enum" => ["inline", "paginated"]},
+            "item_count" => %{"type" => "integer", "minimum" => 0},
+            "items" => %{
+              "type" => "array",
+              "minItems" => 0,
+              "maxItems" => @paginated_max_items_per_input,
+              "items" => %{"type" => "object"}
+            }
+          }
+        }
+      }
+    }
+  }
+
   # The top-level keys the control plane owns in a `serviceradar.plugin_inputs.v1`
   # payload. Derived from @schema rather than restated, so the list and the schema
   # that enforces it cannot drift.
@@ -89,6 +148,12 @@ defmodule ServiceRadar.Plugins.PluginInputs do
   @spec schema_id() :: String.t()
   def schema_id, do: @schema_id
 
+  @spec target_pages_schema_id() :: String.t()
+  def target_pages_schema_id, do: @target_pages_schema_id
+
+  @spec paginated_targets_capability() :: String.t()
+  def paginated_targets_capability, do: @paginated_targets_capability
+
   @spec envelope_keys() :: [String.t()]
   def envelope_keys, do: @envelope_keys
 
@@ -97,6 +162,69 @@ defmodule ServiceRadar.Plugins.PluginInputs do
 
   @spec hard_limit_bytes() :: pos_integer()
   def hard_limit_bytes, do: @hard_limit_bytes
+
+  @spec paginated_hard_limit_bytes() :: pos_integer()
+  def paginated_hard_limit_bytes, do: @paginated_hard_limit_bytes
+
+  @spec paginated_max_items_per_input() :: pos_integer()
+  def paginated_max_items_per_input, do: @paginated_max_items_per_input
+
+  @spec paginated_default_chunk_size() :: pos_integer()
+  def paginated_default_chunk_size, do: @paginated_default_chunk_size
+
+  @spec paginated_payload?(term()) :: boolean()
+  def paginated_payload?(%{"inputs" => inputs}) when is_list(inputs) do
+    Enum.any?(inputs, fn
+      %{"delivery" => "paginated"} -> true
+      %{delivery: "paginated"} -> true
+      _ -> false
+    end)
+  end
+
+  def paginated_payload?(%{inputs: inputs}) when is_list(inputs) do
+    paginated_payload?(%{"inputs" => inputs})
+  end
+
+  def paginated_payload?(_), do: false
+
+  @doc """
+  Externalizes paginated input item lists into a host-only
+  `serviceradar.plugin_target_pages.v1` envelope so Wasm `get_config` only
+  receives compact input metadata while the agent serves pages through
+  `get_target_page`.
+  """
+  @spec externalize_paginated_targets(map()) :: {map(), map() | nil}
+  def externalize_paginated_targets(params) when is_map(params) do
+    params = stringify_keys(params)
+
+    case Map.get(params, "inputs") do
+      inputs when is_list(inputs) and inputs != [] ->
+        {wasm_inputs, host_inputs} =
+          Enum.map_reduce(inputs, [], fn input, acc ->
+            input = stringify_keys(input)
+            items = Map.get(input, "items") || []
+            item_count = Map.get(input, "item_count") || length(items)
+
+            wasm_input =
+              input
+              |> Map.put("delivery", "paginated")
+              |> Map.put("item_count", item_count)
+              |> Map.put("items", [])
+
+            {wasm_input, [input | acc]}
+          end)
+
+        host_params = %{
+          "schema" => @target_pages_schema_id,
+          "inputs" => Enum.reverse(host_inputs)
+        }
+
+        {Map.put(params, "inputs", wasm_inputs), host_params}
+
+      _ ->
+        {params, nil}
+    end
+  end
 
   @spec validate(map()) :: :ok | {:error, [String.t()]}
   def validate(params) when is_map(params) do
@@ -132,15 +260,24 @@ defmodule ServiceRadar.Plugins.PluginInputs do
   def chunk_single_input_payloads(base_payload, input, items, opts)
       when is_map(base_payload) and is_map(input) and is_list(items) do
     single_chunk? = Keyword.get(opts, :single_chunk, false)
+    paginated_targets? = Keyword.get(opts, :paginated_targets, false)
+
+    {default_chunk_size, max_items, default_hard_limit} =
+      if paginated_targets? do
+        {@paginated_default_chunk_size, @paginated_max_items_per_input,
+         @paginated_hard_limit_bytes}
+      else
+        {@default_chunk_size, @max_items_per_input, @hard_limit_bytes}
+      end
 
     chunk_size =
       PayloadUtils.clamp_chunk_size(
-        Keyword.get(opts, :chunk_size, @default_chunk_size),
-        @default_chunk_size,
-        @max_items_per_input
+        Keyword.get(opts, :chunk_size, default_chunk_size),
+        default_chunk_size,
+        max_items
       )
 
-    hard_limit = Keyword.get(opts, :hard_limit_bytes, @hard_limit_bytes)
+    hard_limit = Keyword.get(opts, :hard_limit_bytes, default_hard_limit)
 
     normalized_items =
       items
@@ -154,9 +291,11 @@ defmodule ServiceRadar.Plugins.PluginInputs do
              normalized_items,
              chunk_size,
              hard_limit,
-             single_chunk?
+             max_items,
+             single_chunk?,
+             paginated_targets?
            ),
-         {:ok, payloads} <- build_payloads(base_payload, input, sized_chunks),
+         {:ok, payloads} <- build_payloads(base_payload, input, sized_chunks, paginated_targets?),
          :ok <- validate_payload_sizes(payloads, hard_limit) do
       {:ok, payloads}
     else
@@ -168,7 +307,7 @@ defmodule ServiceRadar.Plugins.PluginInputs do
     {:error, ["base payload/input/items types are invalid"]}
   end
 
-  defp build_payloads(base_payload, input, chunks) do
+  defp build_payloads(base_payload, input, chunks, paginated_targets?) do
     payload_base = MapUtils.stringify_keys(base_payload)
     input = MapUtils.stringify_keys(input)
     total = length(chunks)
@@ -177,15 +316,20 @@ defmodule ServiceRadar.Plugins.PluginInputs do
       chunks
       |> Enum.with_index()
       |> Enum.map(fn {chunk, index} ->
-        input_entry = %{
-          "name" => Map.get(input, "name"),
-          "entity" => Map.get(input, "entity"),
-          "query" => Map.get(input, "query"),
-          "chunk_index" => index,
-          "chunk_total" => total,
-          "chunk_hash" => chunk_hash(chunk),
-          "items" => chunk
-        }
+        input_entry =
+          maybe_put_paginated_metadata(
+            %{
+              "name" => Map.get(input, "name"),
+              "entity" => Map.get(input, "entity"),
+              "query" => Map.get(input, "query"),
+              "chunk_index" => index,
+              "chunk_total" => total,
+              "chunk_hash" => chunk_hash(chunk),
+              "items" => chunk
+            },
+            paginated_targets?,
+            length(chunk)
+          )
 
         payload_base
         |> Map.put("schema", @schema_id)
@@ -206,6 +350,15 @@ defmodule ServiceRadar.Plugins.PluginInputs do
     end
   end
 
+  defp maybe_put_paginated_metadata(input_entry, true, item_count) do
+    input_entry
+    |> Map.put("delivery", "paginated")
+    |> Map.put("item_count", item_count)
+  end
+
+  defp maybe_put_paginated_metadata(input_entry, _paginated_targets?, _item_count),
+    do: input_entry
+
   defp validate_payload_sizes(payloads, hard_limit) do
     PayloadUtils.validate_payload_sizes(
       payloads,
@@ -214,40 +367,61 @@ defmodule ServiceRadar.Plugins.PluginInputs do
     )
   end
 
-  defp chunks_for(base_payload, input, items, _chunk_size, hard_limit, true) do
-    enforce_single_chunk(base_payload, input, items, hard_limit)
+  defp chunks_for(
+         base_payload,
+         input,
+         items,
+         _chunk_size,
+         hard_limit,
+         max_items,
+         true,
+         paginated_targets?
+       ) do
+    enforce_single_chunk(base_payload, input, items, hard_limit, max_items, paginated_targets?)
   end
 
-  defp chunks_for(base_payload, input, items, chunk_size, hard_limit, _single_chunk?) do
+  defp chunks_for(
+         base_payload,
+         input,
+         items,
+         chunk_size,
+         hard_limit,
+         max_items,
+         _single_chunk?,
+         paginated_targets?
+       ) do
     items
     |> Enum.chunk_every(chunk_size)
-    |> then(&enforce_size_chunks(base_payload, input, &1, hard_limit))
+    |> then(
+      &enforce_size_chunks(base_payload, input, &1, hard_limit, max_items, paginated_targets?)
+    )
   end
 
   # A single-chunk input must never be split: each extra chunk is an extra
   # assignment, and an assignment whose work is the whole instance repeats that
   # work rather than dividing it. Both bounds therefore fail loudly, naming the
   # target query as the thing to narrow.
-  defp enforce_single_chunk(_base_payload, _input, [], _hard_limit), do: {:ok, []}
+  defp enforce_single_chunk(_base_payload, _input, [], _hard_limit, _max_items, _paginated?),
+    do: {:ok, []}
 
-  defp enforce_single_chunk(base_payload, input, items, hard_limit) do
+  defp enforce_single_chunk(base_payload, input, items, hard_limit, max_items, paginated_targets?) do
     count = length(items)
 
-    if count > @max_items_per_input do
+    if count > max_items do
       {:error,
        [
          "single-assignment input resolved #{count} targets, above the " <>
-           "#{@max_items_per_input} item limit: narrow the target query"
+           "#{max_items} item limit: narrow the target query"
        ]}
     else
-      enforce_single_chunk_size(base_payload, input, items, hard_limit)
+      enforce_single_chunk_size(base_payload, input, items, hard_limit, paginated_targets?)
     end
   end
 
-  defp enforce_single_chunk_size(base_payload, input, items, hard_limit) do
+  defp enforce_single_chunk_size(base_payload, input, items, hard_limit, paginated_targets?) do
     size =
       base_payload
-      |> build_test_payload(input, items)
+      |> build_test_payload(input, items, paginated_targets?)
       |> PayloadUtils.payload_size_bytes()
 
     if size > hard_limit do
@@ -261,50 +435,103 @@ defmodule ServiceRadar.Plugins.PluginInputs do
     end
   end
 
-  defp enforce_size_chunks(base_payload, input, chunks, hard_limit) do
+  defp enforce_size_chunks(base_payload, input, chunks, hard_limit, max_items, paginated_targets?) do
     PayloadUtils.enforce_size_chunks(
       chunks,
-      &split_chunk_until_fits(base_payload, input, &1, hard_limit)
+      &split_chunk_until_fits(base_payload, input, &1, hard_limit, max_items, paginated_targets?)
     )
   end
 
-  defp split_chunk_until_fits(base_payload, input, chunk, hard_limit) do
+  defp split_chunk_until_fits(
+         base_payload,
+         input,
+         chunk,
+         hard_limit,
+         max_items,
+         paginated_targets?
+       ) do
     PayloadUtils.split_chunk_until_fits(
       chunk,
       hard_limit,
-      @max_items_per_input,
-      &build_test_payload(base_payload, input, &1),
+      max_items,
+      &build_test_payload(base_payload, input, &1, paginated_targets?),
       "single input item exceeds hard size limit"
     )
   end
 
-  defp build_test_payload(base_payload, input, chunk) do
+  defp build_test_payload(base_payload, input, chunk, paginated_targets?) do
     payload_base = MapUtils.stringify_keys(base_payload)
     input = MapUtils.stringify_keys(input)
 
+    input_entry =
+      maybe_put_paginated_metadata(
+        %{
+          "name" => Map.get(input, "name"),
+          "entity" => Map.get(input, "entity"),
+          "query" => Map.get(input, "query"),
+          "chunk_index" => 0,
+          "chunk_total" => 1,
+          "chunk_hash" => chunk_hash(chunk),
+          "items" => chunk
+        },
+        paginated_targets?,
+        length(chunk)
+      )
+
     payload_base
     |> Map.put("schema", @schema_id)
-    |> Map.put("inputs", [
-      %{
-        "name" => Map.get(input, "name"),
-        "entity" => Map.get(input, "entity"),
-        "query" => Map.get(input, "query"),
-        "chunk_index" => 0,
-        "chunk_total" => 1,
-        "chunk_hash" => chunk_hash(chunk),
-        "items" => chunk
-      }
-    ])
+    |> Map.put("inputs", [input_entry])
   end
 
   defp do_validate(params) do
-    PayloadUtils.validate_schema_and_size(
-      params,
-      @schema,
-      @hard_limit_bytes,
-      "plugin inputs payload exceeds hard size limit of #{@hard_limit_bytes} bytes"
-    )
+    if paginated_payload?(params) do
+      with :ok <-
+             PayloadUtils.validate_schema_and_size(
+               params,
+               @paginated_schema,
+               @paginated_hard_limit_bytes,
+               "plugin inputs payload exceeds hard size limit of #{@paginated_hard_limit_bytes} bytes"
+             ) do
+        validate_paginated_inputs_non_empty(params)
+      end
+    else
+      PayloadUtils.validate_schema_and_size(
+        params,
+        @schema,
+        @hard_limit_bytes,
+        "plugin inputs payload exceeds hard size limit of #{@hard_limit_bytes} bytes"
+      )
+    end
   end
+
+  defp validate_paginated_inputs_non_empty(%{"inputs" => inputs}) when is_list(inputs) do
+    errors =
+      inputs
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {input, index} ->
+        items = Map.get(input, "items") || []
+        item_count = Map.get(input, "item_count")
+        delivery = Map.get(input, "delivery")
+
+        cond do
+          items != [] ->
+            []
+
+          delivery == "paginated" and is_integer(item_count) and item_count >= 0 ->
+            []
+
+          true ->
+            ["inputs[#{index}].items must be non-empty unless paginated item_count is present"]
+        end
+      end)
+
+    case errors do
+      [] -> :ok
+      _ -> {:error, errors}
+    end
+  end
+
+  defp validate_paginated_inputs_non_empty(_params), do: :ok
 
   defp plugin_inputs_payload?(%{"schema" => @schema_id}), do: true
   defp plugin_inputs_payload?(%{"inputs" => _}), do: true

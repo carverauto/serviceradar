@@ -529,6 +529,37 @@ and alias tokens from the batch.
   camera to the authenticated producing agent. See the
   [data pipeline](./data-pipeline.md) for Core routing.
 
+### Paginated target feeds (`get_target_page`)
+
+Legacy policy-driven assignments deliver inline `serviceradar.plugin_inputs.v1`
+chunks capped at 100 targets per assignment by default (up to 500 targets and
+1 MB per payload). For fleet-scale plugins that manage hundreds or thousands of
+targets per edge agent, declare `get_target_page` in `plugin.yaml` and approve
+it during import review.
+
+When a package grants `get_target_page`:
+
+- The control plane raises the per-assignment target ceiling (defaulting to
+  5,000 targets per assignment, up to 10,000) and externalizes the target items
+  into the assignment's host-only `serviceradar.plugin_target_pages.v1`
+  envelope (`host_params_json`) so `get_config` stays compact while the agent
+  retains the full target list outside Wasm linear memory.
+- The guest calls `get_target_page(reqPtr, reqLen, respPtr, respLen)` with an
+  optional JSON request `{"cursor": "", "limit": 100, "input_name": ""}`. The
+  agent clamps `limit` to 1..500 (default 100), validates the cursor, and
+  returns `{"cursor", "limit", "items", "next_cursor", "total", "has_more"}`
+  bounded to 2 MiB per page.
+- Calling `get_target_page` on an assignment with inline `inputs[].items[]`
+  falls back safely to paginating those inline items, and plugins that do not
+  declare `get_target_page` keep legacy inline chunking unchanged.
+- When multiple eligible edge agents cover a site, zone, or recording subnet,
+  `PolicyAssignmentPlanner` assigns targets deterministically by explicit
+  recording/relay agent ownership, longest-prefix recording subnet match,
+  site/zone affinity, and Rendezvous (HRW) consistent hashing so sharding
+  remains stable across reconciles.
+
+Agents that support this capability advertise `get_target_page`.
+
 ### Host-proxied unary gRPC (`grpc_request`)
 
 A plugin that declares the `grpc_request` capability can call the `grpc_unary`

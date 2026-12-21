@@ -106,6 +106,9 @@ func (e *pluginExecution) instantiateHostModule(ctx context.Context, runtime waz
 		WithFunc(e.hostGetConfig).
 		Export("get_config")
 	builder.NewFunctionBuilder().
+		WithFunc(e.hostGetTargetPage).
+		Export("get_target_page")
+	builder.NewFunctionBuilder().
 		WithFunc(e.hostLog).
 		Export("log")
 	builder.NewFunctionBuilder().

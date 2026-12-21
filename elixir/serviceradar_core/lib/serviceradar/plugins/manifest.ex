@@ -112,6 +112,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   ]
   @allowed_capabilities [
     "get_config",
+    "get_target_page",
     "log",
     "submit_result",
     "emit_telemetry",
