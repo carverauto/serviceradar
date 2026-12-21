@@ -98,9 +98,14 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     end
 
     assert {:ok, state} = Builder.parse("in:logs context:resource message:%4% sort:timestamp:desc limit:5")
-    stale = Builder.update(state, %{"filters" => [%{"field" => "severity", "op" => "gte", "value" => "4"}]})
-    assert Builder.build(stale) =~ " severity:%4% "
-    assert source_sql.(Builder.build(stale)) =~ ~r/ilike/i
+    assert Builder.update(state, %{"filters" => [%{"field" => "severity", "op" => "gte", "value" => "4"}]}) == state
+
+    assert {:ok, %{"filters" => [%{"op" => "gte"}]} = compared} =
+             Builder.parse("in:logs message:>=4 sort:timestamp:desc limit:5")
+
+    kept = Builder.update(compared, %{"context" => "resource"})
+    refute Map.has_key?(kept, "context")
+    assert Builder.build(kept) =~ " message:>=4 "
 
     edited = Builder.update(state, %{"filters" => [%{"field" => "message", "op" => "contains", "value" => "disk"}]})
     assert {:ok, json} = Native.translate(Builder.build(edited), nil, nil, nil, "legacy")

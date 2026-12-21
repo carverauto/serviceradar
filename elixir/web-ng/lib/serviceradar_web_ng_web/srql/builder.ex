@@ -277,7 +277,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     }
 
     if Map.get(state, "context") == "resource" and resource_context_supported?(normalized) do
-      {put_resource_context(normalized), stripped}
+      {Map.put(normalized, "context", "resource"), stripped}
     else
       {normalized, stripped}
     end
@@ -324,7 +324,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     do: resource_context_supported?(state) and represents?(state, draft)
 
   defp literal_value?(%{"op" => op, "value" => value}) do
-    String.match?(value, ~r/^[A-Za-z0-9 _.\/@-]*$/) and
+    op in Catalog.resource_filter_ops() and String.match?(value, ~r/^[A-Za-z0-9 _.\/@-]*$/) and
       (op in ~w(equals not_equals) or not String.contains?(value, "_"))
   end
 
@@ -337,12 +337,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   end
 
   def drops_resource_context?(_previous, _next, _params), do: false
-
-  defp put_resource_context(%{"filters" => filters} = state) do
-    ops = Catalog.resource_filter_ops()
-    filters = Enum.map(filters, &if(&1["op"] in ops, do: &1, else: %{&1 | "op" => hd(ops)}))
-    Map.merge(state, %{"context" => "resource", "filters" => filters})
-  end
 
   defp maybe_add_context(tokens, %{"context" => "resource"}, entity, :row) do
     if Catalog.resource_source?(entity), do: tokens ++ ["context:resource"], else: tokens

@@ -13,6 +13,73 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
 
   @moduletag :db_free
 
+  defmodule ResourceProbe do
+    @moduledoc false
+    @behaviour ServiceRadarWebNG.SRQLBehaviour
+
+    alias ServiceRadarSRQL.Native
+    alias ServiceRadarWebNG.SRQL
+    alias ServiceRadarWebNG.SRQL.ResourceContext
+
+    @uid "sr:00000000-0000-4000-8000-0000000000d1"
+    @row_id "00000000-0000-4000-8000-000000000001"
+    @time_keys %{"events" => "time", "logs" => "timestamp", "alerts" => "triggered_at"}
+
+    def device_uid, do: @uid
+
+    @impl true
+    def query_request(%{"query" => query, "scope" => scope} = request) do
+      with {:ok, %{"read_model" => %{"kind" => "resource_context", "entity" => entity}} = translation} <-
+             query |> Native.translate(request["limit"], request["cursor"], nil, nil) |> SRQL.decode_translation() do
+        translation
+        |> Map.merge(%{"_scope" => scope, "_deadline" => System.monotonic_time(:millisecond) + 3000})
+        |> ResourceContext.execute(&source(entity, &1), &reader/2)
+      end
+    end
+
+    defp source(entity, %{"pagination" => pagination}) do
+      at = ago(10)
+
+      reference =
+        if entity == "logs", do: %{"resource_attributes" => %{"device_uid" => @uid}}, else: %{"device_uid" => @uid}
+
+      row = Map.merge(%{"id" => @row_id, @time_keys[entity] => at}, reference)
+      {:ok, %{"results" => [row], "pagination" => pagination, "schema" => %{"columns" => Map.keys(row)}}}
+    end
+
+    defp reader("in:devices " <> _, _opts) do
+      device = %{
+        "uid" => @uid,
+        "is_active" => true,
+        "last_seen_time" => ago(1),
+        "availability_state" => "available",
+        "availability_changed_at" => ago(5),
+        "availability_conflict" => false
+      }
+
+      {:ok, %{"results" => [device], "pagination" => %{"next_cursor" => nil}}}
+    end
+
+    defp reader("in:device_availability_history " <> _, _opts) do
+      transition = %{
+        "authority_class" => "active_probe",
+        "device_uid" => @uid,
+        "changed_at" => ago(5),
+        "from_state" => "unavailable",
+        "to_state" => "available",
+        "conflict" => false
+      }
+
+      {:ok, %{"results" => [transition], "pagination" => %{"next_cursor" => nil}}}
+    end
+
+    defp reader(_statement, _opts), do: {:ok, %{"results" => [], "pagination" => %{"next_cursor" => nil}}}
+
+    defp ago(minutes) do
+      DateTime.utc_now() |> DateTime.add(-minutes * 60, :second) |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    end
+  end
+
   defmodule FakeGraphStore do
     @moduledoc false
     @behaviour GraphStore
@@ -80,6 +147,7 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
   end
 
   test "resource discovery and continued execution require source and inventory access" do
+    Application.put_env(:serviceradar_web_ng, :srql_module, ResourceProbe)
     caller = fn grants -> %{context: %{scope: %Scope{permissions: MapSet.new(grants)}}} end
 
     for entity <- ~w(events alerts logs) do
@@ -98,19 +166,18 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
              } = catalog["entities"][entity]["resource_context"]
 
       query = entity |> Builder.default_state() |> Map.put("context", "resource") |> Builder.build()
-      row = McpSRQLTranslationProbe.projected_row()
 
-      assert {:ok, %{"results" => [^row], "pagination" => %{"limit" => 20, "next_cursor" => cursor}} = first} =
+      assert {:ok, %{"pagination" => %{"limit" => 20, "next_cursor" => cursor} = pagination} = first} =
                Runner.execute_srql(%{arguments: %{query: query}}, allowed)
 
-      assert json_api(allowed, %{"query" => query}) == {200, first}
+      assert {200, %{"pagination" => ^pagination} = json_first} = json_api(allowed, %{"query" => query})
+      Enum.each([first, json_first], &assert_projection(&1, entity))
       assert is_binary(cursor)
       next = %{arguments: %{query: query, cursor: cursor}}
 
-      assert {:ok, %{"results" => [^row], "pagination" => %{"limit" => 20} = page} = continued} =
-               Runner.execute_srql(next, allowed)
-
-      assert json_api(allowed, %{"query" => query, "cursor" => cursor}) == {200, continued}
+      assert {:ok, %{"pagination" => %{"limit" => 20} = page} = continued} = Runner.execute_srql(next, allowed)
+      assert {200, %{"pagination" => ^page} = json_next} = json_api(allowed, %{"query" => query, "cursor" => cursor})
+      Enum.each([continued, json_next], &assert_projection(&1, entity))
       assert is_binary(page["prev_cursor"])
       refute page["next_cursor"] == cursor
 
@@ -122,6 +189,30 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
         assert {403, %{"error" => "forbidden"}} = json_api(revoked, %{"query" => query, "cursor" => cursor})
       end
     end
+  end
+
+  defp assert_projection(%{"results" => [%{"resource_context" => context}]}, entity) do
+    uid = ResourceProbe.device_uid()
+
+    assert %{
+             "version" => 1,
+             "resolution" => "resolved",
+             "basis" => "direct_device",
+             "identity_observed_at" => observed,
+             "subject" => %{"kind" => "device", "uid" => ^uid, "available" => true},
+             "evidence" => evidence
+           } = context
+
+    assert is_binary(observed)
+
+    assert %{
+             "coverage" => "complete",
+             "reasons" => [],
+             "items" => [%{"state" => "available", "previous_state" => "unavailable", "relationship" => "same_device"}]
+           } = evidence["transitions"]
+
+    assert Map.has_key?(evidence, "alerts") == (entity == "alerts")
+    refute Map.has_key?(context, "source_links")
   end
 
   defp json_api(%{context: %{scope: scope}}, params) do
