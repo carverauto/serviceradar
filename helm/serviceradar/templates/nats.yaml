@@ -15,6 +15,45 @@
 {{- $leafnodes := default (dict) $nats.leafnodes -}}
 {{- $leafnodesEnabled := default false $leafnodes.enabled -}}
 {{- $leafnodesPort := int (default 7422 $leafnodes.port) -}}
+{{- $mqtt := default (dict) $nats.mqtt -}}
+{{- $mqttEnabled := eq (include "serviceradar.natsMqttEnabled" .) "true" -}}
+{{- $mqttPort := int (default 8883 $mqtt.port) -}}
+{{- $mqttTls := default (dict) $mqtt.tls -}}
+{{- $mqttTlsEnabled := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.enabled" "value" $mqttTls.enabled "default" true)) "true" -}}
+{{- $mqttAllowInsecure := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.allowInsecurePlaintext" "value" $mqttTls.allowInsecurePlaintext "default" false)) "true" -}}
+{{- $mqttTlsVerifyRaw := get $mqttTls "verify" -}}
+{{- $mqttTlsVerify := "false" -}}
+{{- if not (kindIs "invalid" $mqttTlsVerifyRaw) -}}
+  {{- if kindIs "bool" $mqttTlsVerifyRaw -}}
+    {{- $mqttTlsVerify = ternary "true" "false" $mqttTlsVerifyRaw -}}
+  {{- else if and (kindIs "string" $mqttTlsVerifyRaw) (eq (lower $mqttTlsVerifyRaw) "optional") -}}
+    {{- $mqttTlsVerify = "optional" -}}
+  {{- else if $mqttEnabled -}}
+    {{- fail (printf "nats.mqtt.tls.verify must be true, false, or \"optional\", got %v" $mqttTlsVerifyRaw) -}}
+  {{- end -}}
+{{- end -}}
+{{- $mqttCertFile := default "/etc/serviceradar/certs/nats.pem" $mqttTls.certFile -}}
+{{- $mqttKeyFile := default "/etc/serviceradar/certs/nats-key.pem" $mqttTls.keyFile -}}
+{{- $mqttCaFile := default "/etc/serviceradar/certs/root.pem" $mqttTls.caFile -}}
+{{- $mqttMaxPayload := "" -}}
+{{- $natsBrokerMaxPayload := "" -}}
+{{- if $mqttEnabled -}}
+{{- if or (lt $mqttPort 1) (gt $mqttPort 65535) -}}
+  {{- fail (printf "nats.mqtt.port must be between 1 and 65535, got %d" $mqttPort) -}}
+{{- end -}}
+{{- $mqttMaxPayload = include "serviceradar.natsMqttMaxPayload" . -}}
+{{- if and (not $mqttTlsEnabled) (not $mqttAllowInsecure) -}}
+  {{- fail "nats.mqtt.tls.enabled=false requires explicit nats.mqtt.tls.allowInsecurePlaintext=true (lab-only); TLS is required by default for MQTT" -}}
+{{- end -}}
+{{- if and (not $mqttTlsEnabled) (ne $mqttTlsVerify "false") -}}
+  {{- fail "nats.mqtt.tls.verify cannot be enabled when nats.mqtt.tls.enabled=false" -}}
+{{- end -}}
+{{- if and (not (kindIs "invalid" $nats.maxPayload)) (ne (toString $nats.maxPayload) "") -}}
+  {{- $natsBrokerMaxPayload = printf "%d" (int64 (include "serviceradar.natsSizeBytes" (dict "value" $nats.maxPayload "what" "nats.maxPayload"))) -}}
+{{- else -}}
+  {{- $natsBrokerMaxPayload = "1048576" -}}
+{{- end -}}
+{{- end -}}
 {{- $clusterName := default "serviceradar" $nats.clusterName -}}
 {{- /* Server debug/trace logging (issue #5635). Off by default: debug makes every
      server write [DBG] RAFT and ping-timer lines continuously. Rendered as a strict
@@ -107,6 +146,11 @@ spec:
     port: {{ $leafnodesPort }}
     targetPort: leafnodes
   {{- end }}
+  {{- if $mqttEnabled }}
+  - name: mqtt
+    port: {{ $mqttPort }}
+    targetPort: mqtt
+  {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -186,6 +230,9 @@ spec:
           server_name: ${POD_NAME}
           listen: 0.0.0.0:4222
           http: 0.0.0.0:8222
+          {{- if $natsBrokerMaxPayload }}
+          max_payload: {{ $natsBrokerMaxPayload }}
+          {{- end }}
 
           jetstream {
             store_dir: /data/jetstream
@@ -207,6 +254,34 @@ spec:
           }
           {{- if $certAuthEnabled }}
           $(cat /etc/serviceradar/certs/nats-callout-authorization.conf)
+          {{- end }}
+          {{- if $mqttEnabled }}
+
+          # Native MQTT 3.1.1 listener backed by JetStream. Per-client payload
+          # ceiling ({{ $mqttMaxPayload }} bytes) is enforced on issued MQTT user JWTs.
+          mqtt {
+            port: {{ $mqttPort }}
+            {{- if $mqttTlsEnabled }}
+            tls {
+              cert_file: {{ $mqttCertFile | quote }}
+              key_file: {{ $mqttKeyFile | quote }}
+              ca_file: {{ $mqttCaFile | quote }}
+              {{- if eq $mqttTlsVerify "true" }}
+              verify: true
+              verify_and_map: true
+              {{- else if eq $mqttTlsVerify "optional" }}
+              verify: "optional"
+              {{- else }}
+              verify: false
+              {{- end }}
+            }
+            {{- end }}
+            {{- if gt $replicas 1 }}
+            {{- $mqttQos1Cfg := default (dict) $mqtt.qos1 }}
+            {{- $mqttQos1Rep := int (default (min $replicas 3) $mqttQos1Cfg.replicas) }}
+            stream_replicas: {{ min $replicas $mqttQos1Rep }}
+            {{- end }}
+          }
           {{- end }}
           {{- if and $leafnodesEnabled $certAuthEnabled }}
 
@@ -321,6 +396,10 @@ spec:
         {{- if $leafnodesEnabled }}
         - containerPort: {{ $leafnodesPort }}
           name: leafnodes
+        {{- end }}
+        {{- if $mqttEnabled }}
+        - containerPort: {{ $mqttPort }}
+          name: mqtt
         {{- end }}
         volumeMounts:
         - name: tmp

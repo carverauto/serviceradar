@@ -28,6 +28,10 @@ var (
 	ErrOperatorJWTRequired = errors.New("operator JWT is required")
 	// ErrSystemAccountPublicKeyRequired is returned when no system account public key is provided.
 	ErrSystemAccountPublicKeyRequired = errors.New("system account public key is required")
+	// ErrMQTTTLSRequired is returned when MQTT is enabled without TLS and without explicit lab plaintext opt-in.
+	ErrMQTTTLSRequired = errors.New("MQTT TLS is required unless MQTTAllowInsecurePlaintext is explicitly enabled")
+	// ErrMQTTRequiresJetStream is returned when MQTT is enabled without JetStream.
+	ErrMQTTRequiresJetStream = errors.New("MQTT listener requires JetStream to be enabled")
 )
 
 // NATSServerConfig contains parameters for generating nats-server configuration.
@@ -92,6 +96,30 @@ type NATSServerConfig struct {
 	// LeafNodePort is the port for leaf node connections
 	LeafNodePort int
 
+	// MQTTEnabled enables the native NATS MQTT 3.1.1 listener (opt-in; default false)
+	MQTTEnabled bool
+
+	// MQTTPort is the port for MQTT client connections (default: 8883)
+	MQTTPort int
+
+	// MQTTTLSEnabled enables TLS on the MQTT listener (default: true when MQTTEnabled)
+	MQTTTLSEnabled bool
+
+	// MQTTAllowInsecurePlaintext is an explicit lab-only escape hatch allowing plaintext MQTT
+	MQTTAllowInsecurePlaintext bool
+
+	// MQTTTLSVerify requires client mTLS certificates on the MQTT listener (opt-in high-assurance mode)
+	MQTTTLSVerify bool
+
+	// MQTTTLSCertPath overrides TLSCertPath for the MQTT listener when set
+	MQTTTLSCertPath string
+
+	// MQTTTLSKeyPath overrides TLSKeyPath for the MQTT listener when set
+	MQTTTLSKeyPath string
+
+	// MQTTTLSCAPath overrides TLSCAPath for the MQTT listener when set
+	MQTTTLSCAPath string
+
 	// HTTPMonitorPort is the port for the HTTP monitoring endpoint (0 = disabled)
 	HTTPMonitorPort int
 
@@ -130,6 +158,9 @@ func DefaultNATSServerConfig() *NATSServerConfig {
 		JetStreamStoreDir:  "/var/lib/nats/jetstream",
 		JetStreamMaxMemory: 1 << 30,  // 1GB
 		JetStreamMaxFile:   10 << 30, // 10GB
+		MQTTEnabled:        false,
+		MQTTPort:           8883,
+		MQTTTLSEnabled:     true,
 		HTTPMonitorPort:    8222,
 		MaxPayload:         1 << 20, // 1MB
 		PingInterval:       120,
@@ -186,6 +217,18 @@ leafnodes {
   port: {{ .LeafNodePort }}
 }
 {{end}}
+{{if .MQTTEnabled}}
+# Native MQTT 3.1.1 listener backed by JetStream
+mqtt {
+  port: {{ .MQTTPort }}
+{{if .MQTTTLSEnabled}}  tls {
+    cert_file: {{ .MQTTTLSCertPath }}
+    key_file: {{ .MQTTTLSKeyPath }}
+    ca_file: {{ .MQTTTLSCAPath }}
+    verify: {{ .MQTTTLSVerify }}
+  }
+{{end}}}
+{{end}}
 {{if gt .HTTPMonitorPort 0}}
 # HTTP monitoring endpoint
 http_port: {{ .HTTPMonitorPort }}
@@ -217,13 +260,37 @@ func GenerateNATSConfig(cfg *NATSServerConfig) ([]byte, error) {
 		return nil, ErrSystemAccountPublicKeyRequired
 	}
 
+	effective := *cfg
+	if effective.MQTTEnabled {
+		if !effective.JetStreamEnabled {
+			return nil, ErrMQTTRequiresJetStream
+		}
+		if !effective.MQTTTLSEnabled && !effective.MQTTAllowInsecurePlaintext {
+			return nil, ErrMQTTTLSRequired
+		}
+		if effective.MQTTPort <= 0 {
+			effective.MQTTPort = 8883
+		}
+		if effective.MQTTTLSEnabled {
+			if effective.MQTTTLSCertPath == "" {
+				effective.MQTTTLSCertPath = effective.TLSCertPath
+			}
+			if effective.MQTTTLSKeyPath == "" {
+				effective.MQTTTLSKeyPath = effective.TLSKeyPath
+			}
+			if effective.MQTTTLSCAPath == "" {
+				effective.MQTTTLSCAPath = effective.TLSCAPath
+			}
+		}
+	}
+
 	tmpl, err := template.New("nats.conf").Parse(natsConfigTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("parse template: %w", err)
 	}
 
 	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, cfg); err != nil {
+	if err := tmpl.Execute(&buf, &effective); err != nil {
 		return nil, fmt.Errorf("execute template: %w", err)
 	}
 

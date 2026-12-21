@@ -186,4 +186,57 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       assert {_, 0} = System.cmd("bash", ["-n", path], stderr_to_stdout: true)
     end
   end
+
+  describe "native MQTT listener on edge leaf" do
+    @site %{
+      id: "00000000-0000-4000-8000-000000000199",
+      name: "Site Alpha",
+      slug: "site-alpha"
+    }
+    @leaf %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
+
+    test "omits mqtt block by default" do
+      config = NatsLeafConfigGenerator.generate_config(@site, @leaf)
+      refute config =~ "mqtt {"
+    end
+
+    test "renders TLS MQTT listener on port 8883 with bounded max_payload when enabled" do
+      config =
+        NatsLeafConfigGenerator.generate_config(@site, @leaf, mqtt: %{enabled: true})
+
+      assert config =~ "max_payload: 65536"
+      assert config =~ "mqtt {"
+      assert config =~ "port: 8883"
+      assert config =~ ~s(cert_file: "/etc/nats/certs/nats-server.pem")
+      assert config =~ "verify: false"
+    end
+
+    test "renders mTLS verification when verify is true" do
+      config =
+        NatsLeafConfigGenerator.generate_config(@site, @leaf,
+          mqtt: %{enabled: true, verify: true}
+        )
+
+      assert config =~ "verify: true"
+      assert config =~ "verify_and_map: true"
+    end
+
+    test "refuses plaintext MQTT without explicit allow_insecure_plaintext" do
+      assert_raise ArgumentError, ~r/allow_insecure_plaintext/, fn ->
+        NatsLeafConfigGenerator.generate_config(@site, @leaf, mqtt: %{enabled: true, tls: false})
+      end
+    end
+
+    test "allows plaintext MQTT only when allow_insecure_plaintext is explicitly true" do
+      config =
+        NatsLeafConfigGenerator.generate_config(@site, @leaf,
+          mqtt: %{enabled: true, port: 1883, tls: false, allow_insecure_plaintext: true}
+        )
+
+      assert config =~ "port: 1883"
+      [_, after_mqtt] = String.split(config, "mqtt {", parts: 2)
+      [mqtt_section, _] = String.split(after_mqtt, "leafnodes {", parts: 2)
+      refute mqtt_section =~ "tls {"
+    end
+  end
 end

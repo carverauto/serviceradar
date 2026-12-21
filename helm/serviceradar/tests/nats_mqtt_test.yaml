@@ -1,0 +1,257 @@
+suite: NATS native MQTT listener for push camera events
+templates:
+  - templates/nats.yaml
+  - templates/core.yaml
+  - templates/network-policy.yaml
+  - templates/cert-scripts-configmap.yaml
+release:
+  namespace: sr-mqtt-test
+tests:
+  - it: renders no MQTT listener, Service port, Core env, or NetworkPolicy by default
+    template: templates/nats.yaml
+    asserts:
+      - notContains:
+          path: spec.ports
+          any: true
+          content:
+            name: mqtt
+        documentIndex: 0
+      - notContains:
+          path: spec.template.spec.containers[0].ports
+          any: true
+          content:
+            name: mqtt
+        documentSelector:
+          path: kind
+          value: StatefulSet
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'mqtt \{'
+        documentSelector:
+          path: kind
+          value: StatefulSet
+
+  - it: omits MQTT runtime env from core when MQTT is disabled
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: SERVICERADAR_NATS_MQTT_ENABLED
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: SERVICERADAR_JS_MQTT_EVENTS_MAX_BYTES
+
+  - it: renders a TLS MQTT listener, port 8883, and explicit max_payload when enabled
+    template: templates/nats.yaml
+    set:
+      nats.mqtt.enabled: true
+    asserts:
+      - contains:
+          path: spec.ports
+          content:
+            name: mqtt
+            port: 8883
+            targetPort: mqtt
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 8883
+            name: mqtt
+        documentSelector:
+          path: kind
+          value: StatefulSet
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'max_payload: 1048576'
+        documentSelector:
+          path: kind
+          value: StatefulSet
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'mqtt \{\s+port: 8883\s+tls \{\s+cert_file: "/etc/serviceradar/certs/nats\.pem"\s+key_file: "/etc/serviceradar/certs/nats-key\.pem"\s+ca_file: "/etc/serviceradar/certs/root\.pem"\s+verify: false\s+\}'
+        documentSelector:
+          path: kind
+          value: StatefulSet
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'mqtt\.events\.>'
+        documentSelector:
+          path: kind
+          value: ConfigMap
+
+  - it: supports opt-in mTLS client verification modes on the MQTT listener
+    template: templates/nats.yaml
+    set:
+      nats.mqtt.enabled: true
+      nats.mqtt.tls.verify: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'mqtt \{\s+port: 8883\s+tls \{[^}]*verify: true\s+verify_and_map: true'
+        documentSelector:
+          path: kind
+          value: StatefulSet
+
+  - it: supports optional client certificate verification on the MQTT listener
+    template: templates/nats.yaml
+    set:
+      nats.mqtt.enabled: true
+      nats.mqtt.tls.verify: optional
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'mqtt \{\s+port: 8883\s+tls \{[^}]*verify: "optional"'
+        documentSelector:
+          path: kind
+          value: StatefulSet
+
+  - it: refuses plaintext MQTT when tls.enabled is false without explicit lab opt-in
+    template: templates/nats.yaml
+    set:
+      nats.mqtt.enabled: true
+      nats.mqtt.tls.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: nats\.mqtt\.tls\.enabled=false requires explicit nats\.mqtt\.tls\.allowInsecurePlaintext=true
+
+  - it: refuses tls.verify when tls.enabled is false
+    template: templates/nats.yaml
+    set:
+      nats.mqtt.enabled: true
+      nats.mqtt.tls.enabled: false
+      nats.mqtt.tls.allowInsecurePlaintext: true
+      nats.mqtt.tls.verify: true
+    asserts:
+      - failedTemplate:
+          errorPattern: nats\.mqtt\.tls\.verify cannot be enabled when nats\.mqtt\.tls\.enabled=false
+
+  - it: allows plaintext MQTT only with explicit lab allowInsecurePlaintext opt-in
+    template: templates/nats.yaml
+    set:
+      nats.mqtt.enabled: true
+      nats.mqtt.port: 1883
+      nats.mqtt.tls.enabled: false
+      nats.mqtt.tls.allowInsecurePlaintext: true
+    asserts:
+      - contains:
+          path: spec.ports
+          content:
+            name: mqtt
+            port: 1883
+            targetPort: mqtt
+        documentIndex: 0
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'mqtt \{\s+port: 1883\s+stream_replicas: 3\s+\}'
+        documentSelector:
+          path: kind
+          value: StatefulSet
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'mqtt \{[^}]*tls \{'
+        documentSelector:
+          path: kind
+          value: StatefulSet
+
+  - it: passes MQTT runtime settings and JetStream stream budget to core when enabled
+    template: templates/core.yaml
+    set:
+      nats.mqtt.enabled: true
+      nats.mqtt.maxPayload: 32768
+      nats.mqtt.stream.maxBytes: 128Mi
+      nats.mqtt.stream.replicas: 1
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_MQTT_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_MQTT_MAX_PAYLOAD
+            value: "32768"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_MQTT_ALLOW_INSECURE_PLAINTEXT
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_JS_MQTT_EVENTS_MAX_BYTES
+            value: "134217728"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_JS_MQTT_EVENTS_REPLICAS
+            value: "1"
+
+  - it: counts MQTT_EVENTS and optional QoS 1 streams in the JetStream storage budget
+    template: templates/nats.yaml
+    set:
+      nats.mqtt.enabled: true
+      nats.mqtt.qos1.enabled: true
+      nats.mqtt.qos1.maxBytes: 100Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: JetStream storage budget exceeded.*\$MQTT_\*
+
+  - it: admits configured camera CIDRs and namespaces via NetworkPolicy on the MQTT port only
+    template: templates/network-policy.yaml
+    set:
+      networkPolicy.enabled: true
+      nats.mqtt.enabled: true
+      nats.mqtt.port: 8883
+      nats.mqtt.networkPolicy.allowedCIDRs:
+        - 192.0.2.0/24
+      nats.mqtt.networkPolicy.allowedNamespaces:
+        - mqtt-ingress
+    asserts:
+      - equal:
+          path: spec.podSelector.matchLabels.app
+          value: serviceradar-nats
+        documentSelector:
+          path: metadata.name
+          value: serviceradar-nats-mqtt
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - ipBlock:
+                    cidr: 192.0.2.0/24
+              ports:
+                - protocol: TCP
+                  port: 8883
+            - from:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: mqtt-ingress
+              ports:
+                - protocol: TCP
+                  port: 8883
+        documentSelector:
+          path: metadata.name
+          value: serviceradar-nats-mqtt
+
+  - it: adds mqtt extraDnsNames to the runtime NATS server certificate SANs
+    template: templates/cert-scripts-configmap.yaml
+    set:
+      nats.mqtt.enabled: true
+      nats.mqtt.tls.extraDnsNames:
+        - mqtt.example.test
+    asserts:
+      - matchRegex:
+          path: data["generate-certs.sh"]
+          pattern: 'generate_cert "nats" "serviceradar-nats" "[^"]*DNS:mqtt\.example\.test"'
