@@ -343,7 +343,7 @@ async function createHostApi(state, hooks) {
         onCall(`details ${typeof target === "string" ? target : JSON.stringify(target)}`)
       },
     },
-    camera: createHarnessCameraApi({onCall}),
+    camera: createHarnessCameraApi({...state.camera, onCall, capabilityAllowed}),
     actions: createHarnessActionsApi({
       onCall,
       getActions: () => state.fixtureActions || [],

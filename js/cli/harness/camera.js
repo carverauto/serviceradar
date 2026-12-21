@@ -1,14 +1,34 @@
 // Mock of the host camera API (`api.camera`) for the dashboard dev harness.
 // Tiles attach to a generated canvas test pattern instead of a relay session,
 // so camera dashboards run offline. It keeps the production contract: the same
-// states, the nine-session cap and the same error codes.
+// states, error codes and refusals, a per-renderer session cap, the viewer's
+// live budget, paged camera sets over a synthetic estate (camera-estate.js),
+// and host-rendered walls, playback and posters (camera-views.js).
+//
+// Camera ids outside the synthetic estate still open and play, so packages
+// that list their own cameras keep working.
 
+import {animateCanvas, drawTestPattern, mountCanvas} from "./camera-draw.js"
+import {
+  DEFAULT_HARNESS_CAMERA_COUNT,
+  HARNESS_CAMERA_WALLS,
+  cameraSetError,
+  harnessCameraEstate,
+  resolveHarnessCameraSet,
+} from "./camera-estate.js"
+import {createHarnessCameraViews} from "./camera-views.js"
+
+/** Per-renderer cap when the host issues no live budget. */
 export const DEFAULT_MAX_CAMERA_SESSIONS = 9
+/** The server's default per-viewer live budget. */
+export const DEFAULT_LIVE_BUDGET = 16
 
 export const CAMERA_API_ERRORS = Object.freeze({
   CAPABILITY_DENIED: "capability_denied",
   PERMISSION_DENIED: "permission_denied",
   SESSION_LIMIT: "session_limit",
+  LIVE_BUDGET_EXHAUSTED: "live_budget_exhausted",
+  CAMERA_RETIRED: "camera_retired",
   INVALID_REQUEST: "invalid_request",
 })
 
@@ -23,138 +43,177 @@ export const CAMERA_HANDLE_STATES = Object.freeze({
   CLOSED: "closed",
 })
 
-function cameraError(code, message) {
-  const error = new Error(message)
-  error.name = "DashboardCameraError"
-  error.code = code
-  return error
+function nonNegativeInteger(value) {
+  const number = Number(value)
+  return value !== null && Number.isInteger(number) && number >= 0 ? number : null
 }
 
-function drawTestPattern(context, width, height, label, frame) {
-  const bars = ["#e5e5e5", "#e5e500", "#00e5e5", "#00e500", "#e500e5", "#e50000", "#0000e5"]
-  const barWidth = width / bars.length
-  bars.forEach((color, index) => {
-    context.fillStyle = color
-    context.fillRect(index * barWidth, 0, barWidth + 1, height)
-  })
-
-  const sweep = (frame * 4) % width
-  context.fillStyle = "rgba(0, 0, 0, 0.55)"
-  context.fillRect(sweep, 0, 6, height)
-  context.fillRect(0, height - 28, width, 28)
-  context.fillStyle = "#ffffff"
-  context.font = "14px monospace"
-  context.fillText(`${label}  ${new Date().toISOString().slice(11, 19)}  (dev harness)`, 8, height - 9)
-}
-
-export function createHarnessCameraApi({onCall = () => {}, maxSessions = DEFAULT_MAX_CAMERA_SESSIONS, documentRef = globalThis.document} = {}) {
+// Options, also read from `harness.camera` in dashboard.config.mjs:
+//   cameras        size of the synthetic estate (default 60)
+//   budget         the viewer's live budget; null models a host without
+//                  `camera.budget()` (default 16)
+//   heldElsewhere  live sessions the viewer holds in other tabs; opens past
+//                  `budget - heldElsewhere` are refused with live_budget_exhausted
+//   maxSessions    per-renderer cap (default: the budget, or nine without one)
+export function createHarnessCameraApi({
+  onCall = () => {},
+  documentRef = globalThis.document,
+  capabilityAllowed = () => true,
+  cameras = DEFAULT_HARNESS_CAMERA_COUNT,
+  budget = DEFAULT_LIVE_BUDGET,
+  heldElsewhere = 0,
+  maxSessions,
+  now = () => new Date(),
+} = {}) {
+  const liveBudget = budget === null ? null : nonNegativeInteger(budget) ?? DEFAULT_LIVE_BUDGET
+  const held = nonNegativeInteger(heldElsewhere) ?? 0
+  const sessionCap = nonNegativeInteger(maxSessions) ?? liveBudget ?? DEFAULT_MAX_CAMERA_SESSIONS
+  const estate = harnessCameraEstate(nonNegativeInteger(cameras) ?? DEFAULT_HARNESS_CAMERA_COUNT, now())
+  const byId = new Map(estate.map((camera) => [camera.camera_source_id, camera]))
   const handles = new Set()
+
+  // The server refuses a relay open after the request is made, so a refused
+  // handle reports `requesting` and then `failed` with the reason. A missing
+  // camera is unreachable; its failure carries no refusal code.
+  const refusalFor = (cameraSourceId) => {
+    const camera = byId.get(cameraSourceId)
+    if (camera?.lifecycle_state === "retired") {
+      return {reason: CAMERA_API_ERRORS.CAMERA_RETIRED, message: `camera ${cameraSourceId} is retired`}
+    }
+    if (camera?.lifecycle_state === "missing") return {message: `camera ${cameraSourceId} is missing`}
+    if (liveBudget !== null && handles.size + held >= liveBudget) {
+      return {reason: CAMERA_API_ERRORS.LIVE_BUDGET_EXHAUSTED, message: `live budget of ${liveBudget} sessions is in use`}
+    }
+    return null
+  }
 
   const open = (request = {}) => {
     const cameraSourceId = String(request.camera_source_id || "").trim()
     const streamProfileId = String(request.stream_profile_id || "").trim()
 
     if (!cameraSourceId || !streamProfileId) {
-      throw cameraError(CAMERA_API_ERRORS.INVALID_REQUEST, "camera.open requires camera_source_id and stream_profile_id")
+      throw cameraSetError(CAMERA_API_ERRORS.INVALID_REQUEST, "camera.open requires camera_source_id and stream_profile_id")
     }
 
-    if (handles.size >= maxSessions) {
-      throw cameraError(CAMERA_API_ERRORS.SESSION_LIMIT, `a dashboard may hold at most ${maxSessions} camera sessions`)
+    if (handles.size >= sessionCap) {
+      throw cameraSetError(CAMERA_API_ERRORS.SESSION_LIMIT, `a dashboard may hold at most ${sessionCap} camera sessions`)
     }
 
+    const label = request.label || byId.get(cameraSourceId)?.label || cameraSourceId
+    const refusal = refusalFor(cameraSourceId)
     const listeners = new Set()
-    let state = null
+    let event = null
     let canvas = null
-    let animation = null
-    let frame = 0
+    let stopAnimation = () => {}
 
-    const emit = (nextState) => {
-      state = nextState
-      for (const listener of listeners) listener({state, relay_session_id: `harness-${cameraSourceId}`})
+    const stateOf = () => event?.state ?? null
+    const emit = (next) => {
+      const relaySessionId = next.state === CAMERA_HANDLE_STATES.FAILED ? null : `harness-${cameraSourceId}`
+      event = {relay_session_id: relaySessionId, ...next}
+      for (const listener of [...listeners]) listener(event)
     }
 
-    const stopAnimation = () => {
-      if (animation !== null) globalThis.cancelAnimationFrame?.(animation)
-      animation = null
-    }
-
-    const animate = () => {
-      const context = canvas?.getContext?.("2d")
-      if (!context || state !== CAMERA_HANDLE_STATES.PLAYING) return
-      drawTestPattern(context, canvas.width, canvas.height, request.label || cameraSourceId, frame)
-      frame += 1
-      animation = globalThis.requestAnimationFrame?.(animate) ?? null
+    const play = () => {
+      emit({state: CAMERA_HANDLE_STATES.PLAYING})
+      stopAnimation = animateCanvas(canvas, (context, frame) => {
+        if (stateOf() !== CAMERA_HANDLE_STATES.PLAYING) return false
+        drawTestPattern(context, canvas.width, canvas.height, label, frame)
+        return true
+      })
     }
 
     const handle = {
       camera_source_id: cameraSourceId,
       stream_profile_id: streamProfileId,
       get state() {
-        return state
+        return stateOf()
       },
       get relaySessionId() {
-        return state && state !== CAMERA_HANDLE_STATES.CLOSED ? `harness-${cameraSourceId}` : null
+        return stateOf() === CAMERA_HANDLE_STATES.CLOSED ? null : event?.relay_session_id ?? null
       },
       attach(element) {
-        if (state === CAMERA_HANDLE_STATES.CLOSED) return handle
+        if (refusal || stateOf() === CAMERA_HANDLE_STATES.CLOSED) return handle
         if (!element || typeof element.appendChild !== "function") {
-          throw cameraError(CAMERA_API_ERRORS.INVALID_REQUEST, "camera handle attach requires an element")
+          throw cameraSetError(CAMERA_API_ERRORS.INVALID_REQUEST, "camera handle attach requires an element")
         }
 
-        if (!canvas && documentRef?.createElement) {
-          canvas = documentRef.createElement("canvas")
-          canvas.width = 640
-          canvas.height = 360
-          canvas.style.width = "100%"
-          canvas.style.height = "100%"
-          element.appendChild(canvas)
-        }
-
-        emit(CAMERA_HANDLE_STATES.PLAYING)
-        animate()
+        canvas ??= mountCanvas(documentRef, element)
+        play()
         return handle
       },
       onState(listener) {
         if (typeof listener !== "function") return () => {}
         listeners.add(listener)
-        if (state) listener({state, relay_session_id: `harness-${cameraSourceId}`})
+        if (event) listener(event)
         return () => listeners.delete(listener)
       },
       suspend() {
-        if (state === CAMERA_HANDLE_STATES.CLOSED) return
+        if (refusal || stateOf() === CAMERA_HANDLE_STATES.CLOSED) return
         stopAnimation()
-        emit(CAMERA_HANDLE_STATES.SUSPENDED)
+        emit({state: CAMERA_HANDLE_STATES.SUSPENDED})
       },
       resume() {
-        if (state !== CAMERA_HANDLE_STATES.SUSPENDED) return
-        emit(canvas ? CAMERA_HANDLE_STATES.PLAYING : CAMERA_HANDLE_STATES.REQUESTING)
-        animate()
+        if (stateOf() !== CAMERA_HANDLE_STATES.SUSPENDED) return
+        if (canvas) play()
+        else emit({state: CAMERA_HANDLE_STATES.REQUESTING})
       },
       close() {
-        if (state === CAMERA_HANDLE_STATES.CLOSED) return
+        if (stateOf() === CAMERA_HANDLE_STATES.CLOSED) return
         stopAnimation()
         canvas?.remove?.()
         canvas = null
         handles.delete(handle)
         onCall(`camera close ${cameraSourceId}`)
-        emit(CAMERA_HANDLE_STATES.CLOSED)
+        emit({state: CAMERA_HANDLE_STATES.CLOSED})
         listeners.clear()
       },
     }
 
-    handles.add(handle)
     onCall(`camera open ${cameraSourceId}`)
-    emit(CAMERA_HANDLE_STATES.REQUESTING)
+    emit({state: CAMERA_HANDLE_STATES.REQUESTING})
+    if (refusal) {
+      Promise.resolve().then(() => {
+        if (stateOf() !== CAMERA_HANDLE_STATES.CLOSED) emit({state: CAMERA_HANDLE_STATES.FAILED, ...refusal})
+      })
+    } else {
+      handles.add(handle)
+    }
     return handle
   }
 
-  return {
-    maxSessions,
+  const resolveSet = (request) => resolveHarnessCameraSet({estate, walls: HARNESS_CAMERA_WALLS}, request)
+
+  const views = createHarnessCameraViews({
+    documentRef,
+    onCall,
+    capabilityAllowed,
+    findCamera: (id) => byId.get(id) || null,
+    resolveSet,
+    openLive: (camera) => open(camera),
+    liveRoom: () => Math.min(liveBudget === null ? Infinity : liveBudget - held, sessionCap) - handles.size,
+    now,
+  })
+
+  const api = {
+    maxSessions: sessionCap,
     errors: CAMERA_API_ERRORS,
     states: CAMERA_HANDLE_STATES,
     allowed: () => true,
     open,
     activeCount: () => handles.size,
-    closeAll: () => [...handles].forEach((handle) => handle.close()),
+    resolveSet(request) {
+      onCall(`camera resolveSet ${request?.query ?? `wall ${request?.wall_id}`}`)
+      return new Promise((resolve) => resolve(resolveSet(request)))
+    },
+    wall: views.wall,
+    playback: views.playback,
+    snapshot: views.snapshot,
+    closeAll() {
+      views.closeAll()
+      for (const handle of [...handles]) handle.close()
+    },
   }
+
+  if (liveBudget !== null) api.budget = () => Promise.resolve({limit: liveBudget})
+  return api
 }
