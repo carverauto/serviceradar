@@ -32,13 +32,15 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
   @policy_recovery_poll_delay_ms 2_000
   @policy_recovery_poll_attempt_limit 30
 
-  # Capabilities that grant network egress or raw request access from a Wasm
-  # plugin. These MUST be explicitly carried into a package's approved
-  # capabilities before the host will allow the plugin to use them (the host's
-  # first guard is `hasCapability/1`). They are surfaced distinctly in the review
-  # UI so an operator does not silently drop one when hand-typing the approved
-  # list — omitting a requested sensitive capability denies it.
+  # Capabilities that grant network egress, raw request access, or direct
+  # streaming inventory emission from a Wasm plugin. These MUST be explicitly
+  # carried into a package's approved capabilities before the host will allow
+  # the plugin to use them (the host's first guard is `hasCapability/1`). They
+  # are surfaced distinctly in the review UI so an operator does not silently
+  # drop one when hand-typing the approved list — omitting a requested
+  # sensitive capability denies it.
   @sensitive_capabilities ~w(
+    emit_inventory_batch
     http_request
     http_request_batch
     grpc_request
@@ -839,7 +841,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
                     variant={if sensitive_capability?(cap), do: "warning", else: "ghost"}
                     title={
                       if sensitive_capability?(cap),
-                        do: "Sensitive: grants network egress. Must be explicitly approved.",
+                        do: "Sensitive capability. Must be explicitly approved.",
                         else: nil
                     }
                   >
@@ -854,7 +856,8 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
                 :if={sensitive_requested_capabilities(@package) != []}
                 class="mt-2 text-xs text-warning"
               >
-                Sensitive (network-egress) capabilities are highlighted. They are only granted if
+                Sensitive capabilities (network egress or streaming inventory emission) are
+                highlighted. They are only granted if
                 they appear in the approved capabilities below — leave the field blank to accept all
                 requested capabilities, or list every capability the plugin needs.
               </p>

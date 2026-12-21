@@ -170,11 +170,14 @@ native add-on. The routing rules are
 `ServiceRadar.Edge.Projectors.TelemetryBatch`.
 
 Wasm plugin results use the `serviceradar.plugin_results.batch` contract.
-Drained results are grouped by their host-stamped provenance. Core rebuilds
-each result's payload and status and ingests it through
+The agent groups check results by host-stamped provenance. Core rebuilds
+the payload and status for each `submit_result` call and ingests it through
 `ServiceRadar.Observability.PluginResultIngestor`, so per-assignment service
-identity and the registered platform handlers apply. The projection rules are
-`ServiceRadar.Edge.Projectors.WasmPluginResult`.
+identity and the registered platform handlers apply. On the same contract,
+`ServiceRadar.Edge.Projectors.WasmPluginResult` routes
+[streamed camera inventory](./wasm-plugins.md#streaming-inventory-descriptor-batches-emit_inventory_batch)
+directly to `ServiceRadar.Camera.InventoryIngestor` after applying
+`ServiceRadar.Camera.StreamAddressReduction`.
 
 Mapper discovery (devices, interfaces, topology), netprobe discovery, and
 integration sync pages use the `serviceradar.mapper.devices.batch`,

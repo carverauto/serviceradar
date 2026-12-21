@@ -156,6 +156,26 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLiveRenderTest do
     assert stager_html =~ "synthetic-upload-token"
   end
 
+  test "highlights emit_inventory_batch as a sensitive capability during package review" do
+    manifest =
+      Map.put(@manifest, "capabilities", [
+        "get_config",
+        "submit_result",
+        "emit_inventory_batch"
+      ])
+
+    package = %{package_fixture() | status: :staged, approved_at: nil, manifest: manifest}
+
+    html =
+      package
+      |> assigns_fixture()
+      |> ShowLive.render()
+      |> rendered_to_string()
+
+    assert html =~ "emit_inventory_batch"
+    assert html =~ "Sensitive capabilities (network egress or streaming inventory emission)"
+  end
+
   test "plugin ids that differ only in punctuation get distinct DOM id segments" do
     assert Components.dom_id_segment("snmp.if") == "snmp-2eif"
     assert Components.dom_id_segment("snmp-if") == "snmp-2dif"

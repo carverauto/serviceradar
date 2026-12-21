@@ -2,9 +2,9 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   @moduledoc """
   Ingests camera discovery descriptors from plugin results into normalized inventory.
 
-  `ServiceRadar.Observability.PluginResultIngestor` hands this handler a plugin
-  result already reduced by `ServiceRadar.Camera.StreamAddressReduction`, so no
-  stream address reaches inventory. Inventory keeps only non-secret stream facts
+  Both check results and streamed batches must arrive already reduced by
+  `ServiceRadar.Camera.StreamAddressReduction` so no stream address reaches
+  inventory. Inventory keeps only non-secret stream facts
   (design D3 of `resolve-camera-stream-sources-at-edge`):
 
     * each profile's `source_origin`: the origin a plugin reports
@@ -585,32 +585,35 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       :skip
     else
       {:ok, device_uid,
-       %{
-         uid: device_uid,
-         type: "camera",
-         type_id: 7,
-         name:
-           first_present([
-             string_value(descriptor, ["display_name", "displayName", "name"]),
-             descriptor_vendor_camera_id(descriptor),
-             device_uid
-           ]),
-         hostname: descriptor_hostname(descriptor),
-         ip: descriptor_ip(descriptor),
-         mac: descriptor_mac(descriptor),
-         vendor_name: string_value(descriptor, ["vendor"]),
-         model: descriptor_model(descriptor),
-         discovery_sources: [@camera_discovery_source],
-         is_managed: true,
-         is_active: true,
-         is_available: descriptor_available?(descriptor, status),
-         last_seen_time: observed_at,
-         metadata:
-           %{}
-           |> maybe_put("camera_vendor_camera_id", descriptor_vendor_camera_id(descriptor))
-           |> maybe_put("camera_host", descriptor_hostname(descriptor))
-           |> maybe_put("camera_metadata", map_value(descriptor, ["metadata"]))
-       }}
+       maybe_put(
+         %{
+           uid: device_uid,
+           type: "camera",
+           type_id: 7,
+           name:
+             first_present([
+               string_value(descriptor, ["display_name", "displayName", "name"]),
+               descriptor_vendor_camera_id(descriptor),
+               device_uid
+             ]),
+           hostname: descriptor_hostname(descriptor),
+           ip: descriptor_ip(descriptor),
+           mac: descriptor_mac(descriptor),
+           vendor_name: string_value(descriptor, ["vendor"]),
+           model: descriptor_model(descriptor),
+           discovery_sources: [@camera_discovery_source],
+           is_managed: true,
+           is_active: true,
+           last_seen_time: observed_at,
+           metadata:
+             %{}
+             |> maybe_put("camera_vendor_camera_id", descriptor_vendor_camera_id(descriptor))
+             |> maybe_put("camera_host", descriptor_hostname(descriptor))
+             |> maybe_put("camera_metadata", map_value(descriptor, ["metadata"]))
+         },
+         :is_available,
+         descriptor_available?(descriptor, status)
+       )}
     end
   end
 
@@ -759,13 +762,17 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp held_device_address(_device), do: %{}
 
   defp camera_device_update_attrs(%Device{} = device, attrs) when is_map(attrs) do
-    common_attrs = %{
-      is_available: attrs.is_available,
-      discovery_sources:
-        merge_discovery_sources(device.discovery_sources, attrs.discovery_sources),
-      metadata: merge_device_metadata(device.metadata, attrs.metadata),
-      last_seen_time: attrs.last_seen_time
-    }
+    common_attrs =
+      maybe_put(
+        %{
+          discovery_sources:
+            merge_discovery_sources(device.discovery_sources, attrs.discovery_sources),
+          metadata: merge_device_metadata(device.metadata, attrs.metadata),
+          last_seen_time: attrs.last_seen_time
+        },
+        :is_available,
+        Map.get(attrs, :is_available)
+      )
 
     if camera_classified_device?(device) do
       common_attrs

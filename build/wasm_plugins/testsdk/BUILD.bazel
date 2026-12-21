@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "sdk",
@@ -9,4 +9,10 @@ go_library(
         "//go/cmd/wasm-plugins/axis:__pkg__",
         "//go/cmd/wasm-plugins/unifi-protect:__pkg__",
     ],
+)
+
+go_test(
+    name = "sdk_test",
+    srcs = ["sdk_test.go"],
+    embed = [":sdk"],
 )
