@@ -41,10 +41,13 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     * Optional attributes must have the type the resource stores, so an import
       is refused before its first write rather than failing midway. A binding
       `*_field` entry is a field name, null or empty; a variable's options,
-      default and label are scalars, which is what the dashboard renders.
+      default and label are scalars, which is what the dashboard renders; and
+      `display_config` and `visual_config` follow the builder's shape rules
+      (`Authored.PanelConfig`).
   """
 
   alias ServiceRadar.Dashboards.DashboardPanel
+  alias ServiceRadarWebNG.Dashboards.Authored.PanelConfig
 
   @supported_versions [1]
   @grid_columns 12
@@ -195,6 +198,8 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          {:ok, layout} <- validate_layout(panel, where),
          :ok <- optional_type(panel, "display_config", :object, where),
          :ok <- optional_type(panel, "visual_config", :object, where),
+         :ok <- panel_config(&PanelConfig.validate_display_config/2, panel["display_config"], "display_config", where),
+         :ok <- panel_config(&PanelConfig.validate_visual_config/2, panel["visual_config"], "visual_config", where),
          :ok <- validate_position(Map.get(panel, "position"), where),
          binding = if(is_nil(panel["data_binding"]), do: %{}, else: panel["data_binding"]),
          :ok <- validate_binding(binding, query, where) do
@@ -253,6 +258,15 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
 
       true ->
         {:ok, layout}
+    end
+  end
+
+  defp panel_config(_validate, nil, _key, _where), do: :ok
+
+  defp panel_config(validate, config, key, where) do
+    case validate.(config, :any) do
+      :ok -> :ok
+      {:error, reason} -> {:error, "#{where}: #{key} is malformed (#{inspect(reason)})"}
     end
   end
 

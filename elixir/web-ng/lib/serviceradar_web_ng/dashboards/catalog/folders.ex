@@ -106,8 +106,11 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Folders do
 
   def reorder(_scope, _folder_id, _direction), do: {:error, :invalid_attributes}
 
-  @doc "Grants on a folder (the folder's own; inherited grants are not repeated)."
-  @spec list_grants(term(), String.t()) :: [FolderAccessGrant.t()]
+  @doc """
+  Grants on a folder (the folder's own; inherited grants are not repeated).
+  Grants the viewer may not read are left out; a failed read is an error.
+  """
+  @spec list_grants(term(), String.t()) :: {:ok, [FolderAccessGrant.t()]} | {:error, term()}
   def list_grants(scope, folder_id) do
     FolderAccessGrant
     |> Ash.Query.for_read(:for_folder, %{folder_id: folder_id})
@@ -115,8 +118,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Folders do
     |> Ash.Query.sort(inserted_at: :asc)
     |> Ash.read(scope: scope)
     |> case do
-      {:ok, grants} -> grants
-      {:error, _reason} -> []
+      {:ok, grants} -> {:ok, grants}
+      {:error, %Ash.Error.Forbidden{}} -> {:ok, []}
+      {:error, reason} -> {:error, reason}
     end
   end
 

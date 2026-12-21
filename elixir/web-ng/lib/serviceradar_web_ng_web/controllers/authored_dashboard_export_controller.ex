@@ -36,7 +36,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardExportController do
     scope = conn.assigns.current_scope
 
     with {:ok, dashboard} <- Dashboards.get_authored_dashboard(scope, dashboard_id, load: [:panels]),
-         {dashboard, _folder_context} = Catalog.with_folder_variables(scope, dashboard, params["folder"]),
+         {:ok, {dashboard, _folder_context}} <- Catalog.with_folder_variables(scope, dashboard, params["folder"]),
          {:ok, panel} <- find_panel(dashboard, panel_id),
          {:ok, variable_values} <- decode_variables(params["vars"]),
          variables = DashboardVariables.list(dashboard),

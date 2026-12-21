@@ -61,27 +61,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
   def handle_event("preview", %{"folder" => folder_id}, socket) do
     scope = socket.assigns.scope
     dashboard = %{socket.assigns.dashboard | folder_template: true}
-    {resolved, context} = Catalog.with_folder_variables(scope, dashboard, folder_id)
 
-    if context.template_at? or context.folder_id == folder_id do
-      variables = DashboardVariables.list(resolved)
-      values = DashboardVariables.values(variables, %{})
+    case Catalog.with_folder_variables(scope, dashboard, folder_id) do
+      {:ok, {resolved, context}} ->
+        if context.template_at? or context.folder_id == folder_id do
+          {:noreply, assign(socket, preview: preview(scope, socket.assigns.dashboard, resolved, context), error: nil)}
+        else
+          {:noreply, assign(socket, :error, "That folder is not below this dashboard's folder")}
+        end
 
-      panels =
-        socket.assigns.dashboard
-        |> RuntimeData.panels()
-        |> Enum.flat_map(&panel_previews(scope, &1, values, variables))
-
-      preview = %{
-        path: context.path,
-        values: values,
-        panels: panels,
-        fingerprint: fingerprint(socket.assigns.dashboard)
-      }
-
-      {:noreply, assign(socket, preview: preview, error: nil)}
-    else
-      {:noreply, assign(socket, :error, "That folder is not below this dashboard's folder")}
+      {:error, reason} ->
+        {:noreply, assign(socket, preview: nil, error: "Could not resolve the folder: #{format_error(reason)}")}
     end
   end
 
@@ -102,6 +92,18 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
           {:noreply, assign(socket, :error, format_error(reason))}
       end
     end
+  end
+
+  defp preview(scope, dashboard, resolved, context) do
+    variables = DashboardVariables.list(resolved)
+    values = DashboardVariables.values(variables, %{})
+
+    panels =
+      dashboard
+      |> RuntimeData.panels()
+      |> Enum.flat_map(&panel_previews(scope, &1, values, variables))
+
+    %{path: context.path, values: values, panels: panels, fingerprint: fingerprint(dashboard)}
   end
 
   defp choices(socket, query, page) do

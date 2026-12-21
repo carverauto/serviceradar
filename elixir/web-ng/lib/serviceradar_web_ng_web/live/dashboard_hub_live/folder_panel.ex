@@ -124,9 +124,13 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
     users = if RBAC.can?(scope, "analytics.share_principals.view"), do: Dashboards.list_share_principals(scope), else: []
     groups = if RBAC.can?(scope, "identity.user_groups.view"), do: Dashboards.list_user_groups(scope), else: []
 
-    socket
-    |> assign(:grants, Folders.list_grants(scope, folder_id(socket)))
-    |> assign(:principals, %{users: users, groups: groups})
+    socket =
+      case Folders.list_grants(scope, folder_id(socket)) do
+        {:ok, grants} -> assign(socket, :grants, grants)
+        {:error, reason} -> assign(socket, grants: [], error: "Could not load grants: #{format_error(reason)}")
+      end
+
+    assign(socket, :principals, %{users: users, groups: groups})
   end
 
   defp grant_subject(%{"subject" => "user:" <> id}), do: {:ok, :user, id}

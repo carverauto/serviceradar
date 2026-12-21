@@ -23,8 +23,15 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   Import is create-only and idempotent. A folder is matched by slug under its
   parent and a dashboard by its definition slug; anything that already exists
   is kept exactly as found (and descended into, for folders), so re-importing a
-  document changes nothing and re-running an interrupted import completes it.
-  The whole document is validated before the first write.
+  document changes nothing. The whole document is validated before the first
+  write, and the writes run in one transaction, so a failure leaves the
+  destination unchanged. Losing a creation race to a concurrent import rolls
+  the whole import back and runs it again, a few times at most; the rerun
+  finds and keeps the winner.
+
+  Dashboard slugs are unique across the deployment, so a document may not
+  carry one twice. Export gives a dashboard without a slug one derived from
+  its title and reference, never one a dashboard in the export already uses.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -32,6 +39,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   alias ServiceRadar.Dashboards.Folder
   alias ServiceRadar.Dashboards.FolderTree
   alias ServiceRadar.Dashboards.FolderVariables
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
   alias ServiceRadarWebNG.Dashboards.Definition
@@ -46,11 +54,12 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   @slug_pattern ~r/^[a-z0-9]+(?:-[a-z0-9]+)*$/
   @max_name_length 200
   @max_slug_length 120
+  @import_attempts 3
 
   def max_bytes, do: @max_bytes
 
   @doc "Exports the subtree rooted at `folder_id` as seen by `scope`."
-  @spec export(term(), String.t()) :: {:ok, map()} | {:error, :not_found}
+  @spec export(term(), String.t()) :: {:ok, map()} | {:error, term()}
   def export(scope, folder_id) do
     with {:ok, %Folder{id: root_id}} <- Catalog.fetch_folder(scope, folder_id) do
       nodes = FolderTree.subtree(root_id)
@@ -73,15 +82,40 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   def import(scope, parent_id, body) when is_binary(body) do
     with :ok <- check_size(body),
          {:ok, decoded} <- decode(body),
-         {:ok, folders} <- validate_document(decoded) do
-      counts = %{folders_created: 0, folders_kept: 0, dashboards_created: 0, dashboards_kept: 0}
-
-      case import_folders(scope, parent_id, folders, counts) do
-        {:ok, counts} -> {:ok, counts}
-        {:error, reason} -> {:error, format_error(reason)}
-      end
+         {:ok, folders} <- validate_document(decoded),
+         :ok <- check_unique_dashboard_slugs(folders) do
+      run_import(scope, parent_id, folders, 1)
     end
   end
+
+  defp run_import(scope, parent_id, folders, attempt) do
+    counts = %{folders_created: 0, folders_kept: 0, dashboards_created: 0, dashboards_kept: 0}
+
+    result =
+      Repo.transaction(fn ->
+        case import_folders(scope, parent_id, folders, counts) do
+          {:ok, counts} -> counts
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+
+    case result do
+      {:ok, counts} ->
+        {:ok, counts}
+
+      {:error, reason} ->
+        if attempt < @import_attempts and lost_race?(reason),
+          do: run_import(scope, parent_id, folders, attempt + 1),
+          else: {:error, format_error(reason)}
+    end
+  end
+
+  defp lost_race?({_slug, :retry_transaction}), do: true
+
+  defp lost_race?({_slug, %Ash.Error.Invalid{errors: errors}}),
+    do: Enum.any?(errors, &match?(%{message: "has already been taken"}, &1))
+
+  defp lost_race?(_reason), do: false
 
   # --- export ------------------------------------------------------------------
 
@@ -120,16 +154,39 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
     |> Ash.Query.sort(title: :asc)
     |> Ash.read!(scope: scope)
     |> Enum.filter(&(&1.panels != []))
-    |> Enum.group_by(& &1.folder_id, &export_definition/1)
+    |> with_export_slugs()
+    |> Enum.group_by(fn {dashboard, _slug} -> dashboard.folder_id end, &export_definition/1)
   end
 
   # The definition format requires a slug. A dashboard without one gets a stable
-  # derived slug, so exporting it twice yields the same document.
-  defp export_definition(dashboard) do
+  # derived slug, so exporting it twice yields the same document; explicit slugs
+  # are reserved first so a derived one never takes a slug the export uses.
+  defp with_export_slugs(dashboards) do
+    reserved = dashboards |> Enum.map(& &1.slug) |> Enum.reject(&is_nil/1) |> MapSet.new()
+
+    {derived, _taken} =
+      dashboards
+      |> Enum.filter(&is_nil(&1.slug))
+      |> Enum.sort_by(&{&1.dashboard_ref, &1.id})
+      |> Enum.map_reduce(reserved, fn dashboard, taken ->
+        slug = free_slug(derived_slug(dashboard), taken, 1)
+        {{dashboard.id, slug}, MapSet.put(taken, slug)}
+      end)
+
+    derived = Map.new(derived)
+    Enum.map(dashboards, &{&1, &1.slug || Map.fetch!(derived, &1.id)})
+  end
+
+  defp free_slug(base, taken, n) do
+    candidate = if n == 1, do: base, else: "#{base}-#{n}"
+    if MapSet.member?(taken, candidate), do: free_slug(base, taken, n + 1), else: candidate
+  end
+
+  defp export_definition({dashboard, slug}) do
     dashboard
     |> DefinitionSerializer.serialize()
     |> Map.update!("metadata", &without_sample_rows/1)
-    |> Map.put("slug", dashboard.slug || derived_slug(dashboard))
+    |> Map.put("slug", slug)
     |> Map.put("folder_template", dashboard.folder_template)
   end
 
@@ -269,6 +326,23 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
     end
   end
 
+  defp check_unique_dashboard_slugs(folders) do
+    folders
+    |> all_dashboard_slugs()
+    |> Enum.frequencies()
+    |> Enum.find(fn {_slug, n} -> n > 1 end)
+    |> case do
+      nil -> :ok
+      {slug, _n} -> {:error, "dashboard slug #{inspect(slug)} appears more than once in the document"}
+    end
+  end
+
+  defp all_dashboard_slugs(folders) do
+    Enum.flat_map(folders, fn folder ->
+      Enum.map(folder.dashboards, fn {spec, _template?} -> spec.slug end) ++ all_dashboard_slugs(folder.folders)
+    end)
+  end
+
   defp check(true, _message), do: :ok
   defp check(false, message), do: {:error, message}
 
@@ -337,6 +411,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
 
   defp format_error({slug, %{__exception__: true} = error}), do: "#{slug}: #{Exception.message(error)}"
   defp format_error({slug, reason}), do: "#{slug}: #{inspect(reason)}"
+  defp format_error(:rollback), do: "the import was rolled back; nothing was imported"
   defp format_error(reason) when is_binary(reason), do: reason
   defp format_error(reason), do: inspect(reason)
 end

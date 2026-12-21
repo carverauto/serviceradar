@@ -12,8 +12,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
 
   def load_dashboard(scope, dashboard_id, current_variable_values, access_assigns, folder_id \\ nil) do
     with {:ok, %AuthoredDashboard{} = dashboard} <-
-           Dashboards.get_authored_dashboard(scope, dashboard_id, load: [:panels, :report_schedules]) do
-      {dashboard, folder_context} = Catalog.with_folder_variables(scope, dashboard, folder_id)
+           Dashboards.get_authored_dashboard(scope, dashboard_id, load: [:panels, :report_schedules]),
+         {:ok, {dashboard, folder_context}} <- Catalog.with_folder_variables(scope, dashboard, folder_id) do
       panels = panels(dashboard)
       variables = DashboardVariables.list(dashboard)
       variable_values = DashboardVariables.values(variables, current_variable_values)

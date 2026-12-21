@@ -18,6 +18,9 @@ defmodule ServiceRadarWebNGWeb.DashboardCatalogExportController do
 
       {:error, :not_found} ->
         send_resp(conn, 404, "Folder not found")
+
+      {:error, _reason} ->
+        send_resp(conn, 500, "Could not export the folder")
     end
   end
 end

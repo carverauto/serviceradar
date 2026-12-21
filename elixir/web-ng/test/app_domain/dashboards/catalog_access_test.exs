@@ -166,6 +166,18 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
     assert Homepage.audience_gap?(ctx.owner_scope, below_homepage, ctx.group.id)
   end
 
+  test "a description search matches the placeholder shown for a dashboard without one", ctx do
+    bare = authored_in!(ctx.owner_scope, ctx.site, "Bare #{ctx.tag}", :shared)
+    described = authored_in!(ctx.owner_scope, ctx.site, "Described #{ctx.tag}", :shared)
+    {:ok, _} = Dashboards.update_authored_dashboard(ctx.owner_scope, described, %{description: "Lobby feed"})
+
+    found = Catalog.search(ctx.owner_scope, [{:title, "#{ctx.tag}"}, {:description, "SRQL dashboard"}])
+    ids = Enum.map(found.authored.entries, & &1.id)
+
+    assert bare.id in ids
+    refute described.id in ids
+  end
+
   defp authored_in!(scope, folder, title, visibility) do
     {:ok, dashboard} =
       Dashboards.create_authored_dashboard(scope, %{title: title, visibility: visibility, status: :active})

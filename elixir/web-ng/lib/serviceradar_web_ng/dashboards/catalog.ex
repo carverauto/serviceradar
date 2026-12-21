@@ -57,19 +57,27 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     end
   end
 
-  @doc "A folder the viewer may list, or `{:error, :not_found}`; nil is the root."
-  @spec fetch_folder(term(), String.t() | nil) :: {:ok, Folder.t() | nil} | {:error, :not_found}
+  @doc """
+  A folder the viewer may list; nil is the root. A folder that does not exist
+  or that the viewer may not list is `{:error, :not_found}`; a failed read is
+  its own error.
+  """
+  @spec fetch_folder(term(), String.t() | nil) :: {:ok, Folder.t() | nil} | {:error, term()}
   def fetch_folder(_scope, nil), do: {:ok, nil}
 
   def fetch_folder(scope, folder_id) when is_binary(folder_id) do
-    with {:ok, uuid} <- Ecto.UUID.cast(folder_id),
-         {:ok, %Folder{} = folder} <-
-           Folder
-           |> Ash.Query.for_read(:by_id, %{id: uuid})
-           |> Ash.read_one(scope: scope) do
-      {:ok, folder}
+    with {:ok, uuid} <- Ecto.UUID.cast(folder_id) do
+      Folder
+      |> Ash.Query.for_read(:by_id, %{id: uuid})
+      |> Ash.read_one(scope: scope)
+      |> case do
+        {:ok, %Folder{} = folder} -> {:ok, folder}
+        {:ok, nil} -> {:error, :not_found}
+        {:error, %Ash.Error.Forbidden{}} -> {:error, :not_found}
+        {:error, reason} -> {:error, reason}
+      end
     else
-      _ -> {:error, :not_found}
+      :error -> {:error, :not_found}
     end
   end
 
@@ -174,36 +182,37 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   `requested_folder_id` (the `?folder=` of a template link) is honoured only for
   a folder template, at a folder the viewer may list that lies at or below the
   template's own folder; otherwise the dashboard renders at its own folder.
-  Returns the dashboard with `resolved_folder_variables` loaded and a context
-  `%{folder_id, path, template_at?}`.
+  Returns `{:ok, {dashboard, context}}`, the dashboard with
+  `resolved_folder_variables` loaded and a context `%{folder_id, path,
+  template_at?}`, or `{:error, reason}` when a read fails, so a caller never
+  runs the dashboard's queries without the folder values they need.
   """
   @spec with_folder_variables(term(), AuthoredDashboard.t(), String.t() | nil) ::
-          {AuthoredDashboard.t(), map()}
+          {:ok, {AuthoredDashboard.t(), map()}} | {:error, term()}
   def with_folder_variables(scope, %AuthoredDashboard{} = dashboard, requested_folder_id) do
-    at_folder_id = template_folder(scope, dashboard, requested_folder_id)
-    folder_id = at_folder_id || dashboard.folder_id
-
-    dashboard =
-      case Ash.load(dashboard, [resolved_folder_variables: %{at_folder_id: folder_id}], scope: scope) do
-        {:ok, loaded} -> loaded
-        {:error, _reason} -> dashboard
-      end
-
-    path = if folder_id, do: scope |> paths([folder_id]) |> Map.get(folder_id, []), else: []
-
-    {dashboard, %{folder_id: folder_id, path: path, template_at?: not is_nil(at_folder_id)}}
-  end
-
-  defp template_folder(scope, dashboard, folder_id) when is_binary(folder_id) and folder_id != "" do
-    with {:ok, %Folder{id: id}} when id != dashboard.folder_id <- fetch_folder(scope, folder_id),
-         true <- template_applies?(dashboard, id) do
-      id
-    else
-      _ -> nil
+    with {:ok, at_folder_id} <- template_folder(scope, dashboard, requested_folder_id),
+         folder_id = at_folder_id || dashboard.folder_id,
+         {:ok, dashboard} <-
+           Ash.load(dashboard, [resolved_folder_variables: %{at_folder_id: folder_id}], scope: scope) do
+      path = if folder_id, do: scope |> paths([folder_id]) |> Map.get(folder_id, []), else: []
+      {:ok, {dashboard, %{folder_id: folder_id, path: path, template_at?: not is_nil(at_folder_id)}}}
     end
   end
 
-  defp template_folder(_scope, _dashboard, _folder_id), do: nil
+  defp template_folder(scope, dashboard, folder_id) when is_binary(folder_id) and folder_id != "" do
+    case fetch_folder(scope, folder_id) do
+      {:ok, %Folder{id: id}} ->
+        {:ok, if(id != dashboard.folder_id and template_applies?(dashboard, id), do: id)}
+
+      {:error, :not_found} ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp template_folder(_scope, _dashboard, _folder_id), do: {:ok, nil}
 
   @doc """
   Searches folders, authored dashboards and package instances the viewer can
@@ -212,7 +221,8 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   `filters` is a list of `{field, value}` constraints that must all hold, each
   a case-insensitive substring match: `:title` (the displayed title; for a
   package instance its name, else its package's name, else its route slug),
-  `:description`, `:slug`,
+  `:description` (also the displayed placeholder when there is none),
+  `:slug`,
   `:type` (`folder`, `authored` or `package`), `:status`, or `:text` (any of
   those). A kind that has no such field matches nothing for that constraint.
   """
@@ -273,7 +283,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   defp folder_match(_field, _value), do: expr(false)
 
   defp authored_match(:title, {pattern, _text}), do: expr(ilike(title, ^pattern))
-  defp authored_match(:description, {pattern, _text}), do: expr(ilike(description, ^pattern))
+  defp authored_match(:description, {pattern, text}) do
+    expr(ilike(description, ^pattern) or (is_nil(description) and ^literal("srql dashboard", text)))
+  end
   defp authored_match(:slug, {pattern, _text}), do: expr(ilike(slug, ^pattern))
   defp authored_match(:type, {_pattern, text}), do: literal("authored", text)
 
@@ -284,7 +296,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
 
   defp authored_match(:text, {pattern, text} = value) do
     expr(
-      ilike(title, ^pattern) or ilike(description, ^pattern) or ilike(slug, ^pattern) or
+      ilike(title, ^pattern) or ^authored_match(:description, value) or ilike(slug, ^pattern) or
         ^authored_match(:status, value) or ^literal("authored", text)
     )
   end
@@ -300,15 +312,21 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     )
   end
 
-  defp package_match(:description, {pattern, _text}), do: expr(ilike(dashboard_package.description, ^pattern))
+  defp package_match(:description, {pattern, text}) do
+    expr(
+      ilike(dashboard_package.description, ^pattern) or
+        ((is_nil(dashboard_package.description) or dashboard_package.description == "") and
+           ^literal("signed dashboard package", text))
+    )
+  end
   defp package_match(:slug, {pattern, _text}), do: expr(ilike(route_slug, ^pattern))
   defp package_match(:type, {_pattern, text}), do: literal("package", text)
   defp package_match(:status, {_pattern, text}), do: literal("active", text)
 
-  defp package_match(:text, {pattern, text}) do
+  defp package_match(:text, {pattern, text} = value) do
     expr(
       ilike(name, ^pattern) or ilike(route_slug, ^pattern) or ilike(dashboard_package.name, ^pattern) or
-        ilike(dashboard_package.description, ^pattern) or ^literal("active", text) or ^literal("package", text)
+        ^package_match(:description, value) or ^literal("active", text) or ^literal("package", text)
     )
   end
 

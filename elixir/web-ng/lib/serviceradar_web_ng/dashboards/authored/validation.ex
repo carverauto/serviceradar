@@ -94,84 +94,14 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
         end)
       end
 
-      defp validate_display_config(config, fields) when is_map(config) do
-        config
-        |> Map.get("table_columns", [])
-        |> validate_table_columns(fields)
-      end
+      defp validate_display_config(config, fields),
+        do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_display_config(config, fields)
 
-      defp validate_display_config(config, _fields), do: {:error, {:invalid_display_config, config}}
+      defp validate_visual_config(config, fields),
+        do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_visual_config(config, fields)
 
-      defp validate_visual_config(config, fields) when is_map(config) do
-        config
-        |> visual_config_field_refs()
-        |> Enum.reduce_while(:ok, fn {key, field}, :ok ->
-          case validate_field_name(fields, field, {:missing_visual_config_field, key, field}) do
-            :ok -> {:cont, :ok}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-        end)
-      end
-
-      defp validate_visual_config(config, _fields), do: {:error, {:invalid_visual_config, config}}
-
-      defp visual_config_field_refs(config) do
-        top_level =
-          config
-          |> Enum.filter(fn {key, value} ->
-            String.ends_with?(to_string(key), "_field") and is_binary(value) and value != ""
-          end)
-          |> Enum.map(fn {key, value} -> {to_string(key), value} end)
-
-        threshold_refs =
-          config
-          |> Map.get("thresholds", [])
-          |> case do
-            thresholds when is_list(thresholds) ->
-              thresholds
-              |> Enum.filter(&is_map/1)
-              |> Enum.flat_map(fn threshold ->
-                case Map.get(threshold, "field") || Map.get(threshold, :field) do
-                  field when is_binary(field) and field != "" -> [{"thresholds.field", field}]
-                  _ -> []
-                end
-              end)
-
-            _ ->
-              []
-          end
-
-        top_level ++ threshold_refs
-      end
-
-      defp validate_table_columns([], _fields), do: :ok
-      defp validate_table_columns(nil, _fields), do: :ok
-
-      defp validate_table_columns(columns, fields) when is_list(columns) do
-        Enum.reduce_while(columns, :ok, fn
-          %{} = column, :ok ->
-            field = Map.get(column, "field") || Map.get(column, :field)
-
-            case validate_field_name(fields, field, {:missing_table_column_field, field}) do
-              :ok -> {:cont, :ok}
-              {:error, reason} -> {:halt, {:error, reason}}
-            end
-
-          column, :ok ->
-            {:halt, {:error, {:invalid_table_column, column}}}
-        end)
-      end
-
-      defp validate_table_columns(columns, _fields), do: {:error, {:invalid_table_columns, columns}}
-
-      defp validate_field_name(_fields, nil, _reason), do: :ok
-      defp validate_field_name(_fields, "", _reason), do: :ok
-
-      defp validate_field_name(fields, field, reason) when is_binary(field) do
-        if Enum.any?(fields, &(&1.name == field)), do: :ok, else: {:error, reason}
-      end
-
-      defp validate_field_name(_fields, field, _reason), do: {:error, {:invalid_field_reference, field}}
+      defp validate_field_name(fields, field, reason),
+        do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_field_name(fields, field, reason)
 
       defp validate_panel_refresh_interval(value) when is_integer(value) and value >= 0 and value <= 86_400 do
         :ok

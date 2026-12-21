@@ -54,6 +54,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
 
     socket =
       socket
+      |> assign(:view, if(request == socket.assigns.request, do: socket.assigns.view))
       |> assign(:request, request)
       |> assign(:moving, nil)
       |> Srql.assign_srql(query)
@@ -62,11 +63,15 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
   end
 
   @impl true
-  def handle_async(:load, {:ok, {:ok, view}}, socket) do
+  def handle_async(:load, {:ok, {request, _result}}, %{assigns: %{request: current}} = socket)
+      when request != current,
+      do: {:noreply, socket}
+
+  def handle_async(:load, {:ok, {_request, {:ok, view}}}, socket) do
     {:noreply, socket |> assign(:view, view) |> assign(:loading?, false)}
   end
 
-  def handle_async(:load, {:ok, {:error, :not_found}}, socket) do
+  def handle_async(:load, {:ok, {_request, {:error, :not_found}}}, socket) do
     {:noreply,
      socket
      |> assign(:loading?, false)
@@ -74,14 +79,24 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
      |> push_patch(to: ~p"/dashboards")}
   end
 
+  def handle_async(:load, {:ok, {_request, {:error, reason}}}, socket) do
+    {:noreply,
+     socket
+     |> assign(:view, nil)
+     |> assign(:loading?, false)
+     |> put_flash(:error, "Could not load dashboards: #{load_error(reason)}")}
+  end
+
   def handle_async(:load, {:exit, reason}, socket) do
     {:noreply,
      socket
+     |> assign(:view, nil)
      |> assign(:loading?, false)
      |> put_flash(:error, "Could not load dashboards: #{load_error(reason)}")}
   end
 
   defp load_error({%{__exception__: true} = error, _stacktrace}), do: Exception.message(error)
+  defp load_error(%{__exception__: true} = error), do: Exception.message(error)
   defp load_error(reason), do: inspect(reason)
 
   @impl true
@@ -141,7 +156,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
 
     socket
     |> assign(:loading?, true)
-    |> start_async(:load, fn -> Items.load(scope, request) end)
+    |> start_async(:load, fn -> {request, Items.load(scope, request)} end)
   end
 
   @impl true

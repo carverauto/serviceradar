@@ -22,7 +22,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   def system_default_slug, do: @system_default_slug
 
   @doc "Loads a catalog level or search results for the hub."
-  @spec load(term(), map()) :: {:ok, map()} | {:error, :not_found}
+  @spec load(term(), map()) :: {:ok, map()} | {:error, term()}
   def load(scope, %{filters: [_ | _] = filters, page: page}) do
     context = preference_context(scope)
     result = Catalog.search(scope, filters, page)

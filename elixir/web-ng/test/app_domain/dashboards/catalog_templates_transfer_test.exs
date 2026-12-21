@@ -42,7 +42,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   test "a dashboard renders with its folder chain's variables, the nearer folder winning", ctx do
     dashboard = authored!(ctx.scope, "Terminal wall #{ctx.tag}", folder_id: ctx.t1.id)
 
-    {resolved, context} = Catalog.with_folder_variables(ctx.scope, dashboard, nil)
+    {:ok, {resolved, context}} = Catalog.with_folder_variables(ctx.scope, dashboard, nil)
 
     assert render(resolved) == ~s(in:cameras group:"ORD" terminal:"T1")
     assert Enum.map(context.path, & &1.id) == [ctx.ord.id, ctx.t1.id]
@@ -59,11 +59,11 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
     assert template.id in Enum.map(Catalog.templates_at(ctx.scope, ctx.t2.id).entries, & &1.id)
 
-    {at_t2, context} = Catalog.with_folder_variables(ctx.scope, template, ctx.t2.id)
+    {:ok, {at_t2, context}} = Catalog.with_folder_variables(ctx.scope, template, ctx.t2.id)
     assert context.template_at?
     assert render(at_t2) == ~s(in:cameras group:"ORD" terminal:"T2")
 
-    {at_own, _context} = Catalog.with_folder_variables(ctx.scope, template, nil)
+    {:ok, {at_own, _context}} = Catalog.with_folder_variables(ctx.scope, template, nil)
     assert render(at_own) == ~s(in:cameras group:"ORD" terminal:"none")
   end
 
@@ -72,7 +72,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     sibling_template = authored!(ctx.scope, "Sibling #{ctx.tag}", folder_id: ctx.t1.id, folder_template: true)
 
     for dashboard <- [plain, sibling_template] do
-      {resolved, context} = Catalog.with_folder_variables(ctx.scope, dashboard, ctx.t2.id)
+      {:ok, {resolved, context}} = Catalog.with_folder_variables(ctx.scope, dashboard, ctx.t2.id)
       refute context.template_at?
       assert render(resolved) =~ ~s(terminal:"T1")
     end
@@ -152,6 +152,50 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
       assert message =~ field
       assert [_parent_only] = FolderTree.subtree(parent.id)
     end
+  end
+
+  test "a failure after the first folder was written leaves the destination unchanged", ctx do
+    {:ok, parent} = Folders.create(ctx.scope, nil, %{"name" => "Atomic #{ctx.tag}"})
+    blank_title = Map.put(gate_wall(ctx.tag, "sfo"), "title", "   ")
+    document = put_in(catalog_document(ctx.tag), ["folders", Access.at(1), "dashboards"], [blank_title])
+
+    assert {:error, message} = Transfer.import(ctx.scope, parent.id, Jason.encode!(document))
+    assert message =~ "sfo-wall-#{ctx.tag}"
+    assert [_parent_only] = FolderTree.subtree(parent.id)
+
+    assert {:ok, nil} =
+             AuthoredDashboard
+             |> Ash.Query.filter(slug == ^"gate-wall-#{ctx.tag}")
+             |> Ash.read_one(actor: system_actor())
+  end
+
+  test "import refuses what would store but not render, and a dashboard slug used twice", ctx do
+    {:ok, parent} = Folders.create(ctx.scope, nil, %{"name" => "Shape #{ctx.tag}"})
+    columns = put_in(gate_wall(ctx.tag, "sfo"), ["panels", Access.at(0), "display_config"], %{"table_columns" => "ip"})
+
+    for {dashboards, expected} <- [
+          {[columns], "display_config"},
+          {[gate_wall(ctx.tag)], "appears more than once"}
+        ] do
+      document = put_in(catalog_document(ctx.tag), ["folders", Access.at(1), "dashboards"], dashboards)
+
+      assert {:error, message} = Transfer.import(ctx.scope, parent.id, Jason.encode!(document))
+      assert message =~ expected
+      assert [_parent_only] = FolderTree.subtree(parent.id)
+    end
+  end
+
+  test "export never derives a slug that another exported dashboard uses", ctx do
+    slugless = authored!(ctx.scope, "Gate #{ctx.tag}", folder_id: ctx.t2.id, panel?: true)
+    taken = "gate-#{ctx.tag}-#{slugless.dashboard_ref}"
+    authored!(ctx.scope, "Explicit #{ctx.tag}", folder_id: ctx.t2.id, slug: taken, panel?: true)
+
+    {:ok, %{"folders" => [%{"dashboards" => exported}]}} = Transfer.export(ctx.scope, ctx.t2.id)
+    slugs = Enum.map(exported, & &1["slug"])
+
+    assert length(slugs) == 2
+    assert taken in slugs
+    assert slugs == Enum.uniq(slugs)
   end
 
   test "panels built in the workbench survive export and import", ctx do

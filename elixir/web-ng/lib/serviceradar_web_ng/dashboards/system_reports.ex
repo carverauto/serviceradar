@@ -288,6 +288,10 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
   # slug at once, so a create can lose a race it could not see coming. The loser is
   # refused by the unique slug index and keeps the winner's dashboard.
   #
+  # Inside a caller's transaction (the catalog import) a lost race has already
+  # aborted that transaction, so neither recovery can run here: the caller gets
+  # `:retry_transaction` and reruns its whole transaction.
+  #
   # Each attempt creates the dashboard and its panels in one transaction. Otherwise
   # a concurrent seeder could look the slug up between the dashboard insert and the
   # first panel insert, see an empty dashboard, take it for an interrupted creation,
@@ -329,6 +333,9 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
         reason = error_class(reason)
 
         cond do
+          Repo.in_transaction?() and (unique_violation?(reason, :slug) or unique_violation?(reason, :dashboard_ref)) ->
+            {:error, :retry_transaction}
+
           unique_violation?(reason, :slug) ->
             {:error, :slug_taken}
 
