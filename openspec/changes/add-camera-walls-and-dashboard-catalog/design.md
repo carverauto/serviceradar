@@ -218,8 +218,10 @@ when a host predates this change.
 6. Live budget, posters, edge snapshot (phase 5).
 7. SDK and harness (phase 6, SDK repo plus `js/cli`).
 
-Rollback: the columns are additive; readers fall back to unfiltered reads if
-the filter is reverted. Folder and panel types are additive.
+Rollback: reverting the lifecycle filter exposes retired cameras again. The
+lifecycle columns, folders and panel types are additive. Phase 2 replaces
+`Device.group_id`. A rollback to that column cannot preserve multiple
+memberships per device.
 
 ## Open Questions
 

@@ -16,7 +16,7 @@ stay near 500 lines; split a module before it grows past that.
 ## 2. Device group grants (phase 2, completes `add-device-group-grants`)
 - [ ] 2.1 Implement `add-device-group-grants` as amended in this PR (many-to-many group membership, hierarchical grants, scopable camera keys, group management UI, assignment permission); tick its own `tasks.md`.
 - [ ] 2.2 Camera policies: `Camera.Source` reads, relay open, posters and recordings authorize on fleet-wide permission or an `exists()` over the device's memberships matching a granted group or descendant.
-- [ ] 2.3 SRQL `in:cameras` applies the actor's camera scope and gains `tags.*`, `group` (any membership, with descendants), `region`, `model`, lifecycle filters; completes `add-showcase-demo-portfolio` task 2.4.
+- [ ] 2.3 SRQL `in:cameras` applies the actor's camera scope and supports `tags.*`, `group` (any membership, with descendants), `region`, `model` and lifecycle filters. Include any migration needed for the [dashboard discovery fields](../add-showcase-demo-portfolio/specs/dashboard-sdk/spec.md#requirement-camera-sources-are-discoverable-through-srql) from showcase task 2.4.
 - [ ] 2.4 Tests: scoped viewer sees only granted cameras on every surface; fleet-wide viewers unchanged; revocation applies on the next request.
 
 ## 3. Dashboard catalog (phase 3)
@@ -48,7 +48,7 @@ stay near 500 lines; split a module before it grows past that.
 - [ ] 6.2 SDK: `useCameraSet`, `<CameraWall>`, `<CameraPlayback>`, `useCameraPlayback`, `<CameraPoster>`; budget-aware, paged, virtualised `CameraGrid`; types; README.
 - [ ] 6.3 Reconcile `add-showcase-demo-portfolio`'s "Camera sessions per dashboard are bounded" (amended in this PR to follow the host budget).
 - [ ] 6.4 Harness mocks for sets, walls, playback, posters and budget; CLI wall templates.
-- [ ] 6.5 Reference dashboard package mixing a wall, a grid, playback and other panels; validate in `demo` (two or more UniFi Protect streams, server-side session counts back to their prior value after navigation); completes `add-showcase-demo-portfolio` task 2.8.
+- [ ] 6.5 Reference dashboard package `demo/camera-wall` mixing a wall, a grid, playback and other panels (showcase task 2.8). Validate in `demo` that two or more UniFi Protect streams play concurrently and server-side session counts return to their prior value after navigation.
 - [ ] 6.6 SDK release through the trusted-publishing workflow.
 
 ## 7. Docs

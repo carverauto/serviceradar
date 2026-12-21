@@ -108,10 +108,9 @@ other bulk action (delete, restore, assignment) stays fleet-wide only.
 profile changes.
 
 Granted device group ids are looked up on the same path and cached in the same
-entry, so the cache value becomes a struct rather than a bare `MapSet`. That is
-the only breaking-ish detail in the change: anything reading the cached value
-directly must be updated, and the cache entry format change means stale entries
-must be invalidated on deploy (bump the cache key namespace).
+entry, so the cache value becomes a struct rather than a bare `MapSet`. Update
+all direct cache readers and bump the cache key namespace on deploy to
+invalidate entries in the old format.
 
 Invalidation must additionally fire when:
 - a grant is created, updated, or deleted,

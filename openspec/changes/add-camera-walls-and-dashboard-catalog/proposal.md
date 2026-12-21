@@ -90,7 +90,7 @@ Three problems with how cameras are viewed today, all visible on the demo:
 
 - Affected specs: `device-inventory` (camera lifecycle), new `dashboard-catalog`,
   new `camera-walls`, `dashboard-sdk`. This PR also amends the pending deltas
-  of `add-device-group-grants` (`device-group-grants`),
+  of `add-device-group-grants` (`device-group-grants`, `ash-authorization`),
   `add-showcase-demo-portfolio` (`dashboard-sdk`) and
   `add-dashboard-sidebar-shell` (`build-web-ui`).
 - Affected code:
