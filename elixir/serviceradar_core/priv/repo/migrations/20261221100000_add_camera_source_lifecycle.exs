@@ -9,7 +9,8 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraSourceLifecycle do
       and DELETE, and the foreign key refuses deleting a source that has events,
       so a retirement that is later undone still leaves its trace.
     * Soft-deleting a device retires its camera sources in the same statement, as
-      `device_deleted`, with one event each. A merge tombstone
+      `device_deleted`, with one event each; only an `operator_removed` source
+      keeps its reason. A merge tombstone
       (`deleted_reason = 'merged'`) is not a deletion and retires nothing.
     * Sources whose device is already soft-deleted are retired by the backfill,
       with actor `migration`.
@@ -127,8 +128,10 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraSourceLifecycle do
     EXECUTE FUNCTION #{@prefix}.camera_source_lifecycle_events_enforce_append_only();
     """)
 
-    # Retires the live sources of one device and appends an event per source. The
-    # backfill and the device trigger share it.
+    # Retires the sources of one device that are not retired for a reason that
+    # outranks the deletion (a vendor_removed source becomes device_deleted, so
+    # only an operator device restore brings it back) and appends an event per
+    # source. The backfill and the device trigger share it.
     execute("""
     CREATE OR REPLACE FUNCTION #{@prefix}.camera_sources_retire_for_device(
       p_device_uid text,
@@ -141,9 +144,10 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraSourceLifecycle do
       retired_count integer;
     BEGIN
       WITH previous AS (
-        SELECT id, missing_since
+        SELECT id, missing_since, retired_at
         FROM #{@prefix}.camera_sources
-        WHERE device_uid = p_device_uid AND retired_at IS NULL
+        WHERE device_uid = p_device_uid
+          AND (retired_at IS NULL OR retired_reason = 'vendor_removed')
         FOR UPDATE
       ),
       retired AS (
@@ -156,8 +160,11 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraSourceLifecycle do
         FROM previous
         WHERE cs.id = previous.id
         RETURNING cs.id,
-                  CASE WHEN previous.missing_since IS NULL THEN 'active' ELSE 'missing' END
-                    AS from_state
+                  CASE
+                    WHEN previous.retired_at IS NOT NULL THEN 'retired'
+                    WHEN previous.missing_since IS NULL THEN 'active'
+                    ELSE 'missing'
+                  END AS from_state
       ),
       logged AS (
         INSERT INTO #{@prefix}.camera_source_lifecycle_events
@@ -208,7 +215,8 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraSourceLifecycle do
       AND d.deleted_reason IS DISTINCT FROM 'merged'
       AND EXISTS (
         SELECT 1 FROM #{@prefix}.camera_sources AS cs
-        WHERE cs.device_uid = d.uid AND cs.retired_at IS NULL
+        WHERE cs.device_uid = d.uid
+          AND (cs.retired_at IS NULL OR cs.retired_reason = 'vendor_removed')
       );
     """)
 
