@@ -825,6 +825,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
         socket
         |> assign(:camera_layout_open_in_flight?, true)
+        |> assign(:removed_camera_ids, MapSet.new())
         |> assign(:camera_layout_opening_key, request_key)
         |> assign(:pending_layout_request, nil)
         |> start_async(:camera_layout_open, fn ->
@@ -846,6 +847,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     socket =
       socket
       |> assign(:camera_layout_open_in_flight?, false)
+      |> assign(:removed_camera_ids, MapSet.new())
       |> assign(:pending_layout_request, nil)
 
     case pending do
@@ -890,9 +892,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     count = socket.assigns.layout_count
 
     tiles = reject_removed_tiles(socket.assigns.camera_tiles, removed)
+    pending_removals = if socket.assigns.camera_layout_open_in_flight?, do: removed, else: MapSet.new()
 
     socket
-    |> assign(:removed_camera_ids, removed)
+    |> assign(:removed_camera_ids, pending_removals)
     |> assign(:camera_tiles, pad_camera_tiles(tiles, count))
     |> refresh_relay_notice(tiles, count)
   end

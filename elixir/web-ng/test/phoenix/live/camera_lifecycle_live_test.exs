@@ -98,8 +98,41 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleLiveTest do
     device = AshTestHelpers.device_fixture()
     source = create_source!(system, %{device_uid: device.uid})
 
+    route_relays_to_stub()
+    parent = self()
+    tile = "#camera-multiview-tile-link-#{source.id}"
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _, _, opts ->
+      if opts[:layout_count] == 8 do
+        send(parent, {:opening_layout, self()})
+        assert_receive :finish_layout, 5_000
+      end
+
+      [
+        %{
+          camera_source_id: source.id,
+          stream_profile_id: Ecto.UUID.generate(),
+          label: source.display_name,
+          detail: "Primary stream",
+          session: nil,
+          error: nil
+        }
+      ]
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, fn _, _, _ ->
+      {:ok, %ServiceRadar.Camera.RelaySession{id: Ecto.UUID.generate(), status: :opening}}
+    end)
+
     {:ok, multiview, _html} = live(conn, ~p"/cameras")
-    render_click(multiview, "remove_camera", %{"id" => source.id})
+    render_async(multiview)
+    assert has_element?(multiview, tile)
+    multiview |> element("#camera-multiview-layout-8") |> render_click()
+    assert_receive {:opening_layout, task}, 5_000
+    multiview |> element("#camera-multiview-remove-#{source.id}") |> render_click()
+    send(task, :finish_layout)
+    render_async(multiview)
+    refute has_element?(multiview, tile)
     assert has_element?(multiview, "#flash-info", "Removed")
     assert %{retired_reason: "operator_removed"} = reload!(source, system)
     assert %Device{deleted_at: nil} = device!(device.uid, system)
@@ -122,6 +155,10 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleLiveTest do
     assert has_element?(removed, "#flash-info", "Restored")
     refute has_element?(removed, row)
     assert %{retired_at: nil, lifecycle_state: :active} = reload!(source, system)
+
+    multiview |> element("#camera-multiview-layout-2") |> render_click()
+    render_async(multiview)
+    assert has_element?(multiview, tile)
   end
 
   defp create_source!(system, attrs \\ %{}) do
@@ -151,7 +188,12 @@ defmodule ServiceRadarWebNGWeb.CameraLifecycleLiveTest do
   end
 
   defp route_relays_to_stub do
-    for key <- [:camera_relay_session_manager, :camera_relay_session_manager_test_pid] do
+    for key <- [
+          :camera_relay_session_manager,
+          :camera_relay_session_manager_test_pid,
+          :camera_relay_session_manager_open_result,
+          :camera_relay_candidate_loader
+        ] do
       previous = Application.fetch_env(:serviceradar_web_ng, key)
 
       on_exit(fn ->
