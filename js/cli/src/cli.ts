@@ -6,6 +6,7 @@
 import {parseArgs} from "./args.js"
 import {dispatchAuth} from "./auth/index.js"
 import {dispatchDashboard} from "./dashboard/index.js"
+import {dispatchDevices} from "./devices/index.js"
 import {doctorCommand, printVersion} from "./doctor.js"
 import {dispatchAgent, dispatchCollector, dispatchEdge, dispatchNats} from "./edge/index.js"
 import {dispatchNotifications} from "./notifications/index.js"
@@ -69,6 +70,12 @@ async function main(): Promise<void> {
     return dispatchNotifications(notifySub, options, printHelp)
   }
 
+  if (first === "devices") {
+    const [devicesSub = "help", ...devicesRest] = rest
+    const options = parseArgs(devicesRest)
+    return dispatchDevices(devicesSub, options, printHelp)
+  }
+
   if (first === "plugin") {
     const [pluginSub = "help", ...pluginRest] = rest
     const options = parseArgs(pluginRest)
@@ -107,6 +114,7 @@ Usage:
 Groups:
   auth        Authenticate against a ServiceRadar instance and manage stored credentials.
   dashboard   Author and operate ServiceRadar dashboard packages.
+  devices     Bulk import devices and cameras (JSON/CSV) and emit templates.
   pack        Validate, build, sign, and index ServiceRadar Solution Packs (.srpack).
   plugin         Author and publish ServiceRadar Wasm plugins.
   notifications  Configure notification routes against a ServiceRadar instance.
@@ -139,6 +147,10 @@ Common dashboard subcommands:
 Notification subcommands:
   serviceradar-cli notifications ensure-k8s-alerts --instance <url> [--channel demo-discord] [--token <bearer>] [--fire-test | --clear-test]
     --fire-test opens a synthetic node incident; --clear-test resolves it once the Discord page has arrived. They cannot be combined.
+
+Device subcommands:
+  serviceradar-cli devices template [--format json|csv]
+  serviceradar-cli devices import --instance <url> --file <cameras.json|cameras.csv> [--partition <slug>] [--batch-size 250] [--dry-run] [--no-reconcile] [--json]
 
 Plugin subcommands:
   serviceradar-cli plugin init <name> [--template go|rust] [--plugin-id my-plugin] [--force]

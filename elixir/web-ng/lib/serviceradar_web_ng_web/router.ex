@@ -905,6 +905,9 @@ defmodule ServiceRadarWebNGWeb.Router do
   scope "/api/admin", ServiceRadarWebNGWeb.Api do
     pipe_through([:api_key_auth, :configuration_api])
 
+    # Bulk device/camera onboarding (JSON batches; integrates with SRQL credential rules).
+    post("/devices/import", DeviceImportController, :create)
+
     # Unified credentials and Ansible configuration.
     get("/network-credential-secrets", NetworkCredentialSecretController, :index)
     post("/network-credential-secrets", NetworkCredentialSecretController, :create)

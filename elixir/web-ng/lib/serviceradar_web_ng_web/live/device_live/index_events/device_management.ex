@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
   alias Ash.Error.Forbidden
   alias Ash.Error.Invalid
+  alias ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker
   alias ServiceRadar.Infrastructure.Partition
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
   alias ServiceRadarWebNG.RBAC
@@ -274,7 +275,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
          # hold on to them: the old success path cleared them before anyone could
          # read them.
          |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])
-         |> start_async(:import_devices, fn -> IndexCsvImport.import_devices(scope, devices) end)}
+         |> start_async(:import_devices, fn ->
+           result = IndexCsvImport.import_devices(scope, devices)
+           maybe_enqueue_credential_reconcile(result)
+           result
+         end)}
 
       _ ->
         {:noreply, assign(socket, :csv_errors, ["No valid devices in CSV"])}
@@ -303,4 +308,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
     [{"Default", "default"} | others]
   end
+
+  defp maybe_enqueue_credential_reconcile({:ok, {created, updated}}) when created + updated > 0 do
+    _ = PluginCredentialRuleReconcileWorker.enqueue_immediate()
+    :ok
+  end
+
+  defp maybe_enqueue_credential_reconcile({:error, %{created: created, updated: updated}}) when created + updated > 0 do
+    _ = PluginCredentialRuleReconcileWorker.enqueue_immediate()
+    :ok
+  end
+
+  defp maybe_enqueue_credential_reconcile(_result), do: :ok
 end

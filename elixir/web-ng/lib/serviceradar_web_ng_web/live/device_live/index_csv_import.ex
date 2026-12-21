@@ -214,22 +214,32 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
             |> tag_pairs_as_metadata()
             |> Map.merge(extra_column_metadata(values, header_map))
 
-          {:ok,
-           %{
-             hostname: hostname,
-             ip: ip,
-             partition: partition,
-             type: get_csv_value(values, header_map, "type") || "",
-             tags: tags,
-             metadata: metadata,
-             # Kept so a creation failure can name the line the operator wrote,
-             # not a running tally. ManualDeviceCreator builds its own attribute
-             # map and ignores this.
-             source_line: line
-           }}
+          row =
+            %{
+              hostname: hostname,
+              ip: ip,
+              partition: partition,
+              type: get_csv_value(values, header_map, "type") || "",
+              tags: tags,
+              metadata: metadata,
+              # Kept so a creation failure can name the line the operator wrote,
+              # not a running tally. ManualDeviceCreator builds its own attribute
+              # map and ignores this.
+              source_line: line
+            }
+            |> put_optional_csv_field(:name, trimmed_csv_value(values, header_map, "name"))
+            |> put_optional_csv_field(:mac, trimmed_csv_value(values, header_map, "mac"))
+            |> put_optional_csv_field(:vendor_name, trimmed_csv_value(values, header_map, "vendor_name"))
+            |> put_optional_csv_field(:model, trimmed_csv_value(values, header_map, "model"))
+            |> put_optional_csv_field(:zone, trimmed_csv_value(values, header_map, "zone"))
+
+          {:ok, row}
       end
     end
   end
+
+  defp put_optional_csv_field(row, _key, ""), do: row
+  defp put_optional_csv_field(row, key, value), do: Map.put(row, key, value)
 
   defp parse_row_partition(value) do
     ManualDeviceCreator.parse_partition(value)

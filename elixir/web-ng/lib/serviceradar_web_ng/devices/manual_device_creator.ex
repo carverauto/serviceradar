@@ -103,8 +103,13 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
     case parse_partition(raw_partition) do
       {:ok, partition} ->
         %{
+          name: blank_to_nil(Map.get(device_data, :name) || Map.get(device_data, "name")),
           hostname: blank_to_nil(Map.get(device_data, :hostname) || Map.get(device_data, "hostname")),
           ip: blank_to_nil(Map.get(device_data, :ip) || Map.get(device_data, "ip")),
+          mac: normalize_mac(Map.get(device_data, :mac) || Map.get(device_data, "mac")),
+          vendor_name: blank_to_nil(Map.get(device_data, :vendor_name) || Map.get(device_data, "vendor_name")),
+          model: blank_to_nil(Map.get(device_data, :model) || Map.get(device_data, "model")),
+          zone: blank_to_nil(Map.get(device_data, :zone) || Map.get(device_data, "zone")),
           partition: if(partition == "", do: "default", else: partition),
           type: blank_to_nil(Map.get(device_data, :type) || Map.get(device_data, "type")),
           tags: Map.get(device_data, :tags) || Map.get(device_data, "tags") || [],
@@ -138,8 +143,12 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
       uid: uid,
       hostname: device_data.hostname,
       ip: device_data.ip,
+      mac: device_data.mac,
+      vendor_name: device_data.vendor_name,
+      model: device_data.model,
+      zone: device_data.zone,
       partition: device_data.partition,
-      name: device_data.hostname || device_data.ip,
+      name: device_data.name || device_data.hostname || device_data.ip,
       type: device_data.type,
       type_id: parse_type_id(device_data.type),
       is_managed: true,
@@ -430,7 +439,12 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
     |> put_if_present(:last_seen_time, Map.get(attrs, :last_seen_time))
     |> Map.put(:is_active, true)
     |> maybe_put_hostname(device, attrs)
+    |> maybe_put_explicit_name(attrs)
     |> maybe_put_ip(device, attrs)
+    |> maybe_put_if_blank(device, attrs, :mac)
+    |> maybe_put_if_blank(device, attrs, :vendor_name)
+    |> maybe_put_if_blank(device, attrs, :model)
+    |> maybe_put_present_string(attrs, :zone)
     |> maybe_put_type(device, attrs)
     |> Map.put(:tags, merge_tags(Map.get(device, :tags), incoming_tags))
     |> Map.put(
@@ -480,6 +494,37 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
     case Map.get(attrs, :hostname) do
       hostname when is_binary(hostname) and hostname != "" ->
         Map.merge(update, %{hostname: hostname, name: hostname})
+
+      _ ->
+        update
+    end
+  end
+
+  defp maybe_put_explicit_name(update, attrs) do
+    case Map.get(attrs, :name) do
+      name when is_binary(name) and name != "" ->
+        Map.put(update, :name, name)
+
+      _ ->
+        update
+    end
+  end
+
+  defp maybe_put_if_blank(update, device, attrs, field) do
+    incoming = Map.get(attrs, field)
+
+    if present?(incoming) and blank?(Map.get(device, field)) do
+      Map.put(update, field, incoming)
+    else
+      update
+    end
+  end
+
+  defp maybe_put_present_string(update, attrs, field) do
+    case Map.get(attrs, field) do
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+        if trimmed == "", do: update, else: Map.put(update, field, trimmed)
 
       _ ->
         update
@@ -633,20 +678,36 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
   defp stringify_metadata_value(nil), do: nil
   defp stringify_metadata_value(value), do: value
 
-  defp parse_type_id(nil), do: 0
-  defp parse_type_id(""), do: 0
-  defp parse_type_id("server"), do: 1
-  defp parse_type_id("Server"), do: 1
-  defp parse_type_id("desktop"), do: 2
-  defp parse_type_id("Desktop"), do: 2
-  defp parse_type_id("laptop"), do: 3
-  defp parse_type_id("Laptop"), do: 3
-  defp parse_type_id("switch"), do: 10
-  defp parse_type_id("Switch"), do: 10
-  defp parse_type_id("router"), do: 12
-  defp parse_type_id("Router"), do: 12
-  defp parse_type_id("firewall"), do: 9
-  defp parse_type_id("Firewall"), do: 9
+  defp normalize_mac(value) when is_binary(value) do
+    trimmed = String.trim(value)
+    if trimmed == "", do: nil, else: String.upcase(trimmed)
+  end
+
+  defp normalize_mac(_value), do: nil
+
+  defp parse_type_id(type) when is_binary(type) do
+    case type |> String.trim() |> String.downcase() do
+      "server" -> 1
+      "desktop" -> 2
+      "laptop" -> 3
+      "tablet" -> 4
+      "mobile" -> 5
+      "virtual" -> 6
+      "iot" -> 7
+      "camera" -> 7
+      "browser" -> 8
+      "firewall" -> 9
+      "switch" -> 10
+      "hub" -> 11
+      "router" -> 12
+      "ids" -> 13
+      "ips" -> 14
+      "load balancer" -> 15
+      "load_balancer" -> 15
+      _ -> 0
+    end
+  end
+
   defp parse_type_id(_type), do: 0
 
   defp normalize_tags(nil), do: %{}

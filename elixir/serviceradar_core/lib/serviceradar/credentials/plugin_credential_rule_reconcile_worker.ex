@@ -33,6 +33,21 @@ defmodule ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker do
     end
   end
 
+  @doc """
+  Enqueues an immediate credential-rule reconciliation run, pulling forward an
+  already-scheduled future run when one exists.
+  """
+  @spec enqueue_immediate() :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue_immediate do
+    if ObanSupport.available?() do
+      %{}
+      |> new(replace: [scheduled: [:scheduled_at]])
+      |> ObanSupport.safe_insert()
+    else
+      {:error, :oban_unavailable}
+    end
+  end
+
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
     actor = SystemActor.system(:plugin_credential_rule_reconcile_worker)
