@@ -1,14 +1,15 @@
-## MODIFIED Requirements
+## ADDED Requirements
 
 ### Requirement: Device Resource Authorization
 Device authorization SHALL evaluate a fleet-wide permission check first and,
 only when that check does not authorize, a resource-scoped check against the
 actor's granted device groups. The scoped check MUST be expressible as an Ash
-`expr()` over the device's `group_id` so it composes as a filter and not only as
-a check on an already-loaded record. Read, create, destroy, and bulk actions
-retain their existing fleet-wide-only behavior under this change. Changing a
-device's `group_id` SHALL be a separate action authorized only by the fleet-wide
-`devices.groups.assign` permission.
+`exists()` expression over the device's group memberships so it composes as a
+filter and not only as a check on an already-loaded record. Read, create,
+destroy, and bulk actions retain their existing fleet-wide-only behavior under
+this change. Adding or removing a device's group memberships SHALL go through
+the existing `:assign_to_group` action, authorized only by the fleet-wide
+`devices.groups.assign` permission and not by the general update policy.
 
 #### Scenario: Fleet-wide operator short-circuits the scoped check
 - **GIVEN** an actor holding fleet-wide `devices.update`
@@ -31,8 +32,8 @@ The actor's authorization context SHALL carry, for each scopable permission key,
 the granted device group ids including every descendant group, alongside the
 effective permission set, loaded and cached on the same path.
 Cache invalidation SHALL cover grant lifecycle changes, user group membership
-changes and device group moves or deletions in addition to the existing role and
-profile changes.
+changes and device group creation, moves and deletions in addition to the
+existing role and profile changes.
 
 #### Scenario: Granted group ids load with permissions
 - **GIVEN** a user who is a member of a user group holding a grant

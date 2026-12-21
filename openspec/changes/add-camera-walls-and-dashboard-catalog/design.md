@@ -50,17 +50,21 @@ no bypass flag), so a retire that is later undone leaves a trace.
 - Alternative rejected: hard-delete the source. Recording foreign keys refuse
   it, and it would destroy access to retained footage.
 
-Retired sources are hard-deleted by a reaper only after their last recording
-block, hold and policy are gone.
+Retired sources are kept indefinitely, even after their last recording
+expires: the retained `(vendor, vendor_camera_id)` row with its retirement is
+what keeps ingest from recreating a removed camera.
 
 ### D2. Close the creating path before filtering readers
 
 Writers, in order of implementation:
 1. `Device :soft_delete` and bulk delete retire the device's sources in the
-   same transaction. `Device :restore` (operator action) reactivates sources
-   whose `retired_reason` is `device_deleted`. `:gateway_restore` and the raw
-   `on_conflict` in `inventory/sync/device_writes.ex` do not reactivate
-   cameras.
+   same transaction, except sources already retired as `operator_removed`,
+   which keep that reason. `Device :restore` (operator action) reactivates
+   only sources whose `retired_reason` is `device_deleted`, so an operator
+   removal survives a device delete and restore. `:gateway_restore` and the
+   raw `on_conflict` in `inventory/sync/device_writes.ex` do not reactivate
+   cameras. Restoring a removed camera is refused while its device is
+   deleted.
 2. The ingestor: a descriptor for a retired source with reason
    `device_deleted` or `operator_removed` updates observation fields only
    (`last_activity_at`, a `still_reported` marker) and stays retired. It no
@@ -68,14 +72,18 @@ Writers, in order of implementation:
    and a failing descriptor is reported per camera instead of halting the
    batch.
 3. Snapshot reconciliation: only a payload the plugin declares complete for
-   its assignment (`inventory_complete: true`) can mark sources of that
-   assignment missing. A source missing longer than the grace window (default
+   its assignment (`inventory_complete: true`) can mark active sources of that
+   assignment missing; omission never touches a source already retired as
+   `device_deleted` or `operator_removed`. A source missing longer than the grace window (default
    24 hours, a camera setting) is retired as `vendor_removed`. A source
    reported again before then clears `missing_since`; a `vendor_removed`
    source reported again is reactivated.
 
-Readers then filter retired sources by default through one shared Ash read
-(`Camera.Source :active`) and SRQL's default filter; the raw SQL in the
+Readers then apply one default rule on every surface (first-party walls, the
+browser, the dashboard card, SRQL and the SDK camera APIs): exclude retired
+sources, include missing sources with a visible missing state that does not
+count as available. It is implemented once, as a shared Ash read
+(`Camera.Source :viewable`) and SRQL's default filter; the raw SQL in the
 dashboard summary is replaced by a scoped Ash aggregate.
 
 ### D3. One catalog for every dashboard kind
@@ -91,7 +99,7 @@ folder level at a time plus search results, never the whole tree.
 - Alternative rejected: camera-only folders. Customers mix cameras with other
   panels, and SDK packages must be organised the same way.
 - Alternative rejected: reuse `Inventory.DeviceGroup`. It groups devices, not
-  dashboards, holds one group per device, and has no UI.
+  dashboards, and has no UI.
 
 ### D4. Folder variables and folder templates
 
@@ -102,11 +110,13 @@ opened there, renders with that folder's resolved variables. Example: folder
 `ORD` sets `site` to the ORD device group, child `T1` sets `site` to the T1
 group, and a template wall at the root queries `in:cameras group:$site`.
 
-This is how 8,000 cameras become manageable without hand-picking: assign
-cameras to device groups (bulk, CSV), mirror the groups into folders, define a
-few templates. Tags remain available for ad-hoc selection, but access never
-reads tags because anyone who can edit a device can edit its tags. Definitions and folder trees import and export, so the tree can be
-generated from a customer's site list.
+This is how 8,000 cameras become manageable without hand-picking: add
+cameras to device groups (bulk, CSV), build the folder tree, define a few
+templates. A device can belong to any number of groups, so groups can model
+location, function (entrance cameras) and team at once. Tags remain available
+for ad-hoc selection, but access never reads tags because anyone who can edit
+a device can edit its tags. Definitions and folder trees import and export, so
+the tree can be generated from a customer's site list.
 
 ### D5. A camera wall is an authored dashboard with `camera_grid` panels
 
@@ -125,9 +135,9 @@ or cursor), so a wall over 8,000 cameras loads one page.
 
 ### D6. Live budget issued by the server; posters for everything else
 
-- A camera setting holds the per-viewer live session limit (default 16) and a
-  deployment-wide viewer limit. `RelaySessionManager.request_open` enforces
-  both and returns `live_budget_exhausted` when full. Settings live in the
+- A camera setting holds the per-viewer live session limit (default 16).
+  `RelaySessionManager.request_open` enforces it and returns
+  `live_budget_exhausted` when full. Settings live in the
   database, not Helm values, so control-plane tenants can set them.
 - The browser holds live sessions only for tiles in the viewport
   (IntersectionObserver) and releases them after the existing hidden-tab grace.
@@ -146,24 +156,28 @@ or cursor), so a wall over 8,000 cameras loads one page.
 list of permission keys and adds a widening `authorize_if` branch. This change
 completes it and extends it in three ways, amended in that change's own files:
 
+- **Many-to-many membership.** `platform.device_group_memberships` replaces
+  `Device.group_id`, so a device (and its cameras) can belong to any number of
+  groups; a migration carries existing `group_id` values into memberships.
 - **Hierarchy.** A grant on a device group covers its descendants, resolved
-  into the cached `granted_device_group_ids` (per permission key) when the
-  actor context loads, so policy expressions stay a flat `in` check.
+  into the cached granted group ids (per permission key) when the actor
+  context loads.
 - **Scopable keys.** Grants may carry `devices.update`,
   `devices.cameras.view` and `devices.cameras.recordings.view`. Camera
-  policies authorize on the fleet-wide key or `device.group_id in
-  ^actor(:granted_device_group_ids_for, key)`. Camera viewing is the one
-  scoped read; device inventory reads stay fleet-wide.
+  policies authorize on the fleet-wide key or an Ash `exists()` filter: some
+  membership of the camera's device names a group in
+  `^actor(:granted_device_group_ids_for, key)`. It composes for reads and bulk
+  actions. Camera viewing is the one scoped read; device inventory reads stay
+  fleet-wide.
 - **Group management.** Device groups get a settings UI (tree, create, move,
-  delete) and assignment from the device list, the camera browser and CSV
-  import. Assignment requires a dedicated `devices.groups.assign` permission
-  and is not part of the `:update` action a scoped grant confers, so a scoped
-  user cannot move devices into or out of a group to change their own scope.
+  delete) and membership add/remove from the device list, the camera browser
+  and CSV import. The existing `Device :assign_to_group` action evolves into
+  membership add/remove under its own non-scopable `devices.groups.assign`
+  permission, separate from general update, so a scoped user cannot change
+  memberships to widen their own scope.
 
 Device groups are where cameras are (and who may see them); dashboard folders
-are how dashboards are organised. They often mirror each other, so the catalog
-can mirror a device group subtree into folders (D4), but they stay separate
-concepts.
+are how dashboards are organised. They stay separate concepts.
 
 ### D8. SDK uses host capabilities, never raw endpoints
 

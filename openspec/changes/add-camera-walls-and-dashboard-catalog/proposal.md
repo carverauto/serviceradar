@@ -39,8 +39,11 @@ Three problems with how cameras are viewed today, all visible on the demo:
   - A complete vendor inventory snapshot that omits a known camera marks it
     missing; after a grace window it is retired with reason `vendor_removed`.
   - Every camera reader excludes retired sources by default; relay open refuses
-    them with a distinguishable error; recordings of a retired camera stay
-    reachable and are labelled "Removed".
+    them with a distinguishable error; missing cameras stay listed with their
+    state and do not count as available, on every surface including the SDK;
+    recordings of a retired camera stay reachable and are labelled "Removed".
+    Retired sources are kept, so a removed camera cannot be recreated by
+    ingest, and an operator removal survives device delete and restore.
   - Ingest never revives a camera whose device an operator deleted, and one
     bad descriptor no longer halts the rest of the batch.
   - Operators can remove a camera directly from `/cameras`.
@@ -68,7 +71,8 @@ Three problems with how cameras are viewed today, all visible on the demo:
   show snapshot posters through new host capabilities, and read the server's
   live budget instead of a constant of nine. The dev harness mocks all of it.
 - **Per-site camera access.** Completes `add-device-group-grants`, amended
-  here: grants cover descendant device groups, can scope
+  here: a device can belong to any number of device groups, grants cover
+  descendant device groups, can scope
   `devices.cameras.view` and `devices.cameras.recordings.view`, and come with
   the device group management UI they lacked. A gate's security team sees only
   its gate's cameras on every surface.

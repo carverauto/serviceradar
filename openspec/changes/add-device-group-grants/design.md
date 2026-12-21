@@ -27,7 +27,7 @@ The pieces needed to change that mostly exist:
 
 | Piece | Status |
 | --- | --- |
-| "a list of devices" | `Inventory.DeviceGroup`, `has_many :devices` via `Device.group_id` |
+| "a list of devices" | `Inventory.DeviceGroup`; today one group per device via `Device.group_id`, made many-to-many by this change |
 | "a group of users" | `Identity.UserGroup` + `Identity.UserGroupMembership` |
 | row-scoped policy expressions in Ash | precedent: `ServiceRadar.Policies.partition_matches/0` builds an `expr()` comparing a resource attribute to `^actor(:partition_id)` |
 | user group → device group grant | **missing — this change** |
@@ -61,23 +61,34 @@ The obvious cheap alternative is to authorize from a tag —
 Rejected: `tags` is writable by anyone holding `devices.update`. An actor with
 scoped write access on one device could retag *that* device, or any device it
 can already write, to widen its own scope. **Authorization must not read a field
-that the authorized action can write.** `group_id` is a structural attribute
-managed by group assignment, not free-form user input, which is why it is the
-right key.
+that the authorized action can write.** Group membership is structural,
+managed by its own assignment permission, not free-form user input, which is
+why it is the right key.
+
+### Membership is many-to-many
+
+`Device.group_id` holds one group, which forces a choice between modelling
+location, function (entrance cameras) or team. It is replaced by
+`platform.device_group_memberships` (`device_uid`, `device_group_id`, unique
+on the pair, both foreign keys cascading on delete). A migration inserts one
+membership per non-null `group_id` and then drops the column. Tags remain for
+ad-hoc selection but never for access.
 
 ### Additive policy, not a replacement
 
 ```elixir
 policy action_type(:update) do
   authorize_if @devices_update_check                       # unchanged
-  authorize_if expr(group_id in ^actor(:granted_device_group_ids))
+  authorize_if expr(exists(group_memberships,
+    device_group_id in ^actor(:granted_device_group_ids_for, "devices.update")))
 end
 ```
 
 Ash `authorize_if` short-circuits on the first passing check, so a fleet-wide
 operator never pays for the second branch, and no existing user loses access.
-A user with *no* grants gets `[]`, and `group_id in []` is false — devices with
-a `nil` `group_id` are unaffected either way.
+A user with *no* grants gets `[]`, so the `exists()` is false; a device with no
+memberships is unaffected either way. Because it is an `expr()`, it composes as
+a filter for reads and bulk actions.
 
 ### Load grants beside permissions, in the same cache
 
@@ -95,7 +106,7 @@ must be invalidated on deploy (bump the cache key namespace).
 Invalidation must additionally fire when:
 - a grant is created, updated, or deleted,
 - a user's membership in a granted user group changes,
-- a device group is deleted.
+- a device group is created, moved or deleted.
 
 ### Why not `partition_id`
 
@@ -109,31 +120,35 @@ also would not survive a user belonging to two owning teams.
 `DeviceGroup` is a tree (`parent_id`). A grant on a group covers the group and
 every descendant. Descendants are expanded when the actor context loads, so the
 cached value maps each permission key to a flat list of group ids and every
-policy stays `group_id in ^actor(...)`. Moving or deleting a group invalidates
-the contexts of users holding grants on it or its ancestors.
+policy stays one `exists()` over memberships against that list. Creating,
+moving or deleting a group invalidates the contexts of users holding grants on
+it or its ancestors (for a move, under both the old and the new parent), so a
+new child of a granted region is covered on the next request.
 
 ### Grants carry per-key group lists
 
 A grant lists permission keys, and only a fixed set is scopable:
 `devices.update`, `devices.cameras.view`, `devices.cameras.recordings.view`.
-The cached context therefore holds `%{key => [group_id]}` rather than one list,
+The cached context therefore holds `%{key => [device_group_id]}` rather than one list,
 so a grant of camera viewing never authorizes a device update.
 
 ### Group assignment is its own permission
 
 The rule above ("authorization must not read a field the authorized action can
-write") applies to `group_id` too. Assignment moves to a dedicated
-`devices.groups.assign` action and permission, removed from the `:update`
-action's accepted attributes, and is not scopable. A scoped user therefore
-cannot move a device into or out of a group to change its own scope.
-Assignment is offered in the device list, the camera browser and CSV import
-(a `device_group` column naming a group path).
+write") applies to membership too. The existing `Device :assign_to_group`
+action evolves from setting `group_id` into adding and removing memberships
+(bulk-capable); no parallel action is added. It gets its own policy on the
+non-scopable `devices.groups.assign` permission instead of the general
+`:update` policy, and `:update` accepts no membership input. A scoped user
+therefore cannot add or remove memberships to change its own scope.
+Membership changes are offered in the device list, the camera browser and CSV
+import (a `device_groups` column naming one or more group paths).
 
 ### Group management UI
 
 No web-ng page manages device groups today. Settings gains a tree to create,
-rename, move and delete groups (deleting a group with devices requires moving
-them first), next to grant management.
+rename, move and delete groups (deleting a group with members requires
+removing them first), next to grant management.
 
 ## Risks
 

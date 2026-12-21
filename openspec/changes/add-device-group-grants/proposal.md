@@ -14,12 +14,16 @@
 - Add `ServiceRadar.Identity.DeviceGroupGrant`: a join between an existing
   `Identity.UserGroup` and an existing `Inventory.DeviceGroup`, carrying the
   permission keys the grant confers.
+- Replace the single-valued `Device.group_id` with a many-to-many
+  `platform.device_group_memberships` join, so a device can belong to any
+  number of device groups (location, function and team at once). A migration
+  carries every existing `group_id` into a membership.
 - Extend the actor's loaded RBAC context with the device group ids the actor
   holds a grant for, alongside the existing permission `MapSet`, reusing the
   existing two-tier cache and its invalidation hooks.
 - Add a scoped authorization path to `Inventory.Device` policies: an actor may
-  update a device if it holds the global permission **or** the device's
-  `group_id` is one it has been granted.
+  update a device if it holds the global permission **or** any of the
+  device's groups (or an ancestor of one) is one it has been granted.
 - Add admin UI and API for managing grants.
 - A grant on a device group also covers every descendant group, so granting
   a region covers its sites without one grant per site.
@@ -28,22 +32,25 @@
   `add-camera-walls-and-dashboard-catalog` applies it to every camera surface.
   Device inventory reads stay fleet-wide.
 - Add the device group management the grants depend on, which has no UI
-  today: a settings tree (create, rename, move, delete) and assignment from the
-  device list, the camera browser and CSV import, behind a new
-  `devices.groups.assign` permission that a scoped grant cannot confer.
+  today: a settings tree (create, rename, move, delete) and membership
+  add/remove from the device list, the camera browser and CSV import. The
+  existing `Device :assign_to_group` action evolves into membership add/remove
+  behind a new `devices.groups.assign` permission, separate from general
+  update, that a scoped grant cannot confer.
 - **Not breaking**: the global permission check is retained as the first
   `authorize_if`, so every existing operator and admin keeps exactly the access
   they have today. The scoped path only ever *adds* access.
 
 ## Impact
 - Affected specs: new `device-group-grants` (added), `ash-authorization`
-  (modified — device policies gain a resource-scoped branch).
+  (added: device policies gain a resource-scoped branch).
 - Affected systems: core authorization policies, RBAC actor loading and cache,
-  database schema (one new table), web-ng settings UI, admin API, device list
-  and CSV import (group assignment), RBAC catalog (`devices.groups.assign`).
+  database schema (grants and memberships tables; `Device.group_id` migrated
+  into memberships and dropped), web-ng settings UI, admin API, device list and
+  CSV import (membership add/remove), RBAC catalog (`devices.groups.assign`).
 - Implemented as phase 2 of `add-camera-walls-and-dashboard-catalog`, whose
   camera policies consume the camera keys.
-- Depends on nothing new: `Inventory.DeviceGroup` (with `has_many :devices` via
-  `Device.group_id`), `Identity.UserGroup`, and `Identity.UserGroupMembership`
-  all already exist. This change adds only the grant that links them and the
+- Builds on `Inventory.DeviceGroup`, `Identity.UserGroup` and
+  `Identity.UserGroupMembership`, which already exist. This change adds the
+  membership join, the grant that links user groups to device groups, and the
   policy that reads it.

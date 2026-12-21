@@ -1,5 +1,21 @@
 ## ADDED Requirements
 
+### Requirement: Devices Belong To Many Device Groups
+The system SHALL record device group membership in a many-to-many join, so a
+device can belong to any number of device groups, replacing the single-valued
+`Device.group_id`. A migration MUST carry every existing non-null `group_id`
+into a membership before the column is dropped.
+
+#### Scenario: Camera in a location group and a function group
+- **GIVEN** a device in device group "Gate B12"
+- **WHEN** a user holding `devices.groups.assign` adds it to "Entrance cameras"
+- **THEN** the device SHALL belong to both groups
+
+#### Scenario: Existing assignments survive the migration
+- **GIVEN** devices assigned through `group_id` before this change
+- **WHEN** the migration runs
+- **THEN** each device SHALL be a member of exactly the group it was assigned to
+
 ### Requirement: Device Group Grant Resource
 The system SHALL provide a `DeviceGroupGrant` resource linking one
 `Identity.UserGroup` to one `Inventory.DeviceGroup` together with the set of
@@ -13,8 +29,8 @@ A given user group and device group pair MUST be unique.
 - **AND** a user group "Facilities Team" and a device group "Facilities Devices"
 - **WHEN** the admin creates a grant linking them with permission `devices.update`
 - **THEN** the grant SHALL persist
-- **AND** members of "Facilities Team" SHALL be able to update devices whose `group_id`
-  is "Facilities Devices"
+- **AND** members of "Facilities Team" SHALL be able to update devices that are
+  members of "Facilities Devices"
 
 #### Scenario: Grant with an unknown permission key is rejected
 - **GIVEN** an authenticated admin
@@ -34,20 +50,21 @@ A given user group and device group pair MUST be unique.
 
 ### Requirement: Scoped Device Write Authorization
 An actor SHALL be authorized to update a device when it holds the fleet-wide
-permission for that action, **or** when the device's `group_id` matches a device
-group the actor has been granted that same permission on. Devices outside every
+permission for that action, **or** when any device group the device belongs to,
+or an ancestor of one, has been granted to the actor with that same permission. Devices outside every
 granted group MUST remain unwritable by a scoped actor. The scoped path SHALL
 only widen access; no actor authorized before this change may lose access.
 
 #### Scenario: Scoped user updates a device inside its grant
 - **GIVEN** a user in "Facilities Team", holding no fleet-wide `devices.update`
 - **AND** a grant of `devices.update` on device group "Facilities Devices"
-- **WHEN** they update a device assigned to "Facilities Devices"
+- **WHEN** they update a device that is a member of "Facilities Devices", even
+  if it is also a member of an ungranted group
 - **THEN** the update SHALL succeed
 
 #### Scenario: Scoped user cannot update a device outside its grant
 - **GIVEN** the same user and grant
-- **WHEN** they update a device assigned to a different device group, or to no group
+- **WHEN** they update a device that belongs only to other device groups, or to no group
 - **THEN** the request SHALL be rejected as forbidden
 
 #### Scenario: A grant confers only the permissions it lists
@@ -91,14 +108,21 @@ writable devices is visible.
 
 ### Requirement: Grants Cover Descendant Device Groups
 A grant on a device group SHALL apply to that group and every descendant group.
-Moving, re-parenting or deleting a device group MUST invalidate the cached
-authorization context of every user holding a grant on it or on an ancestor.
+Creating, moving, re-parenting or deleting a device group MUST invalidate the
+cached authorization context of every user holding a grant on it or on an
+ancestor, including the ancestors under both the old and the new parent of a
+move.
 
 #### Scenario: Grant on a region covers its sites
 - **GIVEN** a grant of `devices.cameras.view` on device group "Region West"
 - **AND** device group "Site 12" is a child of "Region West"
 - **WHEN** a member of the granted user group opens a camera on a device in "Site 12"
 - **THEN** access SHALL be granted
+
+#### Scenario: New child group under a cached grant
+- **GIVEN** a member whose context with a grant on "Region West" is cached
+- **WHEN** device group "Site 13" is created under "Region West" and a camera's device is added to it
+- **THEN** the member's next request for that camera SHALL be granted
 
 #### Scenario: Group moved out of the granted subtree
 - **GIVEN** "Site 12" is moved under a different region
@@ -108,22 +132,24 @@ authorization context of every user holding a grant on it or on an ancestor.
 ### Requirement: Device Group Management and Assignment
 The system SHALL let users with `settings.rbac.manage` create, rename, move and
 delete device groups in settings, and SHALL let users holding the fleet-wide
-`devices.groups.assign` permission assign devices to a group from the device
-list, the camera browser and CSV import.
-`devices.groups.assign` MUST NOT be scopable, and the device `:update` action
-MUST NOT accept `group_id`, so no scoped grant can change which group a device
-belongs to.
+`devices.groups.assign` permission add devices to and remove them from groups
+from the device list, the camera browser and CSV import, through the existing
+`:assign_to_group` action evolved into membership add/remove.
+`devices.groups.assign` MUST NOT be scopable, `:assign_to_group` MUST be
+authorized by it rather than by the general update policy, and the device
+`:update` action MUST NOT accept membership changes, so no scoped grant can
+change which groups a device belongs to.
 
 #### Scenario: Bulk assignment from the device list
 - **GIVEN** a user holding `devices.groups.assign`
-- **WHEN** they select 40 devices and assign them to "Gate B12"
-- **THEN** all 40 devices SHALL belong to "Gate B12"
+- **WHEN** they select 40 devices and add them to "Gate B12"
+- **THEN** all 40 devices SHALL belong to "Gate B12" in addition to their other groups
 
 #### Scenario: Scoped writer cannot change a device's group
 - **GIVEN** a user whose only write access is a grant of `devices.update` on "Gate B12"
-- **WHEN** they attempt to change a device's group
+- **WHEN** they attempt to add a device to or remove it from a group
 - **THEN** the request SHALL be rejected as forbidden
 
 #### Scenario: Deleting a group that still has devices
-- **WHEN** an admin deletes a device group that still has devices
-- **THEN** the request SHALL be refused until the devices are moved
+- **WHEN** an admin deletes a device group that still has members
+- **THEN** the request SHALL be refused until the members are removed

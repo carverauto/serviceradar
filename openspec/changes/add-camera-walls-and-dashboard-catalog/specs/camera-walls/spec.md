@@ -28,7 +28,7 @@ A camera grid SHALL fetch only the cameras on the page being shown, using SRQL l
 - **AND** paging fetches the next 64 on demand
 
 ### Requirement: The cameras page is a browser plus the user's default wall
-The `/cameras` route SHALL open the user's default camera wall when they have one, and SHALL otherwise show a paged camera browser over every camera the user may view, with search by name, filters by vendor, availability, device group, tags and lifecycle state, sorting, and actions to open a camera, add selected cameras to a wall, tag selected cameras and set selected cameras' device group.
+The `/cameras` route SHALL open the user's default camera wall when they have one, and SHALL otherwise show a paged camera browser over every camera the user may view, with search by name, filters by vendor, availability, device group, tags and lifecycle state, sorting, and actions to open a camera, add selected cameras to a wall, tag selected cameras, and add selected cameras to or remove them from a device group.
 The user SHALL be able to choose any wall they can view as their default.
 
 #### Scenario: First visit
@@ -41,8 +41,8 @@ The user SHALL be able to choose any wall they can view as their default.
 - **THEN** `/cameras` opens that wall from then on
 
 #### Scenario: Bulk organise
-- **WHEN** a user with device group assignment permission selects 40 cameras in the browser and sets their device group to "Gate B12"
-- **THEN** those cameras' devices move to that group
+- **WHEN** a user with device group assignment permission selects 40 cameras in the browser and adds them to device group "Gate B12"
+- **THEN** those cameras' devices become members of that group, keeping their other memberships
 - **AND** walls querying that group show them
 
 ### Requirement: The dashboard camera card shows what the user chose
@@ -59,7 +59,7 @@ The card's totals and per-state counts MUST cover every camera the user is autho
 - **THEN** it reports 250 total and 30 offline
 
 ### Requirement: The server issues a live budget per viewer
-The system SHALL enforce, when a relay viewer session is opened, a per-viewer limit on concurrent live camera sessions and a deployment-wide limit on viewer sessions, both set in camera settings stored in the database, and SHALL refuse an open beyond either limit with a distinguishable `live_budget_exhausted` error.
+The system SHALL enforce, when a relay viewer session is opened, a per-viewer limit on concurrent live camera sessions, set in camera settings stored in the database, and SHALL refuse an open beyond that limit with a distinguishable `live_budget_exhausted` error.
 The host SHALL expose the viewer's current budget to first-party pages and dashboard packages.
 
 #### Scenario: Budget reached
@@ -92,11 +92,16 @@ A poster SHALL show its capture time, and a camera with no available still SHALL
 - **AND** further requests within the rate limit reuse the cached still
 
 ### Requirement: SRQL selects cameras by device attributes
-SRQL `in:cameras` SHALL filter on the owning device's tags, device group (matching the group and its descendants), region and model, and on the camera lifecycle state, in addition to the existing camera fields, and SHALL return results only for cameras the actor may view.
+SRQL `in:cameras` SHALL filter on the owning device's tags, device group (matching a device that is a member of the group or any of its descendants, through any of its memberships), region and model, and on the camera lifecycle state, in addition to the existing camera fields, and SHALL return results only for cameras the actor may view.
 
 #### Scenario: Cameras under an airport
 - **WHEN** a user queries `in:cameras group:ORD`
 - **THEN** cameras on devices in ORD and every group under it are returned
+
+#### Scenario: Camera in several groups
+- **GIVEN** a camera whose device belongs to "Gate B12" (under ORD) and to "Entrance cameras"
+- **WHEN** a user queries `in:cameras group:"Entrance cameras"` or `in:cameras group:ORD`
+- **THEN** the camera is returned by both queries
 
 #### Scenario: Unauthorized cameras are absent
 - **GIVEN** a user who may view only the cameras of group "Gate B12"
@@ -104,7 +109,7 @@ SRQL `in:cameras` SHALL filter on the owning device's tags, device group (matchi
 - **THEN** only Gate B12's cameras are returned
 
 ### Requirement: Camera viewing can be scoped by device group grants
-The system SHALL authorize a user to list, stream and view posters of a camera when they hold fleet-wide `devices.cameras.view` or a device group grant conferring `devices.cameras.view` on the camera device's group or an ancestor of it, and SHALL authorize viewing its recordings the same way with `devices.cameras.recordings.view`.
+The system SHALL authorize a user to list, stream and view posters of a camera when they hold fleet-wide `devices.cameras.view` or a device group grant conferring `devices.cameras.view` on any group the camera's device belongs to or an ancestor of one, and SHALL authorize viewing its recordings the same way with `devices.cameras.recordings.view`.
 Every camera surface (walls, browser, dashboard card, recordings, relay open, posters, SRQL and dashboard package camera APIs) MUST apply the same check on the server.
 
 #### Scenario: Gate security team

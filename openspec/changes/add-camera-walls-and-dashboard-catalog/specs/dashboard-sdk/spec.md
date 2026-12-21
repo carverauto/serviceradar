@@ -2,16 +2,21 @@
 
 ### Requirement: Packages resolve camera sets through the host
 The host camera API SHALL resolve a camera set for a package from an `in:cameras` query, a camera wall id or a dashboard folder id, returning one page at a time with a cursor, and the SDK SHALL expose it as `useCameraSet` with TypeScript types.
-The host MUST return only active cameras the viewer may view, and MUST evaluate the query on the server with the viewer's permissions.
+The host MUST return only cameras the viewer may view, applying the same default lifecycle rule as first-party camera views (retired cameras excluded, missing cameras included with their missing state and not counted as available), and MUST evaluate the query on the server with the viewer's permissions.
 
 #### Scenario: Package lists a terminal's cameras
 - **WHEN** a package resolves the set `in:cameras group:T1` with a page size of 25
-- **THEN** it receives the first 25 authorized, active cameras and a cursor for the next page
+- **THEN** it receives the first 25 authorized, non-retired cameras and a cursor for the next page
 
 #### Scenario: Retired camera excluded
 - **GIVEN** a camera whose device was deleted
 - **WHEN** a package resolves any set containing it
 - **THEN** the camera is not returned
+
+#### Scenario: Missing camera listed with its state
+- **GIVEN** a camera marked missing and inside the grace window
+- **WHEN** a package resolves a set containing it
+- **THEN** the camera is returned with its missing state, as on the first-party wall
 
 ### Requirement: Packages can render a saved camera wall
 The host camera API SHALL render a saved camera wall into an element a package supplies, using the same grid, paging, tours, live budget and posters as first-party pages, and the SDK SHALL expose it as `<CameraWall wallId>`.
