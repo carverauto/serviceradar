@@ -1,15 +1,14 @@
 defmodule ServiceRadarWebNGWeb.Observability.EventDeviceReference do
   @moduledoc """
-  Extracts and resolves the affected inventory device for an observability event.
+  Extracts a device reference for event details without SRQL resource context.
 
-  Device-scoped signals encode the affected device inside their signal/condition
-  key. For example a Proxmox guest bottleneck emits a condition key such as:
+  A reference alone does not establish which device was affected. For example,
+  a Proxmox guest bottleneck can emit this condition key:
 
       proxmox:guest_memory:sr:5bf1b6f6-0e7c-43ac-b883-a13447199d85:qemu:116
 
-  Here the canonical device uid is `sr:5bf1b6f6-0e7c-43ac-b883-a13447199d85`
-  (the `sr:` scheme prefix is part of the uid) and `qemu:116` identifies the
-  guest for display.
+  Here the `sr:<uuid>` identifies the collection target. The `qemu:116` label
+  alone cannot verify the guest's inventory identity or current host.
 
   This module keeps that link actionable:
 
