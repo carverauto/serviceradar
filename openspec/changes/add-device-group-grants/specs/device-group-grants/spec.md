@@ -4,8 +4,9 @@
 The system SHALL provide a `DeviceGroupGrant` resource linking one
 `Identity.UserGroup` to one `Inventory.DeviceGroup` together with the set of
 permission keys the grant confers. Grant permission keys MUST be validated
-against the canonical RBAC permission catalog. A given user group and device
-group pair MUST be unique.
+against the canonical RBAC permission catalog and MUST be scopable: one of
+`devices.update`, `devices.cameras.view` and `devices.cameras.recordings.view`.
+A given user group and device group pair MUST be unique.
 
 #### Scenario: Admin grants a team write access to its devices
 - **GIVEN** an authenticated admin
@@ -20,6 +21,11 @@ group pair MUST be unique.
 - **WHEN** they create a grant carrying the permission key `devices.frobnicate`
 - **THEN** the request SHALL be rejected with a validation error
 - **AND** no grant SHALL be persisted
+
+#### Scenario: Grant with a non-scopable key is rejected
+- **GIVEN** an authenticated admin
+- **WHEN** they create a grant carrying `devices.delete`
+- **THEN** the request SHALL be rejected with a validation error naming the key
 
 #### Scenario: Only admins manage grants
 - **GIVEN** an authenticated operator without `settings.rbac.manage`
@@ -82,3 +88,42 @@ writable devices is visible.
 - **WHEN** the device detail page renders
 - **THEN** edit controls SHALL be visible and disabled
 - **AND** the reason SHALL be indicated to the user
+
+### Requirement: Grants Cover Descendant Device Groups
+A grant on a device group SHALL apply to that group and every descendant group.
+Moving, re-parenting or deleting a device group MUST invalidate the cached
+authorization context of every user holding a grant on it or on an ancestor.
+
+#### Scenario: Grant on a region covers its sites
+- **GIVEN** a grant of `devices.cameras.view` on device group "Region West"
+- **AND** device group "Site 12" is a child of "Region West"
+- **WHEN** a member of the granted user group opens a camera on a device in "Site 12"
+- **THEN** access SHALL be granted
+
+#### Scenario: Group moved out of the granted subtree
+- **GIVEN** "Site 12" is moved under a different region
+- **WHEN** the same member next requests that camera
+- **THEN** access SHALL be refused
+
+### Requirement: Device Group Management and Assignment
+The system SHALL let users with `settings.rbac.manage` create, rename, move and
+delete device groups in settings, and SHALL let users holding the fleet-wide
+`devices.groups.assign` permission assign devices to a group from the device
+list, the camera browser and CSV import.
+`devices.groups.assign` MUST NOT be scopable, and the device `:update` action
+MUST NOT accept `group_id`, so no scoped grant can change which group a device
+belongs to.
+
+#### Scenario: Bulk assignment from the device list
+- **GIVEN** a user holding `devices.groups.assign`
+- **WHEN** they select 40 devices and assign them to "Gate B12"
+- **THEN** all 40 devices SHALL belong to "Gate B12"
+
+#### Scenario: Scoped writer cannot change a device's group
+- **GIVEN** a user whose only write access is a grant of `devices.update` on "Gate B12"
+- **WHEN** they attempt to change a device's group
+- **THEN** the request SHALL be rejected as forbidden
+
+#### Scenario: Deleting a group that still has devices
+- **WHEN** an admin deletes a device group that still has devices
+- **THEN** the request SHALL be refused until the devices are moved

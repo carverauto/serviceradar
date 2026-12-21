@@ -21,6 +21,16 @@
   update a device if it holds the global permission **or** the device's
   `group_id` is one it has been granted.
 - Add admin UI and API for managing grants.
+- A grant on a device group also covers every descendant group, so granting
+  a region covers its sites without one grant per site.
+- Grants may confer `devices.update`, `devices.cameras.view` and
+  `devices.cameras.recordings.view`. Camera viewing is the one scoped read:
+  `add-camera-walls-and-dashboard-catalog` applies it to every camera surface.
+  Device inventory reads stay fleet-wide.
+- Add the device group management the grants depend on, which has no UI
+  today: a settings tree (create, rename, move, delete) and assignment from the
+  device list, the camera browser and CSV import, behind a new
+  `devices.groups.assign` permission that a scoped grant cannot confer.
 - **Not breaking**: the global permission check is retained as the first
   `authorize_if`, so every existing operator and admin keeps exactly the access
   they have today. The scoped path only ever *adds* access.
@@ -29,7 +39,10 @@
 - Affected specs: new `device-group-grants` (added), `ash-authorization`
   (modified — device policies gain a resource-scoped branch).
 - Affected systems: core authorization policies, RBAC actor loading and cache,
-  database schema (one new table), web-ng settings UI, admin API.
+  database schema (one new table), web-ng settings UI, admin API, device list
+  and CSV import (group assignment), RBAC catalog (`devices.groups.assign`).
+- Implemented as phase 2 of `add-camera-walls-and-dashboard-catalog`, whose
+  camera policies consume the camera keys.
 - Depends on nothing new: `Inventory.DeviceGroup` (with `has_many :devices` via
   `Device.group_id`), `Identity.UserGroup`, and `Identity.UserGroupMembership`
   all already exist. This change adds only the grant that links them and the

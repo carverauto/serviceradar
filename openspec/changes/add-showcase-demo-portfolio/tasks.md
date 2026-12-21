@@ -23,11 +23,11 @@ goes through the no-mistakes gate.
 - [x] 2.1 Extract the relay player's signaling, retry and WebCodecs/MSE fallback from `CameraRelayStatusStream.js` into a shared module; keep the LiveView hook on it.
 - [x] 2.2 Add `camera.stream.view` to the dashboard manifest capability allowlist and staged-import review.
 - [x] 2.3 Host `api.camera.open/attach/close/onState` in `DashboardWasmHost.js`, RBAC-checked, per-renderer session cap (default 9), close-all on destroy and on hidden tab.
-- [ ] 2.4 SRQL camera-source entity (sources, owning device, availability, viewable stream profiles) with RBAC filtering, plus any migration it needs.
+- [ ] 2.4 SRQL camera-source entity (sources, owning device, availability, viewable stream profiles) with RBAC filtering, plus any migration it needs. Moved to `add-camera-walls-and-dashboard-catalog` task 2.3.
 - [x] 2.5 CSP: add `blob:` and `mediastream:` to `media-src` only.
 - [x] 2.6 Wire `camera_relay_webrtc_enabled` and ICE/TURN servers into `runtime.exs` and Helm values; enable them for `demo` in `helm/serviceradar/values-demo.yaml` (public STUN, no TURN).
 - [x] 2.7 SDK: `useCameraStream`, `<CameraTile>`, `<CameraGrid>`, TypeScript types, README section; harness mock camera API.
-- [ ] 2.8 `demo/camera-wall` test dashboard; confirm two or more UniFi Protect streams play concurrently in `demo` and sessions close on navigation (check relay session counts after close, not just the UI).
+- [ ] 2.8 `demo/camera-wall` test dashboard; confirm two or more UniFi Protect streams play concurrently in `demo` and sessions close on navigation (check relay session counts after close, not just the UI). Moved to `add-camera-walls-and-dashboard-catalog` task 6.5.
 - [x] 2.9 Tests: host capability and permission rejection, session cap, close-on-destroy; SDK component tests; harness mock.
 - [x] 2.10 Close relay sessions whose edge pull stopped without reporting a close: a periodic reaper closes non-terminal sessions whose lease lapsed past a grace period (or that never got a lease), and dashboards release camera sessions after a hidden-tab grace period instead of holding them.
 

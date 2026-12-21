@@ -34,7 +34,7 @@ The host camera API SHALL expose analysis detections for an open session through
 - **AND** SHALL remove boxes once their frame is no longer displayed
 
 ### Requirement: Camera sessions per dashboard are bounded
-The host SHALL cap the number of concurrent camera sessions a single dashboard renderer may hold (default nine) and SHALL reject further opens with a distinguishable error.
+The host SHALL cap the number of concurrent camera sessions a single dashboard renderer may hold at the viewer's live budget issued by the server (see `add-camera-walls-and-dashboard-catalog`), defaulting to nine when the host issues no budget, and SHALL reject further opens with a distinguishable error.
 
 #### Scenario: Tile limit exceeded
 - **WHEN** a renderer already holding the maximum number of sessions opens another

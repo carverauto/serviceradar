@@ -41,8 +41,11 @@ The pieces needed to change that mostly exist:
   filter, not only as a yes/no check on a loaded record.
 
 **Non-Goals**
-- Scoping *read* access. Devices stay readable fleet-wide under `devices.view`;
-  this change is about writes. Restricting reads is a much larger blast radius
+- Scoping device *read* access. Devices stay readable fleet-wide under
+  `devices.view`. The one scoped read is camera viewing (`devices.cameras.view`,
+  `devices.cameras.recordings.view`), which widens access for users without the
+  fleet-wide camera keys and is applied by
+  `add-camera-walls-and-dashboard-catalog`. Restricting reads is a much larger blast radius
   (every list, every rollup, every SRQL query) and should be its own change.
 - Per-device grants. The unit is the device group; a one-device group is the
   degenerate case.
@@ -100,6 +103,37 @@ Invalidation must additionally fire when:
 one-per-actor (an address-space context), whereas ownership is many-to-many — a
 user can be in two teams, a device group can be granted to several groups. It
 also would not survive a user belonging to two owning teams.
+
+### Grants cover descendant groups
+
+`DeviceGroup` is a tree (`parent_id`). A grant on a group covers the group and
+every descendant. Descendants are expanded when the actor context loads, so the
+cached value maps each permission key to a flat list of group ids and every
+policy stays `group_id in ^actor(...)`. Moving or deleting a group invalidates
+the contexts of users holding grants on it or its ancestors.
+
+### Grants carry per-key group lists
+
+A grant lists permission keys, and only a fixed set is scopable:
+`devices.update`, `devices.cameras.view`, `devices.cameras.recordings.view`.
+The cached context therefore holds `%{key => [group_id]}` rather than one list,
+so a grant of camera viewing never authorizes a device update.
+
+### Group assignment is its own permission
+
+The rule above ("authorization must not read a field the authorized action can
+write") applies to `group_id` too. Assignment moves to a dedicated
+`devices.groups.assign` action and permission, removed from the `:update`
+action's accepted attributes, and is not scopable. A scoped user therefore
+cannot move a device into or out of a group to change its own scope.
+Assignment is offered in the device list, the camera browser and CSV import
+(a `device_group` column naming a group path).
+
+### Group management UI
+
+No web-ng page manages device groups today. Settings gains a tree to create,
+rename, move and delete groups (deleting a group with devices requires moving
+them first), next to grant management.
 
 ## Risks
 

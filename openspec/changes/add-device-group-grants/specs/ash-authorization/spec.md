@@ -6,7 +6,9 @@ only when that check does not authorize, a resource-scoped check against the
 actor's granted device groups. The scoped check MUST be expressible as an Ash
 `expr()` over the device's `group_id` so it composes as a filter and not only as
 a check on an already-loaded record. Read, create, destroy, and bulk actions
-retain their existing fleet-wide-only behavior under this change.
+retain their existing fleet-wide-only behavior under this change. Changing a
+device's `group_id` SHALL be a separate action authorized only by the fleet-wide
+`devices.groups.assign` permission.
 
 #### Scenario: Fleet-wide operator short-circuits the scoped check
 - **GIVEN** an actor holding fleet-wide `devices.update`
@@ -25,10 +27,12 @@ retain their existing fleet-wide-only behavior under this change.
 - **THEN** only devices inside the granted group SHALL be affected
 
 ### Requirement: Actor Authorization Context Loading
-The actor's authorization context SHALL carry the granted device group ids
-alongside the effective permission set, loaded and cached on the same path.
-Cache invalidation SHALL cover grant lifecycle changes and user group membership
-changes in addition to the existing role and profile changes.
+The actor's authorization context SHALL carry, for each scopable permission key,
+the granted device group ids including every descendant group, alongside the
+effective permission set, loaded and cached on the same path.
+Cache invalidation SHALL cover grant lifecycle changes, user group membership
+changes and device group moves or deletions in addition to the existing role and
+profile changes.
 
 #### Scenario: Granted group ids load with permissions
 - **GIVEN** a user who is a member of a user group holding a grant
