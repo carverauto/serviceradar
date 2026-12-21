@@ -10,10 +10,13 @@ helm:
     value: "20261221070000"
     forcestring: true
   - name: image.digests.core
-    value: sha256:11cc72cfa026278189db942dc52cc186779eb660cc7c42d110a2c98ea1d82cd2
+    value: sha256:3b6bf833d22c38aa4f9550a618eb09fe196bcd16e02c020848a5928ca9fceb53
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:6661495a24367ed9cf6a77442fcc5492da94fb30544fac2284770f2c160f6e5d
+    value: sha256:6cc22456180d221fe052b2974fbcdf6e69100744e2cacb99156d3b9cfa9ecc4e
+    forcestring: true
+  - name: image.digests.agent
+    value: sha256:279ac20bcea18700b68262791a3e136f20c8637ac1a5e85e80a0c95dbe15d0ad
     forcestring: true
   - name: core.extraEnv.EXPOSURE_RECOVERY_MODE
     value: isolated
