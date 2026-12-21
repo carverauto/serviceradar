@@ -122,7 +122,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
                ).rows
     after
       send(holder.pid, :release)
-      Task.shutdown(holder, 5_000)
+      Task.await(holder, 5_000)
       await_lock_released()
     end
   end
@@ -605,17 +605,8 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
   end
 
   defp await_lock_held(attempts \\ 60) do
-    [[held]] =
-      Repo.query!(
-        """
-        SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
-          AND granted AND classid::bigint = 74526 AND objid = 0 AND objsubid = 2)
-        """,
-        []
-      ).rows
-
     cond do
-      held ->
+      lock_held?() ->
         :ok
 
       attempts <= 1 ->
@@ -628,17 +619,8 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
   end
 
   defp await_lock_released(attempts \\ 60) do
-    [[held]] =
-      Repo.query!(
-        """
-        SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
-          AND granted AND classid::bigint = 74526 AND objid = 0 AND objsubid = 2)
-        """,
-        []
-      ).rows
-
     cond do
-      not held ->
+      not lock_held?() ->
         :ok
 
       attempts <= 1 ->
@@ -648,5 +630,19 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
         Process.sleep(250)
         await_lock_released(attempts - 1)
     end
+  end
+
+  defp lock_held? do
+    [[held]] =
+      Repo.query!(
+        """
+        SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+          AND granted AND classid::bigint = 74526 AND objid = 0 AND objsubid = 2
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))
+        """,
+        []
+      ).rows
+
+    held
   end
 end
