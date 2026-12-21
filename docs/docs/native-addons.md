@@ -817,3 +817,26 @@ Manual host intervention should be reserved for break-glass recovery when the ag
 control stream is offline or systemd cannot start the service. If manual recovery is
 required, record the active version path before changing it so the control-plane
 assignment can be corrected afterward.
+
+### Set policy across a native add-on
+
+The hosted control plane can use `/v1/addons/:addon_id/update-policy` on the
+cluster-only runtime listener (default port `4001`). Send the account token in
+`X-ServiceRadar-Control-Plane-Authorization: Bearer <token>` for both requests.
+
+- `GET` returns each assignment and profile with its policy and pin status,
+  plus the count of active automatic rollouts in `data.active_auto_rollouts`.
+- `PUT` applies the policy to all existing assignments and profiles for that
+  add-on, including disabled ones. Send `Content-Type: application/json` and
+  exactly one field, as in `{"update_policy":"manual_pin"}`. The response
+  reports how many assignments and profiles changed and how many rollouts
+  were canceled.
+
+`manual_pin` sets `explicit_version_pin` to true and leaves each package
+selection in place. After the pins commit, the control plane cancels active
+automatic rollouts, including paused rollouts and those rolling back. Manual
+rollouts are unaffected. If `PUT` returns `503`, use `GET` to check the pins
+and retry the same request if automatic rollouts remain.
+
+Use `{"update_policy":"track_latest_approved"}` to clear explicit pins and
+resume tracking. The coordinator evaluates eligible sources on its next pass.

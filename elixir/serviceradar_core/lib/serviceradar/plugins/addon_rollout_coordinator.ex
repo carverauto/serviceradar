@@ -1030,7 +1030,8 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
     # rollout.
     transaction_result =
       Repo.transaction(fn ->
-        with :ok <- artifact.lock_candidate(candidate, actor),
+        with :ok <- lock_tracking_source(artifact, source, trigger, actor),
+             :ok <- artifact.lock_candidate(candidate, actor),
              {:ok, rollout, rollout_notifications} <-
                create_rollout_with_notifications(rollout_attrs, actor),
              {:ok, target_notifications} <-
@@ -1052,6 +1053,11 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
         {:error, reason}
     end
   end
+
+  defp lock_tracking_source(artifact, source, :track_latest, actor),
+    do: artifact.lock_tracking_source(source, actor)
+
+  defp lock_tracking_source(_artifact, _source, _trigger, _actor), do: :ok
 
   defp target_specs(candidate, members, agents, overridden, policy, now) do
     # Drop superseded identities before a target row exists. Classifying them
