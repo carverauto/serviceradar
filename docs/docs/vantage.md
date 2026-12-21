@@ -94,7 +94,9 @@ On `/cameras`, choose **Remove camera** on an open tile to remove the
 camera from live views while keeping its device in inventory. Open
 **Removed cameras** (`/cameras/removed`) to see when and why a camera was
 removed or to select **Restore**. Both actions require `devices.delete`.
-If the device is still deleted, restore it first.
+If the device is still deleted, restore it first. The **Still reported by
+vendor** badge means the vendor reported the camera again after removal
+and the camera remains removed.
 
 The **Camera Operations** card counts all cameras you can see across the
 fleet, including **Missing** cameras as offline. It excludes removed cameras.

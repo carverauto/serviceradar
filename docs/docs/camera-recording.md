@@ -231,6 +231,10 @@ can also reduce storage use when the delete credential works.
 
 ### 4. Cameras (`?tab=cameras`)
 
+The **Cameras** and **Policy** selectors label missing cameras **Missing**
+and omit removed cameras. To play retained footage from a removed camera,
+see [Missing and removed cameras](./vantage.md#missing-and-removed-cameras).
+
 The **Cameras** tab inspects per-camera NVR block reservations and cataloged
 copy locations in keyset-paginated pages of 25 rows rendered via LiveView
 streams (listing camera sources and relay-eligible stream profiles additionally
