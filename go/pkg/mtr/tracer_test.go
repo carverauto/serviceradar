@@ -206,6 +206,7 @@ func TestWaitForOutstandingProbes_ReturnsWhenPendingSetClears(t *testing.T) {
 			},
 			probeUpdateCh: make(chan struct{}, 1),
 		}
+		tracer.pendingProbes.Store(1)
 
 		// The context never ends on its own, so a return can only come from the
 		// pending set clearing.
@@ -228,6 +229,7 @@ func TestWaitForOutstandingProbes_ReturnsWhenPendingSetClears(t *testing.T) {
 		tracer.probesMu.Lock()
 		delete(tracer.probes, 1)
 		tracer.probesMu.Unlock()
+		tracer.pendingProbes.Add(-1)
 		tracer.signalProbeStateChanged()
 
 		synctest.Wait()
