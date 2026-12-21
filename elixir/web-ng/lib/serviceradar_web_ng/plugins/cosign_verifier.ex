@@ -48,16 +48,20 @@ defmodule ServiceRadarWebNG.Plugins.CosignVerifier do
   @type artifact :: %{
           required(:ref) => String.t(),
           required(:digest) => String.t(),
-          required(:signature_manifest) => map()
+          required(:signature_manifest) => map(),
+          optional(:cosign_public_key) => String.t() | nil,
+          optional(:cosign_public_key_file) => String.t() | nil,
+          optional(:registry_docker_config_json) => String.t() | nil,
+          optional(:registry_docker_config_file) => String.t() | nil
         }
 
   @typedoc "Stored on the imported package as `transparency_receipt`."
   @type receipt :: %{required(String.t()) => String.t() | integer()}
 
   @spec verify(artifact()) :: {:ok, receipt()} | {:error, term()}
-  def verify(%{ref: ref, digest: digest, signature_manifest: signature_manifest})
+  def verify(%{ref: ref, digest: digest, signature_manifest: signature_manifest} = artifact)
       when is_binary(ref) and is_binary(digest) and is_map(signature_manifest) do
-    config = Application.get_env(:serviceradar_web_ng, :first_party_plugin_import, [])
+    config = effective_config(artifact)
     trust = Application.get_env(:serviceradar_web_ng, :first_party_transparency_log, [])
 
     with {:ok, mode} <- verification_mode(signature_manifest, digest, trust),
@@ -79,6 +83,38 @@ defmodule ServiceRadarWebNG.Plugins.CosignVerifier do
   end
 
   def verify(_artifact), do: {:error, :invalid_cosign_artifact}
+
+  defp effective_config(artifact) do
+    base = Application.get_env(:serviceradar_web_ng, :first_party_plugin_import, [])
+    native = Application.get_env(:serviceradar_web_ng, :native_addon_import, [])
+
+    base
+    |> maybe_put_fallback(:registry_docker_config_json, Keyword.get(native, :registry_docker_config_json))
+    |> maybe_put_fallback(:registry_docker_config_file, Keyword.get(native, :registry_docker_config_file))
+    |> maybe_put_override(:cosign_public_key, Map.get(artifact, :cosign_public_key))
+    |> maybe_put_override(:cosign_public_key_file, Map.get(artifact, :cosign_public_key_file))
+    |> maybe_put_override(:registry_docker_config_json, Map.get(artifact, :registry_docker_config_json))
+    |> maybe_put_override(:registry_docker_config_file, Map.get(artifact, :registry_docker_config_file))
+  end
+
+  defp maybe_put_fallback(config, key, value) do
+    if present_string?(Keyword.get(config, key)) or not present_string?(value) do
+      config
+    else
+      Keyword.put(config, key, value)
+    end
+  end
+
+  defp maybe_put_override(config, key, value) do
+    if present_string?(value) do
+      Keyword.put(config, key, value)
+    else
+      config
+    end
+  end
+
+  defp present_string?(value) when is_binary(value), do: String.trim(value) != ""
+  defp present_string?(_value), do: false
 
   defp verification_mode(signature_manifest, digest, trust) do
     case receipt_log_id(signature_manifest) do

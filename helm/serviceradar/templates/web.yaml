@@ -751,6 +751,34 @@ spec:
           value: {{ default 3600 $webNgNativeAddonImport.syncIntervalSeconds | quote }}
         - name: SERVICERADAR_NATIVE_ADDON_AUTO_APPROVE_IDS
           value: {{ join "," (default (list) $webNgNativeAddonImport.autoApproveAddonIds) | quote }}
+        {{- if $webNgNativeAddonImport.extraSourcesSecret }}
+        - name: SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_JSON
+          valueFrom:
+            secretKeyRef:
+              name: {{ $webNgNativeAddonImport.extraSourcesSecret | quote }}
+              key: {{ default "sources.json" $webNgNativeAddonImport.extraSourcesSecretKey | quote }}
+        {{- else if $webNgNativeAddonImport.extraSources }}
+        - name: SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_JSON
+          value: {{ toJson $webNgNativeAddonImport.extraSources | quote }}
+        {{- end }}
+        {{- if $webNgNativeAddonImport.extraSourcesFile }}
+        - name: SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_FILE
+          value: {{ $webNgNativeAddonImport.extraSourcesFile | quote }}
+        {{- end }}
+        {{- if $webNgNativeAddonImport.registryDockerConfigSecret }}
+        - name: SERVICERADAR_NATIVE_ADDON_REGISTRY_DOCKER_CONFIG_JSON
+          valueFrom:
+            secretKeyRef:
+              name: {{ $webNgNativeAddonImport.registryDockerConfigSecret | quote }}
+              key: {{ default ".dockerconfigjson" $webNgNativeAddonImport.registryDockerConfigSecretKey | quote }}
+        {{- else if $webNgNativeAddonImport.registryDockerConfigJson }}
+        - name: SERVICERADAR_NATIVE_ADDON_REGISTRY_DOCKER_CONFIG_JSON
+          value: {{ $webNgNativeAddonImport.registryDockerConfigJson | quote }}
+        {{- end }}
+        {{- if $webNgNativeAddonImport.registryDockerConfigFile }}
+        - name: SERVICERADAR_NATIVE_ADDON_REGISTRY_DOCKER_CONFIG_FILE
+          value: {{ $webNgNativeAddonImport.registryDockerConfigFile | quote }}
+        {{- end }}
         {{- /* JetStream reservations the chart budget counted (serviceradar.jetstreamBudget)
              for the object stores web-ng creates. */}}
         {{- $webNgJs := (include "serviceradar.jetstreamBudget" . | fromJson).sizes }}

@@ -29,8 +29,10 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   Module.register_attribute(__MODULE__, :sobelow_skip, accumulate: true)
 
   @default_index_asset_name "serviceradar-native-addon-index.json"
+  @default_oci_index_media_type "application/vnd.serviceradar.native-addon.index.v1+json"
   @default_recent_release_limit 10
   @max_bundle_bytes 64 * 1024 * 1024
+  @max_index_bytes 4 * 1024 * 1024
   @max_artifact_bytes 256 * 1024 * 1024
 
   @spec list_recent_addons(map(), pos_integer()) :: {:ok, [map()]} | {:error, term()}
@@ -48,25 +50,98 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   def list_recent_addons_with_summary(attrs \\ %{}, limit \\ @default_recent_release_limit)
 
   def list_recent_addons_with_summary(attrs, limit) when is_map(attrs) do
-    index_name = index_asset_name(attrs)
+    case explicit_source(attrs) do
+      {:ok, source} ->
+        with {:ok, addons} <- list_source_addons(source, limit: limit) do
+          {:ok,
+           %{
+             addons: addons,
+             indexed_releases: if(addons == [], do: 0, else: 1),
+             failed_releases: [],
+             scanned_releases: 1,
+             index_asset_name: source.index_asset_name || index_asset_name(attrs),
+             repo_url: source.locator
+           }}
+        end
 
-    with {:ok, repo} <- import_repo(attrs),
-         {:ok, releases} <- Client.fetch_recent_releases(repo, limit),
-         {:ok, listing} <-
-           Client.collect_release_entries(releases, index_name, &release_addons(repo, &1, attrs)) do
-      {:ok,
-       %{
-         addons: Enum.reject(listing.entries, &RetiredNativeAddons.retired?(&1.addon_id)),
-         indexed_releases: listing.indexed_releases,
-         failed_releases: listing.failed_releases,
-         scanned_releases: length(releases),
-         index_asset_name: index_name,
-         repo_url: repo.repo_url
-       }}
+      :none ->
+        index_name = index_asset_name(attrs)
+
+        with {:ok, repo} <- import_repo(attrs),
+             {:ok, releases} <- Client.fetch_recent_releases(repo, limit),
+             {:ok, listing} <-
+               Client.collect_release_entries(releases, index_name, &release_addons(repo, &1, attrs)) do
+          primary_addons = Enum.reject(listing.entries, &RetiredNativeAddons.retired?(&1.addon_id))
+
+          {extra_addons, extra_indexed, extra_scanned, extra_failed} =
+            if include_extra_sources?(attrs, repo.repo_url) do
+              collect_extra_source_addons(limit)
+            else
+              {[], 0, 0, []}
+            end
+
+          {:ok,
+           %{
+             addons: primary_addons ++ extra_addons,
+             indexed_releases: listing.indexed_releases + extra_indexed,
+             failed_releases: listing.failed_releases ++ extra_failed,
+             scanned_releases: length(releases) + extra_scanned,
+             index_asset_name: index_name,
+             repo_url: repo.repo_url
+           }}
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
   def list_recent_addons_with_summary(_attrs, _limit), do: {:error, :invalid_attributes}
+
+  @doc """
+  Returns the configured additional trusted native add-on catalog sources.
+
+  Sources are configured via `:serviceradar_web_ng, :native_addon_import`
+  (`:extra_sources` or `:extra_sources_file`) and support `:oci`, `:github`,
+  and `:https` index locators with the same Cosign + agent-release trust model.
+  """
+  @spec configured_extra_sources() :: [map()]
+  def configured_extra_sources do
+    config = Application.get_env(:serviceradar_web_ng, :native_addon_import, [])
+    inline = config |> Keyword.get(:extra_sources, []) |> List.wrap()
+    from_file = read_extra_sources_file(Keyword.get(config, :extra_sources_file))
+
+    (inline ++ from_file)
+    |> Enum.with_index(1)
+    |> Enum.reduce([], fn {raw, idx}, acc ->
+      case normalize_source(raw, idx) do
+        {:ok, source} -> [source | acc]
+        {:error, _reason} -> acc
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  @doc """
+  Lists native add-ons from one normalized additional catalog source.
+  """
+  @spec list_source_addons(map(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_source_addons(source, opts \\ []) when is_map(source) do
+    with {:ok, source} <- ensure_normalized_source(source) do
+      limit = Keyword.get(opts, :limit) || source.sync_release_limit || @default_recent_release_limit
+
+      case source.type do
+        :oci ->
+          list_oci_source_addons(source)
+
+        :https ->
+          list_https_source_addons(source)
+
+        :github ->
+          list_github_source_addons(source, limit)
+      end
+    end
+  end
 
   @doc """
   Lists native add-ons from one exact GitHub release.
@@ -207,8 +282,300 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   # --- repo + index -------------------------------------------------------------
 
   defp import_repo(attrs) do
-    repo_url = fetch_value(attrs, [:repo_url, "repo_url"]) || configured_repo_url()
-    Client.parse_repo_url(repo_url)
+    case explicit_source(attrs) do
+      {:ok, source} ->
+        source_repo_context(source)
+
+      :none ->
+        repo_url = fetch_value(attrs, [:repo_url, "repo_url"]) || configured_repo_url()
+        Client.parse_repo_url(repo_url)
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp include_extra_sources?(attrs, primary_repo_url) do
+    case fetch_value(attrs, [:include_extra_sources, "include_extra_sources"]) do
+      false -> false
+      "false" -> false
+      true -> true
+      "true" -> true
+      _ -> primary_repo_url == configured_repo_url()
+    end
+  end
+
+  defp collect_extra_source_addons(limit) do
+    Enum.reduce(configured_extra_sources(), {[], 0, 0, []}, fn source, {addons, indexed, scanned, failed} ->
+      case list_source_addons(source, limit: limit) do
+        {:ok, source_addons} ->
+          {addons ++ source_addons, indexed + 1, scanned + 1, failed}
+
+        {:error, reason} ->
+          failure = %{
+            release_tag: source.name,
+            asset_name: source.index_asset_name || source.locator,
+            reason: {:catalog_source_unavailable, source.name, reason}
+          }
+
+          {addons, indexed, scanned + 1, failed ++ [failure]}
+      end
+    end)
+  end
+
+  defp explicit_source(attrs) do
+    cond do
+      is_map(fetch_value(attrs, [:source, "source"])) ->
+        ensure_normalized_source(fetch_value(attrs, [:source, "source"]))
+
+      source_name = Client.normalize_string(fetch_value(attrs, [:source_name, "source_name"])) ->
+        case Enum.find(configured_extra_sources(), &(&1.name == source_name)) do
+          nil -> {:error, {:unknown_catalog_source, source_name}}
+          source -> {:ok, source}
+        end
+
+      true ->
+        :none
+    end
+  end
+
+  @sobelow_skip ["Traversal.FileModule"]
+  defp read_extra_sources_file(path) when is_binary(path) and path != "" do
+    with {:ok, raw} <- File.read(path),
+         {:ok, list} when is_list(list) <- Jason.decode(raw) do
+      list
+    else
+      _ -> []
+    end
+  end
+
+  defp read_extra_sources_file(_path), do: []
+
+  defp ensure_normalized_source(%{__normalized__: true} = source), do: {:ok, source}
+  defp ensure_normalized_source(raw), do: normalize_source(raw, 1)
+
+  defp normalize_source(raw, idx) when is_list(raw), do: raw |> Map.new() |> normalize_source(idx)
+
+  defp normalize_source(raw, idx) when is_map(raw) do
+    type = normalize_source_type(raw)
+    oci_ref = source_string(raw, [:oci_ref, "oci_ref"])
+    repo_url = source_string(raw, [:repo_url, "repo_url"])
+    index_url = source_string(raw, [:index_url, "index_url"])
+
+    locator =
+      case type do
+        :oci -> oci_ref
+        :github -> repo_url
+        :https -> index_url
+        nil -> nil
+      end
+
+    if type in [:oci, :github, :https] and is_binary(locator) do
+      {:ok,
+       %{
+         __normalized__: true,
+         name: source_string(raw, [:name, "name"]) || "extra-source-#{idx}",
+         type: type,
+         locator: locator,
+         oci_ref: oci_ref,
+         repo_url: repo_url,
+         index_url: index_url,
+         index_asset_name: source_string(raw, [:index_asset_name, "index_asset_name"]),
+         index_media_type:
+           source_string(raw, [:index_media_type, "index_media_type"]) || @default_oci_index_media_type,
+         release_tag: source_string(raw, [:release_tag, "release_tag"]),
+         sync_release_limit: parse_positive_int(fetch_value(raw, [:sync_release_limit, "sync_release_limit"])),
+         oci_registry: source_string(raw, [:oci_registry, "oci_registry"]),
+         cosign_public_key: source_string(raw, [:cosign_public_key, "cosign_public_key"]),
+         cosign_public_key_file: source_string(raw, [:cosign_public_key_file, "cosign_public_key_file"]),
+         registry_docker_config_json: resolve_docker_config_json(raw),
+         registry_docker_config_file: source_string(raw, [:registry_docker_config_file, "registry_docker_config_file"]),
+         token: resolve_source_token(raw)
+       }}
+    else
+      {:error, :invalid_catalog_source}
+    end
+  end
+
+  defp normalize_source(_raw, _idx), do: {:error, :invalid_catalog_source}
+
+  defp normalize_source_type(raw) do
+    case source_string(raw, [:type, "type"]) do
+      "oci" -> :oci
+      "github" -> :github
+      "https" -> :https
+      nil -> infer_source_type(raw)
+      _ -> nil
+    end
+  end
+
+  defp infer_source_type(raw) do
+    cond do
+      source_string(raw, [:oci_ref, "oci_ref"]) -> :oci
+      source_string(raw, [:repo_url, "repo_url"]) -> :github
+      source_string(raw, [:index_url, "index_url"]) -> :https
+      true -> nil
+    end
+  end
+
+  defp source_string(map, keys) do
+    case fetch_value(map, keys) do
+      value when is_atom(value) and not is_nil(value) -> value |> Atom.to_string() |> Client.normalize_string()
+      value -> Client.normalize_string(value)
+    end
+  end
+
+  defp parse_positive_int(value) when is_integer(value) and value > 0, do: value
+
+  defp parse_positive_int(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {int, ""} when int > 0 -> int
+      _ -> nil
+    end
+  end
+
+  defp parse_positive_int(_value), do: nil
+
+  @sobelow_skip ["Traversal.FileModule"]
+  defp resolve_source_token(raw) do
+    cond do
+      token = source_string(raw, [:token, "token", :github_token, "github_token", :bearer_token, "bearer_token"]) ->
+        token
+
+      env_name = source_string(raw, [:token_env, "token_env"]) ->
+        env_name |> System.get_env() |> Client.normalize_string()
+
+      file_path = source_string(raw, [:token_file, "token_file"]) ->
+        case File.read(file_path) do
+          {:ok, content} -> Client.normalize_string(content)
+          {:error, _} -> nil
+        end
+
+      true ->
+        nil
+    end
+  end
+
+  defp resolve_docker_config_json(raw) do
+    cond do
+      payload = source_string(raw, [:registry_docker_config_json, "registry_docker_config_json"]) ->
+        payload
+
+      env_name = source_string(raw, [:registry_docker_config_env, "registry_docker_config_env"]) ->
+        env_name |> System.get_env() |> Client.normalize_string()
+
+      true ->
+        nil
+    end
+  end
+
+  defp source_repo_context(%{type: :github} = source) do
+    with {:ok, repo} <- Client.parse_repo_url(source.repo_url) do
+      {:ok,
+       repo
+       |> Client.with_token(source.token)
+       |> apply_source_trust_opts(source)}
+    end
+  end
+
+  defp source_repo_context(%{type: type} = source) when type in [:oci, :https] do
+    {:ok,
+     %{
+       provider: type,
+       repo_url: source.locator,
+       source: source,
+       token: source.token
+     }
+     |> apply_source_trust_opts(source)}
+  end
+
+  defp apply_source_trust_opts(repo, source) do
+    repo
+    |> Map.put(:source_name, source.name)
+    |> Map.put(:source, source)
+    |> maybe_put_map(:oci_registry, source.oci_registry)
+    |> maybe_put_map(:cosign_public_key, source.cosign_public_key)
+    |> maybe_put_map(:cosign_public_key_file, source.cosign_public_key_file)
+    |> maybe_put_map(:registry_docker_config_json, source.registry_docker_config_json)
+    |> maybe_put_map(:registry_docker_config_file, source.registry_docker_config_file)
+  end
+
+  defp maybe_put_map(map, _key, nil), do: map
+  defp maybe_put_map(map, _key, ""), do: map
+  defp maybe_put_map(map, key, value), do: Map.put(map, key, value)
+
+  defp list_oci_source_addons(source) do
+    with {:ok, repo} <- source_repo_context(source),
+         {:ok, index, release} <- fetch_oci_source_index(repo, source) do
+      {:ok, summarize_index_addons(repo, release, index, source.name)}
+    end
+  end
+
+  defp fetch_oci_source_index(repo, source) do
+    with {:ok, ref} <- Client.parse_oci_ref(source.oci_ref),
+         :ok <- Client.validate_oci_registry(ref.registry, repo),
+         {:ok, manifest, manifest_digest} <- Client.fetch_oci_manifest(repo, ref),
+         {:ok, _receipt} <- Client.verify_cosign_signature(repo, source.oci_ref, manifest_digest),
+         {:ok, layer} <- Client.find_layer(manifest, source.index_media_type),
+         layer_digests = manifest_layer_digests(manifest),
+         {:ok, blob} <- fetch_layer_blob(repo, ref, Map.get(layer, "digest"), layer_digests, @max_index_bytes),
+         {:ok, index} <- Client.decode_index(blob) do
+      tag =
+        Client.normalize_string(Map.get(index, "release_tag")) ||
+          source.release_tag ||
+          ref.reference
+
+      release = %{"tag_name" => tag, "html_url" => nil}
+      {:ok, index, release}
+    end
+  end
+
+  defp list_https_source_addons(source) do
+    with {:ok, repo} <- source_repo_context(source),
+         {:ok, index} <- Client.fetch_https_index(source.index_url, bearer_token: source.token) do
+      tag = Client.normalize_string(Map.get(index, "release_tag")) || source.release_tag || source.name
+      release = %{"tag_name" => tag, "html_url" => source.index_url}
+      {:ok, summarize_index_addons(repo, release, index, source.name)}
+    end
+  end
+
+  defp list_github_source_addons(source, limit) do
+    with {:ok, repo} <- source_repo_context(source) do
+      attrs = maybe_put_map(%{}, :index_asset_name, source.index_asset_name)
+
+      if is_binary(source.release_tag) and source.release_tag != "" do
+        with {:ok, release} <- Client.fetch_release(repo, source.release_tag),
+             {:ok, index} <- fetch_release_index(repo, release, attrs) do
+          {:ok, summarize_index_addons(repo, release, index, source.name)}
+        end
+      else
+        index_name = index_asset_name(attrs)
+
+        with {:ok, releases} <- Client.fetch_recent_releases(repo, limit),
+             {:ok, listing} <-
+               Client.collect_release_entries(releases, index_name, fn release ->
+                 with {:ok, index} <- fetch_release_index(repo, release, attrs) do
+                   {:ok, summarize_index_addons(repo, release, index, source.name)}
+                 end
+               end) do
+          {:ok, listing.entries}
+        end
+      end
+    end
+  end
+
+  defp summarize_index_addons(repo, release, index, source_name) do
+    index
+    |> index_entries()
+    |> Enum.map(fn entry ->
+      case summarize_entry(repo, release, entry) do
+        nil -> nil
+        summarized -> maybe_put_map(summarized, :source_name, source_name)
+      end
+    end)
+    |> Enum.reject(fn addon ->
+      is_nil(addon) or RetiredNativeAddons.retired?(addon.addon_id)
+    end)
   end
 
   defp configured_repo_url do
@@ -295,10 +662,26 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
        ) do
       {:ok, release, entry}
     else
-      with {:ok, release} <- Client.fetch_release(repo, release_tag),
-           {:ok, index} <- fetch_release_index(repo, release, attrs),
-           {:ok, entry} <- find_entry(index, requested_addon_id, requested_version) do
-        {:ok, release, entry}
+      case Map.get(repo, :provider) do
+        :oci ->
+          with {:ok, index, fetched_release} <- fetch_oci_source_index(repo, repo.source),
+               {:ok, found} <- find_entry(index, requested_addon_id, requested_version) do
+            {:ok, fetched_release, found}
+          end
+
+        :https ->
+          with {:ok, index} <- Client.fetch_https_index(repo.source.index_url, bearer_token: repo.token),
+               {:ok, found} <- find_entry(index, requested_addon_id, requested_version) do
+            tag = Client.normalize_string(Map.get(index, "release_tag")) || release_tag
+            {:ok, %{"tag_name" => tag, "html_url" => repo.source.index_url}, found}
+          end
+
+        _ ->
+          with {:ok, release} <- Client.fetch_release(repo, release_tag),
+               {:ok, index} <- fetch_release_index(repo, release, attrs),
+               {:ok, entry} <- find_entry(index, requested_addon_id, requested_version) do
+            {:ok, release, entry}
+          end
       end
     end
   end
@@ -359,7 +742,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
 
   defp fetch_artifact(repo, entry) do
     with {:ok, ref} <- Client.parse_oci_ref(entry_string(entry, "oci_ref")),
-         :ok <- Client.validate_oci_registry(ref.registry),
+         :ok <- Client.validate_oci_registry(ref.registry, repo),
          {:ok, manifest, manifest_digest} <- Client.fetch_oci_manifest(repo, ref),
          :ok <- Client.verify_declared_digest(entry_string(entry, "oci_digest"), manifest_digest),
          {:ok, receipt} <- Client.verify_cosign_signature(repo, entry_string(entry, "oci_ref"), manifest_digest),

@@ -322,12 +322,15 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   @doc false
   @spec import_attrs(map()) :: map()
   def import_attrs(addon) when is_map(addon) do
-    base = %{
-      repo_url: Map.get(addon, :repo_url),
-      release_tag: Map.get(addon, :release_tag),
-      addon_id: Map.get(addon, :addon_id),
-      version: Map.get(addon, :version)
-    }
+    base =
+      %{
+        repo_url: Map.get(addon, :repo_url),
+        release_tag: Map.get(addon, :release_tag),
+        addon_id: Map.get(addon, :addon_id),
+        version: Map.get(addon, :version)
+      }
+      |> maybe_put_attr(:source_name, Map.get(addon, :source_name))
+      |> maybe_put_attr(:source, Map.get(addon, :source))
 
     if cached_release_and_entry_match?(addon) do
       base
@@ -337,6 +340,9 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
       base
     end
   end
+
+  defp maybe_put_attr(map, _key, nil), do: map
+  defp maybe_put_attr(map, key, value), do: Map.put(map, key, value)
 
   defp cached_release_and_entry_match?(addon) do
     release = Map.get(addon, :release)
@@ -817,14 +823,35 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   end
 
   # Discovery is newest-first. An unattended sync treats the first import-ready
-  # release as one authoritative set instead of filling missing add-ons from
-  # historical indexes. Historical releases remain available through the exact
-  # release-tag path above.
-  defp select_release([%{release_tag: release_tag} | _] = addons, _release_tag) do
-    Enum.filter(addons, &(&1.release_tag == release_tag))
-  end
-
+  # release per catalog source as one authoritative set instead of filling
+  # missing add-ons from historical indexes. Historical releases remain
+  # available through the exact release-tag path above.
   defp select_release([], _release_tag), do: []
+
+  defp select_release(addons, _release_tag) do
+    {ordered_sources, grouped} =
+      Enum.reduce(addons, {[], %{}}, fn addon, {order, acc} ->
+        source_key = Map.get(addon, :source_name)
+
+        if Map.has_key?(acc, source_key) do
+          {order, Map.update!(acc, source_key, &[addon | &1])}
+        else
+          {[source_key | order], Map.put(acc, source_key, [addon])}
+        end
+      end)
+
+    ordered_sources
+    |> Enum.reverse()
+    |> Enum.flat_map(fn source_key ->
+      case Enum.reverse(Map.fetch!(grouped, source_key)) do
+        [%{release_tag: release_tag} | _] = source_addons ->
+          Enum.filter(source_addons, &(&1.release_tag == release_tag))
+
+        _ ->
+          []
+      end
+    end)
+  end
 
   defp selected_addon?(_addon, []), do: true
   defp selected_addon?(addon, addon_ids), do: addon.addon_id in addon_ids

@@ -77,9 +77,15 @@ local_oras="$(resolve_executable oras || true)"
 [[ -n "${oras_bin}" && -x "${oras_bin}" ]] || { echo "error: unable to resolve a runnable oras binary" >&2; exit 1; }
 [[ -x "${artifact_signature_tool}" ]] || { echo "error: artifact signature tool is not executable: ${artifact_signature_tool}" >&2; exit 1; }
 
-# SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY is required to sign per-arch artifacts.
-if [[ -z "${SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY:-}" ]]; then
-  echo "error: SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY must be set to sign per-arch artifacts" >&2
+# Either SERVICERADAR_AGENT_RELEASE_TRANSIT_KEY (with VAULT/BAO/OPENBAO addr+token)
+# or SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY is required to sign per-arch artifacts.
+if [[ -n "${SERVICERADAR_AGENT_RELEASE_TRANSIT_KEY:-}" ]]; then
+  if [[ -z "${VAULT_ADDR:-${BAO_ADDR:-${OPENBAO_ADDR:-}}}" || -z "${VAULT_TOKEN:-${BAO_TOKEN:-}}" ]]; then
+    echo "error: VAULT_ADDR/BAO_ADDR/OPENBAO_ADDR and VAULT_TOKEN/BAO_TOKEN must be set with SERVICERADAR_AGENT_RELEASE_TRANSIT_KEY" >&2
+    exit 1
+  fi
+elif [[ -z "${SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY:-}" ]]; then
+  echo "error: SERVICERADAR_AGENT_RELEASE_TRANSIT_KEY or SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY must be set to sign per-arch artifacts" >&2
   exit 1
 fi
 

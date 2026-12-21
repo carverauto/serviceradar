@@ -295,7 +295,11 @@ config :serviceradar_web_ng, :native_addon_import,
   auto_sync_enabled: false,
   sync_release_limit: 10,
   sync_interval_seconds: 3_600,
-  auto_approve_addon_ids: []
+  auto_approve_addon_ids: [],
+  extra_sources: [],
+  extra_sources_file: nil,
+  registry_docker_config_json: nil,
+  registry_docker_config_file: nil
 
 config :serviceradar_web_ng, :object_store_retention,
   enabled?: false,

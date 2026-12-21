@@ -5,6 +5,10 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,5 +153,126 @@ func TestDecodeKeyOrSignatureEncodings(t *testing.T) {
 	}
 	if _, err := decodeKeyOrSignature("not valid!!"); err == nil {
 		t.Fatal("expected error for invalid encoding")
+	}
+}
+
+func startFakeTransitServer(t *testing.T, keyName string, pub ed25519.PublicKey, priv ed25519.PrivateKey) (*httptest.Server, string) {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Vault-Token") != "test-transit-token" {
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/transit/sign/"+keyName:
+			var req struct {
+				Input string `json:"input"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, `{"errors":["bad json"]}`, http.StatusBadRequest)
+				return
+			}
+			raw, err := base64.StdEncoding.DecodeString(req.Input)
+			if err != nil {
+				http.Error(w, `{"errors":["bad base64"]}`, http.StatusBadRequest)
+				return
+			}
+			sig := ed25519.Sign(priv, raw)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]string{
+					"signature": "vault:v1:" + base64.StdEncoding.EncodeToString(sig),
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/transit/keys/"+keyName:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"latest_version": 1,
+					"keys": map[string]any{
+						"1": map[string]any{
+							"public_key": base64.StdEncoding.EncodeToString(pub),
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	caPath := writeFile(t, "transit-ca.crt", caPEM)
+	return srv, caPath
+}
+
+func TestTransitSignAndPublicKeyRoundTrip(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	srv, caPath := startFakeTransitServer(t, "agent-release", pub, priv)
+
+	t.Setenv(privateKeyEnv, "")
+	t.Setenv(publicKeyEnv, "")
+	t.Setenv(transitKeyEnv, "agent-release")
+	t.Setenv("VAULT_ADDR", srv.URL)
+	t.Setenv("VAULT_TOKEN", "test-transit-token")
+	t.Setenv("VAULT_CACERT", caPath)
+
+	var pubOut bytes.Buffer
+	if err := runPublicKey(&pubOut); err != nil {
+		t.Fatalf("transit public-key: %v", err)
+	}
+	if got := strings.TrimSpace(pubOut.String()); got != hex.EncodeToString(pub) {
+		t.Fatalf("transit public-key = %s, want %s", got, hex.EncodeToString(pub))
+	}
+
+	artifact := []byte("transit signed tarball bytes \x00\xff")
+	artifactPath := writeFile(t, "transit.tar.gz", artifact)
+	t.Setenv(publicKeyEnv, hex.EncodeToString(pub))
+
+	var sigOut bytes.Buffer
+	if err := runSign([]string{"--artifact", artifactPath}, &sigOut); err != nil {
+		t.Fatalf("transit sign: %v", err)
+	}
+	sig := strings.TrimSpace(sigOut.String())
+	if err := runVerify([]string{"--artifact", artifactPath, "--signature", sig}); err != nil {
+		t.Fatalf("verify transit signature: %v", err)
+	}
+}
+
+func TestTransitSignRejectsMismatchedPinnedPublicKey(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	otherPub, _, _ := ed25519.GenerateKey(nil)
+	srv, caPath := startFakeTransitServer(t, "agent-release", pub, priv)
+
+	t.Setenv(privateKeyEnv, "")
+	t.Setenv(publicKeyEnv, hex.EncodeToString(otherPub))
+	t.Setenv(transitKeyEnv, "agent-release")
+	t.Setenv("VAULT_ADDR", srv.URL)
+	t.Setenv("VAULT_TOKEN", "test-transit-token")
+	t.Setenv("VAULT_CACERT", caPath)
+
+	artifactPath := writeFile(t, "mismatch.tar.gz", []byte("payload"))
+	if err := runSign([]string{"--artifact", artifactPath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected transit sign to fail when returned signature does not match pinned public key")
+	}
+}
+
+func TestTransitRejectsInvalidKeyNameAndMissingToken(t *testing.T) {
+	t.Setenv(privateKeyEnv, "")
+	t.Setenv(transitKeyEnv, "../escape")
+	t.Setenv("VAULT_ADDR", "https://127.0.0.1:8200")
+	t.Setenv("VAULT_TOKEN", "token")
+	artifactPath := writeFile(t, "bad.tar.gz", []byte("payload"))
+	if err := runSign([]string{"--artifact", artifactPath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected invalid transit key name to fail")
+	}
+
+	t.Setenv(transitKeyEnv, "agent-release")
+	t.Setenv("VAULT_TOKEN", "")
+	t.Setenv("BAO_TOKEN", "")
+	if err := runSign([]string{"--artifact", artifactPath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected missing transit token to fail")
 	}
 }
