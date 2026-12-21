@@ -2,6 +2,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Credentials.PluginAssignmentMaterializer
+  alias ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker
   alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
 
   defmodule FakeReconciler do
@@ -18,6 +19,19 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
          unchanged: 1,
          disabled: 0
        })}
+    end
+  end
+
+  defmodule FleetFixture do
+    @moduledoc false
+
+    def resolve([input], opts), do: {:ok, [Map.put(input, :rows, Keyword.fetch!(opts, :rows))]}
+
+    def list_policy_assignments(_policy_id, _actor, _opts), do: {:ok, []}
+
+    def create_assignment(spec, _actor) do
+      send(self(), {:created, spec})
+      {:ok, spec}
     end
   end
 
@@ -282,6 +296,38 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
     assert opts[:paginated_targets] == true
     assert opts[:chunk_size] == 5_000
     assert opts[:target_agent_uid] == "agent-a"
+  end
+
+  test "scheduled reconciliation delivers one paginated shard per recording subnet" do
+    agents = [
+      %{uid: "agent-a", metadata: %{"recording_subnets" => ["192.0.2.0/24"]}},
+      %{uid: "agent-b", metadata: %{"recording_subnets" => ["198.51.100.0/24"]}}
+    ]
+
+    # Each subnet exceeds the legacy 100-item chunk size.
+    rows =
+      for prefix <- ["192.0.2", "198.51.100"], n <- 1..101 do
+        %{"uid" => "sr:device:#{prefix}:#{n}", "ip" => "#{prefix}.#{n}"}
+      end
+
+    assert %{failed_agents: 0, upserted: 2} =
+             PluginCredentialRuleReconcileWorker.reconcile_agents(agents,
+               integration_catalog: [profile()],
+               rules: [credential_rule(%{scope_type: :partition, scope_value: "site-west"})],
+               plugin_package: %{id: "pkg-example", approved_capabilities: ["get_target_page"]},
+               partition_resolver: partition_resolver(),
+               resolver: FleetFixture,
+               rows: rows,
+               store: FleetFixture
+             )
+
+    for {uid, prefix} <- [{"agent-a", "192.0.2"}, {"agent-b", "198.51.100"}] do
+      assert_receive {:created, %{agent_uid: ^uid, params: params, metadata: metadata}}
+      assert metadata["target_delivery"] == "paginated"
+      [%{"items" => items}] = params["inputs"]
+      expected = for n <- 1..101, do: "#{prefix}.#{n}"
+      assert Enum.sort(Enum.map(items, & &1["ip"])) == Enum.sort(expected)
+    end
   end
 
   test "a partition-scoped rule derives its sharding pool from connected agents in that partition" do
