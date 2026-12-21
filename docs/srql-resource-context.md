@@ -1,10 +1,9 @@
 # Resource context on SRQL rows
 
-Use this projection when the device collecting a signal may differ from the
-affected resource. For example, a host can report pressure on a VM currently
-running on a peer. Use the guest UID for reachability. Keep the reporting
-host and the current host separate. Neither proves where the VM ran when
-the event occurred.
+Use this runbook to check a rollout against the
+[SRQL resource context contract](docs/srql-language-reference.md#resource-context).
+The reference covers query shapes, guest matching, availability, evidence
+windows and coverage.
 
 ## Check compatibility as the caller
 
@@ -17,37 +16,24 @@ the event occurred.
    or MCP `execute_srql` with the same query string. Start with one row.
 
    ```text
-   in:events time:last_1h limit:1 context:resource
-   in:logs time:last_1h limit:1 context:resource
-   in:alerts time:last_1h limit:1 context:resource
+   in:events time:last_1h sort:time:desc limit:1 context:resource
+   in:logs time:last_1h sort:timestamp:desc limit:1 context:resource
+   in:alerts time:last_1h sort:triggered_at:desc limit:1 context:resource
    ```
 
 3. Check each returned row for `resource_context.version == 1`. An empty
    page cannot verify the response shape. On continuation keep the query
    and pass the source cursor separately. The server rechecks access and
-   observes current inventory again. Use ordinary row queries only. Arrow,
-   aggregates, buckets and repeated modifiers are unsupported.
-
-## Interpret the answer
-
-- Compare `source_at` with `checked_at`. The oldest identity observation is
-  `identity_observed_at`. For a resolved `cluster_guest`, the affected
-  `subject.uid`, `collection_target.uid` and `resident_host.uid` can all
-  differ. Runtime and probe availability are independent observations.
-  A running guest can be unreachable. Missing availability is unknown.
-- For `unresolved`, `ambiguous`, `stale` or `incomplete`, preserve the source
-  and surface the reason. Never substitute the collector or look up a VM
-  by number alone. Use the returned identities for links. Keep projection
-  fields separate from raw source exports and rule inputs.
-- `source_links.alerts` identifies alerts originating from this event, even
-  if the alert has no device. Separately, `evidence.transitions`,
-  `evidence.alerts` and `evidence.anomaly_episodes` describe the same current
-  subject after the source through the check, within the last hour. A
-  matching UID alone cannot establish cause or recovery.
-- Read each family's coverage and time bounds before interpreting items.
-  Only a complete empty window supports saying no match was found in that
-  window. Partial or unavailable results leave gaps. Omitted families can
-  reflect access restrictions. Never infer the absence of older open alerts.
+   observes current inventory again. Use the modifier only once.
+4. Compare the detail view and MCP result for the same synthetic event.
+   For a peer-host match, check that the guest, collection target and
+   current host link to their respective device UIDs. For a duplicate VM
+   number across hosts, expect `ambiguous` with `multiple_matches`, no
+   subject and no subject evidence. Confirm the original event is unchanged
+   in both cases.
+5. Check each evidence family's coverage before interpreting an empty list.
+   A matching UID alone cannot establish cause or recovery. Keep projected
+   fields out of raw exports and rule inputs.
 
 ## Rollback
 
@@ -64,7 +50,8 @@ requires no backfill or source data rollback.
 Run `bazel test --config=remote //elixir/web-ng:unit_tests`. The synthetic
 `GuestContextTest` sends the same one-row event query through the detail
 reader and MCP runner. It checks the rendered links, source SQL and
-parameters, and rejects a second guest with the same number in the cluster.
+parameters, and the collision result.
+
 The plain request uses one source read. The peer-host example with event
 and device permissions adds eight scoped SRQL reads per page, including
 availability history and anomaly episodes. The twenty-row repeated-reference test
