@@ -19,10 +19,12 @@
 //	SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY  (sign)            ed25519 private key or 32-byte seed
 //	SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY   (verify)          ed25519 public key
 //
-// Both accept the same hex-or-base64 encodings the agent accepts. The private
-// value may be a full 64-byte ed25519 private key or a 32-byte seed. When
-// OpenBao Transit is configured, signing calls POST /v1/transit/sign/<key> and
-// public-key calls GET /v1/transit/keys/<key> without exporting key material.
+// Local keys accept hex or base64. The private value may be a full 64-byte
+// ed25519 private key or a 32-byte seed. With a Transit key configured, sign
+// uses POST /v1/transit/sign/<key> instead of the local key and checks the
+// signature against the configured public key when present. public-key prefers
+// that explicit public key, then GET /v1/transit/keys/<key>, then derivation
+// from the local private key. Transit errors do not fall back to local signing.
 //
 // Usage:
 //

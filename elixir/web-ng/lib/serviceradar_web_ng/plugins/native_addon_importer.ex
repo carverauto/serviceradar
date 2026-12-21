@@ -1,12 +1,12 @@
 defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   @moduledoc """
-  Imports a first-party native add-on from a trusted GitHub release into a staged
+  Imports a first-party native add-on from a trusted catalog into a staged
   `AddonPackage` (issue 3425, add-native-addon-build-signing §4.1). The web-ng
   counterpart to `FirstPartyImporter`: it owns transport + discovery trust (OCI +
   Cosign) and delegates per-arch artifact trust + persistence to the core
   `ServiceRadar.Plugins.NativeAddonImporter`.
 
-  Flow: resolve the repo + release tag, fetch `serviceradar-native-addon-index.json`,
+  Flow: resolve the source and load its GitHub, OCI, or HTTPS index,
   find the entry, fetch + Cosign-verify the OCI manifest, then — since the index
   entry already carries each per-arch `tarball_digest`/`signature_digest` and the
   `bundle_digest` — assert those are layers of the Cosign-verified manifest and pull

@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNG.Plugins.FirstPartyReleaseClient do
   @moduledoc """
-  Shared transport for importing first-party artifacts from GitHub Releases
-  and the Carver OCI registry. Extracted from `FirstPartyImporter`
+  Shared transport for importing first-party artifacts from GitHub Releases,
+  HTTPS indexes, and trusted OCI registries. Extracted from `FirstPartyImporter`
   (issue 3425) so both the Wasm plugin importer and the native add-on importer
   reuse one HTTP/OCI/cosign client instead of duplicating it.
 

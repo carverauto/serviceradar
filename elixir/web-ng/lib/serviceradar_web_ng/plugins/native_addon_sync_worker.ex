@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   @moduledoc """
-  Periodically imports verified first-party native add-on packages from GitHub Releases.
+  Periodically imports verified first-party native add-on packages from the primary and additional trusted catalogs.
   """
 
   use Oban.Worker,
