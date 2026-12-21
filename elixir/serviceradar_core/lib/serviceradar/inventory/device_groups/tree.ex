@@ -27,6 +27,26 @@ defmodule ServiceRadar.Inventory.DeviceGroups.Tree do
     found
   end
 
+  @doc """
+  Number of member devices for each of `group_ids`, for groups the caller has
+  already read; groups with no members are absent. Returns counts only, never
+  which devices are members.
+  """
+  @spec member_counts([String.t()]) :: %{String.t() => non_neg_integer()}
+  def member_counts([]), do: %{}
+
+  def member_counts(group_ids) when is_list(group_ids) do
+    sql = """
+    SELECT device_group_id, count(*)
+    FROM platform.device_group_memberships
+    WHERE device_group_id = ANY($1::uuid[])
+    GROUP BY device_group_id
+    """
+
+    %{rows: rows} = Repo.query!(sql, [Enum.map(group_ids, &dump/1)])
+    Map.new(rows, fn [id, count] -> {Ecto.UUID.load!(id), count} end)
+  end
+
   @doc "True when any device is a member of the group."
   @spec has_members?(String.t()) :: boolean()
   def has_members?(group_id) when is_binary(group_id) do

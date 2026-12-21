@@ -5,6 +5,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
     * the device list's bulk Groups action adds and removes memberships, and
       only for holders of `devices.groups.assign`, judged on current authority
       rather than the permissions the open page was mounted with;
+    * an all-matching selection belongs to the query it was counted for: a
+      refresh keeps it, a changed query drops it before any bulk action runs;
     * the CSV import's `device_groups` column adds each row's device to the
       groups it names (paths matched case-insensitively);
     * a user whose write access comes from a device group grant sees Edit on
@@ -129,6 +131,42 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
     end
   end
 
+  describe "all-matching selection" do
+    test "survives a refresh of the same query and is dropped when the query changes", %{
+      conn: conn,
+      marker: marker,
+      system: system
+    } do
+      group = group!(system, "#{marker}-site")
+      selected = device!("#{marker}-a")
+      other = device!("#{marker}-b")
+      conn = log_in_user(conn, AshTestHelpers.admin_user_fixture())
+      filtered = devices_path(selected.hostname)
+
+      {:ok, view, _html} = live(conn, filtered)
+      render_click(view, "toggle_select_all_matching")
+      assert render(view) =~ "All 1 matching device(s) selected"
+
+      send(view.pid, :refresh_devices_from_pubsub)
+      assert render(view) =~ "All 1 matching device(s) selected"
+      render_patch(view, filtered)
+      assert render(view) =~ "All 1 matching device(s) selected"
+
+      render_patch(view, devices_path(other.hostname))
+      refute render(view) =~ "matching device(s) selected"
+
+      assert render_click(view, "apply_bulk_groups", %{
+               "groups" => %{"group_id" => group.id, "mode" => "add"}
+             }) =~ "Select at least one device first."
+
+      assert render_click(view, "confirm_bulk_delete") =~ "Select at least one device first."
+
+      assert member_uids(group, system) == []
+      assert {:ok, %{deleted_at: nil}} = Ash.get(Device, other.uid, actor: system)
+      assert {:ok, %{deleted_at: nil}} = Ash.get(Device, selected.uid, actor: system)
+    end
+  end
+
   describe "CSV import device_groups column" do
     test "adds each row's device to its named groups and reports a missing path", %{
       marker: marker,
@@ -231,6 +269,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
       }
     }
   end
+
+  defp devices_path(hostname), do: ~p"/devices?#{%{q: "in:devices hostname:#{hostname}"}}"
 
   defp member_uids(group, system) do
     DeviceGroupMembership

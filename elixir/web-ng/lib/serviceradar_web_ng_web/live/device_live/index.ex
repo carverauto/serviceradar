@@ -24,6 +24,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection
   alias ServiceRadarWebNGWeb.DeviceLive.IndexView
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
@@ -68,6 +69,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
      |> assign(:selected_devices, MapSet.new())
      |> assign(:select_all_matching, false)
      |> assign(:total_matching_count, nil)
+     |> assign(:matching_count_query, nil)
      |> assign(:northbound_device_actions, [])
      |> assign(:northbound_device_actions_loading, connected?(socket))
      |> assign(:show_northbound_action_modal, false)
@@ -85,6 +87,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
      |> assign(:bulk_scope_form, Helpers.bulk_scope_form())
      |> assign(:bulk_target_scope, "selected")
      |> assign(:bulk_target_matching_count, nil)
+     |> assign(:bulk_target_matching_query, nil)
      |> assign(:bulk_stop_on_error, false)
      |> assign(:bulk_delete_stop_on_error, false)
      |> assign(:bulk_delete_error_form, Helpers.bulk_error_form())
@@ -136,14 +139,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
   def handle_params(params, uri, socket) do
     params = maybe_put_new_devices_query(socket.assigns.live_action, params)
 
-    socket =
-      socket
-      |> cancel_device_refresh_timer()
-      |> remember_list_params(params, uri)
-      |> refresh_devices(list_params: params)
-      |> maybe_open_import_from_params(params)
-
-    {:noreply, socket}
+    {:noreply,
+     socket
+     |> cancel_device_refresh_timer()
+     |> remember_list_params(params, uri)
+     |> refresh_devices(list_params: params)
+     |> Selection.forget_stale_all_matching()
+     |> maybe_open_import_from_params(params)}
   end
 
   @impl true

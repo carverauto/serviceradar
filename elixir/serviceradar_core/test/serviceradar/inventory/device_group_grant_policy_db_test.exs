@@ -24,6 +24,7 @@ defmodule ServiceRadar.Inventory.DeviceGroupGrantPolicyDbTest do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceGroup
   alias ServiceRadar.Inventory.DeviceGroupMembership
+  alias ServiceRadar.Inventory.DeviceGroups.Tree
   alias ServiceRadar.TestSupport
 
   require Ash.Query
@@ -211,12 +212,14 @@ defmodule ServiceRadar.Inventory.DeviceGroupGrantPolicyDbTest do
     assert {:ok, groups} =
              DeviceGroup
              |> Ash.Query.for_read(:tree, %{}, actor: manager)
-             |> Ash.Query.load([:member_count, :is_empty])
              |> Ash.read(actor: manager)
 
-    site_a = Enum.find(groups, &(&1.id == ctx.site_a.id))
-    assert site_a.member_count == 2
-    refute site_a.is_empty
+    ids = Enum.map(groups, & &1.id)
+    assert ctx.site_a.id in ids
+
+    counts = Tree.member_counts(ids)
+    assert counts[ctx.site_a.id] == 2
+    assert counts[ctx.site_b.id] == 2
 
     assert {:error, %Forbidden{}} =
              DeviceGroupMembership

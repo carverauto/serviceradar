@@ -227,14 +227,12 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
 
     calculate :has_children, :boolean, expr(exists(children, true))
 
-    calculate :is_empty, :boolean, expr(member_count == 0)
+    calculate :is_empty, :boolean, expr(not exists(memberships, true))
   end
 
   aggregates do
     count :member_count, :memberships do
       description "Number of devices that are members of this group"
-      # credo:disable-for-next-line ServiceRadar.Credo.Check.Warning.AuthorizeFalseUsage
-      authorize? false
     end
   end
 

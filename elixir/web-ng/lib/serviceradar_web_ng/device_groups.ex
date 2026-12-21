@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceGroup
+  alias ServiceRadar.Inventory.DeviceGroups.Tree
   alias ServiceRadarWebNG.RBAC
 
   @path_separator " / "
@@ -74,12 +75,16 @@ defmodule ServiceRadarWebNG.DeviceGroups do
   def list_tree(scope) do
     DeviceGroup
     |> Ash.Query.for_read(:tree, %{}, scope: scope)
-    |> Ash.Query.load(:member_count)
     |> Ash.read(scope: scope)
     |> case do
-      {:ok, groups} -> {:ok, flatten(groups)}
+      {:ok, groups} -> {:ok, groups |> with_member_counts() |> flatten()}
       {:error, _} = error -> error
     end
+  end
+
+  defp with_member_counts(groups) do
+    counts = groups |> Enum.map(& &1.id) |> Tree.member_counts()
+    Enum.map(groups, &Map.put(&1, :member_count, Map.get(counts, &1.id, 0)))
   end
 
   @doc """
@@ -137,12 +142,9 @@ defmodule ServiceRadarWebNG.DeviceGroups do
       path: Enum.join(segments, @path_separator),
       segments: segments,
       depth: depth,
-      member_count: member_count(group)
+      member_count: group.member_count
     }
   end
-
-  defp member_count(%{member_count: count}) when is_integer(count), do: count
-  defp member_count(_group), do: 0
 
   @doc """
   Maps lowercase, normalized group paths to ids, for CSV import. Paths that
