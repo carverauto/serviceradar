@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -781,14 +782,37 @@ func TestHostGetTargetPagePacksLongestPrefixThatFitsExactly(t *testing.T) {
 }
 
 func TestHostGetConfigBoundsFinalPaginatedConfigToWasmPayloadLimit(t *testing.T) {
-	assignment := newExternalTargetPagesAssignment(t, "assign-config-bound", syntheticCameraTargetItems(3))
-	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 8)
-	exec := newPluginExecution(nil, assignment)
+	const limit = 2 * 1024 * 1024
+	params, host := externalTargetPagesConfig(t, syntheticCameraTargetItems(3))
+	var config map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(params, &config))
+	config["pad"] = json.RawMessage(`""`)
+	base, err := json.Marshal(config)
+	require.NoError(t, err)
+	config["pad"] = json.RawMessage(`"` + strings.Repeat("x", limit-len(base)) + `"`)
+	params, err = json.Marshal(config)
+	require.NoError(t, err)
 
-	// The compact config fits; a later merge (such as scheduled run overrides)
-	// that grows it past 2 MiB must not reach the guest, whatever its buffer.
-	require.Positive(t, exec.hostGetConfig(t.Context(), mod, 0, 64*1024))
+	now := overrideTestNow()
+	assignment := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId:     "assign-config-bound",
+		PluginId:         "axis-camera",
+		Capabilities:     []string{"get_config", pluginCapabilityGetTargetPage},
+		ParamsJson:       params,
+		HostParamsJson:   host,
+		RunOverridesJson: overrideConfigJSON(t, overrideAt("active", now, now.Add(time.Minute))),
+	}, logger.NewTestLogger())
+	require.NoError(t, assignment.targetPagesErr)
 
-	exec.configJSON = append([]byte(`{"pad":"`), append(bytes.Repeat([]byte("x"), pluginMaxPayloadBytes), '"', '}')...)
-	assert.Equal(t, pluginErrTooLarge, exec.hostGetConfig(t.Context(), mod, 0, 4*pluginMaxPayloadBytes))
+	// Leave a spare Wasm memory page so the merged config fits the guest buffer.
+	harness, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 33)
+	exec := newPluginExecution(harness.manager, assignment)
+	size := mod.Memory().Size()
+	require.Equal(t, int32(limit), exec.hostGetConfig(t.Context(), mod, 0, size))
+
+	harness.manager.runOverrides.applyConfig([]*pluginAssignment{assignment}, now)
+	exec.applyRunOverrides(now)
+	require.Greater(t, len(exec.configJSON), limit)
+	require.Less(t, len(exec.configJSON), int(size))
+	assert.Equal(t, pluginErrTooLarge, exec.hostGetConfig(t.Context(), mod, 0, size))
 }
