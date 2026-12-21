@@ -852,7 +852,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
                 :if={sensitive_requested_capabilities(@package) != []}
                 class="mt-2 text-xs text-warning"
               >
-                Sensitive capabilities (network egress or streaming inventory emission) are
+                Sensitive capabilities (network egress or streaming inventory emission) and assigned target access are
                 highlighted. They are only granted if
                 they appear in the approved capabilities below — leave the field blank to accept all
                 requested capabilities, or list every capability the plugin needs.
@@ -2160,7 +2160,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
 
   defp capability_title(capability) do
     if sensitive_capability?(capability),
-      do: "Sensitive: grants network egress. Must be explicitly approved."
+      do: "Sensitive capability. Must be explicitly approved."
   end
 
   defp sensitive_capability?(capability) when is_binary(capability) do
