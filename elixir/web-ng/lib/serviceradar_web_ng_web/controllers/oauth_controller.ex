@@ -371,9 +371,7 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
   defp issue_docs_search_client_token(conn, client, params, actor) do
     scope = OAuthClient.docs_search_scope()
 
-    if params["scope"] not in [nil, "", scope] do
-      error_response(conn, 400, "invalid_scope", "Requested scope is not permitted for this client")
-    else
+    if params["scope"] in [nil, "", scope] do
       OAuthClient.record_use(client, %{last_used_ip: get_client_ip(conn)}, actor: actor)
 
       case Guardian.create_docs_search_token(client, ttl: {@default_ttl_seconds, :second}) do
@@ -389,6 +387,8 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
           Logger.error("Failed to create docs search token: #{inspect(reason)}")
           error_response(conn, 500, "server_error", "Failed to generate access token")
       end
+    else
+      error_response(conn, 400, "invalid_scope", "Requested scope is not permitted for this client")
     end
   end
 
