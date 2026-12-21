@@ -74,6 +74,9 @@ TLS (mTLS), keeping camera VLANs isolated from the control plane:
   (with automatic WebSocket fallback when traversing restrictive NATs; see
   [WebRTC TURN Relay](./webrtc-turn-relay.md)) and scrub recorded history on
   the unified timeline at `/cameras/:camera_source_id/recordings`.
+  For H.264 over RTSP, new viewers and recording blocks can start at the next
+  IDR keyframe even when the camera sends its decoder settings only during
+  session setup.
 - **Network Correlation:** Every camera source links to its underlying
   ServiceRadar inventory device so PoE switch port health, link flaps, and
   recording gaps appear in one operational view.
