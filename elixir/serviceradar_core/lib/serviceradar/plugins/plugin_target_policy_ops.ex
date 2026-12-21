@@ -4,6 +4,7 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Plugins.PluginInputs
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.PluginTargetPolicy
@@ -130,22 +131,40 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
           package
         )
 
-      chunk_size =
-        cond do
-          is_integer(Keyword.get(opts, :chunk_size)) and Keyword.get(opts, :chunk_size) > 0 ->
-            Keyword.get(opts, :chunk_size)
-
-          paginated_targets? ->
-            PluginInputs.paginated_default_chunk_size()
-
-          true ->
-            policy.chunk_size
+      explicit_chunk_size =
+        case Keyword.get(opts, :chunk_size) do
+          size when is_integer(size) and size > 0 -> size
+          _ -> nil
         end
 
       {:ok,
        opts
        |> Keyword.put(:paginated_targets, paginated_targets?)
-       |> Keyword.put(:chunk_size, chunk_size)}
+       |> Keyword.put(:chunk_size, explicit_chunk_size || policy.chunk_size)
+       |> Keyword.put(
+         :paginated_chunk_size,
+         explicit_chunk_size || PluginInputs.paginated_default_chunk_size()
+       )
+       |> Keyword.put_new(:paginated_agent?, &agent_supports_paginated_targets(&1, actor))}
+    end
+  end
+
+  @doc """
+  Whether an agent's runtime advertises `get_target_page`, so it can receive
+  paginated target delivery rather than legacy inline chunks.
+  """
+  @spec agent_supports_paginated_targets(String.t(), term()) ::
+          {:ok, boolean()} | {:error, term()}
+  def agent_supports_paginated_targets(agent_uid, actor) do
+    case Agent.get_by_uid(agent_uid, actor: actor, not_found_error?: false) do
+      {:ok, %Agent{capabilities: capabilities}} ->
+        {:ok, PluginInputs.paginated_targets_capability() in (capabilities || [])}
+
+      {:ok, nil} ->
+        {:ok, false}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

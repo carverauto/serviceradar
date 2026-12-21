@@ -213,6 +213,9 @@ func (e *pluginExecution) hostGetConfig(_ context.Context, mod api.Module, ptr, 
 	if len(payload) > int(size) {
 		return pluginErrTooLarge
 	}
+	if e.hasCapability(pluginCapabilityGetTargetPage) && len(payload) > pluginMaxPayloadBytes {
+		return pluginErrTooLarge
+	}
 
 	if !writeMemory(mod, ptr, payload) {
 		return pluginErrInvalid

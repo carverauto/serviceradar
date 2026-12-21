@@ -545,10 +545,15 @@ the policy's inline chunk size. Credential rules can override that default
 with `chunk_size` in rule metadata. The planner limits each input to
 10,000 targets and each assignment payload to 16 MB. It reserves 256 bytes
 of the 2 MiB page for response metadata when checking an individual target.
+Paginated delivery is planned per agent: an agent that does not advertise
+`get_target_page` keeps the legacy inline chunks, and a paginated assignment
+that reaches such an agent is skipped rather than delivered.
 
 The agent keeps the target list outside Wasm memory in the host-only
 `serviceradar.plugin_target_pages.v1` envelope (`host_params_json`).
-The control plane limits the compact configuration to 2 MiB. In `get_config`,
+The control plane limits the compact configuration to 2 MiB, and the agent
+refuses `get_config` for a plugin granted `get_target_page` when the final
+configuration, including merged run overrides, exceeds 2 MiB. In `get_config`,
 `delivery: "paginated"` and `item_count` describe each input. Its empty
 `items` array does not mean the feed is empty.
 

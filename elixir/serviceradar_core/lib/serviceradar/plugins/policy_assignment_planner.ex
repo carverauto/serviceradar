@@ -100,50 +100,88 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
 
   defp paginated_targets?(opts), do: Keyword.get(opts, :paginated_targets, false) == true
 
+  # Paginated delivery needs the receiving agent's runtime to serve
+  # `get_target_page`. `:paginated_agent?` reports that per agent; an agent
+  # without it keeps legacy inline chunks even when the package opted in.
+  defp agent_paginated_targets?(agent_id, opts) do
+    checker = Keyword.get(opts, :paginated_agent?)
+
+    cond do
+      not paginated_targets?(opts) -> {:ok, false}
+      is_function(checker, 1) -> checker.(agent_id)
+      true -> {:ok, true}
+    end
+  end
+
   defp build_assignments(policy, grouped, opts) do
     generated_at = Keyword.get(opts, :generated_at, DateTime.to_iso8601(DateTime.utc_now()))
-    paginated_targets? = paginated_targets?(opts)
-
-    default_chunk_size =
-      if paginated_targets?, do: PluginInputs.paginated_default_chunk_size(), else: 100
-
-    chunk_size = Keyword.get(opts, :chunk_size) || default_chunk_size
     hard_limit_bytes = Keyword.get(opts, :hard_limit_bytes)
     single_assignment? = Keyword.get(opts, :single_assignment, false)
 
     grouped.by_agent
     |> Enum.sort_by(fn {agent_id, _} -> agent_id end)
     |> Enum.reduce_while({:ok, []}, fn {agent_id, inputs_for_agent}, {:ok, acc} ->
-      base_payload = %{
-        "policy_id" => policy.policy_id,
-        "policy_version" => policy.policy_version,
-        "agent_id" => agent_id,
-        "generated_at" => generated_at,
-        "template" => policy.params_template
-      }
+      case agent_paginated_targets?(agent_id, opts) do
+        {:ok, paginated_targets?} ->
+          chunk_size =
+            if paginated_targets?,
+              do:
+                Keyword.get(opts, :paginated_chunk_size) ||
+                  PluginInputs.paginated_default_chunk_size(),
+              else: Keyword.get(opts, :chunk_size) || 100
 
-      builder_opts =
-        maybe_put(
-          [
-            chunk_size: chunk_size,
-            single_chunk: single_assignment?,
-            paginated_targets: paginated_targets?
-          ],
-          :hard_limit_bytes,
-          hard_limit_bytes
-        )
+          builder_opts =
+            maybe_put(
+              [
+                chunk_size: chunk_size,
+                single_chunk: single_assignment?,
+                paginated_targets: paginated_targets?
+              ],
+              :hard_limit_bytes,
+              hard_limit_bytes
+            )
 
-      case PluginInputPayloadBuilder.build_payloads(base_payload, inputs_for_agent, builder_opts) do
-        {:ok, payloads} ->
-          assignment_specs =
-            Enum.map(payloads, &assignment_spec(policy, agent_id, &1))
+          build_agent_assignments(
+            policy,
+            agent_id,
+            inputs_for_agent,
+            generated_at,
+            builder_opts,
+            acc
+          )
 
-          {:cont, {:ok, acc ++ assignment_specs}}
-
-        {:error, errors} ->
-          {:halt, {:error, errors}}
+        {:error, reason} ->
+          {:halt, {:error, reason}}
       end
     end)
+  end
+
+  defp build_agent_assignments(
+         policy,
+         agent_id,
+         inputs_for_agent,
+         generated_at,
+         builder_opts,
+         acc
+       ) do
+    base_payload = %{
+      "policy_id" => policy.policy_id,
+      "policy_version" => policy.policy_version,
+      "agent_id" => agent_id,
+      "generated_at" => generated_at,
+      "template" => policy.params_template
+    }
+
+    case PluginInputPayloadBuilder.build_payloads(base_payload, inputs_for_agent, builder_opts) do
+      {:ok, payloads} ->
+        assignment_specs =
+          Enum.map(payloads, &assignment_spec(policy, agent_id, &1))
+
+        {:cont, {:ok, acc ++ assignment_specs}}
+
+      {:error, errors} ->
+        {:halt, {:error, errors}}
+    end
   end
 
   defp normalize_policy(policy) do

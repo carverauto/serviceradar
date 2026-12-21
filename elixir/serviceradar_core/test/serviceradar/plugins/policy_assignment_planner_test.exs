@@ -697,6 +697,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
       planner: CapturingPlanner,
       store: MemoryStore,
       partition_resolver: fn _agent_uid -> {:ok, "site-west"} end,
+      paginated_agent?: fn "agent-site-1" -> {:ok, true} end,
       resolved_inputs: resolved_inputs,
       generated_at: "2026-12-21T16:00:00Z",
       test_pid: self()
@@ -717,7 +718,30 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
 
     assert_receive {:planned, _policy, paginated_opts}
     assert paginated_opts[:paginated_targets] == true
-    assert paginated_opts[:chunk_size] == PluginInputs.paginated_default_chunk_size()
+    assert paginated_opts[:paginated_chunk_size] == PluginInputs.paginated_default_chunk_size()
+
+    # An agent whose runtime does not advertise get_target_page keeps the
+    # legacy 100-target inline chunks for an opted-in package: 600 -> 6.
+    assert {:ok, %{desired_assignments: 6}} =
+             PluginTargetPolicyOps.reconcile_policy(
+               policy,
+               base_opts
+               |> Keyword.put(:plugin_package, paginated_pkg)
+               |> Keyword.put(:paginated_agent?, fn "agent-site-1" -> {:ok, false} end)
+             )
+
+    assert_receive {:planned, _policy, _older_agent_opts}
+
+    # An unreadable agent capability fails planning instead of guessing.
+    assert {:error, _reason} =
+             PluginTargetPolicyOps.reconcile_policy(
+               policy,
+               base_opts
+               |> Keyword.put(:plugin_package, paginated_pkg)
+               |> Keyword.put(:paginated_agent?, fn _uid -> {:error, :agent_read_failed} end)
+             )
+
+    assert_receive {:planned, _policy, _failed_opts}
 
     # Legacy package without get_target_page preserves legacy chunk_size (100) -> 6 assignments.
     legacy_pkg = %{

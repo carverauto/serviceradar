@@ -295,7 +295,8 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
 
     assert_receive {:reconcile, _policy, _input_defs, opts}
     assert opts[:paginated_targets] == true
-    assert opts[:chunk_size] == 5_000
+    assert opts[:paginated_chunk_size] == 5_000
+    assert opts[:chunk_size] == 100
     assert opts[:target_agent_uid] == "agent-a"
   end
 
@@ -321,6 +322,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
                  manifest: %{"capabilities" => ["get_target_page"]}
                },
                partition_resolver: partition_resolver(),
+               paginated_agent?: fn _uid -> {:ok, true} end,
                resolver: FleetFixture,
                rows: rows,
                store: FleetFixture

@@ -27,6 +27,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   alias ServiceRadar.Plugins.LatestApprovedPluginPackage
   alias ServiceRadar.Plugins.PluginInputs
   alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadar.Plugins.PluginTargetPolicyOps
   alias ServiceRadar.Plugins.PolicyAssignmentReconciler
   alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.Plugins.ValueUtils
@@ -510,13 +511,18 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
            agent_sharding_opts(profile, rule, agent_id, purpose, single_assignment?, actor, opts) do
       paginated_targets? = package_supports_paginated_targets?(package)
 
-      default_chunk_size =
-        if paginated_targets?, do: PluginInputs.paginated_default_chunk_size(), else: 100
-
       reconcile_opts =
         opts
         |> Keyword.put(:actor, actor)
-        |> Keyword.put(:chunk_size, metadata_int(rule, "chunk_size", default_chunk_size))
+        |> Keyword.put(:chunk_size, metadata_int(rule, "chunk_size", 100))
+        |> Keyword.put(
+          :paginated_chunk_size,
+          metadata_int(rule, "chunk_size", PluginInputs.paginated_default_chunk_size())
+        )
+        |> Keyword.put_new(
+          :paginated_agent?,
+          &PluginTargetPolicyOps.agent_supports_paginated_targets(&1, actor)
+        )
         |> Keyword.put(:single_assignment, single_assignment?)
         |> Keyword.put(:paginated_targets, paginated_targets?)
         |> Keyword.drop([:target_agent_uid, :eligible_agents, :restrict_agent_uid])
@@ -603,21 +609,25 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   end
 
   # A scheduled pass supplies `:candidate_selection_cache` so each candidate's
-  # winning rules are resolved once per provider and purpose for the whole
-  # pass; recovery resolves them independently.
+  # live session partition, and its winning rules per provider and purpose,
+  # are resolved once for the whole pass; recovery resolves them independently.
   defp candidate_selected_rule_ids(profile, purpose, scope, actor, opts) do
+    cached(opts, {CredentialIntegration.provider(profile), purpose, scope}, fn ->
+      resolve_candidate_selected_rule_ids(profile, purpose, scope, actor, opts)
+    end)
+  end
+
+  defp cached(opts, key, resolve) do
     cache = Keyword.get(opts, :candidate_selection_cache)
-    key = {CredentialIntegration.provider(profile), purpose, scope}
 
     case cache && :ets.lookup(cache, key) do
-      [{^key, selected_rule_ids}] ->
-        {:ok, selected_rule_ids}
+      [{^key, value}] ->
+        {:ok, value}
 
       _miss ->
-        with {:ok, selected_rule_ids} <-
-               resolve_candidate_selected_rule_ids(profile, purpose, scope, actor, opts) do
-          if cache, do: :ets.insert(cache, {key, selected_rule_ids})
-          {:ok, selected_rule_ids}
+        with {:ok, value} <- resolve.() do
+          if cache, do: :ets.insert(cache, {key, value})
+          {:ok, value}
         end
     end
   end
@@ -675,10 +685,12 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   defp candidate_gateway_id(_), do: nil
 
   defp candidate_partition_id(uid, opts) do
-    case Keyword.get(opts, :partition_resolver) do
-      resolver when is_function(resolver, 1) -> normalize_resolved_partition(resolver.(uid))
-      _ -> control_session_partition(uid)
-    end
+    cached(opts, {:session_partition, uid}, fn ->
+      case Keyword.get(opts, :partition_resolver) do
+        resolver when is_function(resolver, 1) -> normalize_resolved_partition(resolver.(uid))
+        _ -> control_session_partition(uid)
+      end
+    end)
   end
 
   # Only live control-session evidence selects a partition, as in

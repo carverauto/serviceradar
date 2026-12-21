@@ -779,3 +779,16 @@ func TestHostGetTargetPagePacksLongestPrefixThatFitsExactly(t *testing.T) {
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, "1", page.NextCursor)
 }
+
+func TestHostGetConfigBoundsFinalPaginatedConfigToWasmPayloadLimit(t *testing.T) {
+	assignment := newExternalTargetPagesAssignment(t, "assign-config-bound", syntheticCameraTargetItems(3))
+	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 8)
+	exec := newPluginExecution(nil, assignment)
+
+	// The compact config fits; a later merge (such as scheduled run overrides)
+	// that grows it past 2 MiB must not reach the guest, whatever its buffer.
+	require.Positive(t, exec.hostGetConfig(t.Context(), mod, 0, 64*1024))
+
+	exec.configJSON = append([]byte(`{"pad":"`), append(bytes.Repeat([]byte("x"), pluginMaxPayloadBytes), '"', '}')...)
+	assert.Equal(t, pluginErrTooLarge, exec.hostGetConfig(t.Context(), mod, 0, 4*pluginMaxPayloadBytes))
+}
