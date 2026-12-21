@@ -627,7 +627,8 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyReleaseClient do
   end
 
   defp registry_basic_auth(registry, repo) do
-    Application.get_env(:serviceradar_web_ng, :first_party_plugin_import, [])
+    :serviceradar_web_ng
+    |> Application.get_env(:first_party_plugin_import, [])
     |> with_source_registry_config(repo)
     |> registry_docker_config_payload()
     |> decode_docker_auth(registry)
@@ -865,8 +866,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyReleaseClient do
     end
   end
 
-  defp fetch_https_index_body(_url, _origin_host, _token, _max_bytes, remaining_redirects)
-       when remaining_redirects < 0 do
+  defp fetch_https_index_body(_url, _origin_host, _token, _max_bytes, remaining_redirects) when remaining_redirects < 0 do
     {:error, "Catalog index download exceeded redirect limit"}
   end
 
@@ -905,7 +905,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyReleaseClient do
   end
 
   def validate_provider_asset_url(repo, url) do
-    allowed_hosts = [allowed_oci_registry(repo), @oci_registry | @github_asset_hosts] |> Enum.uniq()
+    allowed_hosts = Enum.uniq([allowed_oci_registry(repo), @oci_registry | @github_asset_hosts])
 
     with :ok <- durable_registry_source(url),
          {:ok, uri} <- validate_url(url),

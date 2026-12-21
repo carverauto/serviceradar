@@ -78,8 +78,7 @@ defmodule ServiceRadarWebNG.Plugins.ImportFailureMessages do
 
   def reason_to_text({:artifact_http_error, status}), do: "plugin artifact download returned HTTP #{status}"
 
-  def reason_to_text({:catalog_index_http_error, status}),
-    do: "catalog index endpoint returned HTTP #{status}"
+  def reason_to_text({:catalog_index_http_error, status}), do: "catalog index endpoint returned HTTP #{status}"
 
   # One release's catalog index could not be read. Names the release and the
   # asset only: the asset's download URL may be pre-signed, and its query is a

@@ -323,13 +323,16 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   @spec import_attrs(map()) :: map()
   def import_attrs(addon) when is_map(addon) do
     base =
-      %{
-        repo_url: Map.get(addon, :repo_url),
-        release_tag: Map.get(addon, :release_tag),
-        addon_id: Map.get(addon, :addon_id),
-        version: Map.get(addon, :version)
-      }
-      |> maybe_put_attr(:source_name, Map.get(addon, :source_name))
+      maybe_put_attr(
+        %{
+          repo_url: Map.get(addon, :repo_url),
+          release_tag: Map.get(addon, :release_tag),
+          addon_id: Map.get(addon, :addon_id),
+          version: Map.get(addon, :version)
+        },
+        :source_name,
+        Map.get(addon, :source_name)
+      )
 
     if cached_release_and_entry_match?(addon) do
       base

@@ -376,15 +376,13 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   end
 
   defp explicit_source(attrs) do
-    cond do
-      source_name = Client.normalize_string(fetch_value(attrs, [:source_name, "source_name"])) ->
-        case Enum.find(configured_extra_sources(), &(&1.name == source_name)) do
-          nil -> {:error, {:unknown_catalog_source, source_name}}
-          source -> {:ok, source}
-        end
-
-      true ->
-        :none
+    if source_name = Client.normalize_string(fetch_value(attrs, [:source_name, "source_name"])) do
+      case Enum.find(configured_extra_sources(), &(&1.name == source_name)) do
+        nil -> {:error, {:unknown_catalog_source, source_name}}
+        source -> {:ok, source}
+      end
+    else
+      :none
     end
   end
 
@@ -500,13 +498,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
 
   defp source_repo_context(%{type: type} = source) when type in [:oci, :https] do
     {:ok,
-     %{
-       provider: type,
-       repo_url: source.locator,
-       source: source,
-       token: source.token
-     }
-     |> apply_source_trust_opts(source)}
+     apply_source_trust_opts(%{provider: type, repo_url: source.locator, source: source, token: source.token}, source)}
   end
 
   defp apply_source_trust_opts(repo, source) do
@@ -968,8 +960,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
     NativeAddonArtifactMirror.mirror_fun(addon_id, version, opts)
   end
 
-  defp addon_id(manifest, entry),
-    do: Client.normalize_string(Map.get(manifest, "id")) || entry_string(entry, "addon_id")
+  defp addon_id(manifest, entry), do: Client.normalize_string(Map.get(manifest, "id")) || entry_string(entry, "addon_id")
 
   defp version(manifest, entry),
     do: Client.normalize_string(Map.get(manifest, "version")) || entry_string(entry, "version")

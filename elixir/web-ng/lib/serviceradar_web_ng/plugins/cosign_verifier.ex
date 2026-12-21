@@ -33,11 +33,12 @@ defmodule ServiceRadarWebNG.Plugins.CosignVerifier do
   a reviewed web-ng release; there is no runtime override.
   """
 
+  alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
+
   @cosign_timeout "60s"
   @bundle_annotation "dev.sigstore.cosign/bundle"
   @log_id ~r/\A[0-9a-f]{64}\z/
   @digest ~r/\Asha256:[0-9a-f]{64}\z/
-  alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
 
   # Sigstore trust overrides that must not leak in from the server's environment.
   @trust_overrides ~w(
