@@ -244,6 +244,20 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- $enabled -}}
 {{- end -}}
 
+{{- define "serviceradar.integrityReadGrantEnabled" -}}
+{{- $runtime := default (dict) (default (dict) .Values.webNg).controlPlaneRuntime -}}
+{{- include "serviceradar.strictBool" (dict "name" "webNg.controlPlaneRuntime.integrity.enabled" "value" (default (dict) $runtime.integrity).enabled "default" false) -}}
+{{- end -}}
+
+{{- define "serviceradar.recordingEvidenceExportEnabled" -}}
+{{- $config := default (dict) (default (dict) .Values.webNg).recordingEvidence -}}
+{{- $enabled := eq (include "serviceradar.strictBool" (dict "name" "webNg.recordingEvidence.exportEnabled" "value" $config.exportEnabled "default" false)) "true" -}}
+{{- if and $enabled (ne (include "serviceradar.recordingEvidenceEnabled" .) "true") -}}
+  {{- fail "webNg.recordingEvidence.exportEnabled requires webNg.recordingEvidence.enabled" -}}
+{{- end -}}
+{{- $enabled -}}
+{{- end -}}
+
 {{/*
 Hooks for the commercial ServiceRadar Vantage addon, which deploys its own
 services. vantage.enabled turns on the serviceradar-vantage and

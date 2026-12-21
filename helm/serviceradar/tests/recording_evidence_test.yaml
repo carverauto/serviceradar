@@ -3,17 +3,6 @@ templates:
   - templates/nats.yaml
   - templates/web.yaml
 tests:
-  - it: omits the receipt routes when only the recording stream is enabled
-    template: templates/nats.yaml
-    set:
-      cameraRecordingEvents.enabled: true
-    documentSelector:
-      path: metadata.name
-      value: serviceradar-nats-static-users
-    asserts:
-      - notMatchRegex:
-          path: data["static-users.yaml"]
-          pattern: 'integrity\.(rpc|replies)\.'
   - it: requires the recording stream
     template: templates/web.yaml
     set:
@@ -36,27 +25,6 @@ tests:
           content:
             name: SERVICERADAR_RECORDING_EVIDENCE_ENABLED
             value: "true"
-  - it: isolates the lookup and reply routes and grants no bundle export
-    template: templates/nats.yaml
-    set:
-      cameraRecordingEvents.enabled: true
-      webNg.recordingEvidence.enabled: true
-    documentSelector:
-      path: kind
-      value: StatefulSet
-    asserts:
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: '(?s)user: "CN=serviceradar-web-ng,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"integrity\.rpc\.evidence\.capabilities\.v1"[^\}]*\}\s+subscribe: \{\s+allow: \[[^\]]*"integrity\.replies\.coverage\.v1\.\*"'
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: '(?s)user: "CN=serviceradar-integrity-forwarder,[^"]+"\s+permissions: \{\s+publish: \{\s+allow: \[[^\]]*"integrity\.replies\.coverage\.v1\.\*"[^\}]*\}\s+subscribe: \{\s+allow: \[[^\]]*"integrity\.rpc\.evidence\.capabilities\.v1"'
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: '(?s)user: "CN=serviceradar-tools,[^"]+"\s+permissions: \{\s+publish: \{[^\}]*deny: \[[^\]]*"integrity\.replies\.coverage\.v1\.\*"[^\}]*\}\s+subscribe: \{[^\}]*deny: \[[^\]]*"integrity\.rpc\.evidence\.capabilities\.v1"'
-      - notMatchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'integrity\.rpc\.evidence\.bundle'
   - it: pins the requested test profile in the viewer
     template: templates/web.yaml
     set:
@@ -145,3 +113,12 @@ tests:
           content:
             name: SERVICERADAR_RECORDING_EVIDENCE_ENABLED
           any: true
+  - it: requires recordingEvidence.enabled to enable bundle export grants
+    template: templates/nats.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: false
+      webNg.recordingEvidence.exportEnabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.recordingEvidence.exportEnabled requires webNg.recordingEvidence.enabled

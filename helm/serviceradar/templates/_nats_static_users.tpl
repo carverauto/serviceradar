@@ -125,6 +125,9 @@ _INBOX.media-worker
       {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
       - "integrity.rpc.evidence.capabilities.v1"
       {{- end }}
+      {{- if eq (include "serviceradar.recordingEvidenceExportEnabled" .) "true" }}
+      - "integrity.rpc.evidence.bundle.v1"
+      {{- end }}
       {{- /* Zen rule bundles (Zen.RuleBucket). Saving a rule in web-ng writes
            its subject's bundle from web-ng, as core's reconcile does. */}}
       - "$KV.{{ $zenRuleBucket }}.>"

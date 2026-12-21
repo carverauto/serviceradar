@@ -1518,6 +1518,9 @@ webNg:
     enabled: false
     # Require a matching provider. Test receipts are never displayed as secured.
     profile: production
+    # Opt-in NATS grant for on-demand evidence bundle exports
+    # (integrity.rpc.evidence.bundle.v1). Requires recordingEvidence.enabled.
+    exportEnabled: false
   # Optional Deployment update strategy override (e.g. RollingUpdate with
   # rollingUpdate: {maxSurge: 0, maxUnavailable: 1} on tightly-packed clusters
   # with hard hostname topologySpread).
@@ -1747,6 +1750,24 @@ webNg:
       # Never supply token bytes in values or extraEnv.
       existingSecret: ""
       secretKey: "media-worker-token"
+    integrity:
+      enabled: false
+      # Installed deployment identity, not a caller-supplied tenant selector.
+      deploymentRef: ""
+      # Quote the canonical decimal generation (1..9223372036854775807).
+      # Increment it when rotating the integrity read-grant token so existing pods restart.
+      generation: ""
+      # Infrastructure custody supplies a distinct integrity-purpose read-grant token here.
+      # Never supply token bytes in values or extraEnv.
+      existingSecret: ""
+      secretKey: "integrity-token"
+      # Clients admitted to the control-plane port when networkPolicy.enabled.
+      # A client must match both selectors.
+      ingress:
+        # Empty selects pods labeled app: serviceradar-integrity-connector.
+        podSelector: {}
+        # Empty selects the release namespace only.
+        namespaceSelector: {}
   # Storage-workload-only HTTPS listener. Its Service is private and separate
   # from account/media administration and every public web route.
   archiveStorage:

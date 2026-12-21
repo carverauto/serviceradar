@@ -25,15 +25,19 @@
 {{- $controlPlaneMediaEnabled := default false $controlPlaneMedia.enabled -}}
 {{- $controlPlaneMediaWorker := default (dict) $controlPlaneRuntime.mediaWorker -}}
 {{- $controlPlaneMediaWorkerEnabled := default false $controlPlaneMediaWorker.enabled -}}
+{{- $controlPlaneIntegrity := default (dict) $controlPlaneRuntime.integrity -}}
+{{- $controlPlaneIntegrityEnabled := eq (include "serviceradar.integrityReadGrantEnabled" .) "true" -}}
 {{- $controlPlaneEntitlements := default (dict) $controlPlaneRuntime.entitlements -}}
 {{- $controlPlaneEntitlementsEnabled := default false $controlPlaneEntitlements.enabled -}}
-{{- $controlPlaneListenerEnabled := or $controlPlaneRuntimeEnabled $controlPlaneMediaEnabled $controlPlaneEntitlementsEnabled $controlPlaneMediaWorkerEnabled -}}
+{{- $controlPlaneListenerEnabled := or $controlPlaneRuntimeEnabled $controlPlaneMediaEnabled $controlPlaneEntitlementsEnabled $controlPlaneMediaWorkerEnabled $controlPlaneIntegrityEnabled -}}
 {{- $controlPlaneMediaSecretName := default "serviceradar-control-plane-media-access" $controlPlaneMedia.existingSecretName -}}
 {{- $controlPlaneMediaSecretKey := default "token" $controlPlaneMedia.tokenSecretKey -}}
 {{- $controlPlaneEntitlementsSecretName := default "serviceradar-control-plane-entitlement-access" $controlPlaneEntitlements.existingSecretName -}}
 {{- $controlPlaneEntitlementsSecretKey := default "token" $controlPlaneEntitlements.tokenSecretKey -}}
 {{- $controlPlaneMediaWorkerSecretName := coalesce $controlPlaneMediaWorker.existingSecret $controlPlaneMediaWorker.existingSecretName "" -}}
 {{- $controlPlaneMediaWorkerSecretKey := coalesce $controlPlaneMediaWorker.secretKey $controlPlaneMediaWorker.tokenSecretKey "media-worker-token" -}}
+{{- $controlPlaneIntegritySecretName := $controlPlaneIntegrity.existingSecret -}}
+{{- $controlPlaneIntegritySecretKey := default "integrity-token" $controlPlaneIntegrity.secretKey -}}
 {{- $archiveStorage := default (dict) $webNg.archiveStorage -}}
 {{- $archiveReader := default (dict) .Values.archiveReader -}}
 {{- if or (hasKey (default (dict) $webNg.extraEnv) "VMS_ARCHIVE_READER_CONFIG") (hasKey (default (dict) $webNg.extraEnvValueFrom) "VMS_ARCHIVE_READER_CONFIG") -}}
@@ -85,9 +89,17 @@
 {{- fail (printf "%s must be configured through webNg.controlPlaneRuntime.mediaWorker" $key) -}}
 {{- end -}}
 {{- end -}}
+{{- range $key := list "SERVICERADAR_CONTROL_PLANE_INTEGRITY_TOKEN" "SERVICERADAR_CONTROL_PLANE_INTEGRITY_GENERATION" -}}
+{{- if or (hasKey (default (dict) $webNg.extraEnv) $key) (hasKey (default (dict) $webNg.extraEnvValueFrom) $key) -}}
+{{- fail (printf "%s must be configured through webNg.controlPlaneRuntime.integrity" $key) -}}
+{{- end -}}
+{{- end -}}
 {{- include "serviceradar.distributionTlsValidateOverrides" (dict "component" "webNg" "values" $webNg) -}}
 {{- if and $controlPlaneMediaWorkerEnabled (not $controlPlaneMediaWorkerSecretName) -}}
 {{- fail "webNg.controlPlaneRuntime.mediaWorker.existingSecret is required" -}}
+{{- end -}}
+{{- if and $controlPlaneIntegrityEnabled (not $controlPlaneIntegritySecretName) -}}
+{{- fail "webNg.controlPlaneRuntime.integrity.existingSecret is required" -}}
 {{- end -}}
 {{- /* Every installed purpose names the same deployment and has its own token. */ -}}
 {{- $controlPlaneDeploymentRef := "" -}}
@@ -99,7 +111,8 @@
 {{- range $purpose := list
       (dict "path" "webNg.controlPlaneRuntime.media" "enabled" $controlPlaneMediaEnabled "values" $controlPlaneMedia "secret" (printf "%s/%s" $controlPlaneMediaSecretName $controlPlaneMediaSecretKey))
       (dict "path" "webNg.controlPlaneRuntime.entitlements" "enabled" $controlPlaneEntitlementsEnabled "values" $controlPlaneEntitlements "secret" (printf "%s/%s" $controlPlaneEntitlementsSecretName $controlPlaneEntitlementsSecretKey))
-      (dict "path" "webNg.controlPlaneRuntime.mediaWorker" "enabled" $controlPlaneMediaWorkerEnabled "values" $controlPlaneMediaWorker "secret" (printf "%s/%s" $controlPlaneMediaWorkerSecretName $controlPlaneMediaWorkerSecretKey)) -}}
+      (dict "path" "webNg.controlPlaneRuntime.mediaWorker" "enabled" $controlPlaneMediaWorkerEnabled "values" $controlPlaneMediaWorker "secret" (printf "%s/%s" $controlPlaneMediaWorkerSecretName $controlPlaneMediaWorkerSecretKey))
+      (dict "path" "webNg.controlPlaneRuntime.integrity" "enabled" $controlPlaneIntegrityEnabled "values" $controlPlaneIntegrity "secret" (printf "%s/%s" $controlPlaneIntegritySecretName $controlPlaneIntegritySecretKey)) -}}
 {{- if $purpose.enabled -}}
 {{- $ref := $purpose.values.deploymentRef -}}
 {{- $generation := $purpose.values.generation -}}
@@ -517,6 +530,15 @@ spec:
               key: {{ $controlPlaneMediaWorkerSecretKey | quote }}
         - name: SERVICERADAR_CONTROL_PLANE_MEDIA_WORKER_GENERATION
           value: {{ $controlPlaneMediaWorker.generation | quote }}
+        {{- end }}
+        {{- if $controlPlaneIntegrityEnabled }}
+        - name: SERVICERADAR_CONTROL_PLANE_INTEGRITY_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ $controlPlaneIntegritySecretName | quote }}
+              key: {{ $controlPlaneIntegritySecretKey | quote }}
+        - name: SERVICERADAR_CONTROL_PLANE_INTEGRITY_GENERATION
+          value: {{ $controlPlaneIntegrity.generation | quote }}
         {{- end }}
         {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}
         - name: SERVICERADAR_VANTAGE_RPC_ENABLED

@@ -230,9 +230,10 @@ class ConsumerEntryValidationTest(unittest.TestCase):
             ([{"identity": "example-consumer", "addons": [1]}], "not an add-on ID"),
             ([{"identity": "a" * 65, "addons": ["ref-addon"]}], "identity"),
             ([{"identity": "example-consumer", "addons": ["a" * 129]}], "not an add-on ID"),
-            # Inboxes core's EventWriter and the media worker receive on.
+            # Inboxes core's EventWriter, the media worker and evidence exports receive on.
             ([{"identity": "serviceradar", "addons": ["ref-addon"]}], "inbox"),
             ([{"identity": "media-worker", "addons": ["ref-addon"]}], "inbox"),
+            ([{"identity": "integrity-export", "addons": ["ref-addon"]}], "inbox"),
         ):
             with self.subTest(consumers=consumers):
                 self.assert_refused(consumers, message)

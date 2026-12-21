@@ -1075,3 +1075,13 @@ or reading media. An unavailable check can mean a timeout, an incompatible
 provider, or a missing grant. See the
 [camera recording guide](docs/camera-recording.md#signed-recording-receipts)
 for how to read the status.
+
+With receipt lookup enabled, set `webNg.recordingEvidence.exportEnabled: true`
+to grant bundle export permissions on the bundled NATS server. This option
+defaults to false and only configures broker permissions. Among built-in
+identities, only `serviceradar-web-ng` can request a bundle on
+`integrity.rpc.evidence.bundle.v1` and receive the reply on
+`_INBOX.integrity-export.*`. Only `serviceradar-integrity-forwarder` can
+receive the request and publish the reply. The chart reserves
+`_INBOX.integrity-export.>` against `addonRecords.consumers` even when
+export is disabled.

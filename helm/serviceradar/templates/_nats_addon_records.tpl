@@ -111,11 +111,14 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
   {{- end -}}
 {{- end -}}
 {{- $guard = append $guard "addons.returns.>" -}}
-{{- $reservedInboxes := list "_INBOX.serviceradar.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) -}}
+{{- $reservedInboxes := list "_INBOX.serviceradar.>" "_INBOX.integrity-export.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) -}}
 {{- $users := list -}}
 {{- $evidence := eq (include "serviceradar.recordingEvidenceEnabled" .) "true" -}}
+{{- $evidenceExport := eq (include "serviceradar.recordingEvidenceExportEnabled" .) "true" -}}
 {{- $request := "integrity.rpc.evidence.capabilities.v1" -}}
 {{- $response := "integrity.replies.coverage.v1.*" -}}
+{{- $bundleRequest := "integrity.rpc.evidence.bundle.v1" -}}
+{{- $bundleResponse := "_INBOX.integrity-export.*" -}}
 {{- $replay := "camera.rpc.recording.replay.v1" -}}
 {{- $core := printf "CN=serviceradar-core%s" $suffix -}}
 {{- range $user := $builtin -}}
@@ -131,12 +134,16 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
       {{- end -}}
     {{- end -}}
   {{- end -}}
-  {{- /* Only web-ng and the scoped reader participate in receipt queries.
+  {{- /* Only web-ng and the scoped reader participate in receipt and export queries.
          Exclude broad built-in grants in both directions. */ -}}
   {{- if and $evidence (ne $user.user (printf "CN=serviceradar-web-ng%s" $suffix)) -}}
+    {{- $evidenceSubjects := list $request $response -}}
+    {{- if $evidenceExport -}}
+      {{- $evidenceSubjects = concat $evidenceSubjects (list $bundleRequest $bundleResponse) -}}
+    {{- end -}}
     {{- range $grant := list $user.publish $user.subscribe -}}
       {{- range $allow := default (list) $grant.allow -}}
-        {{- range $subject := list $request $response -}}
+        {{- range $subject := $evidenceSubjects -}}
           {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $subject) -}}
             {{- $_ := set $grant "deny" (uniq (append (default (list) $grant.deny) $subject)) -}}
           {{- end -}}
@@ -297,6 +304,10 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
   {{- if $evidence -}}
     {{- $_ := set $reader.subscribe "allow" (append $reader.subscribe.allow $request) -}}
     {{- $_ := set $reader.publish "allow" (append $reader.publish.allow $response) -}}
+  {{- end -}}
+  {{- if $evidenceExport -}}
+    {{- $_ := set $reader.subscribe "allow" (append $reader.subscribe.allow $bundleRequest) -}}
+    {{- $_ := set $reader.publish "allow" (append $reader.publish.allow $bundleResponse) -}}
   {{- end -}}
   {{- $_ := set $reader.publish "allow" (concat $reader.publish.allow (list
     $replay
