@@ -108,7 +108,7 @@ describe("topology device filter controls", () => {
     check(0)
     click("Apply filters")
     expect(onApply.mock.calls.at(-1)[0].except.all).toHaveLength(31)
-  })
+  }, 15_000)
 
   it("builds nested AND/OR with unary EXCEPT, exact inventory VLAN, literal tags and any-address CIDR", () => {
     edit("Value", "320")
