@@ -154,35 +154,43 @@ func mergeDeviceInfo(base, extra map[string]string) map[string]string {
 
 // normalizeAPIDiscoveryPayload compacts the verbose AXIS OS 11 apiList response
 // into a bounded summary (apiVersion, api_count, apis map of id->version) while
-// preserving legacy JSON payloads unchanged.
+// preserving legacy JSON payloads that carry no data member unchanged.
 func normalizeAPIDiscoveryPayload(body []byte) (map[string]any, error) {
 	var raw map[string]any
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, err
 	}
+	if _, hasError := raw["error"]; hasError {
+		return nil, fmt.Errorf("camera returned a VAPIX error")
+	}
 
-	data, ok := raw["data"].(map[string]any)
-	if !ok {
+	dataRaw, hasData := raw["data"]
+	if !hasData {
 		return raw, nil
+	}
+	data, ok := dataRaw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("data is not an object")
 	}
 	apiList, ok := data["apiList"].([]any)
 	if !ok {
-		return raw, nil
+		return nil, fmt.Errorf("data.apiList is not a list")
 	}
 
 	apis := make(map[string]string, len(apiList))
-	for _, entry := range apiList {
+	for i, entry := range apiList {
 		item, ok := entry.(map[string]any)
 		if !ok {
-			continue
+			return nil, fmt.Errorf("apiList[%d] is not an object", i)
 		}
 		id, _ := item["id"].(string)
 		version, _ := item["version"].(string)
 		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
+		version = strings.TrimSpace(version)
+		if id == "" || version == "" {
+			return nil, fmt.Errorf("apiList[%d] has no id or version", i)
 		}
-		apis[id] = strings.TrimSpace(version)
+		apis[id] = version
 	}
 
 	compact := map[string]any{
@@ -197,8 +205,8 @@ func normalizeAPIDiscoveryPayload(body []byte) (map[string]any, error) {
 
 // parseStreamProfileJSON parses AXIS OS streamprofile.cgi JSON-RPC responses
 // ({"apiVersion":"1.0","method":"list","data":{"streamProfile":[...],"maxProfiles":26}}).
-// It returns (profiles, true, nil) when the response is a valid JSON-RPC
-// payload (even when streamProfile is empty on a factory-default camera).
+// It returns (profiles, true, nil) only when data.streamProfile is present as
+// a list (which is empty on a factory-default camera).
 func parseStreamProfileJSON(body string) ([]axisref.StreamProfile, bool, error) {
 	trimmed := strings.TrimSpace(body)
 	if !strings.HasPrefix(trimmed, "{") {
@@ -211,12 +219,11 @@ func parseStreamProfileJSON(body string) ([]axisref.StreamProfile, bool, error) 
 			Message string `json:"message"`
 		} `json:"error"`
 		Data *struct {
-			StreamProfile []struct {
+			StreamProfile *[]struct {
 				Name        string `json:"name"`
 				Description string `json:"description"`
 				Parameters  string `json:"parameters"`
 			} `json:"streamProfile"`
-			MaxProfiles int `json:"maxProfiles"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil {
@@ -225,22 +232,26 @@ func parseStreamProfileJSON(body string) ([]axisref.StreamProfile, bool, error) 
 	if envelope.Error != nil {
 		return nil, false, fmt.Errorf("vapix streamprofile error %d: %s", envelope.Error.Code, envelope.Error.Message)
 	}
-	if envelope.Data == nil {
+	if envelope.Data == nil || envelope.Data.StreamProfile == nil {
 		return nil, false, nil
 	}
 
-	profiles := make([]axisref.StreamProfile, 0, len(envelope.Data.StreamProfile))
-	for i, item := range envelope.Data.StreamProfile {
+	items := *envelope.Data.StreamProfile
+	profiles := make([]axisref.StreamProfile, 0, len(items))
+	for i, item := range items {
 		name := strings.TrimSpace(item.Name)
-		id := name
-		if id == "" {
-			id = fmt.Sprintf("S%d", i)
+		if name == "" {
+			return nil, false, fmt.Errorf("stream profile %d has no name", i)
+		}
+		params, err := parseStreamQueryParams(item.Parameters)
+		if err != nil {
+			return nil, false, fmt.Errorf("stream profile %d parameters: %w", i, err)
 		}
 		profiles = append(profiles, axisref.StreamProfile{
-			ID:          id,
+			ID:          name,
 			Name:        name,
 			Description: strings.TrimSpace(item.Description),
-			Parameters:  parseStreamQueryParams(item.Parameters),
+			Parameters:  params,
 		})
 	}
 	sort.SliceStable(profiles, func(i, j int) bool {
@@ -249,15 +260,15 @@ func parseStreamProfileJSON(body string) ([]axisref.StreamProfile, bool, error) 
 	return profiles, true, nil
 }
 
-func parseStreamQueryParams(raw string) map[string]string {
+func parseStreamQueryParams(raw string) (map[string]string, error) {
 	params := map[string]string{}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return params
+		return params, nil
 	}
 	vals, err := url.ParseQuery(trimmed)
 	if err != nil {
-		return params
+		return nil, err
 	}
 	for key, values := range vals {
 		if len(values) == 0 {
@@ -265,7 +276,49 @@ func parseStreamQueryParams(raw string) map[string]string {
 		}
 		params[key] = values[0]
 	}
-	return params
+	return params, nil
+}
+
+// parseStreamProfileKeyValue reads a legacy key=value stream profile list. It
+// reports ok only when the body carries StreamProfile keys, ignores group-level
+// scalars such as root.StreamProfile.MaxGroups, and rejects profiles without a
+// name or with unreadable parameters.
+func parseStreamProfileKeyValue(body string) ([]axisref.StreamProfile, bool) {
+	kv, err := axisref.ParseKeyValueBody(body)
+	if err != nil {
+		return nil, false
+	}
+	evidence := false
+	for key := range kv {
+		for _, part := range strings.Split(key, ".") {
+			if part == "StreamProfile" {
+				evidence = true
+			}
+		}
+	}
+	if !evidence {
+		return nil, false
+	}
+
+	parsed := axisref.ParseStreamProfiles(kv)
+	profiles := make([]axisref.StreamProfile, 0, len(parsed))
+	for _, profile := range parsed {
+		if _, scalar := profile.RawFields[""]; scalar && len(profile.RawFields) == 1 {
+			continue
+		}
+		if strings.TrimSpace(profile.Name) == "" {
+			return nil, false
+		}
+		for field, value := range profile.RawFields {
+			if strings.EqualFold(field, "parameters") {
+				if _, err := parseStreamQueryParams(value); err != nil {
+					return nil, false
+				}
+			}
+		}
+		profiles = append(profiles, profile)
+	}
+	return profiles, true
 }
 
 func defaultAxisStreamProfile() axisref.StreamProfile {
@@ -279,59 +332,80 @@ func defaultAxisStreamProfile() axisref.StreamProfile {
 	}
 }
 
-// fetchAxisStreamProfiles queries streamprofile.cgi (modern JSON-RPC POST)
-// with fallback to param.cgi?action=list&group=StreamProfile and legacy
-// streamprofile.cgi?list. When the camera confirms stream profile support with
-// zero custom profiles configured (factory default on AXIS OS), it synthesizes
-// the default H.264 RTSP profile so discovery and live streaming work out of
-// the box.
-func fetchAxisStreamProfiles(ctx context.Context, client cameraHTTPGetter) ([]axisref.StreamProfile, bool, EndpointResult, error) {
-	if postRes, supported := postJSONEndpoint(ctx, client, axisStreamProfilePath, streamProfileListBody); supported {
-		if postRes.Error != "" {
-			return nil, false, trimBody(postRes), fmt.Errorf("%s", postRes.Error)
+func profileEndpointResult(path string, resp *sdk.HTTPResponse, err error) EndpointResult {
+	if err != nil {
+		return EndpointResult{Path: path, Error: err.Error()}
+	}
+	return EndpointResult{
+		Path:       path,
+		Status:     resp.Status,
+		DurationMS: resp.Duration.Milliseconds(),
+		BodyBytes:  len(resp.Body),
+		Body:       string(resp.Body),
+		Duration:   resp.Duration,
+	}
+}
+
+func axisProfileAuthFailure(status int) *axisSourceFailure {
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return nil
+	}
+	return &axisSourceFailure{
+		sdk.CameraSourceFailureAuthentication,
+		fmt.Sprintf("the camera rejected the plugin credentials (HTTP %d)", status),
+	}
+}
+
+// fetchAxisStreamProfiles is the one stream profile lookup shared by inventory
+// and source resolution. It queries streamprofile.cgi (modern JSON-RPC POST),
+// then legacy streamprofile.cgi?list, then param.cgi?group=StreamProfile. A
+// transport error or a 401/403 stops the lookup; any other unusable answer
+// moves on to the next endpoint. A nil failure means the camera confirmed its
+// profile list, which may be empty on a factory-default camera.
+func fetchAxisStreamProfiles(ctx context.Context, client cameraHTTPGetter) ([]axisref.StreamProfile, EndpointResult, *axisSourceFailure) {
+	if poster, ok := client.(cameraVAPIXClient); ok {
+		resp, err := poster.PostJSONContext(ctx, axisStreamProfilePath, streamProfileListBody)
+		res := profileEndpointResult(axisStreamProfilePath, resp, err)
+		if err != nil {
+			return nil, trimBody(res), classifyAxisTransportError(err)
 		}
-		if postRes.Status == http.StatusUnauthorized || postRes.Status == http.StatusForbidden {
-			return nil, false, trimBody(postRes), nil
+		if failure := axisProfileAuthFailure(resp.Status); failure != nil {
+			return nil, trimBody(res), failure
 		}
-		if postRes.Status == http.StatusOK {
-			profiles, ok, err := parseStreamProfileJSON(postRes.Body)
-			if err == nil && ok {
-				postRes.KVCount = len(profiles)
-				return profiles, true, trimBody(postRes), nil
+		if resp.Status == http.StatusOK {
+			if profiles, ok, parseErr := parseStreamProfileJSON(res.Body); parseErr == nil && ok {
+				res.KVCount = len(profiles)
+				return profiles, trimBody(res), nil
 			}
 		}
-		// Fall through to param.cgi / legacy GET on 404/405 or older VAPIX JSON error.
 	}
 
-	legacyRes := getEndpoint(ctx, client, axisStreamProfileListPath)
-	if legacyRes.Error == "" && legacyRes.Status == http.StatusOK && strings.TrimSpace(legacyRes.Body) != "" {
-		if kv, err := axisref.ParseKeyValueBody(legacyRes.Body); err == nil {
-			legacyRes.KVCount = len(kv)
-			legacyRes.KVSample = sampleKeys(kv, 8)
-			return axisref.ParseStreamProfiles(kv), true, trimBody(legacyRes), nil
-		} else {
-			legacyRes.Error = "stream profile parse failed: " + err.Error()
-			return nil, false, trimBody(legacyRes), err
+	var res EndpointResult
+	var failure *axisSourceFailure
+	for _, path := range []string{axisStreamProfileListPath, axisParamStreamPath} {
+		resp, err := client.GetContext(ctx, path)
+		res = profileEndpointResult(path, resp, err)
+		if err != nil {
+			return nil, trimBody(res), classifyAxisTransportError(err)
 		}
-	}
-	if legacyRes.Status == http.StatusUnauthorized || legacyRes.Status == http.StatusForbidden {
-		return nil, false, trimBody(legacyRes), nil
-	}
-
-	paramRes := getEndpoint(ctx, client, axisParamStreamPath)
-	if paramRes.Error == "" && paramRes.Status == http.StatusOK && strings.TrimSpace(paramRes.Body) != "" {
-		if kv, err := axisref.ParseKeyValueBody(paramRes.Body); err == nil {
-			paramRes.KVCount = len(kv)
-			paramRes.KVSample = sampleKeys(kv, 8)
-			return axisref.ParseStreamProfiles(kv), true, trimBody(paramRes), nil
+		if authFailure := axisProfileAuthFailure(resp.Status); authFailure != nil {
+			return nil, trimBody(res), authFailure
 		}
+		if resp.Status != http.StatusOK {
+			failure = &axisSourceFailure{
+				sdk.CameraSourceFailureConnectFailed,
+				fmt.Sprintf("the camera answered the stream profile request with HTTP %d", resp.Status),
+			}
+			continue
+		}
+		profiles, ok := parseStreamProfileKeyValue(res.Body)
+		if !ok {
+			failure = &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the camera returned an unreadable stream profile list"}
+			res.Error = failure.detail
+			continue
+		}
+		res.KVCount = len(profiles)
+		return profiles, trimBody(res), nil
 	}
-
-	if legacyRes.Error != "" {
-		return nil, false, trimBody(legacyRes), fmt.Errorf("%s", legacyRes.Error)
-	}
-	if paramRes.Status != 0 && paramRes.Status != http.StatusNotFound {
-		return nil, false, trimBody(paramRes), nil
-	}
-	return nil, false, trimBody(legacyRes), nil
+	return nil, trimBody(res), failure
 }

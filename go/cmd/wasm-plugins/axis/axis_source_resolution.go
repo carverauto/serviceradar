@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -75,9 +73,8 @@ func resolveAxisCameraSource(ctx context.Context, raw []byte, request sdk.Camera
 }
 
 // resolveAxisSourceFromCamera rebuilds the RTSP address the inventory reports
-// for one stream profile. It reads the stream profile list via modern JSON-RPC
-// POST (with Digest/Basic auth) and falls back to legacy key=value endpoints
-// when needed, then adds the plugin's credentials as percent-encoded userinfo.
+// for one stream profile. It reads the stream profile list through the same
+// lookup the inventory uses, then adds the plugin's credentials as percent-encoded userinfo.
 // An empty profile id selects the first profile (or the default H.264 stream
 // when the camera has no custom profiles configured).
 func resolveAxisSourceFromCamera(
@@ -86,7 +83,7 @@ func resolveAxisSourceFromCamera(
 	cfg Config,
 	profileID string,
 ) (string, *axisSourceFailure) {
-	profiles, failure := fetchProfilesForResolution(ctx, client)
+	profiles, _, failure := fetchAxisStreamProfiles(ctx, client)
 	if failure != nil {
 		return "", failure
 	}
@@ -114,78 +111,6 @@ func buildResolvedAxisRTSPURL(cfg Config, profile axisref.StreamProfile) (string
 		return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "the camera stream profile does not form a valid RTSP address"}
 	}
 	return sourceURL, nil
-}
-
-func fetchProfilesForResolution(ctx context.Context, client cameraHTTPGetter) ([]axisref.StreamProfile, *axisSourceFailure) {
-	if poster, ok := client.(cameraVAPIXClient); ok {
-		resp, err := poster.PostJSONContext(ctx, axisStreamProfilePath, streamProfileListBody)
-		if err != nil {
-			return nil, classifyAxisTransportError(err)
-		}
-		if resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden {
-			return nil, &axisSourceFailure{
-				sdk.CameraSourceFailureAuthentication,
-				fmt.Sprintf("the camera rejected the plugin credentials (HTTP %d)", resp.Status),
-			}
-		}
-		if resp.Status == http.StatusOK {
-			profiles, parsed, parseErr := parseStreamProfileJSON(string(resp.Body))
-			if parseErr == nil && parsed {
-				return profiles, nil
-			}
-		}
-		if resp.Status != http.StatusNotFound && resp.Status != http.StatusMethodNotAllowed && resp.Status != http.StatusOK {
-			return nil, &axisSourceFailure{
-				sdk.CameraSourceFailureConnectFailed,
-				fmt.Sprintf("the camera answered the stream profile request with HTTP %d", resp.Status),
-			}
-		}
-	}
-
-	resp, err := client.GetContext(ctx, axisStreamProfileListPath)
-	if err != nil {
-		return nil, classifyAxisTransportError(err)
-	}
-	if resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden {
-		return nil, &axisSourceFailure{
-			sdk.CameraSourceFailureAuthentication,
-			fmt.Sprintf("the camera rejected the plugin credentials (HTTP %d)", resp.Status),
-		}
-	}
-	if resp.Status == http.StatusOK {
-		kv, parseErr := axisref.ParseKeyValueBody(string(resp.Body))
-		if parseErr != nil {
-			return nil, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the camera returned an unreadable stream profile list"}
-		}
-		return axisref.ParseStreamProfiles(kv), nil
-	}
-	if resp.Status == http.StatusNotFound || resp.Status == http.StatusMethodNotAllowed {
-		paramResp, paramErr := client.GetContext(ctx, axisParamStreamPath)
-		if paramErr != nil {
-			return nil, classifyAxisTransportError(paramErr)
-		}
-		if paramResp.Status == http.StatusUnauthorized || paramResp.Status == http.StatusForbidden {
-			return nil, &axisSourceFailure{
-				sdk.CameraSourceFailureAuthentication,
-				fmt.Sprintf("the camera rejected the plugin credentials (HTTP %d)", paramResp.Status),
-			}
-		}
-		if paramResp.Status == http.StatusOK {
-			kv, parseErr := axisref.ParseKeyValueBody(string(paramResp.Body))
-			if parseErr != nil {
-				return nil, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the camera returned an unreadable stream profile list"}
-			}
-			return axisref.ParseStreamProfiles(kv), nil
-		}
-		return nil, &axisSourceFailure{
-			sdk.CameraSourceFailureConnectFailed,
-			fmt.Sprintf("the camera answered the stream profile request with HTTP %d", paramResp.Status),
-		}
-	}
-	return nil, &axisSourceFailure{
-		sdk.CameraSourceFailureConnectFailed,
-		fmt.Sprintf("the camera answered the stream profile request with HTTP %d", resp.Status),
-	}
 }
 
 // withAxisStreamCredentials puts the plugin's credentials in the URL userinfo,

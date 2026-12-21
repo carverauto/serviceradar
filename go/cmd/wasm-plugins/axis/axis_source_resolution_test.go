@@ -123,6 +123,8 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 		routes    map[string]fakeAxisRoute
 		wantURL   string
 		wantClass string
+		// wantRequests is the camera request sequence; nil means one POST.
+		wantRequests []string
 	}{
 		{
 			name:      "profile resolves with percent-encoded plugin credentials",
@@ -168,6 +170,67 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 				"POST " + axisStreamProfilePath: {status: http.StatusUnauthorized},
 			},
 			wantClass: sdk.CameraSourceFailureAuthentication,
+			// An unchallenged 401 is answered once with Basic credentials.
+			wantRequests: []string{"POST " + axisStreamProfilePath, "POST " + axisStreamProfilePath},
+		},
+		{
+			name:      "camera rejecting the JSON-RPC POST resolves through the legacy list",
+			config:    axisConfig(false),
+			profileID: "InventedSub",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath: {status: http.StatusBadRequest},
+			},
+			wantURL:      fakeAxisSubURL,
+			wantRequests: []string{"POST " + axisStreamProfilePath, "GET " + fakeAxisProfileListPath},
+		},
+		{
+			name:      "empty legacy list answer falls back to param.cgi",
+			config:    axisConfig(false),
+			profileID: "InventedSub",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath:  {status: http.StatusNotFound},
+				"GET " + fakeAxisProfileListPath: {status: http.StatusOK},
+				"GET " + axisParamStreamPath:     {status: http.StatusOK, body: fakeAxisProfileList},
+			},
+			wantURL: fakeAxisSubURL,
+			wantRequests: []string{
+				"POST " + axisStreamProfilePath, "GET " + fakeAxisProfileListPath, "GET " + axisParamStreamPath,
+			},
+		},
+		{
+			name:      "JSON answer without a streamProfile list is not an empty profile list",
+			config:    axisConfig(false),
+			profileID: "InventedSub",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath: {status: http.StatusOK, body: `{"apiVersion":"1.0","data":{}}`},
+			},
+			wantURL:      fakeAxisSubURL,
+			wantRequests: []string{"POST " + axisStreamProfilePath, "GET " + fakeAxisProfileListPath},
+		},
+		{
+			name:      "unrelated legacy keys are not an empty profile list",
+			config:    axisConfig(false),
+			profileID: "",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath:  {status: http.StatusNotFound},
+				"GET " + fakeAxisProfileListPath: {status: http.StatusOK, body: "root.Brand.ProdNbr=INVENTED\n"},
+				"GET " + axisParamStreamPath:     {status: http.StatusOK, body: "root.Brand.ProdNbr=INVENTED\n"},
+			},
+			wantClass: sdk.CameraSourceFailureConnectFailed,
+			wantRequests: []string{
+				"POST " + axisStreamProfilePath, "GET " + fakeAxisProfileListPath, "GET " + axisParamStreamPath,
+			},
+		},
+		{
+			// RFC 3986: a reserved '&' inside a query value stays percent-encoded.
+			name:      "encoded profile parameter values stay encoded in the RTSP address",
+			config:    axisConfig(false),
+			profileID: "InventedText",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath: {status: http.StatusOK, body: `{"apiVersion":"1.0","data":{"streamProfile":[` +
+					`{"name":"InventedText","parameters":"videocodec=h264&textstring=A%26B"}]}}`},
+			},
+			wantURL: "rtsp://192.0.2.20/axis-media/media.amp?textstring=A%26B&videocodec=h264",
 		},
 		{
 			name:      "transport failure is connect_failed",
@@ -214,8 +277,13 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 			if resolution.FailureClass != tc.wantClass {
 				t.Fatalf("failure_class = %q, want %q (detail %q)", resolution.FailureClass, tc.wantClass, resolution.FailureDetail)
 			}
-			if got := strings.Join(camera.requests, ","); got != "POST "+axisStreamProfilePath {
-				t.Fatalf("requests = %q, want one stream profile POST", got)
+			wantRequests := tc.wantRequests
+			if wantRequests == nil {
+				wantRequests = []string{"POST " + axisStreamProfilePath}
+			}
+			want := strings.Join(wantRequests, ",")
+			if got := strings.Join(camera.requests, ","); got != want {
+				t.Fatalf("requests = %q, want %q", got, want)
 			}
 			if tc.wantClass != "" {
 				for _, secret := range []string{fakeAxisMediaMarker, "invented-p", "192.0.2."} {

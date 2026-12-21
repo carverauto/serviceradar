@@ -33,8 +33,16 @@ type axisHTTPClient struct {
 	username           string
 	password           string
 	insecureSkipVerify bool
+	basicHeader        string
+	useBasic           bool
 	digest             *digestChallenge
 	cnonceSeq          uint64
+}
+
+var digestCNonce = func(seq uint64) string {
+	seed := fmt.Sprintf("%d:%d", time.Now().UnixNano(), seq)
+	sum := sha256.Sum256([]byte(seed))
+	return hex.EncodeToString(sum[:8])
 }
 
 func newAxisHTTPClient(cfg Config, fallbackTimeout time.Duration) (*axisHTTPClient, error) {
@@ -46,8 +54,12 @@ func newAxisHTTPClient(cfg Config, fallbackTimeout time.Duration) (*axisHTTPClie
 		return nil, err
 	}
 
+	basicHeader := base.AuthHeader
+	base.AuthHeader = ""
+
 	return &axisHTTPClient{
 		base:               base,
+		basicHeader:        basicHeader,
 		username:           cfg.Username,
 		password:           cfg.Password,
 		insecureSkipVerify: cfg.InsecureSkipVerify,
@@ -112,10 +124,8 @@ func (c *axisHTTPClient) DoContext(ctx context.Context, req sdk.HTTPRequest) (*s
 		req.ResponseMode = sdk.ResponseModeEnvelope
 	}
 
-	if c.HasCredentials() && c.digest != nil {
-		if header, ok := c.buildDigestHeader(method, req.URL); ok {
-			req = cloneRequestWithAuth(req, header)
-		}
+	if header := c.cachedAuthHeader(method, req.URL); header != "" {
+		req = cloneRequestWithAuth(req, header)
 	}
 
 	resp, err := c.base.DoContext(ctx, req)
@@ -126,18 +136,42 @@ func (c *axisHTTPClient) DoContext(ctx context.Context, req sdk.HTTPRequest) (*s
 		return resp, nil
 	}
 
-	challenge, ok := parseDigestChallenge(resp.Header("WWW-Authenticate"))
-	if !ok {
+	header := c.answerChallenge(method, req.URL, resp.Header("WWW-Authenticate"))
+	if header == "" {
 		return resp, nil
 	}
-	c.digest = challenge
+	return c.base.DoContext(ctx, cloneRequestWithAuth(req, header))
+}
 
-	header, ok := c.buildDigestHeader(method, req.URL)
-	if !ok {
-		return resp, nil
+func (c *axisHTTPClient) cachedAuthHeader(method, rawURL string) string {
+	if !c.HasCredentials() {
+		return ""
 	}
-	retryReq := cloneRequestWithAuth(req, header)
-	return c.base.DoContext(ctx, retryReq)
+	if c.digest != nil {
+		if header, ok := c.buildDigestHeader(method, rawURL); ok {
+			return header
+		}
+	}
+	if c.useBasic {
+		return c.basicHeader
+	}
+	return ""
+}
+
+func (c *axisHTTPClient) answerChallenge(method, rawURL, wwwAuthenticate string) string {
+	if challenge, ok := parseDigestChallenge(wwwAuthenticate); ok {
+		c.digest = challenge
+		c.useBasic = false
+		if header, built := c.buildDigestHeader(method, rawURL); built {
+			return header
+		}
+		c.digest = nil
+	}
+	if c.useBasic {
+		return ""
+	}
+	c.useBasic = true
+	return c.basicHeader
 }
 
 // BuildWebSocketAuthHeader produces an Authorization header for the AXIS VAPIX
@@ -148,24 +182,25 @@ func (c *axisHTTPClient) BuildWebSocketAuthHeader(ctx context.Context, wsPath st
 	if c == nil || !c.HasCredentials() {
 		return ""
 	}
-	if c.digest == nil {
-		resp, err := c.base.DoContext(ctx, sdk.HTTPRequest{
-			Method:       http.MethodGet,
-			URL:          c.base.URL(wsPath),
-			ResponseMode: sdk.ResponseModeEnvelope,
-		})
-		if err == nil && resp != nil {
-			if challenge, ok := parseDigestChallenge(resp.Header("WWW-Authenticate")); ok {
-				c.digest = challenge
+	wsURL := c.base.URL(wsPath)
+	if header := c.cachedAuthHeader(http.MethodGet, wsURL); header != "" {
+		return header
+	}
+	resp, err := c.base.DoContext(ctx, sdk.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          wsURL,
+		ResponseMode: sdk.ResponseModeEnvelope,
+	})
+	if err == nil && resp != nil {
+		if challenge, ok := parseDigestChallenge(resp.Header("WWW-Authenticate")); ok {
+			c.digest = challenge
+			if header, built := c.buildDigestHeader(http.MethodGet, wsURL); built {
+				return header
 			}
+			c.digest = nil
 		}
 	}
-	if c.digest != nil {
-		if header, ok := c.buildDigestHeader(http.MethodGet, c.base.URL(wsPath)); ok {
-			return header
-		}
-	}
-	return c.base.AuthHeader
+	return c.basicHeader
 }
 
 func cloneRequestWithAuth(req sdk.HTTPRequest, authHeader string) sdk.HTTPRequest {
@@ -181,9 +216,7 @@ func cloneRequestWithAuth(req sdk.HTTPRequest, authHeader string) sdk.HTTPReques
 
 func (c *axisHTTPClient) nextCNonce() string {
 	c.cnonceSeq++
-	seed := fmt.Sprintf("%d:%d", time.Now().UnixNano(), c.cnonceSeq)
-	sum := sha256.Sum256([]byte(seed))
-	return hex.EncodeToString(sum[:8])
+	return digestCNonce(c.cnonceSeq)
 }
 
 func (c *axisHTTPClient) buildDigestHeader(method, rawURL string) (string, bool) {
@@ -196,7 +229,7 @@ func (c *axisHTTPClient) buildDigestHeader(method, rawURL string) (string, bool)
 	}
 
 	ch := c.digest
-	hashFn, sess, normalizedAlg, ok := digestHasher(ch.algorithm)
+	hashFn, normalizedAlg, ok := digestHasher(ch.algorithm)
 	if !ok {
 		return "", false
 	}
@@ -206,13 +239,10 @@ func (c *axisHTTPClient) buildDigestHeader(method, rawURL string) (string, bool)
 	qop := selectDigestQOP(ch.qop)
 	ncHex := ""
 
-	if sess || qop != "" {
+	if qop != "" {
 		ch.nc++
 		ncHex = fmt.Sprintf("%08x", ch.nc)
 		cnonce = c.nextCNonce()
-	}
-	if sess {
-		ha1 = digestHash(hashFn, ha1+":"+ch.nonce+":"+cnonce)
 	}
 
 	ha2 := digestHash(hashFn, strings.ToUpper(method)+":"+uri)
@@ -233,11 +263,8 @@ func (c *axisHTTPClient) buildDigestHeader(method, rawURL string) (string, bool)
 	b.WriteString(escapeDigestQuoted(ch.nonce))
 	b.WriteString(`", uri="`)
 	b.WriteString(escapeDigestQuoted(uri))
-	b.WriteString(`"`)
-	if normalizedAlg != "" {
-		b.WriteString(`, algorithm=`)
-		b.WriteString(normalizedAlg)
-	}
+	b.WriteString(`", algorithm=`)
+	b.WriteString(normalizedAlg)
 	if qop != "" {
 		b.WriteString(`, qop=`)
 		b.WriteString(qop)
@@ -270,19 +297,14 @@ func digestRequestURI(rawURL string) string {
 	return uri
 }
 
-func digestHasher(algorithm string) (func() hash.Hash, bool, string, bool) {
-	alg := strings.ToUpper(strings.TrimSpace(algorithm))
-	switch alg {
+func digestHasher(algorithm string) (func() hash.Hash, string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(algorithm)) {
 	case "", "MD5":
-		return md5.New, false, "MD5", true
-	case "MD5-SESS":
-		return md5.New, true, "MD5-sess", true
-	case "SHA-256", "SHA256":
-		return sha256.New, false, "SHA-256", true
-	case "SHA-256-SESS", "SHA256-SESS":
-		return sha256.New, true, "SHA-256-sess", true
+		return md5.New, "MD5", true
+	case "SHA-256":
+		return sha256.New, "SHA-256", true
 	default:
-		return nil, false, "", false
+		return nil, "", false
 	}
 }
 
@@ -325,12 +347,12 @@ func parseDigestChallenge(header string) (*digestChallenge, bool) {
 		if ch.realm == "" || ch.nonce == "" {
 			continue
 		}
-		_, _, normalized, ok := digestHasher(ch.algorithm)
+		_, normalized, ok := digestHasher(ch.algorithm)
 		if !ok {
 			continue
 		}
 		rank := 1
-		if strings.HasPrefix(normalized, "SHA-256") {
+		if normalized == "SHA-256" {
 			rank = 2
 		}
 		if rank > bestRank {

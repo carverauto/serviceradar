@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -282,5 +285,69 @@ func TestNormalizeStreamAuthMode(t *testing.T) {
 	}
 	if got := normalizeStreamAuthMode("digest", "secretref:password:abc"); got != "digest" {
 		t.Fatalf("expected digest auth mode, got %q", got)
+	}
+}
+
+func TestNormalizeAPIDiscoveryPayloadRejectsErrorsAndMalformedLists(t *testing.T) {
+	rejected := map[string]string{
+		"error envelope":           `{"apiVersion":"1.0","error":{"code":4002,"message":"invented"}}`,
+		"data without apiList":     `{"apiVersion":"1.0","data":{}}`,
+		"entry without version":    `{"apiVersion":"1.0","data":{"apiList":[{"id":"stream-profiles"}]}}`,
+		"entry that is not object": `{"apiVersion":"1.0","data":{"apiList":["stream-profiles"]}}`,
+	}
+	for name, body := range rejected {
+		if payload, err := normalizeAPIDiscoveryPayload([]byte(body)); err == nil {
+			t.Fatalf("%s: accepted as %#v", name, payload)
+		}
+	}
+
+	legacy, err := normalizeAPIDiscoveryPayload([]byte(`{"apiVersion":"1.0","apis":{"streamprofile":{"version":"1.0"}}}`))
+	if err != nil || legacy["apis"] == nil {
+		t.Fatalf("legacy payload = %#v, %v", legacy, err)
+	}
+}
+
+func TestCollectAxisEventsReportsRejectedSubscription(t *testing.T) {
+	originalDial := axisEventWebSocketConnect
+	defer func() { axisEventWebSocketConnect = originalDial }()
+
+	axisEventWebSocketConnect = func(string, map[string]string, time.Duration, bool) (axisEventWebSocket, error) {
+		return &scriptedAxisWebSocket{responses: [][]byte{
+			[]byte(`{"apiVersion":"1.0","method":"events:configure","error":{"code":2104,"message":"Invalid topic filter"}}`),
+		}}, nil
+	}
+
+	events, result := collectAxisEvents("https", "camera.local", "", "events", "tns1:Invented", time.Second, false)
+	if len(events) != 0 || result.Error == "" || result.Status == 200 {
+		t.Fatalf("rejected subscription reported as %+v with %d events", result, len(events))
+	}
+}
+
+func TestAxisInventoryReportsUnusableDeviceInfo(t *testing.T) {
+	vapixError := `{"apiVersion":"1.3","error":{"code":2002,"message":"invented"}}`
+	camera := newFakeAxisCamera(map[string]fakeAxisRoute{
+		"POST " + axisBasicDeviceInfoPath: {status: http.StatusOK, body: vapixError},
+		"GET " + axisBasicDeviceInfoPath:  {status: http.StatusNotFound},
+		"POST " + axisAPIDiscoveryPath:    {status: http.StatusOK, body: `{"apiVersion":"1.0","data":{"apiList":[{"id":"basic-device-info","version":"1.3"}]}}`},
+	})
+
+	capture := runAxisCheck(t, axisConfig(false), camera)
+	var result struct {
+		Status  string `json:"status"`
+		Summary string `json:"summary"`
+		Details string `json:"details"`
+	}
+	if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	var details ResultDetails
+	if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+		t.Fatalf("decode details: %v", err)
+	}
+	if result.Status != string(sdk.StatusCritical) {
+		t.Fatalf("status = %q, want CRITICAL", result.Status)
+	}
+	if details.CollectionError == "" || !strings.Contains(result.Summary, details.CollectionError) {
+		t.Fatalf("collection_error = %q, summary = %q", details.CollectionError, result.Summary)
 	}
 }

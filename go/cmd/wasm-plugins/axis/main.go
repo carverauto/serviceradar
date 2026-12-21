@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -192,10 +193,6 @@ func run_check() {
 			details.DiscoveredAPIs = apis
 		}
 
-		if client.UsedDigestAuth() && strings.TrimSpace(cfg.StreamAuthMode) == "" {
-			details.StreamAuthMode = "digest"
-		}
-
 		if cfg.DiscoverStreams {
 			streams, streamRes :=
 				collectStreamInfo(
@@ -236,6 +233,9 @@ func run_check() {
 		status := deriveStatus(details, healthMetrics)
 		if status == sdk.StatusCritical {
 			details.CollectionError = firstCollectionError(details.Endpoints)
+			if details.CollectionError == "" {
+				details.CollectionError = axisDeviceInfoUnavailable
+			}
 		}
 		summary := buildSummary(details)
 		if omitAddresses {
@@ -284,14 +284,7 @@ func stream_camera() {
 	}
 	timeout := client.Timeout()
 
-	// Validate camera reachability/auth using modern JSON-RPC POST first, with
-	// GET fallback for legacy firmware and simple probe stubs.
-	ctx := context.Background()
-	probe, supported := postJSONEndpoint(ctx, client, axisBasicDeviceInfoPath, basicDeviceInfoUnrestrictedPropsBody)
-	if !supported || probe.Status == http.StatusMethodNotAllowed || probe.Status == http.StatusNotFound {
-		probe = getEndpoint(ctx, client, axisBasicDeviceInfoPath)
-	}
-	if probe.Status != http.StatusOK || probe.Error != "" {
+	if deviceInfo, _ := collectBasicDeviceInfo(context.Background(), client); len(deviceInfo) == 0 {
 		sdk.Log.Error("stream_camera probe failed")
 		return
 	}
@@ -394,9 +387,21 @@ func collectBasicDeviceInfo(ctx context.Context, client cameraHTTPGetter) (map[s
 	}
 
 	if basicRes != nil {
-		return nil, []EndpointResult{*basicRes}
+		return nil, []EndpointResult{markDeviceInfoUnusable(*basicRes)}
+	}
+	for i := range legacyResults {
+		legacyResults[i] = markDeviceInfoUnusable(legacyResults[i])
 	}
 	return nil, legacyResults
+}
+
+const axisDeviceInfoUnavailable = "no usable device information was collected"
+
+func markDeviceInfoUnusable(res EndpointResult) EndpointResult {
+	if res.Error == "" && res.Status == http.StatusOK {
+		res.Error = "response did not contain usable device information"
+	}
+	return res
 }
 
 func collectAPIDiscovery(ctx context.Context, client cameraHTTPGetter) (map[string]any, []EndpointResult) {
@@ -436,7 +441,7 @@ func collectStreamInfo(
 	client cameraHTTPGetter,
 	host, authMode, credentialReferenceID string,
 ) ([]StreamInfo, []EndpointResult) {
-	profiles, profileOK, profileRes, _ := fetchAxisStreamProfiles(ctx, client)
+	profiles, profileRes, failure := fetchAxisStreamProfiles(ctx, client)
 	results := []EndpointResult{profileRes}
 
 	// streamstatus.cgi is optional and returns 405 on modern AXIS OS 11+. Only
@@ -448,7 +453,7 @@ func collectStreamInfo(
 		}
 	}
 
-	if !profileOK {
+	if failure != nil {
 		return nil, results
 	}
 
@@ -539,6 +544,10 @@ func collectAxisEvents(
 		if recvErr != nil || n <= 0 {
 			break
 		}
+		if configErr := axisConfigureError(buf[:n]); configErr != "" {
+			result.Error = "websocket configure rejected: " + configErr
+			return nil, result
+		}
 		if evt := mapAxisWSEvent(buf[:n]); evt != nil {
 			events = append(events, *evt)
 		}
@@ -594,6 +603,19 @@ func parseAxisTopicFilters(raw string) []string {
 	}
 
 	return filters
+}
+
+func axisConfigureError(data []byte) string {
+	var payload struct {
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil || payload.Error == nil {
+		return ""
+	}
+	return fmt.Sprintf("error %d: %s", payload.Error.Code, strings.TrimSpace(payload.Error.Message))
 }
 
 func mapAxisWSEvent(data []byte) *sdk.OCSFEvent {
@@ -1039,17 +1061,11 @@ func buildRTSPURL(host string, params map[string]string) string {
 	if len(params) == 0 {
 		return base
 	}
-	keys := make([]string, 0, len(params))
-	for key := range params {
-		keys = append(keys, key)
+	query := url.Values{}
+	for key, value := range params {
+		query.Set(key, value)
 	}
-	sort.Strings(keys)
-
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, key+"="+params[key])
-	}
-	return base + "?" + strings.Join(parts, "&")
+	return base + "?" + query.Encode()
 }
 
 func firstStreamURL(streams []StreamInfo) string {

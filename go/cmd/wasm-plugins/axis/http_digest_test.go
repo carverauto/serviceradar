@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +35,10 @@ type syntheticAxisOS11Camera struct {
 	requests               []string
 	digestAuthorizedCount  int
 	wwwAuthenticateOffered int
+	basicAuthorizations    int
 }
+
+var digestNonceCountPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
 
 func (c *syntheticAxisOS11Camera) verifyDigest(method, uri, authHeader string) bool {
 	if !strings.HasPrefix(authHeader, "Digest ") {
@@ -46,7 +51,10 @@ func (c *syntheticAxisOS11Camera) verifyDigest(method, uri, authHeader string) b
 	if rawParams["username"] != fakeDigestUser || params.realm != fakeDigestRealm || params.nonce != fakeDigestNonce {
 		return false
 	}
-	if rawParams["uri"] != uri {
+	if rawParams["uri"] != uri || rawParams["qop"] != "auth" || rawParams["cnonce"] == "" {
+		return false
+	}
+	if !digestNonceCountPattern.MatchString(rawParams["nc"]) {
 		return false
 	}
 	hasher := func(s string) string {
@@ -119,6 +127,12 @@ func (c *syntheticAxisOS11Camera) handle(_ context.Context, req sdk.HTTPRequest)
 	c.mu.Lock()
 	c.requests = append(c.requests, method+" "+uri)
 	c.mu.Unlock()
+
+	if strings.HasPrefix(req.Headers["Authorization"], "Basic ") {
+		c.mu.Lock()
+		c.basicAuthorizations++
+		c.mu.Unlock()
+	}
 
 	if c.requireDigest {
 		auth := req.Headers["Authorization"]
@@ -299,6 +313,9 @@ func TestAxisOS11DigestInventoryAndDefaultStream(t *testing.T) {
 			if camera.wwwAuthenticateOffered != 1 {
 				t.Fatalf("expected nonce reuse after 1 challenge, got %d challenges", camera.wwwAuthenticateOffered)
 			}
+			if camera.basicAuthorizations != 0 {
+				t.Fatalf("camera offering Digest received %d Basic authorizations", camera.basicAuthorizations)
+			}
 			if camera.digestAuthorizedCount < 4 {
 				t.Fatalf("expected multiple Digest-authenticated calls, got %d", camera.digestAuthorizedCount)
 			}
@@ -401,5 +418,144 @@ func TestParseDigestChallengePrefersSHA256OverMD5(t *testing.T) {
 	}
 	if ch.algorithm != "SHA-256" || ch.nonce != "n2" {
 		t.Fatalf("expected SHA-256 challenge n2, got %+v", ch)
+	}
+}
+
+// RFC 7616 section 3.9.1 publishes this exchange (user "Mufasa", password
+// "Circle of Life") together with the expected response for each algorithm.
+func TestAxisHTTPClientDigestMatchesRFC7616Example(t *testing.T) {
+	const (
+		rfcRealm  = "http-auth@example.org"
+		rfcNonce  = "7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v"
+		rfcOpaque = "FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS"
+		rfcCNonce = "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ"
+		rfcURI    = "/dir/index.html"
+	)
+	cases := []struct {
+		algorithm    string
+		wantResponse string
+	}{
+		{algorithm: "MD5", wantResponse: "8ca523f5e9506fed4657c9700eebdbec"},
+		{algorithm: "SHA-256", wantResponse: "753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1"},
+	}
+
+	originalCNonce := digestCNonce
+	defer func() { digestCNonce = originalCNonce }()
+	digestCNonce = func(uint64) string { return rfcCNonce }
+
+	for _, tc := range cases {
+		t.Run(tc.algorithm, func(t *testing.T) {
+			cfg := defaultConfig()
+			cfg.Host = "www.example.org"
+			cfg.Scheme = "http"
+			cfg.Username = "Mufasa"
+			cfg.Password = "Circle of Life"
+			client, err := newAxisHTTPClient(cfg, 0)
+			if err != nil {
+				t.Fatalf("newAxisHTTPClient: %v", err)
+			}
+
+			var authorizations []string
+			handler := func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+				auth := req.Headers["Authorization"]
+				authorizations = append(authorizations, auth)
+				if auth == "" {
+					return &sdk.HTTPResponse{
+						Status: http.StatusUnauthorized,
+						Headers: map[string]string{
+							"Www-Authenticate": `Digest realm="` + rfcRealm + `", qop="auth, auth-int", algorithm=` + tc.algorithm +
+								`, nonce="` + rfcNonce + `", opaque="` + rfcOpaque + `"`,
+						},
+					}, nil
+				}
+				return &sdk.HTTPResponse{Status: http.StatusOK}, nil
+			}
+
+			var status int
+			_, err = sdk.RunLocalHost(sdk.LocalHostOptions{ConfigJSON: []byte(`{}`), HTTPHandler: handler}, func() error {
+				resp, getErr := client.GetContext(context.Background(), rfcURI)
+				if getErr != nil {
+					return getErr
+				}
+				status = resp.Status
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("RunLocalHost: %v", err)
+			}
+			if status != http.StatusOK || len(authorizations) != 2 || authorizations[0] != "" {
+				t.Fatalf("status = %d, authorizations = %q; want an unauthenticated probe then one Digest retry", status, authorizations)
+			}
+			if !strings.HasPrefix(authorizations[1], "Digest ") {
+				t.Fatalf("retry authorization = %q, want Digest", authorizations[1])
+			}
+			fields := extractAllDigestFields(strings.TrimPrefix(authorizations[1], "Digest "))
+			want := map[string]string{
+				"username":  "Mufasa",
+				"realm":     rfcRealm,
+				"nonce":     rfcNonce,
+				"uri":       rfcURI,
+				"algorithm": tc.algorithm,
+				"qop":       "auth",
+				"nc":        "00000001",
+				"cnonce":    rfcCNonce,
+				"opaque":    rfcOpaque,
+				"response":  tc.wantResponse,
+			}
+			for key, value := range want {
+				if fields[key] != value {
+					t.Fatalf("%s = %q, want %q (header %q)", key, fields[key], value, authorizations[1])
+				}
+			}
+		})
+	}
+}
+
+func TestAxisHTTPClientFallsBackToBasicWithoutDigestChallenge(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Host = "192.0.2.20"
+	cfg.Scheme = "https"
+	cfg.Username = fakeDigestUser
+	cfg.Password = fakeDigestPassword
+	client, err := newAxisHTTPClient(cfg, 0)
+	if err != nil {
+		t.Fatalf("newAxisHTTPClient: %v", err)
+	}
+
+	// RFC 7617: Basic credentials are base64("user:password").
+	wantBasic := "Basic " + base64.StdEncoding.EncodeToString([]byte(fakeDigestUser+":"+fakeDigestPassword))
+	var authorizations []string
+	handler := func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+		auth := req.Headers["Authorization"]
+		authorizations = append(authorizations, auth)
+		if auth != wantBasic {
+			return &sdk.HTTPResponse{
+				Status:  http.StatusUnauthorized,
+				Headers: map[string]string{"Www-Authenticate": `Basic realm="AXIS_INVENTED0001"`},
+			}, nil
+		}
+		return &sdk.HTTPResponse{Status: http.StatusOK}, nil
+	}
+
+	statuses := make([]int, 0, 2)
+	_, err = sdk.RunLocalHost(sdk.LocalHostOptions{ConfigJSON: []byte(`{}`), HTTPHandler: handler}, func() error {
+		for i := 0; i < 2; i++ {
+			resp, getErr := client.GetContext(context.Background(), axisBasicDeviceInfoPath)
+			if getErr != nil {
+				return getErr
+			}
+			statuses = append(statuses, resp.Status)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunLocalHost: %v", err)
+	}
+	if len(statuses) != 2 || statuses[0] != http.StatusOK || statuses[1] != http.StatusOK {
+		t.Fatalf("statuses = %v, want two OK responses", statuses)
+	}
+	wantSequence := []string{"", wantBasic, wantBasic}
+	if strings.Join(authorizations, "|") != strings.Join(wantSequence, "|") {
+		t.Fatalf("authorizations = %q, want unauthenticated probe then Basic", authorizations)
 	}
 }
