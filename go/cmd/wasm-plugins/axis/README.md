@@ -46,11 +46,17 @@ The plugin prefers the IP address and keeps the first item for each distinct
 host, ignoring case.
 
 With one target, `run_check` returns the single-camera result. With multiple
-targets, it combines descriptors and streams from cameras reporting `OK` or
-`WARNING` in `details.camera_descriptors` and `details.streams`. Health metrics
-and events carry `camera_host` so you can identify the camera. The fleet is
-`OK` when every camera is OK, `CRITICAL` when none report OK or WARNING, and
-`WARNING` otherwise. The summary counts only OK cameras as successful.
+targets, it polls cameras in input order, sharing an eight-second polling
+budget across the remaining cameras. Fleet polling limits each VAPIX response
+to 512 KiB. Cameras still waiting when the budget runs out are skipped.
+
+Only cameras reporting `OK` or `WARNING` contribute to the fleet's
+`details.camera_descriptors` and `details.streams`. Each descriptor carries
+its own `availability_status` (`available` for `OK`, `degraded` for `WARNING`).
+Health metrics and events carry `camera_host` so you can identify the camera.
+The fleet is `OK` when every camera is OK, `CRITICAL` when none report OK or
+WARNING, and `WARNING` otherwise. The summary counts only OK cameras as
+successful.
 
 The following example shows inventory settings for a camera behind a proxy.
 A port in `host` takes precedence over `http_port` for VAPIX requests and
