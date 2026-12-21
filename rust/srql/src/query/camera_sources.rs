@@ -91,7 +91,16 @@ macro_rules! lifecycle_state_sql {
     };
 }
 
+/// Availability as readers report it: a missing camera is `missing`, never its
+/// stored status, so it is not counted or matched as available.
+macro_rules! availability_status_sql {
+    () => {
+        "(CASE WHEN cs.missing_since IS NOT NULL THEN 'missing' ELSE cs.availability_status END)"
+    };
+}
+
 const LIFECYCLE_STATE_SQL: &str = lifecycle_state_sql!();
+const AVAILABILITY_STATUS_SQL: &str = availability_status_sql!();
 const LIFECYCLE_STATES: [&str; 3] = ["active", "missing", "retired"];
 
 const PAYLOAD_SQL: &str = concat!(
@@ -103,7 +112,9 @@ const PAYLOAD_SQL: &str = concat!(
      'display_name', cs.display_name, \
      'assigned_agent_id', cs.assigned_agent_id, \
      'assigned_gateway_id', cs.assigned_gateway_id, \
-     'availability_status', cs.availability_status, \
+     'availability_status', ",
+    availability_status_sql!(),
+    ", \
      'availability_reason', cs.availability_reason, \
      'last_activity_at', cs.last_activity_at, \
      'last_event_at', cs.last_event_at, \
@@ -220,7 +231,7 @@ fn field_column(field: &str) -> Option<&'static str> {
         "vendor" => Some("cs.vendor"),
         "vendor_camera_id" | "camera_id" => Some("cs.vendor_camera_id"),
         "display_name" | "name" => Some("cs.display_name"),
-        "availability_status" | "availability" | "status" => Some("cs.availability_status"),
+        "availability_status" | "availability" | "status" => Some(AVAILABILITY_STATUS_SQL),
         "assigned_agent_id" | "agent_id" => Some("cs.assigned_agent_id"),
         "assigned_gateway_id" | "gateway_id" => Some("cs.assigned_gateway_id"),
         "last_event_type" => Some("cs.last_event_type"),
@@ -361,7 +372,7 @@ fn order_column(field: &str) -> Option<&'static str> {
         "display_name" | "name" => Some("cs.display_name"),
         "vendor" => Some("cs.vendor"),
         "device_uid" => Some("cs.device_uid"),
-        "availability_status" | "availability" | "status" => Some("cs.availability_status"),
+        "availability_status" | "availability" | "status" => Some(AVAILABILITY_STATUS_SQL),
         "last_activity_at" => Some("cs.last_activity_at"),
         "last_event_at" => Some("cs.last_event_at"),
         "updated_at" | "time" => Some("cs.updated_at"),
@@ -424,7 +435,10 @@ mod tests {
         ))
         .expect("sql");
         assert!(sql.contains("cs.vendor = $1"), "{sql}");
-        assert!(sql.contains("cs.availability_status = $2"), "{sql}");
+        assert!(
+            sql.contains(&format!("{AVAILABILITY_STATUS_SQL} = $2")),
+            "{sql}"
+        );
         assert!(sql.contains("cs.device_uid = ANY($3)"), "{sql}");
         assert!(sql.contains("LIMIT $4 OFFSET $5"), "{sql}");
         assert!(!sql.contains('?'), "{sql}");
@@ -468,10 +482,10 @@ mod tests {
     }
 
     #[test]
-    fn payload_reports_lifecycle_alongside_stored_availability() {
+    fn payload_reports_lifecycle_and_missing_availability() {
         let (sql, _) = to_sql_and_params(&plan("in:cameras limit:5")).expect("sql");
         for key in [
-            "'availability_status', cs.availability_status",
+            "'availability_status', (CASE WHEN cs.missing_since IS NOT NULL THEN 'missing'",
             "'missing_since', cs.missing_since",
             "'retired_at', cs.retired_at",
             "'retired_reason', cs.retired_reason",

@@ -17,9 +17,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraData do
   def load_sources(scope, device_uid, device_row, format_error) when is_function(format_error, 1) do
     query =
       CameraSource
-      |> Ash.Query.for_read(:for_device, %{device_uid: device_uid})
-      |> Ash.Query.filter(is_nil(retired_at))
+      |> Ash.Query.for_read(:viewable)
+      |> Ash.Query.filter(device_uid == ^device_uid)
       |> Ash.Query.load(@profile_load)
+      |> Ash.Query.sort(inserted_at: :asc)
 
     case read_camera_sources(query, scope) do
       {:ok, []} ->

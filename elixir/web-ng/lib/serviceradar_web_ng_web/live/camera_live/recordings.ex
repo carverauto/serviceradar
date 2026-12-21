@@ -3472,7 +3472,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", display_name, ^pattern) or
         fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", vendor, ^pattern) or
         fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", vendor_camera_id, ^pattern) or
-        fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", availability_status, ^pattern) or
+        fragment(
+          "(CASE WHEN ? IS NOT NULL THEN 'missing' ELSE coalesce(?, '') END) ILIKE ? ESCAPE '!'",
+          missing_since,
+          availability_status,
+          ^pattern
+        ) or
         fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", assigned_agent_id, ^pattern) or
         fragment("coalesce(?->>'site', '') ILIKE ? ESCAPE '!'", metadata, ^pattern)
     )

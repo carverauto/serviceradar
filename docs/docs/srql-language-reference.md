@@ -926,9 +926,8 @@ fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
 [Removed cameras](./vantage.md#missing-and-removed-cameras) are hidden by
 default. Use `include_retired:true` (or `include_deleted:true`) to include
 them. Filtering on `lifecycle_state` or `retired_reason` also disables the
-default exclusion. Missing cameras stay listed and keep their stored
-`availability_status`. Combine `lifecycle_state:active` with your availability
-filter to exclude missing cameras.
+default exclusion. Missing cameras stay listed with `availability_status`
+`missing`, so `availability:available` never matches them.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|

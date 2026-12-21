@@ -6,7 +6,9 @@ defmodule ServiceRadar.Camera.Lifecycle do
     * `remove/2` retires a camera as `operator_removed` without deleting its
       device. The camera leaves every live view; its recordings stay reachable.
     * `restore/2` reactivates a retired camera, and is refused while its device is
-      soft-deleted (restore the device instead).
+      soft-deleted (restore the device instead). The device check and the
+      reactivation hold the device row, so a concurrent device deletion cannot
+      slip between them.
     * `reactivate_device_cameras/2` reactivates the sources an operator device
       restore brings back: only those retired as `device_deleted`, so an operator
       removal survives a device delete and restore. Only operator restore entry
@@ -73,9 +75,14 @@ defmodule ServiceRadar.Camera.Lifecycle do
 
     with :ok <- authorize(caller),
          {:ok, source} <- fetch(source_id, opts),
-         :ok <- require_retired(source),
-         :ok <- require_device_not_deleted(source.device_uid) do
-      transition(source, :reactivate, %{changed_by: label(caller), reason: "operator_restore"})
+         :ok <- require_retired(source) do
+      with_device_locked(source.device_uid, fn
+        %Device{deleted_at: %DateTime{}} ->
+          {:error, :device_deleted}
+
+        _live_or_purged ->
+          transition(source, :reactivate, %{changed_by: label(caller), reason: "operator_restore"})
+      end)
     end
   end
 
@@ -90,14 +97,20 @@ defmodule ServiceRadar.Camera.Lifecycle do
   def reactivate_device_cameras(device_uid, opts \\ []) when is_binary(device_uid) do
     changed_by = opts |> caller() |> label()
 
-    Source
-    |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-    |> Ash.Query.filter(device_uid == ^device_uid and retired_reason == "device_deleted")
-    |> Ash.read()
-    |> case do
-      {:ok, sources} -> reactivate_all(sources, changed_by)
-      {:error, _} = error -> error
-    end
+    with_device_locked(device_uid, fn
+      %Device{deleted_at: %DateTime{}} ->
+        {:ok, 0}
+
+      _live_or_purged ->
+        Source
+        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
+        |> Ash.Query.filter(device_uid == ^device_uid and retired_reason == "device_deleted")
+        |> Ash.read()
+        |> case do
+          {:ok, sources} -> reactivate_all(sources, changed_by)
+          {:error, _} = error -> error
+        end
+    end)
   end
 
   @doc """
@@ -170,10 +183,24 @@ defmodule ServiceRadar.Camera.Lifecycle do
   defp require_retired(%Source{retired_at: nil}), do: {:error, :not_retired}
   defp require_retired(%Source{}), do: :ok
 
-  defp require_device_not_deleted(device_uid) do
-    case Device.get_by_uid(device_uid, true, actor: @system_actor, not_found_error?: false) do
-      {:ok, %Device{deleted_at: %DateTime{}}} -> {:error, :device_deleted}
-      {:ok, _live_or_purged} -> :ok
+  # Reactivation runs while the device row is share-locked: a device deletion
+  # either committed first and is seen here, or waits, and its trigger then
+  # retires what was reactivated.
+  defp with_device_locked(device_uid, fun) do
+    [Device, Source]
+    |> Ash.transact(fn ->
+      Device
+      |> Ash.Query.for_read(:read, %{include_deleted: true}, actor: @system_actor)
+      |> Ash.Query.filter(uid == ^device_uid)
+      |> Ash.Query.lock("FOR SHARE")
+      |> Ash.read_one()
+      |> case do
+        {:ok, device} -> {:done, fun.(device)}
+        {:error, _} = error -> {:done, error}
+      end
+    end)
+    |> case do
+      {:ok, {:done, result}} -> result
       {:error, _} = error -> error
     end
   end
