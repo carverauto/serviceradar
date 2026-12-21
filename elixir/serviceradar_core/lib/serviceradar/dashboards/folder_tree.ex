@@ -94,7 +94,7 @@ defmodule ServiceRadar.Dashboards.FolderTree do
     )
     SELECT id, parent_id, name, slug, variables, position, visibility, depth
     FROM tree
-    ORDER BY depth, position, name
+    ORDER BY depth, position, name, id
     """
 
     sql

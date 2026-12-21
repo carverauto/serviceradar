@@ -42,8 +42,8 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
       is refused before its first write rather than failing midway. A binding
       `*_field` entry is a field name, null or empty; a variable's options,
       default and label are scalars, which is what the dashboard renders; and
-      `display_config` and `visual_config` follow the builder's shape rules
-      (`Authored.PanelConfig`).
+      `data_binding`, `display_config` and `visual_config` follow the builder's
+      shape rules (`Authored.PanelConfig`).
   """
 
   alias ServiceRadar.Dashboards.DashboardPanel
@@ -205,6 +205,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          :ok <- panel_config(&PanelConfig.validate_visual_config/2, panel["visual_config"], "visual_config", where),
          :ok <- validate_position(Map.get(panel, "position"), where),
          binding = if(is_nil(panel["data_binding"]), do: %{}, else: panel["data_binding"]),
+         :ok <- panel_config(&binding_scalars/2, binding, "data_binding", where),
          :ok <- validate_binding(binding, query, where) do
       {:ok,
        %{
@@ -266,6 +267,8 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
         {:ok, layout}
     end
   end
+
+  defp binding_scalars(binding, _fields), do: PanelConfig.validate_data_binding(binding)
 
   defp panel_config(_validate, nil, _key, _where), do: :ok
 

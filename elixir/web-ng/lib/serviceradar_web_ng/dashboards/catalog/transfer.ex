@@ -15,9 +15,10 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   Export includes only what the exporting user may see: folders they may list
   (and nothing under a folder they may not) and dashboards they may open, so a
   private dashboard of another user is never exported. Package instances are
-  not exported; they are signed artifacts published separately. Rows cached
-  by a dashboard's source queries are query results, so export omits them and
-  import drops any a document carries. Panel layouts are kept exactly,
+  not exported; they are signed artifacts published separately. A source
+  query caches result rows and a sample value per field; both are query
+  results, so export omits them and import drops any a document carries,
+  keeping each field's name and type. Panel layouts are kept exactly,
   including overlapping or off-grid ones the workbench stored.
 
   Import is create-only and idempotent. A folder is matched by slug under its
@@ -184,19 +185,31 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
   defp export_definition({dashboard, slug}) do
     dashboard
     |> DefinitionSerializer.serialize()
-    |> Map.update!("metadata", &without_sample_rows/1)
+    |> Map.update!("metadata", &without_query_results/1)
     |> Map.put("slug", slug)
     |> Map.put("folder_template", dashboard.folder_template)
   end
 
-  defp without_sample_rows(%{"source_queries" => sources} = metadata) when is_list(sources) do
-    Map.put(metadata, "source_queries", Enum.map(sources, &drop_sample_rows/1))
+  defp without_query_results(%{"source_queries" => sources} = metadata) when is_list(sources) do
+    Map.put(metadata, "source_queries", Enum.map(sources, &source_without_results/1))
   end
 
-  defp without_sample_rows(metadata), do: metadata
+  defp without_query_results(metadata), do: metadata
 
-  defp drop_sample_rows(source) when is_map(source), do: Map.delete(source, "sample_rows")
-  defp drop_sample_rows(source), do: source
+  defp source_without_results(source) when is_map(source) do
+    case Map.delete(source, "sample_rows") do
+      %{"fields" => fields} = source when is_list(fields) ->
+        Map.put(source, "fields", Enum.map(fields, &field_without_sample/1))
+
+      source ->
+        source
+    end
+  end
+
+  defp source_without_results(source), do: source
+
+  defp field_without_sample(field) when is_map(field), do: Map.drop(field, ["sample", :sample])
+  defp field_without_sample(field), do: field
 
   defp derived_slug(dashboard) do
     base = Folder.slugify(dashboard.title || "dashboard")
@@ -300,7 +313,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
 
       with {:ok, spec} <- Definition.validate(raw, item_path, layout: :stored),
            {:ok, template?} <- validate_template_flag(Map.get(raw, "folder_template", false), item_path) do
-        {:cont, {:ok, [{%{spec | metadata: without_sample_rows(spec.metadata)}, template?} | acc]}}
+        {:cont, {:ok, [{%{spec | metadata: without_query_results(spec.metadata)}, template?} | acc]}}
       else
         {:error, reason} -> {:halt, {:error, reason}}
       end

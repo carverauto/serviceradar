@@ -304,7 +304,14 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
             {definition(%{"panels" => [panel(%{"data_binding" => %{"label_field" => 7}})]}), "label_field"},
             {definition(%{"variables" => %{"site" => %{"options" => [%{}]}}}), "site"},
             {definition(%{"variables" => %{"site" => %{"default" => ["a"]}}}), "site"},
-            {definition(%{"panels" => [panel(%{"display_config" => labelled})]}), "table_column_label"}
+            {definition(%{"panels" => [panel(%{"display_config" => labelled})]}), "table_column_label"},
+            {definition(%{"panels" => [panel(%{"display_config" => %{"table_columns" => [%{"field" => false}]}})]}),
+             "invalid_field_reference"},
+            {definition(%{"panels" => [panel(%{"visual_config" => %{"trend_lookback_days" => %{"d" => 7}}})]}),
+             "visual_config.trend_lookback_days"},
+            {definition(%{"panels" => [panel(%{"display_config" => %{"unit" => ["ms"]}})]}), "display_config.unit"},
+            {definition(%{"panels" => [panel(%{"data_binding" => %{"empty_value" => true}})]}),
+             "data_binding.empty_value"}
           ] do
         assert {:error, message} = Definition.validate(raw, "typed.json")
         assert message =~ field
@@ -312,7 +319,7 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
     end
 
     test "accepts unset bindings and scalar variable settings" do
-      binding = %{"label_field" => nil, "status_field" => "", "value_field" => "loss"}
+      binding = %{"label_field" => nil, "status_field" => "", "value_field" => "loss", "empty_value" => 0}
       variables = %{"site" => %{"options" => ["a", 2, true], "default" => "a", "label" => "Site"}}
       raw = definition(%{"variables" => variables, "panels" => [panel(%{"data_binding" => binding})]})
 
@@ -321,7 +328,7 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
 
     test "accepts a null or absent table column list and a string or absent column label" do
       for display <- [
-            %{"table_columns" => nil},
+            %{"table_columns" => nil, "unit" => "ms", "caption" => nil},
             %{"table_columns" => [%{"field" => "addr"}, %{"field" => "loss", "label" => "Loss"}]}
           ] do
         raw = definition(%{"panels" => [panel(%{"display_config" => display})]})

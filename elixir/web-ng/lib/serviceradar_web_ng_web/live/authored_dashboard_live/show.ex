@@ -37,6 +37,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
       |> assign(:trend_results, %{})
       |> assign(:variable_values, %{})
       |> assign(:folder_context, nil)
+      |> assign(:load_request, nil)
       |> assign(:expanded_srql_panel_ids, MapSet.new())
       |> assign(:clone_targets, [])
       |> assign(:clone_target_id, "")
@@ -72,8 +73,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   def handle_params(%{"dashboard_id" => dashboard_id} = params, _uri, socket) do
     scope = socket.assigns.current_scope
     access_assigns = AccessControls.assigns(socket.assigns)
-    current_variable_values = socket.assigns.variable_values
     folder_id = params["folder"]
+    socket = clear_stale_rendering(socket, {dashboard_id, folder_id})
+    current_variable_values = socket.assigns.variable_values
 
     socket =
       if connected?(socket) do
@@ -92,6 +94,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
 
   def handle_params(_params, _uri, socket) do
     {:noreply, push_navigate(socket, to: ~p"/analytics")}
+  end
+
+  defp clear_stale_rendering(%{assigns: %{load_request: request}} = socket, request), do: socket
+
+  defp clear_stale_rendering(socket, request) do
+    socket
+    |> assign(:load_request, request)
+    |> assign(:panel_results, %{})
+    |> assign(:trend_results, %{})
+    |> assign(:variable_values, %{})
+    |> assign(:folder_context, nil)
   end
 
   @impl true
@@ -770,10 +783,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
     socket = socket |> assign(:dashboard, dashboard) |> put_flash(:info, message)
 
     if not updated.folder_template and match?(%{template_at?: true}, socket.assigns.folder_context) do
-      {:noreply,
-       socket
-       |> assign(:variable_values, %{})
-       |> push_patch(to: ~p"/dashboard/#{socket.assigns.route_param}")}
+      {:noreply, push_patch(socket, to: ~p"/dashboard/#{socket.assigns.route_param}")}
     else
       {:noreply, socket}
     end

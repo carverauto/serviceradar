@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
+  alias ServiceRadarWebNG.Dashboards.Authored.Visuals
   alias ServiceRadarWebNG.Dashboards.Catalog.Transfer
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
@@ -24,6 +25,8 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   @moduletag :web_ng_shared_fixture_db
 
   @query "in:cameras group:${site} terminal:${terminal}"
+  @result_marker "result-marker-5b1e"
+  @panel_config [:data_binding, :display_config, :visual_config, :metadata, :builder_state, :field_metadata]
 
   setup do
     owner = operator_user_fixture()
@@ -198,10 +201,11 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     assert slugs == Enum.uniq(slugs)
   end
 
-  test "panels built in the workbench survive export and import", ctx do
+  test "panels built in the workbench survive export and import without their query results", ctx do
     source_query = workbench_source()
     metadata = SourceQueries.upsert_source_metadata(%{}, source_query)
     source = authored!(ctx.scope, "Workbench #{ctx.tag}", folder_id: ctx.t1.id, metadata: metadata)
+    assert Jason.encode!(source.metadata) =~ @result_marker
 
     [
       {"Devices", "in:devices limit:10", :table, %{"dataset" => "panel_0a1b2c3d4e"},
@@ -233,14 +237,19 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
              {%{"x" => 0, "y" => 0, "w" => 12, "h" => 8}, %{"x" => 4, "y" => 0, "w" => 4, "h" => 4}}
 
     {:ok, document} = Transfer.export(ctx.scope, ctx.t1.id)
+    refute Jason.encode!(document) =~ @result_marker
     [%{"dashboards" => [exported]}] = document["folders"]
     assert [%{"srql_query" => _} = exported_source] = exported["metadata"]["source_queries"]
     refute Map.has_key?(exported_source, "sample_rows")
+    assert field_shapes(exported_source) == [{"detail", "object"}, {"hostname", "string"}, {"total", "number"}]
+
+    carried =
+      exported_source
+      |> Map.put("sample_rows", [%{"hostname" => @result_marker}])
+      |> Map.update!("fields", fn fields -> Enum.map(fields, &Map.put(&1, "sample", @result_marker)) end)
 
     document =
-      put_in(document, ["folders", Access.at(0), "dashboards", Access.at(0), "metadata", "source_queries"], [
-        Map.put(exported_source, "sample_rows", [%{"total" => 42}])
-      ])
+      put_in(document, ["folders", Access.at(0), "dashboards", Access.at(0), "metadata", "source_queries"], [carried])
 
     {:ok, target} = Folders.create(ctx.scope, nil, %{"name" => "Copy #{ctx.tag}"})
     assert {:ok, %{dashboards_created: 1}} = Transfer.import(ctx.scope, target.id, Jason.encode!(document))
@@ -257,20 +266,27 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     assert [copied_source] = copy.metadata["source_queries"]
     assert copied_source["srql_query"] == source_query.srql_query
     refute Map.has_key?(copied_source, "sample_rows")
+    assert field_shapes(copied_source) == field_shapes(exported_source)
+    refute Jason.encode!(copy.metadata) =~ @result_marker
+    refute Jason.encode!(Enum.map(copy.panels, &Map.take(&1, @panel_config))) =~ @result_marker
   end
 
   defp workbench_source do
-    preview = %{
-      fields: [%{"name" => "total", "type" => "number"}],
-      rows: [%{"total" => 42}],
-      compatible_visuals: ["bar"]
-    }
+    rows =
+      Visuals.normalize_rows([
+        %{"hostname" => @result_marker, "total" => 42, "detail" => %{"site" => @result_marker}}
+      ])
+
+    fields = Visuals.infer_fields(rows)
+    preview = %{fields: fields, rows: rows, compatible_visuals: Visuals.compatible_visuals(rows, fields)}
 
     SourceQueries.source_from_preview(
-      %{"name" => "Device total", "srql_query" => "in:devices stats:\"count() as total\""},
+      %{"name" => "Device total", "srql_query" => "in:devices stats:\"count() as total\" by hostname"},
       preview
     )
   end
+
+  defp field_shapes(source), do: Enum.map(source["fields"], &{&1["name"], &1["type"]})
 
   defp panel_shapes(dashboard) do
     dashboard.panels

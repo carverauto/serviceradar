@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
              :ok <- validate_map_attr(attrs, :visual_config),
              :ok <- validate_map_attr(attrs, :builder_state),
              :ok <- validate_map_attr(attrs, :data_binding),
+             :ok <- validate_binding_scalars(Map.get(attrs, :data_binding) || %{}),
              :ok <- validate_map_attr(attrs, :display_config),
              :ok <- validate_map_attr(attrs, :layout),
              {:ok, preview} <- preview_query(scope, srql_query),
@@ -93,6 +94,9 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
           end
         end)
       end
+
+      defp validate_binding_scalars(binding),
+        do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_data_binding(binding)
 
       defp validate_display_config(config, fields),
         do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_display_config(config, fields)
