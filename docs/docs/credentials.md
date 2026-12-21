@@ -642,8 +642,11 @@ Axis cameras are addressed directly over VAPIX; there is no controller.
 2. **Create the credential.** **New Credential** ->
    `Axis (VAPIX) - Username and password`.
 3. **Create the rule.** Provider `axis`, auth method `username_password`,
-   purposes `camera_inventory` and `camera_stream`, allowed ports `443, 554`,
-   target query `in:devices vendor:"Axis"`, scope the agent on the camera VLAN.
+   purposes `camera_inventory` and `camera_stream`, target query
+   `in:devices vendor:"Axis"`. Scope the rule to the agent on the camera VLAN.
+   For a proxy or NAT, replace the [default ports](#allowed-ports) with only
+   the VAPIX and RTSP ports the agent connects to. Setting `http_port` or
+   `rtsp_port` in metadata does not grant access to that port.
 4. **TLS.** `verify` if the fleet has a managed CA you can add to
    `plugin_http_trusted_ca_files`. Axis cameras normally present a self-signed
    certificate issued per camera, which no shared anchor covers -- for a fleet,

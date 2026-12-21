@@ -1,9 +1,9 @@
 # AXIS Camera Plugin
 
-ServiceRadar TinyGo/WASM plugin for AXIS cameras via VAPIX.
+ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
 ## Current Scope
-- HTTP Digest (MD5 / SHA-256, `qop="auth"`) and Basic authentication for modern AXIS OS (10/11/12) and legacy firmware
+- VAPIX prefers HTTP Digest (MD5 or SHA-256, `qop="auth"`) and falls back to Basic when no supported Digest challenge is available.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
 - API discovery probe via `POST /axis-cgi/apidiscovery.cgi` (`getApiList`) with legacy `GET` fallback
 - Stream endpoint discovery via `POST /axis-cgi/streamprofile.cgi` (`list`) with `param.cgi` / legacy `streamprofile.cgi?list` fallbacks and default H.264 RTSP profile synthesis when no custom stream profiles are configured
@@ -13,9 +13,7 @@ ServiceRadar TinyGo/WASM plugin for AXIS cameras via VAPIX.
   - Supports comma/newline topic filters through `event_topic_filters`
 - Emits `serviceradar.plugin_result.v1` summary/details plus canonical
   `serviceradar.metric.v1` telemetry for AXIS health metrics
-- Includes a reference `stream_camera` entrypoint and `manifest.stream.json` for the new Wasm media host bridge
-  - `stream_camera` now uses a narrow RTSP-over-TCP + interleaved RTP/H264 path suitable for AXIS main-stream relay
-  - Current scope is intentionally narrow: H264 video over RTSP/TCP with basic auth handling and a single H264 video track
+- The [streaming package](plugin.stream.yaml) runs `stream_camera`. It checks device identity over VAPIX before relaying a single H.264 track over RTSP/TCP with interleaved RTP. RTSP negotiates authentication separately from HTTP.
 - Includes a narrow `goxis`-derived parser helper (`internal/axisref`) for key=value payload parsing
 
 ## Build
@@ -41,19 +39,27 @@ Each bundle contains the canonical import shape:
 
 ## Config
 
+For rule-based assignments, the agent supplies the target and credentials.
+The following example shows inventory settings for a camera behind a proxy.
+A port in `host` takes precedence over `http_port` for VAPIX requests and
+WebSocket events. RTSP ignores that port and uses `rtsp_port` independently.
+
 ```json
 {
-  "host": "192.168.1.50",
   "scheme": "https",
-  "username": "root",
-  "password": "secret",
-  "timeout": "10s",
+  "http_port": 8443,
+  "rtsp_port": 8554,
+  "timeout_ms": 10000,
   "discover_streams": true,
-  "collect_events": false,
+  "collect_events": true,
   "event_topic_filters": "tns1:VideoSource/Motion\ntns1:Device/IO/VirtualInput",
   "event_sources": "events"
 }
 ```
+
+For a `CRITICAL` inventory result, check the summary or `details.collection_error`
+for the first endpoint failure or a missing device identity. A 405 from the
+optional `streamstatus.cgi` probe does not count as a failed endpoint.
 
 ## Stream Source Resolution
 
@@ -77,24 +83,10 @@ opens streams through the resolver. With it, every stream and profile reports
 `source_url`, `source_url_override` or raw VAPIX response bodies.
 
 ## Required Capabilities
-- `get_config`
-- `log`
-- `submit_result`
-- `http_request`
-- `websocket_connect`
-- `websocket_send`
-- `websocket_recv`
-- `websocket_close`
 
-For the streaming package in `plugin.stream.yaml`, the required capabilities are:
-- `get_config`
-- `log`
-- `camera_media_stream`
-- `http_request`
-- `tcp_connect`
-- `tcp_read`
-- `tcp_write`
-- `tcp_close`
+See `capabilities` and `permissions` in the [inventory](plugin.yaml) and
+[streaming](plugin.stream.yaml) manifests for the required host functions,
+allowed networks and ports.
 
 ## Notes
 - This plugin intentionally does not depend on full `goxis` runtime packages because they include ACAP/native/cgo paths that do not fit TinyGo/WASM constraints.
