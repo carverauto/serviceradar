@@ -5,8 +5,10 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
   A template is offered at every folder below its own and renders there with
   that folder's variables (dashboard-catalog spec, "Folder templates render per
   folder"). Because one bad query then misfires in every folder, the editor
-  must first pick a folder and see what each panel's query resolves to there,
-  with the row count it returns; only then is "Make folder template" offered.
+  must first pick a folder and see what each panel's queries (its own and any
+  trend query) resolve to there, with the row count each returns; only then is
+  "Make folder template" offered. Changing the panels, variables or folder
+  discards the preview.
   Turning a template back into an ordinary dashboard needs no preview.
   """
   use ServiceRadarWebNGWeb, :live_component
@@ -20,7 +22,14 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
   def mount(socket), do: {:ok, assign(socket, query: "", choices: [], page: 0, more?: false, preview: nil, error: nil)}
 
   @impl true
-  def update(assigns, socket), do: {:ok, assign(socket, assigns)}
+  def update(assigns, socket) do
+    socket = assign(socket, assigns)
+    preview = socket.assigns.preview
+
+    if preview && preview.fingerprint != fingerprint(socket.assigns.dashboard),
+      do: {:ok, assign(socket, :preview, nil)},
+      else: {:ok, socket}
+  end
 
   @impl true
   def handle_event("search", %{"q" => query}, socket) do
@@ -48,15 +57,18 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
       values = DashboardVariables.values(variables, %{})
 
       panels =
-        Enum.map(RuntimeData.panels(socket.assigns.dashboard), fn panel ->
-          %{
-            title: panel.title,
-            query: DashboardVariables.substitute(panel.srql_query, values, variables),
-            result: summarize(RuntimeData.preview_panel_query(scope, panel, values, variables))
-          }
-        end)
+        socket.assigns.dashboard
+        |> RuntimeData.panels()
+        |> Enum.flat_map(&panel_previews(scope, &1, values, variables))
 
-      {:noreply, assign(socket, preview: %{path: context.path, values: values, panels: panels}, error: nil)}
+      preview = %{
+        path: context.path,
+        values: values,
+        panels: panels,
+        fingerprint: fingerprint(socket.assigns.dashboard)
+      }
+
+      {:noreply, assign(socket, preview: preview, error: nil)}
     else
       {:noreply, assign(socket, :error, "That folder is not below this dashboard's folder")}
     end
@@ -83,6 +95,41 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
 
   defp choices(socket, query, page) do
     Catalog.folder_choices(socket.assigns.scope, query, page: page, within: socket.assigns.dashboard.folder_id)
+  end
+
+  defp panel_previews(scope, panel, values, variables) do
+    own =
+      query_preview(panel.title, panel.srql_query, values, variables,
+        RuntimeData.preview_panel_query(scope, panel, values, variables)
+      )
+
+    case RuntimeData.preview_trend_query(scope, panel, values, variables) do
+      nil ->
+        [own]
+
+      result ->
+        trend_query = Map.get(panel.visual_config || %{}, "trend_query")
+        [own, query_preview("#{panel.title} (trend)", trend_query, values, variables, result)]
+    end
+  end
+
+  defp query_preview(title, query, values, variables, result) do
+    shown =
+      case result do
+        {:ok, %{query: executed}} when is_binary(executed) -> executed
+        _ -> DashboardVariables.substitute(query, values, variables)
+      end
+
+    %{title: title, query: shown, result: summarize(result)}
+  end
+
+  defp fingerprint(dashboard) do
+    panels =
+      dashboard
+      |> RuntimeData.panels()
+      |> Enum.map(&{&1.id, &1.srql_query, &1.visual_type, &1.data_binding, &1.visual_config})
+
+    :erlang.phash2({dashboard.folder_id, dashboard.variables, panels})
   end
 
   defp summarize({:ok, %{row_count: count}}) when is_integer(count), do: "#{count} rows"

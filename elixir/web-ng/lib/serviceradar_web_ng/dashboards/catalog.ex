@@ -331,17 +331,19 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   end
 
   defp within_subtree(query, nil), do: query
-
-  defp within_subtree(query, folder_id) do
-    ids = folder_id |> FolderTree.subtree() |> Enum.map(& &1.id)
-    Ash.Query.filter(query, id in ^ids)
-  end
+  defp within_subtree(query, folder_id), do: Ash.Query.filter(query, ^in_subtree(folder_id))
 
   defp outside_subtree(query, nil), do: query
+  defp outside_subtree(query, folder_id), do: Ash.Query.filter(query, not (^in_subtree(folder_id)))
 
-  defp outside_subtree(query, folder_id) do
-    ids = folder_id |> FolderTree.subtree() |> Enum.map(& &1.id)
-    Ash.Query.filter(query, id not in ^ids)
+  defp in_subtree(folder_id) do
+    expr(
+      fragment(
+        "? IN (WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT f.id FROM platform.dashboard_folders f JOIN sub ON f.parent_id = sub.id) SELECT id FROM sub)",
+        id,
+        type(^folder_id, :uuid)
+      )
+    )
   end
 
   @doc """

@@ -266,6 +266,8 @@ This surface is not an exclusive access list:
   dashboard library.
 - Granting group view to a private packaged dashboard also changes its visibility
   to shared. Removing that grant does not automatically make it private again.
+- Granting group access to a private authored dashboard leaves it private, and the
+  grant has no effect until the dashboard is shared.
 
 Changing an authored dashboard audience requires `settings.rbac.manage`,
 `analytics.dashboards.share`, and authority over that target as its owner,

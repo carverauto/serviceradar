@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   use ServiceRadarWebNG.DataCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadar.Dashboards.DashboardPanel
   alias ServiceRadar.Dashboards.FolderTree
   alias ServiceRadar.Identity.RBAC
@@ -16,6 +17,8 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
   alias ServiceRadarWebNG.Dashboards.Catalog.Transfer
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
+
+  require Ash.Query
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -127,7 +130,10 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
           {%{"visibility" => "secret"}, "folders[1].visibility"},
           {%{"variables" => %{"site" => %{"nested" => true}}}, "folders[1].variables"},
           {%{"folders" => %{"slug" => "x", "name" => "X"}}, "folders[1].folders"},
-          {%{"name" => String.duplicate("n", 201)}, "folders[1]: name"}
+          {%{"name" => String.duplicate("n", 201)}, "folders[1]: name"},
+          {%{"dashboards" => [Map.put(gate_wall(ctx.tag, "sfo"), "variables", "site")]}, "folders[1].dashboards[0]"},
+          {%{"dashboards" => [put_in(gate_wall(ctx.tag, "sfo"), ["panels", Access.at(0), "position"], "first")]},
+           "folders[1].dashboards[0]"}
         ] do
       document = catalog_document(ctx.tag)
       document = update_in(document, ["folders"], fn [first, second] -> [first, Map.merge(second, bad)] end)
@@ -136,6 +142,49 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
       assert message =~ field
       assert [_parent_only] = FolderTree.subtree(parent.id)
     end
+  end
+
+  test "panels built in the workbench survive export and import", ctx do
+    source = authored!(ctx.scope, "Workbench #{ctx.tag}", folder_id: ctx.t1.id)
+
+    [
+      {"Devices", "in:devices limit:10", :table, %{"dataset" => "panel_0a1b2c3d4e"}},
+      {"Device count", "in:devices", :count, %{"aggregate" => "count", "dataset" => "panel_1b2c3d4e5f"}},
+      {"Uptime by host", "in:devices limit:20", :bar,
+       %{"label_field" => "hostname", "value_field" => "uptime", "dataset" => "source"}}
+    ]
+    |> Enum.with_index()
+    |> Enum.each(fn {{title, query, visual, binding}, index} ->
+      panel!(source, %{
+        title: title,
+        srql_query: query,
+        visual_type: visual,
+        data_binding: binding,
+        layout: %{"x" => 0, "y" => index * 4, "w" => 12, "h" => 4},
+        position: index
+      })
+    end)
+
+    {:ok, document} = Transfer.export(ctx.scope, ctx.t1.id)
+    {:ok, target} = Folders.create(ctx.scope, nil, %{"name" => "Copy #{ctx.tag}"})
+
+    assert {:ok, %{dashboards_created: 1}} = Transfer.import(ctx.scope, target.id, Jason.encode!(document))
+
+    copy =
+      AuthoredDashboard
+      |> Ash.Query.filter(title == ^source.title and id != ^source.id)
+      |> Ash.Query.load(:panels)
+      |> Ash.read_one!(actor: system_actor())
+
+    {:ok, source} = Dashboards.get_authored_dashboard(ctx.scope, source.id, load: [:panels])
+    assert panel_shapes(copy) == panel_shapes(source)
+    assert length(copy.panels) == 3
+  end
+
+  defp panel_shapes(dashboard) do
+    dashboard.panels
+    |> Enum.sort_by(& &1.position)
+    |> Enum.map(&{&1.title, &1.srql_query, &1.visual_type, &1.data_binding, &1.layout})
   end
 
   defp render(dashboard) do
@@ -152,26 +201,28 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     {:ok, dashboard} = Folders.move(scope, :authored, dashboard.id, folder_id)
 
     if panel? do
-      {:ok, _panel} =
-        DashboardPanel
-        |> Ash.Changeset.for_create(:create, %{
-          dashboard_id: dashboard.id,
-          title: "Devices",
-          srql_query: "in:devices limit:10",
-          visual_type: :table,
-          layout: %{"x" => 0, "y" => 0, "w" => 12, "h" => 4},
-          position: 0
-        })
-        |> Ash.create(actor: system_actor())
+      panel!(dashboard, %{
+        title: "Devices",
+        srql_query: "in:devices limit:10",
+        visual_type: :table,
+        layout: %{"x" => 0, "y" => 0, "w" => 12, "h" => 4},
+        position: 0
+      })
     end
 
     dashboard
   end
 
-  defp catalog_document(tag) do
-    gate_wall = %{
+  defp panel!(dashboard, attrs) do
+    DashboardPanel
+    |> Ash.Changeset.for_create(:create, Map.put(attrs, :dashboard_id, dashboard.id))
+    |> Ash.create!(actor: system_actor())
+  end
+
+  defp gate_wall(tag, site \\ "gate") do
+    %{
       "version" => 1,
-      "slug" => "gate-wall-#{tag}",
+      "slug" => "#{site}-wall-#{tag}",
       "title" => "Gate wall #{tag}",
       "folder_template" => true,
       "panels" => [
@@ -183,7 +234,9 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
         }
       ]
     }
+  end
 
+  defp catalog_document(tag) do
     %{
       "format" => "serviceradar.dashboard-catalog",
       "version" => 1,
@@ -192,7 +245,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
           "slug" => "ord",
           "name" => "ORD",
           "variables" => %{"site" => "ORD"},
-          "dashboards" => [gate_wall],
+          "dashboards" => [gate_wall(tag)],
           "folders" => [
             %{
               "slug" => "t1",

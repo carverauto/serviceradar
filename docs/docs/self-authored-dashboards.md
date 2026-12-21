@@ -54,11 +54,15 @@ For example, set `site=west` on a parent and `site=annex` on a child.
 An authored dashboard in the child uses `annex` by default. A viewer's choice
 wins over the nearest visible folder value, which overrides the dashboard
 default. A folder value joins any restricted list of options. A name defined
-only on a folder becomes a string variable.
+only on a folder becomes a string variable. Panel queries refer to a variable
+as `$site` or `${site}`. A value with surrounding spaces or a line break is
+shown as a quoted JSON string, such as `note="  two\nlines"`.
 
 To reuse an authored dashboard, open **Folder template** in its editor.
 Select a descendant folder and choose **Preview** before choosing **Make
-folder template**. Open the dashboard under **Folder templates** in a
+folder template**. The preview lists each panel query, including trend
+queries, as it runs there with its row count. Changing a panel discards the
+preview. Open the dashboard under **Folder templates** in a
 descendant to use that folder's variables. Edits apply everywhere because
 each folder opens the same dashboard. Package instances do not use folder
 variables or templates.
@@ -174,6 +178,9 @@ Folder grants apply to the folder and descend through non-private folders.
 They add to direct grants on shared authored dashboards and shared package
 instances. A private folder blocks inheritance, and grants on that folder
 have no effect. Folder grants never extend access to private dashboards.
+A private dashboard or package instance is open only to its owner and to
+administrators with `view_all`. Direct grants kept from when it was shared
+have no effect while it is private and apply again once it is shared.
 Revoking a grant takes effect on the next request. Other grants still apply.
 
 Dashboard access is permission-aware:

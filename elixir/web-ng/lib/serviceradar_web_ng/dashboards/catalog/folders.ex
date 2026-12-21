@@ -156,7 +156,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Folders do
 
   @doc """
   Parses folder variables typed as `name=value` lines. Blank lines are ignored;
-  an invalid name is an error naming the line.
+  an invalid name is an error naming the line. A value written as a JSON string
+  (`name="  two\\nlines "`) is decoded, so `format_variables/1` can render any
+  value and have it read back unchanged.
   """
   @spec parse_variables(String.t()) :: {:ok, map()} | {:error, String.t()}
   def parse_variables(text) when is_binary(text) do
@@ -170,7 +172,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Folders do
           name = String.trim(name)
 
           if FolderVariables.valid_name?(name),
-            do: {:cont, {:ok, Map.put(acc, name, String.trim(value))}},
+            do: {:cont, {:ok, Map.put(acc, name, parse_value(String.trim(value)))}},
             else: {:halt, {:error, "invalid variable name in #{inspect(line)}"}}
 
         _ ->
@@ -181,13 +183,28 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Folders do
 
   def parse_variables(_text), do: {:ok, %{}}
 
-  @doc "Renders folder variables back to `name=value` lines."
+  @doc "Renders folder variables back to `name=value` lines `parse_variables/1` reads back."
   @spec format_variables(map()) :: String.t()
   def format_variables(variables) do
     variables
     |> FolderVariables.normalize()
     |> Enum.sort()
-    |> Enum.map_join("\n", fn {name, value} -> "#{name}=#{value}" end)
+    |> Enum.map_join("\n", fn {name, value} -> "#{name}=#{format_value(value)}" end)
+  end
+
+  defp parse_value("\"" <> _ = value) do
+    case Jason.decode(value) do
+      {:ok, decoded} when is_binary(decoded) -> decoded
+      _ -> value
+    end
+  end
+
+  defp parse_value(value), do: value
+
+  defp format_value(value) do
+    if value != String.trim(value) or String.starts_with?(value, "\"") or String.contains?(value, ["\n", "\r"]),
+      do: Jason.encode!(value),
+      else: value
   end
 
   defp siblings(scope, parent_id) do

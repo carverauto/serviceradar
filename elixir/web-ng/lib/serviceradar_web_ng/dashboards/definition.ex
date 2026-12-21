@@ -30,8 +30,15 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     * Panels must not overlap, for the same reason.
     * `visual_type` must be one the resource accepts, or the create fails at
       import time rather than at validation time.
-    * A data binding must name a field the panel's own query actually selects. A
-      binding naming something absent renders an empty panel with no error.
+    * A data binding's `*_field` entries must name a field the panel's own query
+      actually selects, when the query projects its fields with `stats:`. A
+      binding naming something absent renders an empty panel with no error. A
+      query without `stats:` returns the entity's own columns, which its text
+      does not name, and entries that are not fields (`dataset`, `aggregate`,
+      `empty_value`) are not checked, so a panel built in the workbench
+      survives export and import.
+    * Optional attributes must have the type the resource stores, so an import
+      is refused before its first write rather than failing midway.
   """
 
   alias ServiceRadar.Dashboards.DashboardPanel
@@ -84,6 +91,10 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          {:ok, slug} <- required_string(raw, "slug", source),
          :ok <- validate_slug(slug, source),
          {:ok, title} <- required_string(raw, "title", source),
+         :ok <- optional_type(raw, "description", :string, source),
+         :ok <- optional_type(raw, "default_time_range", :string, source),
+         :ok <- optional_type(raw, "metadata", :object, source),
+         :ok <- optional_type(raw, "variables", :object, source),
          {:ok, panels} <- validate_panels(raw, source) do
       {:ok,
        %{
@@ -112,6 +123,14 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   end
 
   defp validate_version(_raw, source), do: {:error, "#{source}: missing required integer \"version\""}
+
+  defp optional_type(raw, key, type, source) do
+    value = Map.get(raw, key)
+
+    if is_nil(value) or (type == :string and is_binary(value)) or (type == :object and is_map(value)),
+      do: :ok,
+      else: {:error, "#{source}: #{inspect(key)} must be #{if type == :string, do: "a string", else: "a JSON object"}"}
+  end
 
   defp validate_slug(slug, source) do
     if valid_slug?(slug) do
@@ -161,6 +180,9 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          {:ok, query} <- required_string(panel, "srql_query", where),
          {:ok, visual} <- validate_visual_type(panel, where),
          {:ok, layout} <- validate_layout(panel, where),
+         :ok <- optional_type(panel, "display_config", :object, where),
+         :ok <- optional_type(panel, "visual_config", :object, where),
+         :ok <- validate_position(Map.get(panel, "position"), where),
          binding = Map.get(panel, "data_binding") || %{},
          :ok <- validate_binding(binding, query, where) do
       {:ok,
@@ -172,7 +194,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          display_config: Map.get(panel, "display_config") || %{},
          visual_config: Map.get(panel, "visual_config") || %{},
          layout: layout,
-         position: Map.get(panel, "position", index)
+         position: Map.get(panel, "position") || index
        }}
     end
   end
@@ -221,8 +243,12 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
+  defp validate_position(position, _where) when is_nil(position) or is_integer(position), do: :ok
+  defp validate_position(_position, where), do: {:error, "#{where}: position must be an integer"}
+
   defp validate_binding(binding, query, where) when is_map(binding) do
     binding
+    |> Enum.filter(fn {key, _field} -> projects_fields?(query) and String.ends_with?(to_string(key), "_field") end)
     |> Enum.reject(fn {_key, field} -> selects_field?(query, field) end)
     |> case do
       [] ->
@@ -236,6 +262,8 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   end
 
   defp validate_binding(_binding, _query, where), do: {:error, "#{where}: data_binding must be a JSON object"}
+
+  defp projects_fields?(query), do: String.contains?(query, "stats:")
 
   @doc """
   Whether an SRQL query selects `field`, as a stats alias, a group dimension, or

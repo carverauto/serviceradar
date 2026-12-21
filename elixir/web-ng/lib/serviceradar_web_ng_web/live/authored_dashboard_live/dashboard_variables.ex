@@ -3,6 +3,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
 
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
+  @name_pattern ~r/^[a-zA-Z][a-zA-Z0-9_-]*$/
+  @name_char ~r/^[a-zA-Z0-9_-]$/
+
   @doc """
   The dashboard's variables, with values inherited from its folder chain
   (`resolved_folder_variables`, when loaded) replacing their defaults and adding
@@ -128,13 +131,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
   defp substitute_tokens(["$", "{" | rest], values, variable_map, quote, acc) do
     case take_variable_name(rest, []) do
       {:ok, name, remaining} ->
-        replacement =
-          if is_nil(quote) do
-            replacement_value(name, values, variable_map)
-          else
-            escaped_string_content(Map.get(values, name, ""), quote)
-          end
-
+        replacement = replacement(name, values, variable_map, quote)
         substitute_tokens(remaining, values, variable_map, quote, [replacement | acc])
 
       :error ->
@@ -142,14 +139,29 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
     end
   end
 
+  defp substitute_tokens(["$" | rest], values, variable_map, quote, acc) do
+    {chars, remaining} = Enum.split_while(rest, &(&1 =~ @name_char))
+    name = Enum.join(chars)
+
+    if name =~ @name_pattern and Map.has_key?(values, name) do
+      replacement = replacement(name, values, variable_map, quote)
+      substitute_tokens(remaining, values, variable_map, quote, [replacement | acc])
+    else
+      substitute_tokens(rest, values, variable_map, quote, ["$" | acc])
+    end
+  end
+
   defp substitute_tokens([char | rest], values, variable_map, quote, acc) do
     substitute_tokens(rest, values, variable_map, quote, [char | acc])
   end
 
+  defp replacement(name, values, variable_map, nil), do: replacement_value(name, values, variable_map)
+  defp replacement(name, values, _variable_map, quote), do: escaped_string_content(Map.get(values, name, ""), quote)
+
   defp take_variable_name(["}" | rest], chars) do
     name = chars |> Enum.reverse() |> IO.iodata_to_binary()
 
-    if Regex.match?(~r/^[a-zA-Z][a-zA-Z0-9_-]*$/, name) do
+    if Regex.match?(@name_pattern, name) do
       {:ok, name, rest}
     else
       :error

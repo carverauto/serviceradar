@@ -229,6 +229,44 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
       raw = definition(%{"panels" => [panel(%{"data_binding" => %{}})]})
       assert {:ok, _} = Definition.validate(raw, "nobind.json")
     end
+
+    test "accepts the bindings the workbench saves on a query that returns entity columns" do
+      binding = %{
+        "dataset" => "panel_0a1b2c3d4e",
+        "label_field" => "hostname",
+        "aggregate" => "count",
+        "empty_value" => "0"
+      }
+
+      workbench_panel =
+        panel(%{"srql_query" => "in:devices limit:10", "visual_type" => "table", "data_binding" => binding})
+
+      raw = definition(%{"panels" => [workbench_panel]})
+
+      assert {:ok, %{panels: [%{data_binding: ^binding}]}} = Definition.validate(raw, "workbench.json")
+    end
+
+    test "a stats query keeps its field check but ignores entries that are not fields" do
+      binding = %{"label_field" => "addr", "value_field" => "loss", "dataset" => "source"}
+      assert {:ok, _} = Definition.validate(definition(%{"panels" => [panel(%{"data_binding" => binding})]}), "s.json")
+    end
+  end
+
+  describe "attribute types" do
+    test "refuses a dashboard or panel attribute the resource could not store" do
+      for {raw, field} <- [
+            {definition(%{"variables" => "site"}), "variables"},
+            {definition(%{"metadata" => ["x"]}), "metadata"},
+            {definition(%{"description" => 7}), "description"},
+            {definition(%{"default_time_range" => %{}}), "default_time_range"},
+            {definition(%{"panels" => [panel(%{"display_config" => "big"})]}), "display_config"},
+            {definition(%{"panels" => [panel(%{"visual_config" => 1})]}), "visual_config"},
+            {definition(%{"panels" => [panel(%{"position" => "first"})]}), "position"}
+          ] do
+        assert {:error, message} = Definition.validate(raw, "typed.json")
+        assert message =~ field
+      end
+    end
   end
 
   describe "shipped definitions" do

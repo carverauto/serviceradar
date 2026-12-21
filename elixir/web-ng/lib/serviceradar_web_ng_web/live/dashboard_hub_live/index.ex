@@ -2,7 +2,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
   @moduledoc """
   The dashboard hub: the dashboard catalog one folder at a time
   (`?folder=<id>`, root when absent), or search results across the whole
-  catalog (`?search=` or a top-bar `?q=`), paged with `?page=`.
+  catalog (the top-bar SRQL `?q=`), paged with `?page=`.
 
   Nothing is read in the disconnected mount; each request loads one level or
   one search page asynchronously (`Items.load/2`).
@@ -30,7 +30,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
      |> assign(:page_title, "Dashboards")
      |> assign(:current_path, @current_path)
      |> assign(:loading?, connected?(socket))
-     |> assign(:request, %{folder_id: nil, search: "", q: nil, filters: [], page: 0})
+     |> assign(:request, %{folder_id: nil, q: nil, filters: [], page: 0})
      |> assign(:view, nil)
      |> assign(:moving, nil)
      |> assign(:system_default_slug, Items.system_default_slug())
@@ -43,17 +43,11 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
   @impl true
   def handle_params(params, _uri, socket) do
     query = Srql.normalize(params["q"])
-    search = String.trim(params["search"] || "")
-
-    filters =
-      if search == "",
-        do: Items.search_filters(query),
-        else: [text: search]
+    filters = Items.search_filters(query)
 
     request = %{
       folder_id: blank_to_nil(params["folder"]),
-      search: search,
-      q: if(search == "" and filters != [], do: query),
+      q: if(filters != [], do: query),
       filters: filters,
       page: parse_page(params["page"])
     }
@@ -124,11 +118,6 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
     end
   end
 
-  def handle_event("search", %{"search" => text}, socket) do
-    params = if String.trim(text) == "", do: %{}, else: %{search: String.trim(text)}
-    {:noreply, push_patch(socket, to: ~p"/dashboards?#{params}")}
-  end
-
   def handle_event("open_move", %{"type" => type, "id" => id, "title" => title}, socket)
       when type in ["folder", "authored", "package"] do
     {:noreply, assign(socket, :moving, %{type: type, id: id, title: title})}
@@ -196,10 +185,6 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
             </.ui_button>
           </div>
         </section>
-
-        <div class="flex flex-col gap-3 lg:flex-row lg:items-center">
-          <.search_form value={@request.search} />
-        </div>
 
         <div
           :if={@loading? and is_nil(@view)}
@@ -313,10 +298,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
   defp search_view(assigns) do
     ~H"""
     <p class="text-sm text-sr-muted">
-      Results for
-      <span class="font-semibold text-sr-ink">
-        {if @request.search != "", do: @request.search, else: @request.q}
-      </span>
+      Results for <span class="font-semibold text-sr-ink">{@request.q}</span>
       <.link patch={~p"/dashboards"} class="ml-2 text-sr-brand">Clear</.link>
     </p>
     <.folder_list :if={@view.folders != []} folders={@view.folders} />
@@ -332,7 +314,6 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
     """
   end
 
-  defp page_params(%{search: search}) when search != "", do: %{search: search}
   defp page_params(%{q: q}) when is_binary(q), do: %{q: q}
   defp page_params(%{folder_id: nil}), do: %{}
   defp page_params(%{folder_id: folder_id}), do: %{folder: folder_id}

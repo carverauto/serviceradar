@@ -7,6 +7,8 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
   use ServiceRadarWebNG.DataCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  alias ServiceRadar.Dashboards.DashboardAccessGrant
+  alias ServiceRadar.Dashboards.DashboardPanel
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadar.Identity.UserGroupMembership
@@ -14,6 +16,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
+  alias ServiceRadarWebNG.Dashboards.Catalog.Transfer
   alias ServiceRadarWebNG.Dashboards.PackageFixtures
 
   @moduletag :web_ng_shared_fixture_db
@@ -127,6 +130,61 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
     {:ok, root} = Catalog.level(ctx.member_scope, nil)
     refute ctx.west.id in Enum.map(root.folders.entries, & &1.id)
     assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
+  end
+
+  test "a dashboard made private stops honouring its direct grants until it is shared again", ctx do
+    dashboard = authored_in!(ctx.owner_scope, ctx.site, "Direct wall #{ctx.tag}", :shared)
+    add_panel!(dashboard)
+
+    DashboardAccessGrant
+    |> Ash.Changeset.for_create(:create, %{
+      dashboard_id: dashboard.id,
+      subject_user_id: ctx.member.id,
+      access: :edit,
+      granted_by_id: ctx.owner.id
+    })
+    |> Ash.create!(actor: system_actor())
+
+    assert member_reach(ctx, dashboard) == %{read?: true, edit?: true, search?: true, export?: true}
+
+    {:ok, private} = Dashboards.update_authored_dashboard(ctx.owner_scope, dashboard, %{visibility: :private})
+    assert member_reach(ctx, private) == %{read?: false, edit?: false, search?: false, export?: false}
+    assert {:ok, _} = Dashboards.get_authored_dashboard(ctx.owner_scope, private.id)
+
+    {:ok, reshared} = Dashboards.update_authored_dashboard(ctx.owner_scope, private, %{visibility: :shared})
+    assert member_reach(ctx, reshared) == %{read?: true, edit?: true, search?: true, export?: true}
+  end
+
+  defp member_reach(ctx, dashboard) do
+    {:ok, %{"folders" => folders}} = Transfer.export(ctx.member_scope, ctx.west.id)
+    found = Catalog.search(ctx.member_scope, text: dashboard.title)
+    edited = Dashboards.update_authored_dashboard(ctx.member_scope, dashboard, %{description: "edited"})
+
+    %{
+      read?: match?({:ok, _}, Dashboards.get_authored_dashboard(ctx.member_scope, dashboard.id)),
+      edit?: match?({:ok, _}, edited),
+      search?: dashboard.id in Enum.map(found.authored.entries, & &1.id),
+      export?: dashboard.title in exported_titles(folders)
+    }
+  end
+
+  defp exported_titles(folders) do
+    Enum.flat_map(folders, fn folder ->
+      Enum.map(folder["dashboards"], & &1["title"]) ++ exported_titles(folder["folders"])
+    end)
+  end
+
+  defp add_panel!(dashboard) do
+    DashboardPanel
+    |> Ash.Changeset.for_create(:create, %{
+      dashboard_id: dashboard.id,
+      title: "Devices",
+      srql_query: "in:devices limit:10",
+      visual_type: :table,
+      layout: %{"x" => 0, "y" => 0, "w" => 12, "h" => 4},
+      position: 0
+    })
+    |> Ash.create!(actor: system_actor())
   end
 
   defp authored_in!(scope, folder, title, visibility) do

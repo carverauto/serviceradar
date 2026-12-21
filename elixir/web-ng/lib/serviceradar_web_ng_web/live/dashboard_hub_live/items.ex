@@ -18,7 +18,6 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   require Ash.Query
 
   @system_default_slug "service-availability-noc"
-  @favorite_limit 50
 
   def system_default_slug, do: @system_default_slug
 
@@ -68,7 +67,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
          packages: Enum.map(level.packages.entries, &package_item(&1, context, editable: editable)),
          templates: Enum.map(level.templates.entries, &authored_item(&1, context, at_folder: folder_id)),
          more?: level.folders.more? or level.authored.more? or level.packages.more? or level.templates.more?,
-         favorites: if(root?, do: favorites(scope, context), else: []),
+         favorites: if(root? and page == 0, do: favorites(scope, context), else: []),
          default_item: if(root?, do: default_item(scope, context)),
          system_default_missing?: root? and system_default_missing?(scope)
        }}
@@ -173,17 +172,32 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
       {:authored, id} ->
         case Dashboards.get_authored_dashboard(scope, id, load: []) do
           {:ok, dashboard} -> authored_item(dashboard, context)
-          _ -> system_default_item(scope, context)
+          _ -> fallback_default_item(scope, context)
         end
 
       {:package, slug} ->
         case Dashboards.get_enabled_instance_by_slug(slug, scope: scope) do
           {:ok, instance} -> package_item(instance, context)
-          _ -> system_default_item(scope, context)
+          _ -> fallback_default_item(scope, context)
         end
 
       nil ->
-        system_default_item(scope, context)
+        fallback_default_item(scope, context)
+    end
+  end
+
+  defp fallback_default_item(scope, context) do
+    configured =
+      DashboardInstance
+      |> Ash.Query.for_read(:enabled)
+      |> Ash.Query.filter(is_default == true)
+      |> Ash.Query.load(:dashboard_package)
+      |> Ash.Query.sort(name: :asc, id: :asc)
+      |> Ash.Query.limit(1)
+
+    case read_list(scope, configured) do
+      [instance] -> package_item(instance, context)
+      [] -> system_default_item(scope, context)
     end
   end
 
@@ -199,7 +213,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   end
 
   defp read_list(scope, query) do
-    case Ash.read(Ash.Query.limit(query, @favorite_limit), scope: scope) do
+    case Ash.read(query, scope: scope) do
       {:ok, records} -> records
       {:error, _reason} -> []
     end

@@ -226,24 +226,4 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Components do
     </nav>
     """
   end
-
-  attr :value, :string, default: ""
-  attr :folder_id, :string, default: nil
-
-  def search_form(assigns) do
-    ~H"""
-    <form id="catalog-search" phx-submit="search" class="flex flex-1 items-center gap-2">
-      <input
-        type="search"
-        name="search"
-        value={@value}
-        placeholder="Search every folder and dashboard you can see..."
-        class={ui_field_class(size: "sm", class: "w-full")}
-      />
-      <.ui_button type="submit" size="sm" variant="neutral">
-        <.icon name="hero-magnifying-glass" class="size-4" /> Search
-      </.ui_button>
-    </form>
-    """
-  end
 end

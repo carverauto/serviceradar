@@ -299,7 +299,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
     Enum.reduce_while(dashboards, {:ok, counts}, fn {spec, template?}, {:ok, counts} ->
       overrides = %{folder_id: folder_id, folder_template: template?, visibility: :shared}
 
-      case SystemReports.create_definition(spec, %{source_type: :upload}, [scope: scope], overrides) do
+      case SystemReports.ensure_definition(spec, %{source_type: :upload}, [scope: scope], overrides) do
         {:ok, _dashboard, :kept} -> {:cont, {:ok, Map.update!(counts, :dashboards_kept, &(&1 + 1))}}
         {:ok, _dashboard, :created} -> {:cont, {:ok, Map.update!(counts, :dashboards_created, &(&1 + 1))}}
         {:error, reason} -> {:halt, {:error, {spec.slug, reason}}}

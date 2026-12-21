@@ -59,6 +59,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardVariablesTest do
              "in:devices is_active:false limit:50"
   end
 
+  test "the bare $name spelling of the catalog spec substitutes whole names only" do
+    variables = [%{name: "gate", label: "Gate", options: [], default: "", type: :string}]
+    values = %{"gate" => "B12"}
+
+    assert DashboardVariables.substitute("in:cameras group:$gate", values, variables) ==
+             ~s(in:cameras group:"B12")
+
+    assert DashboardVariables.substitute("in:cameras group:$gateway tag:$5 site:${gate}", values, variables) ==
+             ~s(in:cameras group:$gateway tag:$5 site:"B12")
+  end
+
   test "folder values become defaults, stay selectable, and yield to the viewer's choice" do
     dashboard = %{
       variables: %{"site" => %{"label" => "Site", "default" => "ZZA", "options" => ["ZZA", "MSP"]}},
