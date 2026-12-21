@@ -23,6 +23,9 @@ type fleetMockCamera struct {
 	// identityDown fails the device identity endpoints while the stream
 	// profile endpoint still answers.
 	identityDown bool
+	// apiDiscoveryDown fails only API discovery, which leaves the camera
+	// identified but degraded.
+	apiDiscoveryDown bool
 	// stalled never answers; each request waits out its own timeout.
 	stalled bool
 }
@@ -58,6 +61,9 @@ func (f *fleetMockHandler) handle(ctx context.Context, req sdk.HTTPRequest) (*sd
 	if cam.stalled {
 		<-ctx.Done()
 		return nil, ctx.Err()
+	}
+	if cam.apiDiscoveryDown && parsed.Path == axisAPIDiscoveryPath {
+		return &sdk.HTTPResponse{Status: http.StatusInternalServerError}, nil
 	}
 	if cam.identityDown && parsed.Path != axisStreamProfilePath {
 		return &sdk.HTTPResponse{Status: http.StatusInternalServerError}, nil
@@ -507,5 +513,50 @@ func TestAxisMultiCameraEventTelemetryCarriesCameraHost(t *testing.T) {
 	}
 	if strings.Join(eventHosts, ",") != "192.0.2.11,192.0.2.12" {
 		t.Fatalf("event camera_host tags = %v, want one event per camera", eventHosts)
+	}
+}
+
+func TestAxisMultiCameraDescriptorsCarryPerCameraAvailability(t *testing.T) {
+	fleet := &fleetMockHandler{
+		cameras: map[string]fleetMockCamera{
+			"192.0.2.11": {serial: "02005E100011", mac: "02:00:5E:10:00:11", model: "P3999-TEST", fullName: "AXIS P3999-TEST Dome"},
+			"192.0.2.12": {serial: "02005E100012", mac: "02:00:5E:10:00:12", model: "Q1999-TEST", fullName: "AXIS Q1999-TEST Thermal", apiDiscoveryDown: true},
+		},
+	}
+
+	_, status, _, details := runFleetCheck(t, fleet, multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-11", "ip": "192.0.2.11"},
+		{"uid": "sr:cam-12", "ip": "192.0.2.12"},
+	}, false))
+
+	if status != string(sdk.StatusWarning) {
+		t.Fatalf("status = %q, want WARNING", status)
+	}
+	got := map[string]string{}
+	for _, descriptor := range details.CameraDescriptors {
+		got[descriptor.CameraID] = descriptor.AvailabilityStatus
+	}
+	want := map[string]string{"02005E100011": "available", "02005E100012": "degraded"}
+	if len(got) != len(want) || got["02005E100011"] != want["02005E100011"] || got["02005E100012"] != want["02005E100012"] {
+		t.Fatalf("descriptor availability = %v, want %v", got, want)
+	}
+}
+
+func TestAxisTargetLookupMatchesOnlyTheSuppliedHost(t *testing.T) {
+	raw, _ := json.Marshal(multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-a", "host": "cam.example.test:8443"},
+		{"uid": "sr:cam-b", "host": "cam.example.test"},
+	}, false))
+	_, batch, err := decodeTargets(raw)
+	if err != nil {
+		t.Fatalf("decodeTargets: %v", err)
+	}
+	target, ok := batch.lookup("cam.example.test")
+	if !ok || target.UID != "sr:cam-b" {
+		t.Fatalf("lookup(cam.example.test) = %+v, %v; want sr:cam-b", target, ok)
+	}
+	target, ok = batch.lookup("cam.example.test:8443")
+	if !ok || target.UID != "sr:cam-a" {
+		t.Fatalf("lookup(cam.example.test:8443) = %+v, %v; want sr:cam-a", target, ok)
 	}
 }

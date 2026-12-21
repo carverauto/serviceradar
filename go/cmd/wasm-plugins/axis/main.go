@@ -54,13 +54,14 @@ type StreamInfo struct {
 }
 
 type CameraDescriptor struct {
-	DeviceUID      string                 `json:"device_uid"`
-	Vendor         string                 `json:"vendor"`
-	CameraID       string                 `json:"camera_id"`
-	DisplayName    string                 `json:"display_name,omitempty"`
-	SourceURL      string                 `json:"source_url,omitempty"`
-	StreamProfiles []CameraStreamProfile  `json:"stream_profiles,omitempty"`
-	Metadata       map[string]interface{} `json:"metadata,omitempty"`
+	DeviceUID          string                 `json:"device_uid"`
+	Vendor             string                 `json:"vendor"`
+	CameraID           string                 `json:"camera_id"`
+	DisplayName        string                 `json:"display_name,omitempty"`
+	SourceURL          string                 `json:"source_url,omitempty"`
+	StreamProfiles     []CameraStreamProfile  `json:"stream_profiles,omitempty"`
+	Metadata           map[string]interface{} `json:"metadata,omitempty"`
+	AvailabilityStatus string                 `json:"availability_status,omitempty"`
 }
 
 type CameraStreamProfile struct {
@@ -219,6 +220,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 		authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
 		events, eventRes :=
 			collectAxisEvents(
+				ctx,
 				scheme,
 				axisHTTPBaseHost(cfg),
 				authHeader,
@@ -401,7 +403,14 @@ func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarg
 		}
 
 		if camStatus == sdk.StatusOK || camStatus == sdk.StatusWarning {
-			fleetDetails.CameraDescriptors = append(fleetDetails.CameraDescriptors, camDetails.CameraDescriptors...)
+			availability := "available"
+			if camStatus == sdk.StatusWarning {
+				availability = "degraded"
+			}
+			for _, descriptor := range camDetails.CameraDescriptors {
+				descriptor.AvailabilityStatus = availability
+				fleetDetails.CameraDescriptors = append(fleetDetails.CameraDescriptors, descriptor)
+			}
 			fleetDetails.Streams = append(fleetDetails.Streams, camDetails.Streams...)
 		}
 
@@ -680,6 +689,7 @@ func axisEventsWSPath(sources string) string {
 }
 
 func collectAxisEvents(
+	ctx context.Context,
 	scheme,
 	host,
 	authHeader,
@@ -723,8 +733,7 @@ func collectAxisEvents(
 
 	events := make([]sdk.OCSFEvent, 0, 4)
 	buf := make([]byte, 16384)
-	recvDeadline := time.Now().Add(timeout)
-	for i := 0; i < 8 && len(events) < 4 && time.Now().Before(recvDeadline); i++ {
+	for i := 0; i < 8 && len(events) < 4 && ctx.Err() == nil; i++ {
 		n, recvErr := conn.Recv(buf, 800*time.Millisecond)
 		if recvErr != nil || n <= 0 {
 			break

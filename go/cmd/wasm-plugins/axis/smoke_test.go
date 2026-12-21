@@ -189,6 +189,7 @@ func TestAxisEventCollectionUsesConfiguredTopicFilters(t *testing.T) {
 	}
 
 	events, endpoint := collectAxisEvents(
+		context.Background(),
 		"https",
 		"camera.local",
 		"Basic cm9vdDpzZWNyZXQ=",

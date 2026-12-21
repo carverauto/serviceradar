@@ -537,6 +537,53 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     assert profile_attrs.profile_name == "main"
   end
 
+  test "derives each camera's availability from its own descriptor status in a fleet result" do
+    parent = self()
+
+    source_upsert = fn attrs, _actor ->
+      send(parent, {:source_upsert, attrs})
+      {:ok, %{id: Ecto.UUID.generate()}}
+    end
+
+    descriptor = fn device_uid, camera_id, availability ->
+      %{
+        "device_uid" => device_uid,
+        "vendor" => "axis",
+        "camera_id" => camera_id,
+        "availability_status" => availability,
+        "stream_profiles" => [%{"profile_name" => "main", "codec_hint" => "h264"}]
+      }
+    end
+
+    payload = %{
+      "status" => "WARNING",
+      "summary" => "AXIS fleet: 1/2 cameras ok, 2 streams",
+      "camera_descriptors" => [
+        descriptor.("device-fleet-1", "cam-fleet-1", "available"),
+        descriptor.("device-fleet-2", "cam-fleet-2", "degraded")
+      ]
+    }
+
+    assert :ok =
+             InventoryIngestor.ingest(payload, %{gateway_id: "gateway-fleet-1"},
+               observed_at: ~U[2026-03-23 15:45:10Z],
+               source_upsert: source_upsert,
+               profile_upsert: fn attrs, _actor -> {:ok, attrs} end,
+               resolve_device_uid: &preserve_explicit_device_uid/3,
+               device_sync: fn _, _, _, _ -> :ok end
+             )
+
+    assert_receive {:source_upsert, first}
+    assert_receive {:source_upsert, second}
+
+    availability =
+      Map.new([first, second], fn attrs ->
+        {attrs.vendor_camera_id, attrs.availability_status}
+      end)
+
+    assert availability == %{"cam-fleet-1" => "available", "cam-fleet-2" => "degraded"}
+  end
+
   test "skips malformed camera descriptors without failing ingestion" do
     parent = self()
 
