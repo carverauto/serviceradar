@@ -1,0 +1,189 @@
+defmodule ServiceRadarWebNG.DeviceGroups do
+  @moduledoc """
+  Device group tree and membership operations for the web UI and admin API.
+
+  Every call takes the caller's scope; authorization is the core resources'
+  policies (`Inventory.DeviceGroup` for the tree, `Device :assign_to_group`
+  for membership). Group paths ("Region West / Site 12") are how people name
+  groups in the UI and in CSV imports, so they are built here once.
+  """
+
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceGroup
+  alias ServiceRadar.Inventory.DeviceGroupMembership
+
+  require Ash.Query
+
+  @path_separator " / "
+
+  @type node_t :: %{
+          id: String.t(),
+          name: String.t(),
+          desc: String.t() | nil,
+          type: atom(),
+          parent_id: String.t() | nil,
+          path: String.t(),
+          depth: non_neg_integer(),
+          member_count: non_neg_integer()
+        }
+
+  @doc "The path separator used in group paths."
+  def path_separator, do: @path_separator
+
+  @doc """
+  Every group, depth-first in name order, each with its full path, depth and
+  member count. Groups whose parent is missing are listed as roots.
+  """
+  @spec list_tree(term()) :: {:ok, [node_t()]} | {:error, term()}
+  def list_tree(scope) do
+    DeviceGroup
+    |> Ash.Query.for_read(:tree, %{}, scope: scope)
+    |> Ash.Query.load(:member_count)
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, groups} -> {:ok, flatten(groups)}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Pure: orders groups depth-first by name and annotates path and depth. Breaks
+  on a revisited id, so stored cycles cannot loop; groups caught in a cycle are
+  still listed (from their first member by name) so they can be repaired.
+  """
+  @spec flatten([map()]) :: [node_t()]
+  def flatten(groups) do
+    ids = MapSet.new(groups, & &1.id)
+    children = Enum.group_by(groups, &parent_key(&1, ids))
+
+    {nodes, seen} = walk(Map.get(children, :root, []), children, nil, 0, MapSet.new())
+    nodes ++ list_unreached(groups, children, seen)
+  end
+
+  defp list_unreached(groups, children, seen) do
+    case groups |> Enum.reject(&MapSet.member?(seen, &1.id)) |> Enum.sort_by(&String.downcase(&1.name)) do
+      [] ->
+        []
+
+      [first | _] ->
+        {nodes, seen} = walk([first], children, nil, 0, seen)
+        nodes ++ list_unreached(groups, children, seen)
+    end
+  end
+
+  defp parent_key(%{parent_id: nil}, _ids), do: :root
+
+  defp parent_key(%{parent_id: parent_id}, ids), do: if(MapSet.member?(ids, parent_id), do: parent_id, else: :root)
+
+  defp walk(groups, children, parent_path, depth, seen) do
+    groups
+    |> Enum.sort_by(&String.downcase(&1.name))
+    |> Enum.reduce({[], seen}, fn group, {acc, seen} ->
+      if MapSet.member?(seen, group.id) do
+        {acc, seen}
+      else
+        path = if parent_path, do: parent_path <> @path_separator <> group.name, else: group.name
+        node = to_node(group, path, depth)
+        seen = MapSet.put(seen, group.id)
+        {below, seen} = walk(Map.get(children, group.id, []), children, path, depth + 1, seen)
+        {acc ++ [node | below], seen}
+      end
+    end)
+  end
+
+  defp to_node(group, path, depth) do
+    %{
+      id: group.id,
+      name: group.name,
+      desc: group.desc,
+      type: group.type,
+      parent_id: group.parent_id,
+      path: path,
+      depth: depth,
+      member_count: member_count(group)
+    }
+  end
+
+  defp member_count(%{member_count: count}) when is_integer(count), do: count
+  defp member_count(_group), do: 0
+
+  @doc "Maps lowercase group paths to ids, for CSV import."
+  @spec ids_by_path([node_t()]) :: %{String.t() => String.t()}
+  def ids_by_path(nodes), do: Map.new(nodes, &{String.downcase(&1.path), &1.id})
+
+  @doc """
+  Splits a CSV `device_groups` cell into group paths. Several groups are
+  separated by `;` or `|`; a path uses `/` between levels.
+  """
+  @spec parse_paths(String.t() | nil) :: [String.t()]
+  def parse_paths(nil), do: []
+
+  def parse_paths(cell) when is_binary(cell) do
+    cell
+    |> String.split(~r/[;|]/, trim: true)
+    |> Enum.map(&normalize_path/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  defp normalize_path(path) do
+    path
+    |> String.split("/", trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join(@path_separator)
+  end
+
+  @spec create(term(), map()) :: {:ok, DeviceGroup.t()} | {:error, term()}
+  def create(scope, attrs) do
+    DeviceGroup
+    |> Ash.Changeset.for_create(:create, attrs, scope: scope)
+    |> Ash.create(scope: scope)
+  end
+
+  @spec update(term(), String.t(), map()) :: {:ok, DeviceGroup.t()} | {:error, term()}
+  def update(scope, id, attrs) do
+    with {:ok, group} <- Ash.get(DeviceGroup, id, scope: scope) do
+      group
+      |> Ash.Changeset.for_update(:update, attrs, scope: scope)
+      |> Ash.update(scope: scope)
+    end
+  end
+
+  @spec delete(term(), String.t()) :: :ok | {:error, term()}
+  def delete(scope, id) do
+    with {:ok, group} <- Ash.get(DeviceGroup, id, scope: scope) do
+      group
+      |> Ash.Changeset.for_destroy(:destroy, %{}, scope: scope)
+      |> Ash.destroy(scope: scope)
+    end
+  end
+
+  @doc """
+  Adds every device to every group in `add_ids` and removes it from every
+  group in `remove_ids`, through `Device :assign_to_group`.
+  """
+  @spec assign(term(), [String.t()], [String.t()], [String.t()]) ::
+          {:ok, %{added: non_neg_integer(), removed: non_neg_integer()}} | {:error, term()}
+  def assign(scope, device_uids, add_ids, remove_ids) do
+    Device
+    |> Ash.ActionInput.for_action(
+      :assign_to_group,
+      %{device_uids: device_uids, add_group_ids: add_ids, remove_group_ids: remove_ids},
+      scope: scope
+    )
+    |> Ash.run_action(scope: scope)
+  end
+
+  @doc "Group ids the device is a member of."
+  @spec device_group_ids(term(), String.t()) :: [String.t()]
+  def device_group_ids(scope, device_uid) do
+    DeviceGroupMembership
+    |> Ash.Query.filter(device_uid == ^device_uid)
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, memberships} -> Enum.map(memberships, & &1.device_group_id)
+      _ -> []
+    end
+  end
+end

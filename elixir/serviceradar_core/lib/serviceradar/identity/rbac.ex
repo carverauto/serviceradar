@@ -1,23 +1,30 @@
 defmodule ServiceRadar.Identity.RBAC do
   @moduledoc """
-  RBAC evaluation helpers for role profiles.
+  RBAC evaluation helpers for role profiles and device group grants.
 
-  Uses one shared permission cache:
+  A user's `ServiceRadar.Identity.RBAC.AuthorizationContext` holds their
+  fleet-wide permission set and, per scopable key, the device group ids their
+  device group grants cover (descendants included). It is resolved through one
+  shared cache:
   - **L1**: Shared ETS table via `RBAC.Cache` (cross-process, TTL-based)
-  - **L2**: Database query via `effective_authority/2` (fallback)
+  - **L2**: Database queries via `effective_authority/2` and
+    `RBAC.DeviceGroupGrants.load/1` (fallback)
 
   Permissions are stored as `MapSet.t(String.t())` for O(1) membership checks.
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadar.Identity.RBAC.Catalog
+  alias ServiceRadar.Identity.RBAC.DeviceGroupGrants
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadar.Identity.UserGroupMembership
 
   require Ash.Query
+  require Logger
 
   @spec catalog() :: list()
   def catalog, do: Catalog.catalog()
@@ -29,13 +36,7 @@ defmodule ServiceRadar.Identity.RBAC do
   def permissions_for_user(user, opts \\ [])
 
   def permissions_for_user(%User{} = user, opts) do
-    if Keyword.get(opts, :fresh?, false) do
-      permissions = query_permissions(user, opts)
-      Cache.put(user.id, permissions)
-      permissions
-    else
-      fetch_cached_or_query(user, opts)
-    end
+    authorization_context(user, opts).permissions
   end
 
   # Backward compat for map actors with pre-loaded permissions
@@ -53,17 +54,79 @@ defmodule ServiceRadar.Identity.RBAC do
 
   def permissions_for_user(_, _opts), do: MapSet.new()
 
-  # Shared ETS cache → database query
-  defp fetch_cached_or_query(user, opts) do
-    case Cache.get(user.id) do
-      {:ok, %MapSet{} = cached} ->
-        cached
+  @doc """
+  The user's cached authorization context: fleet-wide permissions plus the
+  device group ids each scopable key is granted on. `fresh?: true` bypasses the
+  cache and refreshes it.
+  """
+  @spec authorization_context(User.t(), keyword()) :: AuthorizationContext.t()
+  def authorization_context(%User{} = user, opts \\ []) do
+    if Keyword.get(opts, :fresh?, false) do
+      put_context(user, opts)
+    else
+      case Cache.get(user.id) do
+        {:ok, %AuthorizationContext{} = cached} -> cached
+        :miss -> put_context(user, opts)
+      end
+    end
+  end
+
+  @doc """
+  The device group ids the actor holds a device group grant for under `key`,
+  expanded to every descendant group. `[]` when there are none.
+
+  A `%User{}` and a map actor carrying a user `:id` (the web-ng scope actor) both
+  resolve through the cached authorization context, so a revoked grant stops
+  applying on the next check rather than when the actor map is rebuilt. Other
+  actors (system, service accounts) hold no grants.
+  """
+  @spec granted_device_group_ids(term(), String.t(), keyword()) :: [String.t()]
+  def granted_device_group_ids(actor, key, opts \\ [])
+
+  def granted_device_group_ids(%User{} = user, key, opts) when is_binary(key) do
+    user
+    |> authorization_context(opts)
+    |> AuthorizationContext.device_group_ids(key)
+  end
+
+  def granted_device_group_ids(%{role: :system}, _key, _opts), do: []
+
+  def granted_device_group_ids(%{id: user_id}, key, opts)
+      when is_binary(user_id) and is_binary(key) do
+    case Cache.get(user_id) do
+      {:ok, %AuthorizationContext{} = cached} ->
+        AuthorizationContext.device_group_ids(cached, key)
 
       :miss ->
-        perms = query_permissions(user, opts)
-        Cache.put(user.id, perms)
-        perms
+        case load_user(user_id, opts) do
+          %User{} = user -> granted_device_group_ids(user, key, opts)
+          nil -> []
+        end
     end
+  end
+
+  def granted_device_group_ids(_actor, _key, _opts), do: []
+
+  defp load_user(user_id, opts) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:rbac))
+
+    case Ash.get(User, user_id, actor: actor) do
+      {:ok, %User{} = user} -> user
+      _ -> nil
+    end
+  end
+
+  defp put_context(user, opts) do
+    context = query_context(user, opts)
+    Cache.put(user.id, context)
+    context
+  end
+
+  defp query_context(user, opts) do
+    %AuthorizationContext{
+      permissions: query_permissions(user, opts),
+      device_group_ids: query_device_group_ids(user)
+    }
   end
 
   defp query_permissions(user, opts) do
@@ -72,6 +135,18 @@ defmodule ServiceRadar.Identity.RBAC do
     case effective_authority(user, actor) do
       {:ok, %{permissions: %MapSet{} = permissions}} -> permissions
       {:error, _} -> Catalog.permissions_for_role(user.role)
+    end
+  end
+
+  # Fails closed: a grant that cannot be read authorizes nothing.
+  defp query_device_group_ids(user) do
+    case DeviceGroupGrants.load(user.id) do
+      {:ok, ids} ->
+        ids
+
+      {:error, reason} ->
+        Logger.warning("Device group grants could not be loaded: #{inspect(reason)}")
+        %{}
     end
   end
 
@@ -88,7 +163,8 @@ defmodule ServiceRadar.Identity.RBAC do
 
   @doc """
   Broadcasts a cache invalidation for the given user ID.
-  Call this when a user's role or profile changes.
+  Call this when a user's role, profile, user group membership or device group
+  grants change.
   """
   @spec invalidate_user_cache(String.t()) :: :ok
   def invalidate_user_cache(user_id) when is_binary(user_id) do
@@ -106,7 +182,8 @@ defmodule ServiceRadar.Identity.RBAC do
   end
 
   @doc """
-  Broadcasts a full cache invalidation (e.g. when a RoleProfile changes).
+  Broadcasts a full cache invalidation (e.g. when a RoleProfile changes, or a
+  device group is created, moved or deleted).
   """
   @spec invalidate_all_caches() :: :ok
   def invalidate_all_caches do

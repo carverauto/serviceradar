@@ -144,6 +144,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
                 </td>
                 <td>Pipe-separated tags (vendor=axis|role=camera|site=site-alpha)</td>
               </tr>
+              <tr>
+                <td class="font-mono">device_groups</td>
+                <td>
+                  <.ui_badge size="xs" variant="ghost">No</.ui_badge>
+                </td>
+                <td>
+                  Existing device groups to add the device to, separated by ; with / between
+                  levels (Region West / Site 12; Entrance cameras). Needs permission to assign
+                  device groups.
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>

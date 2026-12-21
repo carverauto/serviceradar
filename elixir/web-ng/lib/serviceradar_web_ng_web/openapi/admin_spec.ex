@@ -160,6 +160,31 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
           ),
         "delete" => op("Delete role profile", "Role Profiles", params: [:id], response: "AnyObject")
       },
+      "/api/admin/device-group-grants" => %{
+        "get" =>
+          op("List device group grants", "Device Group Grants",
+            response: "AnyArray",
+            description: "Optional user_group_id query parameter limits the list to one user group."
+          ),
+        "post" =>
+          op("Create device group grant", "Device Group Grants",
+            body: "AnyObject",
+            response: "AnyObject",
+            description:
+              "Grants a user group scoped permissions over a device group and its descendants. " <>
+                "Only devices.update, devices.cameras.view and devices.cameras.recordings.view are scopable."
+          )
+      },
+      "/api/admin/device-group-grants/{id}" => %{
+        "get" => op("Get device group grant", "Device Group Grants", params: [:id], response: "AnyObject"),
+        "patch" =>
+          op("Update device group grant", "Device Group Grants",
+            params: [:id],
+            body: "AnyObject",
+            response: "AnyObject"
+          ),
+        "delete" => op("Delete device group grant", "Device Group Grants", params: [:id], response: "AnyObject")
+      },
       "/api/admin/topology/route-analysis" => %{
         "post" => op("Analyze topology route", "Topology", body: "AnyObject", response: "AnyObject")
       },

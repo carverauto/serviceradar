@@ -1,0 +1,53 @@
+defmodule ServiceRadarWebNG.DeviceGroupsTest do
+  # Group paths are a user-facing format: the CSV import's device_groups column
+  # names groups by path, and the settings tree and bulk picker display them.
+  use ExUnit.Case, async: true
+
+  alias ServiceRadarWebNG.DeviceGroups
+
+  @moduletag :db_free
+
+  describe "parse_paths/1 (CSV device_groups cell)" do
+    test "splits groups on ; or | and normalizes spacing around /" do
+      assert DeviceGroups.parse_paths(" Region West/Site 12 ; Entrance cameras|Region West /  Site 12 ") ==
+               ["Region West / Site 12", "Entrance cameras"]
+    end
+
+    test "an empty or missing cell names no groups" do
+      assert DeviceGroups.parse_paths(nil) == []
+      assert DeviceGroups.parse_paths(" ; | / ") == []
+    end
+  end
+
+  describe "flatten/1" do
+    test "orders depth-first by name and builds paths that ids_by_path resolves case-insensitively" do
+      groups = [
+        group("b", "Site B", "r"),
+        group("r", "Region", nil),
+        group("a", "site a", "r"),
+        group("c", "Closet", "a"),
+        group("o", "Orphan", "missing-parent")
+      ]
+
+      nodes = DeviceGroups.flatten(groups)
+
+      assert Enum.map(nodes, &{&1.path, &1.depth}) == [
+               {"Orphan", 0},
+               {"Region", 0},
+               {"Region / site a", 1},
+               {"Region / site a / Closet", 2},
+               {"Region / Site B", 1}
+             ]
+
+      assert DeviceGroups.ids_by_path(nodes)["region / site a / closet"] == "c"
+    end
+
+    test "groups caught in a stored cycle are still listed, once each" do
+      nodes = DeviceGroups.flatten([group("y", "Y", "x"), group("x", "X", "y")])
+      assert Enum.map(nodes, &{&1.path, &1.depth}) == [{"X", 0}, {"X / Y", 1}]
+    end
+  end
+
+  defp group(id, name, parent_id),
+    do: %{id: id, name: name, desc: nil, type: :custom, parent_id: parent_id, member_count: 0}
+end

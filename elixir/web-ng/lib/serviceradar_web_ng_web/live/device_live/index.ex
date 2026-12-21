@@ -21,6 +21,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
   alias ServiceRadarWebNGWeb.CompositeChecks.Catalog, as: CompositeCatalog
   alias ServiceRadarWebNGWeb.DeviceLive.IndexData
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers
   alias ServiceRadarWebNGWeb.DeviceLive.IndexView
@@ -76,6 +77,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
      |> assign(:show_bulk_edit_modal, false)
      |> assign(:show_bulk_delete_modal, false)
      |> assign(:show_bulk_availability_source_modal, false)
+     |> assign(:show_bulk_groups_modal, false)
+     |> assign(:bulk_groups_options, [])
+     |> assign(:bulk_groups_form, BulkGroups.default_form())
      |> assign(:bulk_edit_form, to_form(%{"tags" => ""}, as: :bulk))
      |> assign(:bulk_state_form, Helpers.bulk_state_form())
      |> assign(:bulk_scope_form, Helpers.bulk_scope_form())

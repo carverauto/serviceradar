@@ -43,7 +43,7 @@ The catalog covers these areas:
 | Area | Examples of what it controls |
 | --- | --- |
 | **Analytics** | Viewing analytics dashboards; managing saved queries. |
-| **Devices** | Viewing, creating, updating, bulk-editing, importing/exporting, and deleting devices; watching live camera video; viewing recorded camera footage and placing or releasing recording holds; opening device consoles; all SSH/RDP/app/TCP remote-access actions, recordings, and file transfers. |
+| **Devices** | Viewing, creating, updating, assigning to device groups, bulk-editing, importing/exporting, and deleting devices; watching live camera video; viewing recorded camera footage and placing or releasing recording holds; opening device consoles; all SSH/RDP/app/TCP remote-access actions, recordings, and file transfers. |
 | **Services** | Viewing, creating, updating, deleting, and running service checks. |
 | **Observability** | Viewing logs, metrics, traces, events, NetFlow, alerts, and optional scoped SRQL cases/recommendations (`observability.cases.view`, `observability.recommendations.view`); creating/updating/deleting observability rules; acknowledging and resolving alerts. |
 | **Settings** | Viewing settings; managing users and auth; changing own local password; managing personal API credentials and MCP access; managing RBAC; managing networks, NetFlow, integrations, credentials, outbound mail (`settings.mail.manage`), camera recording and archive storage (`settings.recording.*`), SNMP/Sysmon profiles, [visibility profiles](./visibility-profiles.md), jobs, plugins, edge packages, remote-access host keys and targets; viewing and managing the audit/security state. See [Outbound Mail](./outbound-mail.md) and [Camera Recording & NVR](./camera-recording.md). |
@@ -300,6 +300,78 @@ added to that base. Mapping an IdP group onto a profile does **not** require
 putting that profile in the default-role dropdown. That dropdown is only the
 four built-in rungs. See
 [Group Permission Mapping](./group-permission-mapping.md).
+
+## Scoped device access with device groups
+
+Role profiles grant permissions across the whole fleet. A **device group
+grant** gives the members of one user group a permission on only the devices in
+one device group, for example letting a site team edit the devices at their own
+site.
+
+Device groups form a tree (a region containing sites, a site containing
+closets). A device can belong to any number of groups. A grant on a group also
+covers every group below it, including groups created later; moving a group out
+from under a granted parent removes that coverage on the members' next request.
+
+Only three permissions can be granted this way:
+
+| Permission | What the grant allows |
+| --- | --- |
+| `devices.update` | Edit devices in the group: name, tags, metadata and the other fields of the ordinary device edit. |
+| `devices.cameras.view` | View live video from cameras on devices in the group. |
+| `devices.cameras.recordings.view` | View recordings from cameras on devices in the group. |
+
+The two camera permissions can already be granted, but camera pages do not
+honor them yet: until they do, camera access still needs the fleet-wide
+permission.
+
+A grant never confers deleting, restoring or bulk-deleting devices, and never
+confers changing group membership. Those stay fleet-wide permissions.
+
+Grants only **widen** access. Someone whose role profile already holds a
+permission keeps it for every device; a grant cannot take it away. Device
+**reads** are not scoped: device lists and details stay governed by the
+fleet-wide `devices.view` permission. Camera viewing is the one read a grant can
+scope.
+
+Changing membership needs `devices.groups.assign` (**Assign devices to
+groups**), a fleet-wide permission that no grant can confer, so a user whose
+write access comes from a grant cannot move devices into their own scope. Every
+built-in role and role profile that held `devices.update` when this permission
+was introduced was given `devices.groups.assign` too.
+
+On a device's page, a user who can edit some devices through a grant sees the
+**Edit** control disabled, with the reason, on devices outside their groups.
+
+### Managing device groups and grants
+
+Use **Settings > Auth > Device Groups** (`settings.rbac.manage`) to:
+
+- create, rename and move device groups. A group cannot move under itself or one
+  of its own descendants, and a group cannot be deleted while it still has
+  member devices or child groups;
+- grant a user group permissions on a device group. Saving a grant for the same
+  user group and device group again replaces its permissions.
+
+Add devices to a group, or remove them, from the device list: select devices and
+choose **Groups**. A CSV device import can also name groups in a
+`device_groups` column. Separate several groups with `;` and the levels of a
+group's path with `/`, for example `Region West / Site 12; Entrance cameras`.
+The import adds devices to existing groups only; it never creates a group or
+removes a membership.
+
+Grants are also available through the admin API:
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/admin/device-group-grants` | List grants; `?user_group_id=` limits the list to one user group. |
+| `GET` | `/api/admin/device-group-grants/:id` | Show one grant. |
+| `POST` | `/api/admin/device-group-grants` | Create a grant from `user_group_id`, `device_group_id` and `permissions`. |
+| `PATCH` | `/api/admin/device-group-grants/:id` | Replace a grant's `permissions`. |
+| `DELETE` | `/api/admin/device-group-grants/:id` | Delete a grant. |
+
+Creating, changing or deleting a grant takes effect on the affected users' next
+request and is recorded in the audit log.
 
 ## How roles are assigned to users
 

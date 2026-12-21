@@ -79,6 +79,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.BulkActions do
           <.icon name="hero-signal" class="size-4" /> Set Source
         </.ui_button>
         <.ui_button
+          :if={RBAC.can?(@current_scope, "devices.groups.assign")}
+          id="device-bulk-groups-action"
+          variant="outline"
+          size="sm"
+          phx-click="open_bulk_groups_modal"
+        >
+          <.icon name="hero-rectangle-group" class="size-4" /> Groups
+        </.ui_button>
+        <.ui_button
           :if={RBAC.can?(@current_scope, "devices.bulk_delete")}
           variant="danger"
           size="sm"

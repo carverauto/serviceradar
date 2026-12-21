@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   alias Ash.Error.Invalid
   alias ServiceRadarWebNG.Devices.BulkDeviceImporter
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport.DeviceGroupsColumn
 
   require Logger
 
@@ -18,7 +19,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   @max_hostname_only_rows 100
   @dns_max_concurrency 10
   @dns_timeout 2_000
-  @reserved_csv_columns ~w(hostname ip type tags partition)
+  @reserved_csv_columns ~w(hostname ip type tags partition device_groups)
 
   @doc false
   def max_hostname_only_rows, do: @max_hostname_only_rows
@@ -296,6 +297,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
             |> put_optional_csv_field(:vendor_name, trimmed_csv_value(values, header_map, "vendor_name"))
             |> put_optional_csv_field(:model, trimmed_csv_value(values, header_map, "model"))
             |> put_optional_csv_field(:zone, trimmed_csv_value(values, header_map, "zone"))
+            |> DeviceGroupsColumn.put_paths(get_csv_value(values, header_map, "device_groups"))
 
           {:ok, row}
       end
@@ -507,10 +509,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   defp blank?(_value), do: false
 
   defp do_import_devices(prepared_rows, scope, persist_device) do
+    groups = DeviceGroupsColumn.index(scope, for({:device, row} <- prepared_rows, do: row))
+
     {created, updated, errors} =
       Enum.reduce(prepared_rows, {0, 0, []}, fn
         {:device, device_data}, acc ->
-          process_device_import(device_data, scope, acc, persist_device)
+          device_data
+          |> process_device_import(scope, acc, persist_device)
+          |> DeviceGroupsColumn.after_row(scope, device_data, groups, &row_label/1)
 
         {:error, error}, {created, updated, errors} ->
           {created, updated, [error | errors]}
@@ -525,17 +531,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
 
   defp process_device_import(device_data, scope, {created, updated, errors}, persist_device) do
     case persist_device.(scope, device_data) do
-      {:ok, :created, _device} ->
-        {created + 1, updated, errors}
+      {:ok, :created, device} ->
+        {{created + 1, updated, errors}, device}
 
-      {:ok, :updated, _device} ->
-        {created, updated + 1, errors}
+      {:ok, :updated, device} ->
+        {{created, updated + 1, errors}, device}
 
-      {:ok, _device} ->
-        {created + 1, updated, errors}
+      {:ok, device} ->
+        {{created + 1, updated, errors}, device}
 
       {:error, :already_exists} ->
-        {created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors]}
+        {{created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors]}, nil}
 
       {:error, reason} ->
         # created + updated + 1 would count successes, not source rows: every
@@ -543,7 +549,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
         # on line 9 could report itself as "Row 3".
         Logger.warning("CSV device import failed for #{row_label(device_data)}: #{inspect(reason)}")
 
-        {created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors]}
+        {{created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors]}, nil}
     end
   end
 
