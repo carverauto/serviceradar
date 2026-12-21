@@ -204,6 +204,26 @@ defmodule ServiceRadar.Inventory.DeviceGroupGrantPolicyDbTest do
              |> Ash.read(actor: manager)
   end
 
+  test "an RBAC manager without devices.view sees true group sizes but no membership records",
+       ctx do
+    manager = user!(ctx.system, ctx.marker, ["settings.rbac.manage"])
+
+    assert {:ok, groups} =
+             DeviceGroup
+             |> Ash.Query.for_read(:tree, %{}, actor: manager)
+             |> Ash.Query.load([:member_count, :is_empty])
+             |> Ash.read(actor: manager)
+
+    site_a = Enum.find(groups, &(&1.id == ctx.site_a.id))
+    assert site_a.member_count == 2
+    refute site_a.is_empty
+
+    assert {:error, %Forbidden{}} =
+             DeviceGroupMembership
+             |> Ash.Query.for_read(:read, %{}, actor: manager)
+             |> Ash.read(actor: manager)
+  end
+
   test "built-in profiles holding devices.update also hold devices.groups.assign", ctx do
     profiles =
       RoleProfile
