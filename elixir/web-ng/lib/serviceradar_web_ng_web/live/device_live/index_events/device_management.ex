@@ -4,8 +4,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
   alias Ash.Error.Forbidden
   alias Ash.Error.Invalid
-  alias ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker
   alias ServiceRadar.Infrastructure.Partition
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter
+  alias ServiceRadarWebNG.Devices.BulkDeviceImportWorker
+  alias ServiceRadarWebNG.Devices.CredentialRuleMatchPreview
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport
@@ -30,16 +32,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
      |> assign(:add_device_form, to_form(%{}, as: :device))}
   end
 
-  def handle_event("open_import_modal", _params, socket) do
+  def handle_event("open_import_modal", params, socket) do
+    preset = if Map.get(params, "preset") == "cameras", do: :cameras, else: :devices
+
     if RBAC.can?(socket.assigns.current_scope, "devices.import") do
-      {:noreply,
-       socket
-       |> assign_partition_picker()
-       |> assign(:show_import_modal, true)
-       |> assign(:csv_preview, nil)
-       |> assign(:csv_errors, [])
-       |> assign(:csv_warnings, [])
-       |> assign(:import_partition_error, nil)}
+      {:noreply, open_import_modal_assigns(socket, preset)}
     else
       {:noreply, put_flash(socket, :error, "You are not authorized to import devices")}
     end
@@ -48,23 +45,43 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
   def handle_event("close_import_modal", _params, socket) do
     {:noreply,
      socket
+     |> unsubscribe_import_progress()
      |> assign(:show_import_modal, false)
      |> assign(:csv_preview, nil)
      |> assign(:csv_errors, [])
-     |> assign(:csv_warnings, [])}
+     |> assign(:csv_warnings, [])
+     |> assign(:import_dry_run, false)
+     |> assign(:import_progress, nil)
+     |> assign(:import_job_id, nil)
+     |> assign(:import_credential_preview, nil)}
   end
 
   def handle_event("validate_csv", _params, socket) do
     {:noreply, socket}
   end
 
+  def handle_event("toggle_import_dry_run", params, socket) do
+    dry_run? = Map.get(params, "dry_run") in ["true", "on", true]
+    {:noreply, assign(socket, :import_dry_run, dry_run?)}
+  end
+
   def handle_event("set_import_partition", %{"partition" => partition}, socket) do
     case ManualDeviceCreator.parse_partition(partition) do
       {:ok, ""} ->
-        {:noreply, assign(socket, import_partition: "default", import_partition_error: nil)}
+        socket =
+          socket
+          |> assign(import_partition: "default", import_partition_error: nil)
+          |> refresh_credential_preview()
+
+        {:noreply, socket}
 
       {:ok, slug} ->
-        {:noreply, assign(socket, import_partition: slug, import_partition_error: nil)}
+        socket =
+          socket
+          |> assign(import_partition: slug, import_partition_error: nil)
+          |> refresh_credential_preview()
+
+        {:noreply, socket}
 
       {:error, _slug} ->
         {:noreply, assign(socket, :import_partition_error, "Use a lowercase slug such as default or lab")}
@@ -101,7 +118,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
     # the device list is refreshed, so the operator sees what they just imported.
     {:noreply,
      socket
+     |> unsubscribe_import_progress()
      |> assign(:import_result, nil)
+     |> assign(:import_progress, nil)
+     |> assign(:import_job_id, nil)
+     |> assign(:import_dry_run, false)
+     |> assign(:import_credential_preview, nil)
      |> assign(:show_import_modal, false)
      |> assign(:csv_preview, nil)
      |> assign(:csv_warnings, [])
@@ -119,6 +141,32 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
     else
       {:noreply, put_flash(socket, :error, "You are not authorized to add devices")}
     end
+  end
+
+  @doc false
+  def open_import_modal_from_params(socket, preset) do
+    if RBAC.can?(socket.assigns.current_scope, "devices.import") do
+      open_import_modal_assigns(socket, preset)
+    else
+      put_flash(socket, :error, "You are not authorized to import devices")
+    end
+  end
+
+  defp open_import_modal_assigns(socket, preset) do
+    socket
+    |> unsubscribe_import_progress()
+    |> assign_partition_picker()
+    |> assign(:show_import_modal, true)
+    |> assign(:import_preset, preset)
+    |> assign(:import_dry_run, false)
+    |> assign(:import_progress, nil)
+    |> assign(:import_job_id, nil)
+    |> assign(:import_credential_preview, nil)
+    |> assign(:import_result, nil)
+    |> assign(:csv_preview, nil)
+    |> assign(:csv_errors, [])
+    |> assign(:csv_warnings, [])
+    |> assign(:import_partition_error, nil)
   end
 
   defp save_device(socket, params) do
@@ -194,51 +242,115 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
              socket
              |> assign(:csv_preview, devices)
              |> assign(:csv_warnings, warnings)
-             |> assign(:csv_errors, [])}
+             |> assign(:csv_errors, [])
+             |> refresh_credential_preview()}
 
           {:error, errors} ->
             {:noreply,
              socket
              |> assign(:csv_preview, nil)
              |> assign(:csv_warnings, [])
-             |> assign(:csv_errors, errors)}
+             |> assign(:csv_errors, errors)
+             |> assign(:import_credential_preview, nil)}
         end
+    end
+  end
+
+  @doc false
+  def apply_import_progress(socket, import_id, progress) do
+    if socket.assigns[:import_job_id] == import_id do
+      assign(socket, :import_progress, progress)
+    else
+      socket
+    end
+  end
+
+  @doc false
+  def apply_background_import_completed(socket, import_id, summary) do
+    if socket.assigns[:import_job_id] == import_id do
+      socket
+      |> unsubscribe_import_progress()
+      |> finish_import_summary(summary)
+    else
+      socket
+    end
+  end
+
+  @doc false
+  def apply_background_import_failed(socket, import_id, error) do
+    if socket.assigns[:import_job_id] == import_id do
+      socket
+      |> unsubscribe_import_progress()
+      |> finish_import(0, 0, ["Background import failed: #{error}"], %{})
+    else
+      socket
     end
   end
 
   # Called from Index.handle_async/3: start_async dispatches to the LiveView
   # module, so the callbacks live there and the state transition lives here.
   #
-  # Turns import_devices/2's existing return shape into a summary the operator can
-  # read, without changing what the importer returns.
-  def apply_import_result(socket, {:ok, {created, updated}}), do: finish_import(socket, created, updated, [])
+  # Accepts both BulkDeviceImporter summaries and legacy IndexCsvImport.import_devices/2
+  # return tuples.
+  def apply_import_result(socket, {:ok, %{created: _, updated: _, errors: _} = summary}) do
+    finish_import_summary(socket, summary)
+  end
+
+  def apply_import_result(socket, {:ok, {created, updated}}), do: finish_import(socket, created, updated, [], %{})
 
   def apply_import_result(socket, {:error, %{created: created, updated: updated, errors: errors}}),
-    do: finish_import(socket, created, updated, errors)
+    do: finish_import(socket, created, updated, errors, %{})
 
   # An unrecognised shape is still a finished import: report it rather than
   # leaving the modal spinning forever.
   def apply_import_result(socket, other),
-    do: finish_import(socket, 0, 0, ["Import returned an unexpected result: #{inspect(other)}"])
+    do: finish_import(socket, 0, 0, ["Import returned an unexpected result: #{inspect(other)}"], %{})
 
-  def apply_import_failure(socket, reason), do: finish_import(socket, 0, 0, ["Import failed: #{inspect(reason)}"])
+  def apply_import_failure(socket, reason), do: finish_import(socket, 0, 0, ["Import failed: #{inspect(reason)}"], %{})
 
-  defp finish_import(socket, created, updated, errors) do
+  defp finish_import_summary(socket, summary) do
+    finish_import(
+      socket,
+      Map.get(summary, :created, 0),
+      Map.get(summary, :updated, 0),
+      Map.get(summary, :errors, []),
+      %{
+        failed: Map.get(summary, :failed),
+        dry_run: Map.get(summary, :dry_run, false),
+        valid: Map.get(summary, :valid, 0),
+        reconcile_enqueued: Map.get(summary, :reconcile_enqueued, false),
+        chunks: Map.get(summary, :chunks, 1)
+      }
+    )
+  end
+
+  defp finish_import(socket, created, updated, errors, meta) do
+    dry_run? = Map.get(meta, :dry_run, false)
+    failed = Map.get(meta, :failed) || length(errors)
+
+    summary_text =
+      if dry_run? do
+        valid = Map.get(meta, :valid, 0)
+        "Dry run complete: #{valid} valid device(s), #{failed} error(s). No inventory rows were changed."
+      else
+        success_summary(created, updated)
+      end
+
     socket
     |> assign(:importing, false)
+    |> assign(:import_progress, nil)
+    |> assign(:import_job_id, nil)
     |> assign(:csv_preview, nil)
     |> assign(:csv_errors, errors)
     |> assign(:import_result, %{
       created: created,
       updated: updated,
-      failed: length(errors),
+      failed: failed,
       errors: errors,
-      # Reuses the existing, directly-tested sentence rather than inventing a
-      # second phrasing of the same fact — but only when something actually
-      # succeeded. import_success_message(0, 0) reads "Created 0 device(s)
-      # successfully", which on a wholly failed import is worse than saying
-      # nothing: the tiles and the failure list already tell that story.
-      summary: success_summary(created, updated),
+      dry_run: dry_run?,
+      reconcile_enqueued: Map.get(meta, :reconcile_enqueued, false),
+      chunks: Map.get(meta, :chunks, 1),
+      summary: summary_text,
       # Verbatim from parse time: each already names its row and reason, and the
       # list already summarises any overflow beyond the reported cap.
       skipped: socket.assigns[:import_skipped] || []
@@ -258,31 +370,150 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
       devices when is_list(devices) and devices != [] ->
         scope = socket.assigns.current_scope
+        partition = socket.assigns.import_partition || "default"
+        dry_run? = socket.assigns[:import_dry_run] == true
+        devices = IndexCsvImport.apply_import_partition(devices, partition)
+        socket = refresh_credential_preview(socket, devices)
 
-        devices =
-          IndexCsvImport.apply_import_partition(devices, socket.assigns.import_partition)
-
-        # Run it off the callback. Previously this called import_devices/2 inline,
-        # which blocks the LiveView process for the whole import — so it could not
-        # render a pending state even though one was wanted, and the screen was
-        # indistinguishable from a hang.
-        {:noreply,
-         socket
-         |> assign(:importing, true)
-         |> assign(:import_result, nil)
-         |> assign(:csv_errors, [])
-         # The rows dropped while READING the file are reported in the summary, so
-         # hold on to them: the old success path cleared them before anyone could
-         # read them.
-         |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])
-         |> start_async(:import_devices, fn ->
-           result = IndexCsvImport.import_devices(scope, devices)
-           maybe_enqueue_credential_reconcile(result)
-           result
-         end)}
+        if IndexCsvImport.background_import?(devices) do
+          start_background_import(socket, scope, devices, partition, dry_run?)
+        else
+          start_inline_async_import(socket, scope, devices, partition, dry_run?)
+        end
 
       _ ->
         {:noreply, assign(socket, :csv_errors, ["No valid devices in CSV"])}
+    end
+  end
+
+  defp start_background_import(socket, scope, devices, partition, dry_run?) do
+    import_id = Ecto.UUID.generate()
+    total_chunks = length(BulkDeviceImporter.chunk_devices(devices))
+
+    if connected?(socket) do
+      _ = BulkDeviceImportWorker.subscribe(import_id)
+    end
+
+    requested_by =
+      case scope do
+        %{user: %{email: email}} -> to_string(email)
+        _ -> nil
+      end
+
+    enqueue_opts = [
+      import_id: import_id,
+      default_partition: partition,
+      dry_run: dry_run?,
+      reconcile: not dry_run?,
+      requested_by: requested_by
+    ]
+
+    initial_progress = %{
+      status: :queued,
+      total: length(devices),
+      processed: 0,
+      created: 0,
+      updated: 0,
+      failed: 0,
+      chunk_index: 0,
+      total_chunks: total_chunks,
+      percent: 0
+    }
+
+    case BulkDeviceImportWorker.enqueue(devices, enqueue_opts) do
+      {:ok, ^import_id, _job} ->
+        {:noreply,
+         socket
+         |> assign(:importing, true)
+         |> assign(:import_job_id, import_id)
+         |> assign(:import_progress, initial_progress)
+         |> assign(:import_result, nil)
+         |> assign(:csv_errors, [])
+         |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])}
+
+      {:error, :oban_unavailable} ->
+        # Fallback when Oban queues are disabled (e.g., dev/test without Oban):
+        # still execute in bounded chunks off the LiveView callback with live
+        # progress messages to this LiveView process.
+        _ = if connected?(socket), do: BulkDeviceImportWorker.unsubscribe(import_id)
+        lv_pid = self()
+
+        {:noreply,
+         socket
+         |> assign(:importing, true)
+         |> assign(:import_job_id, import_id)
+         |> assign(:import_progress, initial_progress)
+         |> assign(:import_result, nil)
+         |> assign(:csv_errors, [])
+         |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])
+         |> start_async(:import_devices, fn ->
+           BulkDeviceImporter.import_chunks(scope, devices,
+             default_partition: partition,
+             dry_run: dry_run?,
+             reconcile: not dry_run?,
+             on_progress: fn progress ->
+               send(lv_pid, {:bulk_device_import_progress, import_id, progress})
+             end
+           )
+         end)}
+
+      {:error, reason} ->
+        _ = if connected?(socket), do: BulkDeviceImportWorker.unsubscribe(import_id)
+        {:noreply, assign(socket, :csv_errors, ["Failed to enqueue bulk import job: #{inspect(reason)}"])}
+    end
+  end
+
+  defp start_inline_async_import(socket, scope, devices, partition, dry_run?) do
+    {:noreply,
+     socket
+     |> assign(:importing, true)
+     |> assign(:import_progress, nil)
+     |> assign(:import_job_id, nil)
+     |> assign(:import_result, nil)
+     |> assign(:csv_errors, [])
+     # The rows dropped while READING the file are reported in the summary, so
+     # hold on to them: the old success path cleared them before anyone could
+     # read them.
+     |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])
+     |> start_async(:import_devices, fn ->
+       BulkDeviceImporter.import_chunks(scope, devices,
+         default_partition: partition,
+         dry_run: dry_run?,
+         reconcile: not dry_run?
+       )
+     end)}
+  end
+
+  defp refresh_credential_preview(socket, devices \\ nil) do
+    batch = devices || socket.assigns[:csv_preview]
+
+    if is_list(batch) and batch != [] do
+      partition = socket.assigns[:import_partition] || "default"
+
+      {:ok, preview} =
+        CredentialRuleMatchPreview.preview_batch(
+          socket.assigns[:current_scope],
+          batch,
+          default_partition: partition
+        )
+
+      assign(socket, :import_credential_preview, preview)
+    else
+      assign(socket, :import_credential_preview, nil)
+    end
+  end
+
+  defp unsubscribe_import_progress(socket) do
+    case socket.assigns[:import_job_id] do
+      import_id when is_binary(import_id) ->
+        if connected?(socket) do
+          _ = BulkDeviceImportWorker.unsubscribe(import_id)
+        end
+
+        socket
+
+      _ ->
+        socket
     end
   end
 
@@ -308,16 +539,4 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
     [{"Default", "default"} | others]
   end
-
-  defp maybe_enqueue_credential_reconcile({:ok, {created, updated}}) when created + updated > 0 do
-    _ = PluginCredentialRuleReconcileWorker.enqueue_immediate()
-    :ok
-  end
-
-  defp maybe_enqueue_credential_reconcile({:error, %{created: created, updated: updated}}) when created + updated > 0 do
-    _ = PluginCredentialRuleReconcileWorker.enqueue_immediate()
-    :ok
-  end
-
-  defp maybe_enqueue_credential_reconcile(_result), do: :ok
 end

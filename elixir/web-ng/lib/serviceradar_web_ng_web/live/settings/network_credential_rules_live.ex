@@ -500,6 +500,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
               </p>
             </div>
             <div class="sr-credential-creation relative flex flex-wrap gap-2 ml-auto justify-end">
+              <.ui_button
+                :if={RBAC.can?(@current_scope, "devices.import")}
+                id="credentials-bulk-import-cameras-button"
+                navigate={~p"/devices?import=cameras"}
+                size="sm"
+                variant="outline"
+              >
+                <.icon name="hero-arrow-up-tray" class="size-4" /> Bulk Import Cameras
+              </.ui_button>
               <.ui_dropdown align="end" menu_class="w-60 max-w-60 max-h-[45dvh] overflow-y-auto">
                 <:trigger>
                   <.ui_button type="button" size="sm" variant="ghost">New Credential</.ui_button>
@@ -2203,10 +2212,46 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       Map.get(integration_profiles, requested_provider) ||
         default_integration_profile(integration_profiles)
 
-    cond do
-      scheduled_integration_profile?(profile) -> scheduled_rule_defaults(profile)
-      is_map(profile) -> manifest_rule_defaults(profile)
-      true -> empty_rule_defaults()
+    base =
+      cond do
+        scheduled_integration_profile?(profile) -> scheduled_rule_defaults(profile)
+        is_map(profile) -> manifest_rule_defaults(profile)
+        true -> empty_rule_defaults()
+      end
+
+    apply_prefill_rule_params(base, params, profile)
+  end
+
+  defp apply_prefill_rule_params(defaults, params, profile) when is_map(params) do
+    defaults =
+      if scheduled_integration_profile?(profile) do
+        defaults
+      else
+        case params |> Map.get("target_query") |> to_string() |> String.trim() do
+          "" -> defaults
+          query -> Map.put(defaults, "target_query", query)
+        end
+      end
+
+    allowed_scopes =
+      if is_map(profile), do: List.wrap(profile["scope_types"] || []), else: ~w(agent gateway partition)
+
+    defaults =
+      case params |> Map.get("scope_type") |> to_string() |> String.trim() do
+        scope_type when scope_type in ["agent", "gateway", "partition"] ->
+          if allowed_scopes == [] or scope_type in allowed_scopes do
+            Map.put(defaults, "scope_type", scope_type)
+          else
+            defaults
+          end
+
+        _ ->
+          defaults
+      end
+
+    case params |> Map.get("scope_value") |> to_string() |> String.trim() do
+      "" -> defaults
+      scope_value -> Map.put(defaults, "scope_value", scope_value)
     end
   end
 

@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
   setup %{conn: conn} do
     previous_importer = Application.get_env(:serviceradar_web_ng, :device_bulk_importer)
     previous_reconciler = Application.get_env(:serviceradar_web_ng, :device_import_reconciler)
+    previous_previewer = Application.get_env(:serviceradar_web_ng, :device_import_credential_previewer)
     test_pid = self()
 
     Application.put_env(:serviceradar_web_ng, :device_bulk_importer, fn _scope, devices, opts ->
@@ -23,9 +24,36 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
       {:ok, :enqueued}
     end)
 
+    Application.put_env(:serviceradar_web_ng, :device_import_credential_previewer, fn _scope, devices, _opts ->
+      {:ok,
+       %{
+         authorized: true,
+         total_devices: length(devices),
+         matched_device_count: length(devices),
+         unmatched_device_count: 0,
+         matched_rules: [
+           %{
+             id: "rule-axis-alpha",
+             name: "Site Alpha Axis",
+             provider: "axis",
+             purpose: "camera_inventory",
+             target_query: "in:devices tags.vendor:axis",
+             scope_type: "agent",
+             scope_value: "agent-alpha",
+             priority: 10,
+             matched_count: length(devices)
+           }
+         ],
+         suggested_target_query: "in:devices tags.vendor:axis",
+         suggested_provider: "axis",
+         new_rule_path: "/settings/networks/credentials/new?provider=axis&target_query=in%3Adevices+tags.vendor%3Aaxis"
+       }}
+    end)
+
     on_exit(fn ->
       restore_env(:device_bulk_importer, previous_importer)
       restore_env(:device_import_reconciler, previous_reconciler)
+      restore_env(:device_import_credential_previewer, previous_previewer)
     end)
 
     user = admin_user_fixture()
@@ -61,6 +89,11 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
       assert body["updated"] == 0
       assert body["failed"] == 0
       assert body["reconcile_enqueued"] == true
+
+      assert [%{"id" => "rule-axis-alpha", "provider" => "axis", "matched_count" => 1}] =
+               body["matching_credential_rules"]
+
+      assert body["suggested_target_query"] == "in:devices tags.vendor:axis"
 
       assert_receive {:bulk_import_called, [row], opts}
       assert row.ip == "192.0.2.10"
@@ -167,6 +200,23 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
       body = json_response(conn, 400)
       assert body["error"] == "invalid_request"
       assert body["message"] =~ "maximum is 500"
+    end
+
+    test "omits matching_credential_rules when previewer marks caller unauthorized", %{conn: conn} do
+      Application.put_env(:serviceradar_web_ng, :device_import_credential_previewer, fn _scope, _devices, _opts ->
+        {:ok, %{authorized: false, matched_rules: [], suggested_target_query: "in:devices"}}
+      end)
+
+      conn =
+        post(conn, ~p"/api/admin/devices/import", %{
+          "dry_run" => true,
+          "devices" => [%{"ip" => "192.0.2.35", "vendor_name" => "Axis"}]
+        })
+
+      body = json_response(conn, 200)
+      assert body["valid"] == 1
+      refute Map.has_key?(body, "matching_credential_rules")
+      refute Map.has_key?(body, "suggested_target_query")
     end
 
     test "rejects viewers without devices.import permission" do

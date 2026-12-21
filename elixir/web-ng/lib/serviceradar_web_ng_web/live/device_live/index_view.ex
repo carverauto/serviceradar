@@ -103,6 +103,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView do
         csv_errors={@csv_errors}
         csv_warnings={@csv_warnings}
         importing={@importing}
+        import_preset={@import_preset}
+        import_dry_run={@import_dry_run}
+        import_progress={@import_progress}
+        import_credential_preview={@import_credential_preview}
         import_result={@import_result}
         import_partition={@import_partition}
         import_partition_error={@import_partition_error}

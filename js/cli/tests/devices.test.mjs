@@ -313,3 +313,79 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
     building: "HQ",
   })
 })
+
+test("devices import aggregates matching_credential_rules across batches and prints human summary", async () => {
+  const devices = Array.from({length: 501}, (_, i) => ({
+    ip: `192.0.2.${(i % 250) + 1}`,
+    vendor_name: "Axis",
+    tags: ["vendor=axis", "site=site-alpha"],
+  }))
+  const manifestPath = await writeManifest("sr-devices-rules-", devices)
+
+  await withServer(
+    async (req, res) => {
+      const body = await readJsonBody(req)
+      res.writeHead(200, {"content-type": "application/json"})
+      res.end(
+        JSON.stringify(
+          batchResult(body, {
+            matching_credential_rules: [
+              {
+                id: "rule-axis-alpha",
+                name: "Site Alpha Axis",
+                provider: "axis",
+                purpose: "camera_inventory",
+                target_query: "in:devices tags.vendor:axis tags.site:site-alpha",
+                scope_type: "agent",
+                scope_value: "edge-agent-alpha",
+                priority: 10,
+                matched_count: body.devices.length,
+              },
+            ],
+            suggested_target_query: "in:devices tags.vendor:axis tags.site:site-alpha",
+          }),
+        ),
+      )
+    },
+    async (instance) => {
+      const jsonRes = await runCli(importArgs(instance, manifestPath, "--json"))
+      assert.equal(jsonRes.code, 0, jsonRes.stderr)
+      const summary = JSON.parse(jsonRes.stdout)
+      assert.equal(summary.matching_credential_rules.length, 1)
+      assert.equal(summary.matching_credential_rules[0].id, "rule-axis-alpha")
+      assert.equal(summary.matching_credential_rules[0].matched_count, 501)
+
+      const humanRes = await runCli(importArgs(instance, manifestPath))
+      assert.equal(humanRes.code, 0, humanRes.stderr)
+      assert.match(humanRes.stdout, /Matching credential rules \(1\):/)
+      assert.match(humanRes.stdout, /Site Alpha Axis \(axis, 501 matched\)/)
+    },
+  )
+})
+
+test("devices import prints suggested target query when zero credential rules match", async () => {
+  const manifestPath = await writeManifest("sr-devices-unmatched-", [
+    {ip: "198.51.100.10", vendor_name: "Axis", tags: ["vendor=axis", "site=site-beta"]},
+  ])
+
+  await withServer(
+    async (req, res) => {
+      const body = await readJsonBody(req)
+      res.writeHead(200, {"content-type": "application/json"})
+      res.end(
+        JSON.stringify(
+          batchResult(body, {
+            matching_credential_rules: [],
+            suggested_target_query: "in:devices tags.vendor:axis tags.site:site-beta",
+          }),
+        ),
+      )
+    },
+    async (instance) => {
+      const res = await runCli(importArgs(instance, manifestPath, "--dry-run"))
+      assert.equal(res.code, 0, res.stderr)
+      assert.match(res.stdout, /Matching credential rules: none/)
+      assert.match(res.stdout, /in:devices tags\.vendor:axis tags\.site:site-beta/)
+    },
+  )
+})

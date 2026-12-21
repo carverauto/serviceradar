@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
 
   alias ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Devices.CredentialRuleMatchPreview
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport
@@ -33,16 +34,26 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
          :ok <- require_permission(conn, @permission),
          {:ok, req} <- parse_request(params) do
       if req.dry_run do
-        json(conn, %{
-          "dry_run" => true,
-          "valid" => length(req.valid),
-          "invalid" => length(req.errors),
-          "created" => 0,
-          "updated" => 0,
-          "failed" => length(req.errors),
-          "errors" => req.errors,
-          "reconcile_enqueued" => false
-        })
+        scope = get_scope(conn)
+
+        payload =
+          maybe_put_credential_rule_preview(
+            %{
+              "dry_run" => true,
+              "valid" => length(req.valid),
+              "invalid" => length(req.errors),
+              "created" => 0,
+              "updated" => 0,
+              "failed" => length(req.errors),
+              "errors" => req.errors,
+              "reconcile_enqueued" => false
+            },
+            scope,
+            req.valid,
+            req.default_partition
+          )
+
+        json(conn, payload)
       else
         execute_import(conn, req)
       end
@@ -90,18 +101,26 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
 
     status = if created + updated == 0 and all_errors != [], do: :unprocessable_entity, else: :ok
 
+    payload =
+      maybe_put_credential_rule_preview(
+        %{
+          "dry_run" => false,
+          "valid" => length(req.valid),
+          "invalid" => length(req.errors),
+          "created" => created,
+          "updated" => updated,
+          "failed" => length(all_errors),
+          "errors" => all_errors,
+          "reconcile_enqueued" => reconcile_enqueued
+        },
+        scope,
+        req.valid,
+        req.default_partition
+      )
+
     conn
     |> put_status(status)
-    |> json(%{
-      "dry_run" => false,
-      "valid" => length(req.valid),
-      "invalid" => length(req.errors),
-      "created" => created,
-      "updated" => updated,
-      "failed" => length(all_errors),
-      "errors" => all_errors,
-      "reconcile_enqueued" => reconcile_enqueued
-    })
+    |> json(payload)
   end
 
   defp parse_request(params) do
@@ -281,6 +300,32 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
       :serviceradar_web_ng,
       :device_import_reconciler,
       &PluginCredentialRuleReconcileWorker.enqueue_immediate/0
+    )
+  end
+
+  defp maybe_put_credential_rule_preview(payload, _scope, [], _default_partition), do: payload
+
+  defp maybe_put_credential_rule_preview(payload, scope, devices, default_partition) do
+    if RBAC.can?(scope, "settings.credentials.manage") do
+      case credential_rule_previewer().(scope, devices, default_partition: default_partition) do
+        {:ok, %{authorized: true} = preview} ->
+          payload
+          |> Map.put("matching_credential_rules", CredentialRuleMatchPreview.serialize_rules(preview.matched_rules))
+          |> Map.put("suggested_target_query", preview.suggested_target_query)
+
+        _ ->
+          payload
+      end
+    else
+      payload
+    end
+  end
+
+  defp credential_rule_previewer do
+    Application.get_env(
+      :serviceradar_web_ng,
+      :device_import_credential_previewer,
+      &CredentialRuleMatchPreview.preview_batch/3
     )
   end
 

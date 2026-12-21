@@ -34,6 +34,18 @@ export interface DeviceImportRecord {
   metadata?: Record<string, unknown>
 }
 
+export interface MatchingCredentialRule {
+  id: string
+  name: string
+  provider: string
+  purpose: string
+  target_query: string
+  scope_type: string
+  scope_value: string
+  priority: number
+  matched_count: number
+}
+
 interface BatchImportResponse {
   dry_run: boolean
   valid: number
@@ -43,6 +55,8 @@ interface BatchImportResponse {
   failed: number
   errors: string[]
   reconcile_enqueued: boolean
+  matching_credential_rules?: MatchingCredentialRule[]
+  suggested_target_query?: string
 }
 
 export async function importDevicesCommand(options: Record<string, any>): Promise<void> {
@@ -66,7 +80,22 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
   const batches = chunkDevices(devices)
   const totalBatches = batches.length
 
-  const summary = {
+  const summary: {
+    file: string
+    format: "json" | "csv"
+    dry_run: boolean
+    total_devices: number
+    batches: number
+    valid: number
+    invalid: number
+    created: number
+    updated: number
+    failed: number
+    reconcile_enqueued: boolean
+    errors: string[]
+    matching_credential_rules?: MatchingCredentialRule[]
+    suggested_target_query?: string
+  } = {
     file: filePath,
     format,
     dry_run: dryRun,
@@ -78,8 +107,11 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
     updated: 0,
     failed: 0,
     reconcile_enqueued: false,
-    errors: [] as string[],
+    errors: [],
   }
+
+  let hasRulePreview = false
+  const ruleMatchesById = new Map<string, MatchingCredentialRule>()
 
   for (const [batchIndex, chunk] of batches.entries()) {
     const isFinalBatch = batchIndex === totalBatches - 1
@@ -105,6 +137,21 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
     summary.updated += result.updated
     summary.failed += result.failed
     summary.reconcile_enqueued = summary.reconcile_enqueued || result.reconcile_enqueued
+    if (result.matching_credential_rules !== undefined) {
+      hasRulePreview = true
+      for (const rule of result.matching_credential_rules) {
+        const key = rule.id || `${rule.provider}:${rule.name}:${rule.target_query}`
+        const existing = ruleMatchesById.get(key)
+        if (existing) {
+          existing.matched_count += rule.matched_count
+        } else {
+          ruleMatchesById.set(key, {...rule})
+        }
+      }
+    }
+    if (result.suggested_target_query && !summary.suggested_target_query) {
+      summary.suggested_target_query = result.suggested_target_query
+    }
     for (const err of result.errors) {
       summary.errors.push(totalBatches > 1 ? `[batch ${batchIndex + 1}/${totalBatches}] ${err}` : err)
     }
@@ -114,6 +161,12 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
         `Batch ${batchIndex + 1}/${totalBatches}: valid=${result.valid} created=${result.created} updated=${result.updated} failed=${result.failed}`,
       )
     }
+  }
+
+  if (hasRulePreview) {
+    summary.matching_credential_rules = Array.from(ruleMatchesById.values()).sort(
+      (a, b) => a.priority - b.priority || b.matched_count - a.matched_count || a.name.localeCompare(b.name),
+    )
   }
 
   if (options.json) {
@@ -230,7 +283,7 @@ function parseBatchResponse(status: number, payload: any): BatchImportResponse {
     throw new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "errors" field`)
   }
 
-  return {
+  const response: BatchImportResponse = {
     dry_run: flag("dry_run"),
     valid: count("valid"),
     invalid: count("invalid"),
@@ -240,6 +293,28 @@ function parseBatchResponse(status: number, payload: any): BatchImportResponse {
     errors,
     reconcile_enqueued: flag("reconcile_enqueued"),
   }
+
+  if (Array.isArray(payload?.matching_credential_rules)) {
+    response.matching_credential_rules = payload.matching_credential_rules
+      .filter((r: any) => r && typeof r === "object")
+      .map((r: any) => ({
+        id: typeof r.id === "string" ? r.id : "",
+        name: typeof r.name === "string" ? r.name : "",
+        provider: typeof r.provider === "string" ? r.provider : "",
+        purpose: typeof r.purpose === "string" ? r.purpose : "",
+        target_query: typeof r.target_query === "string" ? r.target_query : "",
+        scope_type: typeof r.scope_type === "string" ? r.scope_type : "",
+        scope_value: typeof r.scope_value === "string" ? r.scope_value : "",
+        priority: Number.isInteger(r.priority) ? r.priority : 100,
+        matched_count: Number.isInteger(r.matched_count) && r.matched_count >= 0 ? r.matched_count : 0,
+      }))
+  }
+
+  if (typeof payload?.suggested_target_query === "string" && payload.suggested_target_query.trim() !== "") {
+    response.suggested_target_query = payload.suggested_target_query.trim()
+  }
+
+  return response
 }
 
 function detectFormat(filePath: string): "json" | "csv" {
@@ -381,6 +456,8 @@ function printHumanSummary(summary: {
   failed: number
   reconcile_enqueued: boolean
   errors: string[]
+  matching_credential_rules?: MatchingCredentialRule[]
+  suggested_target_query?: string
 }): void {
   if (summary.dry_run) {
     console.log(
@@ -390,6 +467,23 @@ function printHumanSummary(summary: {
     console.log(
       `Imported ${summary.file}: total=${summary.total_devices} created=${summary.created} updated=${summary.updated} failed=${summary.failed} reconcile_enqueued=${summary.reconcile_enqueued}`,
     )
+  }
+  if (summary.matching_credential_rules !== undefined) {
+    if (summary.matching_credential_rules.length > 0) {
+      console.log(`Matching credential rules (${summary.matching_credential_rules.length}):`)
+      for (const rule of summary.matching_credential_rules) {
+        console.log(
+          `  - ${rule.name} (${rule.provider}, ${rule.matched_count} matched): ${rule.target_query}`,
+        )
+      }
+    } else {
+      console.log("Matching credential rules: none")
+      if (summary.suggested_target_query) {
+        console.log(
+          `  Create a rule at /settings/networks/credentials/new with target query: ${summary.suggested_target_query}`,
+        )
+      }
+    }
   }
   if (summary.errors.length > 0) {
     for (const err of summary.errors.slice(0, 20)) {

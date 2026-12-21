@@ -112,6 +112,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-3">
+            <.ui_button
+              :if={RBAC.can?(@current_scope, "devices.import")}
+              id="cameras-bulk-import-button"
+              navigate={~p"/devices?import=cameras"}
+              variant="outline"
+              size="sm"
+            >
+              <.icon name="hero-arrow-up-tray" class="size-4" /> Bulk Import Cameras
+            </.ui_button>
             <.link
               id="camera-removed-cameras-link"
               navigate={~p"/cameras/removed"}

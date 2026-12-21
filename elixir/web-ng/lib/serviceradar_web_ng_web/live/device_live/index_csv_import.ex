@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   alias Ash.Error.Changes.Required
   alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Invalid
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
 
   require Logger
@@ -21,6 +22,55 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
 
   @doc false
   def max_hostname_only_rows, do: @max_hostname_only_rows
+
+  @doc """
+  Returns true when a parsed CSV batch exceeds the inline threshold and should
+  run via the chunked Oban background bulk import worker.
+  """
+  @spec background_import?([map()]) :: boolean()
+  def background_import?(devices) when is_list(devices) do
+    length(devices) > BulkDeviceImporter.background_threshold()
+  end
+
+  def background_import?(_devices), do: false
+
+  @doc """
+  Synthetic camera bulk-import CSV template using RFC 5737 test addresses and
+  locally-administered MAC addresses.
+  """
+  @spec camera_csv_template() :: String.t()
+  def camera_csv_template do
+    Enum.join(
+      [
+        "ip,hostname,name,mac,vendor_name,model,type,zone,partition,tags",
+        "192.0.2.10,cam-lobby-01,Lobby Entrance Camera,02:00:00:00:00:10,Axis,Camera Model A,camera,site-alpha,default,vendor=axis|role=camera|site=site-alpha",
+        "192.0.2.11,cam-dock-02,Loading Dock Camera,02:00:00:00:00:11,Axis,Camera Model B,camera,site-alpha,default,vendor=axis|role=camera|site=site-alpha"
+      ],
+      "\n"
+    )
+  end
+
+  @doc false
+  @spec camera_csv_template_data_uri() :: String.t()
+  def camera_csv_template_data_uri do
+    "data:text/csv;charset=utf-8," <> URI.encode(camera_csv_template())
+  end
+
+  @doc false
+  @spec device_csv_template_data_uri() :: String.t()
+  def device_csv_template_data_uri do
+    template =
+      Enum.join(
+        [
+          "hostname,ip,type,partition,tags",
+          "host01.example.com,192.0.2.64,server,default,env=prod|team=infra",
+          "host02.example.com,198.51.100.83,router,lab,"
+        ],
+        "\n"
+      )
+
+    "data:text/csv;charset=utf-8," <> URI.encode(template)
+  end
 
   @doc false
   # Phoenix.LiveView.uploaded_entries/2 returns `{completed, in_progress}`.
