@@ -393,7 +393,8 @@ Services that only need docs search, such as a website assistant, can call
    [curl example in step 3](#client-credentials-automation).
    Omit `scope`, leave it empty, or send
    exactly `scope=docs.search`. Any other value returns 400 `invalid_scope`.
-3. Use the returned `access_token` as a bearer token. Send a JSON body with
+3. Use the returned `access_token` as a bearer token. Its lifetime in seconds
+   is given by `expires_in`. Send a JSON body with
    `query` and, optionally, `limit` and `expand`. These fields take the same
    values as [`search_docs`](#docs-search).
 
@@ -406,9 +407,13 @@ curl -X POST https://<host>/api/v1/docs/search \
 
 The response is `{"hits": [...], "count": n}`. Each hit has `node_id`,
 `source`, `title`, `heading_path` (a list), `url`, `score` and `text`. Invalid
-input returns 422 with the offending `field`. Each client may make 60 requests
-per minute. Further requests return 429 until the window resets. Revoking
-the client invalidates its tokens immediately.
+input returns 422 with `error` set to `validation_error` and the offending
+`field`. Each client may make 60 requests per minute. Further requests
+return 429 until the window resets.
+
+Rotating the secret or revoking the client invalidates existing tokens
+immediately. If search returns 401, discard the cached token. After rotation,
+use the new secret to request a token.
 
 ## Resources (SRQL teaching documents)
 

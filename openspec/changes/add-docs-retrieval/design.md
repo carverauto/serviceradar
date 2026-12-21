@@ -119,7 +119,7 @@ For demo, the candidate model is the Qwen3-Embedding-4B already deployed (scaled
 
 The [docs search API](specs/docs-retrieval/spec.md#requirement-docs-search-api) defines the shared inputs and hit fields.
 
-The [MCP docs tools](../../../docs/docs/mcp-integration.md#docs-search) call the core API through Ash actions. The planned HTTP route will use the single-route credential mechanism from #7536 so the site assistant can query the demo instance with a scoped client.
+The [MCP docs tools](../../../docs/docs/mcp-integration.md#docs-search) call the core API through Ash actions. The [Docs search API](../../../docs/docs/mcp-integration.md#docs-search-api) reuses the single-route credential mechanism from #7536 so the site assistant can search without MCP access.
 
 ## Rollout
 

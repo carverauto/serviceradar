@@ -25,7 +25,7 @@ The existing `lookup_srql_docs` tool covers SRQL syntax. Assistants also need in
 - **[Optional hybrid search](specs/docs-retrieval/spec.md#requirement-optional-embedding-search).** When an OpenAI-compatible embeddings endpoint is configured, an Oban job embeds the chunks into pgvector and queries combine keyword and vector results. Without an endpoint, search uses keyword ranking alone. The endpoint token is stored in the unified CNPG credential model.
 - **[Search surfaces](specs/docs-retrieval/spec.md#requirement-docs-search-api).**
   - The [`search_docs` MCP tool](specs/mcp/spec.md) and its navigation tools call the shared core API through Ash actions.
-  - The planned `POST /api/v1/docs/search` route will expose the same search to service clients such as the serviceradar.cloud assistant with a `docs.search`-only credential.
+  - The [Docs search API](../../../docs/docs/mcp-integration.md#docs-search-api) exposes the same search to service clients such as the serviceradar.cloud assistant.
   - `lookup_srql_docs` stays.
 - **[Docs tree](specs/docs-retrieval/spec.md#requirement-docs-tree-navigation).** This follows PageIndex's idea without its library. Bundles keep the sidebar and heading tree, including pages the sidebar lists in several places, with page summaries. Search can return whole sections, and MCP gains `docs_outline` and `read_doc_section`, so clients can walk the tree with their own model. No LLM runs at build or query time on our side.
 - **Out of scope:** an in-product assistant UI and an LLM chat endpoint (a later change), and search over tenant data.
