@@ -133,6 +133,32 @@ Dashboard access is permission-aware:
 - administrators can manage broader dashboard and user-group access according to
   RBAC policy.
 
+A dashboard's visibility decides who can open it:
+
+| Visibility | Who can open it |
+| --- | --- |
+| Private | The owner, and users with `analytics.dashboards.view_all`. |
+| Shared | The same people, plus the users and groups it is shared with. |
+| Public | Everyone with analytics access. |
+
+Changing a private dashboard or its panels takes the owner, or a user with both
+`analytics.dashboards.edit` and `analytics.dashboards.view_all`. Archiving or
+deleting it takes `analytics.dashboards.delete`, and being the owner or having
+`analytics.dashboards.view_all`.
+
+Change the visibility under **Settings > Sharing** on the dashboard. Sharing a private
+dashboard with a user or a group also changes it to Shared.
+
+Switching a shared dashboard to Private removes access for everyone it is shared
+with, including people with edit access. Their grants are kept and apply again
+when you change it back to Shared. Email report schedules keep sending while a
+dashboard is private, so remove any schedule whose recipients should no longer
+receive it.
+
+Earlier versions let the people a private dashboard was shared with keep opening
+it. The upgrade changes those dashboards to Shared, so nobody loses access.
+Private dashboards that were not shared with anyone stay private.
+
 Use groups for reusable access boundaries. Groups are not dashboard-specific;
 other ServiceRadar features can use the same user groups over time.
 
