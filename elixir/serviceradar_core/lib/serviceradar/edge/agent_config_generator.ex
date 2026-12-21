@@ -1612,6 +1612,8 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
          capabilities = effective_capabilities(package, manifest),
          {wasm_params, host_params} =
            maybe_externalize_paginated_targets(wasm_params, host_params, capabilities),
+         wasm_params = put_camera_stream_address_cutover(wasm_params, manifest),
+         :ok <- PluginInputs.validate_externalized_wasm_config(wasm_params, host_params),
          :ok <-
            ensure_proxmox_host_authority(
              package.plugin_id,
@@ -1630,7 +1632,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         runtime: package.runtime,
         outputs: package.outputs,
         capabilities: capabilities,
-        params: put_camera_stream_address_cutover(wasm_params, manifest),
+        params: wasm_params,
         host_params: host_params,
         permissions: effective_permissions(assignment, package, manifest),
         resources: effective_resources(assignment, package, manifest),

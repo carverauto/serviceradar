@@ -533,6 +533,23 @@ defmodule ServiceRadar.Plugins.PluginInputs do
 
   defp validate_paginated_wasm_bounds(params) do
     {wasm_params, _host_params} = externalize_paginated_targets(params)
+    validate_wasm_config_size(wasm_params)
+  end
+
+  @doc """
+  Checks the final guest configuration of an assignment whose targets were
+  externalized into a `serviceradar.plugin_target_pages.v1` host envelope:
+  after every delivery transformation it must still fit the Wasm payload
+  limit, because `get_config` hands it to the guest whole.
+  """
+  @spec validate_externalized_wasm_config(map(), map() | nil) :: :ok | {:error, [String.t()]}
+  def validate_externalized_wasm_config(wasm_params, %{"schema" => @target_pages_schema_id})
+      when is_map(wasm_params),
+      do: validate_wasm_config_size(wasm_params)
+
+  def validate_externalized_wasm_config(_wasm_params, _host_params), do: :ok
+
+  defp validate_wasm_config_size(wasm_params) do
     compact_size = PayloadUtils.payload_size_bytes(wasm_params)
 
     if compact_size > @wasm_payload_limit_bytes do

@@ -20,7 +20,7 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
     actor = Keyword.get(opts, :actor, SystemActor.system(:plugin_target_policy_preview))
 
     with {:ok, %PluginTargetPolicy{} = policy} <- PluginTargetPolicy.get_by_id(id, actor: actor),
-         planning_opts = policy_planning_opts(policy, opts, actor),
+         {:ok, planning_opts} <- policy_planning_opts(policy, opts, actor),
          {:ok, resolved_inputs} <- SRQLInputResolver.resolve(policy.input_definitions, opts),
          {:ok, %{assignments: assignments, summary: summary}} <-
            PolicyAssignmentPlanner.plan(policy_to_plan(policy), resolved_inputs, planning_opts) do
@@ -52,13 +52,14 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
   @spec reconcile_policy(PluginTargetPolicy.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def reconcile_policy(%PluginTargetPolicy{} = policy, opts \\ []) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:plugin_target_policy_reconciler))
-    planning_opts = policy_planning_opts(policy, opts, actor)
 
-    PolicyAssignmentReconciler.reconcile(
-      policy_to_plan(policy),
-      policy.input_definitions || [],
-      planning_opts
-    )
+    with {:ok, planning_opts} <- policy_planning_opts(policy, opts, actor) do
+      PolicyAssignmentReconciler.reconcile(
+        policy_to_plan(policy),
+        policy.input_definitions || [],
+        planning_opts
+      )
+    end
   end
 
   @doc """
@@ -123,51 +124,46 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
   end
 
   defp policy_planning_opts(policy, opts, actor) do
-    package = resolve_policy_package(policy, opts, actor)
+    with {:ok, package} <- resolve_policy_package(policy, opts, actor) do
+      paginated_targets? =
+        PluginInputs.paginated_targets_capability() in PluginPackage.effective_capabilities(
+          package
+        )
 
-    paginated_targets? =
-      case Keyword.fetch(opts, :paginated_targets) do
-        {:ok, value} ->
-          value == true
+      chunk_size =
+        cond do
+          is_integer(Keyword.get(opts, :chunk_size)) and Keyword.get(opts, :chunk_size) > 0 ->
+            Keyword.get(opts, :chunk_size)
 
-        :error ->
-          PluginInputs.paginated_targets_capability() in PluginPackage.effective_capabilities(
-            package
-          )
-      end
+          paginated_targets? ->
+            PluginInputs.paginated_default_chunk_size()
 
-    chunk_size =
-      cond do
-        is_integer(Keyword.get(opts, :chunk_size)) and Keyword.get(opts, :chunk_size) > 0 ->
-          Keyword.get(opts, :chunk_size)
+          true ->
+            policy.chunk_size
+        end
 
-        paginated_targets? ->
-          PluginInputs.paginated_default_chunk_size()
-
-        true ->
-          policy.chunk_size
-      end
-
-    opts
-    |> Keyword.put(:paginated_targets, paginated_targets?)
-    |> Keyword.put(:chunk_size, chunk_size)
+      {:ok,
+       opts
+       |> Keyword.put(:paginated_targets, paginated_targets?)
+       |> Keyword.put(:chunk_size, chunk_size)}
+    end
   end
 
   defp resolve_policy_package(policy, opts, actor) do
     case Keyword.fetch(opts, :plugin_package) do
-      {:ok, package} ->
-        package
+      {:ok, package} when is_map(package) ->
+        {:ok, package}
 
-      :error ->
+      _ ->
         case Map.get(policy, :plugin_package) do
-          %PluginPackage{} = package -> package
-          package when is_map(package) and not is_struct(package) -> package
+          %PluginPackage{} = package -> {:ok, package}
+          package when is_map(package) and not is_struct(package) -> {:ok, package}
           _ -> load_policy_package(policy.plugin_package_id, actor)
         end
     end
   end
 
-  defp load_policy_package(nil, _actor), do: nil
+  defp load_policy_package(nil, _actor), do: {:error, :plugin_package_not_found}
 
   defp load_policy_package(package_id, actor) do
     PluginPackage
@@ -175,13 +171,10 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
     |> Ash.Query.filter(id == ^package_id)
     |> Ash.read_one(actor: actor)
     |> case do
-      {:ok, %PluginPackage{} = package} -> package
-      _ -> nil
+      {:ok, %PluginPackage{} = package} -> {:ok, package}
+      {:ok, nil} -> {:error, :plugin_package_not_found}
+      {:error, _reason} = error -> error
     end
-  rescue
-    _ -> nil
-  catch
-    :exit, _ -> nil
   end
 
   defp policy_to_plan(policy) do

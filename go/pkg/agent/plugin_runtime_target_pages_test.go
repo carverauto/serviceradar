@@ -17,6 +17,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -59,6 +60,63 @@ func callPluginHostTargetPageWithRespLen(
 	var out pluginTargetPageResponse
 	require.NoError(t, json.Unmarshal(rawResp, &out))
 	return n, &out
+}
+
+// externalTargetPagesConfig returns matching compact guest params and host
+// target envelope for one paginated input, the shape the control plane emits.
+func externalTargetPagesConfig(t *testing.T, items []map[string]any) ([]byte, []byte) {
+	t.Helper()
+
+	descriptor := func(inputItems any) map[string]any {
+		return map[string]any{
+			"name":        "targets",
+			"entity":      "devices",
+			"query":       "in:devices vendor:AXIS",
+			"chunk_index": 0,
+			"chunk_total": 1,
+			"chunk_hash":  strings.Repeat("a", 64),
+			"delivery":    pluginTargetDeliveryPaginated,
+			"item_count":  len(items),
+			"items":       inputItems,
+		}
+	}
+
+	paramsJSON, err := json.Marshal(map[string]any{
+		"schema":         pluginInputsSchemaV1,
+		"policy_id":      "policy-fleet-cam",
+		"policy_version": 1,
+		"agent_id":       "agent-site-01",
+		"generated_at":   "2026-12-21T16:00:00Z",
+		"inputs":         []map[string]any{descriptor([]any{})},
+	})
+	require.NoError(t, err)
+
+	// The control plane encodes with Jason, which does not HTML-escape.
+	var hostJSON bytes.Buffer
+	enc := json.NewEncoder(&hostJSON)
+	enc.SetEscapeHTML(false)
+	require.NoError(t, enc.Encode(map[string]any{
+		"schema": pluginTargetPagesSchema,
+		"inputs": []map[string]any{descriptor(items)},
+	}))
+
+	return paramsJSON, hostJSON.Bytes()
+}
+
+func newExternalTargetPagesAssignment(t *testing.T, id string, items []map[string]any) *pluginAssignment {
+	t.Helper()
+
+	paramsJSON, hostJSON := externalTargetPagesConfig(t, items)
+	assignment := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId:   id,
+		PluginId:       "axis-camera",
+		Capabilities:   []string{"get_config", pluginCapabilityGetTargetPage},
+		ParamsJson:     paramsJSON,
+		HostParamsJson: hostJSON,
+	}, logger.NewTestLogger())
+	require.NoError(t, assignment.targetPagesErr)
+	require.NotNil(t, assignment.targetPages)
+	return assignment
 }
 
 func syntheticCameraTargetItems(count int) []map[string]any {
@@ -208,21 +266,7 @@ func TestHostGetTargetPageStreams2400SyntheticTargetsAcrossPages(t *testing.T) {
 func TestHostGetTargetPageClampsLimitAndRejectsInvalidCursors(t *testing.T) {
 	t.Parallel()
 
-	items := syntheticCameraTargetItems(620)
-	hostParamsJSON, err := json.Marshal(map[string]any{
-		"schema": pluginTargetPagesSchema,
-		"inputs": []map[string]any{
-			{"name": "targets", "items": items},
-		},
-	})
-	require.NoError(t, err)
-
-	assignment := newPluginAssignment(&proto.PluginAssignmentConfig{
-		AssignmentId:   "assign-clamp",
-		PluginId:       "axis-camera",
-		Capabilities:   []string{pluginCapabilityGetTargetPage},
-		HostParamsJson: hostParamsJSON,
-	}, logger.NewTestLogger())
+	assignment := newExternalTargetPagesAssignment(t, "assign-clamp", syntheticCameraTargetItems(620))
 
 	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 16)
 	exec := newPluginExecution(nil, assignment)
@@ -372,20 +416,7 @@ func TestAssignmentGenerationTracksTargetPagesChanges(t *testing.T) {
 	t.Parallel()
 
 	makeAssignment := func(count int) *pluginAssignment {
-		hostParams, err := json.Marshal(map[string]any{
-			"schema": pluginTargetPagesSchema,
-			"inputs": []map[string]any{
-				{"name": "targets", "items": syntheticCameraTargetItems(count)},
-			},
-		})
-		require.NoError(t, err)
-		return newPluginAssignment(&proto.PluginAssignmentConfig{
-			AssignmentId:   "assign-fp",
-			PluginId:       "axis-camera",
-			Capabilities:   []string{pluginCapabilityGetTargetPage},
-			ParamsJson:     []byte(`{"schema":"serviceradar.plugin_inputs.v1","inputs":[]}`),
-			HostParamsJson: hostParams,
-		}, logger.NewTestLogger())
+		return newExternalTargetPagesAssignment(t, "assign-fp", syntheticCameraTargetItems(count))
 	}
 
 	a1 := makeAssignment(5)
@@ -515,10 +546,15 @@ func TestHostGetTargetPageFailsClosedOnMissingOrMismatchedExternalEnvelope(t *te
 		"schema": pluginTargetPagesSchema,
 		"inputs": []map[string]any{
 			{
-				"name":       "targets",
-				"chunk_hash": strings.Repeat("a", 64),
-				"item_count": 3,
-				"items":      syntheticCameraTargetItems(3),
+				"name":        "targets",
+				"entity":      "devices",
+				"query":       "in:devices vendor:AXIS",
+				"chunk_index": 0,
+				"chunk_total": 1,
+				"chunk_hash":  strings.Repeat("a", 64),
+				"delivery":    pluginTargetDeliveryPaginated,
+				"item_count":  3,
+				"items":       syntheticCameraTargetItems(3),
 			},
 		},
 	})
@@ -542,9 +578,15 @@ func TestHostGetTargetPageFailsClosedOnMissingOrMismatchedExternalEnvelope(t *te
 		"schema": pluginTargetPagesSchema,
 		"inputs": []map[string]any{
 			{
-				"name":       "wrong_name",
-				"chunk_hash": strings.Repeat("a", 64),
-				"items":      syntheticCameraTargetItems(2400),
+				"name":        "wrong_name",
+				"entity":      "devices",
+				"query":       "in:devices vendor:AXIS",
+				"chunk_index": 0,
+				"chunk_total": 1,
+				"chunk_hash":  strings.Repeat("a", 64),
+				"delivery":    pluginTargetDeliveryPaginated,
+				"item_count":  2400,
+				"items":       syntheticCameraTargetItems(2400),
 			},
 		},
 	})
@@ -578,20 +620,7 @@ func TestHostGetTargetPageShrinksPageToFitBufferWithoutStalling(t *testing.T) {
 		})
 	}
 
-	hostParamsJSON, err := json.Marshal(map[string]any{
-		"schema": pluginTargetPagesSchema,
-		"inputs": []map[string]any{
-			{"name": "targets", "item_count": totalTargets, "items": items},
-		},
-	})
-	require.NoError(t, err)
-
-	assignment := newPluginAssignment(&proto.PluginAssignmentConfig{
-		AssignmentId:   "assign-shrink",
-		PluginId:       "axis-camera",
-		Capabilities:   []string{pluginCapabilityGetTargetPage},
-		HostParamsJson: hostParamsJSON,
-	}, logger.NewTestLogger())
+	assignment := newExternalTargetPagesAssignment(t, "assign-shrink", items)
 
 	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 8)
 	exec := newPluginExecution(nil, assignment)
@@ -658,4 +687,115 @@ func TestPrepareTargetPagesRequiresExactSchemaAndCapability(t *testing.T) {
 	assert.Nil(t, legacy.targetPages)
 	assert.NoError(t, legacy.targetPagesErr)
 	assert.Equal(t, legacyInline, legacy.ParamsJSON)
+}
+
+func TestHostTargetEnvelopeRequiresMatchingCompactDescriptor(t *testing.T) {
+	t.Parallel()
+
+	items := syntheticCameraTargetItems(3)
+	paramsJSON, hostJSON := externalTargetPagesConfig(t, items)
+
+	mutateCompact := func(mutate func(map[string]any)) []byte {
+		var root map[string]any
+		require.NoError(t, json.Unmarshal(paramsJSON, &root))
+		mutate(root["inputs"].([]any)[0].(map[string]any))
+		out, err := json.Marshal(root)
+		require.NoError(t, err)
+		return out
+	}
+
+	cases := map[string][]byte{
+		"no compact params":        nil,
+		"foreign compact schema":   []byte(`{"schema":"custom.plugin.v1","inputs":[]}`),
+		"padded compact schema":    []byte(` {"schema":" serviceradar.plugin_inputs.v1","inputs":[]}`),
+		"empty compact inputs":     []byte(`{"schema":"serviceradar.plugin_inputs.v1","inputs":[]}`),
+		"item_count of wrong type": mutateCompact(func(in map[string]any) { in["item_count"] = "3" }),
+		"missing item_count":       mutateCompact(func(in map[string]any) { delete(in, "item_count") }),
+		"missing chunk_hash":       mutateCompact(func(in map[string]any) { delete(in, "chunk_hash") }),
+		"missing delivery":         mutateCompact(func(in map[string]any) { delete(in, "delivery") }),
+		"different query":          mutateCompact(func(in map[string]any) { in["query"] = "in:devices vendor:Other" }),
+		"different entity":         mutateCompact(func(in map[string]any) { in["entity"] = "interfaces" }),
+		"different chunk position": mutateCompact(func(in map[string]any) { in["chunk_index"] = 1; in["chunk_total"] = 2 }),
+		"inline items in compact":  mutateCompact(func(in map[string]any) { in["items"] = items }),
+	}
+
+	for name, compact := range cases {
+		assignment := newPluginAssignment(&proto.PluginAssignmentConfig{
+			AssignmentId:   "assign-" + strings.ReplaceAll(name, " ", "-"),
+			PluginId:       "axis-camera",
+			Capabilities:   []string{"get_config", pluginCapabilityGetTargetPage},
+			ParamsJson:     compact,
+			HostParamsJson: hostJSON,
+		}, logger.NewTestLogger())
+		assert.Error(t, assignment.targetPagesErr, name)
+		assert.Nil(t, assignment.targetPages, name)
+	}
+}
+
+func TestInlinePaginatedDescriptorWithoutItemCountFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	params := []byte(`{"schema":"serviceradar.plugin_inputs.v1","inputs":[` +
+		`{"name":"targets","delivery":"paginated","items":[]}]}`)
+
+	assignment := newPluginAssignment(&proto.PluginAssignmentConfig{
+		AssignmentId: "assign-no-count",
+		PluginId:     "axis-camera",
+		Capabilities: []string{"get_config", pluginCapabilityGetTargetPage},
+		ParamsJson:   params,
+	}, logger.NewTestLogger())
+	require.Error(t, assignment.targetPagesErr)
+
+	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 8)
+	code, resp := callPluginHostTargetPageWithRespLen(t, newPluginExecution(nil, assignment), mod, nil, 64*1024)
+	assert.Equal(t, pluginErrInternal, code)
+	assert.Nil(t, resp)
+}
+
+func TestHostGetTargetPagePacksLongestPrefixThatFitsExactly(t *testing.T) {
+	t.Parallel()
+
+	// Items whose JSON carries characters a default Go JSON encoder would
+	// HTML-escape: the measured size must be the size written.
+	items := make([]map[string]any, 0, 12)
+	for i := range 12 {
+		items = append(items, map[string]any{
+			"uid":  fmt.Sprintf("sr:device:cam-%02d", i+1),
+			"note": "rtsp <stream> & relay > 1",
+			"ip":   fmt.Sprintf("192.0.2.%d", i+1),
+		})
+	}
+	assignment := newExternalTargetPagesAssignment(t, "assign-exact-fit", items)
+	_, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{}, 8)
+	exec := newPluginExecution(nil, assignment)
+
+	rawReq, err := json.Marshal(pluginTargetPageRequest{Limit: 12})
+	require.NoError(t, err)
+
+	// Independent oracle: the wire contract's encoding of the first two items
+	// with next_cursor "2", built with HTML escaping disabled.
+	var expected strings.Builder
+	enc := json.NewEncoder(&expected)
+	enc.SetEscapeHTML(false)
+	require.NoError(t, enc.Encode(map[string]any{
+		"cursor": "0", "limit": 12, "items": items[:2],
+		"next_cursor": "2", "total": 12, "has_more": true,
+	}))
+	exactTwo := len(strings.TrimSpace(expected.String()))
+
+	n, page := callPluginHostTargetPageWithRespLen(t, exec, mod, rawReq, uint32(exactTwo))
+	require.Equal(t, int32(exactTwo), n)
+	require.Len(t, page.Items, 2)
+	assert.Equal(t, "2", page.NextCursor)
+	assert.True(t, page.HasMore)
+
+	var first map[string]any
+	require.NoError(t, json.Unmarshal(page.Items[0], &first))
+	assert.Equal(t, "rtsp <stream> & relay > 1", first["note"])
+
+	// One byte less fits only the first item.
+	n, page = callPluginHostTargetPageWithRespLen(t, exec, mod, rawReq, uint32(exactTwo-1))
+	require.Positive(t, n)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "1", page.NextCursor)
 }

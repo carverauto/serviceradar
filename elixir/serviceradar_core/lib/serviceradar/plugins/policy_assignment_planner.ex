@@ -18,7 +18,6 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.PluginInputPayloadBuilder
   alias ServiceRadar.Plugins.PluginInputs
-  alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.ValueUtils
 
   @type policy_config :: %{
@@ -37,12 +36,13 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
 
   def plan(policy, resolved_inputs, opts) when is_map(policy) and is_list(resolved_inputs) do
     with {:ok, normalized_policy} <- normalize_policy(policy),
+         target_agent_uid = Keyword.get(opts, :target_agent_uid),
          grouped =
            group_rows_by_agent(
              resolved_inputs,
-             Keyword.get(opts, :target_agent_uid),
+             target_agent_uid,
              Keyword.get(opts, :restrict_agent_uid),
-             normalize_eligible_agents(Keyword.get(opts, :eligible_agents))
+             sharding_pool(resolved_inputs, target_agent_uid, opts)
            ),
          {:ok, assignments} <- build_assignments(normalized_policy, grouped, opts) do
       summary = %{
@@ -67,15 +67,42 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
     for input <- resolved_inputs,
         row <- ValueUtils.list_value(input, [:rows, "rows"]) || [],
         is_map(row),
-        agent_uid = agent_id_for_row(row, nil),
+        agent_uid = agent_id_for_row(row),
         is_binary(agent_uid) and agent_uid != "",
         into: MapSet.new(),
         do: agent_uid
   end
 
+  # A credential rule supplies its in-scope agent pool and every row is sharded
+  # across it. An ordinary paginated target policy has no such scope: only rows
+  # without native ownership are sharded, and only across the agents that
+  # already natively own rows of the same policy, so ownership never widens
+  # beyond `resolved_agent_uids/1`.
+  defp sharding_pool(resolved_inputs, target_agent_uid, opts) do
+    case normalize_eligible_agents(Keyword.get(opts, :eligible_agents)) do
+      [_ | _] = agents ->
+        {:all, agents}
+
+      [] ->
+        if paginated_targets?(opts) and blank?(target_agent_uid) do
+          {:unowned,
+           resolved_inputs
+           |> resolved_agent_uids()
+           |> MapSet.to_list()
+           |> normalize_eligible_agents()}
+        else
+          :none
+        end
+    end
+  end
+
+  defp blank?(value), do: not (is_binary(value) and value != "")
+
+  defp paginated_targets?(opts), do: Keyword.get(opts, :paginated_targets, false) == true
+
   defp build_assignments(policy, grouped, opts) do
     generated_at = Keyword.get(opts, :generated_at, DateTime.to_iso8601(DateTime.utc_now()))
-    paginated_targets? = paginated_targets_enabled?(policy, opts)
+    paginated_targets? = paginated_targets?(opts)
 
     default_chunk_size =
       if paginated_targets?, do: PluginInputs.paginated_default_chunk_size(), else: 100
@@ -130,7 +157,6 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
          policy_id: policy_id,
          policy_version: policy_version,
          plugin_package_id: plugin_package_id,
-         plugin_package: ValueUtils.raw_value(policy, [:plugin_package, "plugin_package"]),
          params_template:
            ValueUtils.map_value(policy, [:params_template, "params_template"]) || %{},
          enabled: ValueUtils.bool_value(policy, [:enabled, "enabled"], true),
@@ -138,20 +164,6 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
            ValueUtils.int_value(policy, [:interval_seconds, "interval_seconds"], 60),
          timeout_seconds: ValueUtils.int_value(policy, [:timeout_seconds, "timeout_seconds"], 10)
        }}
-    end
-  end
-
-  defp paginated_targets_enabled?(policy, opts) do
-    case Keyword.fetch(opts, :paginated_targets) do
-      {:ok, value} ->
-        value == true
-
-      :error ->
-        package = Keyword.get(opts, :plugin_package) || Map.get(policy, :plugin_package)
-
-        PluginInputs.paginated_targets_capability() in PluginPackage.effective_capabilities(
-          package
-        )
     end
   end
 
@@ -163,7 +175,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
   # `restrict_agent_uid` is the recovery-safe counterpart. It retains only
   # rows whose *native* agent ownership matches the requested agent and never
   # rewrites that ownership.
-  defp group_rows_by_agent(resolved_inputs, target_agent_uid, restrict_agent_uid, eligible_agents) do
+  defp group_rows_by_agent(resolved_inputs, target_agent_uid, restrict_agent_uid, sharding) do
     Enum.reduce(resolved_inputs, %{by_agent: %{}, total_rows: 0}, fn input, acc ->
       name = ValueUtils.string_value(input, [:name, "name"])
       entity = ValueUtils.string_value(input, [:entity, "entity"]) || "unknown"
@@ -179,7 +191,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
           MapUtils.stringify_keys(row),
           target_agent_uid,
           restrict_agent_uid,
-          eligible_agents
+          sharding
         )
       end)
     end)
@@ -193,10 +205,10 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
          row,
          target_agent_uid,
          restrict_agent_uid,
-         eligible_agents
+         sharding
        ) do
     {resolved_agent_id, ownership_agent_id} =
-      resolve_row_agent(row, target_agent_uid, eligible_agents)
+      resolve_row_agent(row, target_agent_uid, sharding)
 
     case resolved_agent_id do
       nil ->
@@ -219,17 +231,23 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
     end
   end
 
-  defp resolve_row_agent(row, target_agent_uid, []) do
-    native_agent_id = agent_id_for_row(row, nil)
-    {agent_id_for_row(row, target_agent_uid), native_agent_id}
-  end
+  defp resolve_row_agent(row, target_agent_uid, sharding) do
+    native_agent_id = agent_id_for_row(row)
 
-  defp resolve_row_agent(row, target_agent_uid, eligible_agents) do
-    if is_binary(target_agent_uid) and target_agent_uid != "" do
-      {target_agent_uid, agent_id_for_row(row, nil)}
-    else
-      sharded_agent_id = shard_agent_for_row(row, eligible_agents)
-      {sharded_agent_id, sharded_agent_id}
+    cond do
+      not blank?(target_agent_uid) ->
+        {target_agent_uid, native_agent_id}
+
+      match?({:all, _}, sharding) ->
+        sharded_agent_id = shard_agent_for_row(row, elem(sharding, 1))
+        {sharded_agent_id, sharded_agent_id}
+
+      blank?(native_agent_id) and match?({:unowned, [_ | _]}, sharding) ->
+        sharded_agent_id = shard_agent_for_row(row, elem(sharding, 1))
+        {sharded_agent_id, sharded_agent_id}
+
+      true ->
+        {native_agent_id, native_agent_id}
     end
   end
 
@@ -368,7 +386,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
   end
 
   defp native_agent_candidates(row, eligible_agents) do
-    case agent_id_for_row(row, nil) do
+    case agent_id_for_row(row) do
       uid when is_binary(uid) and uid != "" ->
         case Enum.filter(eligible_agents, &(&1.uid == uid)) do
           [] -> nil
@@ -580,12 +598,7 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
     end
   end
 
-  defp agent_id_for_row(_row, target_agent_uid)
-       when is_binary(target_agent_uid) and target_agent_uid != "" do
-    target_agent_uid
-  end
-
-  defp agent_id_for_row(row, _target_agent_uid) do
+  defp agent_id_for_row(row) do
     ValueUtils.string_value(row, [:agent_uid, "agent_uid", :agent_id, "agent_id"])
   end
 

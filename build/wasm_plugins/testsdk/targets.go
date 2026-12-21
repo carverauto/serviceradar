@@ -38,15 +38,21 @@ import (
 //   -5  : internal host serialization error
 
 const (
-	pluginInputsSchemaV1   = "serviceradar.plugin_inputs.v1"
-	defaultTargetPageLimit = 100
-	maxTargetPageLimit     = 500
+	pluginInputsSchemaV1    = "serviceradar.plugin_inputs.v1"
+	targetDeliveryPaginated = "paginated"
+	defaultTargetPageLimit  = 100
+	maxTargetPageLimit      = 500
 )
 
 // ErrTargetPageUnsupported signals that the host runtime does not expose or
 // grant get_target_page, allowing Targets.EachPage to fall back transparently
 // to inline serviceradar.plugin_inputs.v1 items.
 var ErrTargetPageUnsupported = errors.New("get_target_page unsupported by host")
+
+// ErrTargetPagesUnavailable signals that the inline fallback config describes
+// targets that live only in the host's paginated store (delivery "paginated"
+// without the advertised inline items), so the fallback cannot serve them.
+var ErrTargetPagesUnavailable = errors.New("paginated targets are unavailable without get_target_page")
 
 // ErrTargetPageInvalidCursor signals a non-advancing cursor from a page fetcher.
 var ErrTargetPageInvalidCursor = errors.New("target page cursor did not advance")
@@ -147,8 +153,10 @@ func clampTargetPageLimit(limit int) int {
 type inlinePluginInputsEnvelope struct {
 	Schema string `json:"schema"`
 	Inputs []struct {
-		Name  string           `json:"name"`
-		Items []map[string]any `json:"items"`
+		Name      string           `json:"name"`
+		Delivery  string           `json:"delivery"`
+		ItemCount *int             `json:"item_count"`
+		Items     []map[string]any `json:"items"`
 	} `json:"inputs"`
 }
 
@@ -210,7 +218,7 @@ func extractInlineTargetItems(configJSON []byte, inputName string) ([]map[string
 	if err := json.Unmarshal(configJSON, &env); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(env.Schema) != pluginInputsSchemaV1 {
+	if env.Schema != pluginInputsSchemaV1 {
 		return nil, nil
 	}
 
@@ -219,6 +227,13 @@ func extractInlineTargetItems(configJSON []byte, inputName string) ([]map[string
 	for _, in := range env.Inputs {
 		if filterName != "" && strings.TrimSpace(in.Name) != filterName {
 			continue
+		}
+		if in.ItemCount != nil && len(in.Items) > 0 && *in.ItemCount != len(in.Items) {
+			return nil, ErrTargetPagesUnavailable
+		}
+		if in.Delivery == targetDeliveryPaginated && len(in.Items) == 0 &&
+			(in.ItemCount == nil || *in.ItemCount != 0) {
+			return nil, ErrTargetPagesUnavailable
 		}
 		out = append(out, in.Items...)
 	}

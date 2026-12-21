@@ -254,7 +254,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
   test "a per_target rule still fans out across the agents its scope covers" do
     rule = credential_rule(%{scope_type: :gateway, scope_value: "gateway-1"})
 
-    assert {:ok, summary} = materialize([rule])
+    assert {:ok, summary} = materialize([rule], connected_agents: [])
 
     assert summary.skips == %{}
     assert_receive {:reconcile, _policy, _input_defs, opts}
@@ -284,33 +284,76 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
     assert opts[:target_agent_uid] == "agent-a"
   end
 
-  test "a partition-scoped rule derives its sharding pool from connected_agents in that partition" do
+  test "a partition-scoped rule derives its sharding pool from connected agents in that partition" do
     rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
 
     connected_agents = [
-      %{
-        uid: "agent-a",
-        partition_id: "site-west",
-        metadata: %{"recording_subnets" => ["192.0.2.0/24"]}
-      },
-      %{
-        uid: "agent-b",
-        partition_id: "site-west",
-        metadata: %{"recording_subnets" => ["198.51.100.0/24"]}
-      },
-      %{
-        uid: "agent-other-partition",
-        partition_id: "site-east",
-        metadata: %{"recording_subnets" => ["203.0.113.0/24"]}
-      }
+      %{uid: "agent-a", metadata: %{"recording_subnets" => ["192.0.2.0/24"]}},
+      %{uid: "agent-b", metadata: %{"recording_subnets" => ["198.51.100.0/24"]}},
+      %{uid: "agent-other-partition", metadata: %{"recording_subnets" => ["203.0.113.0/24"]}}
     ]
 
-    assert {:ok, _summary} = materialize([rule], connected_agents: connected_agents)
+    assert {:ok, _summary} =
+             materialize([rule],
+               connected_agents: connected_agents,
+               partition_resolver: partition_resolver()
+             )
 
     assert_receive {:reconcile, _policy, _input_defs, opts}
     assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-b"]
     assert opts[:restrict_agent_uid] == "agent-a"
     refute Keyword.has_key?(opts, :target_agent_uid)
+  end
+
+  test "an agent whose higher-priority rule wins the same query is left out of the pool" do
+    partition_rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
+
+    agent_b_rule =
+      credential_rule(%{
+        id: "rule-agent-b",
+        priority: 10,
+        scope_type: :agent,
+        scope_value: "agent-b"
+      })
+
+    connected_agents = [%{uid: "agent-a"}, %{uid: "agent-b"}, %{uid: "agent-c"}]
+
+    assert {:ok, _summary} =
+             materialize([partition_rule, agent_b_rule],
+               connected_agents: connected_agents,
+               partition_resolver: fn _uid -> {:ok, "site-west"} end
+             )
+
+    assert_receive {:reconcile, policy, _input_defs, opts}
+    assert policy.policy_id == "network-credential-rule:rule-1:device_inventory"
+    assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-c"]
+    refute_receive {:reconcile, _policy, _input_defs, _opts}
+  end
+
+  test "an unreadable partition registry fails the reconcile instead of collapsing the pool" do
+    rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
+
+    assert {:error, :registry_unavailable} =
+             materialize([rule],
+               connected_agents: [%{uid: "agent-a"}, %{uid: "agent-b"}],
+               partition_resolver: fn _uid -> {:error, :registry_unavailable} end
+             )
+
+    refute_receive {:reconcile, _policy, _input_defs, _opts}
+  end
+
+  test "a partition rule with no other connected agent in scope keeps the whole target set" do
+    rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
+
+    assert {:ok, _summary} =
+             materialize([rule],
+               connected_agents: [%{uid: "agent-a"}, %{uid: "agent-other-partition"}],
+               partition_resolver: partition_resolver()
+             )
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert opts[:target_agent_uid] == "agent-a"
+    refute Keyword.has_key?(opts, :eligible_agents)
   end
 
   test "a gateway-scoped rule derives its sharding pool from Agent structs matching gateway_id" do
@@ -372,6 +415,11 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
       },
       attrs
     )
+  end
+
+  defp partition_resolver do
+    partitions = %{"agent-a" => "site-west", "agent-b" => "site-west"}
+    fn uid -> {:ok, Map.get(partitions, uid, "site-east")} end
   end
 
   defp profile, do: CredentialIntegrationFixtures.target_policy_profile()

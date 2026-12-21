@@ -556,7 +556,17 @@ When a package grants `get_target_page`:
   `PolicyAssignmentPlanner` assigns targets deterministically by explicit
   recording/relay agent ownership, longest-prefix recording subnet match,
   site/zone affinity, and Rendezvous (HRW) consistent hashing so sharding
-  remains stable across reconciles.
+  remains stable across reconciles. A gateway- or partition-scoped credential
+  rule shards across the connected agents for which it is the winning rule. An
+  ordinary target policy keeps each target's native agent and shards only
+  targets without one, across the agents that already own targets of that
+  policy.
+- The agent accepts a host target envelope only when the compact
+  `get_config` params describe each input block exactly (name, entity, query,
+  chunk position, chunk hash, `delivery: "paginated"` and a matching
+  `item_count`). A missing or inconsistent envelope makes `get_target_page`
+  fail rather than return an empty feed, and the final compact config must
+  stay within 2 MiB.
 
 Agents that support this capability advertise `get_target_page`.
 

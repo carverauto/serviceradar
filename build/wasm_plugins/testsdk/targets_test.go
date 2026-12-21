@@ -174,3 +174,41 @@ func TestTargetsEachPageInlineFallbackRequiresPluginInputsV1Schema(t *testing.T)
 		t.Fatalf("got %d items from unrelated schema, want 0", got)
 	}
 }
+
+func TestTargetsEachPageInlineFallbackRejectsHostOnlyTargets(t *testing.T) {
+	t.Parallel()
+
+	compactJSON, err := json.Marshal(map[string]any{
+		"schema": "serviceradar.plugin_inputs.v1",
+		"inputs": []map[string]any{
+			{
+				"name":       "targets",
+				"delivery":   "paginated",
+				"item_count": 2400,
+				"items":      []map[string]any{},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal compact config: %v", err)
+	}
+
+	for name, client := range map[string]TargetPageClient{
+		"no fetcher": Targets,
+		"unsupported host": NewTargetPageClient(func(TargetPageRequest) (TargetPage, error) {
+			return TargetPage{}, ErrTargetPageUnsupported
+		}),
+	} {
+		calls := 0
+		err := client.EachPage(TargetPageOptions{FallbackConfigJSON: compactJSON}, func(TargetPage) error {
+			calls++
+			return nil
+		})
+		if !errors.Is(err, ErrTargetPagesUnavailable) {
+			t.Fatalf("%s: EachPage error = %v, want ErrTargetPagesUnavailable", name, err)
+		}
+		if calls != 0 {
+			t.Fatalf("%s: callback ran %d times for unavailable targets", name, calls)
+		}
+	}
+}

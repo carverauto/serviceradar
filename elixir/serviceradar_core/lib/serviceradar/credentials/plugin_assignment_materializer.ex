@@ -496,15 +496,18 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
          reconciler,
          opts
        ) do
+    # A `target_cardinality: single` consumer syncs the rule's own endpoint,
+    # not the resolved targets, so chunking it would run one complete sync
+    # per chunk against the same base URL. The manifest declares that; the
+    # rule's chunk_size metadata must not be able to override it.
+    single_assignment? = CredentialIntegration.single_target_cardinality?(consumer)
+
     with :ok <- CredentialIntegration.validate_rule(profile, consumer, rule),
          {:ok, policy} <-
            policy_for_rule(consumer, rule, package, purpose, agent_id, actor, opts),
-         {:ok, input_defs} <- input_defs_for_rule(rule, purpose) do
-      # A `target_cardinality: single` consumer syncs the rule's own endpoint,
-      # not the resolved targets, so chunking it would run one complete sync
-      # per chunk against the same base URL. The manifest declares that; the
-      # rule's chunk_size metadata must not be able to override it.
-      single_assignment? = CredentialIntegration.single_target_cardinality?(consumer)
+         {:ok, input_defs} <- input_defs_for_rule(rule, purpose),
+         {:ok, sharding_opts} <-
+           agent_sharding_opts(profile, rule, agent_id, purpose, single_assignment?, actor, opts) do
       paginated_targets? = package_supports_paginated_targets?(package)
 
       default_chunk_size =
@@ -516,7 +519,8 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
         |> Keyword.put(:chunk_size, metadata_int(rule, "chunk_size", default_chunk_size))
         |> Keyword.put(:single_assignment, single_assignment?)
         |> Keyword.put(:paginated_targets, paginated_targets?)
-        |> put_agent_sharding_opts(rule, agent_id, single_assignment?, actor, opts)
+        |> Keyword.drop([:target_agent_uid, :eligible_agents, :restrict_agent_uid])
+        |> Keyword.merge(sharding_opts)
         # A policy id is shared by every agent covered by a credential rule.
         # This invocation is for one agent only, so stale-row retraction must
         # not disable assignments owned by another agent in the same rule.
@@ -526,49 +530,48 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     end
   end
 
-  defp put_agent_sharding_opts(reconcile_opts, rule, agent_id, single_assignment?, actor, opts) do
-    if not single_assignment? and is_nil(rule_scope_agent(rule)) do
-      case eligible_agents_for_rule(rule, agent_id, actor, opts) do
-        eligible_agents when length(eligible_agents) > 1 ->
-          reconcile_opts
-          |> Keyword.delete(:target_agent_uid)
-          |> Keyword.put(:eligible_agents, eligible_agents)
-          |> Keyword.put(:restrict_agent_uid, agent_id)
-
-        _single_or_empty ->
-          Keyword.put(reconcile_opts, :target_agent_uid, agent_id)
-      end
+  defp agent_sharding_opts(profile, rule, agent_id, purpose, single_assignment?, actor, opts) do
+    if single_assignment? or not is_nil(rule_scope_agent(rule)) do
+      {:ok, [target_agent_uid: agent_id]}
     else
-      Keyword.put(reconcile_opts, :target_agent_uid, agent_id)
+      case rule_sharding_pool(profile, rule, agent_id, purpose, actor, opts) do
+        {:ok, [_only]} ->
+          {:ok, [target_agent_uid: agent_id]}
+
+        {:ok, pool} ->
+          {:ok, [eligible_agents: pool, restrict_agent_uid: agent_id]}
+
+        {:error, _reason} = error ->
+          error
+      end
     end
   end
 
-  # Derives the sharding pool for a gateway- or partition-scoped rule so both
-  # scheduled reconciliation and single-agent recovery shard deterministically
-  # across the same in-scope agents.
-  defp eligible_agents_for_rule(rule, agent_id, actor, opts) do
-    case Keyword.get(opts, :eligible_agents) do
-      explicit when is_list(explicit) and explicit != [] ->
-        explicit
+  # The sharding pool of a gateway- or partition-scoped rule: the agent being
+  # reconciled, which already selected this rule, plus every other connected
+  # agent for which this rule is the per-query winner. Scheduled reconciliation
+  # and single-agent recovery derive the same pool, and a lookup failure is
+  # returned rather than collapsing the pool to the current agent.
+  defp rule_sharding_pool(profile, rule, agent_id, purpose, actor, opts) do
+    with {:ok, candidates} <- candidate_agents(actor, opts) do
+      current = Enum.find(candidates, agent_id, &(candidate_agent_uid(&1) == agent_id))
 
-      _ ->
-        candidates = candidate_agents(actor, opts)
-        scoped = Enum.filter(candidates, &agent_in_rule_scope?(&1, rule, opts))
-
-        if scoped != [] and not Enum.any?(scoped, &(candidate_agent_uid(&1) == agent_id)) do
-          case Enum.find(candidates, &(candidate_agent_uid(&1) == agent_id)) do
-            nil -> [agent_id | scoped]
-            current -> [current | scoped]
-          end
-        else
-          scoped
+      candidates
+      |> Enum.reject(&(candidate_agent_uid(&1) in [nil, "", agent_id]))
+      |> Enum.uniq_by(&candidate_agent_uid/1)
+      |> Enum.reduce_while({:ok, [current]}, fn candidate, {:ok, acc} ->
+        case candidate_selects_rule?(profile, rule, purpose, candidate, actor, opts) do
+          {:ok, true} -> {:cont, {:ok, acc ++ [candidate]}}
+          {:ok, false} -> {:cont, {:ok, acc}}
+          {:error, _reason} = error -> {:halt, error}
         end
+      end)
     end
   end
 
   defp candidate_agents(actor, opts) do
     case Keyword.fetch(opts, :connected_agents) do
-      {:ok, agents} when is_list(agents) -> agents
+      {:ok, agents} when is_list(agents) -> {:ok, agents}
       _ -> load_connected_agents(actor)
     end
   end
@@ -577,34 +580,67 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     Agent
     |> Ash.Query.for_read(:connected, %{}, actor: actor)
     |> Ash.read(actor: actor)
-    |> case do
-      {:ok, agents} when is_list(agents) -> agents
-      _ -> []
-    end
-  rescue
-    _ -> []
-  catch
-    :exit, _ -> []
   end
 
-  defp agent_in_rule_scope?(agent, rule, opts) do
-    uid = candidate_agent_uid(agent)
+  defp candidate_selects_rule?(profile, rule, purpose, candidate, actor, opts) do
+    uid = candidate_agent_uid(candidate)
+    rule_id = value_string(rule, [:id, "id"])
 
-    if is_binary(uid) and uid != "" do
-      case {raw_rule_value(rule, [:scope_type, "scope_type"]),
-            value_string(rule, [:scope_value, "scope_value"])} do
-        {scope, value} when scope in [:gateway, "gateway"] and is_binary(value) and value != "" ->
-          candidate_gateway_id(agent) == value
+    scope = %{uid: uid, gateway_id: candidate_gateway_id(candidate), partition_id: :unresolved}
 
-        {scope, value}
-        when scope in [:partition, "partition"] and is_binary(value) and value != "" ->
-          candidate_partition_id(agent, uid, opts) == value
+    with {:ok, scope} <- resolve_scope_partition(scope, [rule], opts),
+         true <- rule_covers_scope?(rule, scope) || {:ok, false},
+         {:ok, candidate_rules} <- rules_for_agent_scope(profile, uid, purpose, actor, opts),
+         {:ok, scope} <- resolve_scope_partition(scope, candidate_rules, opts) do
+      candidate_rules
+      |> Enum.filter(&rule_covers_scope?(&1, scope))
+      |> then(&selected_rules_for_agent(profile, &1, uid, purpose))
+      |> case do
+        {:ok, selected} ->
+          {:ok, Enum.any?(selected, &(value_string(&1, [:id, "id"]) == rule_id))}
 
-        _ ->
-          false
+        {:error, {:equal_priority_credential_rule_conflict, _query, _priority}} ->
+          {:ok, false}
+
+        {:error, _reason} = error ->
+          error
+      end
+    end
+  end
+
+  defp resolve_scope_partition(%{partition_id: :unresolved} = scope, rules, opts) do
+    if Enum.any?(rules, &partition_scoped?/1) do
+      with {:ok, partition_id} <- candidate_partition_id(scope.uid, opts) do
+        {:ok, %{scope | partition_id: partition_id}}
       end
     else
-      false
+      {:ok, scope}
+    end
+  end
+
+  defp resolve_scope_partition(scope, _rules, _opts), do: {:ok, scope}
+
+  defp partition_scoped?(rule) do
+    raw_rule_value(rule, [:scope_type, "scope_type"]) in [:partition, "partition"]
+  end
+
+  defp rule_covers_scope?(rule, scope) do
+    case {raw_rule_value(rule, [:scope_type, "scope_type"]),
+          value_string(rule, [:scope_value, "scope_value"])} do
+      {_scope_type, value} when not is_binary(value) or value == "" ->
+        false
+
+      {scope_type, value} when scope_type in [:agent, "agent"] ->
+        value == scope.uid
+
+      {scope_type, value} when scope_type in [:gateway, "gateway"] ->
+        value == scope.gateway_id
+
+      {scope_type, value} when scope_type in [:partition, "partition"] ->
+        value == scope.partition_id
+
+      _ ->
+        false
     end
   end
 
@@ -622,37 +658,36 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
 
   defp candidate_gateway_id(_), do: nil
 
-  defp candidate_partition_id(agent, uid, opts) do
+  defp candidate_partition_id(uid, opts) do
     case Keyword.get(opts, :partition_resolver) do
-      resolver when is_function(resolver, 1) ->
-        normalize_resolved_partition(resolver.(uid))
-
-      _ ->
-        case safe_registry_partition(uid) do
-          partition when is_binary(partition) and partition != "" ->
-            partition
-
-          _ ->
-            # Never trust persisted Agent DB rows for partition membership; only
-            # plain maps injected in database-free tests may supply a test partition.
-            if is_map(agent) and not is_struct(agent) do
-              value_string(agent, [:partition_id, "partition_id", :partition, "partition"])
-            end
-        end
+      resolver when is_function(resolver, 1) -> normalize_resolved_partition(resolver.(uid))
+      _ -> control_session_partition(uid)
     end
   end
 
-  defp safe_registry_partition(uid) do
-    registry_partition(uid)
-  rescue
-    _ -> nil
-  catch
-    :exit, _ -> nil
+  # Only live control-session evidence selects a partition, as in
+  # `agent_partition/2`. An agent that is offline or ambiguous is not in any
+  # partition; an unreadable registry is an error, not an empty partition.
+  defp control_session_partition(uid) do
+    case AgentCommandBus.resolve_control_session_evidence(uid) do
+      {:ok, %{agent_id: ^uid, partition_id: partition_id}}
+      when is_binary(partition_id) and partition_id != "" ->
+        {:ok, partition_id}
+
+      {:error, :registry_unavailable} = error ->
+        error
+
+      _offline_or_ambiguous ->
+        {:ok, nil}
+    end
   end
 
-  defp normalize_resolved_partition({:ok, partition}) when is_binary(partition), do: partition
-  defp normalize_resolved_partition(partition) when is_binary(partition), do: partition
-  defp normalize_resolved_partition(_), do: nil
+  defp normalize_resolved_partition({:ok, partition}) when is_binary(partition),
+    do: {:ok, partition}
+
+  defp normalize_resolved_partition({:ok, nil}), do: {:ok, nil}
+  defp normalize_resolved_partition({:error, _reason} = error), do: error
+  defp normalize_resolved_partition(_), do: {:ok, nil}
 
   defp package_supports_paginated_targets?(package) when is_map(package) do
     PluginInputs.paginated_targets_capability() in PluginPackage.effective_capabilities(package)

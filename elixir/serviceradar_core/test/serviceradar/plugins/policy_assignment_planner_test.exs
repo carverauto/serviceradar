@@ -368,16 +368,78 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
              PolicyAssignmentPlanner.plan(policy, resolved_inputs,
                generated_at: "2026-12-21T16:00:00Z",
                target_agent_uid: "agent-site-1",
-               plugin_package: %{
-                 id: "pkg-axis",
-                 approved_capabilities: ["get_config", "get_target_page", "submit_result"]
-               }
+               paginated_targets: true
              )
 
     assert summary.generated_assignments == 1
     assert assignment.metadata["target_delivery"] == "paginated"
     assert assignment.metadata["item_count"] == 2_200
     assert :ok == PluginInputs.validate(assignment.params)
+  end
+
+  test "a paginated policy shards unowned rows across the agents that natively own its rows" do
+    policy = %{policy_id: "policy-unowned", policy_version: 1, plugin_package_id: "pkg-axis"}
+
+    unowned =
+      Enum.map(1..40, fn idx ->
+        %{"uid" => "sr:device:unowned-#{idx}", "ip" => "203.0.113.#{idx}"}
+      end)
+
+    rows =
+      [
+        %{"uid" => "sr:device:owned-a", "agent_uid" => "agent-a", "ip" => "192.0.2.10"},
+        %{"uid" => "sr:device:owned-b", "agent_uid" => "agent-b", "ip" => "198.51.100.10"}
+      ] ++ unowned
+
+    resolved_inputs = [
+      %{name: "targets", entity: "devices", query: "in:devices vendor:AXIS", rows: rows}
+    ]
+
+    opts = [generated_at: "2026-12-21T16:00:00Z", paginated_targets: true]
+
+    assert {:ok, %{summary: summary, assignments: assignments}} =
+             PolicyAssignmentPlanner.plan(policy, resolved_inputs, opts)
+
+    owner_by_uid =
+      for assignment <- assignments,
+          %{"items" => items} <- assignment.params["inputs"],
+          item <- items,
+          into: %{},
+          do: {item["uid"], assignment.agent_uid}
+
+    assert summary.matched_rows == 42
+    assert owner_by_uid["sr:device:owned-a"] == "agent-a"
+    assert owner_by_uid["sr:device:owned-b"] == "agent-b"
+
+    unowned_owners = MapSet.new(unowned, &owner_by_uid[&1["uid"]])
+    assert unowned_owners == MapSet.new(["agent-a", "agent-b"])
+
+    covered = PolicyAssignmentPlanner.resolved_agent_uids(resolved_inputs)
+    assert Enum.all?(assignments, &MapSet.member?(covered, &1.agent_uid))
+
+    # Recovery of one agent keeps exactly the rows the full plan gave that agent.
+    assert {:ok, %{assignments: [recovered]}} =
+             PolicyAssignmentPlanner.plan(
+               policy,
+               resolved_inputs,
+               Keyword.put(opts, :restrict_agent_uid, "agent-a")
+             )
+
+    [%{"items" => recovered_items}] = recovered.params["inputs"]
+
+    assert recovered_items |> Enum.map(& &1["uid"]) |> Enum.sort() ==
+             owner_by_uid
+             |> Enum.filter(fn {_uid, agent} -> agent == "agent-a" end)
+             |> Enum.map(&elem(&1, 0))
+             |> Enum.sort()
+
+    # A legacy (inline) policy still drops rows without native ownership.
+    assert {:ok, %{summary: legacy_summary}} =
+             PolicyAssignmentPlanner.plan(policy, resolved_inputs,
+               generated_at: "2026-12-21T16:00:00Z"
+             )
+
+    assert legacy_summary.matched_rows == 2
   end
 
   test "affinity sharding prefers recording agent, longest subnet prefix, site/zone, then consistent hash" do
@@ -671,5 +733,61 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlannerTest do
     assert_receive {:planned, _policy, legacy_opts}
     assert legacy_opts[:paginated_targets] == false
     assert legacy_opts[:chunk_size] == 100
+  end
+
+  test "PluginTargetPolicyOps ignores a caller-supplied paginated_targets override" do
+    policy =
+      struct(PluginTargetPolicy,
+        id: "policy-target-2",
+        plugin_package_id: "pkg-axis-2",
+        input_definitions: [%{name: "targets", entity: "devices", query: "in:devices"}],
+        params_template: %{},
+        enabled: true,
+        interval_seconds: 60,
+        timeout_seconds: 10,
+        chunk_size: 100
+      )
+
+    rows = [%{"uid" => "sr:device:cam-1", "agent_uid" => "agent-site-1", "ip" => "192.0.2.1"}]
+
+    assert {:ok, _result} =
+             PluginTargetPolicyOps.reconcile_policy(policy,
+               resolver: FakeResolver,
+               planner: CapturingPlanner,
+               store: MemoryStore,
+               partition_resolver: fn _agent_uid -> {:ok, "site-west"} end,
+               resolved_inputs: [
+                 %{name: "targets", entity: "devices", query: "in:devices", rows: rows}
+               ],
+               plugin_package: %{id: "pkg-axis-2", approved_capabilities: ["get_config"]},
+               paginated_targets: true,
+               test_pid: self()
+             )
+
+    assert_receive {:planned, _policy, opts}
+    assert opts[:paginated_targets] == false
+  end
+
+  test "PluginTargetPolicyOps fails before planning when the policy package cannot be resolved" do
+    policy =
+      struct(PluginTargetPolicy,
+        id: "policy-target-3",
+        plugin_package_id: nil,
+        input_definitions: [%{name: "targets", entity: "devices", query: "in:devices"}],
+        params_template: %{},
+        enabled: true,
+        chunk_size: 100
+      )
+
+    assert {:error, :plugin_package_not_found} =
+             PluginTargetPolicyOps.reconcile_policy(policy,
+               resolver: FakeResolver,
+               planner: CapturingPlanner,
+               store: MemoryStore,
+               resolved_inputs: [],
+               test_pid: self()
+             )
+
+    refute_receive {:planned, _policy, _opts}
   end
 end

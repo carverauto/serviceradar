@@ -157,20 +157,27 @@ func fingerprintTargetPageStore(store *pluginTargetPageStore) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// parseCompactPluginInputsMetadata decodes the guest-visible params. It reports
+// isPluginInputsV1=false only when the params do not declare the exact
+// serviceradar.plugin_inputs.v1 schema; a params object that declares it but
+// does not decode is malformed.
 func parseCompactPluginInputsMetadata(rawParams []byte) ([]pluginTargetInputBlock, bool, error) {
 	if len(bytes.TrimSpace(rawParams)) == 0 {
 		return nil, false, nil
 	}
 
+	var header struct {
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal(rawParams, &header); err != nil || header.Schema != pluginInputsSchemaV1 {
+		return nil, false, nil
+	}
+
 	var envelope struct {
-		Schema string                   `json:"schema"`
 		Inputs []pluginTargetInputBlock `json:"inputs"`
 	}
 	if err := json.Unmarshal(rawParams, &envelope); err != nil {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(envelope.Schema) != pluginInputsSchemaV1 {
-		return nil, false, nil
+		return nil, true, errPluginTargetPagesMalformed
 	}
 
 	for _, input := range envelope.Inputs {
@@ -185,26 +192,33 @@ func parseCompactPluginInputsMetadata(rawParams []byte) ([]pluginTargetInputBloc
 	return envelope.Inputs, true, nil
 }
 
+// validateTargetPagesAgainstCompactInputs requires every host input block to
+// be described by a complete paginated descriptor in the compact params: the
+// same name, entity, query, chunk position and chunk hash, delivery
+// "paginated", no inline items, and an item_count equal to the host items.
 func validateTargetPagesAgainstCompactInputs(
 	compactInputs []pluginTargetInputBlock,
 	hostInputs []pluginTargetInputBlock,
 ) error {
-	if len(compactInputs) == 0 {
-		return nil
-	}
-	if len(compactInputs) != len(hostInputs) {
+	if len(compactInputs) == 0 || len(compactInputs) != len(hostInputs) {
 		return errPluginTargetPagesMalformed
 	}
 	for i := range compactInputs {
 		compact := compactInputs[i]
 		host := hostInputs[i]
-		if strings.TrimSpace(compact.Name) != strings.TrimSpace(host.Name) {
+		if compact.Delivery != pluginTargetDeliveryPaginated ||
+			compact.ItemCount == nil ||
+			compact.ChunkHash == "" ||
+			len(compact.Items) != 0 {
 			return errPluginTargetPagesMalformed
 		}
-		if compact.ChunkHash != "" && host.ChunkHash != "" && compact.ChunkHash != host.ChunkHash {
-			return errPluginTargetPagesMalformed
-		}
-		if compact.ItemCount != nil && *compact.ItemCount != len(host.Items) {
+		if compact.Name != host.Name ||
+			compact.Entity != host.Entity ||
+			compact.Query != host.Query ||
+			compact.ChunkIndex != host.ChunkIndex ||
+			compact.ChunkTotal != host.ChunkTotal ||
+			compact.ChunkHash != host.ChunkHash ||
+			*compact.ItemCount != len(host.Items) {
 			return errPluginTargetPagesMalformed
 		}
 	}
@@ -229,38 +243,8 @@ func (a *pluginAssignment) prepareTargetPages(hostParamsJSON []byte) error {
 
 	compactInputs, isPluginInputsV1, compactErr := parseCompactPluginInputsMetadata(a.ParamsJSON)
 
-	if len(bytes.TrimSpace(hostParamsJSON)) > 0 {
-		var header struct {
-			Schema string `json:"schema"`
-		}
-		if err := json.Unmarshal(hostParamsJSON, &header); err == nil && header.Schema == pluginTargetPagesSchema {
-			if compactErr != nil {
-				return a.setTargetPagesFailure(compactErr, hostParamsJSON)
-			}
-			if len(hostParamsJSON) > pluginMaxTargetPagesBytes {
-				return a.setTargetPagesFailure(errPluginTargetPagesMalformed, hostParamsJSON)
-			}
-
-			var envelope pluginTargetPagesEnvelope
-			if err := json.Unmarshal(hostParamsJSON, &envelope); err != nil {
-				return a.setTargetPagesFailure(errPluginTargetPagesMalformed, hostParamsJSON)
-			}
-
-			store, err := buildPluginTargetPageStore(envelope.Inputs)
-			if err != nil {
-				return a.setTargetPagesFailure(err, hostParamsJSON)
-			}
-			if isPluginInputsV1 {
-				if err := validateTargetPagesAgainstCompactInputs(compactInputs, envelope.Inputs); err != nil {
-					return a.setTargetPagesFailure(err, hostParamsJSON)
-				}
-			}
-
-			a.targetPages = store
-			a.targetPagesErr = nil
-			a.targetPagesFingerprint = fingerprintTargetPageStore(store)
-			return nil
-		}
+	if isTargetPagesEnvelope(hostParamsJSON) {
+		return a.prepareExternalTargetPages(hostParamsJSON, compactInputs, isPluginInputsV1, compactErr)
 	}
 
 	if !isPluginInputsV1 {
@@ -278,16 +262,63 @@ func (a *pluginAssignment) prepareTargetPages(hostParamsJSON []byte) error {
 		return nil
 	}
 
-	a.targetPages = store
-	a.targetPagesErr = nil
 	// Only construct stripped ParamsJSON when inline items must be externalized
 	// out of get_config (either exceeding pluginMaxPayloadBytes or marked paginated).
 	if len(a.ParamsJSON) > pluginMaxPayloadBytes || hasPaginatedMarker {
-		if externalized := stripInlineItemsFromPluginInputs(a.ParamsJSON); len(externalized) > 0 {
-			a.ParamsJSON = externalized
-			a.targetPagesFingerprint = fingerprintTargetPageStore(store)
+		externalized := stripInlineItemsFromPluginInputs(a.ParamsJSON)
+		if len(externalized) == 0 || len(externalized) > pluginMaxPayloadBytes {
+			return a.setTargetPagesFailure(errPluginTargetPagesMalformed, a.ParamsJSON)
 		}
+		a.ParamsJSON = externalized
+		a.targetPagesFingerprint = fingerprintTargetPageStore(store)
 	}
+	a.targetPages = store
+	a.targetPagesErr = nil
+	return nil
+}
+
+func isTargetPagesEnvelope(hostParamsJSON []byte) bool {
+	if len(bytes.TrimSpace(hostParamsJSON)) == 0 {
+		return false
+	}
+	var header struct {
+		Schema string `json:"schema"`
+	}
+	return json.Unmarshal(hostParamsJSON, &header) == nil && header.Schema == pluginTargetPagesSchema
+}
+
+func (a *pluginAssignment) prepareExternalTargetPages(
+	hostParamsJSON []byte,
+	compactInputs []pluginTargetInputBlock,
+	isPluginInputsV1 bool,
+	compactErr error,
+) error {
+	if !isPluginInputsV1 {
+		return a.setTargetPagesFailure(errPluginTargetPagesMalformed, hostParamsJSON)
+	}
+	if compactErr != nil {
+		return a.setTargetPagesFailure(compactErr, hostParamsJSON)
+	}
+	if len(hostParamsJSON) > pluginMaxTargetPagesBytes {
+		return a.setTargetPagesFailure(errPluginTargetPagesMalformed, hostParamsJSON)
+	}
+
+	var envelope pluginTargetPagesEnvelope
+	if err := json.Unmarshal(hostParamsJSON, &envelope); err != nil {
+		return a.setTargetPagesFailure(errPluginTargetPagesMalformed, hostParamsJSON)
+	}
+	if err := validateTargetPagesAgainstCompactInputs(compactInputs, envelope.Inputs); err != nil {
+		return a.setTargetPagesFailure(err, hostParamsJSON)
+	}
+
+	store, err := buildPluginTargetPageStore(envelope.Inputs)
+	if err != nil {
+		return a.setTargetPagesFailure(err, hostParamsJSON)
+	}
+
+	a.targetPages = store
+	a.targetPagesErr = nil
+	a.targetPagesFingerprint = fingerprintTargetPageStore(store)
 	return nil
 }
 
@@ -299,7 +330,7 @@ func parseInlinePluginInputsStore(inputs []pluginTargetInputBlock) (*pluginTarge
 	hasPaginatedMarker := false
 	hasItems := false
 	for _, input := range inputs {
-		isPaginated := strings.EqualFold(strings.TrimSpace(input.Delivery), pluginTargetDeliveryPaginated)
+		isPaginated := input.Delivery == pluginTargetDeliveryPaginated
 		if isPaginated {
 			hasPaginatedMarker = true
 		}
@@ -308,9 +339,19 @@ func parseInlinePluginInputsStore(inputs []pluginTargetInputBlock) (*pluginTarge
 			if input.ItemCount != nil && *input.ItemCount != len(input.Items) {
 				return nil, hasPaginatedMarker, errPluginTargetPagesMalformed
 			}
-		} else if isPaginated && input.ItemCount != nil && *input.ItemCount > 0 {
-			// Compact params advertise externalized targets, but no host target
-			// envelope arrived: fail closed instead of returning an empty feed.
+			continue
+		}
+		if !isPaginated {
+			continue
+		}
+		// Compact params advertise paginated delivery without inline items:
+		// only an explicit zero count describes a genuinely empty feed. A
+		// positive count means the host target envelope did not arrive, and a
+		// missing count cannot be told apart from it.
+		if input.ItemCount == nil {
+			return nil, true, errPluginTargetPagesMalformed
+		}
+		if *input.ItemCount > 0 {
 			return nil, true, errPluginTargetPagesUnavailable
 		}
 	}
@@ -445,11 +486,12 @@ func (e *pluginExecution) hostGetTargetPage(
 	return int32(len(respBytes))
 }
 
-// encodeBoundedTargetPageResponse packs the maximal prefix of items[offset:end]
-// (at least 1 item when items remain) whose full serialized JSON response fits
-// within maxRespBytes. This ensures a large requested page can always be
-// fetched in smaller increments rather than stalling, while returning
-// pluginErrTooLarge if even a single item (or empty envelope) does not fit.
+// encodeBoundedTargetPageResponse returns the response for the longest prefix
+// of items[offset:offset+limit] whose exact serialized size fits maxRespBytes,
+// so a page too large for the guest buffer is fetched in smaller increments.
+// The response is assembled from the stored compact item bytes, so the size
+// measured is the size written. pluginErrTooLarge means not even the first
+// remaining item (or the empty envelope) fits.
 func encodeBoundedTargetPageResponse(
 	items []json.RawMessage,
 	offset int,
@@ -462,98 +504,74 @@ func encodeBoundedTargetPageResponse(
 		end = total
 	}
 
+	prefix := targetPagePrefix(offset, limit)
 	if offset >= end {
-		respBytes, err := json.Marshal(pluginTargetPageResponse{
-			Cursor:     strconv.Itoa(offset),
-			Limit:      limit,
-			Items:      []json.RawMessage{},
-			NextCursor: "",
-			Total:      total,
-			HasMore:    false,
-		})
-		if err != nil {
-			return nil, pluginErrInternal
-		}
-		if len(respBytes) > maxRespBytes {
+		resp := appendTargetPageSuffix(append(prefix, ']'), offset, total)
+		if len(resp) > maxRespBytes {
 			return nil, pluginErrTooLarge
 		}
-		return respBytes, pluginErrOK
+		return resp, pluginErrOK
 	}
 
-	// Reserve worst-case envelope overhead (has_more=true with max-width next_cursor)
-	// while scanning item lengths, then verify the exact marshaled payload.
-	envelopeBytes, err := json.Marshal(pluginTargetPageResponse{
-		Cursor:     strconv.Itoa(offset),
-		Limit:      limit,
-		Items:      []json.RawMessage{},
-		NextCursor: strconv.Itoa(total),
-		Total:      total,
-		HasMore:    true,
-	})
-	if err != nil {
-		return nil, pluginErrInternal
-	}
-	baseEnvelopeLen := len(envelopeBytes)
-
-	packed := 0
+	best := 0
 	itemsBytes := 0
-	for i := offset; i < end; i++ {
-		nextBytes := itemsBytes + len(items[i])
-		if packed > 0 {
-			nextBytes++ // comma separator
+	for count := 1; offset+count <= end; count++ {
+		itemsBytes += len(items[offset+count-1])
+		if count > 1 {
+			itemsBytes++
 		}
-		if baseEnvelopeLen+nextBytes > maxRespBytes {
-			if packed == 0 {
-				// Re-check exact envelope for single-item page (e.g., last item where has_more=false).
-				singleResp, singleErr := marshalTargetPageSlice(items, offset, offset+1, limit, total)
-				if singleErr != nil {
-					return nil, pluginErrInternal
-				}
-				if len(singleResp) <= maxRespBytes {
-					return singleResp, pluginErrOK
-				}
-				return nil, pluginErrTooLarge
-			}
+		base := len(prefix) + itemsBytes + 1
+		if base > maxRespBytes {
 			break
 		}
-		itemsBytes = nextBytes
-		packed++
+		if base+targetPageSuffixLen(offset+count, total) <= maxRespBytes {
+			best = count
+		}
 	}
-
-	respBytes, err := marshalTargetPageSlice(items, offset, offset+packed, limit, total)
-	if err != nil {
-		return nil, pluginErrInternal
-	}
-	if len(respBytes) > maxRespBytes {
+	if best == 0 {
 		return nil, pluginErrTooLarge
 	}
-	return respBytes, pluginErrOK
+
+	resp := prefix
+	for i := offset; i < offset+best; i++ {
+		if i > offset {
+			resp = append(resp, ',')
+		}
+		resp = append(resp, items[i]...)
+	}
+	resp = appendTargetPageSuffix(append(resp, ']'), offset+best, total)
+	return resp, pluginErrOK
 }
 
-func marshalTargetPageSlice(
-	items []json.RawMessage,
-	offset int,
-	end int,
-	limit int,
-	total int,
-) ([]byte, error) {
+// The response is serialized by hand in the field order of
+// pluginTargetPageResponse. Cursors are decimal digits, which need no JSON
+// string escaping.
+func targetPagePrefix(offset, limit int) []byte {
+	buf := make([]byte, 0, 64)
+	buf = append(buf, `{"cursor":"`...)
+	buf = strconv.AppendInt(buf, int64(offset), 10)
+	buf = append(buf, `","limit":`...)
+	buf = strconv.AppendInt(buf, int64(limit), 10)
+	buf = append(buf, `,"items":[`...)
+	return buf
+}
+
+func appendTargetPageSuffix(buf []byte, end, total int) []byte {
 	hasMore := end < total
-	nextCursor := ""
+	buf = append(buf, `,"next_cursor":"`...)
 	if hasMore {
-		nextCursor = strconv.Itoa(end)
+		buf = strconv.AppendInt(buf, int64(end), 10)
 	}
-	pageItems := make([]json.RawMessage, 0, end-offset)
-	if offset < end {
-		pageItems = append(pageItems, items[offset:end]...)
-	}
-	return json.Marshal(pluginTargetPageResponse{
-		Cursor:     strconv.Itoa(offset),
-		Limit:      limit,
-		Items:      pageItems,
-		NextCursor: nextCursor,
-		Total:      total,
-		HasMore:    hasMore,
-	})
+	buf = append(buf, `","total":`...)
+	buf = strconv.AppendInt(buf, int64(total), 10)
+	buf = append(buf, `,"has_more":`...)
+	buf = strconv.AppendBool(buf, hasMore)
+	return append(buf, '}')
+}
+
+func targetPageSuffixLen(end, total int) int {
+	var scratch [64]byte
+	return len(appendTargetPageSuffix(scratch[:0], end, total))
 }
 
 func clampPluginTargetPageLimit(requested int) int {
