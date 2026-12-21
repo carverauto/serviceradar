@@ -1,0 +1,297 @@
+defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
+  @moduledoc """
+  Folder subtree export and import (dashboard-catalog spec, "Folder trees
+  import and export").
+
+  The document nests folders; each carries its name, slug, visibility,
+  position, variables, the definitions (`DefinitionSerializer` format) of the
+  authored dashboards filed in it, and its child folders:
+
+      %{"format" => "serviceradar.dashboard-catalog", "version" => 1,
+        "folders" => [%{"slug" => "west", "name" => "Region West",
+                        "variables" => %{"region" => "west"},
+                        "dashboards" => [definition], "folders" => [...]}]}
+
+  Export includes only what the exporting user may see: folders they may list
+  (and nothing under a folder they may not) and dashboards they may open, so a
+  private dashboard of another user is never exported. Package instances are
+  not exported; they are signed artifacts published separately.
+
+  Import is create-only and idempotent. A folder is matched by slug under its
+  parent and a dashboard by its definition slug; anything that already exists
+  is kept exactly as found (and descended into, for folders), so re-importing a
+  document changes nothing and re-running an interrupted import completes it.
+  The whole document is validated before the first write.
+  """
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Dashboards.AuthoredDashboard
+  alias ServiceRadar.Dashboards.Folder
+  alias ServiceRadar.Dashboards.FolderTree
+  alias ServiceRadar.Dashboards.FolderVariables
+  alias ServiceRadarWebNG.Dashboards.Catalog
+  alias ServiceRadarWebNG.Dashboards.Catalog.Folders
+  alias ServiceRadarWebNG.Dashboards.Definition
+  alias ServiceRadarWebNG.Dashboards.DefinitionSerializer
+  alias ServiceRadarWebNG.Dashboards.SystemReports
+
+  require Ash.Query
+
+  @format "serviceradar.dashboard-catalog"
+  @version 1
+  @max_bytes 8 * 1024 * 1024
+  @slug_pattern ~r/^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+  def max_bytes, do: @max_bytes
+
+  @doc "Exports the subtree rooted at `folder_id` as seen by `scope`."
+  @spec export(term(), String.t()) :: {:ok, map()} | {:error, :not_found}
+  def export(scope, folder_id) do
+    with {:ok, %Folder{id: root_id}} <- Catalog.fetch_folder(scope, folder_id) do
+      nodes = FolderTree.subtree(root_id)
+      visible = visible_ids(scope, Enum.map(nodes, & &1.id))
+      nodes = reachable(nodes, root_id, visible)
+      dashboards = dashboards_by_folder(scope, Enum.map(nodes, & &1.id))
+      children = Enum.group_by(nodes, & &1.parent_id)
+      [root] = Enum.filter(nodes, &(&1.id == root_id))
+
+      {:ok, %{"format" => @format, "version" => @version, "folders" => [export_node(root, children, dashboards)]}}
+    end
+  end
+
+  @doc """
+  Imports a document under `parent_id` (nil: the root).
+
+  Returns counts of created and kept folders and dashboards.
+  """
+  @spec import(term(), String.t() | nil, binary()) :: {:ok, map()} | {:error, String.t()}
+  def import(scope, parent_id, body) when is_binary(body) do
+    with :ok <- check_size(body),
+         {:ok, decoded} <- decode(body),
+         {:ok, folders} <- validate_document(decoded) do
+      counts = %{folders_created: 0, folders_kept: 0, dashboards_created: 0, dashboards_kept: 0}
+
+      case import_folders(scope, parent_id, folders, counts) do
+        {:ok, counts} -> {:ok, counts}
+        {:error, reason} -> {:error, format_error(reason)}
+      end
+    end
+  end
+
+  # --- export ------------------------------------------------------------------
+
+  defp reachable(nodes, root_id, visible) do
+    nodes
+    |> Enum.reduce({MapSet.new(), []}, fn node, {kept_ids, kept} ->
+      parent_kept? = node.id == root_id or MapSet.member?(kept_ids, node.parent_id)
+
+      if parent_kept? and MapSet.member?(visible, node.id),
+        do: {MapSet.put(kept_ids, node.id), [node | kept]},
+        else: {kept_ids, kept}
+    end)
+    |> elem(1)
+    |> Enum.reverse()
+  end
+
+  defp export_node(node, children, dashboards) do
+    %{
+      "slug" => node.slug,
+      "name" => node.name,
+      "visibility" => node.visibility,
+      "position" => node.position,
+      "variables" => node.variables,
+      "dashboards" => Map.get(dashboards, node.id, []),
+      "folders" => children |> Map.get(node.id, []) |> Enum.map(&export_node(&1, children, dashboards))
+    }
+  end
+
+  defp dashboards_by_folder(_scope, []), do: %{}
+
+  defp dashboards_by_folder(scope, folder_ids) do
+    AuthoredDashboard
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(folder_id in ^folder_ids and status in [:draft, :active])
+    |> Ash.Query.load(:panels)
+    |> Ash.Query.sort(title: :asc)
+    |> Ash.read!(scope: scope)
+    |> Enum.filter(&(&1.panels != []))
+    |> Enum.group_by(& &1.folder_id, &export_definition/1)
+  end
+
+  # The definition format requires a slug. A dashboard without one gets a stable
+  # derived slug, so exporting it twice yields the same document.
+  defp export_definition(dashboard) do
+    dashboard
+    |> DefinitionSerializer.serialize()
+    |> Map.put("slug", dashboard.slug || derived_slug(dashboard))
+    |> Map.put("folder_template", dashboard.folder_template)
+  end
+
+  defp derived_slug(dashboard) do
+    base = Folder.slugify(dashboard.title || "dashboard")
+    base = if Regex.match?(~r/^[a-z]/, base), do: base, else: "dashboard-" <> base
+    "#{base}-#{dashboard.dashboard_ref}"
+  end
+
+  defp visible_ids(scope, ids) do
+    Folder
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id in ^ids)
+    |> Ash.Query.select([:id])
+    |> Ash.read!(scope: scope)
+    |> MapSet.new(& &1.id)
+  end
+
+  # --- validation --------------------------------------------------------------
+
+  defp check_size(body) when byte_size(body) <= @max_bytes, do: :ok
+  defp check_size(_body), do: {:error, "catalog document is larger than #{div(@max_bytes, 1024 * 1024)} MiB"}
+
+  defp decode(body) do
+    case Jason.decode(body) do
+      {:ok, decoded} -> {:ok, decoded}
+      {:error, error} -> {:error, "invalid JSON (#{Exception.message(error)})"}
+    end
+  end
+
+  defp validate_document(%{"format" => @format, "version" => @version, "folders" => folders}) when is_list(folders) do
+    validate_folders(folders, "folders")
+  end
+
+  defp validate_document(%{"format" => @format, "version" => version}),
+    do: {:error, "unsupported catalog version #{inspect(version)}; this build understands #{@version}"}
+
+  defp validate_document(_decoded), do: {:error, "not a dashboard catalog document (format #{inspect(@format)})"}
+
+  defp validate_folders(folders, path) do
+    folders
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {folder, index}, {:ok, acc} ->
+      case validate_folder(folder, "#{path}[#{index}]") do
+        {:ok, validated} -> {:cont, {:ok, [validated | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, validated} -> check_unique_slugs(Enum.reverse(validated), path)
+      error -> error
+    end
+  end
+
+  defp validate_folder(%{"name" => name, "slug" => slug} = folder, path) when is_binary(name) and is_binary(slug) do
+    with :ok <- check(String.trim(name) != "", "#{path}: name must not be empty"),
+         :ok <- check(Regex.match?(@slug_pattern, slug), "#{path}: invalid slug #{inspect(slug)}"),
+         :ok <- check(is_map(Map.get(folder, "variables", %{})), "#{path}: variables must be an object"),
+         {:ok, dashboards} <- validate_dashboards(Map.get(folder, "dashboards", []), "#{path}.dashboards"),
+         {:ok, children} <- validate_folders(List.wrap(Map.get(folder, "folders", [])), "#{path}.folders") do
+      {:ok,
+       %{
+         name: String.trim(name),
+         slug: slug,
+         visibility: Map.get(folder, "visibility", "shared"),
+         variables: FolderVariables.normalize(Map.get(folder, "variables", %{})),
+         dashboards: dashboards,
+         folders: children
+       }}
+    end
+  end
+
+  defp validate_folder(_folder, path), do: {:error, "#{path}: a folder needs a \"name\" and a \"slug\""}
+
+  defp validate_dashboards(dashboards, path) when is_list(dashboards) do
+    dashboards
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {raw, index}, {:ok, acc} ->
+      case Definition.validate(raw, "#{path}[#{index}]") do
+        {:ok, spec} -> {:cont, {:ok, [{spec, Map.get(raw, "folder_template") == true} | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, specs} -> {:ok, Enum.reverse(specs)}
+      error -> error
+    end
+  end
+
+  defp validate_dashboards(_dashboards, path), do: {:error, "#{path}: must be a list"}
+
+  defp check_unique_slugs(folders, path) do
+    duplicates = folders |> Enum.frequencies_by(& &1.slug) |> Enum.filter(fn {_slug, n} -> n > 1 end)
+
+    case duplicates do
+      [] -> {:ok, folders}
+      [{slug, _} | _] -> {:error, "#{path}: slug #{inspect(slug)} appears more than once"}
+    end
+  end
+
+  defp check(true, _message), do: :ok
+  defp check(false, message), do: {:error, message}
+
+  # --- import ------------------------------------------------------------------
+
+  defp import_folders(scope, parent_id, folders, counts) do
+    existing = existing_children(parent_id)
+
+    Enum.reduce_while(folders, {:ok, counts}, fn folder, {:ok, counts} ->
+      case ensure_folder(scope, parent_id, folder, existing, counts) do
+        {:ok, folder_id, counts} ->
+          with {:ok, counts} <- import_dashboards(scope, folder_id, folder.dashboards, counts),
+               {:ok, counts} <- import_folders(scope, folder_id, folder.folders, counts) do
+            {:cont, {:ok, counts}}
+          else
+            error -> {:halt, error}
+          end
+
+        error ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  defp ensure_folder(scope, parent_id, folder, existing, counts) do
+    case Map.fetch(existing, folder.slug) do
+      {:ok, id} ->
+        {:ok, id, Map.update!(counts, :folders_kept, &(&1 + 1))}
+
+      :error ->
+        attrs = %{name: folder.name, slug: folder.slug, visibility: folder.visibility, variables: folder.variables}
+
+        case Folders.create(scope, parent_id, attrs) do
+          {:ok, created} -> {:ok, created.id, Map.update!(counts, :folders_created, &(&1 + 1))}
+          {:error, reason} -> {:error, {folder.slug, reason}}
+        end
+    end
+  end
+
+  defp import_dashboards(scope, folder_id, dashboards, counts) do
+    Enum.reduce_while(dashboards, {:ok, counts}, fn {spec, template?}, {:ok, counts} ->
+      overrides = %{folder_id: folder_id, folder_template: template?, visibility: :shared}
+
+      case SystemReports.ensure_definition(spec, %{source_type: :upload}, [scope: scope], overrides) do
+        {:ok, _dashboard, :kept} -> {:cont, {:ok, Map.update!(counts, :dashboards_kept, &(&1 + 1))}}
+        {:ok, _dashboard, _created} -> {:cont, {:ok, Map.update!(counts, :dashboards_created, &(&1 + 1))}}
+        {:error, reason} -> {:halt, {:error, {spec.slug, reason}}}
+      end
+    end)
+  end
+
+  # Existing children are matched as the system actor: a folder the importer
+  # cannot see still owns its slug, and must be kept rather than duplicated.
+  defp existing_children(parent_id) do
+    Folder
+    |> Ash.Query.for_read(:read)
+    |> then(fn query ->
+      if parent_id,
+        do: Ash.Query.filter(query, parent_id == ^parent_id),
+        else: Ash.Query.filter(query, is_nil(parent_id))
+    end)
+    |> Ash.Query.select([:id, :slug])
+    |> Ash.read!(actor: SystemActor.system(:dashboard_catalog_import))
+    |> Map.new(&{&1.slug, &1.id})
+  end
+
+  defp format_error({slug, %{__exception__: true} = error}), do: "#{slug}: #{Exception.message(error)}"
+  defp format_error({slug, reason}), do: "#{slug}: #{inspect(reason)}"
+  defp format_error(reason) when is_binary(reason), do: reason
+  defp format_error(reason), do: inspect(reason)
+end

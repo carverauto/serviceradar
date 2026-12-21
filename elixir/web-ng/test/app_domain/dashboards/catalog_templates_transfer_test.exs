@@ -1,0 +1,179 @@
+defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
+  @moduledoc """
+  Folder variables and folder templates render through the same variable path
+  panels use, and folder subtrees export what the exporter may see and import
+  create-only (dashboard-catalog spec).
+  """
+  use ServiceRadarWebNG.DataCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  alias ServiceRadar.Dashboards.DashboardPanel
+  alias ServiceRadar.Dashboards.FolderTree
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.Catalog
+  alias ServiceRadarWebNG.Dashboards.Catalog.Folders
+  alias ServiceRadarWebNG.Dashboards.Catalog.Transfer
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
+
+  @moduletag :web_ng_shared_fixture_db
+
+  @query "in:cameras group:${site} terminal:${terminal}"
+
+  setup do
+    owner = operator_user_fixture()
+    scope = scope(owner)
+    tag = System.unique_integer([:positive])
+
+    {:ok, ord} =
+      Folders.create(scope, nil, %{"name" => "ORD #{tag}", "variables" => %{"site" => "ORD", "terminal" => "none"}})
+
+    {:ok, t1} = Folders.create(scope, ord.id, %{"name" => "T1", "variables" => %{"terminal" => "T1"}})
+    {:ok, t2} = Folders.create(scope, ord.id, %{"name" => "T2", "variables" => %{"terminal" => "T2"}})
+
+    %{owner: owner, scope: scope, tag: tag, ord: ord, t1: t1, t2: t2}
+  end
+
+  test "a dashboard renders with its folder chain's variables, the nearer folder winning", ctx do
+    dashboard = authored!(ctx.scope, "Terminal wall #{ctx.tag}", folder_id: ctx.t1.id)
+
+    {resolved, context} = Catalog.with_folder_variables(ctx.scope, dashboard, nil)
+
+    assert render(resolved) == ~s(in:cameras group:"ORD" terminal:"T1")
+    assert Enum.map(context.path, & &1.id) == [ctx.ord.id, ctx.t1.id]
+    refute context.template_at?
+  end
+
+  test "a template opened at a folder below it renders with that folder's values", ctx do
+    template =
+      authored!(ctx.scope, "Gate wall #{ctx.tag}",
+        folder_id: ctx.ord.id,
+        folder_template: true,
+        variables: %{"site" => %{"default" => "ANY"}}
+      )
+
+    assert template.id in Enum.map(Catalog.templates_at(ctx.scope, ctx.t2.id), & &1.id)
+
+    {at_t2, context} = Catalog.with_folder_variables(ctx.scope, template, ctx.t2.id)
+    assert context.template_at?
+    assert render(at_t2) == ~s(in:cameras group:"ORD" terminal:"T2")
+
+    {at_own, _context} = Catalog.with_folder_variables(ctx.scope, template, nil)
+    assert render(at_own) == ~s(in:cameras group:"ORD" terminal:"none")
+  end
+
+  test "a folder link is ignored unless the dashboard is a template above that folder", ctx do
+    plain = authored!(ctx.scope, "Plain #{ctx.tag}", folder_id: ctx.t1.id)
+    sibling_template = authored!(ctx.scope, "Sibling #{ctx.tag}", folder_id: ctx.t1.id, folder_template: true)
+
+    for dashboard <- [plain, sibling_template] do
+      {resolved, context} = Catalog.with_folder_variables(ctx.scope, dashboard, ctx.t2.id)
+      refute context.template_at?
+      assert render(resolved) =~ ~s(terminal:"T1")
+    end
+
+    refute sibling_template.id in Enum.map(Catalog.templates_at(ctx.scope, ctx.t2.id), & &1.id)
+  end
+
+  test "export leaves out another user's private dashboard", ctx do
+    other = operator_user_fixture()
+    other_scope = scope(other)
+    shared = authored!(ctx.scope, "Shared #{ctx.tag}", folder_id: ctx.t1.id, visibility: :shared, panel?: true)
+    hidden = authored!(other_scope, "Hidden #{ctx.tag}", folder_id: ctx.t1.id, visibility: :private, panel?: true)
+
+    {:ok, %{"folders" => [ord]}} = Transfer.export(ctx.scope, ctx.ord.id)
+    t1 = Enum.find(ord["folders"], &(&1["name"] == "T1"))
+    titles = Enum.map(t1["dashboards"], & &1["title"])
+
+    assert shared.title in titles
+    refute hidden.title in titles
+  end
+
+  test "import creates a catalog once; importing it again changes nothing", ctx do
+    {:ok, parent} = Folders.create(ctx.scope, nil, %{"name" => "Import #{ctx.tag}"})
+    document = Jason.encode!(catalog_document(ctx.tag))
+
+    assert {:ok, %{folders_created: 4, dashboards_created: 1, folders_kept: 0, dashboards_kept: 0}} =
+             Transfer.import(ctx.scope, parent.id, document)
+
+    tree = FolderTree.subtree(parent.id)
+    gate = Enum.find(tree, &(&1.slug == "b12"))
+    assert gate.variables == %{"gate" => "B12"}
+
+    assert {:ok, %{folders_created: 0, dashboards_created: 0, folders_kept: 4, dashboards_kept: 1}} =
+             Transfer.import(ctx.scope, parent.id, document)
+
+    assert length(FolderTree.subtree(parent.id)) == length(tree)
+  end
+
+  defp render(dashboard) do
+    variables = DashboardVariables.list(dashboard)
+    DashboardVariables.substitute(@query, DashboardVariables.values(variables, %{}), variables)
+  end
+
+  defp authored!(scope, title, opts) do
+    {folder_id, opts} = Keyword.pop(opts, :folder_id)
+    {panel?, opts} = Keyword.pop(opts, :panel?, false)
+    attrs = Map.merge(%{title: title, visibility: :shared, status: :active}, Map.new(opts))
+
+    {:ok, dashboard} = Dashboards.create_authored_dashboard(scope, attrs)
+    {:ok, dashboard} = Folders.move(scope, :authored, dashboard.id, folder_id)
+
+    if panel? do
+      {:ok, _panel} =
+        DashboardPanel
+        |> Ash.Changeset.for_create(:create, %{
+          dashboard_id: dashboard.id,
+          title: "Devices",
+          srql_query: "in:devices limit:10",
+          visual_type: :table,
+          layout: %{"x" => 0, "y" => 0, "w" => 12, "h" => 4},
+          position: 0
+        })
+        |> Ash.create(actor: system_actor())
+    end
+
+    dashboard
+  end
+
+  defp catalog_document(tag) do
+    gate_wall = %{
+      "version" => 1,
+      "slug" => "gate-wall-#{tag}",
+      "title" => "Gate wall #{tag}",
+      "folder_template" => true,
+      "panels" => [
+        %{
+          "title" => "Cameras",
+          "srql_query" => "in:devices limit:10",
+          "visual_type" => "table",
+          "layout" => %{"x" => 0, "y" => 0, "w" => 12, "h" => 4}
+        }
+      ]
+    }
+
+    %{
+      "format" => "serviceradar.dashboard-catalog",
+      "version" => 1,
+      "folders" => [
+        %{
+          "slug" => "ord",
+          "name" => "ORD",
+          "variables" => %{"site" => "ORD"},
+          "dashboards" => [gate_wall],
+          "folders" => [
+            %{
+              "slug" => "t1",
+              "name" => "Terminal 1",
+              "folders" => [%{"slug" => "b12", "name" => "Gate B12", "variables" => %{"gate" => "B12"}}]
+            }
+          ]
+        },
+        %{"slug" => "sfo", "name" => "SFO", "variables" => %{"site" => "SFO"}}
+      ]
+    }
+  end
+
+  defp scope(user), do: Scope.for_user(user, permissions: RBAC.permissions_for_user(user))
+end

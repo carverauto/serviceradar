@@ -30,5 +30,7 @@ defmodule ServiceRadar.Dashboards do
     resource ServiceRadar.Dashboards.DashboardAccessGrant
     resource ServiceRadar.Dashboards.DashboardInstanceAccessGrant
     resource ServiceRadar.Dashboards.DashboardUserPreference
+    resource ServiceRadar.Dashboards.Folder
+    resource ServiceRadar.Dashboards.FolderAccessGrant
   end
 end

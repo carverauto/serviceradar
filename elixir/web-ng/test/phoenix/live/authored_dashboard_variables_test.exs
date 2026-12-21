@@ -58,4 +58,14 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardVariablesTest do
     assert DashboardVariables.substitute("in:devices is_active:${active} limit:${limit}", values, variables) ==
              "in:devices is_active:false limit:50"
   end
+
+  test "folder values become defaults, stay selectable, and yield to the viewer's choice" do
+    dashboard = %{
+      variables: %{"site" => %{"label" => "Site", "default" => "ZZA", "options" => ["ZZA", "MSP"]}},
+      resolved_folder_variables: %{"site" => "ORD", "terminal" => "T1"}
+    }
+
+    assert DashboardVariables.values(dashboard, %{}) == %{"site" => "ORD", "terminal" => "T1"}
+    assert DashboardVariables.values(dashboard, %{"site" => "MSP"}) == %{"site" => "MSP", "terminal" => "T1"}
+  end
 end

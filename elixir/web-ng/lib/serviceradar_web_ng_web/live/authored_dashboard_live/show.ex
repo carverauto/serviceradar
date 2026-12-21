@@ -36,6 +36,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
       |> assign(:panel_results, %{})
       |> assign(:trend_results, %{})
       |> assign(:variable_values, %{})
+      |> assign(:folder_context, nil)
       |> assign(:expanded_srql_panel_ids, MapSet.new())
       |> assign(:clone_targets, [])
       |> assign(:clone_target_id, "")
@@ -68,15 +69,16 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   end
 
   @impl true
-  def handle_params(%{"dashboard_id" => dashboard_id}, _uri, socket) do
+  def handle_params(%{"dashboard_id" => dashboard_id} = params, _uri, socket) do
     scope = socket.assigns.current_scope
     access_assigns = AccessControls.assigns(socket.assigns)
     current_variable_values = socket.assigns.variable_values
+    folder_id = params["folder"]
 
     socket =
       if connected?(socket) do
         start_async(socket, {:load_dashboard, dashboard_id}, fn ->
-          RuntimeData.load_dashboard(scope, dashboard_id, current_variable_values, access_assigns)
+          RuntimeData.load_dashboard(scope, dashboard_id, current_variable_values, access_assigns, folder_id)
         end)
       else
         socket
@@ -95,7 +97,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   @impl true
   def handle_async(
         {:load_dashboard, _dashboard_id},
-        {:ok, {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets}},
+        {:ok, {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets, folder_context}},
         socket
       ) do
     dashboard = Map.put(dashboard, :panels, panels)
@@ -109,6 +111,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
        |> assign(:panel_results, results)
        |> assign(:trend_results, trends)
        |> assign(:variable_values, variable_values)
+       |> assign(:folder_context, folder_context)
        |> assign(:clone_targets, clone_targets)
        |> assign(:clone_target_id, RuntimeData.default_clone_target_id(clone_targets))
        |> assign(access)
@@ -761,6 +764,13 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   end
 
   @impl true
+  def handle_info({:folder_template_changed, updated}, socket) do
+    dashboard = %{socket.assigns.dashboard | folder_template: updated.folder_template}
+    message = if updated.folder_template, do: "Now a folder template", else: "No longer a folder template"
+    {:noreply, socket |> assign(:dashboard, dashboard) |> put_flash(:info, message)}
+  end
+
+  @impl true
   def render(assigns) do
     ~H"""
     <Layouts.app
@@ -794,6 +804,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
           on_confirm_fork="confirm_dashboard_fork"
           on_cancel="cancel_dashboard_fork"
         />
+
+        <.folder_context_line :if={@dashboard} context={@folder_context} />
 
         <.variable_bar
           :if={@dashboard && DashboardVariables.list(@dashboard) != []}
@@ -859,7 +871,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
             style={entry.style}
             expanded_srql?={MapSet.member?(@expanded_srql_panel_ids, entry.panel.id)}
             can_manage?={AccessControls.can_manage?(@dashboard, assigns)}
-            csv_data_url={panel_csv_export_url(@dashboard, entry.panel, @variable_values)}
+            csv_data_url={
+              panel_csv_export_url(@dashboard, entry.panel, @variable_values, @folder_context)
+            }
             timezone={@current_scope.user.timezone || "Etc/UTC"}
           />
         </section>
@@ -905,9 +919,15 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
       Map.get(dashboard.metadata || %{}, "report_kind") == "new_devices"
   end
 
-  defp panel_csv_export_url(dashboard, panel, variable_values) do
+  defp panel_csv_export_url(dashboard, panel, variable_values, folder_context) do
     dashboard_ref = Dashboards.authored_dashboard_route_ref(dashboard)
     query = %{vars: Jason.encode!(variable_values || %{})}
+
+    query =
+      case folder_context do
+        %{template_at?: true, folder_id: folder_id} -> Map.put(query, :folder, folder_id)
+        _ -> query
+      end
 
     ~p"/dashboard/#{dashboard_ref}/panels/#{panel.id}/export.csv?#{query}"
   end

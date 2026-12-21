@@ -1,0 +1,176 @@
+defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
+  @moduledoc """
+  Marks an authored dashboard as a folder template, after previewing it.
+
+  A template is offered at every folder below its own and renders there with
+  that folder's variables (dashboard-catalog spec, "Folder templates render per
+  folder"). Because one bad query then misfires in every folder, the editor
+  must first pick a folder and see what each panel's query resolves to there,
+  with the row count it returns; only then is "Make folder template" offered.
+  Turning a template back into an ordinary dashboard needs no preview.
+  """
+  use ServiceRadarWebNGWeb, :live_component
+
+  alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.Catalog
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData
+
+  @impl true
+  def mount(socket), do: {:ok, assign(socket, query: "", choices: [], preview: nil, error: nil)}
+
+  @impl true
+  def update(assigns, socket), do: {:ok, assign(socket, assigns)}
+
+  @impl true
+  def handle_event("search", %{"q" => query}, socket) do
+    dashboard = %{socket.assigns.dashboard | folder_template: true}
+
+    choices =
+      if String.trim(query) == "" do
+        []
+      else
+        socket.assigns.scope
+        |> Catalog.folder_choices(query)
+        |> Enum.filter(&Catalog.template_applies?(dashboard, &1.id))
+      end
+
+    {:noreply, assign(socket, query: query, choices: choices)}
+  end
+
+  def handle_event("preview", %{"folder" => folder_id}, socket) do
+    scope = socket.assigns.scope
+    dashboard = %{socket.assigns.dashboard | folder_template: true}
+    {resolved, context} = Catalog.with_folder_variables(scope, dashboard, folder_id)
+
+    if context.template_at? or context.folder_id == folder_id do
+      variables = DashboardVariables.list(resolved)
+      values = DashboardVariables.values(variables, %{})
+
+      panels =
+        Enum.map(RuntimeData.panels(socket.assigns.dashboard), fn panel ->
+          %{
+            title: panel.title,
+            query: DashboardVariables.substitute(panel.srql_query, values, variables),
+            result: summarize(RuntimeData.preview_panel_query(scope, panel, values, variables))
+          }
+        end)
+
+      {:noreply, assign(socket, preview: %{path: context.path, values: values, panels: panels}, error: nil)}
+    else
+      {:noreply, assign(socket, :error, "That folder is not below this dashboard's folder")}
+    end
+  end
+
+  def handle_event("set_template", %{"value" => value}, socket) do
+    template? = value == "true"
+
+    if template? and is_nil(socket.assigns.preview) do
+      {:noreply, assign(socket, :error, "Preview the template at a folder first")}
+    else
+      case Dashboards.update_authored_dashboard(socket.assigns.scope, socket.assigns.dashboard, %{
+             folder_template: template?
+           }) do
+        {:ok, updated} ->
+          send(self(), {:folder_template_changed, updated})
+          {:noreply, assign(socket, preview: nil, error: nil)}
+
+        {:error, reason} ->
+          {:noreply, assign(socket, :error, format_error(reason))}
+      end
+    end
+  end
+
+  defp summarize({:ok, %{row_count: count}}) when is_integer(count), do: "#{count} rows"
+  defp summarize({:ok, _result}), do: "ok"
+  defp summarize({:error, reason}), do: "error: #{format_error(reason)}"
+  defp summarize(_other), do: "no result"
+
+  defp format_error(%Ash.Error.Forbidden{}), do: "Not authorized"
+  defp format_error(%{__exception__: true} = error), do: Exception.message(error)
+  defp format_error(reason) when is_binary(reason), do: reason
+  defp format_error(reason), do: inspect(reason)
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <section id={@id} class="rounded-lg border border-slate-800/80 bg-slate-950/40 p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-semibold">Folder template</h3>
+          <p class="text-xs text-slate-400">
+            A template is offered in every folder below its own and uses that folder's variables.
+          </p>
+        </div>
+        <.ui_button
+          :if={@dashboard.folder_template}
+          type="button"
+          size="xs"
+          variant="neutral"
+          phx-click="set_template"
+          phx-value-value="false"
+          phx-target={@myself}
+        >
+          Stop being a template
+        </.ui_button>
+      </div>
+
+      <p :if={@error} class="mt-2 text-sm text-red-400">{@error}</p>
+
+      <form phx-change="search" phx-submit="search" phx-target={@myself} class="mt-3">
+        <input
+          type="search"
+          name="q"
+          value={@query}
+          phx-debounce="250"
+          placeholder="Preview at folder..."
+          class={ui_field_class(size: "sm", class: "w-full")}
+        />
+      </form>
+      <ul class="mt-2 space-y-1 text-sm">
+        <li :for={choice <- @choices} class="flex items-center justify-between gap-2">
+          <span class="truncate">{Enum.map_join(choice.path, " / ", & &1.name)}</span>
+          <.ui_button
+            type="button"
+            size="xs"
+            variant="ghost"
+            phx-click="preview"
+            phx-value-folder={choice.id}
+            phx-target={@myself}
+          >
+            Preview
+          </.ui_button>
+        </li>
+      </ul>
+
+      <div :if={@preview} id="folder-template-preview" class="mt-3 space-y-2 text-sm">
+        <p class="text-xs text-slate-400">
+          At {Enum.map_join(@preview.path, " / ", & &1.name)} with {Enum.map_join(
+            @preview.values,
+            ", ",
+            fn {name, value} -> "#{name}=#{value}" end
+          )}
+        </p>
+        <div :for={panel <- @preview.panels} class="rounded border border-slate-800 p-2">
+          <div class="flex justify-between gap-2">
+            <span class="font-medium">{panel.title}</span>
+            <span class="text-xs text-slate-400">{panel.result}</span>
+          </div>
+          <code class="mt-1 block break-all text-xs text-slate-300">{panel.query}</code>
+        </div>
+        <.ui_button
+          :if={!@dashboard.folder_template}
+          type="button"
+          size="xs"
+          variant="primary"
+          phx-click="set_template"
+          phx-value-value="true"
+          phx-target={@myself}
+        >
+          Make folder template
+        </.ui_button>
+      </div>
+    </section>
+    """
+  end
+end

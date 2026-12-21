@@ -3,111 +3,129 @@ defmodule ServiceRadar.Dashboards.Checks.SubjectGrant do
   Single grant-matching predicate for authored and package dashboard access.
 
   Filter-check expressions and the in-memory matcher for create/update SimpleChecks
-  all live here so authored and package paths cannot drift.
-
-  Grants on a private authored dashboard confer nothing. They are kept, and
-  apply again once the dashboard is shared.
+  all live here so authored and package paths cannot drift. Each predicate is the
+  union of the dashboard's own grants and the grants of its ancestor folders
+  (`FolderGrant`), which reach shared dashboards only.
   """
 
   import Ash.Expr
 
+  alias ServiceRadar.Dashboards.Checks.FolderGrant
+
   def authored_access(actor_id) do
-    expr(
-      owner_id == ^actor_id or
-        visibility == :public or
-        (visibility != :private and
-           exists(
-             access_grants,
-             access in [:view, :edit] and
-               ((subject_type == :user and subject_user_id == ^actor_id) or
-                  (subject_type == :group and
-                     exists(subject_group.memberships, user_id == ^actor_id)))
-           ))
-    )
+    own =
+      expr(
+        owner_id == ^actor_id or
+          visibility == :public or
+          exists(
+            access_grants,
+            access in [:view, :edit] and
+              ((subject_type == :user and subject_user_id == ^actor_id) or
+                 (subject_type == :group and
+                    exists(subject_group.memberships, user_id == ^actor_id)))
+          )
+      )
+
+    expr(^own or ^FolderGrant.dashboard(actor_id, :view))
   end
 
   def authored_edit(actor_id) do
-    expr(
-      owner_id == ^actor_id or
-        (visibility != :private and
-           exists(
-             access_grants,
-             access == :edit and
-               ((subject_type == :user and subject_user_id == ^actor_id) or
-                  (subject_type == :group and
-                     exists(subject_group.memberships, user_id == ^actor_id)))
-           ))
-    )
+    own =
+      expr(
+        owner_id == ^actor_id or
+          exists(
+            access_grants,
+            access == :edit and
+              ((subject_type == :user and subject_user_id == ^actor_id) or
+                 (subject_type == :group and
+                    exists(subject_group.memberships, user_id == ^actor_id)))
+          )
+      )
+
+    expr(^own or ^FolderGrant.dashboard(actor_id, :edit))
   end
 
   def parent_dashboard_access(actor_id) do
-    expr(
-      dashboard.owner_id == ^actor_id or
-        dashboard.visibility == :public or
-        (dashboard.visibility != :private and
-           exists(
-             dashboard.access_grants,
-             access in [:view, :edit] and
-               ((subject_type == :user and subject_user_id == ^actor_id) or
-                  (subject_type == :group and
-                     exists(subject_group.memberships, user_id == ^actor_id)))
-           ))
-    )
+    own =
+      expr(
+        dashboard.owner_id == ^actor_id or
+          dashboard.visibility == :public or
+          exists(
+            dashboard.access_grants,
+            access in [:view, :edit] and
+              ((subject_type == :user and subject_user_id == ^actor_id) or
+                 (subject_type == :group and
+                    exists(subject_group.memberships, user_id == ^actor_id)))
+          )
+      )
+
+    expr(^own or ^FolderGrant.parent_dashboard(actor_id, :view))
   end
 
   def parent_dashboard_edit(actor_id) do
-    expr(
-      dashboard.owner_id == ^actor_id or
-        (dashboard.visibility != :private and
-           exists(
-             dashboard.access_grants,
-             access == :edit and
-               ((subject_type == :user and subject_user_id == ^actor_id) or
-                  (subject_type == :group and
-                     exists(subject_group.memberships, user_id == ^actor_id)))
-           ))
-    )
+    own =
+      expr(
+        dashboard.owner_id == ^actor_id or
+          exists(
+            dashboard.access_grants,
+            access == :edit and
+              ((subject_type == :user and subject_user_id == ^actor_id) or
+                 (subject_type == :group and
+                    exists(subject_group.memberships, user_id == ^actor_id)))
+          )
+      )
+
+    expr(^own or ^FolderGrant.parent_dashboard(actor_id, :edit))
   end
 
   def instance_access(actor_id) do
-    expr(
-      owner_id == ^actor_id or
-        visibility == :public or
-        (visibility == :shared and
-           exists(
-             access_grants,
-             access in [:view, :edit] and
-               ((subject_type == :user and subject_user_id == ^actor_id) or
-                  (subject_type == :group and
-                     exists(subject_group.memberships, user_id == ^actor_id)))
-           ))
-    )
+    own =
+      expr(
+        owner_id == ^actor_id or
+          visibility == :public or
+          (visibility == :shared and
+             exists(
+               access_grants,
+               access in [:view, :edit] and
+                 ((subject_type == :user and subject_user_id == ^actor_id) or
+                    (subject_type == :group and
+                       exists(subject_group.memberships, user_id == ^actor_id)))
+             ))
+      )
+
+    expr(^own or ^FolderGrant.dashboard(actor_id, :view))
   end
 
   def parent_instance_edit(actor_id) do
-    expr(
-      dashboard_instance.owner_id == ^actor_id or
-        exists(
-          dashboard_instance.access_grants,
-          access == :edit and
-            ((subject_type == :user and subject_user_id == ^actor_id) or
-               (subject_type == :group and
-                  exists(subject_group.memberships, user_id == ^actor_id)))
-        )
-    )
+    own =
+      expr(
+        dashboard_instance.owner_id == ^actor_id or
+          exists(
+            dashboard_instance.access_grants,
+            access == :edit and
+              ((subject_type == :user and subject_user_id == ^actor_id) or
+                 (subject_type == :group and
+                    exists(subject_group.memberships, user_id == ^actor_id)))
+          )
+      )
+
+    expr(^own or ^FolderGrant.parent_instance(actor_id, :edit))
   end
 
   def instance_edit(actor_id) do
-    expr(
-      owner_id == ^actor_id or
-        exists(
-          access_grants,
-          access == :edit and
-            ((subject_type == :user and subject_user_id == ^actor_id) or
-               (subject_type == :group and
-                  exists(subject_group.memberships, user_id == ^actor_id)))
-        )
-    )
+    own =
+      expr(
+        owner_id == ^actor_id or
+          exists(
+            access_grants,
+            access == :edit and
+              ((subject_type == :user and subject_user_id == ^actor_id) or
+                 (subject_type == :group and
+                    exists(subject_group.memberships, user_id == ^actor_id)))
+          )
+      )
+
+    expr(^own or ^FolderGrant.dashboard(actor_id, :edit))
   end
 
   def matches_actor?(grant, actor_id) when not is_nil(actor_id) do

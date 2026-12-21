@@ -3,14 +3,27 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
 
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
-  def list(%{variables: variables}) when is_map(variables) do
+  @doc """
+  The dashboard's variables, with values inherited from its folder chain
+  (`resolved_folder_variables`, when loaded) replacing their defaults and adding
+  plain string variables for folder names the dashboard does not define.
+  """
+  def list(%{variables: _variables} = dashboard) do
+    dashboard
+    |> own_variables()
+    |> overlay_folder_values(folder_values(dashboard))
+  end
+
+  def list(_dashboard), do: []
+
+  defp own_variables(%{variables: variables}) when is_map(variables) do
     variables
     |> Enum.map(fn {name, config} -> variable(name, config) end)
     |> Enum.reject(&is_nil/1)
     |> Enum.sort_by(& &1.name)
   end
 
-  def list(%{variables: variables}) when is_list(variables) do
+  defp own_variables(%{variables: variables}) when is_list(variables) do
     variables
     |> Enum.map(fn
       %{"name" => name} = config -> variable(name, config)
@@ -21,7 +34,42 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
     |> Enum.reject(&is_nil/1)
   end
 
-  def list(_dashboard), do: []
+  defp own_variables(_dashboard), do: []
+
+  defp folder_values(%{resolved_folder_variables: values}) when is_map(values) and not is_struct(values), do: values
+  defp folder_values(_dashboard), do: %{}
+
+  defp overlay_folder_values(variables, values) when values == %{}, do: variables
+
+  defp overlay_folder_values(variables, values) do
+    defined = MapSet.new(variables, & &1.name)
+
+    overlaid =
+      Enum.map(variables, fn variable ->
+        case Map.fetch(values, variable.name) do
+          {:ok, value} -> folder_default(variable, value)
+          :error -> variable
+        end
+      end)
+
+    inherited =
+      values
+      |> Enum.reject(fn {name, _value} -> MapSet.member?(defined, name) end)
+      |> Enum.sort()
+      |> Enum.map(fn {name, value} -> variable(name, %{"default" => value}) end)
+      |> Enum.reject(&is_nil/1)
+
+    overlaid ++ inherited
+  end
+
+  # A folder value is the dashboard's default at that folder; when the dashboard
+  # restricts its options, the folder's value joins them so it stays selectable.
+  defp folder_default(%{options: []} = variable, value), do: %{variable | default: value}
+
+  defp folder_default(variable, value) do
+    options = if value in variable.options, do: variable.options, else: variable.options ++ [value]
+    %{variable | default: value, options: options}
+  end
 
   def values(variables, current_values) when is_list(variables) do
     current_values = current_values || %{}

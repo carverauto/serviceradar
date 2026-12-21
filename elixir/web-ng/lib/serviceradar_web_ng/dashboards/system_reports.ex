@@ -225,16 +225,19 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
   interrupted creation), or `:kept` (a dashboard with that slug already exists
   and was left exactly as found). `provenance` holds the resource's source
   attributes and is written only when the dashboard is created, so re-importing
-  never rewrites where an existing dashboard came from either.
+  never rewrites where an existing dashboard came from either. `overrides`
+  replaces creation attributes the definition format does not carry (the
+  catalog import files dashboards into folders as `:shared`); like provenance,
+  it never touches an existing dashboard.
 
   The existing-slug lookup runs as the system actor. A dashboard the importing
   operator cannot see still owns its slug, and must be kept rather than raced by
   a create that the unique index would refuse. Writes use `ash_opts`, so the
   resource policies decide whether the importer may create at all.
   """
-  @spec ensure_definition(map(), map(), keyword()) ::
+  @spec ensure_definition(map(), map(), keyword(), map()) ::
           {:ok, AuthoredDashboard.t(), :created | :completed | :kept} | {:error, term()}
-  def ensure_definition(spec, provenance, ash_opts) do
+  def ensure_definition(spec, provenance, ash_opts, overrides \\ %{}) do
     case existing_dashboard(spec.slug) do
       {:ok, dashboard} ->
         case definition_action(dashboard) do
@@ -243,7 +246,7 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
         end
 
       {:error, :not_found} ->
-        case create_dashboard(ash_opts, spec, provenance, 0) do
+        case create_dashboard(ash_opts, spec, provenance, overrides, 0) do
           {:ok, dashboard} -> {:ok, dashboard, :created}
           {:error, :slug_taken} -> keep_concurrent_winner(spec.slug)
           {:error, reason} -> {:error, reason}
@@ -270,7 +273,7 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
     end
   end
 
-  defp create_dashboard(_ash_opts, _spec, _provenance, attempts) when attempts >= 8 do
+  defp create_dashboard(_ash_opts, _spec, _provenance, _overrides, attempts) when attempts >= 8 do
     {:error, :dashboard_ref_generation_failed}
   end
 
@@ -282,9 +285,10 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
   # a concurrent seeder could look the slug up between the dashboard insert and the
   # first panel insert, see an empty dashboard, take it for an interrupted creation,
   # and add a second set of panels.
-  defp create_dashboard(ash_opts, spec, provenance, attempts) do
+  defp create_dashboard(ash_opts, spec, provenance, overrides, attempts) do
     attrs =
-      Map.merge(provenance, %{
+      provenance
+      |> Map.merge(%{
         dashboard_ref: Enum.random(1_000_000..9_999_999),
         title: spec.title,
         description: spec.description,
@@ -295,6 +299,7 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
         metadata: spec.metadata,
         variables: spec.variables
       })
+      |> Map.merge(overrides)
 
     fn ->
       with {:ok, dashboard} <-
@@ -316,9 +321,14 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
         reason = error_class(reason)
 
         cond do
-          unique_violation?(reason, :slug) -> {:error, :slug_taken}
-          unique_violation?(reason, :dashboard_ref) -> create_dashboard(ash_opts, spec, provenance, attempts + 1)
-          true -> {:error, reason}
+          unique_violation?(reason, :slug) ->
+            {:error, :slug_taken}
+
+          unique_violation?(reason, :dashboard_ref) ->
+            create_dashboard(ash_opts, spec, provenance, overrides, attempts + 1)
+
+          true ->
+            {:error, reason}
         end
     end
   end

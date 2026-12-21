@@ -1,48 +1,79 @@
 defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
-  @moduledoc false
+  @moduledoc """
+  The dashboard hub: the dashboard catalog one folder at a time
+  (`?folder=<id>`, root when absent), or search results across the whole
+  catalog (`?search=` or a top-bar `?q=`), paged with `?page=`.
+
+  Nothing is read in the disconnected mount; each request loads one level or
+  one search page asynchronously (`Items.load/2`).
+  """
   use ServiceRadarWebNGWeb, :live_view
 
-  alias ServiceRadar.Dashboards.AuthoredDashboard
-  alias ServiceRadar.Dashboards.DashboardInstance
-  alias ServiceRadar.Identity.Homepage
+  import ServiceRadarWebNGWeb.DashboardHubLive.Components
+
   alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.Catalog.Folders
   alias ServiceRadarWebNG.RBAC
-  alias ServiceRadarWebNGWeb.SRQL.Builder, as: SRQLBuilder
+  alias ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel
+  alias ServiceRadarWebNGWeb.DashboardHubLive.Items
+  alias ServiceRadarWebNGWeb.DashboardHubLive.MoveDialog
+  alias ServiceRadarWebNGWeb.DashboardHubLive.Srql
 
   @current_path "/dashboards"
-  @system_default_slug "service-availability-noc"
-  @default_query "in:dashboards limit:100"
 
   @impl true
   def mount(_params, _session, socket) do
-    socket =
-      socket
-      |> assign(:page_title, "Dashboards")
-      |> assign(:current_path, @current_path)
-      |> assign(:loading?, connected?(socket))
-      |> assign(:items, [])
-      |> assign(:preferences, %{})
-      |> assign(:default_item, nil)
-      |> assign(:system_default_missing?, false)
-      |> assign(:system_default_slug, @system_default_slug)
-      |> assign(:can_import_reports?, can_import_reports?(socket.assigns.current_scope))
-      |> assign(:srql, dashboard_srql(@default_query, @current_path))
+    scope = socket.assigns.current_scope
 
-    {:ok, socket}
+    {:ok,
+     socket
+     |> assign(:page_title, "Dashboards")
+     |> assign(:current_path, @current_path)
+     |> assign(:loading?, connected?(socket))
+     |> assign(:request, %{folder_id: nil, search: "", page: 0})
+     |> assign(:view, nil)
+     |> assign(:moving, nil)
+     |> assign(:system_default_slug, Items.system_default_slug())
+     |> assign(:can_import_reports?, can_import_reports?(scope))
+     |> assign(:can_create?, RBAC.can?(scope, "analytics.dashboards.create"))
+     |> assign(:can_share?, RBAC.can?(scope, "analytics.dashboards.share"))
+     |> Srql.assign_srql(Srql.default_query())}
   end
 
   @impl true
-  def handle_async(:load_dashboards, {:ok, result}, socket) do
-    {:noreply,
-     socket
-     |> assign(:items, result.items)
-     |> assign(:preferences, result.preferences)
-     |> assign(:default_item, result.default_item)
-     |> assign(:system_default_missing?, result.system_default_missing?)
-     |> assign(:loading?, false)}
+  def handle_params(params, _uri, socket) do
+    query = Srql.normalize(params["q"])
+    search = String.trim(params["search"] || Items.search_text(query))
+
+    request = %{
+      folder_id: blank_to_nil(params["folder"]),
+      search: search,
+      page: parse_page(params["page"])
+    }
+
+    socket =
+      socket
+      |> assign(:request, request)
+      |> assign(:moving, nil)
+      |> Srql.assign_srql(query)
+
+    {:noreply, if(connected?(socket), do: load(socket), else: socket)}
   end
 
-  def handle_async(:load_dashboards, {:exit, reason}, socket) do
+  @impl true
+  def handle_async(:load, {:ok, {:ok, view}}, socket) do
+    {:noreply, socket |> assign(:view, view) |> assign(:loading?, false)}
+  end
+
+  def handle_async(:load, {:ok, {:error, :not_found}}, socket) do
+    {:noreply,
+     socket
+     |> assign(:loading?, false)
+     |> put_flash(:error, "Folder not found")
+     |> push_patch(to: ~p"/dashboards")}
+  end
+
+  def handle_async(:load, {:exit, reason}, socket) do
     {:noreply,
      socket
      |> assign(:loading?, false)
@@ -50,17 +81,24 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
   end
 
   @impl true
-  def handle_event("toggle_favorite", %{"type" => type, "id" => id, "favorite" => favorite}, socket) do
-    scope = socket.assigns.current_scope
-    favorite? = favorite != "true"
+  def handle_info({:catalog_changed, message, nil}, socket) do
+    {:noreply, socket |> assign(:moving, nil) |> put_flash(:info, message) |> load()}
+  end
 
+  def handle_info({:catalog_changed, message, to}, socket) do
+    {:noreply, socket |> put_flash(:info, message) |> push_patch(to: to)}
+  end
+
+  def handle_info(:close_move, socket), do: {:noreply, assign(socket, :moving, nil)}
+
+  @impl true
+  def handle_event("toggle_favorite", %{"type" => type, "id" => id, "favorite" => favorite}, socket) do
     with {:ok, target_type} <- target_type(type),
          {:ok, _preference} <-
-           Dashboards.set_dashboard_favorite(scope, target_type, id, favorite?) do
-      {:noreply, reload(socket)}
+           Dashboards.set_dashboard_favorite(socket.assigns.current_scope, target_type, id, favorite != "true") do
+      {:noreply, load(socket)}
     else
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Favorite update failed: #{format_error(reason)}")}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, "Favorite update failed: #{format_error(reason)}")}
     end
   end
 
@@ -73,108 +111,38 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
        socket
        |> assign(:current_scope, %{scope | user: user})
        |> put_flash(:info, "Default dashboard set. You'll land on it after signing in.")
-       |> reload()}
+       |> load()}
     else
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Default update failed: #{format_error(reason)}")}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, "Default update failed: #{format_error(reason)}")}
     end
   end
 
-  def handle_event("srql_change", %{"q" => query}, socket) do
-    {:noreply, update_srql(socket, %{draft: query})}
+  def handle_event("search", %{"search" => text}, socket) do
+    params = if String.trim(text) == "", do: %{}, else: %{search: String.trim(text)}
+    {:noreply, push_patch(socket, to: ~p"/dashboards?#{params}")}
   end
 
-  def handle_event("srql_submit", params, socket) do
-    query =
-      params
-      |> Map.get("q", socket.assigns.srql[:draft] || @default_query)
-      |> normalize_dashboard_query()
-
-    {:noreply, push_patch(socket, to: ~p"/dashboards?#{%{q: query}}")}
+  def handle_event("open_move", %{"type" => type, "id" => id, "title" => title}, socket)
+      when type in ["folder", "authored", "package"] do
+    {:noreply, assign(socket, :moving, %{type: type, id: id, title: title})}
   end
 
-  def handle_event("srql_reset", _params, socket) do
-    {:noreply, push_patch(socket, to: ~p"/dashboards?#{%{q: @default_query}}")}
-  end
-
-  def handle_event("srql_builder_toggle", _params, socket) do
-    srql = socket.assigns.srql
-    {:noreply, assign(socket, :srql, Map.put(srql, :builder_open, !srql[:builder_open]))}
-  end
-
-  def handle_event("srql_builder_change", %{"builder" => params}, socket) do
-    builder = SRQLBuilder.update(socket.assigns.srql[:builder], params)
-    query = SRQLBuilder.build(builder)
-
-    {:noreply,
-     assign(
-       socket,
-       :srql,
-       Map.merge(socket.assigns.srql, %{builder: builder, draft: query, query: query})
-     )}
-  end
-
-  def handle_event("srql_builder_add_filter", _params, socket) do
-    srql = socket.assigns.srql
-    builder = srql[:builder] || SRQLBuilder.default_state("dashboards", 100)
-    filters = Map.get(builder, "filters", []) || []
-    next = %{"field" => "title", "op" => "contains", "value" => ""}
-    builder = Map.put(builder, "filters", filters ++ [next])
-    query = SRQLBuilder.build(builder)
-
-    {:noreply, assign(socket, :srql, Map.merge(srql, %{builder: builder, draft: query, query: query}))}
-  end
-
-  def handle_event("srql_builder_remove_filter", %{"idx" => idx}, socket) do
-    srql = socket.assigns.srql
-    builder = srql[:builder] || SRQLBuilder.default_state("dashboards", 100)
-    index = parse_int(idx, -1)
-
-    filters =
-      builder
-      |> Map.get("filters", [])
-      |> Enum.with_index()
-      |> Enum.reject(fn {_filter, i} -> i == index end)
-      |> Enum.map(fn {filter, _i} -> filter end)
-
-    builder = Map.put(builder, "filters", filters)
-    query = SRQLBuilder.build(builder)
-
-    {:noreply, assign(socket, :srql, Map.merge(srql, %{builder: builder, draft: query, query: query}))}
-  end
-
-  def handle_event("srql_builder_apply", _params, socket) do
-    query = SRQLBuilder.build(socket.assigns.srql[:builder] || %{})
-
-    {:noreply, assign(socket, :srql, Map.merge(socket.assigns.srql, %{query: query, draft: query}))}
-  end
-
-  def handle_event("srql_builder_run", _params, socket) do
-    query = SRQLBuilder.build(socket.assigns.srql[:builder] || %{})
-    {:noreply, push_patch(socket, to: ~p"/dashboards?#{%{q: query}}")}
-  end
-
-  @impl true
-  def handle_params(params, _uri, socket) do
-    query = params |> Map.get("q", @default_query) |> normalize_dashboard_query()
-
-    socket =
-      socket
-      |> assign(:current_path, @current_path)
-      |> assign(:srql, dashboard_srql(query, @current_path))
-
-    if connected?(socket) do
-      scope = socket.assigns.current_scope
-
-      {:noreply,
-       socket
-       |> assign(:loading?, true)
-       |> start_async(:load_dashboards, fn ->
-         load_dashboards(scope, query)
-       end)}
-    else
-      {:noreply, socket}
+  def handle_event("reorder_folder", %{"id" => id, "direction" => direction}, socket) when direction in ["up", "down"] do
+    case Folders.reorder(socket.assigns.current_scope, id, String.to_existing_atom(direction)) do
+      :ok -> {:noreply, load(socket)}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, "Reorder failed: #{format_error(reason)}")}
     end
+  end
+
+  def handle_event("srql_" <> _ = event, params, socket), do: Srql.handle_event(event, params, socket)
+
+  defp load(socket) do
+    scope = socket.assigns.current_scope
+    request = socket.assigns.request
+
+    socket
+    |> assign(:loading?, true)
+    |> start_async(:load, fn -> Items.load(scope, request) end)
   end
 
   @impl true
@@ -196,11 +164,16 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
               Dashboard &amp; Report Library
             </h1>
             <p class="mt-2 max-w-3xl text-sm text-sr-muted">
-              Find your dashboards, shared dashboards, dashboard packages, scheduled reports, and favorites in one place.
+              Browse the dashboard catalog by folder, or search every dashboard, package and folder you can see.
             </p>
           </div>
           <div class="flex flex-wrap gap-2">
-            <.ui_button :if={@default_item} navigate={@default_item.href} size="sm" variant="primary">
+            <.ui_button
+              :if={@view && @view[:default_item]}
+              navigate={@view.default_item.href}
+              size="sm"
+              variant="primary"
+            >
               <.icon name="hero-play" class="size-4" /> Open default
             </.ui_button>
             <.ui_button navigate={~p"/analytics"} size="sm" variant="ghost">
@@ -217,331 +190,144 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
           </div>
         </section>
 
-        <section
-          :if={!@loading? and @default_item}
-          class="rounded-sr-surface border border-sr-brand/25 bg-sr-subtle p-4"
-        >
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p class="text-xs font-semibold uppercase tracking-[0.14em] text-sr-brand">
-                Default Dashboard
-              </p>
-              <h2 class="mt-1 text-lg font-semibold text-sr-ink">{@default_item.title}</h2>
-              <p class="mt-1 text-sm text-sr-muted">{@default_item.description}</p>
-            </div>
-            <.ui_button navigate={@default_item.href} size="sm" variant="primary">
-              <.icon name="hero-arrow-top-right-on-square" class="size-4" /> Open
-            </.ui_button>
-          </div>
-        </section>
-
-        <section
-          :if={!@loading? and @system_default_missing?}
-          class="rounded-sr-surface border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-200"
-        >
-          The bundled service availability dashboard package is not enabled at /dashboards/{@system_default_slug}.
-        </section>
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center">
+          <.search_form value={@request.search} />
+        </div>
 
         <div
-          :if={@loading?}
+          :if={@loading? and is_nil(@view)}
           class="rounded-sr-surface border border-sr-line bg-sr-surface p-6 text-sm text-sr-muted"
         >
           Loading dashboards...
         </div>
 
-        <div
-          :if={!@loading? and @items == []}
-          class="rounded-sr-surface border border-sr-line bg-sr-surface p-6 text-sm text-sr-muted"
-        >
-          No dashboards are available yet.
-        </div>
+        <.level_view
+          :if={@view && @view.mode == :level}
+          view={@view}
+          request={@request}
+          moving={@moving}
+          current_scope={@current_scope}
+          can_create?={@can_create?}
+          can_share?={@can_share?}
+          system_default_slug={@system_default_slug}
+        />
 
-        <section :if={!@loading? and favorite_items(@items) != []} class="space-y-3">
-          <h2 class="text-sm font-semibold uppercase tracking-normal text-sr-muted">
-            Favorites
-          </h2>
-          <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <.dashboard_card :for={item <- favorite_items(@items)} item={item} />
-          </div>
-        </section>
-
-        <section :if={!@loading? and report_items(@items) != []} class="space-y-3">
-          <h2 class="text-sm font-semibold uppercase tracking-normal text-sr-muted">
-            Reports
-          </h2>
-          <p class="text-sm text-sr-muted">
-            SRQL reports shipped with ServiceRadar or imported. Open one and use Email Reports to send it on a schedule.
-          </p>
-          <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <.dashboard_card :for={item <- report_items(@items)} item={item} />
-          </div>
-        </section>
-
-        <section :if={!@loading? and @items != []} class="space-y-3">
-          <h2 class="text-sm font-semibold uppercase tracking-normal text-sr-muted">
-            All Dashboards
-          </h2>
-          <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <.dashboard_card :for={item <- @items} item={item} />
-          </div>
-        </section>
+        <.search_view :if={@view && @view.mode == :search} view={@view} request={@request} />
       </div>
     </Layouts.app>
     """
   end
 
-  attr(:item, :map, required: true)
-
-  defp dashboard_card(assigns) do
+  defp level_view(assigns) do
     ~H"""
-    <article class="rounded-sr-surface border border-sr-line bg-sr-surface p-4 shadow-sr-surface">
-      <div class="flex items-start justify-between gap-3">
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
-            <.link
-              navigate={@item.href}
-              class="truncate font-semibold text-sr-ink outline-none hover:text-sr-brand focus-visible:ring-2 focus-visible:ring-sr-focus"
-            >
-              {@item.title}
-            </.link>
-            <.ui_badge size="sm" variant="ghost">{@item.kind_label}</.ui_badge>
-            <.ui_badge :if={@item.default?} size="sm" variant="info">Default</.ui_badge>
-          </div>
-          <p class="mt-2 line-clamp-2 text-sm text-sr-muted">{@item.description}</p>
-          <p class="mt-2 font-mono text-xs text-sr-muted/80">{@item.href}</p>
-        </div>
-        <div class="flex shrink-0 gap-1">
-          <.ui_icon_button
-            type="button"
-            size="sm"
-            variant="ghost"
-            title={if @item.favorite?, do: "Remove favorite", else: "Favorite"}
-            aria-label={if @item.favorite?, do: "Remove favorite", else: "Favorite"}
-            phx-click="toggle_favorite"
-            phx-value-type={@item.type}
-            phx-value-id={@item.id}
-            phx-value-favorite={to_string(@item.favorite?)}
-          >
-            <.icon name={if @item.favorite?, do: "hero-star-solid", else: "hero-star"} class="size-4" />
-          </.ui_icon_button>
-          <.ui_icon_button
-            type="button"
-            size="sm"
-            variant="ghost"
-            title="Set as default"
-            aria-label="Set as default"
-            phx-click="set_default"
-            phx-value-type={@item.type}
-            phx-value-id={@item.id}
-          >
-            <.icon name="hero-bookmark" class="size-4" />
-          </.ui_icon_button>
-        </div>
-      </div>
-    </article>
+    <.breadcrumbs crumbs={@view.breadcrumbs} />
+
+    <.live_component
+      :if={@can_create? or @view.folder}
+      module={FolderPanel}
+      id={"folder-panel-#{(@view.folder && @view.folder.id) || "root"}"}
+      folder={@view.folder}
+      scope={@current_scope}
+      can_create?={@can_create?}
+      can_share?={@can_share?}
+    />
+
+    <.live_component
+      :if={@moving}
+      module={MoveDialog}
+      id="catalog-move"
+      item={@moving}
+      scope={@current_scope}
+    />
+
+    <section
+      :if={@view[:default_item]}
+      class="rounded-sr-surface border border-sr-brand/25 bg-sr-subtle p-4"
+    >
+      <p class="text-xs font-semibold uppercase tracking-[0.14em] text-sr-brand">Default Dashboard</p>
+      <h2 class="mt-1 text-lg font-semibold text-sr-ink">{@view.default_item.title}</h2>
+      <p class="mt-1 text-sm text-sr-muted">{@view.default_item.description}</p>
+    </section>
+
+    <section
+      :if={@view.system_default_missing?}
+      class="rounded-sr-surface border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-200"
+    >
+      The bundled service availability dashboard package is not enabled at /dashboards/{@system_default_slug}.
+    </section>
+
+    <.card_section id="catalog-favorites" title="Favorites" items={@view.favorites} />
+    <.folder_list
+      :if={@view.folders != []}
+      folders={@view.folders}
+      reorder?={@can_create?}
+      can_move?={@can_create?}
+    />
+
+    <.card_section
+      id="catalog-templates"
+      title="Folder templates"
+      note="Defined in a folder above; they open here with this folder's variables."
+      items={@view.templates}
+    />
+    <.card_section
+      id="catalog-reports"
+      title="Reports"
+      items={Enum.filter(@view.authored, & &1.report?)}
+      can_move?={@can_create?}
+    />
+    <.card_section
+      id="catalog-dashboards"
+      title="Dashboards"
+      items={Enum.reject(@view.authored, & &1.report?)}
+      can_move?={@can_create?}
+    />
+    <.card_section
+      id="catalog-packages"
+      title="Dashboard packages"
+      items={@view.packages}
+      can_move?={@can_create?}
+    />
+
+    <div
+      :if={
+        @view.folders == [] and @view.authored == [] and @view.packages == [] and
+          @view.templates == []
+      }
+      class="rounded-sr-surface border border-sr-line bg-sr-surface p-6 text-sm text-sr-muted"
+    >
+      {if @view.folder, do: "This folder is empty.", else: "No dashboards are available yet."}
+    </div>
+
+    <.pager page={@request.page} more?={@view.more?} params={page_params(@request)} />
     """
   end
 
-  defp load_dashboards(scope, query) do
-    preferences =
-      scope
-      |> Dashboards.list_dashboard_preferences()
-      |> Map.new(fn preference ->
-        {{preference.target_type, preference.target_id}, preference}
-      end)
-
-    default_target = default_target(scope)
-
-    authored =
-      scope
-      |> Dashboards.list_authored_dashboards(%{status: [:draft, :active], limit: 200})
-      |> Enum.map(&authored_item(&1, preferences, default_target))
-
-    packages =
-      [scope: scope]
-      |> Dashboards.enabled_package_instances()
-      |> Enum.map(&package_item(&1, preferences, default_target))
-
-    system_default_available? =
-      Enum.any?(packages, &(&1.type == "package" and &1.id == @system_default_slug))
-
-    items =
-      (authored ++ packages)
-      |> filter_items(query)
-      |> Enum.sort_by(&sort_key/1)
-
-    system_default = Enum.find(items, &(&1.type == "package" and &1.id == @system_default_slug))
-
-    %{
-      items: items,
-      preferences: preferences,
-      default_item: Enum.find(items, & &1.default?) || system_default,
-      system_default_missing?: not system_default_available?
-    }
+  defp search_view(assigns) do
+    ~H"""
+    <p class="text-sm text-sr-muted">
+      Results for <span class="font-semibold text-sr-ink">{@request.search}</span>
+      <.link patch={~p"/dashboards"} class="ml-2 text-sr-brand">Clear</.link>
+    </p>
+    <.folder_list :if={@view.folders != []} folders={@view.folders} />
+    <.card_section id="catalog-search-dashboards" title="Dashboards" items={@view.authored} />
+    <.card_section id="catalog-search-packages" title="Dashboard packages" items={@view.packages} />
+    <div
+      :if={@view.folders == [] and @view.authored == [] and @view.packages == []}
+      class="rounded-sr-surface border border-sr-line bg-sr-surface p-6 text-sm text-sr-muted"
+    >
+      Nothing matches.
+    </div>
+    <.pager page={@request.page} more?={@view.more?} params={page_params(@request)} />
+    """
   end
 
-  # The user's own homepage, when it is a dashboard, is "the default" here
-  # (add-configurable-default-homepage, D6).
-  defp default_target(%{user: user}) do
-    case Homepage.stored(Map.get(user || %{}, :homepage)) do
-      %{"kind" => "dashboard", "target_type" => "authored", "target_id" => id} -> {:authored, id}
-      %{"kind" => "dashboard", "target_type" => "package", "target_id" => slug} -> {:package, slug}
-      _other -> nil
-    end
-  end
-
-  defp default_target(_scope), do: nil
-
-  defp authored_item(%AuthoredDashboard{} = dashboard, preferences, default_target) do
-    preference = Map.get(preferences, {:authored, dashboard.id})
-
-    %{
-      type: "authored",
-      id: dashboard.id,
-      title: dashboard.title,
-      description: dashboard.description || "SRQL dashboard",
-      href: ~p"/dashboard/#{Dashboards.authored_dashboard_route_ref(dashboard)}",
-      slug: dashboard.slug,
-      status: to_string(dashboard.status),
-      search_text:
-        Enum.join(
-          [dashboard.title, dashboard.description, dashboard.slug, dashboard.status, "authored"],
-          " "
-        ),
-      kind_label: if(system_report?(dashboard), do: "Report", else: "Authored"),
-      report?: system_report?(dashboard),
-      favorite?: favorite?(preference),
-      default?: default_target == {:authored, to_string(dashboard.id)},
-      updated_at: dashboard.updated_at
-    }
-  end
-
-  defp package_item(%DashboardInstance{} = instance, preferences, default_target) do
-    package = instance.dashboard_package
-    preference = Map.get(preferences, {:package, instance.route_slug})
-
-    %{
-      type: "package",
-      id: instance.route_slug,
-      title: instance.name || package_name(package) || instance.route_slug,
-      description: package_description(package),
-      href: ~p"/dashboards/#{instance.route_slug}",
-      slug: instance.route_slug,
-      status: if(instance.enabled, do: "active", else: "disabled"),
-      search_text:
-        Enum.join(
-          [
-            instance.name,
-            instance.route_slug,
-            package_name(package),
-            package_description(package),
-            if(instance.enabled, do: "active", else: "disabled"),
-            "package"
-          ],
-          " "
-        ),
-      kind_label: "Package",
-      report?: false,
-      favorite?: favorite?(preference),
-      default?: default_target == {:package, instance.route_slug} or instance.is_default,
-      updated_at: instance.updated_at
-    }
-  end
-
-  defp package_name(%{name: name}) when is_binary(name) and name != "", do: name
-  defp package_name(_package), do: nil
-
-  defp package_description(%{description: description}) when is_binary(description) and description != "" do
-    description
-  end
-
-  defp package_description(_package), do: "Signed dashboard package"
-
-  defp favorite_items(items), do: Enum.filter(items, & &1.favorite?)
-
-  defp report_items(items), do: Enum.filter(items, & &1.report?)
+  defp page_params(%{search: search}) when search != "", do: %{search: search}
+  defp page_params(%{folder_id: nil}), do: %{}
+  defp page_params(%{folder_id: folder_id}), do: %{folder: folder_id}
 
   defp can_import_reports?(scope) do
     RBAC.can?(scope, "analytics.dashboards.create") and RBAC.can?(scope, "analytics.dashboards.edit")
-  end
-
-  # A dashboard carrying import provenance came in through the report importer,
-  # whether or not its definition declared itself a system report.
-  defp system_report?(%{source_type: source_type}) when not is_nil(source_type), do: true
-  defp system_report?(%{metadata: %{"system_report" => true}}), do: true
-  defp system_report?(%{metadata: %{system_report: true}}), do: true
-  defp system_report?(_dashboard), do: false
-
-  defp favorite?(%{favorite: true}), do: true
-  defp favorite?(_preference), do: false
-
-  defp sort_key(item), do: {not item.default?, not item.favorite?, item.title}
-
-  defp filter_items(items, query) do
-    filters = dashboard_query_filters(query)
-    Enum.filter(items, &dashboard_item_matches?(&1, filters))
-  end
-
-  defp dashboard_query_filters(query) when is_binary(query) do
-    query
-    |> String.split(~r/\s+/, trim: true)
-    |> Enum.reject(&dashboard_control_token?/1)
-    |> Enum.flat_map(&dashboard_query_filter/1)
-  end
-
-  defp dashboard_query_filters(_query), do: []
-
-  defp dashboard_control_token?(token) do
-    Enum.any?(
-      ~w(in: limit: sort: time: stats: rollup_stats: group_by:),
-      &String.starts_with?(token, &1)
-    )
-  end
-
-  defp dashboard_query_filter("title:" <> value), do: clean_filter(:title, value)
-  defp dashboard_query_filter("description:" <> value), do: clean_filter(:description, value)
-  defp dashboard_query_filter("slug:" <> value), do: clean_filter(:slug, value)
-  defp dashboard_query_filter("type:" <> value), do: clean_filter(:type, value)
-  defp dashboard_query_filter("status:" <> value), do: clean_filter(:status, value)
-  defp dashboard_query_filter(value), do: clean_filter(:text, value)
-
-  defp clean_filter(field, value) do
-    case clean_value(value) do
-      "" -> []
-      cleaned -> [{field, cleaned}]
-    end
-  end
-
-  defp clean_value(value) do
-    value
-    |> to_string()
-    |> String.trim()
-    |> String.trim("\"")
-    |> String.trim("'")
-    |> String.trim("%")
-    |> String.downcase()
-  end
-
-  defp dashboard_item_matches?(_item, []), do: true
-
-  defp dashboard_item_matches?(item, filters) do
-    Enum.all?(filters, fn
-      {:title, value} -> dashboard_filter_match?(item.title, value)
-      {:description, value} -> dashboard_filter_match?(item.description, value)
-      {:slug, value} -> dashboard_filter_match?(item.slug, value)
-      {:type, value} -> dashboard_filter_match?(item.type, value)
-      {:status, value} -> dashboard_filter_match?(Map.get(item, :status), value)
-      {:text, value} -> dashboard_filter_match?(item.search_text, value)
-    end)
-  end
-
-  defp dashboard_filter_match?(nil, _value), do: false
-
-  defp dashboard_filter_match?(haystack, value) do
-    haystack
-    |> to_string()
-    |> String.downcase()
-    |> String.contains?(value)
   end
 
   defp target_type("authored"), do: {:ok, :authored}
@@ -550,70 +336,24 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
 
   defp format_error(:invalid_dashboard_type), do: "Unknown dashboard type"
   defp format_error(%Ash.Error.Forbidden{}), do: "Not authorized"
-  defp format_error(_reason), do: "Unable to update dashboard preference"
+  defp format_error(%{__exception__: true} = error), do: Exception.message(error)
+  defp format_error(_reason), do: "Unable to update"
 
-  defp reload(socket) do
-    scope = socket.assigns.current_scope
-    query = socket.assigns.srql[:query] || @default_query
-
-    socket
-    |> assign(:loading?, true)
-    |> start_async(:load_dashboards, fn ->
-      load_dashboards(scope, query)
-    end)
-  end
-
-  defp dashboard_srql(query, path) do
-    query = normalize_dashboard_query(query)
-    {supported?, sync?, builder} = dashboard_builder(query)
-
-    %{
-      enabled: true,
-      placement: :topbar,
-      entity: "dashboards",
-      page_path: path,
-      query: query,
-      draft: query,
-      error: nil,
-      loading: false,
-      builder_available: true,
-      builder_open: false,
-      builder_supported: supported?,
-      builder_sync: sync?,
-      builder: builder
-    }
-  end
-
-  defp dashboard_builder(query) do
-    case SRQLBuilder.parse(query) do
-      {:ok, builder} -> {true, true, builder}
-      {:error, _reason} -> {false, false, SRQLBuilder.default_state("dashboards", 100)}
+  defp blank_to_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
     end
   end
 
-  defp normalize_dashboard_query(query) when is_binary(query) do
-    query = String.trim(query)
+  defp blank_to_nil(_value), do: nil
 
-    cond do
-      query == "" -> @default_query
-      String.contains?(query, "in:dashboards") -> query
-      true -> "in:dashboards #{query} limit:100"
+  defp parse_page(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {page, ""} when page >= 0 -> page
+      _ -> 0
     end
   end
 
-  defp normalize_dashboard_query(_query), do: @default_query
-
-  defp update_srql(socket, attrs) do
-    assign(socket, :srql, Map.merge(socket.assigns.srql, attrs))
-  end
-
-  defp parse_int(value, default) when is_binary(value) do
-    case Integer.parse(String.trim(value)) do
-      {int, ""} -> int
-      _ -> default
-    end
-  end
-
-  defp parse_int(value, _default) when is_integer(value), do: value
-  defp parse_int(_value, default), do: default
+  defp parse_page(_value), do: 0
 end

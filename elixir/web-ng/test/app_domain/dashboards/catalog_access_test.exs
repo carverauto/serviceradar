@@ -1,0 +1,157 @@
+defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
+  @moduledoc """
+  Folder grants are inherited down the dashboard catalog for shared
+  dashboards only, and revoking one ends access on the next request
+  (dashboard-catalog spec, "Folder access is inherited").
+  """
+  use ServiceRadarWebNG.DataCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.UserGroup
+  alias ServiceRadar.Identity.UserGroupMembership
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.Catalog
+  alias ServiceRadarWebNG.Dashboards.Catalog.Folders
+  alias ServiceRadarWebNG.Dashboards.PackageFixtures
+
+  @moduletag :web_ng_shared_fixture_db
+
+  setup do
+    owner = operator_user_fixture()
+    member = viewer_user_fixture()
+    outsider = viewer_user_fixture()
+    owner_scope = scope(owner)
+    tag = System.unique_integer([:positive])
+
+    {:ok, west} = Folders.create(owner_scope, nil, %{"name" => "Region West #{tag}"})
+    {:ok, east} = Folders.create(owner_scope, nil, %{"name" => "Region East #{tag}"})
+    {:ok, site} = Folders.create(owner_scope, west.id, %{"name" => "Site 01"})
+
+    group = group_with_member!(member)
+    {:ok, grant} = Folders.grant(owner_scope, west.id, :group, group.id, :view)
+
+    %{
+      owner: owner,
+      owner_scope: owner_scope,
+      member: member,
+      member_scope: scope(member),
+      outsider_scope: scope(outsider),
+      west: west,
+      east: east,
+      site: site,
+      grant: grant,
+      tag: tag
+    }
+  end
+
+  test "a grant on a regional folder reaches every folder and shared dashboard under it", ctx do
+    shared = authored_in!(ctx.owner_scope, ctx.site, "Gate wall #{ctx.tag}", :shared)
+    east_dashboard = authored_in!(ctx.owner_scope, ctx.east, "East wall #{ctx.tag}", :shared)
+
+    {:ok, root} = Catalog.level(ctx.member_scope, nil)
+    root_ids = Enum.map(root.folders, & &1.id)
+    assert ctx.west.id in root_ids
+    refute ctx.east.id in root_ids
+
+    {:ok, west} = Catalog.level(ctx.member_scope, ctx.west.id)
+    assert Enum.map(west.folders, & &1.id) == [ctx.site.id]
+
+    {:ok, site} = Catalog.level(ctx.member_scope, ctx.site.id)
+    assert Enum.map(site.authored.entries, & &1.id) == [shared.id]
+    assert Enum.map(site.breadcrumbs, & &1.id) == [ctx.west.id, ctx.site.id]
+
+    assert {:ok, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
+    assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, east_dashboard.id)
+    assert {:error, :not_found} = Catalog.level(ctx.member_scope, ctx.east.id)
+    assert {:error, :not_found} = Catalog.level(ctx.outsider_scope, ctx.site.id)
+  end
+
+  test "private dashboards in a granted folder stay with their owner everywhere", ctx do
+    private = authored_in!(ctx.owner_scope, ctx.site, "Private wall #{ctx.tag}", :private)
+
+    {_package, instance} =
+      PackageFixtures.instance_fixture(
+        name: "Private package #{ctx.tag}",
+        visibility: :private,
+        owner_id: ctx.owner.id,
+        folder_id: ctx.site.id
+      )
+
+    {:ok, site} = Catalog.level(ctx.member_scope, ctx.site.id)
+    assert site.authored.entries == []
+    assert site.packages.entries == []
+
+    search = Catalog.search(ctx.member_scope, "#{ctx.tag}")
+    refute private.id in Enum.map(search.authored.entries, & &1.id)
+    refute instance.id in Enum.map(search.packages.entries, & &1.id)
+
+    assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, private.id)
+
+    assert {:error, :not_found} =
+             Dashboards.get_enabled_instance_by_slug(instance.route_slug, scope: ctx.member_scope)
+
+    {:ok, owner_site} = Catalog.level(ctx.owner_scope, ctx.site.id)
+    assert Enum.map(owner_site.packages.entries, & &1.id) == [instance.id]
+  end
+
+  test "a view grant does not let the member edit; an edit grant does", ctx do
+    shared = authored_in!(ctx.owner_scope, ctx.site, "Edit wall #{ctx.tag}", :shared)
+    {:ok, dashboard} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
+
+    assert {:error, _} = Dashboards.update_authored_dashboard(ctx.member_scope, dashboard, %{title: "Renamed"})
+
+    {:ok, _} = Folders.grant(ctx.owner_scope, ctx.west.id, :user, ctx.member.id, :edit)
+
+    assert {:ok, %{title: "Renamed"}} =
+             Dashboards.update_authored_dashboard(ctx.member_scope, dashboard, %{title: "Renamed"})
+  end
+
+  test "a private folder stops inheritance below it", ctx do
+    {:ok, hidden} = Folders.create(ctx.owner_scope, ctx.west.id, %{"name" => "Hidden", "visibility" => "private"})
+    {:ok, below} = Folders.create(ctx.owner_scope, hidden.id, %{"name" => "Below"})
+    shared = authored_in!(ctx.owner_scope, below, "Below wall #{ctx.tag}", :shared)
+
+    assert {:error, :not_found} = Catalog.level(ctx.member_scope, hidden.id)
+    assert {:error, :not_found} = Catalog.level(ctx.member_scope, below.id)
+    assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
+  end
+
+  test "revoking the folder grant ends access on the next request", ctx do
+    shared = authored_in!(ctx.owner_scope, ctx.site, "Revoked wall #{ctx.tag}", :shared)
+    assert {:ok, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
+
+    :ok = Folders.revoke(ctx.owner_scope, ctx.grant.id)
+
+    {:ok, root} = Catalog.level(ctx.member_scope, nil)
+    refute ctx.west.id in Enum.map(root.folders, & &1.id)
+    assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
+  end
+
+  defp authored_in!(scope, folder, title, visibility) do
+    {:ok, dashboard} =
+      Dashboards.create_authored_dashboard(scope, %{title: title, visibility: visibility, status: :active})
+
+    {:ok, moved} = Folders.move(scope, :authored, dashboard.id, folder.id)
+    moved
+  end
+
+  defp group_with_member!(user) do
+    {:ok, group} =
+      UserGroup
+      |> Ash.Changeset.for_create(:create, %{name: "catalog-#{System.unique_integer([:positive])}"})
+      |> Ash.create(actor: system_actor())
+
+    {:ok, _membership} =
+      UserGroupMembership
+      |> Ash.Changeset.for_create(:create_manual, %{group_id: group.id, user_id: user.id},
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create(actor: system_actor())
+
+    group
+  end
+
+  defp scope(user), do: Scope.for_user(user, permissions: RBAC.permissions_for_user(user))
+end

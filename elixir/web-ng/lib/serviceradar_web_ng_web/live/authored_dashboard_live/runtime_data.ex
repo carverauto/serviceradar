@@ -3,15 +3,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
 
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.AccessControls
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
 
   @preview_limit 250
   @aggregate_render_limit 10_000
 
-  def load_dashboard(scope, dashboard_id, current_variable_values, access_assigns) do
+  def load_dashboard(scope, dashboard_id, current_variable_values, access_assigns, folder_id \\ nil) do
     with {:ok, %AuthoredDashboard{} = dashboard} <-
            Dashboards.get_authored_dashboard(scope, dashboard_id, load: [:panels, :report_schedules]) do
+      {dashboard, folder_context} = Catalog.with_folder_variables(scope, dashboard, folder_id)
       panels = panels(dashboard)
       variables = DashboardVariables.list(dashboard)
       variable_values = DashboardVariables.values(variables, current_variable_values)
@@ -20,7 +22,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
       access = AccessControls.load(scope, dashboard, access_assigns)
       clone_targets = clone_targets(scope, dashboard)
 
-      {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets}
+      {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets, folder_context}
     end
   end
 

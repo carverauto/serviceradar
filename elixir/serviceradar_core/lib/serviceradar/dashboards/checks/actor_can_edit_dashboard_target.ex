@@ -10,6 +10,7 @@ defmodule ServiceRadar.Dashboards.Checks.ActorCanEditDashboardTarget do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Dashboards.AuthoredDashboard
+  alias ServiceRadar.Dashboards.Checks.FolderGrant
   alias ServiceRadar.Dashboards.Checks.SubjectGrant
 
   @impl true
@@ -44,9 +45,15 @@ defmodule ServiceRadar.Dashboards.Checks.ActorCanEditDashboardTarget do
 
   defp can_edit?(actor_id, dashboard) do
     (dashboard.owner_id && to_string(dashboard.owner_id) == actor_id) ||
-      (dashboard.visibility != :private and
-         Enum.any?(dashboard.access_grants || [], fn grant ->
-           grant.access in [:edit, "edit"] and SubjectGrant.matches_actor?(grant, actor_id)
-         end))
+      Enum.any?(dashboard.access_grants || [], fn grant ->
+        grant.access in [:edit, "edit"] and SubjectGrant.matches_actor?(grant, actor_id)
+      end) ||
+      folder_edit?(actor_id, dashboard)
   end
+
+  defp folder_edit?(actor_id, %{visibility: :shared, folder_id: folder_id})
+       when not is_nil(folder_id),
+       do: FolderGrant.granted?(actor_id, folder_id, :edit)
+
+  defp folder_edit?(_actor_id, _dashboard), do: false
 end
