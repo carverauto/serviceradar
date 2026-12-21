@@ -137,26 +137,12 @@ curl https://your-serviceradar-host/api/srql/catalog \
   -H "Authorization: Bearer $SERVICERADAR_API_TOKEN"
 ```
 
-A successful response has this shape:
-
-```json
-{
-  "version": "4c5459599ba5dac6e26738d1a06339f50be1937f7a647da5de457c63af95b452",
-  "control_tokens": ["by:", "group:", "in:", "limit:", "sort:", "time:", "where"],
-  "operators": [":", ":contains", ":equals", "!=", ">", ">=", "<", "<="],
-  "entities": {
-    "devices": {
-      "label": "Devices",
-      "fields": {
-        "boolean": ["is_active", "is_available"],
-        "numeric": ["risk_score"],
-        "text": ["hostname", "ip", "vendor_name"],
-        "time": ["last_seen_time"]
-      }
-    }
-  }
-}
-```
+To inspect the response with `jq`, pipe the command above to
+`jq '{version, control_tokens, operators, logs: .entities.logs}'`.
+Check the entity metadata for options such as
+[resource context](./srql-language-reference.md#resource-context).
+The global `control_tokens` list alone cannot tell you which options the
+caller can use on a given source.
 
 `version` is the raw catalog digest. The `ETag` header wraps the same digest in
 quotes for HTTP validation; send the quoted header value back in

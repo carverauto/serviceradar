@@ -144,6 +144,12 @@ defmodule ServiceRadarWebNG.Mcp.Docs do
     end)
   end
 
+  defp context_help(%{"resource_context" => %{"token" => token, "max_limit" => limit}}) do
+    "Use `#{token}` on JSON rows to attach resource_context (up to #{limit} rows per page)."
+  end
+
+  defp context_help(_), do: ""
+
   defp format_entity(id, meta) do
     fields = Map.get(meta, "fields") || %{}
     filter = Map.get(fields, "filter") || []
@@ -170,6 +176,7 @@ defmodule ServiceRadarWebNG.Mcp.Docs do
     Enums:
     #{enum_lines}
 
+    #{context_help(meta)}
     Call `get_srql_catalog` with `entity=#{id}` for the full field map.
     """
   end
