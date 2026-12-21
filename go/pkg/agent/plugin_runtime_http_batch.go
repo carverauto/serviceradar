@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tetratelabs/wazero/api"
 )
@@ -32,8 +33,8 @@ const (
 )
 
 type httpBatchRequestPayload struct {
-	Requests       []httpRequestPayload `json:"requests"`
-	MaxConcurrency int                  `json:"max_concurrency,omitempty"`
+	Requests       []json.RawMessage `json:"requests"`
+	MaxConcurrency int               `json:"max_concurrency,omitempty"`
 }
 
 type httpBatchItemResponse struct {
@@ -46,6 +47,11 @@ type httpBatchItemResponse struct {
 type httpBatchResponsePayload struct {
 	Results []httpBatchItemResponse `json:"results"`
 }
+
+const (
+	pluginHTTPBatchResponsePrefix = `{"results":[`
+	pluginHTTPBatchResponseSuffix = `]}`
+)
 
 func (e *pluginExecution) hostHTTPRequestBatch(
 	ctx context.Context,
@@ -73,7 +79,11 @@ func (e *pluginExecution) hostHTTPRequestBatch(
 	}
 
 	concurrency := clampPluginHTTPBatchConcurrency(batchReq.MaxConcurrency, len(batchReq.Requests))
-	results := make([]httpBatchItemResponse, len(batchReq.Requests))
+	encoded := make([][]byte, len(batchReq.Requests))
+
+	budget := int64(respLen) - int64(len(pluginHTTPBatchResponsePrefix)+len(pluginHTTPBatchResponseSuffix)) + 1
+	var used atomic.Int64
+	var abortCode atomic.Int32
 
 	jobs := make(chan int, len(batchReq.Requests))
 	for i := range batchReq.Requests {
@@ -87,38 +97,39 @@ func (e *pluginExecution) hostHTTPRequestBatch(
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				itemReq := batchReq.Requests[idx]
-				// status_body is a single-request raw-buffer wire format; batch
-				// items always serialize structured httpResponsePayload entries.
-				if strings.EqualFold(strings.TrimSpace(itemReq.ResponseMode), "status_body") {
-					itemReq.ResponseMode = ""
-				}
-
-				respPayload, rawBody, errCode := e.executePluginHTTPRequest(ctx, itemReq)
-				clear(rawBody)
-				if errCode != 0 {
-					results[idx] = httpBatchItemResponse{
-						OK:        false,
-						ErrorCode: errCode,
-						Error:     pluginHTTPErrorString(errCode),
-					}
+				if abortCode.Load() != 0 {
 					continue
 				}
-				respCopy := respPayload
-				results[idx] = httpBatchItemResponse{
-					OK:       true,
-					Response: &respCopy,
+				itemBytes, err := json.Marshal(e.executePluginHTTPBatchItem(ctx, batchReq.Requests[idx]))
+				if err != nil {
+					abortCode.CompareAndSwap(0, pluginErrInternal)
+					continue
 				}
+				if used.Add(int64(len(itemBytes))+1) > budget {
+					abortCode.CompareAndSwap(0, pluginErrTooLarge)
+					continue
+				}
+				encoded[idx] = itemBytes
 			}
 		}()
 	}
 	wg.Wait()
 
-	responseBytes, err := json.Marshal(httpBatchResponsePayload{Results: results})
-	if err != nil {
-		return pluginErrInternal
+	if code := abortCode.Load(); code != 0 {
+		return code
 	}
-	if len(responseBytes) > int(respLen) || len(responseBytes) > pluginMaxPayloadBytes {
+
+	responseBytes := make([]byte, 0, int(used.Load())+len(pluginHTTPBatchResponsePrefix)+len(pluginHTTPBatchResponseSuffix))
+	responseBytes = append(responseBytes, pluginHTTPBatchResponsePrefix...)
+	for i, itemBytes := range encoded {
+		if i > 0 {
+			responseBytes = append(responseBytes, ',')
+		}
+		responseBytes = append(responseBytes, itemBytes...)
+	}
+	responseBytes = append(responseBytes, pluginHTTPBatchResponseSuffix...)
+
+	if len(responseBytes) > int(respLen) {
 		return pluginErrTooLarge
 	}
 	if !writeMemory(mod, respPtr, responseBytes) {
@@ -126,6 +137,29 @@ func (e *pluginExecution) hostHTTPRequestBatch(
 	}
 
 	return int32(len(responseBytes))
+}
+
+func (e *pluginExecution) executePluginHTTPBatchItem(ctx context.Context, rawReq json.RawMessage) httpBatchItemResponse {
+	var itemReq httpRequestPayload
+	if err := json.Unmarshal(rawReq, &itemReq); err != nil {
+		return pluginHTTPBatchItemFailure(pluginErrInvalid)
+	}
+	// status_body is a single-request raw-buffer wire format; batch items
+	// always serialize structured httpResponsePayload entries.
+	if strings.EqualFold(strings.TrimSpace(itemReq.ResponseMode), "status_body") {
+		itemReq.ResponseMode = ""
+	}
+
+	respPayload, rawBody, errCode := e.executePluginHTTPRequest(ctx, itemReq)
+	clear(rawBody)
+	if errCode != 0 {
+		return pluginHTTPBatchItemFailure(errCode)
+	}
+	return httpBatchItemResponse{OK: true, Response: &respPayload}
+}
+
+func pluginHTTPBatchItemFailure(code int32) httpBatchItemResponse {
+	return httpBatchItemResponse{ErrorCode: code, Error: pluginHTTPErrorString(code)}
 }
 
 func clampPluginHTTPBatchConcurrency(requested, itemCount int) int {
@@ -153,12 +187,8 @@ func pluginHTTPErrorString(code int32) string {
 		return "denied"
 	case pluginErrTooLarge:
 		return "too_large"
-	case pluginErrNotFound:
-		return "not_found"
 	case pluginErrTimeout:
 		return "timeout"
-	case pluginErrBadHandle:
-		return "bad_handle"
 	default:
 		return "internal_error"
 	}

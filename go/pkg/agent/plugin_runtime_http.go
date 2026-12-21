@@ -290,33 +290,22 @@ func (e *pluginExecution) hostHTTPRequest(ctx context.Context, mod api.Module, r
 		return errCode
 	}
 
-	if strings.EqualFold(strings.TrimSpace(payload.ResponseMode), "status_body") {
-		responsePayload, rawBody, execErr := e.executePluginHTTPRequest(ctx, payload)
-		if execErr != 0 {
-			return execErr
-		}
-		defer clear(rawBody)
-
-		responseBytes := []byte(strconv.Itoa(responsePayload.Status) + "\n")
-		responseBytes = append(responseBytes, rawBody...)
-		if len(responseBytes) > int(respLen) {
-			return pluginErrTooLarge
-		}
-		if !writeMemory(mod, respPtr, responseBytes) {
-			return pluginErrInvalid
-		}
-		return int32(len(responseBytes))
-	}
-
 	responsePayload, rawBody, execErr := e.executePluginHTTPRequest(ctx, payload)
 	if execErr != 0 {
 		return execErr
 	}
-	clear(rawBody)
+	defer clear(rawBody)
 
-	responseBytes, err := json.Marshal(responsePayload)
-	if err != nil {
-		return pluginErrInternal
+	var responseBytes []byte
+	if strings.EqualFold(strings.TrimSpace(payload.ResponseMode), "status_body") {
+		responseBytes = []byte(strconv.Itoa(responsePayload.Status) + "\n")
+		responseBytes = append(responseBytes, rawBody...)
+	} else {
+		var err error
+		responseBytes, err = json.Marshal(responsePayload)
+		if err != nil {
+			return pluginErrInternal
+		}
 	}
 	if len(responseBytes) > int(respLen) {
 		return pluginErrTooLarge
