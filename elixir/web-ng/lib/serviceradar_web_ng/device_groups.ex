@@ -166,25 +166,27 @@ defmodule ServiceRadarWebNG.DeviceGroups do
 
   @doc """
   Splits a CSV `device_groups` cell into group paths. Several groups are
-  separated by `;` or `|`; a path uses `/` between levels.
+  separated by `;` or `|`; a path uses `/` between levels. Blank entries name no
+  group. A path with an empty level (`Region//Gate`, `Region/`) is kept as
+  written, so it matches no group and is reported rather than resolved to
+  another one.
   """
   @spec parse_paths(String.t() | nil) :: [String.t()]
   def parse_paths(nil), do: []
 
   def parse_paths(cell) when is_binary(cell) do
     cell
-    |> String.split(~r/[;|]/, trim: true)
-    |> Enum.map(&normalize_path/1)
+    |> String.split(~r/[;|]/)
+    |> Enum.map(&String.trim/1)
     |> Enum.reject(&(&1 == ""))
+    |> Enum.map(&normalize_path/1)
     |> Enum.uniq()
   end
 
   defp normalize_path(path) do
     path
-    |> String.split("/", trim: true)
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.join(@path_separator)
+    |> String.split("/")
+    |> Enum.map_join(@path_separator, &String.trim/1)
   end
 
   @spec create(term(), map()) :: {:ok, DeviceGroup.t()} | {:error, term()}

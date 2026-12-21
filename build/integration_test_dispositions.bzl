@@ -340,6 +340,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/inventory/device_cleanup_settings_action_test.exs": 1,
     "test/serviceradar/inventory/device_cleanup_worker_purge_test.exs": 1,
     "test/serviceradar/inventory/device_group_grant_policy_db_test.exs": 1,
+    "test/serviceradar/inventory/device_group_move_db_test.exs": 1,
     "test/serviceradar/inventory/device_identifier_cache_invalidation_test.exs": 1,
     "test/serviceradar/inventory/device_identifier_gc_worker_test.exs": 1,
     "test/serviceradar/inventory/device_lifecycle_test.exs": 1,

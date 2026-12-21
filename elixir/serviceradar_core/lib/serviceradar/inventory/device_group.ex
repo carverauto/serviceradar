@@ -41,9 +41,9 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
     extensions: [AshJsonApi.Resource]
 
   alias ServiceRadar.Identity.Changes.InvalidateRbacCache
+  alias ServiceRadar.Inventory.Changes.SerializeDeviceGroupMove
   alias ServiceRadar.Inventory.DeviceGroupMembership
   alias ServiceRadar.Inventory.Validations.DeviceGroupDeletable
-  alias ServiceRadar.Inventory.Validations.DeviceGroupParent
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @devices_view_check {ActorHasPermission, permission: "devices.view"}
@@ -107,8 +107,9 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
 
     update :update do
       description "Rename, retype or move a group (parent_id)"
+      require_atomic? false
       accept @group_fields
-      validate DeviceGroupParent
+      change SerializeDeviceGroupMove
       change InvalidateRbacCache
     end
 
