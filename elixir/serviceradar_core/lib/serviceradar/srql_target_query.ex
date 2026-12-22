@@ -23,7 +23,7 @@ defmodule ServiceRadar.SRQLTargetQuery do
       do nothing without one.)
 
   `sort:` is allowed: it does not change which records match, and a paged
-  reader adds its own unique key to the order. `time:` is a filter and is
+  reader appends its own unique tie-break after it. `time:` is a filter and is
   allowed.
 
   A query stored before this rule keeps working: readers still read it whole,
@@ -75,8 +75,15 @@ defmodule ServiceRadar.SRQLTargetQuery do
     end
   end
 
-  # The parser takes the last `in:` token, so a query that names its entity
-  # first can still target another one.
+  @doc """
+  Checks that `query` selects `entity` once parsed. The parser takes the last
+  `in:` token, so a query that names its entity first can still select another.
+  """
+  @spec check_selects(String.t(), atom() | String.t()) :: :ok | {:error, String.t()}
+  def check_selects(query, entity) when is_binary(query) do
+    with {:ok, ast} <- parse(query), do: check_parsed_entity(ast, entity)
+  end
+
   defp check_parsed_entity(_ast, nil), do: :ok
 
   defp check_parsed_entity(%{"entity" => actual}, entity) do

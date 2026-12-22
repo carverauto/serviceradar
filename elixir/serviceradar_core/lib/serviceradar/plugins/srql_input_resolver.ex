@@ -10,7 +10,8 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   `reduce_pages/4` folds them a page at a time, for a caller that needs only a
   count or a bounded sample and should not hold the whole selection.
 
-  Plugin inputs may select agents, devices and interfaces. Camera selections
+  Plugin inputs may select agents, devices and interfaces, and
+  `check_plugin_input/2` decides whether a definition does. Camera selections
   are for camera recording rules only: the caller passes `camera_selection:
   true`, and each row is then the camera document.
   """
@@ -18,6 +19,7 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   alias ServiceRadar.Observability.SRQLRunner
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.ValueUtils
+  alias ServiceRadar.SRQLTargetQuery
 
   @supported_entities MapSet.new(["agents", "devices", "interfaces"])
 
@@ -81,19 +83,19 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   Rows on an offset page must come back in a unique order, or rows with equal
   sort values can move between pages and be skipped. SRQL already ends
   interface orders (history and `latest:true`) on a unique key. Device and
-  agent queries are ordered by `sort:uid:asc`, placed directly after the
-  entity so that no filter text that follows, such as an unclosed quote or
-  bracket, can absorb it. An operator-supplied sort follows it and so only
-  breaks ties that cannot occur. With no operator sort, uid is the only order,
-  and SRQL pages it by key: each page is an index range scan after the
-  previous page's last uid, and the cursor window does not apply. With one,
-  the query keeps offset cursors and the full-page-without-cursor check above
-  still fails it past the window. These walks do not use the device default
-  order (availability rank, then the first address parsed as `inet`, then
-  uid), which is not served by an index.
+  agent queries append `sort:uid:asc` after any operator-supplied sort. With
+  no operator sort, that is the only order, and SRQL pages it by key: each
+  page is an index range scan after the previous page's last uid, and the
+  cursor window does not apply. An operator-supplied sort stays first, so
+  that query keeps offset cursors and the full-page-without-cursor check
+  above still fails it past the window. These walks do not use the device
+  default order (availability rank, then the first address parsed as `inet`,
+  then uid), which is not served by an index.
 
-  Camera queries are ordered by `sort:id:asc` the same way. A camera added or
-  renamed between two pages cannot push another one out of the selection.
+  Camera queries are ordered by `sort:id:asc` alone, placed directly after the
+  entity so that no filter text that follows, such as an unclosed quote or
+  bracket, can absorb it. A camera added or renamed between two pages cannot
+  push another one out of the selection.
   """
   @spec reduce_pages(input_definition(), acc, ([map()], acc -> {:cont | :halt, acc}), keyword()) ::
           {:ok, acc} | {:error, [String.t()]}
@@ -106,8 +108,36 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
 
   defp descriptor(input_def, opts) do
     with {:ok, descriptor} <- normalize_input_def(input_def),
-         :ok <- validate_entity(descriptor.entity, opts) do
+         :ok <- check_descriptor(descriptor, opts) do
       {:ok, descriptor}
+    end
+  end
+
+  defp check_descriptor(%{entity: "cameras", query: query}, opts) do
+    if Keyword.get(opts, :camera_selection, false) do
+      wrap_error(SRQLTargetQuery.check_selects(query, "cameras"))
+    else
+      {:error, ["unsupported input entity: cameras"]}
+    end
+  end
+
+  defp check_descriptor(%{entity: entity, query: query}, _opts),
+    do: wrap_error(check_plugin_input(entity, query))
+
+  defp wrap_error(:ok), do: :ok
+  defp wrap_error({:error, message}), do: {:error, [message]}
+
+  @doc """
+  Whether a plugin input definition may be read: its `entity` is one plugin
+  inputs may select, and its `query`, as the resolver runs it, selects that
+  entity. Plugin target policies are checked with it when saved.
+  """
+  @spec check_plugin_input(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def check_plugin_input(entity, query) when is_binary(entity) and is_binary(query) do
+    if MapSet.member?(@supported_entities, entity) do
+      query |> normalize_query(entity) |> SRQLTargetQuery.check_selects(entity)
+    else
+      {:error, "unsupported input entity: #{entity}"}
     end
   end
 
@@ -125,14 +155,12 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   end
 
   defp paged_query(%{entity: entity, query: query}) when entity in ["agents", "devices"],
-    do: order_by_key(query, "uid")
+    do: query <> " sort:uid:asc"
 
-  defp paged_query(%{entity: "cameras", query: query}), do: order_by_key(query, "id")
+  defp paged_query(%{entity: "cameras", query: query}),
+    do: String.replace(query, ~r/^\S+/, "\\0 sort:id:asc", global: false)
 
   defp paged_query(%{query: query}), do: query
-
-  defp order_by_key(query, key),
-    do: String.replace(query, ~r/^\S+/, "\\0 sort:#{key}:asc", global: false)
 
   defp reduce_page(runner, query, query_opts, cursor, acc, fun) do
     page_opts = if cursor, do: Keyword.put(query_opts, :cursor, cursor), else: query_opts
@@ -241,15 +269,6 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
 
   defp maybe_put_fields(descriptor, []), do: descriptor
   defp maybe_put_fields(descriptor, fields), do: Map.put(descriptor, :fields, fields)
-
-  defp validate_entity(entity, opts) do
-    if MapSet.member?(@supported_entities, entity) or
-         (entity == "cameras" and Keyword.get(opts, :camera_selection, false)) do
-      :ok
-    else
-      {:error, ["unsupported input entity: #{entity}"]}
-    end
-  end
 
   defp normalize_query(query, entity) do
     trimmed = String.trim(query)

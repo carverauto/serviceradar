@@ -19,7 +19,8 @@ defmodule ServiceRadar.Validations.TargetQuery do
       * `{:map, keys}` -- the value is a map holding the query under the first
         of `keys` present;
       * `:input_definitions` -- the value is a list of plugin input
-        definitions, each holding a `query` for its own `entity`.
+        definitions, each holding a `query` for its own `entity`, checked
+        with `ServiceRadar.Plugins.SRQLInputResolver.check_plugin_input/2`.
 
   The queries are validated on create and when an update changes them. An
   update that leaves a query as stored, including one that changes other parts
@@ -30,6 +31,7 @@ defmodule ServiceRadar.Validations.TargetQuery do
   use Ash.Resource.Validation
 
   alias Ash.Changeset.OriginalDataNotAvailable
+  alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.Plugins.ValueUtils
   alias ServiceRadar.SRQLTargetQuery
   alias ServiceRadar.Validations.ProposedValue
@@ -127,12 +129,19 @@ defmodule ServiceRadar.Validations.TargetQuery do
         validator.validate(query)
 
       :error ->
-        SRQLTargetQuery.validate(query,
-          default_target: default_target,
-          entity: Keyword.get(opts, :entity)
-        )
+        with :ok <- check_plugin_input(query, default_target, Keyword.get(opts, :shape)) do
+          SRQLTargetQuery.validate(query,
+            default_target: default_target,
+            entity: Keyword.get(opts, :entity)
+          )
+        end
     end
   end
+
+  defp check_plugin_input(query, entity, :input_definitions),
+    do: SRQLInputResolver.check_plugin_input(to_string(entity), query)
+
+  defp check_plugin_input(_query, _entity, _shape), do: :ok
 
   defp query_error({query, default_target}, opts) do
     attribute = Keyword.fetch!(opts, :attribute)
