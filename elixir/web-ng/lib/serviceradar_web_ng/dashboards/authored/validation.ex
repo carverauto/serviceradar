@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
 
   defmacro __using__(_opts) do
     quote do
+      alias ServiceRadarWebNG.Dashboards.Authored.PanelConfig
+
       require Ash.Query
 
       defp validate_panel_attrs(scope, attrs), do: validate_panel_attrs(scope, attrs, attrs)
@@ -20,7 +22,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
              :ok <- validate_binding_shape(Map.get(changes, :data_binding) || %{}),
              :ok <- validate_map_attr(attrs, :display_config),
              :ok <- validate_map_attr(attrs, :layout),
-             :ok <- ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_layout(Map.get(changes, :layout)),
+             :ok <- PanelConfig.validate_layout(Map.get(changes, :layout)),
              {:ok, preview} <- preview_query(scope, srql_query),
              :ok <- validate_visual_compatibility(visual_type, preview.compatible_visuals),
              :ok <- validate_data_binding(visual_type, Map.get(attrs, :data_binding, %{}), preview.fields),
@@ -98,17 +100,13 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
         end)
       end
 
-      defp validate_binding_shape(binding),
-        do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_data_binding(binding)
+      defp validate_binding_shape(binding), do: PanelConfig.validate_data_binding(binding)
 
-      defp validate_display_config(config, fields),
-        do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_display_config(config, fields)
+      defp validate_display_config(config, fields), do: PanelConfig.validate_display_config(config, fields)
 
-      defp validate_visual_config(config, fields),
-        do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_visual_config(config, fields)
+      defp validate_visual_config(config, fields), do: PanelConfig.validate_visual_config(config, fields)
 
-      defp validate_field_name(fields, field, reason),
-        do: ServiceRadarWebNG.Dashboards.Authored.PanelConfig.validate_field_name(fields, field, reason)
+      defp validate_field_name(fields, field, reason), do: PanelConfig.validate_field_name(fields, field, reason)
 
       defp validate_panel_refresh_interval(value) when is_integer(value) and value >= 0 and value <= 86_400 do
         :ok

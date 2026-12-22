@@ -369,7 +369,10 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
       >
         <.live_file_input upload={@uploads.catalog} class={ui_field_class(size: "sm")} />
         <.ui_button type="submit" size="sm" variant="primary">Import here</.ui_button>
-        <div :for={entry <- @uploads.catalog.entries} class="flex w-full flex-wrap items-center gap-3 text-xs">
+        <div
+          :for={entry <- @uploads.catalog.entries}
+          class="flex w-full flex-wrap items-center gap-3 text-xs"
+        >
           <span class="truncate text-sr-muted">{entry.client_name}</span>
           <button
             type="button"

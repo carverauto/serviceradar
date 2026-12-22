@@ -13,9 +13,9 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.Authored.Visuals
   alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
-  alias ServiceRadarWebNG.Dashboards.Authored.Visuals
   alias ServiceRadarWebNG.Dashboards.Catalog.Transfer
   alias ServiceRadarWebNG.Dashboards.SystemReports
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables

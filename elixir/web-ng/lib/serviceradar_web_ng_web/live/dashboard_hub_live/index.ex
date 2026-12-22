@@ -63,9 +63,8 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
   end
 
   @impl true
-  def handle_async(:load, {:ok, {request, _result}}, %{assigns: %{request: current}} = socket)
-      when request != current,
-      do: {:noreply, socket}
+  def handle_async(:load, {:ok, {request, _result}}, %{assigns: %{request: current}} = socket) when request != current,
+    do: {:noreply, socket}
 
   def handle_async(:load, {:ok, {_request, {:ok, view}}}, socket) do
     {:noreply, socket |> assign(:view, view) |> assign(:loading?, false)}
@@ -141,8 +140,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
     {:noreply, assign(socket, :moving, %{type: type, id: id, title: title})}
   end
 
-  def handle_event("reorder_folder", %{"id" => id, "direction" => direction}, socket)
-      when direction in ["up", "down"] do
+  def handle_event("reorder_folder", %{"id" => id, "direction" => direction}, socket) when direction in ["up", "down"] do
     case Folders.reorder(socket.assigns.current_scope, id, String.to_existing_atom(direction)) do
       :ok -> {:noreply, load(socket)}
       {:error, reason} -> {:noreply, put_flash(socket, :error, "Reorder failed: #{format_error(reason)}")}

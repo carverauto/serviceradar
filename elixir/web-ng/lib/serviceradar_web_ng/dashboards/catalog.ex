@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
 
   import Ash.Expr, only: [expr: 1, ref: 1]
 
+  alias Ash.Error.Forbidden
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadar.Dashboards.Checks.FolderGrant
   alias ServiceRadar.Dashboards.Checks.SubjectGrant
@@ -65,18 +66,20 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   def fetch_folder(_scope, nil), do: {:ok, nil}
 
   def fetch_folder(scope, folder_id) when is_binary(folder_id) do
-    with {:ok, uuid} <- Ecto.UUID.cast(folder_id) do
-      Folder
-      |> Ash.Query.for_read(:by_id, %{id: uuid})
-      |> Ash.read_one(scope: scope)
-      |> case do
-        {:ok, %Folder{} = folder} -> {:ok, folder}
-        {:ok, nil} -> {:error, :not_found}
-        {:error, %Ash.Error.Forbidden{}} -> {:error, :not_found}
-        {:error, reason} -> {:error, reason}
-      end
-    else
-      :error -> {:error, :not_found}
+    case Ecto.UUID.cast(folder_id) do
+      {:ok, uuid} ->
+        Folder
+        |> Ash.Query.for_read(:by_id, %{id: uuid})
+        |> Ash.read_one(scope: scope)
+        |> case do
+          {:ok, %Folder{} = folder} -> {:ok, folder}
+          {:ok, nil} -> {:error, :not_found}
+          {:error, %Forbidden{}} -> {:error, :not_found}
+          {:error, reason} -> {:error, reason}
+        end
+
+      :error ->
+        {:error, :not_found}
     end
   end
 
@@ -501,7 +504,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   defp read(query, scope) do
     case Ash.read(query, scope: scope) do
       {:ok, records} -> records
-      {:error, %Ash.Error.Forbidden{}} -> []
+      {:error, %Forbidden{}} -> []
       {:error, error} -> raise error
     end
   end
