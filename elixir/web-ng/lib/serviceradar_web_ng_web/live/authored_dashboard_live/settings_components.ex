@@ -24,7 +24,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         <div>
           <h3 class="text-sm font-semibold">Sharing</h3>
           <p class="text-xs text-sr-muted">
-            Visibility is {@dashboard.visibility}; explicit grants add users or reusable groups.
+            Visibility is {@dashboard.visibility}. Private suspends every grant. Grants made here apply while the
+            dashboard is Shared or Public; grants inherited from its folder apply only while it is Shared.
           </p>
         </div>
         <.ui_badge size="sm" variant="outline">{length(@access_grants)} grants</.ui_badge>
@@ -152,7 +153,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
       />
       <p class="text-xs text-sr-muted">
         Private is open only to the owner and administrators who can view all dashboards. Shared adds
-        the people and groups below. Public adds everyone with analytics access.
+        the people and groups below and those with access through its folder. Public adds everyone with
+        analytics access; edit grants made here still apply, folder grants do not.
       </p>
       <p
         :if={@selected == :private and not @shared? and not @grants_unknown?}

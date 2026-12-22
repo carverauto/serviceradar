@@ -21,12 +21,12 @@ stay near 500 lines; split a module before it grows past that.
 - [ ] 2.4 Tests: scoped viewer sees only granted cameras on every surface; fleet-wide viewers unchanged; revocation applies on the next request.
 
 ## 3. Dashboard catalog (phase 3)
-- [ ] 3.1 `Dashboards.Folder` and `Dashboards.FolderAccessGrant` resources and migration; `folder_id` on `AuthoredDashboard` and `DashboardInstance`.
-- [ ] 3.2 Effective access to shared dashboards = own grants plus ancestor folder grants (recursive CTE); private dashboards stay owner/bypass only in listings, templates, search and export; reuse the instance access model from `add-dashboard-package-access-control`.
-- [ ] 3.3 Folder variables inherited by descendants; template flag; template resolution at a folder; preview before save.
-- [ ] 3.4 Hub: one level per request, breadcrumbs, move/reorder, paged search with folder paths.
-- [ ] 3.5 Folder subtree export/import (create-only, idempotent).
-- [ ] 3.6 Tests: inheritance, private dashboards not exposed by folder grants, revocation, variable precedence, template rendering, idempotent import.
+- [x] 3.1 `Dashboards.Folder` and `Dashboards.FolderAccessGrant` resources and migration; `folder_id` on `AuthoredDashboard` and `DashboardInstance`.
+- [x] 3.2 Effective access to shared dashboards = own grants plus ancestor folder grants (recursive CTE); private dashboards stay owner/bypass only in listings, templates, search and export; reuse the instance access model from `add-dashboard-package-access-control`.
+- [x] 3.3 Folder variables inherited by descendants; template flag; template resolution at a folder; preview before save.
+- [x] 3.4 Hub: one level per request, breadcrumbs, move/reorder, paged search with folder paths.
+- [x] 3.5 Folder subtree export/import (create-only, idempotent).
+- [x] 3.6 Tests: inheritance, private dashboards not exposed by folder grants, revocation, variable precedence, template rendering, idempotent import.
 
 ## 4. Camera walls (phase 4)
 - [ ] 4.1 `camera_grid` panel type in `DashboardPanel` and the definition format (query must be `in:cameras`; page sizes; pins; tour; offline handling); definition validation.
