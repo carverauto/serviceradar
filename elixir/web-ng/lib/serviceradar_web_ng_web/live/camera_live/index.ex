@@ -833,8 +833,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   defp refresh_camera_tile(socket, relay_session_id) do
     case Enum.find(socket.assigns.camera_tiles, &(CameraMultiview.session_id(&1) == relay_session_id)) do
-      nil -> socket
-      tile -> show_refreshed_tile(socket, tile, CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile))
+      nil ->
+        socket
+
+      tile ->
+        refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
+        show_refreshed_tile(socket, tile, refreshed)
     end
   end
 
