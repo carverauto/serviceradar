@@ -7,16 +7,16 @@ helm:
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
     forcestring: true
   - name: core.migrations.expectedVersion
-    value: "20261221070000"
+    value: "20261221100000"
     forcestring: true
   - name: image.digests.core
-    value: sha256:3b6bf833d22c38aa4f9550a618eb09fe196bcd16e02c020848a5928ca9fceb53
+    value: sha256:c569ad43fc4a930fe76b04f64cf5de4f4a771a651e7818ca0943a477884ffbc3
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:6cc22456180d221fe052b2974fbcdf6e69100744e2cacb99156d3b9cfa9ecc4e
+    value: sha256:0bfb4c25aa92373b5762941af30ff0d02858c69aef14cc6b98b001d2c09cc757
     forcestring: true
   - name: image.digests.agent
-    value: sha256:279ac20bcea18700b68262791a3e136f20c8637ac1a5e85e80a0c95dbe15d0ad
+    value: sha256:8bda7b6abf5f24c300c02b43aca8b879546cc8755ba69cbd32f411882725e29d
     forcestring: true
   - name: core.extraEnv.EXPOSURE_RECOVERY_MODE
     value: isolated
