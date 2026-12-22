@@ -24,7 +24,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         <div>
           <h3 class="text-sm font-semibold">Sharing</h3>
           <p class="text-xs text-sr-muted">
-            Visibility is {@dashboard.visibility}; explicit grants add users or reusable groups.
+            Visibility is {@dashboard.visibility}. Grants to users and groups apply only while the dashboard is shared.
           </p>
         </div>
         <.ui_badge size="sm" variant="outline">{length(@access_grants)} grants</.ui_badge>

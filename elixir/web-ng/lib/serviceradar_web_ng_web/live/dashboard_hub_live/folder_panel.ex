@@ -295,7 +295,8 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.FolderPanel do
 
       <div :if={@tab == "access" && @folder} id="catalog-folder-access" class="mt-3 space-y-3">
         <p class="text-xs text-sr-muted">
-          Grants here reach shared dashboards in this folder and every folder below it. Private dashboards stay private.
+          Grants here reach shared dashboards in this folder and its subfolders.
+          Any private folder, including this one, stops these grants. Private dashboards stay private.
         </p>
         <div :for={grant <- @grants.entries} class="flex items-center justify-between gap-2 text-sm">
           <span>{AccessControls.grant_label(grant)}
