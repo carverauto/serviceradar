@@ -43,11 +43,6 @@ export const CAMERA_HANDLE_STATES = Object.freeze({
   CLOSED: "closed",
 })
 
-function nonNegativeInteger(value) {
-  const number = Number(value)
-  return value !== null && Number.isInteger(number) && number >= 0 ? number : null
-}
-
 // Options, also read from `harness.camera` in dashboard.config.mjs:
 //   cameras        size of the synthetic estate (default 60)
 //   budget         the viewer's live budget; null models a host without
@@ -66,9 +61,7 @@ export function createHarnessCameraApi({
   heldElsewhere = 0,
   now = () => new Date(),
 } = {}) {
-  const liveBudget = budget === null ? null : nonNegativeInteger(budget) ?? DEFAULT_LIVE_BUDGET
-  const held = nonNegativeInteger(heldElsewhere) ?? 0
-  const estate = harnessCameraEstate(nonNegativeInteger(cameras) ?? DEFAULT_HARNESS_CAMERA_COUNT, now())
+  const estate = harnessCameraEstate(cameras, now())
   const byId = new Map(estate.map((camera) => [camera.camera_source_id, camera]))
   const handles = new Set()
   const refused = new Set()
@@ -82,8 +75,8 @@ export function createHarnessCameraApi({
       return {reason: CAMERA_API_ERRORS.CAMERA_RETIRED, message: `camera ${cameraSourceId} is retired`}
     }
     if (camera?.lifecycle_state === "missing") return {message: `camera ${cameraSourceId} is missing`}
-    if (liveBudget !== null && handles.size + held >= liveBudget) {
-      return {reason: CAMERA_API_ERRORS.LIVE_BUDGET_EXHAUSTED, message: `live budget of ${liveBudget} sessions is in use`}
+    if (budget !== null && handles.size + heldElsewhere >= budget) {
+      return {reason: CAMERA_API_ERRORS.LIVE_BUDGET_EXHAUSTED, message: `live budget of ${budget} sessions is in use`}
     }
     return null
   }
@@ -97,7 +90,7 @@ export function createHarnessCameraApi({
     }
 
     const refusal = refusalFor(cameraSourceId)
-    if (!refusal && liveBudget === null && handles.size >= DEFAULT_MAX_CAMERA_SESSIONS) {
+    if (!refusal && budget === null && handles.size >= DEFAULT_MAX_CAMERA_SESSIONS) {
       throw cameraSetError(CAMERA_API_ERRORS.SESSION_LIMIT, `a dashboard may hold at most ${DEFAULT_MAX_CAMERA_SESSIONS} camera sessions`)
     }
 
@@ -109,8 +102,7 @@ export function createHarnessCameraApi({
 
     const stateOf = () => event?.state ?? null
     const emit = (next) => {
-      const relaySessionId = next.state === CAMERA_HANDLE_STATES.FAILED ? null : `harness-${cameraSourceId}`
-      const current = {relay_session_id: relaySessionId, ...next}
+      const current = {relay_session_id: refusal ? null : `harness-${cameraSourceId}`, ...next}
       event = current
       dispatchState(listeners, current, () => event)
     }
@@ -195,12 +187,12 @@ export function createHarnessCameraApi({
     findCamera: (id) => byId.get(id) || null,
     resolveSet,
     openLive: (camera) => open(camera),
-    liveRoom: () => (liveBudget === null ? DEFAULT_MAX_CAMERA_SESSIONS : liveBudget - held) - handles.size,
+    liveRoom: () => (budget === null ? DEFAULT_MAX_CAMERA_SESSIONS : budget - heldElsewhere) - handles.size,
     now,
   })
 
   const api = {
-    maxSessions: liveBudget ?? DEFAULT_MAX_CAMERA_SESSIONS,
+    maxSessions: budget ?? DEFAULT_MAX_CAMERA_SESSIONS,
     errors: CAMERA_API_ERRORS,
     states: CAMERA_HANDLE_STATES,
     allowed: () => true,
@@ -219,6 +211,6 @@ export function createHarnessCameraApi({
     },
   }
 
-  if (liveBudget !== null) api.budget = () => Promise.resolve({limit: liveBudget})
+  if (budget !== null) api.budget = () => Promise.resolve({limit: budget})
   return api
 }

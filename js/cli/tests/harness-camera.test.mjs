@@ -205,3 +205,22 @@ test("closeAll closes refused opens before their failure arrives, and no failure
   }
   assert.equal(camera.activeCount(), 0)
 })
+
+test("a refused open never reports a relay session, from requesting through close", async () => {
+  const camera = createHarnessCameraApi({budget: 1, heldElsewhere: 1, documentRef: fakeDocument()})
+  const refused = {
+    retired: openAndWatch(camera, {...request, camera_source_id: "harness-cam-017"}),
+    missing: openAndWatch(camera, {...request, camera_source_id: "harness-cam-011"}),
+    overBudget: openAndWatch(camera, {...request, camera_source_id: "cam-1"}),
+  }
+  const ids = Object.values(refused).map(({handle}) => handle.relaySessionId)
+  await settle()
+  for (const {handle} of Object.values(refused)) handle.close()
+
+  assert.deepEqual(ids, [null, null, null])
+  for (const [kind, {handle, states}] of Object.entries(refused)) {
+    assert.deepEqual(states.map((event) => event.state), ["requesting", "failed", "closed"], kind)
+    assert.ok(states.every((event) => event.relay_session_id === null), kind)
+    assert.equal(handle.relaySessionId, null, kind)
+  }
+})
