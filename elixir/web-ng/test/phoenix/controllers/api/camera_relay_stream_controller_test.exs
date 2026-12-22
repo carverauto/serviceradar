@@ -6,7 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayStreamControllerTest do
 
   @moduletag :web_ng_shared_fixture_db
 
-  test "returns forbidden for browser viewers without devices.view", %{conn: conn} do
+  test "returns forbidden for browser viewers without camera access", %{conn: conn} do
     conn =
       conn
       |> Plug.Conn.put_req_header("accept", "application/json")

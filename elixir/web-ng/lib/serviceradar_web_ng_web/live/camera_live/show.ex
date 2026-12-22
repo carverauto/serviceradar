@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraRelayComponents
@@ -25,6 +26,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
       |> assign(:srql, %{enabled: false, page_path: "/cameras/#{camera_source_id}"})
       |> assign(:camera_tile, nil)
       |> assign(:camera_relay_subscriptions, MapSet.new())
+      |> assign(:can_view_recordings?, CameraAccess.can_view_recordings?(socket.assigns.current_scope))
 
     socket =
       if connected?(socket) do
@@ -50,7 +52,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
             </div>
           </div>
           <.link
-            :if={can_view_recordings?(@current_scope)}
+            :if={@can_view_recordings?}
             navigate={~p"/cameras/#{@camera_source_id}/recordings"}
             class="sr-ops-button"
           >Recordings</.link>
@@ -75,7 +77,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
             retired={@camera_tile.retired}
             timezone={(@current_scope.user && @current_scope.user.timezone) || "Etc/UTC"}
             recordings_path={
-              if(can_view_recordings?(@current_scope),
+              if(@can_view_recordings?,
                 do: ~p"/cameras/#{@camera_source_id}/recordings?mode=timeline"
               )
             }
@@ -142,7 +144,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   # Opening the relay session runs in a task, as on the multiview, so the page
   # renders before the session is requested from the agent.
   defp open_camera_source(socket, camera_source_id) do
-    if RBAC.can?(socket.assigns.current_scope, "devices.cameras.view") do
+    if CameraAccess.can_view?(socket.assigns.current_scope) do
       scope = socket.assigns.current_scope
 
       socket
@@ -197,10 +199,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
       _ ->
         :ok
     end
-  end
-
-  defp can_view_recordings?(scope) do
-    RBAC.can?(scope, "devices.view") and RBAC.can?(scope, "devices.cameras.recordings.view")
   end
 
   defp can_view_recording_settings?(scope) do

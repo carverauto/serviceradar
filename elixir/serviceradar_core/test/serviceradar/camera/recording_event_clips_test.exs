@@ -491,8 +491,8 @@ defmodule ServiceRadar.Camera.RecordingEventClipsTest do
 
       params = %{from_us: @base_us, to_us: @base_us + 60_000_000}
 
+      # No user id, so there are no stored grants to look up.
       denied_actor = %{
-        id: Ecto.UUID.generate(),
         role: :viewer,
         permissions: MapSet.new(["devices.view"])
       }

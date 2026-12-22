@@ -6,8 +6,8 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceGroupsLive.Components do
 
   @permission_labels %{
     "devices.update" => "Edit devices",
-    "devices.cameras.view" => "View cameras (not yet enforced)",
-    "devices.cameras.recordings.view" => "View camera recordings (not yet enforced)"
+    "devices.cameras.view" => "View cameras",
+    "devices.cameras.recordings.view" => "View camera recordings"
   }
 
   attr(:groups, :any, required: true, doc: "stream of group rows, each with its picker label")

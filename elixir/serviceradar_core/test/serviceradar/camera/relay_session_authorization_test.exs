@@ -6,7 +6,7 @@ defmodule ServiceRadar.Camera.RelaySessionAuthorizationTest do
   test "inventory permission alone cannot start a camera pull" do
     assert {:error, :forbidden} =
              RelaySessionManager.request_open(Ecto.UUID.generate(), Ecto.UUID.generate(),
-               scope: %{user: %{id: Ecto.UUID.generate(), permissions: ["devices.view"]}}
+               scope: %{user: %{permissions: ["devices.view"]}}
              )
   end
 end

@@ -20,6 +20,8 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
     dashboards dashboard authored_dashboards authored_dashboard
   ))
 
+  # `in:cameras` needs the fleet-wide permission: the compiled query has no
+  # camera scope, so a caller holding only device group grants is refused.
   # Parser aliases from rust/srql/src/parser/entity.rs plus catalog ids.
   @provider_permissions ~w(observability.cases.view observability.recommendations.view)
   @permission_entities %{
@@ -28,6 +30,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
     "plugins.view" => ~w(plugin_fleet plugin_fleets),
     "declarative_checks.view" => ~w(declarative_check_results declarative_results declarative_verdicts),
     "settings.audit.view" => ~w(security_events),
+    "devices.cameras.view" => ~w(camera_sources camera_source cameras camera),
     "devices.view" => ~w(
       devices device device_inventory
       device_availability_history device_availability_transitions availability_history
@@ -36,7 +39,6 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       gateways gateway
       interfaces interface discovered_interfaces interface_settings
       public_endpoints public_endpoint k8s_public_endpoints k8s_endpoints vip_inventory
-      camera_sources camera_source cameras camera
       websites website web_properties web_property
       endpoint_inventory_scans endpoint_inventory_scan endpoint_inventory_status
       endpoint_inventory_statuses endpoint_inventory_freshness

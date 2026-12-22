@@ -22,6 +22,13 @@ defmodule ServiceRadar.Camera.Source do
   sources out and keeps missing ones. Retired sources are never deleted: the
   retained `(vendor, vendor_camera_id)` row is what keeps ingest from recreating
   a removed camera, and its recordings stay reachable until retention ends.
+
+  ## Access
+
+  Every read is limited to the cameras `ServiceRadar.Camera.Access` allows the
+  caller: `devices.cameras.view` for the inventory actions, and
+  `devices.cameras.recordings.view` for `:recorded`, which the recording surfaces
+  use. `:removed` accepts either.
   """
 
   use Ash.Resource,
@@ -30,9 +37,10 @@ defmodule ServiceRadar.Camera.Source do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.Camera.Changes.RecordLifecycleEvent
-  alias ServiceRadar.Policies.Checks.ActorHasPermission
+  alias ServiceRadar.Inventory.DeviceGroupMembership
 
-  @devices_view_check {ActorHasPermission, permission: "devices.view"}
+  @view_permission "devices.cameras.view"
+  @recordings_permission "devices.cameras.recordings.view"
 
   @retired_reasons ~w(device_deleted vendor_removed operator_removed)
 
@@ -79,6 +87,15 @@ defmodule ServiceRadar.Camera.Source do
       description "Retired camera sources, most recently retired first."
       filter expr(not is_nil(retired_at))
       prepare build(sort: [retired_at: :desc, id: :desc])
+      pagination offset?: true, keyset?: true, required?: false
+    end
+
+    read :recorded do
+      description """
+      Camera sources whose recordings the caller may view. Retired ones are
+      included: their recordings stay reachable until retention removes them.
+      """
+
       pagination offset?: true, keyset?: true, required?: false
     end
 
@@ -203,7 +220,19 @@ defmodule ServiceRadar.Camera.Source do
     import ServiceRadar.Policies
 
     system_bypass()
-    read_with_permission(@devices_view_check)
+
+    policy action([:read, :viewable, :by_id, :for_device]) do
+      authorize_if camera_access(@view_permission, [])
+    end
+
+    policy action(:recorded) do
+      authorize_if camera_access(@recordings_permission, [])
+    end
+
+    policy action(:removed) do
+      authorize_if camera_access(@view_permission, [])
+      authorize_if camera_access(@recordings_permission, [])
+    end
 
     policy action_type([:create, :update]) do
       authorize_if actor_attribute_equals(:role, :system)
@@ -319,6 +348,14 @@ defmodule ServiceRadar.Camera.Source do
       destination_attribute :uid
       define_attribute? false
       public? true
+    end
+
+    # Joined on device_uid directly: the unique (device_uid, device_group_id)
+    # index answers the access check for each camera, and a soft-deleted device
+    # keeps its memberships, so its cameras' recordings keep their scope.
+    has_many :device_group_memberships, DeviceGroupMembership do
+      source_attribute :device_uid
+      destination_attribute :device_uid
     end
   end
 

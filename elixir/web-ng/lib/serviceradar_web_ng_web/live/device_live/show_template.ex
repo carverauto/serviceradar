@@ -35,6 +35,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
     only: [northbound_action_history: 1, northbound_action_modal: 1]
 
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
@@ -267,10 +268,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
                     @last_camera_relay_session
                   )
                 }
-                can_view_recordings={
-                  RBAC.can?(@current_scope, "devices.view") &&
-                    RBAC.can?(@current_scope, "devices.cameras.recordings.view")
-                }
+                can_view_recordings={CameraAccess.can_view_recordings?(@current_scope)}
                 camera_sources={@camera_sources}
                 inventory_error={@camera_inventory_error}
                 active_session={@active_camera_relay_session}

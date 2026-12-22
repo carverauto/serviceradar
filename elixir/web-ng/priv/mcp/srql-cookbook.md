@@ -267,7 +267,7 @@ are `src_*` / `dst_*`. `port:22` is “SSH either direction”.
 
 ## Cameras
 
-Requires `devices.view`. Rows never include `source_url`, per-profile
+Requires fleet-wide `devices.cameras.view`. Rows never include `source_url`, per-profile
 `source_url_override`, or `metadata`. Field list:
 [SRQL reference](https://docs.serviceradar.cloud/docs/srql-language-reference#camera_sources).
 

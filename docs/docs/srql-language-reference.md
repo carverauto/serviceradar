@@ -533,7 +533,7 @@ fields; using a field that the entity does not support returns an
 | `public_endpoints` | — | Kubernetes public VIP / Gateway ownership inventory (current snapshot) |
 | `websites` | `website`, `web_properties`, `web_property` | L7 web property inventory (canonical origin, edge provider, TLS posture, RUM settings). Kept separate from `devices`. Requires `devices.view`. |
 | `rum` | `rum_beacons`, `rum_beacon` | Boomerang Real User Monitoring beacons. Read from StarRocks when it is enabled, otherwise from CNPG. Requires `observability.metrics.view`. |
-| `camera_sources` | `camera_source`, `cameras`, `camera` | Camera inventory with availability and viewable stream profiles. Requires `devices.view`. |
+| `camera_sources` | `camera_source`, `cameras`, `camera` | Camera inventory with availability and viewable stream profiles. Requires `devices.cameras.view`. |
 | `services` | `service` | Observed services and their availability |
 | `gateways` | `gateway` | Gateway/agent operational state |
 | `addon_statuses` | `addon_status` | Observed native add-on reports. Requires `devices.view`. |

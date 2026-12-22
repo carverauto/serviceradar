@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
@@ -50,7 +51,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:pending_layout_request, nil)
       |> assign(:initial_layout_opened?, false)
       |> assign(:relay_notice, nil)
-      |> assign(:can_view_recordings?, can_view_recordings?(scope))
+      |> assign(:can_view_recordings?, CameraAccess.can_view_recordings?(scope))
       |> assign(:can_remove_cameras?, CameraRemoval.can_manage?(scope))
       |> assign(:can_semantic_search?, CameraSemanticSearch.can_search?(scope))
       |> assign(:semantic_search_form, to_form(default_search_params(), as: :search))
@@ -817,7 +818,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     reset_existing? = Keyword.get(opts, :reset_existing?, false)
     request_key = {count, quality}
 
-    if RBAC.can?(socket.assigns.current_scope, "devices.cameras.view") do
+    if CameraAccess.can_view?(socket.assigns.current_scope) do
       existing = if reset_existing?, do: [], else: socket.assigns.camera_tiles
 
       socket =
@@ -866,10 +867,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       _ ->
         socket
     end
-  end
-
-  defp can_view_recordings?(scope) do
-    RBAC.can?(scope, "devices.view") and RBAC.can?(scope, "devices.cameras.recordings.view")
   end
 
   defp camera_workspace_path(camera_source_id, true), do: ~p"/cameras/#{camera_source_id}/recordings?mode=timeline"

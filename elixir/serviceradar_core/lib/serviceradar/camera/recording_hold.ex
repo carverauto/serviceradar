@@ -38,7 +38,6 @@ defmodule ServiceRadar.Camera.RecordingHold do
   @view_check {ActorHasPermission, permission: "settings.recording.view"}
   @manage_check {ActorHasPermission, permission: "settings.recording.manage"}
   @operate_check {ActorHasPermission, permission: "settings.recording.operate"}
-  @footage_view_check {ActorHasPermission, permission: "devices.cameras.recordings.view"}
   @hold_check {ActorHasPermission, permission: "devices.cameras.recordings.hold"}
   @audit_view_check {ActorHasPermission, permission: "settings.audit.view"}
 
@@ -389,7 +388,7 @@ defmodule ServiceRadar.Camera.RecordingHold do
       authorize_if @view_check
       authorize_if @manage_check
       authorize_if @operate_check
-      authorize_if @footage_view_check
+      authorize_if camera_access("devices.cameras.recordings.view")
       authorize_if @hold_check
       authorize_if @audit_view_check
     end

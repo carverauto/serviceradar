@@ -274,7 +274,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
     # Camera inventory is gated like the /cameras page; an unmapped alias would
     # pass through to the SRQL compiler ungated.
     for alias <- ~w(camera_sources camera_source cameras camera) do
-      assert {:ok, "devices.view"} = EntityAccess.permission_for_entity(alias)
+      assert {:ok, "devices.cameras.view"} = EntityAccess.permission_for_entity(alias)
     end
 
     for alias <- ~w(websites website web_properties web_property) do

@@ -226,9 +226,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.Load do
         _ -> %{trace_summary: empty_trace_summary()}
       end
 
-      @spec load_sparklines(String.t()) :: map()
-      def load_sparklines(time_window) do
-        %{sparklines: dashboard_sparklines(time_window, [])}
+      # The camera sparkline covers the cameras `scope` may view: none without one.
+      @spec load_sparklines(String.t(), term()) :: map()
+      def load_sparklines(time_window, scope \\ nil) do
+        %{sparklines: dashboard_sparklines(time_window, [], scope)}
       rescue
         _ -> %{sparklines: empty_sparklines()}
       end

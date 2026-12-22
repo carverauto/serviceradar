@@ -5,6 +5,8 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchUnitTest do
   import Plug.Conn
   import Plug.Test
 
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
+  alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraRecordingSettings
   alias ServiceRadarWebNGWeb.Api.CameraSemanticSearchController
@@ -34,9 +36,12 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchUnitTest do
   end
 
   describe "CameraSemanticSearch validation and RBAC" do
-    test "can_search?/1 requires both devices.view and devices.cameras.recordings.view" do
-      full_scope = synthetic_scope(["devices.view", "devices.cameras.recordings.view"])
+    test "can_search?/1 requires devices.cameras.recordings.view" do
+      full_scope = synthetic_scope(["devices.cameras.recordings.view"])
       live_only_scope = synthetic_scope(["devices.view", "devices.cameras.view"])
+      # This user holds no device group grants, so no grant lookup reaches the database.
+      if !Process.whereis(Cache), do: start_supervised!(Cache)
+      Cache.put(live_only_scope.user.id, %AuthorizationContext{})
 
       assert CameraSemanticSearch.can_search?(full_scope)
       refute CameraSemanticSearch.can_search?(live_only_scope)

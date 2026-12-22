@@ -31,6 +31,7 @@ defmodule ServiceRadar.Camera.RecordingCatalogEntry do
   alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.NVRArchiveReceipt
   alias ServiceRadar.Camera.RecordingBlock
+  alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.Validations.ThumbnailJpeg
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
@@ -70,7 +71,6 @@ defmodule ServiceRadar.Camera.RecordingCatalogEntry do
   @view_check {ActorHasPermission, permission: "settings.recording.view"}
   @manage_check {ActorHasPermission, permission: "settings.recording.manage"}
   @operate_check {ActorHasPermission, permission: "settings.recording.operate"}
-  @footage_view_check {ActorHasPermission, permission: "devices.cameras.recordings.view"}
 
   @read_permissions [
     "settings.recording.view",
@@ -206,6 +206,8 @@ defmodule ServiceRadar.Camera.RecordingCatalogEntry do
     end
 
     references do
+      reference :camera_source, ignore?: true
+
       reference :recording_block,
         on_delete: :restrict,
         name: "camera_recording_catalog_block_fkey"
@@ -485,7 +487,7 @@ defmodule ServiceRadar.Camera.RecordingCatalogEntry do
       authorize_if @view_check
       authorize_if @manage_check
       authorize_if @operate_check
-      authorize_if @footage_view_check
+      authorize_if camera_access("devices.cameras.recordings.view")
     end
 
     policy action_type([:create, :update]) do
@@ -742,6 +744,12 @@ defmodule ServiceRadar.Camera.RecordingCatalogEntry do
       public? true
       define_attribute? false
       source_attribute :recording_block_id
+    end
+
+    # For the access check only: the table has no foreign key to the source.
+    belongs_to :camera_source, Source do
+      define_attribute? false
+      source_attribute :camera_source_id
     end
 
     belongs_to :archive_binding, ArchiveBinding do

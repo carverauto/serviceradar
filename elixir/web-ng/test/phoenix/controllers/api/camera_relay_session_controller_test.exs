@@ -551,7 +551,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       end
     end
 
-    test "recording permission still requires inventory access" do
+    test "recording permission is enough on its own, and an unknown camera is not found" do
       user = grant_permissions(AshTestHelpers.user_fixture(), ["devices.cameras.recordings.view"])
       {:ok, token, _claims} = Guardian.create_access_token(user)
       path = "/api/cameras/#{Ecto.UUID.generate()}/recordings/#{Ecto.UUID.generate()}"
@@ -559,7 +559,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       for route <- [path, Path.dirname(path)] do
         conn = build_conn() |> put_req_header("authorization", "Bearer " <> token) |> get(route)
 
-        assert conn.status == 403
+        assert json_response(conn, 404)["error"] == "recording_not_found"
         assert get_resp_header(conn, "cache-control") == ["private, no-store"]
       end
     end

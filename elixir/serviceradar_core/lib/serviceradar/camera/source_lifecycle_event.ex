@@ -18,11 +18,8 @@ defmodule ServiceRadar.Camera.SourceLifecycleEvent do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.Camera.Source
-  alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @states [:active, :missing, :retired]
-
-  @devices_view_check {ActorHasPermission, permission: "devices.view"}
 
   postgres do
     table "camera_source_lifecycle_events"
@@ -53,7 +50,7 @@ defmodule ServiceRadar.Camera.SourceLifecycleEvent do
     import ServiceRadar.Policies
 
     system_bypass()
-    read_with_permission(@devices_view_check)
+    read_with_permission(camera_access("devices.cameras.view"))
 
     policy action_type(:create) do
       authorize_if actor_attribute_equals(:role, :system)

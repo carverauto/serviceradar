@@ -7,7 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime do
   import Phoenix.LiveView, only: [clear_flash: 2, put_flash: 3, push_patch: 2]
 
   alias Ash.Error.Invalid
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceFormData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceResourceData
@@ -154,7 +154,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime do
     insecure_skip_verify = DeviceFormData.parse_bool(params["insecure_skip_verify"]) == true
 
     cond do
-      not can_view_camera?(scope) ->
+      not CameraAccess.can_view?(scope) ->
         put_flash(socket, :error, "You are not authorized to start a camera relay")
 
       not is_nil(socket.assigns.active_camera_relay_session) ->
@@ -181,7 +181,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime do
     active_session = socket.assigns.active_camera_relay_session
 
     cond do
-      not can_view_camera?(scope) ->
+      not CameraAccess.can_view?(scope) ->
         put_flash(socket, :error, "You are not authorized to stop a camera relay")
 
       is_nil(active_session) ->
@@ -310,8 +310,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime do
       value -> value
     end
   end
-
-  defp can_view_camera?(scope), do: RBAC.can?(scope, "devices.cameras.view")
 
   defp device_show_path(socket, device_uid) do
     tab =

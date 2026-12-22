@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.Access
   alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.ArchiveDestinations
   alias ServiceRadar.Camera.ArchiveStorageReport
@@ -799,13 +800,13 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   end
 
   @doc """
-  Lists camera sources visible under `scope`, retired (removed) cameras left
-  out. Distinguishes missing `devices.view` (`{:forbidden, []}`) from an empty
-  inventory (`{:ok, []}`).
+  Lists the camera sources `scope` may view, retired (removed) cameras left
+  out. Distinguishes a caller with no camera access (`{:forbidden, []}`) from an
+  empty inventory (`{:ok, []}`).
   """
   @spec list_camera_sources(map()) :: {:ok, [Source.t()]} | {:forbidden, []}
   def list_camera_sources(scope) do
-    if scope_holds?(scope, "devices.view") do
+    if Access.any?(camera_actor(scope), Access.view_permission()) do
       Source
       |> Ash.Query.for_read(:viewable)
       |> Ash.Query.sort(display_name: :asc, inserted_at: :asc)
@@ -838,7 +839,9 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   def list_relay_profiles(_scope, camera_source_id) when camera_source_id in [nil, ""], do: []
 
   def list_relay_profiles(scope, camera_source_id) do
-    if scope_holds?(scope, "devices.view") and Ecto.UUID.cast(camera_source_id) != :error do
+    if Ecto.UUID.cast(camera_source_id) == :error do
+      []
+    else
       StreamProfile
       |> Ash.Query.for_read(:read)
       |> Ash.Query.filter(camera_source_id == ^camera_source_id and relay_eligible == true)
@@ -848,8 +851,6 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         {:ok, profiles} -> profiles
         {:error, _reason} -> []
       end
-    else
-      []
     end
   end
 
@@ -4180,4 +4181,12 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   end
 
   defp actor_opts(scope), do: [scope: scope]
+
+  defp camera_actor(scope) do
+    case actor_opts(scope) do
+      [actor: actor] -> actor
+      [scope: scope] when is_map(scope) -> Map.get(scope, :user)
+      _ -> nil
+    end
+  end
 end

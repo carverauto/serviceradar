@@ -17,6 +17,7 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.Access
   alias ServiceRadar.Camera.IngestOwnership
   alias ServiceRadar.Camera.RelayHealthEventRouter
   alias ServiceRadar.Camera.RelayOwnership
@@ -26,9 +27,6 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
   alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
-  alias ServiceRadar.Identity.RBAC
-
-  @camera_view_permission "devices.cameras.view"
 
   def request_open(camera_source_id, stream_profile_id, opts \\ []) do
     requester = resolve_requester(opts)
@@ -533,14 +531,12 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
   end
 
   # Opening a relay starts an agent pulling the camera's stream, so every
-  # user-initiated open needs the live-video permission, not just inventory
-  # access. System actors (agent- and lifecycle-driven opens) are exempt.
+  # user-initiated open needs live-video access, not just inventory access. This
+  # refuses a caller with none at all; the camera or session itself is then read
+  # as the caller, so one outside their device groups is `:not_found`. System
+  # actors (agent- and lifecycle-driven opens) are exempt.
   defp authorize_requester(requester) do
-    cond do
-      SystemActor.system_actor?(requester) -> :ok
-      RBAC.has_permission?(requester, @camera_view_permission) -> :ok
-      true -> {:error, :forbidden}
-    end
+    if Access.any?(requester, Access.view_permission()), do: :ok, else: {:error, :forbidden}
   end
 
   defp resolve_write_actor(opts) do

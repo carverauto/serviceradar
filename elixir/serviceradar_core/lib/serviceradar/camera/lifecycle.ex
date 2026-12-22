@@ -116,7 +116,8 @@ defmodule ServiceRadar.Camera.Lifecycle do
   @doc """
   Pages through retired camera sources, most recently retired first.
 
-  `opts`: the caller (`:scope` or `:actor`, which needs `devices.view`), `:limit`
+  `opts`: the caller (`:scope` or `:actor`; only cameras it may view, live or
+  recorded, are listed), `:limit`
   (default #{@default_page_limit}) and `:offset` (default 0).
   """
   @spec list_removed(keyword()) :: {:ok, Ash.Page.Offset.t()} | {:error, term()}

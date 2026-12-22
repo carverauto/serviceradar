@@ -12,9 +12,6 @@ defmodule ServiceRadar.Camera.RelaySession do
   import Ash.Expr
 
   alias ServiceRadar.Camera.RelayTermination
-  alias ServiceRadar.Policies.Checks.ActorHasPermission
-
-  @cameras_view_check {ActorHasPermission, permission: "devices.cameras.view"}
 
   @create_fields [
     :camera_source_id,
@@ -187,7 +184,7 @@ defmodule ServiceRadar.Camera.RelaySession do
     import ServiceRadar.Policies
 
     system_bypass()
-    read_with_permission(@cameras_view_check)
+    read_with_permission(camera_access("devices.cameras.view"))
 
     policy action_type([:create, :update, :destroy]) do
       authorize_if actor_attribute_equals(:role, :system)

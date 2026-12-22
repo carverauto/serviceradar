@@ -587,8 +587,9 @@ disposition, gap, and alert state across NVR storage members:
 
 ## Unified timeline playback and holds (`/cameras/:camera_source_id/recordings`)
 
-Opening `/cameras/:camera_source_id/recordings` requires both `devices.view` and
-`devices.cameras.recordings.view` plus fresh camera `Source` scope (`devices.cameras.view`
+Opening `/cameras/:camera_source_id/recordings` requires
+`devices.cameras.recordings.view` for that camera, fleet-wide or through a
+[device group grant](./rbac-and-roles.md#managing-device-groups-and-grants) (`devices.cameras.view`
 for live video never grants recorded playback). No database queries run during
 disconnected LiveView mount, and every LiveView event and HTTP media request
 re-verifies active user permissions and camera scope before releasing data.
@@ -830,8 +831,8 @@ fails. Use the offline verifier to check exported bytes.
 
 ### Placing and releasing investigation and export holds
 
-Users with `devices.cameras.recordings.hold` (along with `devices.view` and
-`devices.cameras.recordings.view`) can place and release holds in the
+Users with `devices.cameras.recordings.hold` (along with
+`devices.cameras.recordings.view` for the camera) can place and release holds in the
 **Manage / Holds** slide-over drawer (**Manage Holds & Catalog**) on
 `/cameras/:camera_source_id/recordings`:
 
@@ -863,7 +864,7 @@ through custom role profiles (see [Roles & Permissions](./rbac-and-roles.md)):
 
 | Permission | Default roles | What it authorizes |
 | --- | --- | --- |
-| `devices.view` | `viewer`, `helpdesk`, `operator`, `admin` | Required alongside camera permissions to resolve camera inventory, list camera sources and stream profiles in Settings, and open `/cameras/:camera_source_id/recordings`. |
+| `devices.cameras.view` | `viewer`, `helpdesk`, `operator`, `admin` | See cameras and their live video, and list camera sources and stream profiles in Settings. |
 | `devices.cameras.recordings.view` | `admin` | Open `/cameras/:camera_source_id/recordings` (Timeline and Published modes), query timeline coverage, issue HLS VOD playlists, fetch clip thumbnails, and stream verified init/fragment bytes (`auto`, `local`, or `archive`). |
 | `devices.cameras.recordings.hold` | `admin` | Place and release `investigation` or `export` holds on the camera Timeline, and authorize **Accept Archive Loss** on `/settings/recording?tab=health` when an entry is covered by an active hold. |
 | `settings.recording.view` | `admin` | See [recording settings access](./rbac-and-roles.md#camera-recording-holds-and-storage-settings). |

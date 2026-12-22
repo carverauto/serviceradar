@@ -7,7 +7,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadar.Camera.Lifecycle
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
 
@@ -27,7 +27,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
       |> assign(:loaded?, false)
       |> assign(:load_error, nil)
       |> assign(:can_manage?, CameraRemoval.can_manage?(scope))
-      |> assign(:can_view_recordings?, can_view_recordings?(scope))
+      |> assign(:can_view_recordings?, CameraAccess.can_view_recordings?(scope))
       |> stream(:removed_cameras, [])
 
     {:ok, socket}
@@ -201,10 +201,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
   end
 
   defp parse_page(_value), do: 1
-
-  defp can_view_recordings?(scope) do
-    RBAC.can?(scope, "devices.view") and RBAC.can?(scope, "devices.cameras.recordings.view")
-  end
 
   defp user_timezone(%{user: %{timezone: tz}}) when is_binary(tz) and tz != "", do: tz
   defp user_timezone(_scope), do: "Etc/UTC"

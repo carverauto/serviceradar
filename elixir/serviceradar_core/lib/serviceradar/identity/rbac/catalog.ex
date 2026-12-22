@@ -253,8 +253,8 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           action: "view",
           label: "View live camera video",
           description:
-            "Open camera relay sessions and watch live camera video. Viewing the camera " <>
-              "inventory needs only devices.view.",
+            "See cameras and watch their live video, fleet-wide. A device group grant gives " <>
+              "the same access to the cameras of one device group.",
           default_roles: @all_roles
         },
         %{
@@ -264,7 +264,9 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           action: "view",
           label: "View camera recordings",
           description:
-            "Inspect historical recording metadata and read recorded camera footage. Live camera access is separate.",
+            "Inspect historical recording metadata and read recorded camera footage, fleet-wide. " <>
+              "A device group grant gives the same access to the cameras of one device group. " <>
+              "Live camera access is separate.",
           default_roles: @admin_roles
         },
         %{

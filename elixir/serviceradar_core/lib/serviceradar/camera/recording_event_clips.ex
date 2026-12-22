@@ -24,10 +24,10 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.Access
   alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingTimeline
   alias ServiceRadar.Camera.Thumbnail
-  alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   require Ash.Query
 
@@ -43,13 +43,6 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
   @smart_categories [:person, :vehicle, :animal, :package]
   @basic_categories [:motion, :recording]
   @all_categories @smart_categories ++ @basic_categories
-
-  @read_permissions [
-    "devices.cameras.recordings.view",
-    "settings.recording.view",
-    "settings.recording.manage",
-    "settings.recording.operate"
-  ]
 
   @type category :: :person | :vehicle | :animal | :package | :motion | :recording
   @type smart_type :: :smart | :basic
@@ -96,8 +89,8 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
     loaders = Keyword.get(opts, :loaders, %{})
     coalesce_gap_us = Keyword.get(opts, :coalesce_gap_us, @default_coalesce_gap_us)
 
-    with :ok <- authorize_optional_caller(opts),
-         {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
+    with {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
+         :ok <- authorize_optional_caller(opts, camera_uuid),
          {:ok, profile_uuid} <- parse_optional_profile_id(attrs),
          {:ok, from_us, to_us} <- parse_window(attrs),
          {:ok, catalog_entries} <-
@@ -690,25 +683,14 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
   defp category_matches?(_clip, :all), do: true
   defp category_matches?(clip, cat), do: clip[:category] == cat
 
-  defp authorize_optional_caller(opts) do
-    if Keyword.has_key?(opts, :actor) do
-      actor = Keyword.get(opts, :actor)
-
-      permitted? =
-        system_actor?(actor) or
-          Enum.any?(@read_permissions, fn perm ->
-            ActorHasPermission.match?(actor, [permission: perm], %{})
-          end)
-
-      if permitted?, do: :ok, else: {:error, Forbidden.exception([])}
-    else
-      :ok
-    end
+  # An internal caller passes no actor. Any other caller must be allowed this
+  # camera's recordings, because everything below reads as the system.
+  defp authorize_optional_caller(opts, camera_source_id) do
+    if not Keyword.has_key?(opts, :actor) or
+         Access.recordings_allowed?(Keyword.get(opts, :actor), camera_source_id),
+       do: :ok,
+       else: {:error, Forbidden.exception([])}
   end
-
-  defp system_actor?(%{role: :system}), do: true
-  defp system_actor?(%{role: "system"}), do: true
-  defp system_actor?(_), do: false
 
   defp cast_uuid(val, error_reason) when is_binary(val) do
     case Ecto.UUID.cast(String.trim(val)) do

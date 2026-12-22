@@ -3,7 +3,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.Dashboards
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.DashboardLive.Data
   alias ServiceRadarWebNGWeb.DashboardLive.Data.RumSummary
@@ -323,7 +323,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
     |> start_async(:alerts_summary_load, fn -> Data.load_alerts_summary(scope) end)
     |> start_async(:mtr_load, fn -> Data.load_mtr(time_window) end)
     |> start_async(:traces_load, fn -> Data.load_traces(scope, time_window) end)
-    |> start_async(:sparklines_load, fn -> Data.load_sparklines(time_window) end)
+    |> start_async(:sparklines_load, fn -> Data.load_sparklines(time_window, scope) end)
     |> start_async(:alert_feed_load, fn -> Data.load_alert_feed(time_window) end)
     |> start_async(:threat_intel_load, fn -> Data.load_threat_intel() end)
     |> start_async(:vulnerable_assets_load, fn -> Data.load_vulnerable_assets() end)
@@ -400,7 +400,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   defp slice_failure_flags(_name), do: {[], []}
 
   defp maybe_start_camera_previews_async(socket) do
-    if RBAC.can?(socket.assigns.current_scope, "devices.cameras.view") do
+    if CameraAccess.can_view?(socket.assigns.current_scope) do
       scope = socket.assigns.current_scope
 
       start_async(socket, :camera_previews_open, fn ->

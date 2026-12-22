@@ -25,9 +25,13 @@ defmodule ServiceRadar.Camera.LifecycleDbTest do
   @operator %{
     id: "user-operator",
     role: :operator,
-    permissions: MapSet.new(["devices.view", "devices.delete"])
+    permissions: MapSet.new(["devices.view", "devices.cameras.view", "devices.delete"])
   }
-  @viewer %{id: "user-viewer", role: :viewer, permissions: MapSet.new(["devices.view"])}
+  @viewer %{
+    id: "user-viewer",
+    role: :viewer,
+    permissions: MapSet.new(["devices.view", "devices.cameras.view"])
+  }
 
   setup_all do
     TestSupport.start_core!()

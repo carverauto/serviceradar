@@ -24,12 +24,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.TrafficSparklines do
 
   defmacro __using__(_opts) do
     quote do
-      defp dashboard_sparklines(time_window, security_trend) do
+      defp dashboard_sparklines(time_window, security_trend, scope) do
         %{
           assets: device_activity_sparkline(time_window),
           threats: security_trend |> Enum.map(&(&1.high + &1.critical)) |> sparkline_tail(),
           network_health: service_availability_sparkline(time_window),
-          camera: camera_activity_sparkline(time_window),
+          camera: camera_activity_sparkline(time_window, scope),
           survey: survey_sample_sparkline(time_window),
           throughput: flow_traffic_sparkline(time_window, :bps),
           service_health: service_availability_sparkline(time_window),
