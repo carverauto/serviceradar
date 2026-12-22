@@ -11,6 +11,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Observability.StatefulAlertEngine.Record
   alias ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher
   alias ServiceRadar.Observability.StatefulAlertRule
@@ -47,18 +49,63 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
-  test "renders an Affected Device link resolving a Proxmox guest bottleneck", %{conn: conn} do
+  test "projected guest replaces the legacy affected-device link without changing copied evidence", %{conn: conn} do
+    {:ok, lv, _html} = live(conn, ~p"/events/40000000-0000-4000-8000-000000000004")
+
+    guest = "sr:40000000-0000-4000-8000-000000000001"
+    target = "sr:40000000-0000-4000-8000-000000000002"
+    host = "sr:40000000-0000-4000-8000-000000000003"
+
+    for uid <- [guest, target, host] do
+      assert has_element?(lv, "#resource-context a[href='#{~p"/devices/#{uid}"}']")
+    end
+
+    refute has_element?(lv, "a", "View device")
+    render_click(lv, "copy_json", %{})
+    assert_push_event(lv, "clipboard", %{text: text})
+    source = Jason.decode!(text)
+    assert source["device"]["uid"] == target
+    refute Map.has_key?(source, "resource_context")
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a source-only Proxmox guest reference links its collection target, never as the affected device", %{
+    conn: conn
+  } do
     device = device_fixture(%{uid: @device_uid, hostname: "pve-node-01"})
 
     {:ok, lv, html} = live(conn, ~p"/events/#{@event_id}")
 
-    # Links to the resolved device details page.
-    assert has_element?(lv, "a[href='#{~p"/devices/#{@device_uid}"}']", "View device")
-    # Surfaces the resolved device hostname and the guest identifier for context.
-    assert html =~ "Affected device"
-    assert html =~ device.hostname
-    assert html =~ "qemu:116"
-    assert html =~ @device_uid
+    assert has_element?(
+             lv,
+             "#event-collection-target a[href='#{~p"/devices/#{@device_uid}"}']",
+             "View collection target"
+           )
+
+    assert has_element?(lv, "#event-collection-target", device.hostname)
+    assert has_element?(lv, "#event-collection-target", "qemu:116")
+    assert has_element?(lv, "#event-collection-target", @device_uid)
+    refute html =~ "Affected device"
+    refute has_element?(lv, "a", "View device")
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "an unverified legacy guest reference links no device as the affected guest or its collection target", %{
+    conn: conn
+  } do
+    for {id, message} <- [
+          {"conflicting-guest-1", "Guest pressure reported by a different host"},
+          {"unverified-guest-1", "Guest disk pressure without a known producer"},
+          {"assigned-guest-1", "Guest memory pressure from an unattested assignment"}
+        ] do
+      {:ok, lv, html} = live(conn, ~p"/events/#{id}")
+
+      assert html =~ message
+      refute has_element?(lv, "#event-collection-target")
+      refute html =~ "Affected device"
+      refute has_element?(lv, "a", "View collection target")
+      refute has_element?(lv, "a", "View device")
+    end
   end
 
   @tag :web_ng_shared_fixture_db
@@ -146,7 +193,12 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     # guest label must still render (no crash, no broken page).
     {:ok, lv, html} = live(conn, ~p"/events/#{@event_id}")
 
-    assert has_element?(lv, "a[href='#{~p"/devices/#{@device_uid}"}']", "View device")
+    assert has_element?(
+             lv,
+             "#event-collection-target a[href='#{~p"/devices/#{@device_uid}"}']",
+             "View collection target"
+           )
+
     assert html =~ "qemu:116"
   end
 
@@ -237,6 +289,22 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     assert html =~ "Outbound traffic"
     assert html =~ "B/s"
     refute html =~ "SNMP metrics for interface"
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a reader without inventory keeps the source and measurement facts without an unresolved device link", %{
+    conn: conn
+  } do
+    user = source_only_user(operator_user_fixture())
+    {:ok, view, _} = live(log_in_user(conn, user), ~p"/events/network-test")
+    html = render_async(view, 5000)
+
+    assert html =~ "Network change"
+    assert html =~ "network.bytes_sent"
+    assert html =~ "single measurement history for this time"
+    refute html =~ "event-anomaly-metric-0"
+    refute has_element?(view, "a", "Open device")
+    refute html =~ "/devices/node.example"
   end
 
   @tag :web_ng_shared_fixture_db
@@ -613,6 +681,34 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   defp unwrap_page({:ok, results}) when is_list(results), do: results
   defp unwrap_page(_), do: []
 
+  defp source_only_user(user) do
+    permissions = ["observability.events.view"]
+    actor = system_actor()
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "Event source reader #{System.unique_integer([:positive])}",
+          description: "Event reader without inventory access",
+          permissions: permissions
+        },
+        actor: actor,
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    user =
+      user
+      |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: actor)
+      |> Ash.update!()
+
+    RBAC.clear_process_cache()
+    RBAC.Cache.put(user.id, %ServiceRadar.Identity.RBAC.AuthorizationContext{permissions: MapSet.new(permissions)})
+    user
+  end
+
   defmodule EventShowSRQLStub do
     @moduledoc false
     @behaviour ServiceRadarWebNG.SRQLBehaviour
@@ -623,8 +719,83 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     def query(query) when is_binary(query), do: query(query, %{})
 
     @impl true
-    def query(query, _opts) when is_binary(query) do
+    def query(query, opts) when is_binary(query) do
+      scope = opts[:scope]
+
       cond do
+        String.starts_with?(query, "in:devices") and match?(%Scope{}, scope) and
+            ServiceRadarWebNG.SRQL.EntityAccess.authorize(query, scope) != :ok ->
+          {:error, :forbidden}
+
+        String.contains?(query, "40000000-0000-4000-8000-000000000004") and
+            String.contains?(query, "context:resource") ->
+          target = %{"uid" => "sr:40000000-0000-4000-8000-000000000002"}
+
+          row = %{
+            "id" => "40000000-0000-4000-8000-000000000004",
+            "message" => "Guest utilization exceeded the configured threshold",
+            "time" => "2025-04-01T12:00:00Z",
+            "device" => target,
+            "resource_context" => %{
+              "version" => 1,
+              "resolution" => "resolved",
+              "basis" => "cluster_guest",
+              "source_at" => "2025-04-01T12:00:00Z",
+              "identity_observed_at" => "2025-04-01T12:02:00Z",
+              "checked_at" => "2025-04-01T12:03:00Z",
+              "subject" => %{"kind" => "vm", "uid" => "sr:40000000-0000-4000-8000-000000000001"},
+              "collection_target" => target,
+              "resident_host" => %{"uid" => "sr:40000000-0000-4000-8000-000000000003"}
+            }
+          }
+
+          {:ok, %{"results" => [row]}}
+
+        String.contains?(query, "in:events") and String.contains?(query, "conflicting-guest-1") ->
+          row = %{
+            "id" => "conflicting-guest-1",
+            "time" => "2025-04-01T12:00:00Z",
+            "message" => "Guest pressure reported by a different host",
+            "device" => %{"uid" => "sr:50000000-0000-4000-8000-000000000001"},
+            "unmapped" => %{
+              "condition_key" => "proxmox:guest_memory:sr:50000000-0000-4000-8000-000000000002:qemu:9"
+            }
+          }
+
+          {:ok, %{"results" => [row]}}
+
+        String.contains?(query, "in:events") and String.contains?(query, "unverified-guest-1") ->
+          row = %{
+            "id" => "unverified-guest-1",
+            "time" => "2025-04-01T12:00:00Z",
+            "message" => "Guest disk pressure without a known producer",
+            "device_uid" => "sr:50000000-0000-4000-8000-000000000003",
+            "metadata" => %{"guest_id" => 12}
+          }
+
+          {:ok, %{"results" => [row]}}
+
+        String.contains?(query, "in:events") and String.contains?(query, "assigned-guest-1") ->
+          row = %{
+            "id" => "assigned-guest-1",
+            "time" => "2025-04-01T12:00:00Z",
+            "message" => "Guest memory pressure from an unattested assignment",
+            "device" => %{"uid" => "sr:50000000-0000-4000-8000-000000000004"},
+            "metadata" => %{
+              "service_radar" => %{
+                "plugin_id" => "60000000-0000-4000-8000-000000000001",
+                "agent_id" => "agent-example-01",
+                "partition_id" => "default",
+                "source_type" => "proxmox-inventory"
+              }
+            },
+            "unmapped" => %{
+              "condition_key" => "proxmox:guest_memory:sr:50000000-0000-4000-8000-000000000004:qemu:21"
+            }
+          }
+
+          {:ok, %{"results" => [row]}}
+
         String.contains?(query, "in:events") and String.contains?(query, "sensor-test") ->
           finding = %{
             "type" => "anomaly",
@@ -804,6 +975,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
         "metadata" => %{
           "logged_time" => "2026-07-04T12:05:00Z",
           "service_radar" => %{
+            "plugin_id" => "proxmox-inventory",
             "signal_schema" => %{
               "producer_id" => "proxmox-inventory",
               "producer_version" => "0.1.1",

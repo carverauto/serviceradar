@@ -36,6 +36,10 @@
       "description": "Request timeout in milliseconds",
       "default": 30000
     },
+    "http_port": {
+      "type": "integer",
+      "description": "HTTP/HTTPS port for VAPIX requests (omitted when using the scheme default 80/443)"
+    },
     "rtsp_port": {
       "type": "integer",
       "description": "RTSP port (appended to the stream URL only when non-standard)",
@@ -48,17 +52,82 @@
     },
     "collect_events": {
       "type": "boolean",
-      "description": "Collect camera events from VAPIX websocket stream",
+      "description": "Collect camera events from VAPIX websocket stream (used when event_mode is pull_websocket)",
       "default": false
+    },
+    "event_mode": {
+      "type": "string",
+      "description": "Event collection mode: pull_websocket (default), mqtt_push (native NATS MQTT ingestion), or disabled",
+      "default": "pull_websocket",
+      "enum": ["pull_websocket", "mqtt_push", "disabled"]
     },
     "event_topic_filters": {
       "type": "string",
-      "description": "Comma or newline separated VAPIX topic filters for websocket events"
+      "description": "Comma or newline separated VAPIX topic filters for websocket or MQTT events"
     },
     "event_sources": {
       "type": "string",
       "description": "VAPIX websocket sources query string value",
       "default": "events"
+    },
+    "manage_camera_mqtt_config": {
+      "type": "boolean",
+      "description": "When event_mode is mqtt_push, declaratively reconcile camera VAPIX MQTT client and event publication settings",
+      "default": false
+    },
+    "mqtt_broker_host": {
+      "type": "string",
+      "description": "NATS MQTT broker hostname or IP (site leaf node or hub) for camera event publishing"
+    },
+    "mqtt_broker_port": {
+      "type": "integer",
+      "description": "NATS MQTT broker port (8883 for TLS, 1883 for plaintext)",
+      "default": 8883
+    },
+    "mqtt_use_tls": {
+      "type": "boolean",
+      "description": "Require TLS (ssl protocol) for camera MQTT connections",
+      "default": true
+    },
+    "mqtt_username": {
+      "type": "string",
+      "description": "Scoped MQTT client username managed through ServiceRadar CNPG credentials"
+    },
+    "mqtt_password_secret_ref": {
+      "type": "string",
+      "description": "Secret reference for the scoped MQTT client password",
+      "secretRef": true
+    },
+    "mqtt_site_id": {
+      "type": "string",
+      "description": "Site identifier segment included in camera MQTT publish topics (mqtt/events/axis/<site>/<camera>)",
+      "default": "default"
+    },
+    "mqtt_qos": {
+      "type": "integer",
+      "description": "MQTT publish QoS for camera event filters (0 recommended for JetStream scale)",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    },
+    "mqtt_validate_server_cert": {
+      "type": "boolean",
+      "description": "Validate the NATS MQTT broker TLS certificate on the camera",
+      "default": true
+    },
+    "batch_size": {
+      "type": "integer",
+      "description": "Target page and inventory batch size for fleet sweeps (1 to 500)",
+      "default": 100,
+      "minimum": 1,
+      "maximum": 500
+    },
+    "http_batch_concurrency": {
+      "type": "integer",
+      "description": "Maximum concurrent host HTTP requests per VAPIX batch (1 to 128, clamped by agent)",
+      "default": 32,
+      "minimum": 1,
+      "maximum": 128
     }
   }
 }

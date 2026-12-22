@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.Authorization.Permissions do
   alias ServiceRadar.Automation.Northbound.ActionProvider, as: NorthboundActionProvider
   alias ServiceRadar.Identity.AuthorizationSettings
   alias ServiceRadar.Identity.AuthSettings
+  alias ServiceRadar.Identity.DeviceGroupGrant
   alias ServiceRadar.Identity.RBAC, as: RBACCore
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
@@ -38,7 +39,9 @@ defmodule ServiceRadarWebNGWeb.Authorization.Permissions do
         |> all(AuthorizationSettings)
 
       "settings.rbac.manage" ->
-        all(permissions, RoleProfile)
+        permissions
+        |> all(RoleProfile)
+        |> all(DeviceGroupGrant)
 
       "settings.networks.manage" ->
         all(permissions, BmpSettings)

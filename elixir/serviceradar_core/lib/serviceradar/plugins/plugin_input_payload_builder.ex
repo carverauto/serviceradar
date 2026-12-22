@@ -161,6 +161,7 @@ defmodule ServiceRadar.Plugins.PluginInputPayloadBuilder do
       compact_map(%{
         "uid" => uid,
         "ip" => ValueUtils.string_value(row, [:ip, "ip", :device_ip, "device_ip"]),
+        "mac" => ValueUtils.string_value(row, [:mac, "mac"]),
         "hostname" => ValueUtils.string_value(row, [:hostname, "hostname", :name, "name"]),
         "vendor" =>
           ValueUtils.string_value(row, [:vendor, "vendor", :vendor_name, "vendor_name"]),

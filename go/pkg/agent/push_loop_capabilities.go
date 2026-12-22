@@ -667,6 +667,9 @@ func agentCapabilities(options agentCapabilityOptions) []string {
 		// grpc_request: the Wasm runtime provides the grpc_unary host
 		// function, so core can admit packages that declare it.
 		pluginCapabilityGRPCRequest,
+		// get_target_page: the Wasm runtime provides host-side paginated
+		// target reads outside Wasm linear memory.
+		pluginCapabilityGetTargetPage,
 	)
 	if options.hostNetworkVisibilitySupported {
 		capabilities = append(capabilities, capabilityHostNetworkVisibility)

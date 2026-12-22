@@ -561,6 +561,19 @@ spec:
           value: {{ $maxAge | quote }}
         {{- end }}
         {{- end }}
+        {{- with $coreJs.mqttEvents }}
+        {{- $mqttTlsCfg := default (dict) (default (dict) (default (dict) $.Values.nats).mqtt).tls }}
+        - name: SERVICERADAR_NATS_MQTT_ENABLED
+          value: "true"
+        - name: SERVICERADAR_NATS_MQTT_MAX_PAYLOAD
+          value: {{ include "serviceradar.natsMqttMaxPayload" $ | quote }}
+        - name: SERVICERADAR_NATS_MQTT_ALLOW_INSECURE_PLAINTEXT
+          value: {{ include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.allowInsecurePlaintext" "value" (get $mqttTlsCfg "allowInsecurePlaintext") "default" false) | quote }}
+        - name: SERVICERADAR_JS_MQTT_EVENTS_MAX_BYTES
+          value: {{ .maxBytes | quote }}
+        - name: SERVICERADAR_JS_MQTT_EVENTS_REPLICAS
+          value: {{ .replicas | quote }}
+        {{- end }}
         {{- range $id := list "metrics" "k8s_inventory" "analytics_predictions" "mtr_results" "scan_results" "trivy_reports" }}
         {{- $js := index $coreJs $id }}
         - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $js.stream "suffix" "MAX_BYTES") }}

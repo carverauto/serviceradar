@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNG.Authorization.PermissionsTest do
   alias ServiceRadar.Identity.AuthorizationSettings
   alias ServiceRadar.Identity.AuthSettings
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNGWeb.Authorization
 
@@ -29,7 +30,7 @@ defmodule ServiceRadarWebNG.Authorization.PermissionsTest do
   test "launch permission creates canonical operations without breaking retained run authorization" do
     user = %User{id: Ash.UUID.generate(), role: :viewer}
 
-    RBAC.Cache.put(user.id, MapSet.new(["ansible.runs.launch"]))
+    RBAC.Cache.put(user.id, %AuthorizationContext{permissions: MapSet.new(["ansible.runs.launch"])})
 
     auth = Authorization.can(user)
 
@@ -41,7 +42,7 @@ defmodule ServiceRadarWebNG.Authorization.PermissionsTest do
   test "repository managers can enter settings without receiving controller mutation rights" do
     user = %User{id: Ash.UUID.generate(), role: :viewer}
 
-    RBAC.Cache.put(user.id, MapSet.new(["ansible.repositories.manage"]))
+    RBAC.Cache.put(user.id, %AuthorizationContext{permissions: MapSet.new(["ansible.repositories.manage"])})
 
     auth = Authorization.can(user)
 

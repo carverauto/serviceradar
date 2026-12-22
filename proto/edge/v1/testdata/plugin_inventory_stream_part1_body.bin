@@ -1,0 +1,12 @@
+
+ê
+$3c9a1f7e-2b4d-4e8a-9c1b-5d6e7f8a9b01axis-camerapkg-axis-camera-v2"2.4.0*@efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef›&inventory batch (2 camera descriptors)2
+agent_idagent-test-0125
+assignment_id$3c9a1f7e-2b4d-4e8a-9c1b-5d6e7f8a9b012N
+
+generation@8560247b9bf278f5b496d176380c6b2539ab07d019c8f61e064e50e9ad3801aa2
+	partitiondefault2
+	plugin_idaxis-camera2 
+plugin_nameAXIS Camera Fleet8ÄÄ˛Æ“·–˘jAXIS Camera Fleetrplugin-inventory-batch“Ä
+!serviceradar.camera_descriptor.v1ÿ{"assigned_agent_id":"agent-forged","camera_id":"fixture-cam-01","device_uid":"sr:camera-fixture-01","display_name":"Fixture Camera 01","gateway_id":"gateway-forged","stream_profiles":[{"profile_name":"main","rtsp_transport":"tcp","source_url_override":"rtsps://192.0.2.21:7441/FixtureToken01","vendor_profile_id":"main-h264"}],"vendor":"axis"}“Ä
+!serviceradar.camera_descriptor.v1ÿ{"assigned_agent_id":"agent-forged","camera_id":"fixture-cam-02","device_uid":"sr:camera-fixture-02","display_name":"Fixture Camera 02","gateway_id":"gateway-forged","stream_profiles":[{"profile_name":"main","rtsp_transport":"tcp","source_url_override":"rtsps://192.0.2.22:7441/FixtureToken02","vendor_profile_id":"main-h264"}],"vendor":"axis"}

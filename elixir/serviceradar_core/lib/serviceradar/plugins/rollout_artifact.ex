@@ -69,6 +69,13 @@ defmodule ServiceRadar.Plugins.RolloutArtifact do
   @callback managed_sources(actor()) :: {:ok, [source()]} | {:error, term()}
 
   @doc """
+  Re-reads the source with a share lock, inside the transaction that creates an
+  automatic (`:track_latest`) rollout, and rechecks that it is still one of
+  `managed_sources/1`. `{:error, :source_not_tracking}` when it no longer is.
+  """
+  @callback lock_tracking_source(source(), actor()) :: :ok | {:error, term()}
+
+  @doc """
   Moves sources that were left on a manual pin nobody chose back to managed
   updates. Returns how many sources it changed.
   """

@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
 
   alias ServiceRadar.Camera.RelayPlayback
   alias ServiceRadar.Camera.RelayTermination
+  alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraRelayComponents
 
   attr(:camera_sources, :list, default: [])
@@ -343,37 +344,40 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
   end
 
   def camera_source_availability_status(source) when is_map(source) do
-    source
-    |> Map.get(:availability_status)
-    |> case do
-      value when is_binary(value) ->
-        trimmed = String.trim(value)
-        if trimmed == "", do: nil, else: String.downcase(trimmed)
+    stored_status =
+      case Map.get(source, :availability_status) do
+        value when is_binary(value) ->
+          trimmed = String.trim(value)
+          if trimmed == "", do: nil, else: String.downcase(trimmed)
 
-      _ ->
-        nil
-    end
+        _ ->
+          nil
+      end
+
+    CameraLifecycleView.availability_status(source, stored_status)
   end
 
   def camera_source_availability_status(_source), do: nil
 
   def camera_source_availability_reason(source) when is_map(source) do
-    source
-    |> Map.get(:availability_reason)
-    |> case do
-      value when is_binary(value) ->
-        trimmed = String.trim(value)
-        if trimmed == "", do: nil, else: trimmed
+    if CameraLifecycleView.missing?(source) do
+      CameraLifecycleView.missing_reason()
+    else
+      case Map.get(source, :availability_reason) do
+        value when is_binary(value) ->
+          trimmed = String.trim(value)
+          if trimmed == "", do: nil, else: trimmed
 
-      _ ->
-        nil
+        _ ->
+          nil
+      end
     end
   end
 
   def camera_source_availability_reason(_source), do: nil
 
   defp camera_source_openable?(source) do
-    camera_source_availability_status(source) != "unavailable"
+    camera_source_availability_status(source) not in ["unavailable", "missing"]
   end
 
   defp camera_profile_supports_insecure_tls_override?(profile), do: profile.source_scheme == "rtsps"
@@ -383,6 +387,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
       "available" -> "Available"
       "degraded" -> "Degraded"
       "unavailable" -> "Unavailable"
+      "missing" -> "Missing"
       _ -> "Unknown"
     end
   end
@@ -392,6 +397,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
       "available" -> "success"
       "degraded" -> "warning"
       "unavailable" -> "error"
+      "missing" -> "warning"
       _ -> "ghost"
     end
   end

@@ -32,6 +32,7 @@ go_test(
     embed = [":edgeonboarding"],
     deps = [
         "//go/pkg/models",
+        "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],

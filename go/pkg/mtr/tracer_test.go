@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -198,32 +199,49 @@ func TestWaitForProbeInterval_StopsOnContextCancel(t *testing.T) {
 func TestWaitForOutstandingProbes_ReturnsWhenPendingSetClears(t *testing.T) {
 	t.Parallel()
 
-	tracer := &Tracer{
-		probes: map[int]probeRecord{
-			1: {seq: 1},
-		},
-	}
+	synctest.Test(t, func(t *testing.T) {
+		tracer := &Tracer{
+			probes: map[int]probeRecord{
+				1: {seq: 1},
+			},
+			probeUpdateCh: make(chan struct{}, 1),
+		}
+		tracer.pendingProbes.Store(1)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+		// The context never ends on its own, so a return can only come from the
+		// pending set clearing.
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	tracer.probeUpdateCh = make(chan struct{}, 1)
+		done := make(chan struct{})
+		go func() {
+			tracer.waitForOutstandingProbes(ctx)
+			close(done)
+		}()
 
-	go func() {
-		time.Sleep(20 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("wait returned while a probe was still outstanding")
+		default:
+		}
+
 		tracer.probesMu.Lock()
 		delete(tracer.probes, 1)
 		tracer.probesMu.Unlock()
+		tracer.pendingProbes.Add(-1)
 		tracer.signalProbeStateChanged()
-	}()
 
-	startedAt := time.Now()
-	tracer.waitForOutstandingProbes(ctx)
-	elapsed := time.Since(startedAt)
-
-	if elapsed >= 150*time.Millisecond {
-		t.Fatalf("expected outstanding probe wait to stop early, took %s", elapsed)
-	}
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("wait did not return after the pending set cleared")
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("context ended before the wait returned: %v", ctx.Err())
+		}
+	})
 }
 
 type fakeRawSocket struct {

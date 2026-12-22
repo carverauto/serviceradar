@@ -156,6 +156,17 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           default_roles: @operator_roles
         },
         %{
+          key: "devices.groups.assign",
+          section: "devices",
+          resource: "devices.groups",
+          action: "assign",
+          label: "Assign devices to groups",
+          description:
+            "Add devices to and remove them from device groups. Fleet-wide only: a device " <>
+              "group grant cannot confer it, so a scoped writer cannot change its own scope.",
+          default_roles: @operator_roles
+        },
+        %{
           key: "devices.bulk_edit",
           section: "devices",
           resource: "devices",

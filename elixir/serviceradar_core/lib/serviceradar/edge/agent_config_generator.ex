@@ -79,6 +79,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   alias ServiceRadar.Plugins.CredentialBrokerDelivery
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.PluginAssignment
+  alias ServiceRadar.Plugins.PluginInputs
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.ProxmoxHostAuthority
   alias ServiceRadar.Plugins.RetiredNativeAddons
@@ -535,6 +536,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       |> Ash.read!()
 
     grant_mode = plugin_credential_grant_mode(agent_id, actor)
+    agent_capabilities = resolve_agent_addon_profile(agent_id, actor).capabilities
 
     stored_assignments =
       assignments
@@ -542,7 +544,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       |> Enum.map(&ensure_plugin_package_loaded(&1, actor))
       |> Enum.filter(&has_approved_package?/1)
       |> drop_conflicting_assignments()
-      |> Enum.map(&build_plugin_assignment_config(&1, grant_mode))
+      |> Enum.map(&build_plugin_assignment_config(&1, grant_mode, agent_capabilities))
       |> Enum.reject(&is_nil/1)
       |> attach_run_overrides(actor)
 
@@ -1584,7 +1586,11 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   defp camera_inventory_package?(_manifest), do: false
 
-  defp build_plugin_assignment_config(%PluginAssignment{} = assignment, grant_mode) do
+  defp build_plugin_assignment_config(
+         %PluginAssignment{} = assignment,
+         grant_mode,
+         agent_capabilities
+       ) do
     package = assignment.plugin_package
     manifest = normalize_map(package.manifest)
     config_schema = normalize_map(package.config_schema)
@@ -1608,6 +1614,16 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
              resolved_params,
              assignment.id
            ),
+         capabilities = effective_capabilities(package, manifest),
+         {:ok, {wasm_params, host_params}} <-
+           maybe_externalize_paginated_targets(
+             wasm_params,
+             host_params,
+             capabilities,
+             agent_capabilities
+           ),
+         wasm_params = put_camera_stream_address_cutover(wasm_params, manifest),
+         :ok <- PluginInputs.validate_externalized_wasm_config(wasm_params, host_params),
          :ok <-
            ensure_proxmox_host_authority(
              package.plugin_id,
@@ -1625,8 +1641,8 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         entrypoint: package.entrypoint,
         runtime: package.runtime,
         outputs: package.outputs,
-        capabilities: effective_capabilities(package, manifest),
-        params: put_camera_stream_address_cutover(wasm_params, manifest),
+        capabilities: capabilities,
+        params: wasm_params,
         host_params: host_params,
         permissions: effective_permissions(assignment, package, manifest),
         resources: effective_resources(assignment, package, manifest),
@@ -1941,6 +1957,28 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       {params, nil}
     end
   end
+
+  # A paginated payload is planned only for an agent advertising
+  # `get_target_page`; one that reaches an agent without it (a plan made
+  # before a downgrade) is skipped rather than delivered as an empty feed.
+  defp maybe_externalize_paginated_targets(wasm_params, nil, capabilities, agent_capabilities)
+       when is_map(wasm_params) and is_list(capabilities) do
+    capability = PluginInputs.paginated_targets_capability()
+
+    cond do
+      capability not in capabilities or not PluginInputs.paginated_payload?(wasm_params) ->
+        {:ok, {wasm_params, nil}}
+
+      capability in agent_capabilities ->
+        {:ok, PluginInputs.externalize_paginated_targets(wasm_params)}
+
+      true ->
+        {:error, {:agent_missing_capability, capability}}
+    end
+  end
+
+  defp maybe_externalize_paginated_targets(wasm_params, host_params, _capabilities, _agent),
+    do: {:ok, {wasm_params, host_params}}
 
   # The interface addresses each device reports, from which host authority picks
   # the one a multi-homed Proxmox node's certificate lists. Host authority asks
@@ -2746,13 +2784,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   end
 
   defp effective_capabilities(%PluginPackage{} = package, manifest) do
-    approved = package.approved_capabilities || []
-
-    if approved == [] do
-      Map.get(manifest, "capabilities") || Map.get(manifest, :capabilities) || []
-    else
-      approved
-    end
+    PluginPackage.effective_capabilities(package, manifest)
   end
 
   @doc """

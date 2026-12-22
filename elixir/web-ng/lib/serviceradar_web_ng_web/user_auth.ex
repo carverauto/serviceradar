@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Homepage
   alias ServiceRadarWebNGWeb.Plugs.ApiAuth
+  alias ServiceRadarWebNGWeb.Plugs.RejectDocsSearchToken
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
 
@@ -429,9 +430,9 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   The token is stored under "user_token" key by `log_in_user/3`.
   """
   def fetch_current_scope_for_user(conn, _opts) do
-    case RejectRumSessionSummaryToken.call(conn, []) do
-      %{halted: true} = rejected -> rejected
-      conn -> assign_current_scope(conn)
+    with %{halted: false} = conn <- RejectRumSessionSummaryToken.call(conn, []),
+         %{halted: false} = conn <- RejectDocsSearchToken.call(conn, []) do
+      assign_current_scope(conn)
     end
   end
 

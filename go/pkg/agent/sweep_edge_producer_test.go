@@ -462,13 +462,17 @@ func TestEdgeSweepCutOffByCollectionWindowSpoolsCompletedHosts(t *testing.T) {
 	// and host .3 was never reached.
 	partial := []models.Result{results[0], results[1], results[2], results[4], results[5]}
 
+	// The closing case waits out a short window. The open case returns at once,
+	// so its window (inside the fixture slot's 15 minutes) is long enough that
+	// no setup delay can reach the scan deadline before the scanner returns.
 	for _, tc := range []struct {
 		name            string
 		waitForDeadline bool
+		window          time.Duration
 		wantHosts       []string
 	}{
-		{name: "window closing", waitForDeadline: true, wantHosts: []string{"192.0.2.0", "192.0.2.1"}},
-		{name: "slot still open", waitForDeadline: false, wantHosts: []string{}},
+		{name: "window closing", waitForDeadline: true, window: time.Second, wantHosts: []string{"192.0.2.0", "192.0.2.1"}},
+		{name: "slot still open", waitForDeadline: false, window: 10 * time.Minute, wantHosts: []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, lease, slot, sp := edgeSweepFixture(t)
@@ -477,7 +481,7 @@ func TestEdgeSweepCutOffByCollectionWindowSpoolsCompletedHosts(t *testing.T) {
 			c := lease.ProductionCapability.GetProduction()
 			c.MaxProjectedRowCount = 64
 			c.MaxProjectedWriteBytes = 64 * sweepProjectedRowBytes
-			slot.CollectionExpiresUnixNano = time.Now().Add(time.Second).UnixNano()
+			slot.CollectionExpiresUnixNano = time.Now().Add(tc.window).UnixNano()
 			scanner := &windowEndSweep{mockSweeper: &mockSweeper{}, results: partial, waitForDeadline: tc.waitForDeadline}
 			svc := &SweepService{config: cfg, sweeper: scanner, logger: logger.NewTestLogger()}
 			claims := 0

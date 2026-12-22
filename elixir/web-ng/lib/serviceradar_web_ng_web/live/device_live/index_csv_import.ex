@@ -5,6 +5,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   alias Ash.Error.Changes.Required
   alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Invalid
+  alias ServiceRadarWebNG.DeviceGroups
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
 
   require Logger
@@ -17,7 +19,59 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   @max_hostname_only_rows 100
   @dns_max_concurrency 10
   @dns_timeout 2_000
-  @reserved_csv_columns ~w(hostname ip type tags partition)
+  @reserved_csv_columns ~w(hostname ip type tags partition device_groups)
+
+  @doc false
+  def max_hostname_only_rows, do: @max_hostname_only_rows
+
+  @doc """
+  Returns true when a parsed CSV batch exceeds the inline threshold and should
+  run via the chunked Oban background bulk import worker.
+  """
+  @spec background_import?([map()]) :: boolean()
+  def background_import?(devices) when is_list(devices) do
+    length(devices) > BulkDeviceImporter.background_threshold()
+  end
+
+  def background_import?(_devices), do: false
+
+  @doc """
+  Synthetic camera bulk-import CSV template using RFC 5737 test addresses and
+  locally-administered MAC addresses.
+  """
+  @spec camera_csv_template() :: String.t()
+  def camera_csv_template do
+    Enum.join(
+      [
+        "ip,hostname,name,mac,vendor_name,model,type,zone,partition,tags",
+        "192.0.2.10,cam-lobby-01,Lobby Entrance Camera,02:00:00:00:00:10,Axis,Camera Model A,camera,site-alpha,default,vendor=axis|role=camera|site=site-alpha",
+        "192.0.2.11,cam-dock-02,Loading Dock Camera,02:00:00:00:00:11,Axis,Camera Model B,camera,site-alpha,default,vendor=axis|role=camera|site=site-alpha"
+      ],
+      "\n"
+    )
+  end
+
+  @doc false
+  @spec camera_csv_template_data_uri() :: String.t()
+  def camera_csv_template_data_uri do
+    "data:text/csv;charset=utf-8," <> URI.encode(camera_csv_template())
+  end
+
+  @doc false
+  @spec device_csv_template_data_uri() :: String.t()
+  def device_csv_template_data_uri do
+    template =
+      Enum.join(
+        [
+          "hostname,ip,type,partition,tags",
+          "host01.example.com,192.0.2.64,server,default,env=prod|team=infra",
+          "host02.example.com,198.51.100.83,router,lab,"
+        ],
+        "\n"
+      )
+
+    "data:text/csv;charset=utf-8," <> URI.encode(template)
+  end
 
   @doc false
   # Phoenix.LiveView.uploaded_entries/2 returns `{completed, in_progress}`.
@@ -36,8 +90,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   A row needs a hostname or an IP, not both — `ManualDeviceCreator` resolves a
   hostname-only device via DNS and accepts an IP-only device as-is.
   """
-  @sobelow_skip ["Traversal.FileModule"]
   def parse_csv_file(path) do
+    case parse_csv_file_with_skip_count(path) do
+      {:ok, devices, warnings, _skipped_count} -> {:ok, devices, warnings}
+      {:error, errors} -> {:error, errors}
+    end
+  end
+
+  @doc """
+  Same as `parse_csv_file/1`, but also returns the exact number of skipped rows.
+  `warnings` is capped, so its length is not that count.
+  """
+  @sobelow_skip ["Traversal.FileModule"]
+  def parse_csv_file_with_skip_count(path) do
     # Spreadsheet applications commonly prefix UTF-8 CSV files with a BOM.
     # It is not whitespace to String.trim/1, so leaving it attached to the
     # first header either rejects a hostname-only file or silently loses every
@@ -68,7 +133,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
 
           case devices do
             [] -> {:error, ["No valid device rows found in CSV" | warnings]}
-            _ -> {:ok, devices, warnings}
+            _ -> {:ok, devices, warnings, length(skipped)}
           end
         else
           {:error, ["CSV must include a hostname or ip column"]}
@@ -214,22 +279,36 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
             |> tag_pairs_as_metadata()
             |> Map.merge(extra_column_metadata(values, header_map))
 
-          {:ok,
-           %{
-             hostname: hostname,
-             ip: ip,
-             partition: partition,
-             type: get_csv_value(values, header_map, "type") || "",
-             tags: tags,
-             metadata: metadata,
-             # Kept so a creation failure can name the line the operator wrote,
-             # not a running tally. ManualDeviceCreator builds its own attribute
-             # map and ignores this.
-             source_line: line
-           }}
+          row =
+            %{
+              hostname: hostname,
+              ip: ip,
+              partition: partition,
+              type: get_csv_value(values, header_map, "type") || "",
+              tags: tags,
+              metadata: metadata,
+              # Kept so a creation failure can name the line the operator wrote,
+              # not a running tally. ManualDeviceCreator builds its own attribute
+              # map and ignores this.
+              source_line: line
+            }
+            |> put_optional_csv_field(:name, trimmed_csv_value(values, header_map, "name"))
+            |> put_optional_csv_field(:mac, trimmed_csv_value(values, header_map, "mac"))
+            |> put_optional_csv_field(:vendor_name, trimmed_csv_value(values, header_map, "vendor_name"))
+            |> put_optional_csv_field(:model, trimmed_csv_value(values, header_map, "model"))
+            |> put_optional_csv_field(:zone, trimmed_csv_value(values, header_map, "zone"))
+            |> put_optional_csv_field(
+              :device_groups,
+              DeviceGroups.parse_paths(get_csv_value(values, header_map, "device_groups"))
+            )
+
+          {:ok, row}
       end
     end
   end
+
+  defp put_optional_csv_field(row, _key, value) when value in ["", []], do: row
+  defp put_optional_csv_field(row, key, value), do: Map.put(row, key, value)
 
   defp parse_row_partition(value) do
     ManualDeviceCreator.parse_partition(value)
@@ -281,7 +360,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
     |> Enum.reject(&(&1 == ""))
   end
 
-  defp tag_pairs_as_metadata(tags) when is_list(tags) do
+  @doc false
+  def tag_pairs_as_metadata(tags) when is_list(tags) do
     Enum.reduce(tags, %{}, fn tag, acc ->
       case String.split(tag, "=", parts: 2) do
         [key, value] ->

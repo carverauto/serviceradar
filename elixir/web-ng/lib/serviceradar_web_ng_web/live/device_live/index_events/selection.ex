@@ -8,6 +8,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
   alias ServiceRadarWebNGWeb.DeviceLive.IndexData
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers
 
+  @query_changed "The device list changed since these devices were selected. Select them again."
+
   def handle_event("toggle_device_select", %{"uid" => uid}, socket) do
     selected = socket.assigns.selected_devices
 
@@ -20,9 +22,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
 
     {:noreply,
      socket
-     |> assign(:selected_devices, updated)
-     |> assign(:select_all_matching, false)
-     |> assign(:total_matching_count, nil)}
+     |> reset_selection()
+     |> assign(:selected_devices, updated)}
   end
 
   def handle_event("toggle_select_all", _params, socket) do
@@ -45,13 +46,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
 
     {:noreply,
      socket
-     |> assign(:selected_devices, updated)
-     |> assign(:select_all_matching, false)
-     |> assign(:total_matching_count, nil)}
+     |> reset_selection()
+     |> assign(:selected_devices, updated)}
   end
 
   def handle_event("clear_selection", _params, socket) do
-    {:noreply, assign(socket, :selected_devices, MapSet.new())}
+    {:noreply, reset_selection(socket)}
   end
 
   def handle_event("launch_ansible_for_selection", _params, socket) do
@@ -153,18 +153,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
 
     socket =
       if current do
-        socket
-        |> assign(:select_all_matching, false)
-        |> assign(:selected_devices, MapSet.new())
-        |> assign(:total_matching_count, nil)
+        reset_selection(socket)
       else
-        scope = socket.assigns.current_scope
-        query = Map.get(socket.assigns.srql || %{}, :query, "")
-        total = IndexData.get_total_matching_count(scope, query)
+        query = applied_query(socket)
+        total = IndexData.get_total_matching_count(socket.assigns.current_scope, query)
 
         socket
         |> assign(:select_all_matching, true)
         |> assign(:total_matching_count, total)
+        |> assign(:matching_count_query, query)
       end
 
     {:noreply, socket}
@@ -178,6 +175,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
     socket
     |> assign(:bulk_target_scope, "selected")
     |> assign(:bulk_target_matching_count, matching_count_for_modal(socket))
+    |> assign(:bulk_target_matching_query, applied_query(socket))
     |> assign(:bulk_scope_form, Helpers.bulk_scope_form())
     |> assign(:bulk_state_form, Helpers.bulk_state_form())
   end
@@ -187,9 +185,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
   # all-matching scope under the same condition.
   defp matching_count_for_modal(socket) do
     if has_any_filter?(socket.assigns.srql) do
-      scope = socket.assigns.current_scope
-      query = Map.get(socket.assigns.srql || %{}, :query, "")
-      IndexData.get_total_matching_count(scope, query)
+      IndexData.get_total_matching_count(socket.assigns.current_scope, applied_query(socket))
     end
   end
 
@@ -214,16 +210,25 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
           not is_integer(socket.assigns.total_matching_count) ->
         {:error, "Unable to determine selection size. Please try again."}
 
+      socket.assigns.select_all_matching and
+          socket.assigns[:matching_count_query] != applied_query(socket) ->
+        {:error, @query_changed}
+
       true ->
         :ok
     end
   end
 
   def validate_device_selection_for_scope(socket, "all_matching") do
-    if is_integer(socket.assigns.bulk_target_matching_count) do
-      :ok
-    else
-      {:error, "Unable to determine selection size. Please try again."}
+    cond do
+      not is_integer(socket.assigns.bulk_target_matching_count) ->
+        {:error, "Unable to determine selection size. Please try again."}
+
+      socket.assigns[:bulk_target_matching_query] != applied_query(socket) ->
+        {:error, @query_changed}
+
+      true ->
+        :ok
     end
   end
 
@@ -235,6 +240,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
     end
   end
 
+  @doc """
+  Drops an all-matching selection once the applied query is no longer the one
+  it was counted for. A refresh of the same query keeps it.
+  """
+  def forget_stale_all_matching(socket) do
+    if socket.assigns.select_all_matching and
+         socket.assigns[:matching_count_query] != applied_query(socket) do
+      reset_selection(socket)
+    else
+      socket
+    end
+  end
+
+  def reset_selection(socket) do
+    socket
+    |> assign(:select_all_matching, false)
+    |> assign(:selected_devices, MapSet.new())
+    |> assign(:total_matching_count, nil)
+    |> assign(:matching_count_query, nil)
+  end
+
   def reset_bulk_delete_modal(socket) do
     socket
     |> assign(:show_bulk_delete_modal, false)
@@ -243,10 +269,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
   end
 
   defp all_matching_uids(socket) do
-    scope = socket.assigns.current_scope
-    query = Map.get(socket.assigns.srql || %{}, :query, "")
-    IndexData.get_all_matching_uids(scope, query)
+    IndexData.get_all_matching_uids(socket.assigns.current_scope, applied_query(socket))
   end
+
+  defp applied_query(socket), do: Map.get(socket.assigns.srql || %{}, :query, "")
 
   defp explicit_selected_uids(socket) do
     socket.assigns.selected_devices

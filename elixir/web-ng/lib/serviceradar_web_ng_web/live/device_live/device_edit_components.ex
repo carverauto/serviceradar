@@ -10,6 +10,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceEditComponents do
   attr(:device_form, :any, required: true)
   attr(:device_snmp_credential, :any, default: nil)
   attr(:snmp_credential_form, :any, required: true)
+  attr(:can_save_snmp, :boolean, default: false)
+  attr(:can_clear_snmp, :boolean, default: false)
 
   def device_edit_section(assigns) do
     ~H"""
@@ -218,6 +220,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceEditComponents do
             variant="ghost"
             size="xs"
             phx-click="clear_snmp_credentials"
+            disabled={not @can_clear_snmp}
           >
             Clear Override
           </.ui_button>
@@ -374,11 +377,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceEditComponents do
           <% end %>
 
           <div class="flex items-center gap-2">
-            <.ui_button type="submit" variant="outline" size="xs">
+            <.ui_button type="submit" variant="outline" size="xs" disabled={not @can_save_snmp}>
               Save SNMP Credentials
             </.ui_button>
-            <span class="text-xs text-sr-muted">
+            <span :if={@can_save_snmp} class="text-xs text-sr-muted">
               Overrides take precedence over profile credentials.
+            </span>
+            <span
+              :if={not @can_save_snmp}
+              id="device-snmp-credential-readonly"
+              class="text-xs text-sr-muted"
+            >
+              Changing SNMP credential overrides needs the operator or admin role.
             </span>
           </div>
         </.form>

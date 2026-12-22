@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Navigation do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection
   alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
   alias ServiceRadarWebNGWeb.DeviceLive.IndexView.Breakdown
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
@@ -81,9 +82,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Navigation do
     socket =
       socket
       |> SRQLPage.handle_event("srql_builder_add_filter", params, entity: "devices")
-      |> assign(:selected_devices, MapSet.new())
-      |> assign(:select_all_matching, false)
-      |> assign(:total_matching_count, nil)
+      |> Selection.reset_selection()
 
     {:noreply, socket}
   end
@@ -92,9 +91,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Navigation do
     socket =
       socket
       |> SRQLPage.handle_event("srql_builder_remove_filter", params, entity: "devices")
-      |> assign(:selected_devices, MapSet.new())
-      |> assign(:select_all_matching, false)
-      |> assign(:total_matching_count, nil)
+      |> Selection.reset_selection()
 
     {:noreply, socket}
   end

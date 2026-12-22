@@ -54,6 +54,7 @@ defmodule ServiceRadar.EventWriter.Config do
   """
 
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
+  alias ServiceRadar.EventWriter.Processors.AxisMqttEvents
   alias ServiceRadar.EventWriter.Processors.BmpRouterState
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.EventWriter.Processors.Events
@@ -97,6 +98,7 @@ defmodule ServiceRadar.EventWriter.Config do
     "mtr_results" => @gib,
     "scan_results" => 268_435_456,
     "trivy_reports" => @gib,
+    "MQTT_EVENTS" => 268_435_456,
     "TELEMETRY_EDGE_RECORD_V1_BULK" => @gib,
     "TELEMETRY_EDGE_RECORD_AUDIT_V1_BULK" => 67_108_864,
     "TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK" => 67_108_864,
@@ -114,6 +116,7 @@ defmodule ServiceRadar.EventWriter.Config do
     "mtr_results" => 1,
     "scan_results" => 3,
     "trivy_reports" => 1,
+    "MQTT_EVENTS" => 1,
     "TELEMETRY_EDGE_RECORD_V1_BULK" => 3,
     "TELEMETRY_EDGE_RECORD_AUDIT_V1_BULK" => 3,
     "TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK" => 3,
@@ -1341,6 +1344,41 @@ defmodule ServiceRadar.EventWriter.Config do
   end
 
   @doc """
+  Native NATS MQTT camera event ingress stream (`MQTT_EVENTS`, capturing
+  `mqtt.events.>`). Bounded by `stream_max_bytes` (256 MiB default, overridden
+  by `SERVICERADAR_JS_MQTT_EVENTS_MAX_BYTES`) and `stream_max_age` (24h,
+  discard-old) so a chatty camera cannot exhaust broker storage.
+
+  Activated only when `:nats_mqtt_enabled` (`SERVICERADAR_NATS_MQTT_ENABLED`)
+  is true so deployments with `nats.mqtt.enabled: false` do not allocate
+  unbudgeted JetStream capacity.
+  """
+  @spec mqtt_events_stream() :: stream_config()
+  def mqtt_events_stream do
+    %{
+      name: "MQTT_EVENTS",
+      stream_name: "MQTT_EVENTS",
+      subject: "mqtt.events.>",
+      processor: AxisMqttEvents,
+      batch_size: 100,
+      batch_timeout: 1_000,
+      stream_retention: "limits",
+      stream_storage: "file",
+      stream_discard: "old",
+      stream_replicas: 1,
+      stream_max_bytes: 268_435_456,
+      stream_max_age: 86_400_000_000_000,
+      consumer_max_deliver: 5
+    }
+  end
+
+  @doc "Whether the opt-in native NATS MQTT ingress stream is enabled."
+  @spec mqtt_events_enabled?() :: boolean()
+  def mqtt_events_enabled? do
+    Application.get_env(:serviceradar, :nats_mqtt_enabled, false) == true
+  end
+
+  @doc """
   Returns the default stream configurations.
 
   Subjects are unprefixed in single-deployment deployments.
@@ -1452,6 +1490,7 @@ defmodule ServiceRadar.EventWriter.Config do
       },
       scan_results_stream(),
       mtr_results_stream(),
+      mqtt_events_stream(),
       availability_transitions_stream(),
       rum_beacons_stream(),
       exposure_transitions_stream(),
@@ -1935,6 +1974,7 @@ defmodule ServiceRadar.EventWriter.Config do
       &(Map.get(&1, :name) in ["EXPOSURE_TRANSITIONS", "EXPOSURE_DIMENSIONS", "EXPOSURE_RECOVERY"] and
           not ServiceRadar.Analytics.StarRocks.Destination.enabled?())
     )
+    |> Enum.reject(&(Map.get(&1, :name) == "MQTT_EVENTS" and not mqtt_events_enabled?()))
   end
 
   defp load_flow_streams(config) do

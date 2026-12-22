@@ -167,6 +167,58 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentialsTest do
     end
   end
 
+  describe "docs.search credentials" do
+    setup %{conn: conn} do
+      user = user_fixture()
+      conn = conn |> log_in_user(user) |> put_sudo_mode()
+      %{conn: conn, user: user}
+    end
+
+    test "operator can create, rotate, and revoke a docs.search credential without leaking it into personal clients",
+         %{conn: conn, user: user} do
+      {:ok, lv, _html} = live(conn, ~p"/settings/api-credentials")
+
+      create_form =
+        form(lv, "#create-docs-search-client-form", %{
+          "docs_search_client" => %{
+            "name" => "Synthetic Docs Assistant",
+            "description" => "Synthetic read-only docs search"
+          }
+        })
+
+      render_submit(create_form)
+
+      assert has_element?(lv, "#docs-search-client-secret-banner")
+      assert has_element?(lv, "#docs-search-clients-table")
+
+      {:ok, docs_clients} = OAuthClient.list_docs_search_clients(actor: user)
+      client = Enum.find(docs_clients, &(&1.name == "Synthetic Docs Assistant"))
+      assert client
+      assert client.scopes == ["docs.search"]
+      assert is_nil(client.web_property_id)
+
+      # Must not appear in personal clients list
+      assert {:ok, []} = OAuthClient.list_by_user(user.id, actor: user)
+
+      # Rotate secret
+      render_click(lv, "rotate_docs_search_client", %{"id" => to_string(client.id)})
+      assert has_element?(lv, "#docs-search-client-secret-banner")
+
+      {:ok, rotated_clients} = OAuthClient.list_docs_search_clients(actor: user)
+      rotated = Enum.find(rotated_clients, &(&1.id == client.id))
+      assert rotated.secret_version == 2
+
+      # Revoke credential
+      render_click(lv, "revoke_docs_search_client", %{"id" => to_string(client.id)})
+      refute has_element?(lv, "#docs-search-client-secret-banner")
+
+      {:ok, revoked_clients} = OAuthClient.list_docs_search_clients(actor: user)
+      revoked = Enum.find(revoked_clients, &(&1.id == client.id))
+      assert revoked.enabled == false
+      assert revoked.revoked_at
+    end
+  end
+
   describe "copy handlers" do
     setup %{conn: conn} do
       user = user_fixture()

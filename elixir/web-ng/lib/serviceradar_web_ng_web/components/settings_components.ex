@@ -286,6 +286,12 @@ defmodule ServiceRadarWebNGWeb.SettingsComponents do
             show: can_auth or can_rbac
           },
           %{
+            label: "Device Groups",
+            navigate: ~p"/settings/auth/device-groups",
+            active: String.starts_with?(path, "/settings/auth/device-groups"),
+            show: can_rbac
+          },
+          %{
             label: "Authorization",
             navigate: ~p"/settings/auth/authorization",
             active: String.starts_with?(path, "/settings/auth/authorization"),

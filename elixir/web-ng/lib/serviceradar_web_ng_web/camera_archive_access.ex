@@ -1,5 +1,10 @@
 defmodule ServiceRadarWebNGWeb.CameraArchiveAccess do
-  @moduledoc "Fresh recording permission and scoped camera access shared by HTTP and LiveView."
+  @moduledoc """
+  Fresh recording permission and scoped camera access shared by HTTP and LiveView.
+
+  Sources are read by id with `:by_id`, which includes retired (removed) cameras:
+  their recordings stay reachable until retention removes them.
+  """
 
   alias ServiceRadar.Camera.Source
   alias ServiceRadarWebNG.Accounts.Scope

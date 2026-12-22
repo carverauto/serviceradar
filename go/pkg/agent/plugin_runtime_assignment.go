@@ -82,6 +82,14 @@ type pluginAssignment struct {
 	pluginHostAuthorityFingerprint string
 	hostAuthorityMu                sync.RWMutex
 
+	// targetPages holds externalized or inline policy target items outside
+	// Wasm linear memory so plugins with get_target_page stream one bounded
+	// page at a time. targetPagesErr preserves any preparation failure so
+	// get_target_page fails closed instead of serving an empty feed.
+	targetPages            *pluginTargetPageStore
+	targetPagesErr         error
+	targetPagesFingerprint string
+
 	downloadMu sync.RWMutex
 }
 
@@ -196,6 +204,7 @@ type pluginAssignmentFingerprint struct {
 	WasmObject       string                       `json:"wasm_object"`
 	ContentHash      string                       `json:"content_hash"`
 	HostBindingsHash string                       `json:"host_bindings_hash,omitempty"`
+	TargetPagesHash  string                       `json:"target_pages_hash,omitempty"`
 }
 
 type pluginPermissionsFingerprint struct {
@@ -287,6 +296,7 @@ func buildAssignmentFingerprint(assignment *pluginAssignment) pluginAssignmentFi
 		WasmObject:       assignment.WasmObject,
 		ContentHash:      assignment.ContentHash,
 		HostBindingsHash: assignment.hostBindingsFingerprint(),
+		TargetPagesHash:  assignment.targetPagesFingerprint,
 	}
 }
 
@@ -401,6 +411,11 @@ func newPluginAssignment(cfg *proto.PluginAssignmentConfig, log logger.Logger) *
 		log.Warn().Err(err).
 			Str("assignment_id", assignment.AssignmentID).
 			Msg("Rejected Proxmox plugin host authority configuration")
+	}
+	if err := assignment.prepareTargetPages(cfg.GetHostParamsJson()); err != nil {
+		log.Warn().Err(err).
+			Str("assignment_id", assignment.AssignmentID).
+			Msg("Rejected plugin paginated target configuration")
 	}
 
 	overrides, err := parseRunOverridesConfig(cfg.GetRunOverridesJson())

@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceResourceData do
 
   alias Ash.Error.Invalid
   alias ServiceRadar.Ash.NotificationQueue
+  alias ServiceRadar.Camera.Lifecycle, as: CameraLifecycle
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceFormData
@@ -44,8 +45,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceResourceData do
   end
 
   # An operator restore, so a retained tombstone (Device.retained_reasons/0) is
-  # restored too.
+  # restored too, and so are the device's cameras that its deletion retired (an
+  # operator-removed camera stays removed). Gateway and sweep restores never
+  # reactivate cameras.
   def restore(scope, device_uid) do
+    with :ok <- restore_device(scope, device_uid),
+         {:ok, _reactivated} <- CameraLifecycle.reactivate_device_cameras(device_uid, scope: scope) do
+      :ok
+    end
+  end
+
+  defp restore_device(scope, device_uid) do
     with {:ok, device} <- load(scope, device_uid),
          {:ok, _} <- Device.restore(device, %{allow_retained: true}, scope: scope) do
       :ok

@@ -3,6 +3,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
+  alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraRelayComponents
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
@@ -41,6 +43,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:quality_options, @quality_options)
       |> assign(:stream_quality, @default_stream_quality)
       |> assign(:camera_tiles, [])
+      |> assign(:removed_camera_ids, MapSet.new())
       |> assign(:camera_relay_subscriptions, MapSet.new())
       |> assign(:camera_layout_open_in_flight?, false)
       |> assign(:camera_layout_opening_key, nil)
@@ -48,8 +51,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:initial_layout_opened?, false)
       |> assign(:relay_notice, nil)
       |> assign(:can_view_recordings?, can_view_recordings?(scope))
+      |> assign(:can_remove_cameras?, CameraRemoval.can_manage?(scope))
       |> assign(:can_semantic_search?, CameraSemanticSearch.can_search?(scope))
       |> assign(:semantic_search_form, to_form(default_search_params(), as: :search))
+      |> assign(:semantic_search_input, nil)
       |> assign(:semantic_search_executed?, false)
       |> assign(:semantic_search_count, 0)
       |> assign(:semantic_search_error, nil)
@@ -107,6 +112,22 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-3">
+            <.ui_button
+              :if={RBAC.can?(@current_scope, "devices.import")}
+              id="cameras-bulk-import-button"
+              navigate={~p"/devices?import=cameras"}
+              variant="outline"
+              size="sm"
+            >
+              <.icon name="hero-arrow-up-tray" class="size-4" /> Bulk Import Cameras
+            </.ui_button>
+            <.link
+              id="camera-removed-cameras-link"
+              navigate={~p"/cameras/removed"}
+              class="sr-ops-button text-xs"
+            >
+              Removed cameras
+            </.link>
             <div class="flex items-center gap-1.5">
               <span class="text-[11px] font-medium text-sr-muted">Quality</span>
               <div
@@ -360,6 +381,16 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 >
                   {hit.camera_display_name}
                 </span>
+                <span
+                  :if={Map.get(hit, :camera_retired_at)}
+                  data-role="semantic-hit-camera-removed"
+                  class="absolute bottom-2 right-2 rounded-md bg-black/75"
+                >
+                  <LifecycleComponents.removed_badge
+                    id={"#{dom_id}-removed-badge"}
+                    source={removed_source(hit)}
+                  />
+                </span>
               </div>
 
               <div class="flex flex-1 flex-col gap-2.5 p-3">
@@ -376,6 +407,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                     {hit.time_basis}
                   </span>
                 </div>
+
+                <LifecycleComponents.removed_detail
+                  id={"#{dom_id}-removed"}
+                  source={removed_source(hit)}
+                  timezone={@timezone}
+                />
 
                 <p
                   :if={present_caption?(hit)}
@@ -465,6 +502,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                   <.icon name="hero-arrow-top-right-on-square" class="size-3" />
                   <span>{if(@can_view_recordings?, do: "Workspace", else: "Live")}</span>
                 </.link>
+                <button
+                  :if={@can_remove_cameras? and is_binary(Map.get(tile, :camera_source_id))}
+                  id={"camera-multiview-remove-#{tile.camera_source_id}"}
+                  type="button"
+                  phx-click="remove_camera"
+                  phx-value-id={tile.camera_source_id}
+                  data-confirm={"Remove #{tile.label}? It leaves every live view; its device stays in inventory and its recordings stay available."}
+                  title="Remove camera"
+                  class="inline-flex items-center rounded border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 transition-colors hover:border-rose-400 hover:bg-rose-500/25"
+                >
+                  <.icon name="hero-archive-box-x-mark" class="size-3" />
+                </button>
               </div>
             </header>
             <CameraRelayComponents.relay_player
@@ -508,6 +557,16 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     end
   end
 
+  def handle_event("remove_camera", %{"id" => source_id}, socket) when is_binary(source_id) do
+    case CameraRemoval.remove(socket, source_id) do
+      {:ok, socket} ->
+        {:noreply, socket |> drop_camera_tile(source_id) |> refresh_semantic_search()}
+
+      {:error, socket} ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_event("semantic_search", params, socket) do
     raw = Map.get(params, "search", params)
     q = raw |> Map.get("q", "") |> to_string()
@@ -537,6 +596,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     socket =
       socket
       |> assign(:semantic_search_form, to_form(form_params, as: :search))
+      |> assign(:semantic_search_input, search_input)
       |> execute_fleet_semantic_search(search_input, opts)
 
     {:noreply, socket}
@@ -546,6 +606,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     {:noreply,
      socket
      |> assign(:semantic_search_form, to_form(default_search_params(), as: :search))
+     |> assign(:semantic_search_input, nil)
      |> assign(:semantic_search_executed?, false)
      |> assign(:semantic_search_count, 0)
      |> assign(:semantic_search_error, nil)
@@ -555,6 +616,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   @impl true
   def handle_async(:camera_layout_open, {:ok, {count, quality, tiles}}, socket) do
+    tiles = reject_removed_tiles(tiles, socket.assigns.removed_camera_ids)
     Enum.each(tiles, &schedule_camera_refresh/1)
 
     socket =
@@ -772,6 +834,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
         socket
         |> assign(:camera_layout_open_in_flight?, true)
+        |> assign(:removed_camera_ids, MapSet.new())
         |> assign(:camera_layout_opening_key, request_key)
         |> assign(:pending_layout_request, nil)
         |> start_async(:camera_layout_open, fn ->
@@ -793,6 +856,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     socket =
       socket
       |> assign(:camera_layout_open_in_flight?, false)
+      |> assign(:removed_camera_ids, MapSet.new())
       |> assign(:pending_layout_request, nil)
 
     case pending do
@@ -821,7 +885,50 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       end
   end
 
+  defp removed_source(hit) do
+    %{
+      retired_at: Map.get(hit, :camera_retired_at),
+      retired_reason: Map.get(hit, :camera_retired_reason)
+    }
+  end
+
   defp visible_camera_tiles(tiles, count), do: Enum.take(tiles, count)
+
+  # The removed camera's relays are closed by the removal; its viewport empties,
+  # and a layout still opening cannot bring it back.
+  defp drop_camera_tile(socket, source_id) do
+    removed = MapSet.put(socket.assigns.removed_camera_ids, source_id)
+    count = socket.assigns.layout_count
+
+    tiles = reject_removed_tiles(socket.assigns.camera_tiles, removed)
+    pending_removals = if socket.assigns.camera_layout_open_in_flight?, do: removed, else: MapSet.new()
+
+    socket
+    |> assign(:removed_camera_ids, pending_removals)
+    |> assign(:camera_tiles, pad_camera_tiles(tiles, count))
+    |> refresh_relay_notice(tiles, count)
+  end
+
+  defp refresh_relay_notice(%{assigns: %{camera_layout_open_in_flight?: true}} = socket, _, _), do: socket
+
+  defp refresh_relay_notice(socket, tiles, count) do
+    cameras = Enum.filter(tiles, &Map.has_key?(&1, :camera_source_id))
+    assign(socket, :relay_notice, camera_layout_notice(cameras, count))
+  end
+
+  defp reject_removed_tiles(tiles, removed),
+    do: Enum.reject(tiles, &MapSet.member?(removed, Map.get(&1, :camera_source_id)))
+
+  # Retained-footage hits carry the camera's retirement from search time, so a
+  # search already on the page is run again to label the removed camera's hits.
+  defp refresh_semantic_search(%{assigns: %{semantic_search_executed?: true}} = socket) do
+    case socket.assigns.semantic_search_input do
+      %{} = input -> execute_fleet_semantic_search(socket, input, search_opts(socket))
+      nil -> socket
+    end
+  end
+
+  defp refresh_semantic_search(socket), do: socket
 
   defp pad_camera_tiles(tiles, count) do
     tiles ++

@@ -104,14 +104,6 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.MapHelpers do
       defp mtr_color(loss_pct, avg_us) when loss_pct > 0 or avg_us >= 100_000, do: [251, 191, 36, 210]
       defp mtr_color(_, _), do: [34, 197, 94, 190]
 
-      defp camera_tile(source) do
-        %{
-          id: source.id,
-          label: source.display_name || source.device_uid || "Camera",
-          status: source.availability_status || "unknown"
-        }
-      end
-
       defp map_empty_title(state, traffic_links \\ [])
       defp map_empty_title(:error, _), do: "Unable to load NetFlow map"
       defp map_empty_title(:loading, _), do: "Checking traffic sources"

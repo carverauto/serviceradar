@@ -255,6 +255,22 @@ config :serviceradar,
        :nats_leaf_listener_enabled,
        System.get_env("SERVICERADAR_NATS_LEAF_LISTENER_ENABLED") == "true"
 
+config :serviceradar,
+       :nats_mqtt_allow_insecure_plaintext,
+       System.get_env("SERVICERADAR_NATS_MQTT_ALLOW_INSECURE_PLAINTEXT") == "true"
+
+config :serviceradar,
+       :nats_mqtt_enabled,
+       System.get_env("SERVICERADAR_NATS_MQTT_ENABLED") == "true"
+
+case Integer.parse(System.get_env("SERVICERADAR_NATS_MQTT_MAX_PAYLOAD", "65536")) do
+  {bytes, ""} when bytes > 0 ->
+    config :serviceradar, :nats_mqtt_max_payload, bytes
+
+  _ ->
+    raise "SERVICERADAR_NATS_MQTT_MAX_PAYLOAD must be a positive integer"
+end
+
 # The chart's built-in NATS identities (serviceradar-nats-static-users ConfigMap).
 # Unset, or a missing file, leaves every adopted component on its stored grant.
 config :serviceradar,
@@ -1940,6 +1956,7 @@ if config_env() == :prod do
         # entry missing here refuses every publish to its subject.
         Config.scan_results_stream(),
         Config.mtr_results_stream(),
+        Config.mqtt_events_stream(),
         Config.availability_transitions_stream(),
         Config.rum_beacons_stream(),
         Config.exposure_transitions_stream(),
