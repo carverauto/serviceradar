@@ -181,6 +181,11 @@ cnpg:
       value: when_required
     - name: AWS_RESPONSE_CHECKSUM_VALIDATION
       value: when_required
+    # The database nodes have no IPv6 route out. Linode's hostname lists 12 IPv6
+    # addresses first, so every archive or restore lost 12 to 27 seconds failing
+    # over to IPv4. Look up IPv4 addresses only.
+    - name: RES_OPTIONS
+      value: no-aaaa
   # Continuous WAL archiving and a daily base backup to a private Linode bucket.
   # The credential is limited to that bucket and lives only in the Secret, which
   # is created by hand. If archiving fails, PostgreSQL keeps WAL on the data disk
