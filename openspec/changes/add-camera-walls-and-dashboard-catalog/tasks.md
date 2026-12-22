@@ -16,7 +16,7 @@ stay near 500 lines; split a module before it grows past that.
 
 ## 2. Device group grants (phase 2, completes `add-device-group-grants`)
 - [ ] 2.1 Implement `add-device-group-grants` as amended in this PR (many-to-many group membership, hierarchical grants, scopable camera keys, group management UI, assignment permission); tick its own `tasks.md`.
-- [x] 2.2 Camera policies: `Camera.Source` reads, relay open, posters and recordings authorize on fleet-wide permission or an `exists()` over the device's memberships matching a granted group or descendant. The poster endpoint is not part of this task's change; it must ask `CameraAccess.can_view?/2` about its camera.
+- [x] 2.2 Camera policies: `Camera.Source` reads, relay open, posters and recordings authorize on fleet-wide permission or an `exists()` over the device's memberships matching a granted group or descendant. The snapshot endpoint asks `CameraAccess` about its camera, and about that camera's recordings before it uses a recording thumbnail.
 - [x] 2.3 SRQL `in:cameras` applies the actor's camera scope and supports `tags.*`, `group` (any membership, with descendants), `region`, `model` and lifecycle filters. Include any migration needed for the [dashboard discovery fields](../add-showcase-demo-portfolio/specs/dashboard-sdk/spec.md#requirement-camera-sources-are-discoverable-through-srql) from showcase task 2.4.
 - [x] 2.4 Tests: scoped viewer sees only granted cameras on every surface; fleet-wide viewers unchanged; revocation applies on the next request.
 
