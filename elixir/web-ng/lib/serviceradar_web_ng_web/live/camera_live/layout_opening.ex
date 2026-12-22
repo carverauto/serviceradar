@@ -90,10 +90,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   a camera already on the page with the same session, or live with the same
   stream profile, is left as it is, so its player is not remounted and a
   refreshed session or a later close stays; any other
-  tile of that camera is replaced where it is. A camera not on the page is the
-  replacement for the one that failed to open for `preferred_slot`, so it takes
-  the viewport still naming that one, else the preferred slot when that is free,
-  else the first free slot, else nothing changes.
+  tile of that camera is replaced where it is; a camera not on the page takes
+  the preferred slot when that is free, else the first free slot, else nothing
+  changes.
   """
   def place(tiles, preferred_slot, tile) do
     replace_camera(tiles, preferred_slot, tile, fn shown ->
@@ -170,15 +169,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
 
   defp replace_camera(tiles, preferred_slot, tile, keep_shown?) do
     case Enum.find_index(tiles, &same_camera?(&1, tile)) do
-      nil -> put_new(tiles, preferred_slot, tile)
-      slot -> if keep_shown?.(Enum.at(tiles, slot)), do: tiles, else: List.replace_at(tiles, slot, tile)
-    end
-  end
-
-  defp put_new(tiles, preferred_slot, tile) do
-    case Enum.find_index(tiles, &(Map.get(&1, :opening_slot) == preferred_slot)) do
       nil -> put_free(tiles, preferred_slot, tile)
-      slot -> List.replace_at(tiles, slot, tile)
+      slot -> if keep_shown?.(Enum.at(tiles, slot)), do: tiles, else: List.replace_at(tiles, slot, tile)
     end
   end
 

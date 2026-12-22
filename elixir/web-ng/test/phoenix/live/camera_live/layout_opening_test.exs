@@ -86,16 +86,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
       assert [nil, "cam-b"] = ids(LayoutOpening.place(named, 1, shown("cam-b", "b")))
     end
 
-    test "a replacement takes over the viewport of the camera that failed, wherever that is" do
-      # cam-a is opened for slot 0, which a live camera holds, so it is named elsewhere.
-      named = named(["cam-a", "cam-b"], [shown("cam-live", "live"), free(1), free(2)])
-      assert ["cam-live", "cam-b", "cam-a"] = camera_ids(named)
-
-      placed = LayoutOpening.place(named, 0, shown("cam-spare", "spare"))
-
-      assert ["cam-live", "cam-b", "cam-spare"] = camera_ids(placed)
-    end
-
     test "a named camera that was replaced, or never opened, is gone when the layout finishes" do
       named = named(["cam-a", "cam-b"], [free(0), free(1)])
 

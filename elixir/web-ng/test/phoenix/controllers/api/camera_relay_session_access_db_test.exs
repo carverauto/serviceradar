@@ -42,14 +42,14 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionAccessDBTest do
   end
 
   test "the relay websocket closes with a policy code once the viewer's grant is revoked", ctx do
-    assert {:push, {:text, _snapshot}, state} = connect(ctx.granted, ctx.member)
+    assert {:push, {:text, _snapshot}, state} = open_stream(ctx.granted, ctx.member)
     revoke!(ctx.member, ctx.grant)
     assert {:stop, :normal, {1008, _reason}, _state} = CameraRelayStreamHandler.handle_info(:poll, state)
   end
 
   defp path(id), do: ~p"/api/camera-relay-sessions/#{id}"
 
-  defp connect(session, user) do
+  defp open_stream(session, user) do
     CameraRelayStreamHandler.init(relay_session_id: session.id, scope: Scope.for_user(user))
   end
 

@@ -693,6 +693,55 @@ describe("CameraRelayStatusStream", () => {
       expect(announced).toEqual([true, false, true, false])
     })
 
+    it("uncovers the still when the early-media socket closes before WebRTC plays", async () => {
+      const {receive, statusSocket, decoders, playing} = await mountWithEarlyMedia()
+      receive(1, true)
+      decoders[0].outputAll()
+      expect(playing()).toBe(true)
+
+      statusSocket.emit("close")
+      expect(playing()).toBe(false)
+    })
+
+    it("ignores a picture decoded after its socket closed", async () => {
+      const {receive, statusSocket, decoders, announced} = await mountWithEarlyMedia()
+      receive(1, true)
+      statusSocket.emit("close")
+      decoders[0].outputAll()
+      expect(announced).toEqual([])
+    })
+
+    it("ignores a picture the fallback websocket decodes after it closed", async () => {
+      const {peer, sockets, decoders, announced} = await mountWithEarlyMedia()
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+
+      const websocket = sockets[1]
+      websocket.emit("message", {data: encodeFrame({sequence: 1, keyframe: true, pts: 0})})
+      websocket.emit("close")
+      decoders.at(-1).outputAll()
+      expect(announced).toEqual([])
+    })
+
+    it("lays the failure over the still and ignores a picture decoded after the relay failed", async () => {
+      const {element, receive, statusSocket, decoders, announced} = await mountWithEarlyMedia()
+      receive(1, true)
+      statusSocket.emit("message", {
+        data: JSON.stringify({
+          type: "camera_relay_snapshot",
+          status: "failed",
+          playback_state: "failed",
+          termination_kind: "failure",
+          failure_summary: "Invented camera stopped answering",
+        }),
+      })
+      decoders[0].outputAll()
+
+      expect(announced).toEqual([])
+      expect(element.classList.contains("is-failed")).toBe(true)
+      expect(element.roles.get("failure-reason").textContent).toBe("Invented camera stopped answering")
+    })
+
     it("uncovers the still when the status socket that carried the picture closes after WebRTC failed", async () => {
       const {receive, peer, statusSocket, decoders, playing} = await mountWithEarlyMedia()
       receive(1, true)

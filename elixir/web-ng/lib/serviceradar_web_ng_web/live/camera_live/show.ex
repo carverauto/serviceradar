@@ -115,7 +115,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   # The camera is read and its relay is being requested: name it, with its still.
   def handle_info({:camera_source_read, tile}, socket) do
     if socket.assigns.camera_tile[:opening] do
-      {:noreply, assign(socket, :camera_tile, Map.merge(tile, %{session: nil, error: "Opening camera relay"}))}
+      opening = Map.merge(tile, %{session: nil, error: "Opening camera relay", opening: true})
+      {:noreply, assign(socket, :camera_tile, opening)}
     else
       {:noreply, socket}
     end
@@ -150,6 +151,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   end
 
   @impl true
+  # Access lost while the camera opened: its result does not bring it back.
+  def handle_async(:camera_source_open, _result, %{assigns: %{camera_tile: tile}} = socket)
+      when not is_map_key(tile, :opening),
+      do: {:noreply, socket}
+
   def handle_async(:camera_source_open, {:ok, tile}, socket) do
     schedule_camera_refresh(tile)
     {:noreply, socket |> assign(:camera_tile, tile) |> subscribe_camera_tile(tile)}
@@ -158,7 +164,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   def handle_async(:camera_source_open, {:exit, reason}, socket) do
     Logger.warning("Camera relay open failed: #{inspect(reason, limit: 20, printable_limit: 200)}")
 
-    tile = socket.assigns.camera_tile
+    tile = Map.delete(socket.assigns.camera_tile, :opening)
     shown = if tile[:camera_source_id], do: tile, else: %{label: "Camera", detail: "Primary stream"}
 
     {:noreply,

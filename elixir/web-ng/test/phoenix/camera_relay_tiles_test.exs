@@ -80,7 +80,13 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
 
   test "a tile whose session is no longer readable empties its slot; a failed read keeps it",
        %{relay_id: relay_id, tile: tile, other: other} do
-    socket = socket(%{camera_tiles: [tile, other], layout_count: 2})
+    socket =
+      socket(%{
+        camera_tiles: [tile, other],
+        layout_count: 2,
+        removed_camera_ids: MapSet.new(),
+        camera_layout_open_in_flight?: false
+      })
 
     Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn _id, _opts ->
       {:error, :timeout}

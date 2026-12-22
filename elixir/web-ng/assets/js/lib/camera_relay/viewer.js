@@ -233,7 +233,7 @@ export class CameraRelayViewer {
     this.earlyMediaDone = false
     this.startedAt = null
     this.picturedTransports = new Set()
-    this.showingPicture = false
+    this.pictureSource = null
     this.state = null
   }
 
@@ -248,9 +248,13 @@ export class CameraRelayViewer {
   }
 
   losePicture() {
-    if (!this.showingPicture) return
-    this.showingPicture = false
+    if (!this.pictureSource) return
+    this.pictureSource = null
     this.onPlayingChange(false)
+  }
+
+  loseSource(source) {
+    if (this.pictureSource === source) this.losePicture()
   }
 
   start() {
@@ -323,7 +327,8 @@ export class CameraRelayViewer {
       `Connecting browser stream via ${playbackTransportLabel(this.transportSelection.selectedTransport)}...`
     )
 
-    this.socket = new WebSocket(websocketUrl(this.streamPath))
+    const socket = new WebSocket(websocketUrl(this.streamPath))
+    this.socket = socket
     this.socket.binaryType = "arraybuffer"
 
     this.socket.addEventListener("open", () => {
@@ -351,7 +356,7 @@ export class CameraRelayViewer {
         this.setState(CAMERA_VIEWER_STATES.FAILED, {reason: "stream_unavailable"})
       } else {
         this.report("transport-status", "Browser stream closed")
-        this.losePicture()
+        this.loseSource(socket)
       }
     })
 
@@ -411,13 +416,14 @@ export class CameraRelayViewer {
     }
     if (this.earlyMediaDone) return
 
+    const source = this.statusSocket
     this.earlyPlayer ||= new CameraRelayCanvasPlayer({
       canvas: this.getCanvas(),
       setStatus: (value) => this.report("player-status", value),
       onFirstFrame: () => {
-        if (this.earlyMediaDone) return
+        if (this.earlyMediaDone || !this.isLiveSource(source)) return
         this.setSurfaceVisibility(CAMERA_RELAY_WEBCODECS_TRANSPORT)
-        this.handlePicture(CAMERA_RELAY_WEBCODECS_TRANSPORT)
+        this.handlePicture(CAMERA_RELAY_WEBCODECS_TRANSPORT, source)
       },
     })
 
@@ -439,12 +445,17 @@ export class CameraRelayViewer {
     this.earlyPlayer = null
   }
 
-  handlePicture(transport) {
-    if (this.destroyedFlag) return
-    if (!this.showingPicture) {
-      this.showingPicture = true
-      this.onPlayingChange(true)
-    }
+  // A picture counts only while the socket or peer connection it came from is
+  // still the viewer's, and never after the viewer failed.
+  isLiveSource(source) {
+    return Boolean(source) && [this.socket, this.statusSocket, this.peerConnection].includes(source)
+  }
+
+  handlePicture(transport, source) {
+    if (this.destroyedFlag || this.state === CAMERA_VIEWER_STATES.FAILED || !this.isLiveSource(source)) return
+    const wasShowing = this.pictureSource !== null
+    this.pictureSource = source
+    if (!wasShowing) this.onPlayingChange(true)
     this.setState(CAMERA_VIEWER_STATES.PLAYING, {transport})
 
     // Tells the server how long this start took: the first picture, and WebRTC
@@ -496,9 +507,9 @@ export class CameraRelayViewer {
 
     this.statusSocket.addEventListener("close", () => {
       this.stopSocketKeepalive("statusSocket")
-      if (!this.player) return
-      this.report("transport-status", "Browser stream closed")
-      if (this.statusSocket === statusSocket) this.losePicture()
+      if (this.statusSocket === statusSocket) this.statusSocket = null
+      if (this.player) this.report("transport-status", "Browser stream closed")
+      this.loseSource(statusSocket)
     })
   }
 
@@ -827,7 +838,7 @@ export class CameraRelayViewer {
         this.setSurfaceVisibility(CAMERA_RELAY_WEBRTC_TRANSPORT)
         this.stopEarlyMedia()
         this.report("player-status", "WebRTC live media playing")
-        this.handlePicture(CAMERA_RELAY_WEBRTC_TRANSPORT)
+        this.handlePicture(CAMERA_RELAY_WEBRTC_TRANSPORT, peerConnection)
       }
       video.addEventListener("playing", this.webrtcPlayingHandler, {once: true})
       video.srcObject = stream
@@ -1093,7 +1104,7 @@ export class CameraRelayViewer {
 
   buildPlayer() {
     this.setSurfaceVisibility(this.transportSelection.selectedTransport)
-    const onFirstFrame = () => this.handlePicture(this.transportSelection.selectedTransport)
+    const onFirstFrame = () => this.handlePicture(this.transportSelection.selectedTransport, this.socket)
 
     switch (this.transportSelection.selectedTransport) {
       case CAMERA_RELAY_WEBRTC_TRANSPORT:

@@ -5339,6 +5339,28 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   display: none;
 }
 
+/* A player whose video failed lays its status over the still, as an empty
+   viewport lays its reason. */
+.sr-camera-stage > .sr-camera-relay-player.is-failed .sr-camera-relay-meta {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  aspect-ratio: 16 / 9;
+  align-content: end;
+  border-radius: 0.375rem;
+  background: linear-gradient(180deg, transparent 45%, rgba(8, 14, 16, 0.88));
+  color: #f8fafc;
+  padding: 0.6rem;
+}
+
+.sr-camera-stage > .sr-camera-relay-player.is-failed .sr-camera-relay-meta > :not(
+    [data-role="transport-status"],
+    [data-role="player-status"],
+    [data-role="failure-reason"]
+  ) {
+  display: none;
+}
+
 .sr-camera-detail {
   max-width: 72rem;
   width: 100%;

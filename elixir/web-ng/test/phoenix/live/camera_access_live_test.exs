@@ -123,6 +123,37 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       refute render(view) =~ ctx.granted.source.display_name
     end
 
+    test "keeps a camera revoked while its relay opens off /cameras and off its own page", %{conn: conn} = ctx do
+      grant = grant!(ctx.member, ctx.region, [@view])
+      parent = self()
+
+      put_env!(:camera_relay_session_manager_open_result, fn source_id, _profile_id, _opts ->
+        send(parent, {:open_requested, source_id, self()})
+
+        receive do
+          {:answer, result} -> result
+        end
+      end)
+
+      conn = log_in_user(conn, ctx.member)
+      granted_id = ctx.granted.id
+      name = ctx.granted.source.display_name
+
+      {:ok, multiview, _html} = live(conn, ~p"/cameras")
+      assert_receive {:open_requested, ^granted_id, layout_opener}, 5_000
+      {:ok, detail, _html} = live(conn, ~p"/cameras/#{granted_id}")
+      assert_receive {:open_requested, ^granted_id, detail_opener}, 5_000
+      for view <- [multiview, detail], do: assert(render(view) =~ name)
+
+      revoke!(ctx.member, grant)
+      for view <- [multiview, detail], do: send(view.pid, :recheck_camera_access)
+
+      for opener <- [layout_opener, detail_opener],
+          do: send(opener, {:answer, {:ok, %RelaySession{id: Ecto.UUID.generate(), status: :opening}}})
+
+      for view <- [multiview, detail], do: refute(render_async(view) =~ name)
+    end
+
     test "empties a revoked /cameras camera's slot and keeps the other camera in its own",
          %{conn: conn} = ctx do
       kept_group = group!()

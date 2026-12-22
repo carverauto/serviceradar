@@ -891,10 +891,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     end
   end
 
+  # A layout still opening cannot bring a lost camera back; the next one reads
+  # access afresh.
   defp drop_lost_cameras(socket, lost_ids) do
-    tiles = LayoutOpening.empty_removed(socket.assigns.camera_tiles, lost_ids)
+    removed = MapSet.union(socket.assigns.removed_camera_ids, lost_ids)
+    tiles = LayoutOpening.empty_removed(socket.assigns.camera_tiles, removed)
+    pending_removals = if socket.assigns.camera_layout_open_in_flight?, do: removed, else: MapSet.new()
 
     socket
+    |> assign(:removed_camera_ids, pending_removals)
     |> assign(:camera_tiles, tiles)
     |> refresh_relay_notice(cameras(tiles), socket.assigns.layout_count)
   end
@@ -1005,16 +1010,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   # The removed camera's relays are closed by the removal; its viewport empties,
   # and a layout still opening cannot bring it back.
   defp drop_camera_tile(socket, source_id) do
-    removed = MapSet.put(socket.assigns.removed_camera_ids, source_id)
-    count = socket.assigns.layout_count
-
-    tiles = LayoutOpening.empty_removed(socket.assigns.camera_tiles, removed)
-    pending_removals = if socket.assigns.camera_layout_open_in_flight?, do: removed, else: MapSet.new()
-
     socket
-    |> assign(:removed_camera_ids, pending_removals)
-    |> assign(:camera_tiles, pad_camera_tiles(tiles, count))
-    |> refresh_relay_notice(cameras(tiles), count)
+    |> drop_lost_cameras(MapSet.new([source_id]))
+    |> update(:camera_tiles, &pad_camera_tiles(&1, socket.assigns.layout_count))
   end
 
   defp refresh_relay_notice(%{assigns: %{camera_layout_open_in_flight?: true}} = socket, _, _), do: socket

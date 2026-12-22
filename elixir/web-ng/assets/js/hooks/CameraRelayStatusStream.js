@@ -105,6 +105,10 @@ export default {
   },
 
   handleViewerStateChange(state) {
+    if (state === CAMERA_VIEWER_STATES.FAILED || state === CAMERA_VIEWER_STATES.PLAYING) {
+      this.el.classList.toggle("is-failed", state === CAMERA_VIEWER_STATES.FAILED)
+    }
+
     if (state === CAMERA_VIEWER_STATES.PLAYING) {
       const poster = this.el.querySelector("[data-role='video-poster']")
       poster?.classList?.add?.("opacity-0")
