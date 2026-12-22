@@ -17,6 +17,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceHeaderComponents do
   attr(:can_remote_access_app, :boolean, default: false)
   attr(:can_manage_rdp_targets, :boolean, default: false)
   attr(:can_edit, :boolean, default: false)
+
+  attr(:edit_disabled_reason, :string,
+    default: nil,
+    doc: "When set, Edit is shown disabled with this reason instead of hidden"
+  )
+
   attr(:can_manage, :boolean, default: false)
   attr(:editing, :boolean, default: false)
   attr(:proxmox_console_target, :boolean, default: false)
@@ -151,6 +157,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceHeaderComponents do
         >
           <.icon name="hero-pencil" class="size-4" /> Edit
         </.ui_button>
+        <span
+          :if={not @can_edit and is_binary(@edit_disabled_reason)}
+          id="device-edit-disabled"
+          class="inline-flex items-center gap-1"
+          title={@edit_disabled_reason}
+        >
+          <.ui_button
+            variant="outline"
+            size="sm"
+            disabled
+            aria-describedby="device-edit-disabled-reason"
+          >
+            <.icon name="hero-lock-closed" class="size-4" /> Edit
+          </.ui_button>
+          <span id="device-edit-disabled-reason" class="sr-only">{@edit_disabled_reason}</span>
+        </span>
         <.ui_button
           :if={@can_manage and @device_deleted}
           phx-click="restore_device"

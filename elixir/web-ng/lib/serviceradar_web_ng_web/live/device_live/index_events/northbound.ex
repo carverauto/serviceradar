@@ -67,9 +67,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Northbound do
           {:noreply,
            socket
            |> close_northbound_action_modal()
-           |> assign(:selected_devices, MapSet.new())
-           |> assign(:select_all_matching, false)
-           |> assign(:total_matching_count, nil)
+           |> Selection.reset_selection()
            |> put_flash(:info, northbound_success_message(summary))}
 
         {_status, summary} = other ->
@@ -209,9 +207,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Northbound do
     remaining = uids |> MapSet.new() |> MapSet.difference(launched)
 
     socket
+    |> Selection.reset_selection()
     |> assign(:selected_devices, remaining)
-    |> assign(:select_all_matching, false)
-    |> assign(:total_matching_count, nil)
   end
 
   defp northbound_success_message(%{applied: count, extras: [{id, _batch}]}) do

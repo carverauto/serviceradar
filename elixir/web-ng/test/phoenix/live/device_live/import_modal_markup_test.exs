@@ -56,6 +56,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ImportModalMarkupTest do
     )
   end
 
+  defp outcome_badge(result) do
+    badge =
+      (&ImportModal.import_csv_modal/1)
+      |> render_component(base_assigns(import_result: result))
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#import-outcome-badge")
+
+    [class] = LazyHTML.attribute(badge, "class")
+    variant = class |> String.split() |> Enum.find(&(&1 in ~w(sr-ui-badge-success sr-ui-badge-warning)))
+    {String.trim(LazyHTML.text(badge)), variant}
+  end
+
   describe "import in progress" do
     test "Import button shows Importing label and is disabled while the task runs" do
       html =
@@ -80,6 +92,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ImportModalMarkupTest do
 
       assert html =~ "Dry run found errors"
       refute html =~ "Dry run passed"
+    end
+
+    test "the outcome badge is green only for a clean result" do
+      group_error = ["Row 2: no such group: Nowhere"]
+
+      assert outcome_badge(finished_result(%{dry_run: true, created: 0, updated: 0})) ==
+               {"Dry run passed", "sr-ui-badge-success"}
+
+      assert outcome_badge(finished_result(%{dry_run: true, created: 0, updated: 0, group_errors: group_error})) ==
+               {"Dry run found errors", "sr-ui-badge-warning"}
+
+      assert outcome_badge(finished_result(%{group_errors: group_error})) ==
+               {"Completed with errors", "sr-ui-badge-warning"}
+
+      assert outcome_badge(finished_result()) == {"Success", "sr-ui-badge-success"}
     end
 
     test "result tiles render the created, updated, failed, and skipped counts" do

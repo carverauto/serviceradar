@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   alias Ash.Error.Changes.Required
   alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Invalid
+  alias ServiceRadarWebNG.DeviceGroups
   alias ServiceRadarWebNG.Devices.BulkDeviceImporter
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
 
@@ -18,7 +19,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   @max_hostname_only_rows 100
   @dns_max_concurrency 10
   @dns_timeout 2_000
-  @reserved_csv_columns ~w(hostname ip type tags partition)
+  @reserved_csv_columns ~w(hostname ip type tags partition device_groups)
 
   @doc false
   def max_hostname_only_rows, do: @max_hostname_only_rows
@@ -296,13 +297,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
             |> put_optional_csv_field(:vendor_name, trimmed_csv_value(values, header_map, "vendor_name"))
             |> put_optional_csv_field(:model, trimmed_csv_value(values, header_map, "model"))
             |> put_optional_csv_field(:zone, trimmed_csv_value(values, header_map, "zone"))
+            |> put_optional_csv_field(
+              :device_groups,
+              DeviceGroups.parse_paths(get_csv_value(values, header_map, "device_groups"))
+            )
 
           {:ok, row}
       end
     end
   end
 
-  defp put_optional_csv_field(row, _key, ""), do: row
+  defp put_optional_csv_field(row, _key, value) when value in ["", []], do: row
   defp put_optional_csv_field(row, key, value), do: Map.put(row, key, value)
 
   defp parse_row_partition(value) do

@@ -27,7 +27,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
 
   @permission "devices.import"
   @max_batch_size 500
-  @string_fields [:name, :hostname, :ip, :mac, :vendor_name, :model, :zone, :type]
+  @string_fields [:name, :hostname, :ip, :mac, :vendor_name, :model, :zone, :type, :device_groups]
   @mac_pattern ~r/^[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){4}$/
 
   def create(conn, params) when is_map(params) do
@@ -36,6 +36,9 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
          {:ok, req} <- parse_request(params) do
       if req.dry_run do
         scope = get_scope(conn)
+
+        {:ok, summary} =
+          BulkDeviceImporter.import_chunks(scope, req.valid, dry_run: true, default_partition: req.default_partition)
 
         payload =
           maybe_put_credential_rule_preview(
@@ -47,6 +50,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
               "updated" => 0,
               "failed" => length(req.errors),
               "errors" => req.errors,
+              "group_errors" => summary.group_errors,
               "reconcile_enqueued" => false
             },
             scope,
@@ -82,6 +86,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
       "updated" => 0,
       "failed" => length(errors),
       "errors" => errors,
+      "group_errors" => [],
       "reconcile_enqueued" => reconcile_enqueued
     })
   end
@@ -108,6 +113,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportController do
           "updated" => updated,
           "failed" => length(req.errors) + import_failed,
           "errors" => all_errors,
+          "group_errors" => Map.get(summary, :group_errors, []),
           "reconcile_enqueued" => reconcile_enqueued
         },
         scope,

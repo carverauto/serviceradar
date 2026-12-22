@@ -163,7 +163,10 @@ Each row needs an `ip` or `hostname`. JSON uses an object with a `devices`
 array and accepts tags as a list of strings. In CSV, separate tags with
 `|`, for example `vendor=axis|site=site-alpha`. The importer keeps extra CSV
 columns as metadata, including the inventory fields `name`, `mac`,
-`vendor_name`, `model` and `zone`.
+`vendor_name`, `model` and `zone`. The optional `device_groups` column is
+reserved for membership assignments and is excluded from CSV metadata.
+In JSON, use the same [group path format](../../docs/docs/rbac-and-roles.md#managing-device-groups-and-grants)
+as a single string in `device_groups`.
 
 Both preview and import require a user-bound API token with `write` or
 `admin` scope and the user's `devices.import` permission. CLI login scopes
@@ -178,13 +181,14 @@ serviceradar-cli devices import --instance https://monitor.example.com --file ca
 Use a `.json` or `.csv` file. Add `--partition <slug>` to supply a default
 for rows without a partition. A row's own partition takes precedence.
 Dry runs validate the input without DNS resolution, writes or credential
-rule reconciliation. Review `invalid` and `errors`, then repeat the command
-without `--dry-run` to create or update inventory.
+rule reconciliation. Review `invalid`, `errors` and `group_errors`, then repeat
+the command without `--dry-run` to create or update inventory.
 
 The CLI batches requests to `POST /api/admin/devices/import` automatically
 (up to 500 devices per request, including at most 100 hostname-only rows).
-Valid rows can commit even when others fail. Check `failed` and `errors` in
-the `--json` summary even after a successful exit. The final write batch
+Valid rows can commit even when others fail. Check `failed`, `errors` and
+`group_errors` in the `--json` summary even after a successful exit. A group
+assignment error does not increase the device failure count. The final write batch
 requests one reconciliation for the whole import. `reconcile_enqueued`
 reports whether the job was queued.
 

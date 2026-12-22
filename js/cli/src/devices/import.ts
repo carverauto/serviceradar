@@ -16,7 +16,7 @@ const MAX_HOSTNAME_ONLY_PER_BATCH = 100
 const IMPORT_PATH = "/api/admin/devices/import"
 // Same reserved set as the Web-NG CSV importer: every other column, including
 // the first-class name/mac/vendor_name/model/zone fields, is also kept as metadata.
-const RESERVED_CSV_COLUMNS = new Set(["hostname", "ip", "type", "tags", "partition"])
+const RESERVED_CSV_COLUMNS = new Set(["hostname", "ip", "type", "tags", "partition", "device_groups"])
 const ACCESS_HINT =
   "devices import needs a user-bound API token with write or admin scope (CLI login scopes cannot reach this route) on an account holding the devices.import permission; pass it with --token or SERVICERADAR_TOKEN"
 
@@ -30,6 +30,7 @@ export interface DeviceImportRecord {
   zone?: string
   type?: string
   partition?: string
+  device_groups?: string
   tags?: string[]
   metadata?: Record<string, unknown>
 }
@@ -54,6 +55,7 @@ interface BatchImportResponse {
   updated: number
   failed: number
   errors: string[]
+  group_errors: string[]
   reconcile_enqueued: boolean
   matching_credential_rules?: MatchingCredentialRule[]
   suggested_target_query?: string
@@ -93,6 +95,7 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
     failed: number
     reconcile_enqueued: boolean
     errors: string[]
+    group_errors: string[]
     matching_credential_rules?: MatchingCredentialRule[]
     suggested_target_query?: string
   } = {
@@ -108,6 +111,7 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
     failed: 0,
     reconcile_enqueued: false,
     errors: [],
+    group_errors: [],
   }
 
   let hasRulePreview = false
@@ -151,6 +155,9 @@ export async function importDevicesCommand(options: Record<string, any>): Promis
     }
     if (result.suggested_target_query !== undefined) {
       batchSuggestions.add(result.suggested_target_query)
+    }
+    for (const err of result.group_errors) {
+      summary.group_errors.push(totalBatches > 1 ? `[batch ${batchIndex + 1}/${totalBatches}] ${err}` : err)
     }
     for (const err of result.errors) {
       summary.errors.push(totalBatches > 1 ? `[batch ${batchIndex + 1}/${totalBatches}] ${err}` : err)
@@ -287,6 +294,11 @@ function parseBatchResponse(status: number, payload: any): BatchImportResponse {
     throw new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "errors" field`)
   }
 
+  const groupErrors = payload?.group_errors ?? []
+  if (!Array.isArray(groupErrors) || !groupErrors.every((err) => typeof err === "string")) {
+    throw new Error(`POST ${IMPORT_PATH} returned HTTP ${status} with an invalid "group_errors" field`)
+  }
+
   const response: BatchImportResponse = {
     dry_run: flag("dry_run"),
     valid: count("valid"),
@@ -295,6 +307,7 @@ function parseBatchResponse(status: number, payload: any): BatchImportResponse {
     updated: count("updated"),
     failed: count("failed"),
     errors,
+    group_errors: groupErrors,
     reconcile_enqueued: flag("reconcile_enqueued"),
   }
 
@@ -397,7 +410,7 @@ function parseCsvDevices(rawText: string): DeviceImportRecord[] {
     }
 
     const record: DeviceImportRecord = {}
-    for (const col of ["name", "hostname", "ip", "mac", "vendor_name", "model", "zone", "type", "partition"] as const) {
+    for (const col of ["name", "hostname", "ip", "mac", "vendor_name", "model", "zone", "type", "partition", "device_groups"] as const) {
       const val = get(col)
       if (val) record[col] = val
     }
@@ -485,6 +498,7 @@ function printHumanSummary(summary: {
   failed: number
   reconcile_enqueued: boolean
   errors: string[]
+  group_errors: string[]
   matching_credential_rules?: MatchingCredentialRule[]
   suggested_target_query?: string
 }): void {
@@ -514,12 +528,22 @@ function printHumanSummary(summary: {
       `  Create a rule for unmatched devices at /settings/networks/credentials/new with target query: ${summary.suggested_target_query}`,
     )
   }
-  if (summary.errors.length > 0) {
-    for (const err of summary.errors.slice(0, 20)) {
-      console.error(`  - ${err}`)
-    }
-    if (summary.errors.length > 20) {
-      console.error(`  ... and ${summary.errors.length - 20} more error(s)`)
-    }
+  printBoundedErrors(summary.group_errors, "  Device groups: ")
+  printBoundedErrors(summary.errors, "  - ")
+}
+
+const PRINTED_ERROR_LIMIT = 20
+const SERVER_OVERFLOW = /\.\.\. and (\d+) more error\(s\)$/
+
+function printBoundedErrors(errors: string[], prefix: string): void {
+  for (const err of errors.slice(0, PRINTED_ERROR_LIMIT)) {
+    console.error(`${prefix}${err}`)
+  }
+  const notShown = errors.slice(PRINTED_ERROR_LIMIT).reduce((count, err) => {
+    const overflow = SERVER_OVERFLOW.exec(err)
+    return count + (overflow ? Number(overflow[1]) : 1)
+  }, 0)
+  if (notShown > 0) {
+    console.error(`  ... and ${notShown} more error(s)`)
   }
 }

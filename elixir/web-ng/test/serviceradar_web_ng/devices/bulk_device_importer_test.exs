@@ -187,6 +187,17 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporterTest do
       assert length(summary.errors) == 6
       assert List.last(summary.errors) == "... and 7 more error(s)"
     end
+
+    test "counts every device group failure though only some messages are kept" do
+      rows = Enum.map(1..3, &synthetic_camera(&1, %{device_groups: ["Region West"]}))
+
+      assert {:ok, summary} =
+               BulkDeviceImporter.import_chunks(:scope, rows, dry_run: true, chunk_size: 1, max_reported_errors: 1)
+
+      assert summary.group_failed == 3
+      assert [first, "... and 2 more error(s)"] = summary.group_errors
+      assert first =~ "not authorized to assign device groups"
+    end
   end
 
   describe "BulkDeviceImportWorker" do

@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineControllerDBTest do
   alias ServiceRadar.Credentials.CredentialSecretBuilder
   alias ServiceRadar.Credentials.NativeDescriptors
   alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Repo
@@ -364,7 +365,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineControllerDBTest do
           # Even if stale permission remains in RBAC cache, authorize_current must catch DB revocation!
           Cache.put(
             viewer.id,
-            MapSet.new(["devices.view", "devices.cameras.recordings.view"])
+            %AuthorizationContext{permissions: MapSet.new(["devices.view", "devices.cameras.recordings.view"])}
           )
 
           {:ok, ctx.frag_bytes}
@@ -1006,7 +1007,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineControllerDBTest do
       |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: actor)
       |> Ash.update!()
 
-    Cache.put(user.id, MapSet.new(permissions))
+    Cache.put(user.id, %AuthorizationContext{permissions: MapSet.new(permissions)})
     on_exit(fn -> Cache.invalidate(user.id) end)
     {user, profile}
   end

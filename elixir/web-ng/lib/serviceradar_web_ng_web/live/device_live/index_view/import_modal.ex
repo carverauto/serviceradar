@@ -144,6 +144,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
                 </td>
                 <td>Pipe-separated tags (vendor=axis|role=camera|site=site-alpha)</td>
               </tr>
+              <tr>
+                <td class="font-mono">device_groups</td>
+                <td>
+                  <.ui_badge size="xs" variant="ghost">No</.ui_badge>
+                </td>
+                <td>
+                  Existing device groups to add the device to, separated by ; with / between
+                  levels (Region West / Site 12; Entrance cameras). Needs permission to assign
+                  device groups.
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -379,12 +390,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="font-medium text-sm">Import finished</h4>
           <.ui_badge
+            id="import-outcome-badge"
             size="sm"
-            variant={
-              if @import_result.failed + @import_result.skipped_count > 0,
-                do: "warning",
-                else: "success"
-            }
+            variant={outcome_variant(import_outcome_label(@import_result))}
           >
             {import_outcome_label(@import_result)}
           </.ui_badge>
@@ -430,6 +438,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
           <h5 class="text-xs font-medium text-sr-muted mb-1">Failures</h5>
           <ul class="list-disc pl-5 text-sm space-y-0.5">
             <li :for={error <- @import_result.errors}>{error}</li>
+          </ul>
+        </div>
+
+        <div :if={@import_result[:group_errors] not in [nil, []]} id="import-group-errors">
+          <h5 class="text-xs font-medium text-sr-muted mb-1">
+            {if @import_result[:dry_run],
+              do: "Device group validation errors",
+              else: "Imported, but device groups not applied"}
+          </h5>
+          <ul class="list-disc pl-5 text-sm space-y-0.5">
+            <li :for={error <- @import_result.group_errors}>{error}</li>
           </ul>
         </div>
 
@@ -585,13 +604,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
 
   # The badge must not read "success" when rows failed. Counts stay in the tiles;
   # this is only the one-word verdict beside the heading.
+  defp import_outcome_label(%{dry_run: true, group_errors: [_ | _]}), do: "Dry run found errors"
   defp import_outcome_label(%{dry_run: true, failed: 0, skipped_count: 0}), do: "Dry run passed"
   defp import_outcome_label(%{dry_run: true}), do: "Dry run found errors"
 
   defp import_outcome_label(%{failed: failed, skipped_count: skipped}) when failed + skipped > 0,
     do: "Completed with errors"
 
+  defp import_outcome_label(%{group_errors: [_ | _]}), do: "Completed with errors"
   defp import_outcome_label(_result), do: "Success"
+
+  defp outcome_variant(label) when label in ["Success", "Dry run passed"], do: "success"
+  defp outcome_variant(_label), do: "warning"
 
   defp preview_partition(value, _default) when is_binary(value) and value != "", do: value
   defp preview_partition(_value, default), do: default || "default"
