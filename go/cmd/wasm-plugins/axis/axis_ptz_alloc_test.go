@@ -149,3 +149,53 @@ func TestAxisPTZKnownEmptyTrailingInputLeavesTheLastPageItsTime(t *testing.T) {
 		}
 	}
 }
+
+// With events read over the WebSocket, one-camera pages share the PTZ reserve
+// equally, so seven cameras that each take 120 ms to answer all report: the
+// 840 ms they need together fits in the one-second reserve.
+func TestAxisPTZOneCameraPagesShareTheReserve(t *testing.T) {
+	origDial := axisEventWebSocketConnect
+	t.Cleanup(func() { axisEventWebSocketConnect = origDial })
+	axisEventWebSocketConnect = func(string, map[string]string, time.Duration, bool) (axisEventWebSocket, error) {
+		return &stubAxisEventWebSocket{}, nil
+	}
+
+	fleet := &fleetMockHandler{cameras: map[string]fleetMockCamera{}}
+	var items []map[string]any
+	want := map[string]*CameraPTZ{}
+	for i := 101; i <= 107; i++ {
+		host := fmt.Sprintf("192.0.2.%d", i)
+		serial := fmt.Sprintf("INVENTED0%d", i)
+		fleet.cameras[host] = fleetMockCamera{serial: serial, mac: fmt.Sprintf("02:00:5E:10:01:%02d", i-100), model: "Q3999-TEST"}
+		items = append(items, map[string]any{"uid": fmt.Sprintf("sr:cam-%d", i), "ip": host})
+		want[serial] = &CameraPTZ{Presets: true}
+	}
+	answer := axisMechanicalPTZ + axisPTZSupport("false", "false", "false", "true")
+	installNativeHostABI(t, &nativeHostABIHooks{
+		httpRequestBatch: batchHTTPHandlerFromSingle(func(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			if parsed, err := url.Parse(req.URL); err == nil && parsed.RequestURI() == axisParamPTZPath {
+				const takes = 120 * time.Millisecond
+				if wait := time.Duration(req.TimeoutMS) * time.Millisecond; wait < takes {
+					time.Sleep(wait)
+					return nil, errors.New("invented: request timed out")
+				}
+				time.Sleep(takes)
+				return &sdk.HTTPResponse{Status: http.StatusOK, Body: []byte(answer)}, nil
+			}
+			return fleet.handle(ctx, req)
+		}, nil),
+	})
+
+	env := multiCameraEnvelope(items, false)
+	template := env["template"].(map[string]any)
+	template["batch_size"] = 1
+	template["collect_events"] = true
+
+	_, status, summary, details := runFleetCheck(t, fleet, env)
+	if status != string(sdk.StatusOK) {
+		t.Fatalf("status = %q, want OK (summary=%q)", status, summary)
+	}
+	if got := axisReportedPTZ(details); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ptz = %+v, want all seven cameras reported", got)
+	}
+}

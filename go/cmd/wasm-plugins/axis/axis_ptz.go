@@ -113,10 +113,11 @@ func (b *batchHTTPExecutor) unspentPTZReserve() time.Duration {
 
 // collectPagePTZ runs a page's PTZ pass. The last page may use all the time
 // left. A page followed by another may use a quarter of the time left, or,
-// while events are read over the pull WebSocket, a quarter of the unspent
-// reserve, and the time it takes then moves the later pages' event deadline
-// by as much.
-func (b *batchHTTPExecutor) collectPagePTZ(cameras []*fleetCameraState, hasMore bool) {
+// while events are read over the pull WebSocket, an equal share of the unspent
+// reserve across the pages still to come, this one included, and at least
+// axisPTZMinRequest while the reserve lasts. The time it takes then moves the
+// later pages' event deadline by as much.
+func (b *batchHTTPExecutor) collectPagePTZ(cameras []*fleetCameraState, hasMore bool, fleetCamerasLeft int) {
 	if !hasMore {
 		b.collectPTZBatch(cameras, b.budget)
 		return
@@ -125,8 +126,11 @@ func (b *batchHTTPExecutor) collectPagePTZ(cameras []*fleetCameraState, hasMore 
 		b.collectPTZBatch(cameras, axisFleetBudget{deadline: time.Now().Add(time.Until(b.budget.deadline) / 4)})
 		return
 	}
+	pageSize := clampTargetPageSize(b.baseCfg.BatchSize)
+	pagesLeft := max((fleetCamerasLeft+pageSize-1)/pageSize, 2)
+	unspent := b.unspentPTZReserve()
 	started := time.Now()
-	cutoff := axisFleetBudget{deadline: started.Add(b.unspentPTZReserve() / 4)}
+	cutoff := axisFleetBudget{deadline: started.Add(max(unspent/time.Duration(pagesLeft), min(axisPTZMinRequest, unspent)))}
 	if b.budget.deadline.Before(cutoff.deadline) {
 		cutoff = b.budget
 	}

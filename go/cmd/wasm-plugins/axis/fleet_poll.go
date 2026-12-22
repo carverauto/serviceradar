@@ -1471,7 +1471,8 @@ func runMultiCameraSweep(
 		}
 		pageCount++
 
-		cameras, batchErr := executor.pollPage(ctx, page.Targets, eventMode, max(page.Total-totalCameras, len(page.Targets)))
+		fleetCamerasLeft := max(page.Total-totalCameras, len(page.Targets))
+		cameras, batchErr := executor.pollPage(ctx, page.Targets, eventMode, fleetCamerasLeft)
 		if batchErr != nil {
 			if errors.Is(batchErr, errHostABIUnsupported) && pageCount == 1 {
 				// Host does not grant http_request_batch: drain remaining targets and
@@ -1491,7 +1492,7 @@ func runMultiCameraSweep(
 			}
 			return sdk.Unknown("batch http error: " + sanitizeAxisSecretText(batchErr.Error(), baseCfg.Password, baseCfg.MQTTPassword)), nil
 		}
-		executor.collectPagePTZ(cameras, page.HasMore)
+		executor.collectPagePTZ(cameras, page.HasMore, fleetCamerasLeft)
 
 		pageDescriptors := make([]CameraDescriptor, 0, len(cameras))
 		var pageStreams []StreamInfo
