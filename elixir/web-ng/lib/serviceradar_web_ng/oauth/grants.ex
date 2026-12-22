@@ -35,6 +35,18 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   def active?(_user, _client_id), do: false
 
   @doc """
+  Whether `user` may skip the consent page for `request`: the client remembers
+  consent, the user holds an active grant for it, and the client has not yet
+  exchanged a code for this request. A request already used waits for a click.
+  """
+  @spec may_skip_consent?(User.t(), Client.t(), map()) :: boolean()
+  def may_skip_consent?(user, %Client{remember_consent?: true} = client, %{} = request) do
+    active?(user, client.id) and completed?(user, client, request["code_challenge"]) == {:ok, false}
+  end
+
+  def may_skip_consent?(_user, _client, _request), do: false
+
+  @doc """
   Records the user's consent to `request`, a validated authorization request.
 
   Runs inside a transaction the caller owns, so a failure after this rolls the
@@ -333,10 +345,13 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   end
 
   defp audit_logout(grant, sid) do
-    audit = [actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id]
+    audit = [actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id] ++ logout_route(grant)
     Audit.grant_revoked(audit)
     Audit.slo_revoked([idp_sid: sid] ++ audit)
   end
+
+  defp logout_route(%McpOAuthGrant{client_id: "serviceradar-mcp"}), do: []
+  defp logout_route(_grant), do: [route: "/oauth/backchannel-logout"]
 
   defp lock_installation(attrs) do
     McpOAuthGrant

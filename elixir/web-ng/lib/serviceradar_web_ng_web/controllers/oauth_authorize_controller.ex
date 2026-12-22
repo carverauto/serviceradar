@@ -65,7 +65,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
       not has_idp_token?(conn) and IdP.token_taken?(conn) and OIDCStrategy.enabled?() ->
         log_in_then_consent(conn, ~p"/auth/oidc")
 
-      client.remember_consent? and Grants.active?(user, client.id) ->
+      Grants.may_skip_consent?(user, client, request) ->
         skip_consent(conn, user, request)
 
       true ->

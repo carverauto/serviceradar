@@ -160,20 +160,17 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
   defp title(%Client{id: "serviceradar-mobile"}), do: "Sign in to the app"
   defp title(_client), do: "Authorize MCP"
 
-  defp maybe_skip_consent(%{assigns: %{client: %Client{remember_consent?: true}}} = socket, user) do
+  defp maybe_skip_consent(socket, user) do
     %{client: client, request: request, idp: idp} = socket.assigns
 
     with true <- connected?(socket),
-         true <- Grants.active?(user, client.id),
-         {:ok, false} <- Grants.completed?(user, client, request["code_challenge"]),
+         true <- Grants.may_skip_consent?(user, client, request),
          {:ok, _grant, url} <- Server.complete_authorization(user, request, idp) do
       {:ok, redirect_to_client(socket, url)}
     else
       _ -> {:ok, socket}
     end
   end
-
-  defp maybe_skip_consent(socket, _user), do: {:ok, socket}
 
   # LiveView refuses an unknown URL scheme unless it is given as a tuple. The
   # URI was checked against the client's registered redirect before it got here.
