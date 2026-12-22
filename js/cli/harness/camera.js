@@ -1,9 +1,7 @@
 // Mock of the host camera API (`api.camera`) for the dashboard dev harness.
 // Tiles attach to a generated canvas test pattern instead of a relay session,
-// so camera dashboards run offline. It keeps the production contract: the same
-// states, error codes and refusals, a per-renderer session cap, the viewer's
-// live budget, paged camera sets over a synthetic estate (camera-estate.js),
-// and host-rendered walls, playback and posters (camera-views.js).
+// so camera dashboards run offline. The wall and catalog mocks preview the
+// planned host API. See the CLI README for the harness-specific behavior.
 //
 // Camera ids outside the synthetic estate still open and play, so packages
 // that list their own cameras keep working.
@@ -19,7 +17,6 @@ import {createHarnessCameraViews, dispatchState} from "./camera-views.js"
 
 /** Per-renderer cap when the host issues no live budget. */
 export const DEFAULT_MAX_CAMERA_SESSIONS = 9
-/** The server's default per-viewer live budget. */
 export const DEFAULT_LIVE_BUDGET = 16
 
 export const CAMERA_API_ERRORS = Object.freeze({
@@ -42,15 +39,7 @@ export const CAMERA_HANDLE_STATES = Object.freeze({
   CLOSED: "closed",
 })
 
-// Options, also read from `harness.camera` in dashboard.config.mjs:
-//   cameras        size of the synthetic estate (default 60)
-//   budget         the viewer's live budget; null models a host without
-//                  `camera.budget()` (default 16)
-//   heldElsewhere  live sessions the viewer holds in other tabs; opens past
-//                  `budget - heldElsewhere` are refused with live_budget_exhausted
-// An issued budget is the only cap: opens past it fail with
-// live_budget_exhausted. A host without one caps a renderer at nine sessions
-// and throws session_limit past that.
+// dashboard-config.schema.json validates harness.camera before Vite starts.
 export function createHarnessCameraApi({
   onCall = () => {},
   documentRef = globalThis.document,

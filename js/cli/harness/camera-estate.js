@@ -106,8 +106,7 @@ function pageLimit(page) {
   return Math.min(limit, MAX_CAMERA_SET_PAGE_SIZE)
 }
 
-// One page of a camera set, as the host returns it. Exactly one of `query` or
-// `wall_id` selects the set; a wall without `panel_id` resolves its first panel.
+// The mock defaults to the first panel until the host defines panel selection.
 export function resolveHarnessCameraSet(estate, request = {}) {
   const hasQuery = typeof request.query === "string" && request.query.trim() !== ""
   const hasWall = request.wall_id != null && String(request.wall_id) !== ""

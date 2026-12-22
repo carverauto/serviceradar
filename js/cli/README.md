@@ -125,23 +125,13 @@ Vite, so it can import project code.
 
 ### Harness camera mock
 
-`api.camera` in the harness plays a canvas test pattern instead of a relay
-session and mocks the camera host API offline:
+The default `dashboard dev` harness uses canvas test patterns so you can
+develop camera dashboards offline. The wall and catalog methods below
+preview the planned host API. Their availability in the harness does not
+imply support in the deployed host.
 
-- `resolveSet` pages a synthetic estate of airport cameras ("Terminal B Gate 12
-  Cam 3") by cursor. It evaluates `in:cameras` with an optional `group:A|B|C`
-  (any other filter fails with `invalid_request`), and the walls `all-cameras` and `concourses` (panels `a`, `b`, `c`; a wall
-  without `panel_id` resolves its first panel). Every 11th camera is `missing`
-  and every 17th retired: retired cameras are never listed, and opening one
-  live (for example `harness-cam-017`) fails with `camera_retired`, as does its
-  snapshot. Its recordings still play.
-- `budget()` reports the viewer's live budget, which is the only cap: opens
-  past the budget left by sessions held in other tabs fail with
-  `live_budget_exhausted`, including every open under a zero budget.
-- `wall`, `playback` and `snapshot` render into the package's element and check
-  `camera.stream.view`, `camera.recordings.view` and `camera.snapshot.view`.
-
-Set the estate size and budget in `dashboard.config.mjs`:
+Configure the synthetic airport cameras in `dashboard.config.mjs`. See the
+[config schema](schemas/dashboard-config.schema.json) for limits and defaults.
 
 ```js
 export default {
@@ -149,9 +139,40 @@ export default {
 }
 ```
 
-`budget: null` models a host that issues no budget: the tenth open throws
-`session_limit`. Camera ids
-outside the estate still open and play.
+Call `await api.camera.resolveSet({query: "in:cameras group:B", page: {limit: 32}})`
+to list cameras in Terminal B. Use exactly one selector per request.
+
+- `query` accepts `in:cameras` alone or with one of `group:A`, `group:B` or
+  `group:C`. Other filters fail with `invalid_request`.
+- `wall_id` accepts `all-cameras` (panel `main`) or `concourses` (panels `a`,
+  `b`, `c`). Omit `panel_id` to select the first panel.
+
+Supply a positive integer `page.limit`. The mock returns at most 100 cameras
+per page. Pass `pagination.next_cursor` as `page.cursor` until it is null.
+
+Every 17th camera is retired and omitted from results. Live opens and
+snapshots of retired cameras such as `harness-cam-017` fail with
+`camera_retired`, but recordings still play. Every 11th camera that is
+not also retired appears as `missing`. Its live open fails without a reason
+code. Camera IDs outside the estate still open and play.
+
+In the example above, `await api.camera.budget()` returns `{limit: 4}`.
+Two sessions are already in use elsewhere, leaving two for direct opens
+and wall tiles together. Once those slots fill, otherwise eligible opens
+report `failed` with `live_budget_exhausted` through `onState`. With
+`budget: null`, the mock omits `budget()` and a tenth concurrent live open
+throws `session_limit`.
+
+Each view renders into an element and returns a handle with `onState` and
+`close`. Declare the corresponding capability in the dashboard manifest.
+
+- `wall(element, wallId)` requires `camera.stream.view`. It pages through
+  the first panel nine tiles at a time and shows posters for active cameras
+  beyond the live budget.
+- `playback(element, cameraId, {start, end})` requires `camera.recordings.view`.
+  Use ISO-8601 timestamps with an explicit time zone and an end after the start.
+- `snapshot(element, cameraId)` requires `camera.snapshot.view`. Its `ready`
+  event reports `captured_at`, the last picture time for a missing camera.
 
 ### Offline use
 

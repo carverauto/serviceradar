@@ -2,13 +2,8 @@
 
 ## Unreleased
 
-- The `dashboard dev` harness mocks the camera wall host API: paged
-  `camera.resolveSet` over a synthetic camera estate with missing and retired
-  cameras, `camera.budget()` with `live_budget_exhausted` refusals, and
-  `camera.wall`, `camera.playback` and `camera.snapshot`. Configure it with
-  `harness.camera` in `dashboard.config.mjs`. An issued live budget (default
-  16) is the only cap; with `budget: null` a renderer keeps its nine-session
-  cap and `session_limit`.
+- Preview camera sets, live budgets, walls, playback and snapshots offline
+  in `dashboard dev`. See the [camera mock guide](README.md#harness-camera-mock).
 
 ## 0.3.0
 

@@ -199,8 +199,7 @@ export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed
     return button
   }
 
-  // The wall pages like the host wall: a pager under the grid; changing page
-  // closes the previous page's live sessions.
+  // Release the previous page's sessions before allocating the next page.
   const wall = (element, wallId) => {
     const id = begin("wall", element, wallId, "a wall id")
     const sessions = []
