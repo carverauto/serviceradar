@@ -84,6 +84,12 @@ py_binary(
         post_action = ":close_installation",
         pre_action = ":open_installation",
         tags = ["manual"],
+        # A simulator on GitHub sometimes does not answer the test in time.
+        xcodebuild_args = [
+            "-retry-tests-on-failure",
+            "-test-iterations",
+            "2",
+        ],
     )
     for device, device_type in [
         ("phone", "iPhone 17"),

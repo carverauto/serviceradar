@@ -33,9 +33,9 @@ final class LooksTests: XCTestCase {
         XCTAssertTrue(last.exists)
 
         phone.openTab("Dashboards")
-        phone.see(text: "Network map")
+        phone.see(text: "Favorites")
         phone.screenshot("dashboards")
-        phone.see(text: "SITE01").tap()
+        phone.scroll(to: phone.element("SITE01")).tap()
         phone.see(text: "Closet A")
         phone.screenshot("folder")
         phone.goBack()

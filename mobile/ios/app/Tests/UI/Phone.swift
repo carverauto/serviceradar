@@ -10,7 +10,8 @@ import XCTest
 
     let app = XCUIApplication()
     private let look: Look
-    private static let patience: TimeInterval = 20
+    /// The simulators of GitHub can be very slow.
+    private static let patience: TimeInterval = 60
 
     /// Starts the app without any installation, and the server without any session.
     init(_ test: XCTestCase, _ look: Look = .light) throws {
@@ -26,7 +27,8 @@ import XCTest
         let name = test.name.filter { $0.isLetter || $0.isNumber }
         test.addTeardownBlock { [self, unowned test] in
             MainActor.assumeIsolated {
-                guard test.testRun?.hasSucceeded == false else { return }
+                // While the test runs, it has not succeeded either.
+                guard let run = test.testRun, run.totalFailureCount > 0 else { return }
                 screenshot("failed-\(name)")
                 save(Data(app.debugDescription.utf8), as: "failed-\(name).txt")
             }

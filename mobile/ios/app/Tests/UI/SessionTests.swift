@@ -9,7 +9,7 @@ final class SessionTests: XCTestCase {
         phone.see(text: "SITE01 overview")
 
         phone.tap("Account")
-        phone.see(textWith: "operator@example.com")
+        phone.see(text: "operator@example.com")
         phone.tap("Sign out")
         phone.see(text: "Sign in to localhost:8443")
 
