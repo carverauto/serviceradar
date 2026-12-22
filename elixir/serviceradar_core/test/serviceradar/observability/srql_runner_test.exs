@@ -105,6 +105,35 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
     end
   end
 
+  # A camera row is one JSON document, so the key is a field of `payload`.
+  test "an id-ordered camera walk continues after the last camera of a full page" do
+    put_warehouse(false)
+    query = "in:cameras sort:id:asc"
+    last_id = "00000000-0000-4000-8000-000000000002"
+    parent = self()
+
+    query_fn = fn ids ->
+      fn sql, params ->
+        send(parent, {:sql, sql, params})
+        {:ok, %Postgrex.Result{columns: ["payload"], rows: Enum.map(ids, &[%{"id" => &1}])}}
+      end
+    end
+
+    full = ["00000000-0000-4000-8000-000000000001", last_id]
+
+    assert {:ok, %{next_cursor: cursor}} =
+             SRQLRunner.query_page(query, limit: 2, query_fn: query_fn.(full))
+
+    assert_received {:sql, _first_sql, _params}
+
+    assert {:ok, %{next_cursor: nil}} =
+             SRQLRunner.query_page(query, limit: 2, cursor: cursor, query_fn: query_fn.([]))
+
+    assert_received {:sql, next_sql, params}
+    refute next_sql =~ "OFFSET"
+    assert Ecto.UUID.dump!(last_id) in params
+  end
+
   defp put_warehouse(enabled?) do
     previous = Application.get_env(:serviceradar_core, StarRocks, [])
     Application.put_env(:serviceradar_core, StarRocks, Keyword.put(previous, :enabled, enabled?))

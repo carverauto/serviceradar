@@ -211,20 +211,70 @@ class RecordingEventPublisherTest(unittest.TestCase):
         operators = ["CN=serviceradar-core", "CN=serviceradar-tools"]
         reader = ["CN=serviceradar-integrity-forwarder"]
         users = render_static_users({"cameraRecordingEvents.enabled": True})
+        for subject in (
+            "$JS.API.STREAM.UPDATE.CAMERA_RECORDING_EVENTS",
+            "$JS.API.STREAM.DELETE.CAMERA_RECORDING_EVENTS",
+            "$JS.API.STREAM.PURGE.CAMERA_RECORDING_EVENTS",
+            "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS",
+            "$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS",
+            "$JS.API.STREAM.MSG.DELETE.CAMERA_RECORDING_EVENTS",
+            "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS",
+            "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS.camera.recording.blocks.v1",
+            "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.reader.camera.recording.>",
+            "$JS.API.CONSUMER.DURABLE.CREATE.CAMERA_RECORDING_EVENTS.probe",
+            "$JS.API.CONSUMER.DELETE.CAMERA_RECORDING_EVENTS.reader",
+            "$JS.API.CONSUMER.MSG.NEXT.CAMERA_RECORDING_EVENTS.reader",
+            "$JS.ACK.CAMERA_RECORDING_EVENTS.reader.1.7.7.1700000000000000000.0",
+        ):
+            extra = reader if subject in (
+                "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS",
+                "$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS",
+                "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.reader.camera.recording.>",
+                "$JS.API.CONSUMER.MSG.NEXT.CAMERA_RECORDING_EVENTS.reader",
+                "$JS.ACK.CAMERA_RECORDING_EVENTS.reader.1.7.7.1700000000000000000.0",
+            ) else []
+            with self.subTest(subject=subject):
+                publishers = sorted(
+                    user["user"].split(",")[0] for user in users if may_publish(user, subject)
+                )
+                self.assertEqual(publishers, sorted(operators + extra))
+
+
+class AuditChangeEventPermissionsTest(unittest.TestCase):
+    """Core relays audit change events, scope snapshots, and capture status;
+    no other identity, open ones included, may publish under audit.> or read
+    AUDIT_CHANGE_EVENTS unless auditEvents.enabled grants the scoped reader."""
+
+    def test_only_core_may_publish_audit_change_events(self):
+        renderings = dict(RENDERINGS, **{"audit events enabled": {"auditEvents.enabled": True}})
+        for rendering, values in renderings.items():
+            enabled = values.get("auditEvents.enabled", False)
+            users = render_static_users(values)
+            for subject, expected in (
+                ("audit.scope.v1", ["CN=serviceradar-core"] if enabled else []),
+                ("audit.capture.v1.status", ["CN=serviceradar-core"] if enabled else []),
+                ("audit.changes.v1.recording.holds", ["CN=serviceradar-core"] if enabled else []),
+                ("audit.synthetic.v2", []),
+            ):
+                with self.subTest(rendering=rendering, subject=subject):
+                    publishers = sorted(
+                        user["user"].split(",")[0] for user in users if may_publish(user, subject)
+                    )
+                    self.assertEqual(publishers, expected)
+
+    def test_only_core_the_reader_and_operators_reach_the_audit_stream_api(self):
+        operators = ["CN=serviceradar-core", "CN=serviceradar-tools"]
+        reader = ["CN=serviceradar-integrity-forwarder"]
+        users = render_static_users({"auditEvents.enabled": True})
         for subject, extra in (
-            ("$JS.API.STREAM.UPDATE.CAMERA_RECORDING_EVENTS", []),
-            ("$JS.API.STREAM.DELETE.CAMERA_RECORDING_EVENTS", []),
-            ("$JS.API.STREAM.PURGE.CAMERA_RECORDING_EVENTS", []),
-            ("$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS", reader),
-            ("$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS", reader),
-            ("$JS.API.STREAM.MSG.DELETE.CAMERA_RECORDING_EVENTS", []),
-            ("$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS", []),
-            ("$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS.camera.recording.blocks.v1", []),
-            ("$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.reader.camera.recording.>", reader),
-            ("$JS.API.CONSUMER.DURABLE.CREATE.CAMERA_RECORDING_EVENTS.probe", []),
-            ("$JS.API.CONSUMER.DELETE.CAMERA_RECORDING_EVENTS.reader", []),
-            ("$JS.API.CONSUMER.MSG.NEXT.CAMERA_RECORDING_EVENTS.reader", reader),
-            ("$JS.ACK.CAMERA_RECORDING_EVENTS.reader.1.7.7.1700000000000000000.0", reader),
+            ("$JS.API.STREAM.UPDATE.AUDIT_CHANGE_EVENTS", []),
+            ("$JS.API.STREAM.DELETE.AUDIT_CHANGE_EVENTS", []),
+            ("$JS.API.STREAM.PURGE.AUDIT_CHANGE_EVENTS", []),
+            ("$JS.API.STREAM.INFO.AUDIT_CHANGE_EVENTS", reader),
+            ("$JS.API.STREAM.MSG.GET.AUDIT_CHANGE_EVENTS", reader),
+            ("$JS.API.CONSUMER.CREATE.AUDIT_CHANGE_EVENTS.reader.audit.changes.v1.>", reader),
+            ("$JS.API.CONSUMER.MSG.NEXT.AUDIT_CHANGE_EVENTS.reader", reader),
+            ("$JS.ACK.AUDIT_CHANGE_EVENTS.reader.1.7.7.1700000000000000000.0", reader),
         ):
             with self.subTest(subject=subject):
                 publishers = sorted(

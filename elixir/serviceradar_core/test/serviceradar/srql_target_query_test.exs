@@ -52,5 +52,15 @@ defmodule ServiceRadar.SRQLTargetQueryTest do
 
       assert message =~ "must target devices (in:devices), not interfaces"
     end
+
+    test "refuses a later in: that switches the parsed query to another entity" do
+      assert {:error, message} =
+               SRQLTargetQuery.validate("in:devices hostname:host01* in:agents", entity: :devices)
+
+      assert message =~ "must target devices (in:devices), not agents"
+
+      assert SRQLTargetQuery.validate("in:devices in:devices hostname:host01*", entity: :devices) ==
+               {:ok, "in:devices in:devices hostname:host01*"}
+    end
   end
 end
