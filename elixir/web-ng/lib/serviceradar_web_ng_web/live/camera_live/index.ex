@@ -121,13 +121,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
             >
               <.icon name="hero-arrow-up-tray" class="size-4" /> Bulk Import Cameras
             </.ui_button>
-            <.link
-              id="camera-removed-cameras-link"
-              navigate={~p"/cameras/removed"}
-              class="sr-ops-button text-xs"
-            >
-              Removed cameras
-            </.link>
             <div class="flex items-center gap-1.5">
               <span class="text-[11px] font-medium text-sr-muted">Quality</span>
               <div

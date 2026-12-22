@@ -91,9 +91,10 @@ TLS (mTLS), keeping camera VLANs isolated from the control plane:
 ## Missing and removed cameras
 
 On `/cameras`, choose **Remove camera** on an open tile to remove the
-camera from live views while keeping its device in inventory. Open
-**Removed cameras** (`/cameras/removed`) to see when and why a camera was
-removed or to select **Restore**. Both actions require `devices.delete`.
+camera from live views while keeping its device in inventory. To see when
+and why a camera was removed or to select **Restore**, open **Settings >
+Recording & Storage** and choose **Removed cameras and their recordings**
+(`/cameras/removed`). Both actions require `devices.delete`.
 If the device is still deleted, restore it first. The **Still reported by
 vendor** badge means the vendor reported the camera again after removal
 and the camera remains removed.
@@ -118,7 +119,7 @@ What brings a camera back depends on why it disappeared.
 Removal stops continuous recording and closes live relays. Opening a new
 relay returns HTTP 409 (`camera_retired`). An old live link shows a removal
 notice. With recording access, you can still play retained footage from
-**Removed cameras** and find it in semantic search results marked **Removed**.
+the removed cameras page and find it in semantic search results marked **Removed**.
 [Recording retention and holds](./camera-recording.md) still apply. The
 camera stays in the removed list even after its last recording expires.
 
