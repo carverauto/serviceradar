@@ -12,6 +12,7 @@ use super::{BindParam, QueryPlan, bind_sql_param, rewrite_placeholders};
 use crate::{
     error::{Result, ServiceError},
     jsonb::DbJson,
+    pagination::KeysetDirection,
     parser::{Entity, Filter, FilterOp, FilterValue, OrderClause, OrderDirection},
     time::TimeRange,
 };
@@ -163,23 +164,50 @@ fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         }
     }
 
+    if let Some(condition) = keyset_condition(plan, &mut binds)? {
+        where_parts.push(condition);
+    }
+
     let where_sql = if where_parts.is_empty() {
         String::new()
     } else {
         format!(" WHERE {}", where_parts.join(" AND "))
     };
     binds.push(BindParam::Int(plan.limit));
-    binds.push(BindParam::Int(plan.offset));
+    // A key page has no OFFSET. An offset cursor on such a query still does.
+    let offset_sql = if plan.keyset.is_some() && plan.offset == 0 {
+        ""
+    } else {
+        binds.push(BindParam::Int(plan.offset));
+        " OFFSET ?"
+    };
 
     Ok(BuiltSql {
         sql: format!(
             "SELECT {PAYLOAD_SQL} AS payload \
              FROM platform.camera_sources AS cs\
-             {where_sql}{} LIMIT ? OFFSET ?",
+             {where_sql}{} LIMIT ?{offset_sql}",
             order_sql(&plan.order)?
         ),
         binds,
     })
+}
+
+/// The cameras after the last one of the previous page, for a query paged by `id`.
+fn keyset_condition(plan: &QueryPlan, binds: &mut Vec<BindParam>) -> Result<Option<String>> {
+    let Some(keyset) = &plan.keyset else {
+        return Ok(None);
+    };
+    let Some(after) = &keyset.after else {
+        return Ok(None);
+    };
+    let id = uuid::Uuid::parse_str(after)
+        .map_err(|_| ServiceError::InvalidRequest("invalid cursor".into()))?;
+    binds.push(BindParam::Uuid(id));
+    Ok(Some(match keyset.direction {
+        KeysetDirection::Asc => "cs.id > ?".to_string(),
+        KeysetDirection::Desc => "cs.id < ?".to_string(),
+    }))
 }
 
 /// Whether the query asked for retired cameras: `include_retired:true`,
@@ -369,6 +397,7 @@ fn order_sql(order: &[OrderClause]) -> Result<String> {
 
 fn order_column(field: &str) -> Option<&'static str> {
     match field {
+        "id" => Some("cs.id"),
         "display_name" | "name" => Some("cs.display_name"),
         "vendor" => Some("cs.vendor"),
         "device_uid" => Some("cs.device_uid"),
@@ -417,6 +446,28 @@ mod tests {
         assert!(!sql.contains("source_url"), "{sql}");
         assert!(!sql.contains("metadata"), "{sql}");
         assert!(!sql.contains("to_jsonb(cs)"), "{sql}");
+    }
+
+    #[test]
+    fn an_id_ordered_walk_continues_after_the_last_camera() {
+        for (direction, op) in [("asc", ">"), ("desc", "<")] {
+            let query = format!("in:cameras vendor:axis sort:id:{direction}");
+            let mut plan = plan(&query);
+
+            let (first, _) = to_sql_and_params(&plan).expect("first page");
+            assert!(first.contains(&format!("ORDER BY cs.id {}", direction.to_uppercase())));
+            assert!(!first.contains("OFFSET"), "{first}");
+            assert!(!first.contains(&format!("cs.id {op}")), "{first}");
+
+            let id = uuid::Uuid::from_u128(42);
+            plan.keyset.as_mut().expect("keyset").after = Some(id.to_string());
+            let (next, binds) = to_sql_and_params(&plan).expect("next page");
+            assert!(next.contains(&format!("cs.id {op} $2")), "{next}");
+            assert!(next.contains("LIMIT $3"), "{next}");
+            assert!(!next.contains("OFFSET"), "{next}");
+            assert!(matches!(&binds[1], BindParam::Uuid(value) if *value == id));
+            assert_eq!(binds.len(), 3);
+        }
     }
 
     #[test]

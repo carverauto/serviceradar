@@ -341,11 +341,15 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents do
               size="xs"
               variant={if(@what_if.sessions_exceed_limit?, do: "warning", else: "ghost")}
             >
-              limit {@what_if.max_sessions}
+              {if @what_if.max_sessions,
+                do: "limit #{@what_if.max_sessions}",
+                else: "limit not reported"}
             </.ui_badge>
           </div>
           <div class="text-xs font-semibold font-mono text-sr-ink">
-            {@what_if.projected_sessions} / {@what_if.max_sessions} sessions
+            {if @what_if.max_sessions,
+              do: "#{@what_if.projected_sessions} / #{@what_if.max_sessions} sessions",
+              else: "#{@what_if.projected_sessions} sessions"}
           </div>
           <div class="text-[11px] text-sr-muted">
             Continuous policies on member

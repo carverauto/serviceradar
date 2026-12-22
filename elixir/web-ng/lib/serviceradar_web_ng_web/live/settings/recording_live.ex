@@ -85,6 +85,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
         |> assign(:policy_form, CameraRecordingSettings.default_policy_form(:local_only))
         |> assign(:policy_editing_revision, nil)
         |> assign(:policy_errors, %{})
+        |> assign(:session_limits_by_member, %{})
         |> assign(:policy_what_if, CameraRecordingSettings.default_policy_what_if(default_settings))
         |> assign(:storage_settings_rows, [])
         |> assign(:storage_rows, [])
@@ -306,8 +307,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
              |> refresh_scope_flags(scope)
              |> assign(:can_manage_credentials?, can_manage_creds?)
              |> load_archive_data()
-             |> load_policies_data()
              |> load_storage_and_health_data()
+             |> load_policies_data()
              |> put_flash(:info, "Archive settings saved")}
 
           {:error, message} ->
@@ -378,8 +379,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
              |> refresh_scope_flags(scope)
              |> assign(:retention_errors, %{})
              |> load_archive_data()
-             |> load_policies_data()
              |> load_storage_and_health_data()
+             |> load_policies_data()
              |> put_flash(:info, "Retention settings saved")}
 
           {:error, field_errors} ->
@@ -582,8 +583,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
               socket
               |> refresh_scope_flags(scope)
               |> load_archive_data()
-              |> load_policies_data()
               |> load_storage_and_health_data()
+              |> load_policies_data()
 
             cam_id = to_string(Map.get(saved, :camera_source_id) || "")
             policy_profiles = dependencies.list_relay_profiles.(scope, blank_to_nil(cam_id))
@@ -727,7 +728,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
              socket
              |> refresh_scope_flags(scope)
              |> load_archive_data()
-             |> load_storage_and_health_data()
+             |> refresh_storage_and_health_data()
              |> assign(
                :storage_settings_form,
                CameraRecordingSettings.storage_settings_form_from_record(saved)
@@ -777,7 +778,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
              socket
              |> refresh_scope_flags(scope)
              |> load_archive_data()
-             |> load_storage_and_health_data()
+             |> refresh_storage_and_health_data()
              |> maybe_reload_selected_camera()
              |> put_flash(:info, "Recorded audited delete intent for quarantined block")}
 
@@ -814,7 +815,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
             {:noreply,
              socket
              |> refresh_scope_flags(scope)
-             |> load_storage_and_health_data()
+             |> refresh_storage_and_health_data()
              |> put_flash(:info, "Recorded audited export / preserve intent for quarantined block")}
 
           {:error, message} ->
@@ -871,7 +872,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
              socket
              |> refresh_scope_flags(scope)
              |> load_archive_data()
-             |> load_storage_and_health_data()
+             |> refresh_storage_and_health_data()
              |> maybe_reload_selected_camera()
              |> put_flash(:info, "Queued missing archive copy for re-archive")}
 
@@ -1103,8 +1104,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
     |> assign(:runtime, dependencies.runtime_status.())
     |> load_archive_data()
     |> load_cameras_data()
-    |> load_policies_data()
     |> load_storage_and_health_data()
+    |> load_policies_data()
   end
 
   defp load_archive_data(socket) do
@@ -1230,6 +1231,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
     |> maybe_reload_selected_camera()
   end
 
+  # Runs after `load_storage_and_health_data/1`, which reads the recorders'
+  # session limits that the what-if projection compares against.
   defp load_policies_data(socket) do
     scope = socket.assigns.current_scope
     dependencies = deps(socket)
@@ -1354,11 +1357,36 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
         socket.assigns.storage_settings_form
       end
 
+    session_limits_by_member =
+      for {storage_id, member} <- member_by_storage_id,
+          %{max_sessions: limit} when is_integer(limit) <- [live_statuses[storage_id]],
+          into: %{},
+          do: {member, limit}
+
     socket
+    |> assign(:session_limits_by_member, session_limits_by_member)
     |> assign(:storage_settings_rows, storage_settings_rows)
     |> assign(:health_summary, health_summary)
     |> assign(:storage_rows, storage_rows)
     |> assign(:storage_settings_form, next_st_form)
+  end
+
+  defp refresh_storage_and_health_data(socket) do
+    limits = socket.assigns.session_limits_by_member
+    socket = load_storage_and_health_data(socket)
+
+    if socket.assigns.session_limits_by_member == limits do
+      socket
+    else
+      what_if =
+        deps(socket).what_if_policy_preview.(
+          socket.assigns.current_scope,
+          socket.assigns.policy_form,
+          policy_preview_opts(socket, socket.assigns.policy_profiles)
+        )
+
+      assign(socket, :policy_what_if, what_if)
+    end
   end
 
   defp safe_live_statuses(%{} = statuses), do: statuses
@@ -1374,7 +1402,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
   defp policy_preview_opts(socket, policy_profiles) do
     [
       settings: socket.assigns.settings_struct,
-      profiles: policy_profiles
+      profiles: policy_profiles,
+      session_limits_by_member: socket.assigns.session_limits_by_member
     ]
   end
 
@@ -1484,7 +1513,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
            |> refresh_scope_flags(scope)
            |> assign(:can_hold?, can_hold?)
            |> load_archive_data()
-           |> load_storage_and_health_data()
+           |> refresh_storage_and_health_data()
            |> maybe_reload_selected_camera()
            |> put_flash(:info, "Accepted missing archive copy loss (audited disposition recorded)")}
 

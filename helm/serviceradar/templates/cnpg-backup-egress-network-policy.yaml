@@ -1,0 +1,98 @@
+{{- /*
+Egress from the CNPG instance pods to the backup object store, and from nothing
+else. Needed where another policy already restricts egress from those pods;
+without it, WAL archiving and base backups time out there. Where none does, this
+would be the pods' first egress policy and would cut off DNS, replication and
+the Kubernetes API.
+
+The chart knows the answer only for podSelectorMatchAll in the release
+namespace. A custom selector, a Calico selector or a policy from outside the
+chart may also restrict the pods, so in those cases the operator says so with
+egressAlreadyRestricted. Guessing either way breaks something silently.
+*/ -}}
+{{- $cnpg := include "serviceradar.effectiveCNPG" . | fromYaml -}}
+{{- $backup := default (dict) $cnpg.backup -}}
+{{- $cidrs := default (list) $backup.egressCIDRs -}}
+{{- $np := default (dict) .Values.networkPolicy -}}
+{{- $cnpgNamespace := include "serviceradar.cnpgNamespace" . -}}
+{{- $calico := default (dict) $np.calicoLogDenied -}}
+{{- $wanted := and (include "serviceradar.boolDefaultTrue" (list $cnpg "enabled") | eq "true") $backup.enabled $cidrs -}}
+{{- $confirmed := include "serviceradar.strictBool" (dict "name" "cnpg.backup.egressAlreadyRestricted" "value" $backup.egressAlreadyRestricted "default" false) | eq "true" -}}
+{{- $restricted := or $confirmed (and $np.enabled $np.podSelectorMatchAll (eq $cnpgNamespace .Release.Namespace)) -}}
+{{- if and $wanted (not $restricted) (or $np.enabled $calico.enabled) -}}
+  {{- fail "cnpg.backup.egressCIDRs is set, but the chart can't tell whether a network policy already restricts egress from the CNPG pods. If one does, set cnpg.backup.egressAlreadyRestricted=true to allow these ranges. If none does, the pods can already reach the object store: leave cnpg.backup.egressCIDRs empty." -}}
+{{- end -}}
+{{- if and $wanted $restricted -}}
+{{- $clusterName := include "serviceradar.cnpgClusterName" . -}}
+{{- $port := int (default 443 $backup.egressPort) -}}
+{{- $v4 := list -}}
+{{- $v6 := list -}}
+{{- range $cidr := $cidrs -}}
+  {{- $prefix := trimPrefix "/" (regexFind "/[0-9]+$" $cidr) -}}
+  {{- if or (not $prefix) (eq (atoi $prefix) 0) -}}
+    {{- fail (printf "cnpg.backup.egressCIDRs must contain CIDRs with a non-zero prefix; %q is catch-all or not a CIDR" $cidr) -}}
+  {{- end -}}
+  {{- if contains ":" $cidr -}}
+    {{- $v6 = append $v6 $cidr -}}
+  {{- else -}}
+    {{- $v4 = append $v4 $cidr -}}
+  {{- end -}}
+{{- end -}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "serviceradar.fullname" . }}-cnpg-backup-egress
+  namespace: {{ $cnpgNamespace }}
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: cnpg
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $clusterName | quote }}
+      cnpg.io/podRole: instance
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+      {{- range $cidr := $cidrs }}
+        - ipBlock:
+            cidr: {{ $cidr | quote }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+{{- if $calico.enabled }}
+---
+# The Calico log-deny policy ends in a Deny, so an additive Kubernetes allow is
+# not enough. Order this one just ahead of it.
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: {{ include "serviceradar.fullname" . }}-cnpg-backup-egress-calico
+  namespace: {{ $cnpgNamespace }}
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: cnpg
+spec:
+  order: {{ subf (default 1000 $calico.order) 1 }}
+  selector: {{ printf "cnpg.io/cluster == '%s' && cnpg.io/podRole == 'instance'" $clusterName | quote }}
+  types:
+    - Egress
+  egress:
+  {{- range $nets := list $v4 $v6 }}
+    {{- if $nets }}
+    - action: Allow
+      protocol: TCP
+      destination:
+        nets:
+          {{- range $cidr := $nets }}
+          - {{ $cidr | quote }}
+          {{- end }}
+        ports:
+          - {{ $port }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}

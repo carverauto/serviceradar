@@ -17,6 +17,7 @@ defmodule ServiceRadar.Observability.ApiEventsRetentionWorker do
     unique: [period: :infinity, states: :incomplete]
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Audit.AuditEventRelay
   alias ServiceRadar.Observability.ApiEvent
 
   require Logger
@@ -36,7 +37,13 @@ defmodule ServiceRadar.Observability.ApiEventsRetentionWorker do
     actor = SystemActor.system(:api_events_retention)
 
     case ApiEvent.delete_older_than(cutoff, actor: actor) do
-      {:ok, _result} ->
+      {:ok, result} ->
+        deleted = Map.get(result, :deleted, Map.get(result, "deleted", 0))
+
+        if is_integer(deleted) and deleted > 0 do
+          AuditEventRelay.record_retention_purge("api_events", deleted, cutoff, "retention")
+        end
+
         Logger.info("ApiEventsRetention: pruned rows older than #{cutoff} (retention=#{days}d)")
 
         :ok

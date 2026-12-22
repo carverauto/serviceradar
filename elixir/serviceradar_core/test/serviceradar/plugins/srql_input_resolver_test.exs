@@ -60,13 +60,67 @@ defmodule ServiceRadar.Plugins.SRQLInputResolverTest do
            ]
   end
 
-  test "resolve rewrites query when declared entity mismatches input entity" do
+  # SRQL reads an unclosed quote or bracket to the end of the query, so a key
+  # order placed after the filters would become part of the filter value.
+  test "a camera selection's id order precedes the filters, so an unclosed quote or bracket cannot absorb it" do
+    for {query, paged} <- [
+          {"in:cameras name:O'Brien", "in:cameras sort:id:asc name:O'Brien"},
+          {"in:cameras name:[Lobby", "in:cameras sort:id:asc name:[Lobby"}
+        ] do
+      input = %{name: "rule", entity: "cameras", query: query}
+      opts = [runner: PagedSRQLRunner.serving([%{"payload" => %{}}]), camera_selection: true]
+
+      assert {:ok, [_resolved]} = SRQLInputResolver.resolve([input], opts)
+      assert PagedSRQLRunner.queries() == [paged]
+
+      opts = Keyword.put(opts, :runner, PagedSRQLRunner.serving([%{"payload" => %{}}]))
+      assert {:ok, 1} = SRQLInputResolver.reduce_pages(input, 0, &{:cont, &2 + length(&1)}, opts)
+      assert PagedSRQLRunner.queries() == [paged]
+    end
+  end
+
+  test "a camera selection is read whole in id order and returns the camera documents" do
+    cameras = Enum.map(1..1_200, &%{"id" => "camera-#{&1}", "vendor" => "axis"})
+    runner = PagedSRQLRunner.serving(Enum.map(cameras, &%{"payload" => &1}))
+    defs = [%{name: "rule", entity: "cameras", query: "in:cameras vendor:axis"}]
+
+    assert {:ok, [%{rows: ^cameras}]} =
+             SRQLInputResolver.resolve(defs, runner: runner, camera_selection: true)
+
+    assert Enum.uniq(PagedSRQLRunner.queries()) == ["in:cameras sort:id:asc vendor:axis"]
+  end
+
+  test "a plugin input cannot select cameras, whatever entity it declares" do
+    for {entity, query, message} <- [
+          {"cameras", "in:cameras vendor:axis", "unsupported input entity: cameras"},
+          {"interfaces", "in:cameras vendor:axis", "must target interfaces"},
+          {"devices", "in:devices vendor:axis in:cameras", "must target devices"}
+        ] do
+      input = %{name: "cams", entity: entity, query: query}
+      runner = PagedSRQLRunner.serving([%{"payload" => %{"id" => "camera-1"}}])
+
+      assert {:error, [resolve_error]} = SRQLInputResolver.resolve([input], runner: runner)
+      assert resolve_error =~ message
+
+      assert {:error, [reduce_error]} =
+               SRQLInputResolver.reduce_pages(input, [], &{:cont, &1 ++ &2}, runner: runner)
+
+      assert reduce_error =~ message
+      assert PagedSRQLRunner.queries() == []
+    end
+  end
+
+  test "resolve refuses a query that selects another entity than the one declared" do
     defs = [%{name: "interfaces", entity: "interfaces", query: "in:devices vendor:AXIS"}]
 
-    assert {:ok, [%{query: query}]} =
-             SRQLInputResolver.resolve(defs, runner: PagedSRQLRunner.serving([@row]))
+    assert SRQLInputResolver.resolve(defs, runner: PagedSRQLRunner.serving([@row])) ==
+             {:error,
+              [
+                "must target interfaces (in:interfaces), not devices. " <>
+                  "Add filters after in:interfaces to narrow the set."
+              ]}
 
-    assert query == "in:interfaces in:devices vendor:AXIS"
+    assert PagedSRQLRunner.queries() == []
   end
 
   test "resolve rejects unsupported entities" do

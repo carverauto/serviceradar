@@ -96,6 +96,17 @@ ignores_for() {
       #   https://rustsec.org/advisories/RUSTSEC-2026-0620 . Accepted 2026-11-29; review
       #   by 2027-02-28, and remove when nkeys moves to ed25519-dalek 3.
       echo RUSTSEC-2026-0620
+      # rquickjs-sys 0.10.0 (bundled QuickJS-ng: use-after-free and overflow bugs reachable
+      #   from ordinary JavaScript, patched only in >= 0.15.0): zen-engine 2.1.8, its latest
+      #   release, requires rquickjs ^0.10, and serviceradar-zen-normalize uses it to run
+      #   log rules. This IS reachable: a log rule can contain a JavaScript function node, so
+      #   whoever can write or import a rule can run script in that engine. Accepted only
+      #   because no fixed zen-engine release exists. topology-atlas, the other user, is on
+      #   0.15.0; do not add another crate on an older rquickjs, since this entry covers
+      #   the whole lockfile.
+      #   https://rustsec.org/advisories/RUSTSEC-2026-0709 . Accepted 2026-12-22; review
+      #   by 2027-01-22, and remove once a zen-engine release takes rquickjs >= 0.15.
+      echo RUSTSEC-2026-0709
       ;;
     rust/netprobe/ebpf/Cargo.lock)
       # anyhow 1.0.102 (unsound downcast_mut after context): only aya-build, the host
