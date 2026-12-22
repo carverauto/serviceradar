@@ -1,6 +1,8 @@
 defmodule ServiceRadar.Camera.RelaySessionManagerTest do
   use ServiceRadar.DataCase, async: false
 
+  import ServiceRadar.Test.CameraAccessFixtures, only: [cache_actor!: 1]
+
   alias ServiceRadar.AgentCommands.PersistenceWorker
   alias ServiceRadar.Camera.IngestOwnership
   alias ServiceRadar.Camera.InventoryIngestor
@@ -18,6 +20,8 @@ defmodule ServiceRadar.Camera.RelaySessionManagerTest do
 
   @moduletag :integration
   @moduletag sandbox: :unboxed
+
+  @live_permissions ["devices.view", "devices.cameras.view"]
 
   defmodule HoldingControlSession do
     @moduledoc false
@@ -285,7 +289,7 @@ defmodule ServiceRadar.Camera.RelaySessionManagerTest do
     :sys.get_state(worker)
 
     # A different caller reads the persisted reply after the dispatch caller died.
-    viewer = %{id: Ecto.UUID.generate(), permissions: ["devices.view", "devices.cameras.view"]}
+    viewer = cache_actor!(%{id: Ecto.UUID.generate(), permissions: @live_permissions})
 
     assert {:ok, %{query_status: :completed, observation: ^observation, retirement_proven: false}} =
              read.(reserved.id, command.command_id, actor: viewer)
@@ -481,7 +485,7 @@ defmodule ServiceRadar.Camera.RelaySessionManagerTest do
 
   test "heals gateway assignment and keeps the authorized viewer as command requester", ctx do
     parent = self()
-    user = %{id: Ecto.UUID.generate(), permissions: ["devices.view", "devices.cameras.view"]}
+    user = cache_actor!(%{id: Ecto.UUID.generate(), permissions: @live_permissions})
     supplied_id = Ecto.UUID.generate()
 
     dispatch = fn agent, payload, opts, requester ->

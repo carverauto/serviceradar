@@ -510,7 +510,6 @@ defmodule ServiceRadar.Camera.RecordingEventClipsTest do
                )
 
       allowed_actor = %{
-        id: Ecto.UUID.generate(),
         role: :viewer,
         permissions: MapSet.new(["devices.cameras.recordings.view"])
       }

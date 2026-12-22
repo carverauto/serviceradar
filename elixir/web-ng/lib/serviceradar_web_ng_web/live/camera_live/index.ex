@@ -51,9 +51,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:pending_layout_request, nil)
       |> assign(:initial_layout_opened?, false)
       |> assign(:relay_notice, nil)
-      |> assign(:can_view_recordings?, CameraAccess.can_view_recordings?(scope))
+      |> assign(:recording_camera_ids, MapSet.new())
       |> assign(:can_remove_cameras?, CameraRemoval.can_manage?(scope))
-      |> assign(:can_semantic_search?, CameraSemanticSearch.can_search?(scope))
+      |> assign(:can_semantic_search?, connected?(socket) and CameraSemanticSearch.can_search?(scope))
       |> assign(:semantic_search_form, to_form(default_search_params(), as: :search))
       |> assign(:semantic_search_input, nil)
       |> assign(:semantic_search_executed?, false)
@@ -481,7 +481,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 <%= if is_binary(Map.get(tile, :camera_source_id)) do %>
                   <.link
                     id={"camera-multiview-tile-link-#{tile.camera_source_id}"}
-                    navigate={camera_workspace_path(tile.camera_source_id, @can_view_recordings?)}
+                    navigate={camera_workspace_path(tile.camera_source_id, @recording_camera_ids)}
                     class="truncate text-xs font-bold text-slate-50 transition-colors hover:text-emerald-300"
                   >
                     {tile.label}
@@ -496,12 +496,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                   :if={is_binary(Map.get(tile, :camera_source_id))}
                   id={"camera-multiview-open-workspace-#{tile.camera_source_id}"}
                   data-role="multiview-open-workspace"
-                  navigate={camera_workspace_path(tile.camera_source_id, @can_view_recordings?)}
+                  navigate={camera_workspace_path(tile.camera_source_id, @recording_camera_ids)}
                   title="Open Live & Timeline workspace"
                   class="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/25 hover:text-white"
                 >
                   <.icon name="hero-arrow-top-right-on-square" class="size-3" />
-                  <span>{if(@can_view_recordings?, do: "Workspace", else: "Live")}</span>
+                  <span>
+                    {if(MapSet.member?(@recording_camera_ids, tile.camera_source_id),
+                      do: "Workspace",
+                      else: "Live"
+                    )}
+                  </span>
                 </.link>
                 <button
                   :if={@can_remove_cameras? and is_binary(Map.get(tile, :camera_source_id))}
@@ -620,10 +625,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     tiles = reject_removed_tiles(tiles, socket.assigns.removed_camera_ids)
     Enum.each(tiles, &schedule_camera_refresh/1)
 
+    camera_ids = for %{camera_source_id: id} <- tiles, is_binary(id), do: id
+
     socket =
       socket
       |> subscribe_camera_tiles(tiles)
       |> assign(:camera_tiles, pad_camera_tiles(tiles, count))
+      |> assign(:recording_camera_ids, CameraAccess.recording_camera_ids(socket.assigns.current_scope, camera_ids))
       |> assign(:relay_notice, camera_layout_notice(tiles, count))
 
     {:noreply, finish_camera_layout_open(socket, {count, quality})}
@@ -789,18 +797,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   defp refresh_camera_tile(socket, relay_session_id, rearm: rearm?) do
     tiles =
-      Enum.map(socket.assigns.camera_tiles, fn tile ->
+      Enum.flat_map(socket.assigns.camera_tiles, fn tile ->
         if CameraMultiview.session_id(tile) == relay_session_id do
           refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
           if rearm? or CameraMultiview.session_id(refreshed) != relay_session_id, do: schedule_camera_refresh(refreshed)
-          refreshed
+          List.wrap(refreshed)
         else
-          tile
+          [tile]
         end
       end)
 
     socket
-    |> assign(:camera_tiles, tiles)
+    |> assign(:camera_tiles, pad_camera_tiles(tiles, socket.assigns.layout_count))
     |> subscribe_camera_tiles(tiles)
   end
 
@@ -869,8 +877,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     end
   end
 
-  defp camera_workspace_path(camera_source_id, true), do: ~p"/cameras/#{camera_source_id}/recordings?mode=timeline"
-  defp camera_workspace_path(camera_source_id, false), do: ~p"/cameras/#{camera_source_id}"
+  defp camera_workspace_path(camera_source_id, recording_camera_ids) do
+    if MapSet.member?(recording_camera_ids, camera_source_id),
+      do: ~p"/cameras/#{camera_source_id}/recordings?mode=timeline",
+      else: ~p"/cameras/#{camera_source_id}"
+  end
 
   # Viewports that already show a session keep it while the new layout opens.
   defp opening_camera_tiles(tiles, count) do

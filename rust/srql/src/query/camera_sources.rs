@@ -231,7 +231,7 @@ fn filter_condition(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<Optio
             return viewable_condition(filter).map(Some);
         }
         "lifecycle_state" | "lifecycle" => return lifecycle_condition(filter, binds).map(Some),
-        "group" | "device_group" => return device::group_condition(filter, binds).map(Some),
+        "group" => return device::group_condition(filter, binds).map(Some),
         _ => {}
     }
     if let Some(key) = filter.field.strip_prefix("tags.") {
@@ -652,6 +652,10 @@ mod tests {
             "count() as total by",
             "sum(id) as total",
             "count() as to'tal",
+            "count() as vendor by vendor",
+            "count() as availability_status by status",
+            "count() as total by region, region",
+            "count() as total by agent_id, assigned_agent_id",
         ] {
             let query = format!("in:cameras stats:\"{stats}\"");
             assert!(to_sql_and_params(&plan(&query)).is_err(), "{stats}");

@@ -26,11 +26,16 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
       |> assign(:srql, %{enabled: false, page_path: "/cameras/#{camera_source_id}"})
       |> assign(:camera_tile, nil)
       |> assign(:camera_relay_subscriptions, MapSet.new())
-      |> assign(:can_view_recordings?, CameraAccess.can_view_recordings?(socket.assigns.current_scope))
+      |> assign(:can_view_recordings?, false)
 
     socket =
       if connected?(socket) do
-        open_camera_source(socket, camera_source_id)
+        socket
+        |> assign(
+          :can_view_recordings?,
+          CameraAccess.can_view_recordings?(socket.assigns.current_scope, camera_source_id)
+        )
+        |> open_camera_source(camera_source_id)
       else
         socket
       end
@@ -169,7 +174,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
     tile = socket.assigns.camera_tile
 
     if CameraMultiview.session_id(tile) == relay_session_id do
-      refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
+      refreshed =
+        CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile) ||
+          CameraMultiview.unreadable_tile()
 
       if rearm? or CameraMultiview.session_id(refreshed) != relay_session_id,
         do: schedule_camera_refresh(refreshed)

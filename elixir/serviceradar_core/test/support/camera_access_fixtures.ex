@@ -8,6 +8,8 @@ defmodule ServiceRadar.Test.CameraAccessFixtures do
   alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Identity.DeviceGroupGrant
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
+  alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.UserGroup
@@ -143,6 +145,16 @@ defmodule ServiceRadar.Test.CameraAccessFixtures do
     |> Ash.destroy!()
 
     RBAC.invalidate_user_cache(user.id)
+  end
+
+  # A synthetic actor stands for a user with no stored row. Camera access checks
+  # a user's current authorization context as well as what the actor carries, so
+  # its carried permissions become that cached context for the test.
+  def cache_actor!(%{id: id, permissions: permissions} = actor) do
+    if !Process.whereis(Cache), do: ExUnit.Callbacks.start_supervised!(Cache)
+    Cache.put(id, %AuthorizationContext{permissions: MapSet.new(permissions)})
+    ExUnit.Callbacks.on_exit(fn -> Cache.invalidate(id) end)
+    actor
   end
 
   defp unique, do: System.unique_integer([:positive])

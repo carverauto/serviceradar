@@ -413,16 +413,16 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
 
   defp refresh_camera_preview(socket, relay_session_id, rearm: rearm?) do
     tiles =
-      Enum.map(socket.assigns.camera_preview_tiles, fn tile ->
+      Enum.flat_map(socket.assigns.camera_preview_tiles, fn tile ->
         if CameraMultiview.session_id(tile) == relay_session_id do
           refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
 
           if rearm? or CameraMultiview.session_id(refreshed) != relay_session_id,
             do: schedule_camera_preview_refresh(refreshed)
 
-          refreshed
+          List.wrap(refreshed)
         else
-          tile
+          [tile]
         end
       end)
 

@@ -148,11 +148,17 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     end
   end
 
+  @doc """
+  Re-reads the tile's relay session as the caller. Returns `nil` when the
+  session, or the camera behind it, is no longer readable by the caller: the
+  tile, its label and links must leave the page. Any other failed read keeps the
+  tile until the next refresh.
+  """
   def refresh_tile_session(scope, tile) when is_map(tile) do
     case session_id(tile) do
       session_id when is_binary(session_id) ->
-        case fetch_session(scope, session_id) do
-          {:ok, nil} -> Map.put(tile, :session, nil)
+        case fetch_relay_session(scope, session_id) do
+          :unreadable -> nil
           {:ok, session} -> refresh_or_retry_session(scope, tile, session)
           {:error, reason} -> Map.put(tile, :error, format_error(reason))
         end
@@ -163,6 +169,27 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   def refresh_tile_session(_scope, tile), do: tile
+
+  @doc "The tile a single-camera page shows once its camera is no longer readable."
+  def unreadable_tile, do: %{label: "Camera", detail: "Primary stream", session: nil, error: "Camera not found"}
+
+  @doc """
+  Reads a relay session as the caller. `:unreadable` when the caller may no
+  longer read it (gone, filtered out by camera access, or forbidden);
+  `{:error, reason}` for a failure that says nothing about access.
+  """
+  def fetch_relay_session(scope, session_id) do
+    case fetch_session(scope, session_id) do
+      {:ok, nil} -> :unreadable
+      {:ok, session} -> {:ok, session}
+      {:error, reason} -> if unreadable_error?(reason), do: :unreadable, else: {:error, reason}
+    end
+  end
+
+  defp unreadable_error?(%Ash.Error.Forbidden{}), do: true
+  defp unreadable_error?(%Ash.Error.Query.NotFound{}), do: true
+  defp unreadable_error?(%Ash.Error.Invalid{errors: errors}), do: Enum.any?(errors, &unreadable_error?/1)
+  defp unreadable_error?(reason), do: reason in [:forbidden, :not_found]
 
   def session_id(%{session: %{id: session_id}}) when is_binary(session_id), do: session_id
   def session_id(_tile), do: nil

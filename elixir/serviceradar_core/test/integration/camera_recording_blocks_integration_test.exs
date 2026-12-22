@@ -1,6 +1,8 @@
 defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   use ServiceRadar.DataCase, async: false
 
+  import ServiceRadar.Test.CameraAccessFixtures, only: [cache_actor!: 1]
+
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
@@ -1226,7 +1228,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
              )
 
     for perm <- ["settings.recording.view", "devices.cameras.recordings.view"] do
-      permitted = %{id: "u-#{perm}", role: :viewer, permissions: MapSet.new([perm])}
+      permitted = cache_actor!(%{id: "u-#{perm}", role: :viewer, permissions: MapSet.new([perm])})
 
       assert {:ok, by_pair} =
                RecordingCatalogEntry.for_blocks([sealed_block, unfrozen], actor: permitted)
@@ -1479,6 +1481,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       role: :viewer,
       permissions: MapSet.new(["devices.view", "devices.cameras.recordings.view"])
     }
+    cache_actor!(view_only)
 
     assert {:error, %Forbidden{}} =
              RecordingHolds.place_hold(
@@ -1503,6 +1506,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
           "settings.recording.operate"
         ])
     }
+    cache_actor!(hold_actor)
 
     # Place accepted hold covering entry1: pins :local because archive_state == :not_required.
     assert {:ok, hold1} =
@@ -2330,6 +2334,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       role: :operator,
       permissions: MapSet.new(["settings.recording.operate", "settings.recording.view"])
     }
+    cache_actor!(operate_only)
 
     operate_and_hold = %{
       id: "operator-with-hold",
@@ -2343,12 +2348,14 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
           "settings.recording.view"
         ])
     }
+    cache_actor!(operate_and_hold)
 
     manager_only = %{
       id: "manager-no-operate",
       role: :operator,
       permissions: MapSet.new(["settings.recording.manage", "settings.recording.view"])
     }
+    cache_actor!(manager_only)
 
     assert {:ok, %{entry: _verified}} =
              RecordingHolds.mark_archive_verified_and_move_pin(
@@ -2610,6 +2617,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       role: :viewer,
       permissions: MapSet.new(["devices.view", "devices.cameras.recordings.view"])
     }
+    cache_actor!(viewer_actor)
 
     hold_and_operate_actor = %{
       id: "stage-d-investigator",
@@ -2623,6 +2631,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
           "settings.recording.view"
         ])
     }
+    cache_actor!(hold_and_operate_actor)
 
     # 1. Freeze and catalog block 0 (dual-copy: local present + archive verified with receipt):
     desc_0 = Fixtures.recording_descriptor(ctx.block)

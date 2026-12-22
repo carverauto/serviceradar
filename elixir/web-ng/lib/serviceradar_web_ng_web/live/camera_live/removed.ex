@@ -27,7 +27,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
       |> assign(:loaded?, false)
       |> assign(:load_error, nil)
       |> assign(:can_manage?, CameraRemoval.can_manage?(scope))
-      |> assign(:can_view_recordings?, CameraAccess.can_view_recordings?(scope))
+      |> assign(:recording_camera_ids, MapSet.new())
       |> stream(:removed_cameras, [])
 
     {:ok, socket}
@@ -115,7 +115,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
             </div>
             <div class="flex items-center gap-2">
               <.link
-                :if={@can_view_recordings?}
+                :if={MapSet.member?(@recording_camera_ids, camera.id)}
                 id={"#{dom_id}-recordings"}
                 navigate={~p"/cameras/#{camera.id}/recordings?mode=timeline"}
                 class="sr-ops-button text-xs"
@@ -171,8 +171,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
 
     case Lifecycle.list_removed(opts) do
       {:ok, %Ash.Page.Offset{results: results, count: count}} ->
+        recording_camera_ids =
+          CameraAccess.recording_camera_ids(socket.assigns.current_scope, Enum.map(results, & &1.id))
+
         socket
         |> assign(loaded?: true, total: count || length(results), load_error: nil)
+        |> assign(:recording_camera_ids, recording_camera_ids)
         |> stream(:removed_cameras, results, reset: true)
 
       {:error, %Ash.Error.Forbidden{}} ->

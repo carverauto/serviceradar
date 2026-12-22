@@ -963,7 +963,7 @@ default exclusion. Missing cameras stay listed with `availability_status`
 | `viewable` | `relay_eligible`, `has_viewable_profile` | `true` for cameras with at least one relay-eligible profile |
 | `lifecycle_state` | `lifecycle` | `active`, `missing` or `retired`; derived (retired wins over missing). Supports `!` and lists |
 | `retired_reason` | | `device_deleted`, `vendor_removed` or `operator_removed` |
-| `group` | `device_group` | Device group name or id. Matches cameras whose device is in the group or a descendant, through any membership. Names are case-sensitive; use `%` for a case-insensitive pattern |
+| `group` | | Device group name or id. Matches cameras whose device is in the group or a descendant, through any membership. Names are case-sensitive; use `%` for a case-insensitive pattern |
 | `tags.<key>` | | Value of a tag on the owning device. The key is case-sensitive |
 | `region` | | Region of the owning device |
 | `model` | | Model of the owning device |

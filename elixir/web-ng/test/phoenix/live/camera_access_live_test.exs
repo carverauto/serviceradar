@@ -58,6 +58,55 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
     assert ServiceSparklines.camera_group_ids(Scope.for_user(ctx.member)) == []
   end
 
+  test "a mounted /cameras tile leaves the page once its grant is revoked", %{conn: conn} = ctx do
+    grant = grant!(ctx.member, ctx.region, [@view])
+
+    session =
+      RelaySession.create_session!(
+        %{
+          camera_source_id: ctx.granted.id,
+          stream_profile_id: ctx.granted.profile.id,
+          agent_id: "agent-example",
+          gateway_id: "gateway-example"
+        },
+        actor: system()
+      )
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, fn _, _, _ ->
+      {:ok, session}
+    end)
+
+    {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras")
+    render_async(view)
+    link = "#camera-multiview-tile-link-#{ctx.granted.id}"
+
+    send(view.pid, {:camera_relay_state, %{relay_session_id: session.id}})
+    assert has_element?(view, link)
+
+    revoke!(ctx.member, grant)
+    send(view.pid, {:camera_relay_state, %{relay_session_id: session.id}})
+    refute has_element?(view, link)
+    refute render(view) =~ ctx.granted.source.display_name
+  end
+
+  test "a tile opens the recordings workspace only for a camera whose recordings the viewer may open",
+       %{conn: conn} = ctx do
+    recorded = group!()
+    both = camera!([ctx.gate, recorded])
+    grant!(ctx.member, ctx.region, [@view])
+    grant!(ctx.member, recorded, [@recordings])
+
+    {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras")
+    render_async(view)
+
+    assert has_element?(view, "#camera-multiview-tile-link-#{ctx.granted.id}[href='/cameras/#{ctx.granted.id}']")
+
+    assert has_element?(
+             view,
+             "#camera-multiview-tile-link-#{both.id}[href='/cameras/#{both.id}/recordings?mode=timeline']"
+           )
+  end
+
   test "a user with no camera access is refused on /cameras", %{conn: conn} = ctx do
     {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras")
 

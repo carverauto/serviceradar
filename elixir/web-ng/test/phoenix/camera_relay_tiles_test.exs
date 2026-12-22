@@ -58,7 +58,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
 
   test "the multiview refreshes only the broadcasting tile when relay state changes",
        %{relay_id: relay_id, tile: tile, other: other} do
-    socket = socket(%{camera_tiles: [tile, other]})
+    socket = socket(%{camera_tiles: [tile, other], layout_count: 2})
 
     assert {:noreply, socket} =
              CameraIndex.handle_info({:camera_relay_state, %{relay_session_id: relay_id}}, socket)
@@ -66,6 +66,42 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     assert_received {:relay_session_fetched, ^relay_id}
     refute_received {:relay_session_fetched, _}
     assert [%{session: %RelaySession{status: :active}}, ^other] = socket.assigns.camera_tiles
+  end
+
+  test "a tile whose session is no longer readable leaves the multiview; a failed read keeps it",
+       %{relay_id: relay_id, tile: tile, other: other} do
+    socket = socket(%{camera_tiles: [tile, other], layout_count: 2})
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn _id, _opts ->
+      {:error, :timeout}
+    end)
+
+    assert {:noreply, kept} = CameraIndex.handle_info({:camera_relay_state, %{relay_session_id: relay_id}}, socket)
+    assert [%{label: "Camera", session: %RelaySession{id: ^relay_id}}, ^other] = kept.assigns.camera_tiles
+
+    for unreadable <- [{:ok, nil}, {:error, Ash.Error.Forbidden.exception([])}] do
+      Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn _id, _opts -> unreadable end)
+
+      assert {:noreply, dropped} =
+               CameraIndex.handle_info({:camera_relay_state, %{relay_session_id: relay_id}}, socket)
+
+      assert [^other, %{session: nil, error: "No relay-capable camera selected"}] = dropped.assigns.camera_tiles
+
+      assert {:noreply, dashboard} =
+               DashboardIndex.handle_info(
+                 {:camera_relay_state, %{relay_session_id: relay_id}},
+                 socket(%{camera_preview_tiles: [tile, other]})
+               )
+
+      assert dashboard.assigns.camera_preview_tiles == [other]
+
+      detail_socket = socket(%{camera_tile: tile})
+
+      assert {:noreply, detail} =
+               CameraShow.handle_info({:camera_relay_state, %{relay_session_id: relay_id}}, detail_socket)
+
+      assert detail.assigns.camera_tile == CameraMultiview.unreadable_tile()
+    end
   end
 
   test "dashboard previews refresh only the broadcasting tile when relay state changes",

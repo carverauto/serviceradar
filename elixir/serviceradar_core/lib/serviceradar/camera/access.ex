@@ -74,17 +74,30 @@ defmodule ServiceRadar.Camera.Access do
   outside their grants.
   """
   @spec allowed?(term(), String.t(), String.t()) :: boolean()
-  def allowed?(actor, permission, camera_source_id) do
+  def allowed?(actor, permission, camera_source_id),
+    do: MapSet.member?(allowed_ids(actor, permission, [camera_source_id]), camera_source_id)
+
+  @doc """
+  Which of `camera_source_ids` `actor` may use under `permission`, in one query:
+  `allowed?/3` for a page of cameras.
+  """
+  @spec allowed_ids(term(), String.t(), [String.t()]) :: MapSet.t(String.t())
+  def allowed_ids(actor, permission, camera_source_ids) when is_list(camera_source_ids) do
     case scope(actor, permission) do
-      :all -> true
-      {:device_groups, []} -> false
-      {:device_groups, ids} -> in_groups?(camera_source_id, ids)
+      :all -> MapSet.new(camera_source_ids)
+      {:device_groups, []} -> MapSet.new()
+      {:device_groups, ids} -> in_groups(camera_source_ids, ids)
     end
   end
 
   @doc """
-  Whether `actor` may read the recordings of `camera_source_id`: through
-  `recordings_permission/0`, or by administering recording.
+  Whether `actor` may read the recording catalog of `camera_source_id`
+  (timeline, clip list, holds): through `recordings_permission/0`, or by
+  administering recording, which covers every camera.
+
+  This is not the check for recorded footage. Footage, archive reads,
+  thumbnails and semantic search need `recordings_permission/0` itself; ask
+  `allowed?/3` with it for those.
   """
   @spec recordings_allowed?(term(), String.t()) :: boolean()
   def recordings_allowed?(actor, camera_source_id) do
@@ -92,20 +105,34 @@ defmodule ServiceRadar.Camera.Access do
       allowed?(actor, @recordings_permission, camera_source_id)
   end
 
-  defp fleet_wide?(actor, permission),
-    do: ActorHasPermission.match?(actor, [permission: permission], %{})
+  # The permissions an actor carries can predate a role profile change, and an
+  # actor such as an API token may carry fewer than its user. A user actor
+  # therefore needs the key both in what it carries and in the user's current
+  # authorization context.
+  defp fleet_wide?(actor, permission) do
+    ActorHasPermission.match?(actor, [permission: permission], %{}) and
+      user_currently_holds?(actor, permission)
+  end
 
-  defp in_groups?(camera_source_id, ids) do
+  defp user_currently_holds?(%{role: :system}, _permission), do: true
+  defp user_currently_holds?(%{id: user_id}, permission) when is_binary(user_id),
+    do: RBAC.currently_holds?(user_id, permission)
+  defp user_currently_holds?(_actor, _permission), do: true
+
+  defp in_groups([], _ids), do: MapSet.new()
+
+  defp in_groups(camera_source_ids, ids) do
     Source
     |> Ash.Query.for_read(:read, %{}, actor: SystemActor.system(:camera_access))
     |> Ash.Query.filter(
-      id == ^camera_source_id and
+      id in ^camera_source_ids and
         exists(device_group_memberships, device_group_id in ^ids)
     )
-    |> Ash.exists()
+    |> Ash.Query.select([:id])
+    |> Ash.read()
     |> case do
-      {:ok, found?} -> found?
-      {:error, _reason} -> false
+      {:ok, sources} -> MapSet.new(sources, & &1.id)
+      {:error, _reason} -> MapSet.new()
     end
   end
 end

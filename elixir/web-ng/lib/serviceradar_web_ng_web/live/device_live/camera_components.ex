@@ -9,7 +9,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
   alias ServiceRadarWebNGWeb.CameraRelayComponents
 
   attr(:camera_sources, :list, default: [])
-  attr(:can_view_recordings, :boolean, default: false)
   attr(:inventory_error, :string, default: nil)
   attr(:active_session, :any, default: nil)
   attr(:last_session, :any, default: nil)
@@ -75,7 +74,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
             </div>
             <div class="flex items-center gap-2">
               <.link
-                :if={@can_view_recordings}
+                :if={source.recordings?}
                 id={"camera-recordings-link-#{source.id}"}
                 navigate={~p"/cameras/#{source.id}/recordings"}
                 class="sr-ops-button"
@@ -301,6 +300,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
         assigned_gateway_id: Map.get(source, :assigned_gateway_id),
         availability_status: camera_source_availability_status(source),
         availability_reason: camera_source_availability_reason(source),
+        recordings?: Map.get(source, :recordings?, false),
         stream_profiles:
           source
           |> Map.get(:stream_profiles, [])

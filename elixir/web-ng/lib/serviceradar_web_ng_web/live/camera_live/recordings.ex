@@ -3589,7 +3589,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
     base_query =
       Source
-      |> Ash.Query.for_read(:viewable, %{})
+      |> Ash.Query.for_read(:recorded, %{})
+      |> Ash.Query.filter(is_nil(retired_at))
       |> maybe_filter_cameras_search(search)
 
     with {:ok, total_count} <- Ash.count(base_query, scope: scope) do
@@ -4421,7 +4422,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     tile = socket.assigns[:live_tile]
 
     if socket.assigns[:live_mode?] and CameraMultiview.session_id(tile) == relay_session_id do
-      refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
+      refreshed =
+        CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile) ||
+          CameraMultiview.unreadable_tile()
 
       if rearm? or CameraMultiview.session_id(refreshed) != relay_session_id,
         do: schedule_live_relay_refresh(refreshed)

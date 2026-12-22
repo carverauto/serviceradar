@@ -574,6 +574,13 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineControllerDBTest do
     assert %{"error" => "snapshot_not_available"} =
              live_only_conn |> get_at.(soon) |> json_response(404)
 
+    # Administering recording shows timelines, not footage.
+    {settings_only, _profile} =
+      user_with_permissions(["devices.view", "devices.cameras.view", "settings.recording.view"], actor)
+
+    assert %{"error" => "snapshot_not_available"} =
+             settings_only |> authed_conn() |> get_at.(soon) |> json_response(404)
+
     # A block dated after now, as from a recorder whose clock runs ahead, is passed over.
     earlier = <<0xFF, 0xD8, 0xFF, 0xE0, "synthetic-earlier-thumbnail", 0xFF, 0xD9>>
 

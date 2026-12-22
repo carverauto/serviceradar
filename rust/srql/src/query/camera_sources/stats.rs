@@ -47,6 +47,18 @@ impl StatsSpec {
                 .collect::<Result<_>>()?,
             _ => return Err(invalid()),
         };
+        for (index, (key, _)) in groups.iter().enumerate() {
+            if *key == alias {
+                return Err(ServiceError::InvalidRequest(format!(
+                    "stats alias '{alias}' is also a group field"
+                )));
+            }
+            if groups[..index].iter().any(|(earlier, _)| earlier == key) {
+                return Err(ServiceError::InvalidRequest(format!(
+                    "stats group field '{key}' is listed twice"
+                )));
+            }
+        }
         Ok(Self { alias, groups })
     }
 

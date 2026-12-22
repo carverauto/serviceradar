@@ -39,9 +39,6 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchUnitTest do
     test "can_search?/1 requires devices.cameras.recordings.view" do
       full_scope = synthetic_scope(["devices.cameras.recordings.view"])
       live_only_scope = synthetic_scope(["devices.view", "devices.cameras.view"])
-      # This user holds no device group grants, so no grant lookup reaches the database.
-      if !Process.whereis(Cache), do: start_supervised!(Cache)
-      Cache.put(live_only_scope.user.id, %AuthorizationContext{})
 
       assert CameraSemanticSearch.can_search?(full_scope)
       refute CameraSemanticSearch.can_search?(live_only_scope)
@@ -416,10 +413,17 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchUnitTest do
     end
   end
 
+  # Each scope is its own user, whose cached authorization context holds what the
+  # scope carries, so no permission lookup reaches the database.
   defp synthetic_scope(perms) do
+    user_id = Ecto.UUID.generate()
+    if !Process.whereis(Cache), do: start_supervised!(Cache)
+    Cache.put(user_id, %AuthorizationContext{permissions: MapSet.new(perms)})
+    on_exit(fn -> Cache.invalidate(user_id) end)
+
     %Scope{
       user: %{
-        id: "00000000-0000-4000-8000-000000000799",
+        id: user_id,
         email: "synthetic-operator@example.com",
         timezone: "Etc/UTC"
       },

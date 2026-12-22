@@ -4,10 +4,10 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   import Phoenix.Component, only: [assign: 3, update: 3]
   import Phoenix.LiveView, only: [clear_flash: 2, put_flash: 3]
 
-  alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraMultiview
 
   require Logger
 
@@ -179,17 +179,6 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
       :camera_relay_session_manager,
       ServiceRadar.Camera.RelaySessionManager
     )
-  end
-
-  defp fetch_camera_relay_session(scope, relay_session_id) do
-    fetcher =
-      Application.get_env(
-        :serviceradar_web_ng,
-        :camera_relay_session_fetcher,
-        fn id, opts -> RelaySession.get_by_id(id, opts) end
-      )
-
-    fetcher.(relay_session_id, scope: scope)
   end
 
   defp normalize_uuid_param(value) when is_binary(value) do
@@ -572,8 +561,8 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   end
 
   defp refresh_active_camera_relay_session(socket, relay_session_id) do
-    case fetch_camera_relay_session(socket.assigns.current_scope, relay_session_id) do
-      {:ok, nil} ->
+    case CameraMultiview.fetch_relay_session(socket.assigns.current_scope, relay_session_id) do
+      :unreadable ->
         assign(socket, :active_camera_relay_session, nil)
 
       {:ok, session} ->
@@ -595,12 +584,12 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
         apply_camera_relay_tile_refresh(
           socket,
           relay_session_id,
-          fetch_camera_relay_session(socket.assigns.current_scope, relay_session_id)
+          CameraMultiview.fetch_relay_session(socket.assigns.current_scope, relay_session_id)
         )
     end
   end
 
-  defp apply_camera_relay_tile_refresh(socket, relay_session_id, {:ok, nil}) do
+  defp apply_camera_relay_tile_refresh(socket, relay_session_id, :unreadable) do
     update(socket, :camera_relay_tiles, fn tiles ->
       Enum.reject(tiles, &(camera_relay_tile_session_id(&1) == relay_session_id))
     end)

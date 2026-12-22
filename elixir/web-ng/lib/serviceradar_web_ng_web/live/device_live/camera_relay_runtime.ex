@@ -2,9 +2,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
   @moduledoc false
 
   alias Phoenix.Component
-  alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.DeviceLive.CameraComponents
 
   @default_poll_interval_ms 1_000
@@ -32,9 +32,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
         socket
 
       true ->
-        case fetch_session(socket.assigns.current_scope, relay_session_id) do
-          {:ok, nil} ->
-            clear_active_session(socket)
+        case CameraMultiview.fetch_relay_session(socket.assigns.current_scope, relay_session_id) do
+          :unreadable ->
+            socket
+            |> Component.assign(:active_camera_relay_session, nil)
+            |> Component.assign(:last_camera_relay_session, nil)
 
           {:ok, session} ->
             apply_session_update(socket, session)
@@ -83,17 +85,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
   def format_error(reason, _format_fallback) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason, format_fallback) when is_function(format_fallback, 1), do: format_fallback.(reason)
 
-  defp fetch_session(scope, relay_session_id) do
-    fetcher =
-      Application.get_env(
-        :serviceradar_web_ng,
-        :camera_relay_session_fetcher,
-        fn session_id, ash_opts -> RelaySession.get_by_id(session_id, ash_opts) end
-      )
-
-    fetcher.(relay_session_id, scope: scope)
-  end
-
   defp apply_session_update(socket, session) do
     current_session =
       socket.assigns.active_camera_relay_session || socket.assigns.last_camera_relay_session
@@ -111,10 +102,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
       |> Component.assign(:active_camera_relay_session, session)
       |> Component.assign(:last_camera_relay_session, nil)
     end
-  end
-
-  defp clear_active_session(socket) do
-    Component.assign(socket, :active_camera_relay_session, nil)
   end
 
   defp prefer_session(current_session, incoming_session) do

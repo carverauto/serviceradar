@@ -1455,8 +1455,8 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
       permissions: MapSet.new(["devices.view", "devices.cameras.recordings.view"])
     }
 
-    # This user holds no device group grants, so no grant lookup reaches the database.
-    Cache.put(scope.user.id, %AuthorizationContext{})
+    # The cached context holds what the scope carries, so no lookup reaches the database.
+    Cache.put(scope.user.id, %AuthorizationContext{permissions: scope.permissions})
 
     %Socket{
       endpoint: ServiceRadarWebNGWeb.Endpoint,
@@ -2460,6 +2460,7 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
               | permissions: MapSet.put(socket.assigns.current_scope.permissions, "devices.cameras.view")
             }
 
+            Cache.put(scope.user.id, %AuthorizationContext{permissions: scope.permissions})
             {:ok, scope, synthetic_source(socket.assigns.camera_source_id)}
           end,
           open_source_preview: fn _scope, _source_id, _opts ->

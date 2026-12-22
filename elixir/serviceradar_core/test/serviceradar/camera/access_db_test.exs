@@ -14,6 +14,7 @@ defmodule ServiceRadar.Camera.AccessDbTest do
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
 
@@ -77,6 +78,34 @@ defmodule ServiceRadar.Camera.AccessDbTest do
     refute Access.recordings_allowed?(ctx.member, ctx.in_gate.id)
     refute Access.recordings_allowed?(ctx.member, Ecto.UUID.generate())
     refute Access.allowed?(ctx.member, @view, ctx.in_other.id)
+
+    ids = Enum.map([ctx.in_gate, ctx.in_both, ctx.in_other, ctx.ungrouped], & &1.id)
+    assert Access.allowed_ids(ctx.member, @recordings, ids) ==
+             MapSet.new([ctx.in_both.id, ctx.in_other.id])
+  end
+
+  test "fleet-wide access follows the user's current profile, not what an actor carries", ctx do
+    viewer = user!([@view])
+    grant!(viewer, ctx.gate, [@view])
+    carried = %{id: viewer.id, role: viewer.role, permissions: MapSet.new([@view])}
+    narrower = %{carried | permissions: MapSet.new(["analytics.view"])}
+
+    assert Access.scope(carried, @view) == :all
+    refute Access.scope(narrower, @view) == :all
+
+    RoleProfile
+    |> Ash.get!(viewer.role_profile_id, actor: system())
+    |> Ash.Changeset.for_update(:update, %{permissions: ["analytics.view"]},
+      actor: system(),
+      context: %{privilege_boundary_owned: true}
+    )
+    |> Ash.update!()
+
+    RBAC.invalidate_all_caches()
+
+    refute Access.scope(carried, @view) == :all
+    assert Access.allowed?(carried, @view, ctx.in_gate.id)
+    refute Access.allowed?(carried, @view, ctx.ungrouped.id)
   end
 
   test "fleet-wide holders see every camera, grouped or not", ctx do

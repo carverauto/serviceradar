@@ -47,8 +47,9 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveTest do
     navigation =
       (&CameraComponents.camera_streams_section/1)
       |> render_component(
-        camera_sources: [%{source | stream_profiles: []}],
-        can_view_recordings: CameraAccess.can_view_recordings?(scope)
+        camera_sources: [
+          Map.put(%{source | stream_profiles: []}, :recordings?, CameraAccess.can_view_recordings?(scope, source.id))
+        ]
       )
       |> LazyHTML.from_fragment()
 
