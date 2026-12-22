@@ -30,6 +30,10 @@ defmodule ServiceRadarWebNGWeb.CameraAccess do
   @spec can_view_recordings?(term()) :: boolean()
   def can_view_recordings?(scope), do: Access.any?(actor(scope), Access.recordings_permission())
 
+  @doc "Whether the caller may view this camera's recordings."
+  @spec can_view_recordings?(term(), String.t()) :: boolean()
+  def can_view_recordings?(scope, camera_source_id), do: Access.recordings_allowed?(actor(scope), camera_source_id)
+
   @doc "`can_view?/1` for `with` chains."
   @spec authorize_view(term()) :: :ok | {:error, :forbidden}
   def authorize_view(scope), do: if(can_view?(scope), do: :ok, else: {:error, :forbidden})

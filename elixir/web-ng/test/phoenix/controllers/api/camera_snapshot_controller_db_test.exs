@@ -4,8 +4,10 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotControllerDBTest do
 
   alias ServiceRadar.Camera.Snapshot
   alias ServiceRadar.Camera.Source
+  alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Test.CameraAccessFixtures
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -34,13 +36,35 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotControllerDBTest do
 
     for permissions <- [
           ["devices.view"],
-          ["devices.view", "devices.cameras.recordings.view"],
-          ["devices.cameras.view"]
+          ["devices.view", "devices.cameras.recordings.view"]
         ] do
       refused = get(viewer_conn(permissions, actor), path)
       assert refused.status in [403, 404]
       refute refused.resp_body =~ "synthetic-cached-still"
     end
+  end
+
+  test "a device group grant shows the stills of that group's cameras only", %{source: outside, actor: actor} do
+    on_exit(&RBAC.invalidate_all_caches/0)
+    group = CameraAccessFixtures.group!()
+    camera = CameraAccessFixtures.camera!([group])
+    member = CameraAccessFixtures.user!([])
+    now = DateTime.utc_now()
+    for source <- [camera.source, outside], do: cache_still!(source, now, actor)
+    fetch = fn id -> build_conn() |> log_in_user(member) |> get(~p"/api/cameras/#{id}/snapshot") end
+
+    assert fetch.(camera.id).status == 403
+
+    grant = CameraAccessFixtures.grant!(member, group, ["devices.cameras.view"])
+    assert fetch.(camera.id).resp_body == @jpeg
+
+    # Outside the grant is answered exactly like a camera that does not exist.
+    unknown = fetch.(Ecto.UUID.generate())
+    refused = fetch.(outside.id)
+    assert {refused.status, refused.resp_body} == {404, unknown.resp_body}
+
+    CameraAccessFixtures.revoke!(member, grant)
+    assert fetch.(camera.id).status == 403
   end
 
   test "a camera without a still, a removed camera and an unknown camera are told apart",
