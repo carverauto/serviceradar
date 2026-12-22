@@ -41,7 +41,7 @@ class MapTest {
         phone.scrollTo("host08.example.com")
         phone.swipe(from = 0.7, to = 0.2)
         assertNull(phone.findMap())
-        while (phone.find("Open full dashboard") == null) phone.swipe(from = 0.4, to = 0.7)
+        repeat(10) { if (phone.find("Open full dashboard") == null) phone.swipe(from = 0.4, to = 0.7) }
         // The map was closed meanwhile, and starts again.
         val map = phone.seeMap(MapColor.CRITICAL)
 

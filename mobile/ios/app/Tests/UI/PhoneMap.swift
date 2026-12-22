@@ -12,6 +12,8 @@ extension Phone {
         openTab("Dashboards")
         scroll(to: element(dashboard)).tap()
         let map = see(labelled("Map. "))
+        // With large text it starts under the tab bar.
+        for _ in 0..<10 where map.frame.midY > 0.6 * app.frame.height { swipe(from: 0.7, to: 0.4) }
         waitUntil("the map is drawn") { shows(color, inMiddleOf: map) }
         return map
     }

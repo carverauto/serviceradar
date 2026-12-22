@@ -19,6 +19,7 @@ final class MapTests: XCTestCase {
         phone.scroll(to: phone.app.buttons["Show as list"]).tap()
         phone.scroll(to: phone.labelled("SITE07, ")).tap()
         phone.see(text: "Ap count, 360")
+        phone.tap("Sites")
         phone.tap("OK")
 
         phone.scroll(to: phone.labelled("This app cannot show the map layer \"Coverage\""))
@@ -35,7 +36,8 @@ final class MapTests: XCTestCase {
         // The map was closed meanwhile, and starts again.
         phone.waitUntil("the map is drawn again") { phone.shows(.critical, inMiddleOf: map) }
 
-        while !phone.app.buttons["Open full dashboard"].isHittable { phone.swipe(from: 0.4, to: 0.6) }
+        let page = phone.app.buttons["Open full dashboard"]
+        for _ in 0..<10 where !page.isHittable { phone.swipe(from: 0.4, to: 0.6) }
         phone.tap("Open full dashboard")
         let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 20))
