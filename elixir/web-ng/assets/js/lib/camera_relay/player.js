@@ -386,7 +386,6 @@ export class CameraRelayCanvasPlayer {
       this.decoder.configure({
         codec,
         optimizeForLatency: true,
-        hardwareAcceleration: "prefer-hardware",
       })
       this.setStatus(`Decoding ${codec} video`)
       return true
