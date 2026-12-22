@@ -13,6 +13,12 @@ public struct MapView: Equatable, Sendable {
         "Map. " + layers.map { "\($0.title): \($0.count) \($0.count == 1 ? "row" : "rows")." }.joined(separator: " ")
     }
 
+    /// The layers for a list: first those with details, and of these the uppermost, which matters most.
+    public var listed: [Layer] {
+        let layers = layers.reversed()
+        return layers.filter { $0.drawn.layer.sheet != nil } + layers.filter { $0.drawn.layer.sheet == nil }
+    }
+
     /// The layer that `rows` belong to, or nil when it is gone meanwhile.
     public func layer(_ rows: MapLayerRows) -> Layer? { layers.first { $0.drawn === rows } }
 }

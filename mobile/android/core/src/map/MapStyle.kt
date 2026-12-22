@@ -130,7 +130,8 @@ private fun clusterLayers(layer: MapLayer.Points, cluster: ClusterRule, palette:
     }
     val sums = styleLayer(layer, "${layer.id}:sums", "symbol") + mapOf(
         "filter" to IS_CLUSTER,
-        "layout" to text(listOf("concat") + lines, 10.0) + ALWAYS_SHOWN + mapOf(
+        // They give way to the names and sums around them. A closer look shows them.
+        "layout" to text(listOf("concat") + lines, 10.0) + mapOf(
             "text-anchor" to "top",
             "text-offset" to bySize(below(16), below(20), below(26)),
         ),

@@ -18,7 +18,9 @@ struct DashboardInputs: View {
                 if variable.choices.isEmpty {
                     TextValue(variable: variable, value: value)
                 } else {
-                    ChoiceMenu(name: variable.label, choices: variable.choices, text: { $0 }, chosen: value)
+                    ChoiceMenu(
+                        name: variable.label, choices: variable.choices, text: DashboardVariable.label(ofChoice:),
+                        chosen: value)
                 }
             }
         }

@@ -5,17 +5,21 @@ user: /oauth/authorize goes straight back to the app with a code. With --sign-in
 page with a link "Allow" first, because browsers open an app only after a tap. With --certificate
 and --key it answers https, which is all the apps accept.
 
-Two endpoints are for the test itself:
+Three endpoints are for the test itself:
 
-  POST /_stub/faults  makes requests to one path fail:
-      {"path": "/oauth/token",
+  POST /_stub/faults    makes requests to one path fail:
+      {"path": "/oauth/token",  all queries have one path, so "/api/query in:logs" is that of the logs
+                                and "/api/query in:logs cursor:20" that of their page at this cursor
        "delay_ms": 500,          wait before answering
        "status": 503,            answer this instead of doing the work
        "error": "invalid_grant", the error code in that answer
        "retry_after": 5,         the Retry-After header of that answer
        "drop": true,             do the work, then close the connection without an answer
        "times": 1}               how many requests; without it, every one until a reset
-  POST /_stub/reset   forgets the faults, sessions and favourites
+  GET  /_stub/requests  the requests since the reset, from the first one, also those that failed:
+      {"requests": [{"method": "POST", "path": "/api/query", "query": {}, "body": {"query": "in:logs"}}]}
+      Those that are not to /api/ hold secrets, and have only a method and a path.
+  POST /_stub/reset     forgets the faults, sessions, favourites, requests and what was done to alerts
 """
 
 import argparse
@@ -31,17 +35,27 @@ import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
 
-from catalog import BadRequest, Catalog, NotFound
+from catalog import Catalog
+from errors import BadRequest, NotFound
+from explore import Explore
 from sign_in import Refused, SignIn
+import srql
+from tiles import tile
 
 DASHBOARDS = "/api/mobile/v1/dashboards"
+QUERY = "/api/query"
+# What the apps open in the browser.
+WEB_PAGES = (
+    *("/alerts/", "/cameras/", "/dashboard/", "/dashboards/", "/devices/", "/events/", "/logs/"),
+    "/observability/traces/",
+)
 
 
 @dataclass
 class Reply:
     status: int
-    # JSON, or the HTML of a page.
-    body: dict | str | None = None
+    # JSON, the HTML of a page, or a file with the type that is in the headers.
+    body: dict | str | bytes | None = None
     headers: dict[str, str] = field(default_factory=dict)
 
 
@@ -73,15 +87,26 @@ class Installation:
         with self._lock:
             self._sign_in = SignIn()
             self._catalog = Catalog(self._data)
+            self._explore = Explore()
             self._faults: list[Fault] = []
+            self._requests: list[dict] = []
 
     def add_fault(self, fault: Fault):
         with self._lock:
             self._faults.append(fault)
 
-    def take_fault(self, path: str) -> Fault | None:
+    @property
+    def requests(self) -> list[dict]:
         with self._lock:
-            fault = next((fault for fault in self._faults if fault.path == path), None)
+            return list(self._requests)
+
+    def record(self, request: dict):
+        with self._lock:
+            self._requests.append(request)
+
+    def take_fault(self, paths: set[str]) -> Fault | None:
+        with self._lock:
+            fault = next((fault for fault in self._faults if fault.path in paths), None)
             if fault and fault.times is not None:
                 fault.times -= 1
                 if fault.times <= 0:
@@ -127,14 +152,25 @@ class Installation:
             case "POST", "/api/mobile/v1/dashboards/favorite":
                 return Reply(200, catalog.set_favorite(parse_json(body)))
             case "POST", "/api/query":
-                return Reply(200, catalog.query(parse_json(body)))
-        if method == "GET" and path.startswith("/dashboard/"):
+                return Reply(200, self._explore.query(parse_json(body)))
+            case "GET", "/api/srql/catalog":
+                return Reply(200, self._explore.catalog())
+        if method == "GET" and path.startswith(WEB_PAGES):
             return Reply(200, page("ServiceRadar in the browser", escape(path)))
-        match method, path.removeprefix(DASHBOARDS + "/authored/").split("/"):
-            case "GET", [dashboard]:
-                return Reply(200, catalog.definition(dashboard))
-            case "POST", [dashboard, "panels", panel, "data"]:
+        match method, path.split("/"):
+            case "POST", ["", "api", "mobile", "v1", "alerts", alert, action]:
+                return Reply(200, self._explore.change_alert(alert, action, parse_json(body)))
+        match method, path.removeprefix(DASHBOARDS + "/").split("/"):
+            case "GET", [("authored" | "package") as kind, dashboard]:
+                return Reply(200, catalog.definition(kind, dashboard))
+            case "POST", ["authored" | "package", dashboard, "panels", panel, "data"]:
                 return Reply(200, catalog.panel(dashboard, panel, parse_json(body)))
+            case "POST", ["package", dashboard, "panels", panel, "layers", layer, "data"]:
+                content, unplaced = catalog.layer(dashboard, panel, layer, parse_json(body))
+                headers = {"x-serviceradar-truncated": "false", "x-serviceradar-unplaced": str(unplaced)}
+                return Reply(200, content, headers | {"Content-Type": "application/vnd.apache.arrow.file"})
+            case "GET", ["", "tiles", ("light" | "dark") as theme, _, _, _]:
+                return Reply(200, tile(theme), {"Content-Type": "image/png"})
         raise NotFound
 
 
@@ -150,13 +186,18 @@ def parse_form(body: bytes) -> dict[str, str]:
 
 
 def parse_json(body: bytes) -> dict:
+    value = read_json(body)
+    if value is None:
+        raise BadRequest("expected a JSON object")
+    return value
+
+
+def read_json(body: bytes) -> dict | None:
     try:
         value = json.loads(body)
     except ValueError:
-        value = None
-    if not isinstance(value, dict):
-        raise BadRequest("expected a JSON object")
-    return value
+        return None
+    return value if isinstance(value, dict) else None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -176,7 +217,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(self._control(url.path, body))
 
         installation = self.server.installation
-        fault = installation.take_fault(url.path) or Fault(url.path)
+        request = {"method": self.command, "path": url.path}
+        paths = {url.path}
+        if url.path.startswith("/api/"):
+            content = read_json(body)
+            request |= {"query": dict(parse_qsl(url.query)), "body": content}
+            if url.path == QUERY and content:
+                queries = f"{QUERY} in:{srql.entity(str(content.get('query')))}"
+                paths |= {queries, f"{queries} cursor:{content.get('cursor')}"}
+        installation.record(request)
+        fault = installation.take_fault(paths) or Fault(url.path)
         time.sleep(fault.delay_ms / 1000)
         if fault.status:
             reply = fault.reply()
@@ -193,6 +243,8 @@ class Handler(BaseHTTPRequestHandler):
             match self.command, path:
                 case "POST", "/_stub/faults":
                     self.server.installation.add_fault(Fault(**parse_json(body)))
+                case "GET", "/_stub/requests":
+                    return Reply(200, {"requests": self.server.installation.requests})
                 case "POST", "/_stub/reset":
                     self.server.installation.reset()
                 case _:
@@ -202,13 +254,18 @@ class Handler(BaseHTTPRequestHandler):
         return Reply(200)
 
     def _send(self, reply: Reply):
-        is_page = isinstance(reply.body, str)
-        text = "" if reply.body is None else reply.body if is_page else json.dumps(reply.body)
-        body = text.encode()
+        match reply.body:
+            case None:
+                body, content_type = b"", "application/json"
+            case bytes():
+                body, content_type = reply.body, "application/octet-stream"
+            case str():
+                body, content_type = reply.body.encode(), "text/html; charset=utf-8"
+            case _:
+                body, content_type = json.dumps(reply.body).encode(), "application/json"
         self.send_response(reply.status)
-        for name, value in reply.headers.items():
+        for name, value in ({"Content-Type": content_type} | reply.headers).items():
             self.send_header(name, value)
-        self.send_header("Content-Type", "text/html; charset=utf-8" if is_page else "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

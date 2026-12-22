@@ -25,6 +25,10 @@ data class MapView(
     val description: String
         get() = "Map. " + layers.joinToString(" ") { "${it.title}: ${count(it.count, "row")}." }
 
+    /** The layers for a list: first those with details, and of these the uppermost, which matters most. */
+    val listed: List<Layer>
+        get() = layers.asReversed().sortedBy { it.drawn.layer.sheet == null }
+
     /** The layer that [rows] belong to, or null when it is gone meanwhile. */
     fun layer(rows: MapLayerRows): Layer? = layers.find { it.drawn === rows }
 

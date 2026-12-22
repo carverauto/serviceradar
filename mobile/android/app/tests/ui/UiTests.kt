@@ -3,13 +3,17 @@ package com.serviceradar.mobile.uitests
 import android.app.Activity
 import android.app.Instrumentation
 import android.os.Bundle
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.runner.Description
 import org.junit.runner.JUnitCore
 import org.junit.runner.Request
 import org.junit.runner.notification.Failure
 import org.junit.runner.notification.RunListener
 
-/** Runs every test, or the one that the argument `test` names, as in `RestartTest#signsIn`. */
+/**
+ * Runs the tests that can share a start of the app, or the one that the argument `test` names, as in
+ * `RestartTest#signsIn`.
+ */
 class UiTests : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -26,6 +30,24 @@ class UiTests : Instrumentation() {
         val summary = "${result.runCount} tests, ${result.failureCount} failed"
         finish(if (isGood) Activity.RESULT_OK else Activity.RESULT_CANCELED, text(summary))
     }
+
+    // Android calls the activities of the app through these two.
+
+    override fun callActivityOnStart(activity: Activity) {
+        started += activity
+        super.callActivityOnStart(activity)
+    }
+
+    override fun callActivityOnStop(activity: Activity) {
+        super.callActivityOnStop(activity)
+        started -= activity
+    }
+
+    private val started = ConcurrentHashMap.newKeySet<Activity>()
+
+    /** False after the app has done all that it does when it leaves the screen. */
+    val isAppStarted: Boolean
+        get() = started.isNotEmpty()
 
     private fun request(name: String): Request {
         val (type, method) = name.split("#")
@@ -52,6 +74,11 @@ class UiTests : Instrumentation() {
                 InstallationsTest::class.java,
                 CatalogTest::class.java,
                 DashboardTest::class.java,
+                MapTest::class.java,
+                DeviceTest::class.java,
+                ObserveTest::class.java,
+                QueryTest::class.java,
+                AlertTest::class.java,
             )
 
         private var chosen: String? = null

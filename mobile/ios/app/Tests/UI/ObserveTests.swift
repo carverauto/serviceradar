@@ -1,0 +1,86 @@
+import XCTest
+
+final class ObserveTests: XCTestCase {
+    @MainActor func testFiltersLogsAndOpensTheTraceOfOne() throws {
+        let phone = try Phone(self)
+        phone.signInFromStart()
+        phone.openTab("Observe")
+        let flows = phone.see(phone.app.buttons["Flows, Flows need StarRocks on this installation."])
+        XCTAssertFalse(flows.isEnabled)
+
+        phone.openFromObserve("Logs")
+        phone.see(text: "Request 3 was answered")
+        phone.tap("Severity")
+        phone.tap("Errors")
+        phone.see(phone.app.buttons["Severity: Errors"])
+        phone.seeNoLonger(phone.element("Request 3 was answered"))
+        phone.see(text: "Request 1 failed: connection refused").tap()
+        let message = phone.see(phone.labelled("Message, Request 1 failed: connection refused"))
+        // The list shows only the first line.
+        XCTAssertTrue(message.label.contains("while calling 192.0.2.20:8443"))
+        phone.see(text: "Service, checkout-api")
+
+        phone.scroll(to: phone.app.buttons["Open trace"]).tap()
+        phone.scroll(to: phone.element("SELECT stock")).tap()
+        phone.see(phone.labelled("Parent span, "))
+        phone.tap("OK")
+        phone.scroll(to: phone.app.buttons["Logs of this trace"]).tap()
+        phone.see(phone.labelled("Remove Trace: a0000"))
+        phone.see(text: "Request 1 failed: connection refused")
+
+        phone.goBack()
+        phone.see(phone.app.buttons["Logs of this trace"])
+        phone.goBack()
+        phone.see(phone.app.buttons["Open trace"])
+        phone.goBack()
+        phone.see(phone.app.buttons["Severity: Errors"])
+    }
+
+    @MainActor func testShowsEventsTracesAndMetrics() throws {
+        let phone = try Phone(self)
+        phone.signInFromStart()
+        phone.openTab("Observe")
+        phone.openFromObserve("Events")
+        phone.see(text: "Configuration changed on host02.example.com")
+        phone.tap("Severity")
+        phone.tap("High and above")
+        phone.seeNoLonger(phone.element("Configuration changed on host02.example.com"))
+        phone.see(text: "Login failed on host01.example.com").tap()
+        phone.see(text: "Status, Failure")
+        phone.goBack()
+        phone.see(phone.app.buttons["Severity: High and above"])
+        phone.goBack()
+
+        phone.openFromObserve("Traces")
+        phone.see(text: "POST /orders/2")
+        phone.tap("Errors")
+        phone.tap("With errors")
+        phone.seeNoLonger(phone.element("POST /orders/2"))
+        phone.see(text: "POST /orders/1, 1 error")
+        phone.goBack()
+
+        phone.openFromObserve("Metrics")
+        phone.see(text: "POST /orders/1")
+        phone.tap("Speed")
+        phone.tap("Slow only")
+        phone.seeNoLonger(phone.element("POST /orders/1"))
+        phone.see(text: "POST /orders/2")
+    }
+
+    @MainActor func testAFailedPageOfAListCanBeTriedAgain() throws {
+        let phone = try Phone(self)
+        phone.signInFromStart()
+        phone.openTab("Observe")
+        phone.openFromObserve("Logs")
+        phone.see(text: "Request 1 failed: connection refused")
+
+        // The rows stay, and above them the user learns why there are no more.
+        try StubServer.add(.init(path: StubServer.queries(of: "logs", cursor: "20"), status: 503, times: 1))
+        phone.scroll(to: phone.app.buttons["Try again"])
+        phone.see(textWith: "localhost:8443 cannot answer right now. Try again in a moment.")
+        phone.screenshot("next-page-failed")
+        phone.tap("Try again")
+        phone.scroll(to: phone.element("Request 21 failed: connection refused"))
+        XCTAssertEqual(2, try StubServer.requests().filter { $0.body?.cursor == "20" }.count)
+    }
+}

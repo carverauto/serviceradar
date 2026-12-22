@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.observe
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -98,31 +99,34 @@ internal fun RowsContent(
     val state by list.state.collectAsState()
     val formats = rememberFormats()
     val view = remember(state, formats, empty) { RowsView.of(state, empty, place.describe, read) }
-    PullToRefreshBox(view.isRefreshing, list::refresh, modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize()) {
-            header()
-            RowPages.age(state.pages, refreshes, formats)?.let { item { Note(it) } }
-            view.note?.let { item { Note(it) } }
-            view.failure?.let { failure ->
-                item {
-                    Notice(failure, list::retry.takeIf { view.canRetry }, Modifier.padding(top = Spacing.small))
-                    if (view.isRefused && onEditQuery != null) {
-                        TextButton(onEditQuery, Modifier.padding(horizontal = Spacing.small)) {
-                            Text(stringResource(R.string.edit_query))
-                        }
-                    }
+    val failure: @Composable () -> Unit = {
+        view.failure?.let { Notice(it, list::retry.takeIf { view.canRetry }, Modifier.padding(top = Spacing.small)) }
+        if (view.isRefused && onEditQuery != null) {
+            TextButton(onEditQuery, Modifier.padding(horizontal = Spacing.small)) {
+                Text(stringResource(R.string.edit_query))
+            }
+        }
+    }
+    Column(modifier.fillMaxSize()) {
+        // It stays in sight, because the user is at the end of the rows when the next page fails.
+        if (view.rows.isNotEmpty()) failure()
+        PullToRefreshBox(view.isRefreshing, list::refresh, Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize()) {
+                header()
+                RowPages.age(state.pages, refreshes, formats)?.let { item { Note(it) } }
+                view.note?.let { item { Note(it) } }
+                if (view.rows.isEmpty()) item { failure() }
+                if (view.isLoading) item { CenteredProgress() }
+                view.empty?.let { item { TabText(it) } }
+                itemsIndexed(view.rows, key = { index, row -> row.key ?: index }) { _, row ->
+                    RowItem(row.row, onDetails = { onOpen(row) }, inset = Spacing.medium, isShort = true)
+                    HorizontalDivider()
                 }
-            }
-            if (view.isLoading) item { CenteredProgress() }
-            view.empty?.let { item { TabText(it) } }
-            itemsIndexed(view.rows, key = { index, row -> row.key ?: index }) { _, row ->
-                RowItem(row.row, onDetails = { onOpen(row) }, inset = Spacing.medium, isShort = true)
-                HorizontalDivider()
-            }
-            if (view.hasMore) {
-                item {
-                    LaunchedEffect(state.pages) { list.loadMore() }
-                    CenteredProgress()
+                if (view.hasMore) {
+                    item {
+                        LaunchedEffect(state.pages) { list.loadMore() }
+                        CenteredProgress()
+                    }
                 }
             }
         }

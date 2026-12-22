@@ -92,7 +92,9 @@ private struct DashboardPanels: View {
                 Text(description).font(TypeScale.body).foregroundStyle(Palette.muted)
             }
             if let fullDashboard {
-                Button("Open full dashboard") { openPage(fullDashboard) }.foregroundStyle(Palette.brand)
+                Button("Open full dashboard") { openPage(fullDashboard) }
+                    .foregroundStyle(Palette.brand)
+                    .multilineTextAlignment(.leading)
             }
             DashboardInputs(open: open)
             if dashboard.panels.isEmpty {

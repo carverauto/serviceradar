@@ -29,7 +29,32 @@
       "template": false,
       "folder_id": null,
       "path": [],
-      "web_path": "/dashboard/network-map"
+      "web_path": "/dashboard/network-map",
+      "native": false
+    },
+    {
+      "type": "package",
+      "id": "site-map",
+      "title": "Site map",
+      "description": "Every site, its links and its access points",
+      "favorite": false,
+      "template": false,
+      "native": true,
+      "folder_id": null,
+      "path": [],
+      "web_path": "/dashboards/site-map"
+    },
+    {
+      "type": "package",
+      "id": "terminal-map",
+      "title": "Terminal map",
+      "description": "Live map of the terminals",
+      "favorite": false,
+      "template": false,
+      "native": true,
+      "folder_id": null,
+      "path": [],
+      "web_path": "/dashboards/terminal-map"
     }
   ],
   "templates": [],

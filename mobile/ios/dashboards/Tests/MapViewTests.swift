@@ -15,6 +15,7 @@ import Testing
             let view = try panelView(try state(item.data, item.answers))
             guard case .map(let map) = view.body else { return #expect(Bool(false), "\(item.name)") }
             #expect(map.description == item.description, "\(item.name)")
+            if let titles = item.listed { #expect(map.listed.map(\.title) == titles, "\(item.name)") }
             #expect(view.notes == item.notes, "\(item.name)")
             #expect(view.canRetry == item.canRetry, "\(item.name)")
         }
@@ -107,11 +108,12 @@ private struct SharedCases: Decodable {
         let data: JSONValue
         let answers: [String: Answer]
         let description: String
+        let listed: [String]?
         let notes: [String]
         let canRetry: Bool
 
         private enum CodingKeys: String, CodingKey {
-            case name, data, answers, description, notes
+            case name, data, answers, description, listed, notes
             case canRetry = "can_retry"
         }
     }

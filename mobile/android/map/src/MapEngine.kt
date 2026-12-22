@@ -54,8 +54,10 @@ internal class MapEngine(context: Context) {
             .attributionEnabled(false)
         view = MapView(context, options)
         view.setOnTouchListener { view, event ->
-            // A finger on the map moves the map and not the page around it.
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) view.parent?.requestDisallowInterceptTouchEvent(true)
+            // One finger scrolls the page around the map. Without this, nobody gets past a map that fills the screen.
+            map?.uiSettings?.isScrollGesturesEnabled = event.pointerCount > 1
+            val isSecondFinger = event.actionMasked == MotionEvent.ACTION_POINTER_DOWN
+            if (isSecondFinger) view.parent?.requestDisallowInterceptTouchEvent(true)
             false
         }
         view.onCreate(null)

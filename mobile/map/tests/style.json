@@ -155,8 +155,6 @@
           ],
           "text-font": ["NotoSans-Regular"],
           "text-size": 10,
-          "text-allow-overlap": true,
-          "text-ignore-placement": true,
           "text-anchor": "top",
           "text-offset": [
             "step",

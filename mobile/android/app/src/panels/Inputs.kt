@@ -31,6 +31,7 @@ import com.serviceradar.mobile.dashboards.OpenDashboard
 import com.serviceradar.mobile.dashboards.PanelInputs
 import com.serviceradar.mobile.dashboards.VariableType
 import com.serviceradar.mobile.dashboards.view.TIME_RANGES
+import com.serviceradar.mobile.dashboards.view.choiceLabel
 import com.serviceradar.mobile.dashboards.view.choices
 import com.serviceradar.mobile.dashboards.view.label
 import com.serviceradar.mobile.design.Spacing
@@ -48,7 +49,7 @@ fun DashboardInputs(open: OpenDashboard, inputs: PanelInputs, modifier: Modifier
         if (variable.choices.isEmpty()) {
             TextValue(variable, value) { open.setVariable(variable.name, it) }
         } else {
-            Choice(variable.label, value, variable.choices, { it }) { open.setVariable(variable.name, it) }
+            Choice(variable.label, value, variable.choices, ::choiceLabel) { open.setVariable(variable.name, it) }
         }
     }
 }

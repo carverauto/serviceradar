@@ -9,7 +9,7 @@ import XCTest
     }
 
     let app = XCUIApplication()
-    private let look: Look
+    let look: Look
     /// The simulators of GitHub can be very slow.
     private static let patience: TimeInterval = 60
 
@@ -41,9 +41,16 @@ import XCTest
     private func leaveInstallations() {
         let connect = app.buttons["Connect"]
         let installations = app.buttons["Installations"]
-        waitUntil("the app shows a first screen") { connect.exists || installations.exists }
+        waitUntil("the app shows a first screen") { connect.exists || installations.exists || isLocked }
+        // A test that failed can leave the lock on.
+        let wasLocked = isLocked
+        if wasLocked {
+            unlock()
+            waitUntil("the app shows a first screen behind the lock") { connect.exists || installations.exists }
+        }
         guard installations.exists else { return }
         installations.tap()
+        if wasLocked { chooseLock("Off") }
         // The name of a row, and what the app says about it.
         let row = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "[^ ,]+:8443(, .+)?")).firstMatch
         see(row)
@@ -85,6 +92,19 @@ import XCTest
         tap(item)
     }
 
+    /// From the menu that the Observe tab starts with. Also right after a step back to it.
+    func openFromObserve(_ entry: String) {
+        // On the screen at every place of the menu, also with the largest text.
+        see(app.buttons["Metrics"])
+        scroll(to: app.buttons[entry]).tap()
+    }
+
+    /// Answers the question with this button. The screen below can have one with the same name.
+    func answer(_ button: String) {
+        see(app.alerts.buttons[button]).tap()
+        waitUntil("the question is closed") { !app.alerts.firstMatch.exists }
+    }
+
     /// In the list of installations.
     func removeInstallation(_ name: String) {
         see(text: name).swipeLeft()
@@ -96,6 +116,11 @@ import XCTest
     }
 
     func goBack() { see(app.navigationBars.buttons.firstMatch).tap() }
+
+    func leaveApp() {
+        XCUIDevice.shared.press(.home)
+        waitUntil("the app has left the screen") { app.state != .runningForeground }
+    }
 
     // MARK: Looking and touching
 
@@ -123,11 +148,18 @@ import XCTest
 
     /// Replaces what the field holds.
     func write(_ text: String, in field: XCUIElement) {
-        // At its end, where the text starts to be deleted.
-        see(field).coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        // After its last line, where the text starts to be deleted.
+        see(field).coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
         let old = field.value as? String ?? ""
         let count = old == field.placeholderValue ? 0 : old.count
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: count) + text)
+    }
+
+    /// Replaces the query in the editor.
+    func writeQuery(_ text: String) {
+        let editor = app.textViews["Query"]
+        write(text, in: editor)
+        waitUntil("the editor has only the query \(text)") { editor.value as? String == text }
     }
 
     /// Anything a screen reader says, such as the description of a chart.
@@ -160,6 +192,22 @@ import XCTest
         while !isTrue() {
             if Date.now > end { return XCTFail("not in time: \(what)") }
             RunLoop.current.run(until: .now + 0.2)
+        }
+    }
+
+    /// The page that the app has opened in Safari.
+    func seeInBrowser(_ page: String) {
+        let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 20))
+        see(browser.staticTexts[page])
+    }
+
+    func seeNoLonger(_ element: XCUIElement) { waitUntil("\(element) is gone") { !element.exists } }
+
+    /// Waits until the stub server has got such a request. The first `count` ones do not matter.
+    func waitForRequest(_ what: String, after count: Int = 0, _ isRight: (StubServer.Request) -> Bool) {
+        waitUntil("the request for \(what)") {
+            ((try? StubServer.requests()) ?? []).dropFirst(count).contains(where: isRight)
         }
     }
 

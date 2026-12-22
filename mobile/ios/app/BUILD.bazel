@@ -99,12 +99,21 @@ py_binary(
     ]
 ]
 
+# In a target of their own, because one target may take an hour at most.
+EXPLORE_TESTS = [
+    "AlertTests",
+    "DeviceTests",
+    "LockTests",
+    "ObserveTests",
+    "QueryTests",
+]
+
 # These need Xcode, and port 8443 for the stub server. The macOS workflow runs them, one after the
 # other. The screenshots are in the outputs of the test.
 [
     ios_ui_test(
         name = name,
-        size = size,
+        size = "enormous",
         minimum_os_version = "18.0",
         runner = runner,
         tags = [
@@ -116,10 +125,13 @@ py_binary(
         test_host = ":SimulatorApp",
         deps = [":ui_test_lib"],
     )
-    for name, size, runner, test_filter in [
-        ("phone_ui_tests", "enormous", ":phone_simulator", "-LooksTests/testDark"),
+    for name, runner, test_filter in [
+        # Every class that no other target has.
+        ("phone_ui_tests", ":phone_simulator", ",".join(["-" + tests for tests in EXPLORE_TESTS + ["LooksTests"]])),
+        ("explore_ui_tests", ":phone_simulator", ",".join(EXPLORE_TESTS)),
+        ("looks_ui_tests", ":phone_simulator", "LooksTests/testLight,LooksTests/testLargestText"),
         # open_installation.py makes the simulator dark for the target with this name.
-        ("dark_ui_tests", "large", ":phone_simulator", "LooksTests/testDark"),
-        ("tablet_ui_tests", "large", ":tablet_simulator", "LooksTests/testLight"),
+        ("dark_ui_tests", ":phone_simulator", "LooksTests/testDark"),
+        ("tablet_ui_tests", ":tablet_simulator", "LooksTests/testLight"),
     ]
 ]

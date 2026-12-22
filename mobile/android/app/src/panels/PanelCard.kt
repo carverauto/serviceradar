@@ -113,13 +113,19 @@ private fun Figure(figure: PanelView.Body.Figure) {
     val palette = LocalPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.xsmall)) {
         Text(figure.text, style = MaterialTheme.typography.displaySmall)
-        figure.label?.let { Text(it, color = palette.muted) }
+        figure.label?.let { Text(breakable(it), color = palette.muted) }
         figure.status?.let { StatusMark(it.status, it.status.word) }
-        figure.meter?.let { MeterView(it, Modifier.padding(vertical = Spacing.xsmall)) }
+        figure.meter?.let { meter ->
+            val color = figure.status?.let { palette.status(it.status).foreground } ?: palette.brand
+            MeterView(meter, color, Modifier.padding(vertical = Spacing.xsmall))
+        }
         figure.detail?.let { Text(it, color = palette.muted, style = MaterialTheme.typography.bodySmall) }
         figure.trend?.let { TrendView(it) }
     }
 }
+
+/** Lets a name such as host01.example.com break after a dot. Without a place to break, it breaks inside a word. */
+private fun breakable(text: String): String = text.replace(".", ".\u200B")
 
 /** A status is its icon and its [word]. The colour only helps. */
 @Composable

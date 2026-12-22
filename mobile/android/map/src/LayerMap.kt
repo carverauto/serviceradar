@@ -25,7 +25,8 @@ import kotlinx.coroutines.Dispatchers
  * Draws the layers of a map panel over the bundled country outline, or over [tiles] when there is an address.
  *
  * The map starts at [camera], or shows all rows when that is null, until the user moves it. A tap on a cluster zooms
- * in; a tap on a row of a layer that has a sheet calls [onTap] with the layer and the number of the row.
+ * in; a tap on a row of a layer that has a sheet calls [onTap] with the layer and the number of the row. A screen
+ * reader says the [description].
  */
 @Composable
 fun LayerMap(
@@ -33,12 +34,17 @@ fun LayerMap(
     camera: MapCamera?,
     palette: MapPalette,
     tiles: String?,
+    description: String,
     onTap: (MapLayerRows, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val engine = remember { MapEngine(context) }
-    SideEffect { engine.onTap = onTap }
+    SideEffect {
+        engine.onTap = onTap
+        // MapLibre would describe its gestures instead, and Compose cannot replace what a view says.
+        engine.view.contentDescription = description
+    }
 
     val drawer = remember { MapDrawer(Dispatchers.Default) }
     var drawing by remember { mutableStateOf<MapDrawing?>(null) }

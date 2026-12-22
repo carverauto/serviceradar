@@ -42,8 +42,13 @@
     "analytics.view",
     "devices.cameras.recordings.view",
     "devices.view",
+    "observability.alerts.manage",
+    "observability.alerts.view",
+    "observability.events.view",
     "observability.logs.view",
-    "observability.netflow.view"
+    "observability.metrics.view",
+    "observability.netflow.view",
+    "observability.traces.view"
   ],
   "user": {
     "display_name": "Example Operator",

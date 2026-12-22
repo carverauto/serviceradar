@@ -16,7 +16,12 @@ import installation
 OUTPUTS = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"])
 PICTURES = "/data/local/tmp/ui_tests"
 AUTHORITIES = "/data/misc/user/0/cacerts-added"
+LOCK_SETTING = "/data/user/0/com.serviceradar.mobile/no_backup/app-lock.json"
+# As in DevicePin.kt.
+PIN = "1234"
 RUNNER = "com.serviceradar.mobile.uitests/.UiTests"
+# Ends before the job does, so that the pictures of a run that hangs are kept.
+LIMIT_SECONDS = 40 * 60
 
 
 def adb(*arguments: str) -> str:
@@ -75,13 +80,29 @@ class UiTest(unittest.TestCase):
         (OUTPUTS / "logcat.txt").write_text(adb("logcat", "-d", "-v", "threadtime"))
 
     def run_on_device(self, *options: str) -> None:
-        report = adb("shell", "am", "instrument", "-w", "-r", *options, RUNNER)
+        command = ["adb", "shell", "am", "instrument", "-w", "-r", *options, RUNNER]
+        try:
+            report = subprocess.run(command, capture_output=True, text=True, timeout=LIMIT_SECONDS).stdout
+        except subprocess.TimeoutExpired as late:
+            report = (late.stdout or b"").decode()
         print(report, flush=True)
         # RESULT_OK. A crash of the app ends the report with another code or none.
         self.assertIn("INSTRUMENTATION_CODE: -1", report)
 
     def test_every_screen(self):
         self.run_on_device()
+
+    def test_the_app_lock(self):
+        # A lock without its PIN would keep every other test out of the app.
+        self.addCleanup(self.unlock)
+        self.run_on_device("-e", "test", "LockTest#hidesTheAppUntilItIsUnlocked")
+
+    @staticmethod
+    def unlock() -> None:
+        adb("shell", "am force-stop com.serviceradar.mobile")
+        adb("shell", f"rm -f {LOCK_SETTING}")
+        # The test has done it, unless it crashed. Without a PIN the command fails.
+        subprocess.run(["adb", "shell", f"locksettings clear --old {PIN}"], check=False)
 
     def test_the_session_outlives_the_app(self):
         self.run_on_device("-e", "test", "RestartTest#signsIn")

@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.uitests
 
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
@@ -8,6 +9,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 private const val PATIENCE_MS = 20_000L
 private const val PAUSE_MS = 150L
 
+/** Below the field for the name of a query. */
+const val NAME_HINT = "Enter a name of 1 to 80 characters."
+
 enum class Look(val nightMode: String = "no", val fontScale: String = "1.0", val isTablet: Boolean = false) {
     LIGHT,
     DARK(nightMode = "yes"),
@@ -15,23 +19,34 @@ enum class Look(val nightMode: String = "no", val fontScale: String = "1.0", val
     TABLET(isTablet = true),
 }
 
+/** What a point on a map is drawn in, as in `design/tokens.json`. */
+enum class MapColor(val light: Int, val dark: Int) {
+    OK(0x0a7043, 0x74dfa6),
+    CRITICAL(0xc23b42, 0xf2666b),
+}
+
 /** The emulator, used the way a person does: by what is on the screen. */
 class Phone(private val look: Look = Look.LIGHT) {
-    private val screen = Screen(UiTests.running.uiAutomation)
+    val screen = Screen(UiTests.running.uiAutomation)
 
     /** Starts the app without any installation, and the server without any session. */
     fun reset(): Phone {
         // Android gives the network only to an app on the screen, and the tests run in the app.
         startAnew()
         StubServer.reset()
+        startInLook()
+        leaveInstallations()
+        return this
+    }
+
+    /** The app starts on the first screen, but is still signed in or locked. */
+    fun startInLook() {
         screen.run("cmd uimode night ${look.nightMode}")
         screen.run("settings put system font_scale ${look.fontScale}")
         // 800 x 1280 dp.
         screen.run("wm size ${if (look.isTablet) "1600x2560" else "reset"}")
         screen.run("wm density ${if (look.isTablet) "320" else "reset"}")
         startAnew()
-        leaveInstallations()
-        return this
     }
 
     /** Closes a browser that a test left open over the app. */
@@ -90,12 +105,20 @@ class Phone(private val look: Look = Look.LIGHT) {
         tap(item)
     }
 
+    /** In the editor. */
+    fun saveQueryAs(name: String) {
+        tap("Save")
+        see(NAME_HINT)
+        write(name)
+        tap("Save")
+    }
+
     /** In the list of installations. */
     fun removeInstallation(name: String) {
         tap("Remove $name")
         see("Remove this installation?")
         tap("Remove")
-        waitFor("$name is gone") { items -> items.takeIf { items.none { it.label == "Remove $name" } } }
+        seeNoLonger("Remove $name")
     }
 
     fun goBack() {
@@ -117,9 +140,19 @@ class Phone(private val look: Look = Look.LIGHT) {
     /** Waits until the label is on the screen and stays at its place. */
     fun see(label: String): Item = waitFor(label) { items -> items.find { it.label == label } }
 
+    /** Waits until something that closes is gone. Until then it takes what is meant for the thing below it. */
+    fun seeNoLonger(label: String) = waitUntil("anything but $label") { find(label) == null }
+
     fun seePart(part: String): Item = waitFor(part) { items -> items.find { part in it.label } }
 
     fun tap(label: String) = tap(see(label))
+
+    /** Takes a [choice] from the menu of a button. [first] is only in the menu, and says that it is open. */
+    fun choose(button: String, choice: String, first: String = "Any") {
+        tap(button)
+        see(first)
+        tap(choice)
+    }
 
     private fun tap(item: Item) {
         screen.run("input tap ${item.bounds.centerX()} ${item.bounds.centerY()}")
@@ -133,13 +166,62 @@ class Phone(private val look: Look = Look.LIGHT) {
         check(field.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) { "$text was not written" }
     }
 
+    /** Opens a dashboard from the catalog. Its map has a point of this colour in the middle. */
+    fun openMap(dashboard: String, point: MapColor): Item {
+        openTab("Dashboards")
+        scrollTo(dashboard)
+        tap(dashboard)
+        return seeMap(point)
+    }
+
+    /** A map is one picture for a screen reader, so the tests look at its colours. */
+    fun seeMap(point: MapColor): Item = waitFor("the map with its points") { items ->
+        findMap(items)?.takeIf { shows(point, it) }
+    }
+
+    fun findMap(items: List<Item> = screen.items()): Item? = items.find { it.label.startsWith("Map. ") }
+
+    /** Whether there is something of this colour in the middle of the item. */
+    fun shows(color: MapColor, item: Item): Boolean =
+        screen.shows(if (look == Look.DARK) color.dark else color.light, item.bounds)
+
+    fun tapMiddle(item: Item) = tap(item)
+
+    /** Both fingers go to the right. */
+    fun moveMap(map: Item) {
+        val bounds = map.bounds
+        val (left, step) = bounds.left to bounds.width() / 6
+        val (above, below) = bounds.centerY() - step to bounds.centerY() + step
+        screen.drag(
+            Point(left + step, above) to Point(left + 4 * step, above),
+            Point(left + step, below) to Point(left + 4 * step, below),
+        )
+    }
+
+    /** The fingers move apart. */
+    fun enlargeMap(map: Item) {
+        val (middle, y) = map.bounds.centerX() to map.bounds.centerY()
+        val (near, far) = map.bounds.width() / 14 to map.bounds.width() * 6 / 14
+        screen.drag(
+            Point(middle - near, y) to Point(middle - far, y),
+            Point(middle + near, y) to Point(middle + far, y),
+        )
+    }
+
     /** Moves down until something with this text is on the screen. */
-    fun scrollTo(part: String): Item {
+    fun scrollTo(part: String): Item = scrollUntil(part) { part in it.label }
+
+    fun scrollAndTap(label: String) {
+        scrollUntil(label) { it.label == label }
+        tap(label)
+    }
+
+    private fun scrollUntil(what: String, isIt: (Item) -> Boolean): Item {
         repeat(MAX_SWIPES) {
-            screen.items().find { part in it.label }?.let { return it }
+            screen.items().find(isIt)?.let { return it }
             swipe(from = 0.7, to = 0.4)
         }
-        throw AssertionError("not found by scrolling: $part")
+        throw AssertionError("not found by scrolling: $what")
     }
 
     /** Slow, so that the list stops where the finger does. Both are parts of the height. */
@@ -152,6 +234,10 @@ class Phone(private val look: Look = Look.LIGHT) {
         SystemClock.sleep(PAUSE_MS)
     }
 
+    fun waitUntil(what: String, isTrue: () -> Boolean) {
+        waitFor(what) { isTrue().takeIf { it } }
+    }
+
     private fun <T : Any> waitFor(what: String, search: (List<Item>) -> T?): T {
         val end = SystemClock.uptimeMillis() + PATIENCE_MS
         var before: Rect? = null
@@ -162,7 +248,7 @@ class Phone(private val look: Look = Look.LIGHT) {
             before = place
             SystemClock.sleep(PAUSE_MS)
         }
-        throw AssertionError("not on the screen: $what")
+        throw AssertionError("not in time: $what")
     }
 
     /** Saves what is on the screen. The names are the same on iOS. */

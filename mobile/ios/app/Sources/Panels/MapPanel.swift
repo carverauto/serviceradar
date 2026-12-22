@@ -30,13 +30,14 @@ struct MapPanel: View {
             MapWindow(map: map, basemap: basemap) { chosen = $0 }
                 // The page must stay reachable around the map on a phone that lies on its side.
                 .frame(minHeight: height == .compact ? 200 : 320, maxHeight: .infinity)
+            Text("Use two fingers to move the map.").font(TypeScale.caption).foregroundStyle(Palette.muted)
             Button("Show as list") { isListOpen = true }.foregroundStyle(Palette.brand)
         }
         .sheet(item: $chosen) { row in
             SheetView { details(row) }.presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $isListOpen) {
-            SheetView { MapRowList(title: title, layers: map.layers, details: details) }
+            SheetView { MapRowList(title: title, layers: map.listed, details: details) }
         }
     }
 
@@ -86,6 +87,8 @@ private struct MapWindow: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: Radius.small))
+        // Land has the color of the card.
+        .overlay { RoundedRectangle(cornerRadius: Radius.small).strokeBorder(Palette.line).allowsHitTesting(false) }
         .onGeometryChange(for: Bool.self) { window in
             guard let page = window.bounds(of: .scrollView) else { return true }
             return page.intersects(CGRect(origin: .zero, size: window.size))
@@ -102,8 +105,7 @@ private struct MapRowList: View {
 
     var body: some View {
         List {
-            // The uppermost layer is the most important one.
-            ForEach(layers.reversed()) { layer in
+            ForEach(layers) { layer in
                 Section {
                     ForEach(0..<layer.count, id: \.self) { index in item(ChosenRow(layer: layer, index: index)) }
                         .listRowBackground(Palette.surface)

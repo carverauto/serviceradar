@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.panels
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,8 +37,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -87,9 +87,15 @@ fun MapPanel(
             onTap = { rows, index -> map.layer(rows)?.let { onChoose(it, index) } },
             if (fillsHeight) Modifier.weight(1f).heightIn(min = height) else Modifier.height(height),
         )
+        Text(
+            stringResource(R.string.move_map),
+            Modifier.padding(top = Spacing.small),
+            color = LocalPalette.current.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
         TextButton({ isListOpen = true }) { Text(stringResource(R.string.show_as_list)) }
     }
-    if (isListOpen) RowList(map.layers, links, onChoose, onClose = { isListOpen = false })
+    if (isListOpen) RowList(map.listed, links, onChoose, onClose = { isListOpen = false })
     chosen?.let { row ->
         val openLink = { link: MapLink, title: String ->
             isListOpen = false
@@ -112,6 +118,7 @@ private fun MapWindow(map: MapView, basemap: Basemap?, onTap: (MapLayerRows, Int
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.small))
             .background(palette.subtle)
+            .border(1.dp, palette.line, RoundedCornerShape(Radius.small))
             .onGloballyPositioned { isVisible = !it.boundsInWindow().isEmpty },
     ) {
         if (isVisible) {
@@ -120,8 +127,9 @@ private fun MapWindow(map: MapView, basemap: Basemap?, onTap: (MapLayerRows, Int
                 map.camera,
                 mapPalette,
                 basemap?.tiles(isDark),
+                map.description,
                 onTap,
-                Modifier.matchParentSize().clearAndSetSemantics { contentDescription = map.description },
+                Modifier.matchParentSize(),
             )
         }
         basemap?.let {
@@ -142,22 +150,24 @@ private fun RowList(
     links: MapLinks,
     onChoose: (MapView.Layer, Int) -> Unit,
     onClose: () -> Unit,
-) = ModalBottomSheet(onClose) {
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = Spacing.medium)) {
-        // The uppermost layer is the most important one.
-        for (layer in layers.asReversed()) {
-            item {
-                Text(
-                    stringResource(R.string.layer_rows, layer.title, layer.count),
-                    Modifier.padding(vertical = Spacing.small).semantics { heading() },
-                    style = MaterialTheme.typography.titleSmall,
-                )
-            }
-            items(layer.count) { index ->
-                val row = remember(layer, index) { layer.row(index) }
-                val hasMore = row.fields.isNotEmpty() || layer.link(index)?.let(links.canOpen) == true
-                RowItem(row, onDetails = { onChoose(layer, index) }.takeIf { hasMore })
-                HorizontalDivider()
+) {
+    // At half height, Back would first make a list smaller that the user has scrolled.
+    ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = Spacing.medium)) {
+            for (layer in layers) {
+                item {
+                    Text(
+                        stringResource(R.string.layer_rows, layer.title, layer.count),
+                        Modifier.padding(vertical = Spacing.small).semantics { heading() },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                }
+                items(layer.count) { index ->
+                    val row = remember(layer, index) { layer.row(index) }
+                    val hasMore = row.fields.isNotEmpty() || layer.link(index)?.let(links.canOpen) == true
+                    RowItem(row, onDetails = { onChoose(layer, index) }.takeIf { hasMore })
+                    HorizontalDivider()
+                }
             }
         }
     }

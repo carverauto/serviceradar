@@ -50,10 +50,10 @@ private struct FigureView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xsmall) {
             Text(figure.text).font(TypeScale.metric)
-            if let label = figure.label { Text(label).font(TypeScale.body).foregroundStyle(Palette.muted) }
+            if let label = figure.label { Text(breakable(label)).font(TypeScale.body).foregroundStyle(Palette.muted) }
             if let status = figure.status { StatusMark(severity: status) }
             if let meter = figure.meter {
-                BarTrack(start: 0, end: meter.filled, color: Palette.brand)
+                BarTrack(start: 0, end: meter.filled, color: figure.status?.color ?? Palette.brand)
                     .padding(.vertical, Spacing.xsmall)
                     .accessibilityElement()
                     .accessibilityLabel(Text(verbatim: meter.description))
@@ -62,4 +62,7 @@ private struct FigureView: View {
             if let trend = figure.trend { TrendView(chart: trend) }
         }
     }
+
+    /// Lets a name such as host01.example.com break after a dot. Without a place to break, it gets a hyphen.
+    private func breakable(_ text: String) -> String { text.replacing(".", with: ".\u{200B}") }
 }
