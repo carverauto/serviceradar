@@ -2130,7 +2130,7 @@ dependencies = [
  "chrono",
  "dgraph-client",
  "dgraph-migrate",
- "nix 0.31.3",
+ "nix 0.32.0",
  "proto_dgraph",
  "runfiles",
  "serde",
@@ -4212,18 +4212,6 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "memoffset",
-]
-
-[[package]]
-name = "nix"
-version = "0.31.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
-dependencies = [
- "bitflags 2.13.1",
- "cfg-if",
- "cfg_aliases",
- "libc",
 ]
 
 [[package]]
@@ -7055,7 +7043,7 @@ dependencies = [
  "etherparse",
  "libc",
  "log",
- "nix 0.31.3",
+ "nix 0.32.0",
  "phf 0.14.0",
  "phf_codegen 0.11.3",
  "procfs 0.18.0",
