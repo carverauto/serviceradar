@@ -79,6 +79,9 @@ tests:
   - it: restricts service members when using the demo overlay
     values:
       - ../values-demo.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
     asserts:
       - equal:
           path: spec.postgresql.pg_hba
