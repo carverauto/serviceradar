@@ -38,7 +38,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
@@ -53,3 +53,21 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           bazelisk build --config=ios_simulator //ios/app:ServiceRadar //ios/mapproof:MapProof
+
+      # A real browser signs in to the stub server. The tests bring its certificate authority.
+      - name: Test the app on an iPhone and an iPad
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          bazelisk test --config=ios_simulator --experimental_convenience_symlinks=normal \
+            --nozip_undeclared_test_outputs //ios/app:phone_ui_tests //ios/app:tablet_ui_tests
+
+      - name: Keep the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ios-ui-tests
+          path: |
+            mobile/bazel-testlogs/ios/app/*/test.outputs/
+            mobile/bazel-testlogs/ios/app/*/test.log
+          retention-days: 14

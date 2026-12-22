@@ -92,15 +92,16 @@ class MobileCiContractTest(unittest.TestCase):
                     calls,
                 )
 
-    def test_the_apple_build_runs_for_the_same_source_trees(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/mobile-ios.yml").read_text(encoding="utf-8"))
-        # YAML 1.1 reads the key `on` as true.
-        paths = workflow[True]["pull_request"]["paths"]
+    def test_the_workflows_of_both_apps_run_for_the_same_source_trees(self):
         trees = [path for path in MOBILE_PATHS if path.endswith("/")]
         self.assertIn("mobile/", trees)
-        for tree in trees:
-            with self.subTest(tree=tree):
-                self.assertTrue(github_filter_matches(paths, f"{tree}changed.json"))
+        for name in ("mobile-ios.yml", "mobile-android.yml"):
+            workflow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+            # YAML 1.1 reads the key `on` as true.
+            paths = workflow[True]["pull_request"]["paths"]
+            for tree in trees:
+                with self.subTest(workflow=name, tree=tree):
+                    self.assertTrue(github_filter_matches(paths, f"{tree}changed.json"))
 
 
 if __name__ == "__main__":
