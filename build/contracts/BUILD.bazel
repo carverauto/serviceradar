@@ -147,8 +147,15 @@ py_test(
     name = "mobile_ci_contract_test",
     size = "small",
     srcs = ["mobile_ci_contract_test.py"],
-    data = ["//:buildbuddy.yaml"],
-    deps = ["@pyyaml//:yaml"],
+    data = [
+        "//:buildbuddy.yaml",
+        "//:github_workflows",
+    ],
+    deps = [
+        "//build/ci:detect_docs_only_lib",
+        "//build/ci:select_integration_actions_lib",
+        "@pyyaml//:yaml",
+    ],
 )
 
 genquery(

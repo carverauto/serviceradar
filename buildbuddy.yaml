@@ -682,6 +682,10 @@ actions:
       # not keep two servers resident; the output base stays on the runner rootfs
       # for the next race step. /home/buildbuddy is uid 1001's home and sits
       # outside the workspace recycle limit, same as the per-runner disk cache.
+      #
+      # After the action, ci_runner runs `bazel info` with the startup options of the last
+      # bazel command. The final `bazel info` makes those the default server's; otherwise
+      # that check would start the private server again and leave it resident.
       - run: |
           set -euo pipefail
           [ -e "${DOCS_ONLY_MARKER:-/tmp/serviceradar-docs-only-marker}" ] && { echo "docs-only change: BazelCI Go race tests skipped"; exit 0; }
@@ -699,6 +703,7 @@ actions:
           status=$?
           set -e
           bazel --output_base="$race_output_base" shutdown
+          bazel info workspace
           exit "$status"
 
   # The ordinary core integration lanes (see the BazelCI comment above). Its own run id leases
@@ -1384,17 +1389,21 @@ actions:
       # Writes /tmp/serviceradar-skip-mobile when no mobile input changed. Any doubt runs the tests.
       - run: python3 build/ci/select_integration_actions.py --action mobile
       # Private output base, as in the Go race step: mobile/ is another Bazel workspace, and
-      # sharing the default one would restart the server BazelCI left warm on this runner.
+      # sharing the default one would restart the server BazelCI left warm on this runner. The
+      # final `bazel info` in the repository root is there for the same reason as in that step.
+      # A stale mobile/MODULE.bazel.lock fails the test command.
       - run: |
           set -euo pipefail
           [ -e "${SERVICERADAR_SKIP_MARKER:-/tmp/serviceradar-skip-mobile}" ] && { echo "no mobile input changed: mobile tests skipped"; exit 0; }
           cd mobile
           mobile_output_base=/home/buildbuddy/output-base-mobile
           set +e
-          bazel --output_base="$mobile_output_base" test --config=ci //...
+          bazel --output_base="$mobile_output_base" test --config=ci --lockfile_mode=error //...
           status=$?
           set -e
           bazel --output_base="$mobile_output_base" shutdown
+          cd ..
+          bazel info workspace
           exit "$status"
 
   # Nightly, never on a pull request. The Hegel properties run on every pull request that

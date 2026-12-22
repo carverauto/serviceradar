@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The "BazelCI Mobile" action tests mobile changes and costs server pull requests seconds."""
+"""CI tests every mobile change on both platforms and costs server pull requests seconds."""
 
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ import tempfile
 import unittest
 
 import yaml
+
+from build.ci.detect_docs_only import github_filter_matches
+from build.ci.select_integration_actions import MOBILE_PATHS
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,8 +29,8 @@ class MobileCiContractTest(unittest.TestCase):
     def run_test_step(self, changed: bool, bazel_status: int = 0) -> tuple[int, list[str]]:
         """Run the test step with a stub `bazel`; return its exit status and the Bazel calls."""
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "mobile").mkdir()
+            root = Path(tmp) / "checkout"
+            (root / "mobile").mkdir(parents=True)
             log, marker, bazel = root / "bazel.log", root / "skip", root / "bin/bazel"
             bazel.parent.mkdir()
             bazel.write_text(
@@ -73,7 +76,27 @@ class MobileCiContractTest(unittest.TestCase):
                 self.assertEqual(bazel_status, status)
                 # A private output base, so BazelCI's idle server on the same runner stays warm.
                 base = "mobile --output_base=/home/buildbuddy/output-base-mobile"
-                self.assertEqual([f"{base} test --config=ci //...", f"{base} shutdown"], calls)
+                self.assertEqual(
+                    [
+                        # Without the lock file mode, a stale lock is rewritten on the runner and passes.
+                        f"{base} test --config=ci --lockfile_mode=error //...",
+                        f"{base} shutdown",
+                        # ci_runner repeats the last command's startup options after the action, so
+                        # the last command must use the default server in the repository root.
+                        "checkout info workspace",
+                    ],
+                    calls,
+                )
+
+    def test_the_apple_build_runs_for_the_same_source_trees(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/mobile-ios.yml").read_text(encoding="utf-8"))
+        # YAML 1.1 reads the key `on` as true.
+        paths = workflow[True]["pull_request"]["paths"]
+        trees = [path for path in MOBILE_PATHS if path.endswith("/")]
+        self.assertIn("mobile/", trees)
+        for tree in trees:
+            with self.subTest(tree=tree):
+                self.assertTrue(github_filter_matches(paths, f"{tree}changed.json"))
 
 
 if __name__ == "__main__":

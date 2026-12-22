@@ -2,6 +2,7 @@
 
 The files come from a walk of the module (sources.bzl). What ships comes from the build
 graph (//quality:shipped_sources), so a file cannot avoid the check by its name or place.
+Shipped code is Swift or Kotlin, so it cannot avoid the check by its language either.
 """
 
 import os
@@ -12,6 +13,9 @@ import unittest
 
 SOURCES = Path(os.environ["SOURCES_BUILD_FILE"]).parent
 MAX_LINES = 600
+CHECKED_LANGUAGES = {".swift", ".kt"}
+# The other languages that the Android and Apple rules compile.
+OTHER_LANGUAGES = {".aidl", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".java", ".m", ".mm", ".s"}
 
 SWIFT_TEST_CODE = re.compile(
     r"^\s*(?:@\w+\s+)*(?:\w+\s+)?import\s+(?:\w+\s+)?(?:Testing|XCTest|PropertyBased|SnapshotTesting)\b"
@@ -41,6 +45,10 @@ def is_test_code(line: str, suffix: str) -> bool:
     )
 
 
+def in_languages(names, suffixes: set[str]) -> set[str]:
+    return {name for name in names if Path(name).suffix.lower() in suffixes}
+
+
 def read_lines(name: str) -> list[str]:
     return (SOURCES / name).read_text(encoding="utf-8").splitlines()
 
@@ -51,14 +59,21 @@ class SourceLayoutTest(unittest.TestCase):
         cls.sources = {
             path.relative_to(SOURCES).as_posix()
             for path in SOURCES.rglob("*")
-            if path.suffix in (".swift", ".kt")
+            if path.suffix in CHECKED_LANGUAGES
         }
-        labels = Path(os.environ["SHIPPED_SOURCES"]).read_text(encoding="utf-8").split()
-        cls.shipped = {label.removeprefix("//").replace(":", "/").lstrip("/") for label in labels}
+        labels = Path(os.environ["SHIPPED_SOURCES"]).read_text(encoding="utf-8").splitlines()
+        cls.shipped_files = {label.removeprefix("//").replace(":", "/").lstrip("/") for label in labels}
+        cls.shipped = in_languages(cls.shipped_files, CHECKED_LANGUAGES)
 
     def test_both_views_see_the_sources_of_both_apps(self):
-        self.assertEqual({".swift", ".kt"}, {Path(name).suffix for name in self.shipped})
+        self.assertEqual(CHECKED_LANGUAGES, {Path(name).suffix for name in self.shipped})
         self.assertEqual(set(), self.shipped - self.sources)
+
+    def test_the_apps_ship_no_other_language(self):
+        # Not only code: the query must list files of every type for this check to work.
+        self.assertIn("android/app/AndroidManifest.xml", self.shipped_files)
+        found = in_languages(self.shipped_files, OTHER_LANGUAGES)
+        self.assertEqual(set(), found, "write shipped code in Swift or Kotlin")
 
     def test_no_file_is_longer_than_the_limit(self):
         lengths = {name: len(read_lines(name)) for name in sorted(self.sources)}

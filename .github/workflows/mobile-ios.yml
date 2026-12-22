@@ -8,6 +8,7 @@ on:
     branches: [staging]
     paths:
       - 'mobile/**'
+      - 'contracts/mobile/**'
       - '.github/workflows/mobile-ios.yml'
       # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
       # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
