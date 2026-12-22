@@ -17,7 +17,8 @@ egressAlreadyRestricted. Guessing either way breaks something silently.
 {{- $cnpgNamespace := include "serviceradar.cnpgNamespace" . -}}
 {{- $calico := default (dict) $np.calicoLogDenied -}}
 {{- $wanted := and (include "serviceradar.boolDefaultTrue" (list $cnpg "enabled") | eq "true") $backup.enabled $cidrs -}}
-{{- $restricted := or $backup.egressAlreadyRestricted (and $np.enabled $np.podSelectorMatchAll (eq $cnpgNamespace .Release.Namespace)) -}}
+{{- $confirmed := include "serviceradar.strictBool" (dict "name" "cnpg.backup.egressAlreadyRestricted" "value" $backup.egressAlreadyRestricted "default" false) | eq "true" -}}
+{{- $restricted := or $confirmed (and $np.enabled $np.podSelectorMatchAll (eq $cnpgNamespace .Release.Namespace)) -}}
 {{- if and $wanted (not $restricted) (or $np.enabled $calico.enabled) -}}
   {{- fail "cnpg.backup.egressCIDRs is set, but the chart can't tell whether a network policy already restricts egress from the CNPG pods. If one does, set cnpg.backup.egressAlreadyRestricted=true to allow these ranges. If none does, the pods can already reach the object store: leave cnpg.backup.egressCIDRs empty." -}}
 {{- end -}}

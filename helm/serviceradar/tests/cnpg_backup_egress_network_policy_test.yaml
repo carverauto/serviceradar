@@ -77,6 +77,12 @@ tests:
       networkPolicy.enabled: false
     asserts:
       - failedTemplate: {errorPattern: egressAlreadyRestricted}
+  - it: refuses a quoted false as confirmation
+    set:
+      networkPolicy.podSelectorMatchAll: false
+      cnpg.backup.egressAlreadyRestricted: "false"
+    asserts:
+      - failedTemplate: {errorPattern: must be a boolean}
   - it: does not ask about restrictions when there are no ranges
     set:
       networkPolicy.podSelectorMatchAll: false
