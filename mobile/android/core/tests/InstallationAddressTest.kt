@@ -2,8 +2,8 @@ package com.serviceradar.mobile.core
 
 import com.serviceradar.mobile.core.InstallationAddress.Problem
 import io.kotest.property.Arb
-import io.kotest.property.arbitrary.alphanumeric
 import io.kotest.property.arbitrary.Codepoint
+import io.kotest.property.arbitrary.alphanumeric
 import io.kotest.property.arbitrary.int
 import io.kotest.property.arbitrary.string
 import io.kotest.property.checkAll

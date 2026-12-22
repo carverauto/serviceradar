@@ -1,0 +1,63 @@
+load("@rules_java//java:java_binary.bzl", "java_binary")
+load("@rules_python//python:py_test.bzl", "py_test")
+load(":format.bzl", "format", "formatted_sources")
+
+# Every Swift and Kotlin file the two apps are built from, as the build graph sees it.
+# deps() follows every select() branch, so a source only one configuration ships is listed too.
+genquery(
+    name = "shipped_sources",
+    expression = "filter('^//.*[.](swift|kt)$', kind('source file', deps(set(//android/app:ServiceRadar //ios/app:ServiceRadar))))",
+    scope = [
+        "//android/app:ServiceRadar",
+        "//ios/app:ServiceRadar",
+    ],
+)
+
+py_test(
+    name = "source_layout_test",
+    size = "small",
+    srcs = ["source_layout_test.py"],
+    data = [
+        ":shipped_sources",
+        "@mobile_sources//:BUILD.bazel",
+        "@mobile_sources//:files",
+    ],
+    env = {
+        "SHIPPED_SOURCES": "$(rootpath :shipped_sources)",
+        "SOURCES_BUILD_FILE": "$(rootpath @mobile_sources//:BUILD.bazel)",
+    },
+)
+
+java_binary(
+    name = "ktlint",
+    main_class = "com.pinterest.ktlint.Main",
+    runtime_deps = ["@ktlint//jar"],
+)
+
+# The build of this target fails on a problem the tools report but cannot fix.
+formatted_sources(
+    name = "formatted_sources",
+    srcs = "@mobile_sources//:files",
+)
+
+py_test(
+    name = "format_test",
+    size = "small",
+    srcs = ["format_test.py"],
+    data = [
+        ":formatted_sources",
+        "@mobile_sources//:BUILD.bazel",
+        "@mobile_sources//:files",
+    ],
+    env = {
+        "FORMATTED_SOURCES": "$(rootpath :formatted_sources)",
+        "SOURCES_BUILD_FILE": "$(rootpath @mobile_sources//:BUILD.bazel)",
+    },
+)
+
+# Rewrites the files that format_test rejects. The tools run on the Linux executors:
+#   bazel run --config=remote //quality:format
+format(
+    name = "format",
+    formatted = ":formatted_sources",
+)

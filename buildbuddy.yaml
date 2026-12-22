@@ -562,6 +562,7 @@ actions:
   #     database lifecycle.
   # The two database actions run only when a changed file is an input of one of their targets
   # (build/ci/select_integration_actions.py); a build-graph, dependency or fixture change runs both.
+  # A fourth action on the same pool, "BazelCI Mobile", tests the nested module mobile/.
   - name: "BazelCI"
     env:
       OCI_REGISTRY: "registry.carverauto.dev"
@@ -1353,6 +1354,48 @@ actions:
           # schema lifecycle owns its own scratch namespace, so one invocation runs them all
           # concurrently.
           bazel test $FLAGS //elixir/web-ng:networks_live_db_test //elixir/web-ng:topology_atlas_db_test //elixir/web-ng:plugin_config_cli_db_test //rust/dgraph-topology:schema_lifecycle_test
+
+  # The Linux-capable mobile tests. BuildBuddy has no path filters, so the action starts on every
+  # staging pull request, and a change that touches no mobile input exits before Bazel starts
+  # (build/ci/select_integration_actions.py). Its GitHub status is "BazelCI Mobile".
+  #
+  # The runner settings match BazelCI exactly. An executor keeps one paused runner, and a runner
+  # is reused only by an action with the same settings, so any difference would evict BazelCI's
+  # warm runner.
+  - name: "BazelCI Mobile"
+    env:
+      GIT_BASE_BRANCH: "staging"
+    self_hosted: true
+    pool: "workflows-pr"
+    container_image: "docker://registry.carverauto.dev/serviceradar/buildbuddy-workflow-runner:v1.0.24.7"
+    platform_properties:
+      OSFamily: "linux"
+      Arch: "amd64"
+      dockerNetwork: "bridge"
+    triggers:
+      pull_request:
+        branches:
+          - "staging"
+    resource_requests:
+      cpu: "7"
+      memory: "28GB"
+      disk: "40GB"
+    steps:
+      # Writes /tmp/serviceradar-skip-mobile when no mobile input changed. Any doubt runs the tests.
+      - run: python3 build/ci/select_integration_actions.py --action mobile
+      # Private output base, as in the Go race step: mobile/ is another Bazel workspace, and
+      # sharing the default one would restart the server BazelCI left warm on this runner.
+      - run: |
+          set -euo pipefail
+          [ -e "${SERVICERADAR_SKIP_MARKER:-/tmp/serviceradar-skip-mobile}" ] && { echo "no mobile input changed: mobile tests skipped"; exit 0; }
+          cd mobile
+          mobile_output_base=/home/buildbuddy/output-base-mobile
+          set +e
+          bazel --output_base="$mobile_output_base" test --config=ci //...
+          status=$?
+          set -e
+          bazel --output_base="$mobile_output_base" shutdown
+          exit "$status"
 
   # Nightly, never on a pull request. The Hegel properties run on every pull request that
   # changes their inputs, with a fresh random seed and 1,000 cases each. This runs them with

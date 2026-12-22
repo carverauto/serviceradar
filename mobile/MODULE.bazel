@@ -15,6 +15,7 @@ bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "rules_java", version = "10.0.0")
 bazel_dep(name = "rules_jvm_external", version = "7.3")
 bazel_dep(name = "rules_kotlin", version = "2.5.0")
+bazel_dep(name = "rules_python", version = "1.7.0")
 bazel_dep(name = "rules_swift", version = "4.5.0")
 
 # The ubuntu24.04 toolchain matches the RBE image (//docker/Dockerfile.rbe in the root module).
@@ -51,6 +52,16 @@ http_jar(
     sha256 = "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29",
     urls = ["https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar"],
 )
+
+http_jar(
+    name = "ktlint",
+    sha256 = "369ad2b789f95a011f807e1fcb690ccef80bd7cd014fd139e73ae82dcc0baeab",
+    urls = ["https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar"],
+)
+
+mobile_sources = use_repo_rule("//quality:sources.bzl", "mobile_sources")
+
+mobile_sources(name = "mobile_sources")
 
 register_toolchains("//toolchains:kotlin")
 
