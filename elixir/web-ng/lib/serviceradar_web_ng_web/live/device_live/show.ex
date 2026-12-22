@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.CameraData
   alias ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime
+  alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData
@@ -1137,6 +1138,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> assign(:results, results)
     |> assign(:device_row, device_row)
     |> assign(:source_retirement, SourceRetiredData.load(device_row, scope))
+    |> assign(:edit_access, DeviceEditAccess.resolve(scope, uid))
     |> maybe_reset_supplemental_defaults(refresh?)
     |> assign(:active_tab, requested_tab)
     |> assign(

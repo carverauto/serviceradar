@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
   alias ServiceRadar.Camera.RecordingHold
   alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.RetentionCalculator
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraRecordingSettings
@@ -221,7 +222,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
     test "archive tab renders unqualified bindings, split-permission disabled credential selectors across all 3 slots, unenforced retention notice, and zero secret inputs" do
       runtime = installed_open_runtime()
       user_id = "00000000-0000-4000-8000-000000000022"
-      Cache.put(user_id, MapSet.new(["settings.recording.manage"]))
+      Cache.put(user_id, %AuthorizationContext{permissions: MapSet.new(["settings.recording.manage"])})
       on_exit(fn -> Cache.invalidate(user_id) end)
 
       binding = %ArchiveBinding{
@@ -1320,7 +1321,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
     test "register_destination creates immutable generations and surfaces field-level errors on invalid inputs" do
       user_id = "00000000-0000-4000-8000-000000000023"
       perms = ["settings.recording.manage"]
-      Cache.put(user_id, MapSet.new(perms))
+      Cache.put(user_id, %AuthorizationContext{permissions: MapSet.new(perms)})
       on_exit(fn -> Cache.invalidate(user_id) end)
 
       scope = scope_with_permissions(perms, user_id)

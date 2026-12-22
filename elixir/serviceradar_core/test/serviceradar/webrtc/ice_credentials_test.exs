@@ -453,6 +453,8 @@ defmodule ServiceRadar.WebRTC.IceCredentialsTest do
                )
     end
 
+    # Each mint names the instant it happens at, so the window is checked on
+    # both sides of its end without racing a real one-second window.
     test "expires mints after the sliding window and deletes idle keys" do
       Application.put_env(:serviceradar_core, IceCredentials,
         backend: :static_secret,
@@ -460,31 +462,26 @@ defmodule ServiceRadar.WebRTC.IceCredentialsTest do
         static_secret: [secret: @secret]
       )
 
-      assert {:ok, _} =
-               IceCredentials.mint({"camera", "s", "v"},
-                 actor_id: "old",
-                 session_id: "s",
-                 urls: ["turn:t:3478"]
-               )
+      mint_at = fn actor_id, now_ms ->
+        IceCredentials.mint({"camera", "s", "v"},
+          actor_id: actor_id,
+          session_id: "s",
+          urls: ["turn:t:3478"],
+          now_ms: now_ms
+        )
+      end
 
-      assert {:error, :rate_limited} =
-               IceCredentials.mint({"camera", "s", "v"},
-                 actor_id: "old",
-                 session_id: "s",
-                 urls: ["turn:t:3478"]
-               )
+      minted_at = System.monotonic_time(:millisecond)
 
-      Process.sleep(1_200)
+      assert {:ok, _} = mint_at.("old", minted_at)
+      # The window still holds the mint at its last millisecond.
+      assert {:error, :rate_limited} = mint_at.("old", minted_at + 1_000)
 
-      assert {:ok, _} =
-               IceCredentials.mint({"camera", "s", "v"},
-                 actor_id: "new",
-                 session_id: "s",
-                 urls: ["turn:t:3478"]
-               )
-
+      assert {:ok, _} = mint_at.("new", minted_at + 1_001)
       assert :ets.info(:webrtc_ice_mint_counters, :size) == 1
       assert :ets.lookup(:webrtc_ice_mint_counters, {"old", "s"}) == []
+
+      assert {:ok, _} = mint_at.("old", minted_at + 1_001)
     end
   end
 end

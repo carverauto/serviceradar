@@ -89,7 +89,8 @@ chart's full/spread formula:
 | `large` | 1 | 376.38 GiB (404129579008 bytes) | 395.81 GiB |
 | `tenant-2g` | 3 | 1.58 GiB (1699741696 bytes) | 1.58 GiB |
 
-These figures include the [recording stream reservation](#recording-stream-reservation).
+These figures include the [recording stream reservation](#recording-stream-reservation)
+and assume [native MQTT](./docs/helm-configuration.md#native-nats-mqtt) is disabled.
 For example, three small servers with a 30G store leave 9816490 bytes before
 the 85% limit of 25500000000 bytes.
 

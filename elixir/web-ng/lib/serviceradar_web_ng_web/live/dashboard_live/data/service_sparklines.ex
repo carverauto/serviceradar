@@ -89,7 +89,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.ServiceSparklines do
           FROM (
             SELECT
               time_bucket(#{bucket_interval_literal(sparkline_bucket_for(time_window))}, COALESCE(last_activity_at, last_event_at, updated_at)) AS bucket,
-              COUNT(*) FILTER (WHERE availability_status IN ('available', 'online', 'active', 'healthy'))::float8 AS value
+              COUNT(*) FILTER (
+                WHERE retired_at IS NULL
+                  AND missing_since IS NULL
+                  AND availability_status IN ('available', 'online', 'active', 'healthy')
+              )::float8 AS value
             FROM platform.camera_sources
             WHERE COALESCE(last_activity_at, last_event_at, updated_at) >= $1
             GROUP BY 1

@@ -323,7 +323,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessRecordingControllerTest do
       |> Ash.update!()
 
     RBAC.clear_process_cache()
-    RBAC.Cache.put(updated.id, MapSet.new(permissions))
+    RBAC.Cache.put(updated.id, %ServiceRadar.Identity.RBAC.AuthorizationContext{permissions: MapSet.new(permissions)})
 
     updated
   end

@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessHostKeysLiveTest do
 
   alias ServiceRadar.Edge.RemoteAccessHostKeys
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AccountsFixtures
@@ -47,7 +48,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessHostKeysLiveTest do
     {:ok, lv, html} = live(conn, ~p"/settings/networks/host-keys")
     assert html =~ host_key.fingerprint_sha256
 
-    ServiceRadar.Identity.RBAC.Cache.put(user.id, MapSet.new())
+    ServiceRadar.Identity.RBAC.Cache.put(user.id, %AuthorizationContext{permissions: MapSet.new()})
 
     lv
     |> element("button[phx-click='trust_host_key'][phx-value-id='#{host_key.id}']")
@@ -207,7 +208,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessHostKeysLiveTest do
       |> Ash.update!()
 
     RBAC.clear_process_cache()
-    RBAC.Cache.put(updated.id, MapSet.new(permissions))
+    RBAC.Cache.put(updated.id, %AuthorizationContext{permissions: MapSet.new(permissions)})
 
     updated
   end

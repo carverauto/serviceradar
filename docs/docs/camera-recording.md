@@ -231,6 +231,10 @@ can also reduce storage use when the delete credential works.
 
 ### 4. Cameras (`?tab=cameras`)
 
+The **Cameras** and **Policy** selectors label missing cameras **Missing**
+and omit removed cameras. To play retained footage from a removed camera,
+see [Missing and removed cameras](./vantage.md#missing-and-removed-cameras).
+
 The **Cameras** tab inspects per-camera NVR block reservations and cataloged
 copy locations in keyset-paginated pages of 25 rows rendered via LiveView
 streams (listing camera sources and relay-eligible stream profiles additionally
@@ -309,8 +313,9 @@ Projection (`C1a`)** panel live before saving:
   readback verification, compared against trailing measured provider throughput
   and archive goodput.
 - **Projected `blocks/day`** against the member's volume block cap (`max_blocks`).
-- **Active continuous sessions** on the target member against the session limit
-  (`max_sessions`, default `1`..`16` via `SERVICERADAR_NVR_MAX_SESSIONS`).
+- **Active continuous sessions** on the target member against its session limit
+  (`max_sessions`). Helm sets `SERVICERADAR_NVR_MAX_SESSIONS` from
+  `nvr.maxSessions` (1 to 16 per replica, chart default 1).
 - **Object effective retention & `days_to_capacity`** across policies.
 - **Simulated nominal bitrate (`nominal_bitrate_kbps`, preview-only):** When a
   stream profile has not been measured yet (`unknown until recorded`), entering a

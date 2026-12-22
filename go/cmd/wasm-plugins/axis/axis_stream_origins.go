@@ -23,15 +23,7 @@ func omitAxisStreamAddresses(details *ResultDetails) {
 
 	descriptors := make([]CameraDescriptor, len(details.CameraDescriptors))
 	for i, descriptor := range details.CameraDescriptors {
-		descriptor.SourceURL = ""
-		profiles := make([]CameraStreamProfile, len(descriptor.StreamProfiles))
-		for j, profile := range descriptor.StreamProfiles {
-			profile.SourceOrigin = streamOrigin(profile.SourceURLOverride)
-			profile.SourceURLOverride = ""
-			profiles[j] = profile
-		}
-		descriptor.StreamProfiles = profiles
-		descriptors[i] = descriptor
+		descriptors[i] = reduceDescriptorAddresses(descriptor)
 	}
 	details.CameraDescriptors = descriptors
 
@@ -41,6 +33,26 @@ func omitAxisStreamAddresses(details *ResultDetails) {
 		endpoints[i] = endpoint
 	}
 	details.Endpoints = endpoints
+}
+
+// reduceDescriptorAddresses returns a copy of a camera descriptor whose
+// descriptor and profiles report only their stream origin, never a source URL
+// or override. Embedded and streamed inventory share this reduction.
+func reduceDescriptorAddresses(descriptor CameraDescriptor) CameraDescriptor {
+	if descriptor.SourceOrigin == "" && descriptor.SourceURL != "" {
+		descriptor.SourceOrigin = streamOrigin(descriptor.SourceURL)
+	}
+	descriptor.SourceURL = ""
+	profiles := make([]CameraStreamProfile, len(descriptor.StreamProfiles))
+	for j, profile := range descriptor.StreamProfiles {
+		if profile.SourceOrigin == "" && profile.SourceURLOverride != "" {
+			profile.SourceOrigin = streamOrigin(profile.SourceURLOverride)
+		}
+		profile.SourceURLOverride = ""
+		profiles[j] = profile
+	}
+	descriptor.StreamProfiles = profiles
+	return descriptor
 }
 
 // streamOrigin returns scheme://host[:port] of a stream address, without

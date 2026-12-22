@@ -295,6 +295,7 @@ _INBOX.media-worker
       - "pdns.ocsf.>"
       - "signals.analytics.>"
       - "events.>"
+      - "mqtt.events.>"
       - "config.>"
       - "inventory.k8s.>"
       - "trivy.report.>"

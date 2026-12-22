@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.Security.SecurityEvent
+  alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.Provider
   alias ServiceRadarWebNGWeb.CompositeChecks.Catalog, as: CompositeCatalog
 
@@ -2035,10 +2036,19 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "assigned_gateway_id",
         "vendor_camera_id",
         "last_event_type",
-        "viewable"
+        "viewable",
+        "lifecycle_state",
+        "retired_reason",
+        "include_retired"
       ],
+      # Retired cameras are hidden unless the query asks: `include_retired:true`, or a
+      # `lifecycle_state` / `retired_reason` filter. Missing cameras stay listed.
+      boolean_fields: ["viewable", "include_retired"],
       known_values: %{
-        "viewable" => ["true", "false"]
+        "viewable" => ["true", "false"],
+        "include_retired" => ["true", "false"],
+        "lifecycle_state" => ["active", "missing", "retired"],
+        "retired_reason" => ["device_deleted", "vendor_removed", "operator_removed"]
       },
       downsample: false
     },
@@ -2885,6 +2895,45 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   def entities, do: @entities
 
+  @context_option %{
+    "token" => "context:resource",
+    "output" => "json",
+    "shape" => "rows",
+    "field" => "resource_context",
+    "version" => 1,
+    "max_limit" => 20
+  }
+
+  @resource_builder %{
+    "logs" => %{sorts: ~w(timestamp severity_number), filters: ~w(message service_name severity trace_id)},
+    "events" => %{sorts: ~w(time), filters: ~w(message severity status trace_id)},
+    "alerts" => %{sorts: ~w(timestamp triggered_at severity status title), filters: ~w(title severity status device_uid)}
+  }
+  @context_sources Map.keys(@resource_builder)
+
+  def resource_source?(id), do: id in @context_sources
+
+  @doc """
+  Sorts and text filters the visual builder may edit under `context:resource`.
+  Every listed filter supports equality and implicit-ILIKE `contains` natively.
+  """
+  def resource_builder(id), do: Map.get(@resource_builder, id)
+
+  def resource_filter_ops, do: ~w(contains not_contains equals not_equals)
+
+  def resource_context(id, scope) when id in @context_sources do
+    if EntityAccess.authorize("in:#{id} context:resource", scope) == :ok, do: @context_option
+  end
+
+  def resource_context(_, _), do: nil
+
+  defp with_context(entity, options) do
+    case Map.get(options, entity.id) do
+      nil -> entity
+      option -> Map.put(entity, :read_options, %{"resource_context" => option})
+    end
+  end
+
   def completion_tokens, do: @completion_tokens
 
   @doc """
@@ -2898,12 +2947,15 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
     providers = provider_entities(scope)
 
+    options = for id <- @context_sources, option = resource_context(id, scope), into: %{}, do: {id, option}
+
     case {composite_checks, declarative_checks, providers} do
-      {[], [], []} ->
+      {[], [], []} when map_size(options) == 0 ->
         structured()
 
       _ ->
         (@entities ++ providers)
+        |> Enum.map(&with_context(&1, options))
         |> with_composite_checks(composite_checks)
         |> with_declarative_checks(declarative_checks)
         |> structured_from_entities()
@@ -3262,19 +3314,34 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     entity_id |> entity() |> default_filter_op(field)
   end
 
-  def default_filter_op(%{} = entity, field) when is_binary(field) do
-    exact? =
-      field in Map.get(entity, :boolean_fields, []) or
-        field in Map.get(entity, :numeric_fields, []) or
-        field in Map.get(entity, :timestamp_fields, []) or
-        field in address_fields(entity) or
-        field in exact_fields(entity) or
-        field in default_exact_fields(entity)
-
-    if exact?, do: "equals", else: "contains"
-  end
+  def default_filter_op(%{} = entity, field) when is_binary(field), do: entity |> filter_ops(field) |> hd()
 
   def default_filter_op(_entity, _field), do: "contains"
+
+  @doc """
+  Operators the visual builder offers for a field, in display order.
+
+  Addresses match exactly by default; `contains` on an address is a substring
+  match (10.0.0.1 also matching 110.0.0.1), so it stays available but is not
+  first.
+  """
+  def filter_ops(entity_id, field) when is_binary(entity_id), do: entity_id |> entity() |> filter_ops(field)
+
+  def filter_ops(%{} = entity, field) do
+    cond do
+      field in Map.get(entity, :boolean_fields, []) or field in exact_fields(entity) ->
+        ~w(equals not_equals)
+
+      field in Map.get(entity, :numeric_fields, []) or field in Map.get(entity, :timestamp_fields, []) ->
+        ~w(equals not_equals gt gte lt lte)
+
+      field in address_fields(entity) or field in default_exact_fields(entity) ->
+        ~w(equals not_equals contains not_contains)
+
+      true ->
+        ~w(contains not_contains equals not_equals)
+    end
+  end
 
   defp structured_entity(%{read_options: options} = entity) do
     {id, metadata} = structured_entity(Map.delete(entity, :read_options))

@@ -32,14 +32,17 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
   @policy_recovery_poll_delay_ms 2_000
   @policy_recovery_poll_attempt_limit 30
 
-  # Capabilities that grant network egress or raw request access from a Wasm
-  # plugin. These MUST be explicitly carried into a package's approved
+  # Capabilities that grant target data, network egress, raw request access,
+  # or streaming inventory emission. These MUST be explicitly carried into a package's approved
   # capabilities before the host will allow the plugin to use them (the host's
   # first guard is `hasCapability/1`). They are surfaced distinctly in the review
   # UI so an operator does not silently drop one when hand-typing the approved
   # list — omitting a requested sensitive capability denies it.
   @sensitive_capabilities ~w(
+    emit_inventory_batch
+    get_target_page
     http_request
+    http_request_batch
     grpc_request
     websocket_connect
     websocket_send
@@ -836,11 +839,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
                   <.ui_badge
                     size="xs"
                     variant={if sensitive_capability?(cap), do: "warning", else: "ghost"}
-                    title={
-                      if sensitive_capability?(cap),
-                        do: "Sensitive: grants network egress. Must be explicitly approved.",
-                        else: nil
-                    }
+                    title={capability_title(cap)}
                   >
                     {cap}<span :if={sensitive_capability?(cap)} aria-hidden="true">&nbsp;⚠</span>
                   </.ui_badge>
@@ -853,7 +852,8 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
                 :if={sensitive_requested_capabilities(@package) != []}
                 class="mt-2 text-xs text-warning"
               >
-                Sensitive (network-egress) capabilities are highlighted. They are only granted if
+                Sensitive capabilities (network egress or streaming inventory emission) and assigned target access are
+                highlighted. They are only granted if
                 they appear in the approved capabilities below — leave the field blank to accept all
                 requested capabilities, or list every capability the plugin needs.
               </p>
@@ -2154,6 +2154,13 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
   defp requested_capabilities(package) do
     Map.get(package.manifest || %{}, "capabilities") ||
       Map.get(package.manifest || %{}, :capabilities) || []
+  end
+
+  defp capability_title("get_target_page"), do: "Sensitive: allows reading assigned targets. Must be explicitly approved."
+
+  defp capability_title(capability) do
+    if sensitive_capability?(capability),
+      do: "Sensitive capability. Must be explicitly approved."
   end
 
   defp sensitive_capability?(capability) when is_binary(capability) do

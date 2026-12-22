@@ -112,10 +112,13 @@ defmodule ServiceRadar.Plugins.Manifest do
   ]
   @allowed_capabilities [
     "get_config",
+    "get_target_page",
     "log",
     "submit_result",
     "emit_telemetry",
+    "emit_inventory_batch",
     "http_request",
+    "http_request_batch",
     "grpc_request",
     "websocket_connect",
     "websocket_send",

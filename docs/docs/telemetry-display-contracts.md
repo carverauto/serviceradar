@@ -144,9 +144,12 @@ values bounded and select only fields that help an operator understand the recor
 
 ## Fallback behavior
 
-Historical records and records from older packages may not include a signal schema
-reference. The UI still renders those records with the generic event or log detail
-view.
+When a record lacks a signal schema reference, web-ng can infer one for
+recognized sources. For [AXIS MQTT events](./data-pipeline.md#axis-camera-events),
+it uses the AXIS camera display contract when `log_name` is `mqtt_events` and
+either `log_provider` or `metadata.service_radar.source_type` is `axis-camera`.
+Records without an explicit or inferred reference use the generic event or
+log detail view.
 
 If a referenced contract is missing, unsupported, revoked, malformed, or asks for an
 unknown widget, web-ng falls back safely:

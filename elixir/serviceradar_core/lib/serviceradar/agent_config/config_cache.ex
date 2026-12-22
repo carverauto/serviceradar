@@ -57,16 +57,17 @@ defmodule ServiceRadar.AgentConfig.ConfigCache do
   @doc """
   Gets a cached config by key.
 
-  Returns `{:ok, entry}` if found, `:miss` if not cached.
+  Returns `{:ok, entry}` if found, `:miss` if not cached. Expiry is judged at
+  monotonic millisecond `now_ms` (default: the current monotonic time).
   """
-  @spec get(atom(), String.t(), String.t() | nil, term()) ::
+  @spec get(atom(), String.t(), String.t() | nil, term(), integer() | nil) ::
           {:ok, map()} | :miss
-  def get(config_type, partition, agent_id \\ nil, scope \\ nil) do
+  def get(config_type, partition, agent_id \\ nil, scope \\ nil, now_ms \\ nil) do
     if :ets.whereis(@table_name) == :undefined do
       :miss
     else
       key = cache_key(config_type, partition, agent_id, scope)
-      now = System.monotonic_time(:millisecond)
+      now = now_ms || System.monotonic_time(:millisecond)
 
       case :ets.lookup(@table_name, key) do
         [{^key, entry, expires_at}] when now < expires_at ->
@@ -107,15 +108,25 @@ defmodule ServiceRadar.AgentConfig.ConfigCache do
   end
 
   @doc """
-  Puts a compiled config into the cache.
+  Puts a compiled config into the cache. The entry expires `ttl_ms` after
+  monotonic millisecond `now_ms` (default: the current monotonic time).
   """
-  @spec put(atom(), String.t(), String.t() | nil, map(), term(), integer()) :: :ok
-  def put(config_type, partition, agent_id, entry, scope \\ nil, ttl_ms \\ @default_ttl_ms) do
+  @spec put(atom(), String.t(), String.t() | nil, map(), term(), integer(), integer() | nil) ::
+          :ok
+  def put(
+        config_type,
+        partition,
+        agent_id,
+        entry,
+        scope \\ nil,
+        ttl_ms \\ @default_ttl_ms,
+        now_ms \\ nil
+      ) do
     if :ets.whereis(@table_name) == :undefined do
       :ok
     else
       key = cache_key(config_type, partition, agent_id, scope)
-      expires_at = System.monotonic_time(:millisecond) + ttl_ms
+      expires_at = (now_ms || System.monotonic_time(:millisecond)) + ttl_ms
 
       :ets.insert(@table_name, {key, entry, expires_at})
       :ok

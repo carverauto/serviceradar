@@ -55,11 +55,21 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceWriteGateTest do
       assert {:ok, :written} = TraceWriteGate.with_write(fn -> {:ok, :written} end)
     end
 
+    # The pause is judged at exact instants rather than by sleeping past a
+    # short deadline, so a slow runner cannot cross the deadline early.
     test "automatically unblocks writes once the bounded pause deadline expires" do
-      assert :ok = TraceWriteGate.pause_local(30)
+      started = System.monotonic_time(:millisecond)
+      assert :ok = TraceWriteGate.pause_local(30, now_ms: started)
+
+      assert TraceWriteGate.paused?(started + 29)
+      refute TraceWriteGate.paused?(started + 30)
+
+      # A pause that began a full bound ago has expired without resume_local/0.
+      assert :ok = TraceWriteGate.pause_local(60_000)
       assert {:error, :trace_migration_paused} = TraceWriteGate.with_write(fn -> :ok end)
 
-      Process.sleep(50)
+      assert :ok =
+               TraceWriteGate.pause_local(30, now_ms: System.monotonic_time(:millisecond) - 30)
 
       refute TraceWriteGate.paused?()
       assert :ok = TraceWriteGate.with_write(fn -> :ok end)

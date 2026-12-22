@@ -163,7 +163,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SweepCompiler do
   # `:query_page_fn` is given, no aliases are loaded. `:agent_capabilities`
   # is the compiling agent's capability list (nil when unknown), which
   # withholds the modes the agent reports it cannot run; `:agent_id` names the
-  # agent in the resulting log lines. `:format` selects the emitted shape:
+  # agent in the resulting log lines. `:now_ms` is the monotonic millisecond
+  # the shared target-query cache is read and stamped at (default: the current
+  # monotonic time). `:format` selects the emitted shape:
   # `:legacy` (default) returns the compiled groups, `:shared_targets_v1`
   # returns `{:shared_targets_v1, document, compiled_groups}` with the
   # shared-targets document derived from the same groups, and any other value
@@ -352,7 +354,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SweepCompiler do
   defp target_resolvers(opts) do
     %{
       query_page_fn: Keyword.get(opts, :query_page_fn, &SRQLRunner.query_page/2),
-      alias_ips_fn: resolve_alias_ips_fn(opts)
+      alias_ips_fn: resolve_alias_ips_fn(opts),
+      now_ms: Keyword.get(opts, :now_ms)
     }
   end
 
@@ -875,14 +878,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.SweepCompiler do
   defp shared_target_query_rows(query, resolvers) do
     scope = {:sweep_query, query}
 
-    case ConfigCache.get(:sweep, @query_cache_partition, nil, scope) do
+    case ConfigCache.get(:sweep, @query_cache_partition, nil, scope, resolvers.now_ms) do
       {:ok, %{rows: rows}} ->
         {:ok, rows}
 
       _ ->
         case fetch_target_query_rows(query, resolvers) do
           {:ok, rows} = result ->
-            cache_target_query_rows(scope, rows)
+            cache_target_query_rows(scope, rows, resolvers.now_ms)
             result
 
           failed ->
@@ -891,14 +894,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.SweepCompiler do
     end
   end
 
-  defp cache_target_query_rows(scope, rows) do
+  defp cache_target_query_rows(scope, rows, now_ms) do
     ConfigCache.put(
       :sweep,
       @query_cache_partition,
       nil,
       %{rows: rows},
       scope,
-      query_cache_ttl_ms()
+      query_cache_ttl_ms(),
+      now_ms
     )
   end
 

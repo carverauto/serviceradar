@@ -85,9 +85,20 @@ defmodule ServiceRadar.Dashboards.DashboardPanel do
       authorize_if ServiceRadar.Dashboards.Checks.ActorCanAccessDashboardChild
     end
 
-    policy action_type([:create, :update, :destroy]) do
-      authorize_if @edit_check
+    # The edit permission alone does not reach panels of a private dashboard.
+    # Creates have no row to filter yet, so their checks load the dashboard.
+    policy action_type(:create) do
+      authorize_if ServiceRadar.Dashboards.Checks.ActorCanEditDashboardTarget
+      forbid_unless @edit_check
+      authorize_if @view_all_check
+      authorize_if ServiceRadar.Dashboards.Checks.DashboardTargetNotPrivate
+    end
+
+    policy action_type([:update, :destroy]) do
       authorize_if ServiceRadar.Dashboards.Checks.ActorCanEditDashboardChild
+      forbid_unless @edit_check
+      authorize_if @view_all_check
+      authorize_if expr(dashboard.visibility != :private)
     end
   end
 

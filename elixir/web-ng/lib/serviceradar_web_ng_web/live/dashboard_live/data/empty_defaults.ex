@@ -21,7 +21,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.EmptyDefaults do
           degraded_count: 0
         }
 
-      defp empty_camera_summary, do: %{total: 0, online: 0, offline: 0, recording: 0, tiles: []}
+      defp empty_camera_summary, do: ServiceRadarWebNG.CameraFleetSummary.empty()
 
       defp empty_survey_summary,
         do: Map.merge(%{sample_count: 0, session_count: 0, avg_rssi: 0.0, secure_count: 0}, empty_survey_raster_summary())

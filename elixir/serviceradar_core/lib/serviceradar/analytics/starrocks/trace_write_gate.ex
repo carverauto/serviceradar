@@ -61,11 +61,15 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceWriteGate do
   @doc """
   Pauses warehouse span loads on this node for `duration_ms` monotonic
   milliseconds. The pause auto-expires once the deadline passes.
+
+  `opts`: `:now_ms`, the monotonic millisecond the pause starts at (default:
+  the current monotonic time).
   """
-  @spec pause_local(pos_integer()) :: :ok
-  def pause_local(duration_ms) when is_integer(duration_ms) and duration_ms > 0 do
+  @spec pause_local(pos_integer(), keyword()) :: :ok
+  def pause_local(duration_ms, opts \\ []) when is_integer(duration_ms) and duration_ms > 0 do
     ref = state()
-    deadline = System.monotonic_time(:millisecond) + duration_ms
+    now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
+    deadline = now_ms + duration_ms
     _ = :atomics.exchange(ref, @pause_until_slot, deadline)
     :ok
   end
@@ -78,9 +82,12 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceWriteGate do
     :ok
   end
 
-  @doc "Whether warehouse span loads are currently paused on this node."
-  @spec paused?() :: boolean()
-  def paused?, do: paused_ref?(state())
+  @doc """
+  Whether warehouse span loads are paused on this node at monotonic
+  millisecond `now_ms` (default: the current monotonic time).
+  """
+  @spec paused?(integer() | nil) :: boolean()
+  def paused?(now_ms \\ nil), do: paused_ref?(state(), now_ms)
 
   @doc "Number of warehouse span loads currently in flight on this node."
   @spec in_flight_local() :: non_neg_integer()
@@ -191,8 +198,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceWriteGate do
     end
   end
 
-  defp paused_ref?(ref) do
-    System.monotonic_time(:millisecond) < :atomics.add_get(ref, @pause_until_slot, 0)
+  defp paused_ref?(ref, now_ms \\ nil) do
+    (now_ms || System.monotonic_time(:millisecond)) < :atomics.add_get(ref, @pause_until_slot, 0)
   end
 
   defp cluster_nodes(opts) do

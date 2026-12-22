@@ -49,7 +49,9 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   alias ServiceRadar.EventWriter.JetStreamAck
   alias ServiceRadar.EventWriter.LogRateLimit
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
+  alias ServiceRadar.EventWriter.Processors.AxisMqttEvents
   alias ServiceRadar.EventWriter.Processors.BmpRouterState
+  alias ServiceRadar.EventWriter.Processors.Default
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.Flows
@@ -532,6 +534,8 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   defp quiet_batch_failure_text(%PublishDeniedError{}),
     do: "Batch holds records whose republish the NATS broker denied"
 
+  # Private functions
+
   defp quiet_batch_failure_text(%EdgeRecordRefusedError{}),
     do: "Batch holds edge records the processor refused"
 
@@ -575,8 +579,6 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
     messages
   end
-
-  # Private functions
 
   defp ack_failed_message(message) do
     cond do
@@ -719,6 +721,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     :telemetry,
     :logs,
     :events,
+    :axis_mqtt_events,
     :falco,
     :trivy,
     :mtr_results,
@@ -889,6 +892,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       {:logs, &String.starts_with?(&1, "logs.")},
       {:flow_attribution, &String.starts_with?(&1, "events.flow.attribution")},
       {:events, &String.starts_with?(&1, "events.")},
+      {:axis_mqtt_events, &mqtt_events_subject?/1},
       # MUST precede the generic :telemetry rule below -- both match a
       # "telemetry." prefix, and find_value/2 takes the first match.
       {:edge_record_recovery, &(&1 == "telemetry.edge-record-recovery.v1")},
@@ -971,6 +975,9 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   defp mtr_results_subject?(subject),
     do: subject == "mtr.results" or String.starts_with?(subject, "mtr.results.")
 
+  defp mqtt_events_subject?(subject),
+    do: subject == "mqtt.events" or String.starts_with?(subject, "mqtt.events.")
+
   defp get_processor(:otel_metrics), do: ServiceRadar.EventWriter.Processors.OtelMetrics
 
   defp get_processor(:availability_transitions),
@@ -991,6 +998,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     do: ServiceRadar.EventWriter.Processors.ExposureTransitions
 
   defp get_processor(:events), do: Events
+  defp get_processor(:axis_mqtt_events), do: AxisMqttEvents
   defp get_processor(:pdns_ocsf), do: PowerDNS
   defp get_processor(:falco), do: ServiceRadar.EventWriter.Processors.FalcoEvents
   defp get_processor(:trivy), do: ServiceRadar.EventWriter.Processors.TrivyReports
@@ -1028,7 +1036,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   defp get_processor(:sflow_raw), do: Flows
   defp get_processor(:netflow_raw), do: Flows
-  defp get_processor(_), do: ServiceRadar.EventWriter.Processors.Default
+  defp get_processor(_), do: Default
 
   # Map a configured stream name to its batcher atom WITHOUT minting atoms from runtime
   # config. Every real batcher (`:events`, `:metrics`, `:bmp_causal`,

@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRuntimeRouter do
 
   alias ServiceRadarWebNG.Edge.HubReadiness
   alias ServiceRadarWebNGWeb.Auth.PasswordResetDelivery
+  alias ServiceRadarWebNGWeb.Plugs.ControlPlaneAddonUpdatePolicy
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveAuthorities
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveBindings
   alias ServiceRadarWebNGWeb.Plugs.ControlPlaneArchiveCredentials
@@ -33,6 +34,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRuntimeRouter do
   plug ControlPlaneRecordingConfiguration
   plug ControlPlaneArchiveQualifications
   plug ControlPlaneSettingsBackup
+  plug ControlPlaneAddonUpdatePolicy
   plug ControlPlaneStorageEntitlements
 
   plug Plug.Parsers,
