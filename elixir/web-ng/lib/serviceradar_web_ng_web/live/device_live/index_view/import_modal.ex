@@ -390,10 +390,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="font-medium text-sm">Import finished</h4>
           <.ui_badge
+            id="import-outcome-badge"
             size="sm"
-            variant={
-              if import_outcome_label(@import_result) == "Success", do: "success", else: "warning"
-            }
+            variant={outcome_variant(import_outcome_label(@import_result))}
           >
             {import_outcome_label(@import_result)}
           </.ui_badge>
@@ -614,6 +613,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
 
   defp import_outcome_label(%{group_errors: [_ | _]}), do: "Completed with errors"
   defp import_outcome_label(_result), do: "Success"
+
+  defp outcome_variant(label) when label in ["Success", "Dry run passed"], do: "success"
+  defp outcome_variant(_label), do: "warning"
 
   defp preview_partition(value, _default) when is_binary(value) and value != "", do: value
   defp preview_partition(_value, default), do: default || "default"

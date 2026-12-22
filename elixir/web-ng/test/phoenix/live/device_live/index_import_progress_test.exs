@@ -294,5 +294,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexImportProgressTest do
       assert socket.assigns.import_result.skipped_count == 14
       assert socket.assigns.import_result.summary =~ "1 valid device(s), 14 error(s)"
     end
+
+    test "a dry run reports device group errors apart from device errors" do
+      dry_summary = %{
+        dry_run: true,
+        valid: 3,
+        created: 0,
+        updated: 0,
+        failed: 0,
+        errors: [],
+        group_errors: ["Row 2: no such group: Nowhere"]
+      }
+
+      {:noreply, socket} = Index.handle_async(:import_devices, {:ok, {:ok, dry_summary}}, importing_socket())
+
+      assert socket.assigns.import_result.failed == 0
+      assert socket.assigns.import_result.summary =~ "3 valid device(s), 0 error(s), 1 device group error(s)."
+    end
   end
 end

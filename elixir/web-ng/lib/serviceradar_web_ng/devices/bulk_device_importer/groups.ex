@@ -16,6 +16,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter.Groups do
   alias ServiceRadarWebNG.DeviceGroups
   alias ServiceRadarWebNG.RBAC
 
+  require Logger
+
   def paths(row) do
     case row[:device_groups] || row["device_groups"] do
       paths when is_list(paths) -> paths
@@ -95,8 +97,18 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter.Groups do
     {uids, labels} = Enum.unzip(entries)
 
     case DeviceGroups.assign(scope, Enum.uniq(uids), ids, []) do
-      {:ok, _} -> []
-      {:error, _} -> Enum.map(labels, &"#{&1}: device groups could not be assigned")
+      {:ok, _} ->
+        []
+
+      {:error, reason} ->
+        Logger.warning("CSV import could not assign device groups to #{length(uids)} device(s): #{inspect(reason)}")
+
+        message = failure_message(reason)
+        Enum.map(labels, &"#{&1}: #{message}")
     end
   end
+
+  defp failure_message(:permission_revoked), do: "not authorized to assign device groups"
+  defp failure_message(%Ash.Error.Forbidden{}), do: "not authorized to assign device groups"
+  defp failure_message(_reason), do: "device groups could not be assigned"
 end

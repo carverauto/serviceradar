@@ -317,6 +317,51 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
   })
 })
 
+test("devices import prints at most 20 group errors and says how many were not shown", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sr-devices-csv-"))
+  const csvPath = join(dir, "cameras.csv")
+  await writeFile(csvPath, "ip,hostname,device_groups\n192.0.2.40,cam-40,West\n")
+  const rows = Array.from({length: 21}, (_, i) => `Row ${i + 1}: no such group: West`)
+  const cases = [
+    {groupErrors: rows, notShown: 1},
+    {groupErrors: [...rows.slice(0, 20), "... and 7 more error(s)"], notShown: 7},
+  ]
+
+  for (const {groupErrors, notShown} of cases) {
+    await withServer(
+      async (req, res) => {
+        await readJsonBody(req)
+        res.writeHead(200, {"content-type": "application/json"})
+        res.end(
+          JSON.stringify({
+            dry_run: true,
+            valid: 1,
+            invalid: 0,
+            created: 0,
+            updated: 0,
+            failed: 0,
+            errors: [],
+            group_errors: groupErrors,
+            reconcile_enqueued: false,
+          }),
+        )
+      },
+      async (instance) => {
+        const args = ["devices", "import", "--instance", instance, "--token", "test-token", "--file", csvPath]
+        const human = await runCli([...args, "--dry-run"])
+        assert.equal(human.code, 0, human.stderr)
+        assert.match(human.stderr, /Row 20: no such group/)
+        assert.doesNotMatch(human.stderr, /Row 21:/)
+        assert.match(human.stderr, new RegExp(`\\.\\.\\. and ${notShown} more error\\(s\\)`))
+
+        const json = await runCli([...args, "--dry-run", "--json"])
+        assert.equal(json.code, 0, json.stderr)
+        assert.deepEqual(JSON.parse(json.stdout).group_errors, groupErrors)
+      },
+    )
+  }
+})
+
 test("devices import aggregates matching_credential_rules across batches and prints human summary", async () => {
   const devices = Array.from({length: 501}, (_, i) => ({
     ip: `192.0.2.${(i % 250) + 1}`,

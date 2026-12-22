@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNG.DeviceGroupsTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadarWebNG.DeviceGroups
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter.Groups
 
   @moduletag :db_free
 
@@ -107,6 +108,23 @@ defmodule ServiceRadarWebNG.DeviceGroupsTest do
                {~s("A / B"), "s"},
                {"North", "n"}
              ]
+    end
+  end
+
+  describe "CSV import group assignment" do
+    test "a refused assignment is reported as unauthorized and its reason is logged" do
+      index = %{DeviceGroups.path_key("Region West") => "group-1"}
+      pairs = [{%{device_groups: ["Region West"]}, %{uid: "device-1"}}]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Groups.process(nil, pairs, index, fn _row -> "Row 2" end) ==
+                   ["Row 2: not authorized to assign device groups"]
+        end)
+
+      assert log =~ "1 device(s)"
+      assert log =~ ":permission_revoked"
+      refute log =~ "device-1"
     end
   end
 

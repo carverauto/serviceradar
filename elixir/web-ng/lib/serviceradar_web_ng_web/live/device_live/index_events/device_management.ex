@@ -351,8 +351,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       if dry_run? do
         valid = Map.get(meta, :valid, 0)
 
-        "Dry run complete: #{valid} valid device(s), #{failed + skipped_count} error(s). " <>
-          "No inventory rows were changed."
+        "Dry run complete: #{valid} valid device(s), #{failed + skipped_count} error(s)" <>
+          group_error_count(meta) <> ". No inventory rows were changed."
       else
         success_summary(created, updated)
       end
@@ -385,6 +385,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       skipped: socket.assigns[:import_skipped] || [],
       skipped_count: skipped_count
     })
+  end
+
+  defp group_error_count(meta) do
+    case length(Map.get(meta, :group_errors, [])) do
+      0 -> ""
+      count -> ", #{count} device group error(s)"
+    end
   end
 
   defp success_summary(0, 0), do: nil

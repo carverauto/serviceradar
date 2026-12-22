@@ -528,15 +528,22 @@ function printHumanSummary(summary: {
       `  Create a rule for unmatched devices at /settings/networks/credentials/new with target query: ${summary.suggested_target_query}`,
     )
   }
-  for (const err of summary.group_errors.slice(0, 20)) {
-    console.error(`  Device groups: ${err}`)
+  printBoundedErrors(summary.group_errors, "  Device groups: ")
+  printBoundedErrors(summary.errors, "  - ")
+}
+
+const PRINTED_ERROR_LIMIT = 20
+const SERVER_OVERFLOW = /\.\.\. and (\d+) more error\(s\)$/
+
+function printBoundedErrors(errors: string[], prefix: string): void {
+  for (const err of errors.slice(0, PRINTED_ERROR_LIMIT)) {
+    console.error(`${prefix}${err}`)
   }
-  if (summary.errors.length > 0) {
-    for (const err of summary.errors.slice(0, 20)) {
-      console.error(`  - ${err}`)
-    }
-    if (summary.errors.length > 20) {
-      console.error(`  ... and ${summary.errors.length - 20} more error(s)`)
-    }
+  const notShown = errors.slice(PRINTED_ERROR_LIMIT).reduce((count, err) => {
+    const overflow = SERVER_OVERFLOW.exec(err)
+    return count + (overflow ? Number(overflow[1]) : 1)
+  }, 0)
+  if (notShown > 0) {
+    console.error(`  ... and ${notShown} more error(s)`)
   }
 }
