@@ -8,8 +8,8 @@ defmodule ServiceRadar.Validations.TargetQuery do
     * `:attribute` -- the attribute holding the queries (required).
     * `:default_target` -- the entity a query that names none targets
       (default `:devices`).
-    * `:entity` -- the only entity a query may target. Without it any entity
-      the parser accepts is allowed.
+    * `:entity` -- restricts the default validator to one entity. Plugin input
+      definitions and custom validators can impose their own restrictions.
     * `:validator` -- a module whose `validate/1` checks a query in place of
       `ServiceRadar.SRQLTargetQuery.validate/2`, for a feature with narrower rules.
     * `:required?` -- whether a blank query is an error (default `false`, where
