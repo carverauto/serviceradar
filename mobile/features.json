@@ -11,12 +11,16 @@
         "offline.json"
       ],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/InstallationsTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/InstallationsTest.kt"
+        ]
       }
     },
     {
@@ -29,12 +33,16 @@
         "sign_in_unanswered.json"
       ],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/SessionTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/SessionTest.kt"
+        ]
       }
     },
     {
@@ -46,12 +54,16 @@
         "refresh_unanswered.json"
       ],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/SessionTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/SessionTest.kt"
+        ]
       }
     },
     {
@@ -60,12 +72,16 @@
       "requirement": "mobile-observability: The app browses the dashboard folder tree",
       "scenarios": [],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/DashboardTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/DashboardTest.kt"
+        ]
       }
     },
     {
@@ -76,12 +92,16 @@
         "folder_second_page.json"
       ],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt"
+        ]
       }
     },
     {
@@ -90,12 +110,16 @@
       "requirement": "mobile-observability: The app browses the dashboard folder tree",
       "scenarios": [],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt"
+        ]
       }
     },
     {
@@ -104,12 +128,16 @@
       "requirement": "mobile-observability: The app browses the dashboard folder tree",
       "scenarios": [],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt"
+        ]
       }
     },
     {
@@ -118,12 +146,18 @@
       "requirement": "mobile-observability: Authored dashboards render natively",
       "scenarios": [],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift",
+          "ios/app/Tests/UI/DashboardTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt",
+          "android/app/tests/ui/DashboardTest.kt"
+        ]
       }
     },
     {
@@ -134,12 +168,16 @@
         "panel_error.json"
       ],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/DashboardTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/DashboardTest.kt"
+        ]
       }
     },
     {
@@ -150,12 +188,16 @@
         "variable_change.json"
       ],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/DashboardTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/DashboardTest.kt"
+        ]
       }
     },
     {
@@ -164,12 +206,16 @@
       "requirement": "mobile-observability: Package dashboards stay reachable",
       "scenarios": [],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt"
+        ]
       }
     },
     {

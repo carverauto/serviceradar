@@ -13,5 +13,5 @@ public enum Feature: String, CaseIterable, Sendable {
     case packageDashboardLink = "dashboards.package_link"
 
     /// Unfinished features. A store build does not offer them.
-    public static let unreleased = Set(allCases)
+    public static let unreleased: Set<Feature> = []
 }

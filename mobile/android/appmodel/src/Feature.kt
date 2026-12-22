@@ -17,6 +17,6 @@ enum class Feature(val id: String) {
 
     companion object {
         /** Unfinished features. A store build does not offer them. */
-        val unreleased: Set<Feature> = entries.toSet()
+        val unreleased: Set<Feature> = emptySet()
     }
 }
