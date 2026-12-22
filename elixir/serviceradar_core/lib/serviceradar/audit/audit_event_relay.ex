@@ -78,6 +78,8 @@ defmodule ServiceRadar.Audit.AuditEventRelay do
   when audit change events are enabled.
   """
   def record_retention_purge(source_table, purged_count, cutoff_timestamp, actor_id \\ "retention")
+
+  def record_retention_purge(source_table, purged_count, cutoff_timestamp, actor_id)
       when is_binary(source_table) and is_integer(purged_count) and purged_count > 0 do
     if Process.whereis(Repo) do
       payload = build_retention_purge_payload(source_table, purged_count, cutoff_timestamp, actor_id)
@@ -418,6 +420,7 @@ defmodule ServiceRadar.Audit.AuditEventRelay do
 
   defp validate_max_age_seconds!(_seconds, raw) do
     raise ArgumentError,
-          "SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_MAX_AGE must be between #{@duplicate_window_seconds}s and #{@max_age_ceiling}s, got #{inspect(raw)}"
+          "SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_MAX_AGE must be between " <>
+            "#{@duplicate_window_seconds}s and #{@max_age_ceiling}s, got #{inspect(raw)}"
   end
 end
