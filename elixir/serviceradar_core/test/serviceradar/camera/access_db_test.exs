@@ -252,9 +252,11 @@ defmodule ServiceRadar.Camera.AccessDbTest do
     owner = self()
     handler = "camera-access-plans-#{System.unique_integer([:positive])}"
 
+    event = Repo.config() |> Keyword.fetch!(:telemetry_prefix) |> Kernel.++([:query])
+
     :telemetry.attach(
       handler,
-      [:serviceradar, :repo, :query],
+      event,
       fn _event, _measurements, metadata, _config ->
         if metadata.query =~ ~s("camera_sources"),
           do: send(owner, {handler, metadata.query, metadata.params})
