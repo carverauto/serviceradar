@@ -5,15 +5,13 @@ import java.time.Clock
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-
-/** The [result] always belongs to the inputs in use. A [failure] is about the last request. */
-data class PanelState(val result: PanelResult? = null, val loading: Boolean = false, val failure: ApiException? = null)
 
 /** [panels] has one entry for each panel, by its id. */
 data class OpenDashboardState(val inputs: PanelInputs, val panels: Map<String, PanelState>)
@@ -22,12 +20,14 @@ data class OpenDashboardState(val inputs: PanelInputs, val panels: Map<String, P
  * A dashboard on the screen: its variables, its time range and the data of its panels.
  *
  * It loads nothing until [reload] or [keepFresh]. Call it only from the thread that [scope] runs on.
+ * It calls [onPanelGone] when the server no longer has a panel, because somebody changed the dashboard.
  */
 class OpenDashboard(
     val dashboard: Dashboard,
     private val api: DashboardsApi,
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.systemUTC(),
+    private val onPanelGone: () -> Unit = {},
 ) {
     private val current =
         MutableStateFlow(
@@ -67,6 +67,18 @@ class OpenDashboard(
         }
     }
 
+    /**
+     * Frees the rows of all maps, which can take much memory. For use when the dashboard leaves the
+     * screen; [keepFresh] loads them again.
+     */
+    fun dropMaps() {
+        for (panel in dashboard.panels.filter { it.isMap }) {
+            requests.remove(panel.id)?.cancel()
+            due -= panel.id
+            update(panel.id, PanelState())
+        }
+    }
+
     private fun isDue(panel: Panel): Boolean {
         val due = due[panel.id] ?: return true
         return panel.refreshSeconds != null && clock.instant() >= due
@@ -85,19 +97,51 @@ class OpenDashboard(
         update(panelId, panel.copy(loading = true, failure = null))
         requests[panelId] =
             scope.launch {
-                val answer = attempt { api.panel(dashboard.id, panelId, inputs) }
+                val answer = attempt { api.panel(dashboard, panelId, inputs) }
                 // The answer can arrive although the request was cancelled.
                 ensureActive()
-                val pause = (answer.exceptionOrNull() as? ApiException.ServerUnavailable)?.retryAfterSeconds
-                if (pause != null) due[panelId] = maxOf(due.getValue(panelId), clock.instant().plusSeconds(pause))
-                update(
-                    panelId,
-                    answer.fold(
-                        onSuccess = { PanelState(it) },
-                        onFailure = { PanelState(panel.result, failure = it as ApiException) },
-                    ),
+                answer.fold(
+                    onSuccess = { loadLayers(panelId, it, panel.layers, inputs) },
+                    onFailure = { update(panelId, panel.copy(failure = it as ApiException)) },
                 )
+                finished(panelId)
             }
+    }
+
+    /** Asks for all layers of a map at once. A layer keeps the rows it has until its answer is here. */
+    private suspend fun loadLayers(
+        panelId: String,
+        result: PanelResult,
+        before: Map<String, LayerState>,
+        inputs: PanelInputs,
+    ) {
+        val drawable = (result.data as? MapData)?.drawable.orEmpty()
+        val layers = drawable.associate { it.id to (before[it.id]?.copy(failure = null) ?: LayerState(it)) }
+        update(panelId, PanelState(result, loading = layers.isNotEmpty(), layers = layers))
+        coroutineScope {
+            for (definition in drawable) {
+                launch {
+                    val id = definition.id
+                    val layer = layers.getValue(id)
+                    val answer = attempt { api.layer(dashboard, panelId, id, inputs) }
+                    ensureActive()
+                    val next =
+                        answer.fold(
+                            onSuccess = { layer.after(definition, it, result.generatedAt) },
+                            onFailure = { layer.copy(failure = it as ApiException) },
+                        )
+                    val panel = current.value.panels.getValue(panelId)
+                    update(panelId, panel.copy(layers = panel.layers + (id to next)))
+                }
+            }
+        }
+    }
+
+    private fun finished(panelId: String) {
+        val panel = current.value.panels.getValue(panelId).copy(loading = false)
+        update(panelId, panel)
+        panel.pause?.let { due[panelId] = maxOf(due.getValue(panelId), clock.instant().plusSeconds(it)) }
+        if (panel.isGone) onPanelGone()
     }
 
     /** Data for the inputs before would be misleading, so it goes at once. */

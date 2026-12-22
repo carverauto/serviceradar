@@ -36,6 +36,7 @@ swift_test(
         "-warnings-as-errors",
     ],
     data = [
+        "//design:tokens.json",
         "//map:shared_cases",
         "@arrow_files",
     ],

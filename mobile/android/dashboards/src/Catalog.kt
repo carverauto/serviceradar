@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.dashboards
 
 import com.serviceradar.mobile.core.ApiException
+import com.serviceradar.mobile.core.boolean
 import com.serviceradar.mobile.core.int
 import com.serviceradar.mobile.core.string
 import kotlinx.serialization.json.JsonObject
@@ -23,7 +24,7 @@ data class Folder(val id: String, val title: String, val path: List<FolderLink>)
 enum class DashboardType {
     AUTHORED,
 
-    /** Runs only in the browser. */
+    /** Runs in the browser. The app shows one that also has a mobile view. */
     PACKAGE,
 }
 
@@ -40,7 +41,12 @@ class DashboardEntry private constructor(
     val path: List<FolderLink>,
     /** Null when this app cannot open the address safely. */
     val webPath: WebPath?,
+    private val isNative: Boolean,
 ) {
+    /** Whether this app can show it. If not, the browser can. */
+    val opensInApp: Boolean
+        get() = type == DashboardType.AUTHORED || isNative
+
     internal fun withFavorite(isFavorite: Boolean) = DashboardEntry(
         type,
         id,
@@ -51,6 +57,7 @@ class DashboardEntry private constructor(
         folderId,
         path,
         webPath,
+        isNative,
     )
 
     internal companion object {
@@ -64,6 +71,7 @@ class DashboardEntry private constructor(
             folderId = entry.string("folder_id"),
             path = entry.objects("path", FolderLink::decode),
             webPath = WebPath.parse(entry.text("web_path")),
+            isNative = entry.boolean("native") == true,
         )
     }
 }

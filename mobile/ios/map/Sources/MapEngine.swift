@@ -58,15 +58,16 @@ final class MapEngine: NSObject {
             view.styleJSON = drawing.style
         }
         guard style != nil else { return }
-        for layer in drawing.layers where sent[layer.source.layer.id] !== layer {
-            sent[layer.source.layer.id] = layer
-            Task { await fill(layer) }
-        }
+        let changed = drawing.layers.filter { sent[$0.source.layer.id] !== $0 }
+        for layer in changed { sent[layer.source.layer.id] = layer }
+        // One after the other: a parsed layer of 20,000 rows takes many times the memory of its text.
+        Task { for layer in changed { await fill(layer) } }
     }
 
     /// Parses the rows away from the main thread, and drops them when newer ones have arrived meanwhile.
     private func fill(_ layer: DrawnLayer) async {
         let id = layer.source.layer.id
+        guard sent[id] === layer else { return }
         let parsed = await Task.detached { ParsedShape(layer.features.geoJSON) }.value
         guard sent[id] === layer, let source = style?.source(withIdentifier: id) as? MLNShapeSource else { return }
         source.shape = parsed.shape
@@ -94,22 +95,22 @@ final class MapEngine: NSObject {
     /// Tries exactly the tapped spot first, then the area of a finger; in both, the uppermost layer wins.
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
         let spot = recognizer.location(in: view)
+        let targets = drawing?.tapTargets ?? []
         for radius in [1.0, 22.0] {
             let area = CGRect(x: spot.x - radius, y: spot.y - radius, width: 2 * radius, height: 2 * radius)
-            for layer in (drawing?.layers ?? []).reversed() where hit(layer.source, area) { return }
+            for target in targets where hit(target, area) { return }
         }
     }
 
-    private func hit(_ source: MapLayerRows, _ area: CGRect) -> Bool {
-        let layer = source.layer
-        if let id = layer.clusterLayerID,
-            let cluster = view.visibleFeatures(in: area, styleLayerIdentifiers: [id]).first as? MLNPointFeatureCluster
-        {
-            zoom(into: cluster, of: layer.id)
+    private func hit(_ target: TapTarget, _ area: CGRect) -> Bool {
+        let source = target.source
+        let feature = view.visibleFeatures(in: area, styleLayerIdentifiers: [target.styleLayerID]).first
+        if target.isCluster {
+            guard let cluster = feature as? MLNPointFeatureCluster else { return false }
+            zoom(into: cluster, of: source.layer.id)
             return true
         }
-        guard let feature = view.visibleFeatures(in: area, styleLayerIdentifiers: [layer.id]).first,
-            let row = feature.attribute(forKey: MapFeatures.row) as? NSNumber
+        guard let feature, let row = feature.attribute(forKey: MapFeatures.row) as? NSNumber
         else { return false }
         // For a moment after new rows arrived, the map still shows the ones before them.
         if row.intValue < source.rows.count { onTap(source, row.intValue) }

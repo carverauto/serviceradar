@@ -1,6 +1,5 @@
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 
-# Not part of the shipped app until the dashboard screen has a map panel.
 # An app with this map must ask for ACCESS_NETWORK_STATE in its own manifest. MapLibre crashes
 # without it, and Bazel does not take permissions over from libraries.
 kt_android_library(

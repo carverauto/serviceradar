@@ -3,12 +3,14 @@ package com.serviceradar.mobile.appmodel.screens
 import com.serviceradar.mobile.appmodel.Availability
 import com.serviceradar.mobile.appmodel.Feature
 import com.serviceradar.mobile.core.ApiException
+import com.serviceradar.mobile.dashboards.Dashboard
 import com.serviceradar.mobile.dashboards.DashboardType
 import com.serviceradar.mobile.dashboards.DashboardsApi
 import com.serviceradar.mobile.dashboards.FolderPage
 import com.serviceradar.mobile.dashboards.OpenDashboard
 import com.serviceradar.mobile.dashboards.PagedList
 import com.serviceradar.mobile.dashboards.SearchPage
+import com.serviceradar.mobile.dashboards.WebPath
 import java.time.Clock
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -18,8 +20,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -30,6 +33,9 @@ sealed class Screen(val feature: Feature) {
 
     /** Runs while the user sees the screen, and is cancelled when they do not. */
     open suspend fun whileShown() = Unit
+
+    /** The user went to another screen, and this one gives back what takes much memory. */
+    open fun left() = Unit
 
     /** The user changed a favorite, here or on another screen. */
     internal open fun favoriteChanged(type: DashboardType, id: String, isFavorite: Boolean) = Unit
@@ -114,8 +120,13 @@ class SearchScreen internal constructor(private val api: DashboardsApi, private 
     }
 }
 
-/** An authored dashboard as it is shown in [folderId]. */
+/**
+ * An authored dashboard as it is shown in [folderId], or a package that has a mobile view.
+ *
+ * It calls [onMissing] when the server has no such dashboard for the app.
+ */
 class DashboardScreen internal constructor(
+    val type: DashboardType,
     val id: String,
     title: String,
     val folderId: String?,
@@ -123,41 +134,66 @@ class DashboardScreen internal constructor(
     private val api: DashboardsApi,
     private val scope: CoroutineScope,
     private val clock: Clock,
+    private val onMissing: () -> Unit,
 ) : Screen(feature) {
-    /** [isFavorite] is null until it is known. [open] stays null until the definition is here. */
+    /**
+     * [isFavorite] is null until it is known. [open] stays null until the definition is here, and is
+     * another one when somebody changed the dashboard. [fullDashboard] is where the browser shows all of a
+     * package, also one that the app cannot show; null for a dashboard that the app shows completely.
+     */
     data class State(
         val title: String,
+        val fullDashboard: WebPath?,
         val isFavorite: Boolean? = null,
         val open: OpenDashboard? = null,
         val isLoading: Boolean = false,
         val failure: ApiException? = null,
     )
 
-    private val current = MutableStateFlow(State(title))
+    private val current = MutableStateFlow(State(title, fullDashboard(WebPath.parse("/dashboards/$id"))))
     val state: StateFlow<State> = current.asStateFlow()
 
     override suspend fun whileShown() {
         load()
-        current.mapNotNull { it.open }.first().keepFresh()
+        current.map { it.open }.distinctUntilChanged().collectLatest { it?.keepFresh() }
     }
 
     /** Asks for the definition, unless it is here or on its way. */
     fun load() {
-        if (current.value.isLoading || current.value.open != null) return
+        if (current.value.open == null) ask()
+    }
+
+    private fun ask() {
+        if (current.value.isLoading) return
         current.update { it.copy(isLoading = true, failure = null) }
         scope.launch {
             try {
-                val dashboard = api.dashboard(id, folderId)
-                val open = OpenDashboard(dashboard, api, scope, clock)
-                current.value = State(dashboard.title, dashboard.isFavorite, open)
+                show(api.dashboard(id, folderId, type))
             } catch (e: ApiException) {
-                current.update { it.copy(isLoading = false, failure = e) }
+                val isMissing = e is ApiException.NotFound
+                // What is on the screen stays when the server cannot be asked about it.
+                val open = current.value.open.takeUnless { isMissing }
+                current.update { it.copy(open = open, isLoading = false, failure = e.takeIf { open == null }) }
+                if (isMissing) onMissing()
             }
         }
     }
 
+    private fun show(dashboard: Dashboard) {
+        // Loading the panels of the same definition again would not bring a missing one back.
+        val open = current.value.open?.takeIf { it.dashboard.hasSameContentAs(dashboard) }
+            ?: OpenDashboard(dashboard, api, scope, clock, onPanelGone = ::ask)
+        current.value = State(dashboard.title, fullDashboard(dashboard.webPath), dashboard.isFavorite, open)
+    }
+
+    private fun fullDashboard(page: WebPath?) = page.takeIf { type == DashboardType.PACKAGE }
+
+    override fun left() {
+        current.value.open?.dropMaps()
+    }
+
     override fun favoriteChanged(type: DashboardType, id: String, isFavorite: Boolean) {
-        if (type == DashboardType.AUTHORED && id == this.id) current.update { it.copy(isFavorite = isFavorite) }
+        if (type == this.type && id == this.id) current.update { it.copy(isFavorite = isFavorite) }
     }
 
     override fun close() = scope.cancel()

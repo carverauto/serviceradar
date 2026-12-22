@@ -62,6 +62,58 @@ import Testing
         #expect(screens.path(of: .dashboards).isEmpty && screens.first(of: .dashboards) == .folder(root))
     }
 
+    @Test func aPackageWithAMobileViewIsADashboardOfItsOwnType() async throws {
+        let screens = try await signIn()
+        screens.open(try entry("d-4", on: try await root(screens)), in: .dashboards)
+        guard case .dashboard(let package)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        try await see(package)
+        #expect(asked.last == "/package/d-4" && package.fullDashboard == "/dashboard/d-4")
+        screens.setFavorite(true, .package, id: "d-4")
+        try await device.wait { package.isFavorite == true }
+
+        // A row of a map can lead to an authored dashboard with any ID.
+        screens.openDashboard(.authored, id: "d-4", title: "SITE01", in: .dashboards)
+        guard case .dashboard(let authored)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        #expect(authored !== package && authored.title == "SITE01" && authored.fullDashboard == nil)
+        try await see(authored)
+        #expect(asked.contains("/authored/d-4"))
+
+        // Or to a package that only the browser can show.
+        screens.openDashboard(.package, id: "d-3", title: "SITE02", in: .dashboards)
+        guard case .dashboard(let unknown)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        try await see(unknown)
+        #expect(unknown.failure == .notFound && unknown.fullDashboard == "/dashboards/d-3")
+    }
+
+    @Test func aDashboardThatWasChangedIsLoadedAgain() async throws {
+        let screens = try await signIn()
+        device.network.dashboards.panels = ["p-1"]
+        screens.open(try entry("d-1", on: try await root(screens)), in: .dashboards)
+        guard case .dashboard(let screen)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        try await see(screen)
+        let before = try #require(screen.open)
+
+        // The definition is the same, so asking for it once is enough.
+        var requests = asked.count
+        await before.reload()
+        try await device.wait { asked.count == requests + 2 }
+        try await device.letLateAnswersArrive()
+        #expect(screen.open === before && before.states["p-1"]?.failure == .notFound)
+        #expect(asked.count == requests + 2)
+
+        device.network.dashboards.panels = ["p-2"]
+        await before.reload()
+        try await device.wait { screen.open !== before }
+        #expect(screen.open?.dashboard.panels.map(\.id) == ["p-2"] && screen.open?.states.isEmpty == true)
+
+        // The dashboard itself is gone.
+        requests = asked.count
+        device.network.dashboards.refusal = 404
+        await screen.open?.reload()
+        try await device.wait { screen.failure != nil }
+        #expect(screen.open == nil && screen.failure == .notFound)
+    }
+
     @Test func aFavoriteChangesEverywhereOnceTheServerHasIt() async throws {
         let screens = try await signIn()
         guard case .favorites(nil, let home)? = screens.first(of: .home) else { return #expect(Bool(false)) }
@@ -119,10 +171,23 @@ import Testing
         try await refresh()
         #expect(screens.first(of: .home) == first)
 
-        device.network.homeDashboard = #"{"id":"m","path":"/dashboards/map","title":"Site map","type":"package"}"#
+        device.network.homeDashboard = #"{"id":"d-4","path":"/dashboards/d-4","title":"Site map","type":"package"}"#
         try await refresh()
+        guard case .home(let map)? = screens.first(of: .home) else { return #expect(Bool(false)) }
+        #expect(map.title == "Site map" && map.type == .package)
+        try await see(map)
+        #expect(screens.first(of: .home) == .home(map) && map.open != nil)
+        // A row of the map leads to the map itself.
+        screens.openDashboard(.package, id: "d-4", title: "SITE01", in: .home)
+        #expect(screens.path(of: .home).isEmpty)
+
+        // Only the browser can show this one, which the app learns when it asks.
+        device.network.homeDashboard = #"{"id":"d-3","path":"/dashboards/d-3","title":"Old map","type":"package"}"#
+        try await refresh()
+        guard case .home(let old)? = screens.first(of: .home) else { return #expect(Bool(false)) }
+        try await see(old)
         guard case .favorites(let link?, _)? = screens.first(of: .home) else { return #expect(Bool(false)) }
-        #expect(link.title == "Site map" && link.webPath == "/dashboards/map")
+        #expect(link.title == "Old map" && link.webPath == "/dashboards/d-3")
 
         device.network.features = ["dashboards: permission_required"]
         try await refresh()

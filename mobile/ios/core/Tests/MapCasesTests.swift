@@ -29,7 +29,7 @@ struct MapCasesTests {
     @Test func numbersOutsideTheContractAreLimited() throws {
         for item in try Self.cases.get().limited {
             let styles = try [item.drawnAs, item.layer].map {
-                let json = try MapStyle.json(layers: [$0], palette: .light, assets: "file:///map")
+                let json = try MapStyle.json(layers: [$0], palette: .light, tiles: nil, assets: "file:///map")
                 return try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
             }
             #expect(differences(styles[0], styles[1]) == [], "\(item.name)")
@@ -62,9 +62,18 @@ struct MapCasesTests {
 
     @Test func theStyleIsTheSharedOne() throws {
         let item = try read(StyleCase.self, "style.json")
-        let json = try MapStyle.json(layers: item.layers, palette: palette(item.theme), assets: item.assets)
+        let json = try MapStyle.json(layers: item.layers, palette: palette(item.theme), tiles: nil, assets: item.assets)
         let style = try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
         #expect(differences(item.style, style) == [])
+    }
+
+    @Test func tilesAreBetweenTheOutlineAndTheLayers() throws {
+        let item = try read(TilesCase.self, "tiles.json")
+        let json = try MapStyle.json(layers: item.layers, palette: .light, tiles: item.tiles, assets: "file:///map")
+        let style = try JSONDecoder().decode(DrawnStyle.self, from: Data(json.utf8))
+        #expect(style.sources["map:tiles"] == item.source)
+        #expect(style.layers.map { $0["id"] } == item.order.map(JSONValue.string))
+        #expect(style.layers.map(JSONValue.object).contains(item.styleLayer))
     }
 }
 
@@ -124,6 +133,24 @@ private struct StyleCase: Decodable {
     let theme: String
     let assets: String
     let style: JSONValue
+}
+
+private struct TilesCase: Decodable {
+    let tiles: String
+    let layers: [MapLayer]
+    let source: JSONValue
+    let styleLayer: JSONValue
+    let order: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case tiles, layers, source, order
+        case styleLayer = "style_layer"
+    }
+}
+
+private struct DrawnStyle: Decodable {
+    let sources: [String: JSONValue]
+    let layers: [[String: JSONValue]]
 }
 
 private struct FeatureCollection: Decodable {

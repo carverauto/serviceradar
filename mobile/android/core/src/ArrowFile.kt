@@ -4,7 +4,6 @@ package com.serviceradar.mobile.core
 // uncompressed, with Boolean, Int64, Float64 and UTF-8 columns. The slots and numbers below are
 // from File.fbs, Message.fbs and Schema.fbs of https://github.com/apache/arrow/tree/main/format.
 
-private const val MAX_BYTES = 32 * 1024 * 1024
 private const val MAX_COLUMNS = 64
 private const val MAX_ROWS = 20_000
 
@@ -29,7 +28,7 @@ private val TYPES =
     )
 
 internal fun decodeArrowFile(bytes: ByteArray): ArrowTable {
-    if (bytes.size > MAX_BYTES) unsupported("${bytes.size} bytes, the limit is $MAX_BYTES")
+    if (bytes.size > ArrowTable.MAX_BYTES) unsupported("${bytes.size} bytes, the limit is ${ArrowTable.MAX_BYTES}")
     val file = ByteRange(bytes)
     val end = file.size - MAGIC.length.toLong()
     if (end < 0 || file.text(0, 6) != MAGIC || file.text(end, 6) != MAGIC) throw ArrowException("not an Arrow file")

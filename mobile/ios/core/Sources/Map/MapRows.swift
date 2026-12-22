@@ -1,4 +1,4 @@
-/// The rows of one map layer. The Arrow reader's result needs only these two members.
+/// The rows of one map layer.
 public protocol MapRows: Sendable {
     var count: Int { get }
 
@@ -17,7 +17,7 @@ extension MapRows {
     }
 
     /// The value as an author writes it in a colour map: `up`, `true`, `12`, `0.00015`. Nil when it is not finite.
-    func text(_ field: String, _ row: Int) -> String? {
+    public func text(_ field: String, _ row: Int) -> String? {
         switch value(field, row) {
         case .string(let value): value
         case .bool(let value): String(value)

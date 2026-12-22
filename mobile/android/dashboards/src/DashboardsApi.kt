@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.dashboards
 
 import com.serviceradar.mobile.core.ApiException
+import com.serviceradar.mobile.core.ArrowTable
 import com.serviceradar.mobile.core.ServerPath
 import com.serviceradar.mobile.core.Session
 import kotlinx.coroutines.CoroutineDispatcher
@@ -57,19 +58,30 @@ class DashboardsApi(
         return post("/favorite", request) { body -> decodeDocument(body) { it.flag("favorite") } }
     }
 
-    /** Returns an authored dashboard as it is shown in [folderId]. */
-    suspend fun dashboard(id: String, folderId: String?): Dashboard =
-        get("/authored/${segment(id)}", folderQuery(folderId), Dashboard::decode)
+    /** Returns an authored dashboard as it is shown in [folderId], or a package that opens in the app. */
+    suspend fun dashboard(id: String, folderId: String?, type: DashboardType = DashboardType.AUTHORED): Dashboard =
+        get(place(type, id), folderQuery(folderId)) { Dashboard.decode(it, type) }
 
-    suspend fun panel(dashboardId: String, panelId: String, inputs: PanelInputs): PanelResult {
-        val request =
-            buildJsonObject {
-                put("folder", inputs.folderId)
-                putJsonObject("variables") { inputs.variables.forEach { (name, value) -> put(name, value) } }
-                put("time", inputs.time?.code)
-            }
-        val path = "/authored/${segment(dashboardId)}/panels/${segment(panelId)}/data"
-        return post(path, request, PanelResult::decode)
+    suspend fun panel(dashboard: Dashboard, panelId: String, inputs: PanelInputs): PanelResult =
+        post("${place(dashboard, panelId)}/data", json(inputs), PanelResult::decode)
+
+    /** Returns the rows of one layer of a map panel. */
+    suspend fun layer(dashboard: Dashboard, panelId: String, layerId: String, inputs: PanelInputs): LayerResult {
+        val path = path("${place(dashboard, panelId)}/layers/${segment(layerId)}/data")
+        return read(LayerResult::decode) {
+            session.postForFile(path, json(inputs), LayerResult.MEDIA_TYPE, ArrowTable.MAX_BYTES)
+        }
+    }
+
+    private fun place(type: DashboardType, id: String) = "/${type.name.lowercase()}/${segment(id)}"
+
+    private fun place(dashboard: Dashboard, panelId: String) =
+        "${place(dashboard.type, dashboard.id)}/panels/${segment(panelId)}"
+
+    private fun json(inputs: PanelInputs) = buildJsonObject {
+        put("folder", inputs.folderId)
+        putJsonObject("variables") { inputs.variables.forEach { (name, value) -> put(name, value) } }
+        put("time", inputs.time?.code)
     }
 
     private suspend fun <T> get(rest: String, query: Map<String, String>, decode: (ByteArray) -> T): T =
@@ -78,15 +90,15 @@ class DashboardsApi(
     private suspend fun <T> post(rest: String, body: JsonObject, decode: (ByteArray) -> T): T =
         read(decode) { session.post(path(rest), body) }
 
-    private suspend fun <T> read(decode: (ByteArray) -> T, request: suspend () -> ByteArray): T {
-        val body =
+    private suspend fun <A, T> read(decode: (A) -> T, request: suspend () -> A): T {
+        val answer =
             try {
                 request()
             } catch (e: ApiException.SessionEnded) {
                 onSessionEnded()
                 throw e
             }
-        return withContext(decoding) { decode(body) }
+        return withContext(decoding) { decode(answer) }
     }
 
     private fun folderQuery(folderId: String?) = if (folderId == null) emptyMap() else mapOf("folder" to folderId)

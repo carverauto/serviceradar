@@ -32,7 +32,7 @@ kt_jvm_library(
         name = name,
         size = "small",
         srcs = ["tests/%s.kt" % name],
-        data = glob(["tests/documents/*.json"]),
+        data = glob(["tests/documents/*.json"]) + ["//map:shared_cases"],
         test_class = "com.serviceradar.mobile.dashboards." + name,
         deps = [
             ":dashboards",

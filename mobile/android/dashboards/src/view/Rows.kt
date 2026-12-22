@@ -24,10 +24,10 @@ data class RowView(
 /** A longer list shows this many rows until the user asks for all. */
 const val FIRST_ROWS = 10
 
-private const val NO_VALUE = "-"
+internal const val NO_VALUE = "-"
 
 /** A phone has no room for more columns next to the first. The others are in the fields. */
-private const val DETAIL_COLUMNS = 2
+internal const val DETAIL_COLUMNS = 2
 
 internal fun rows(data: PanelData.StatusList): List<RowView> =
     data.items.map { RowView(it.label, it.detail, it.statusText, it.status) }

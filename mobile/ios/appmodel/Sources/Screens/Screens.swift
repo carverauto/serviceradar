@@ -22,10 +22,8 @@ public final class Screens {
     init(api: DashboardsAPI, home: Home) {
         self.api = api
         self.home = home
-        paths = [
-            .home: [Self.first(home, api)],
-            .dashboards: [.folder(FolderScreen(id: nil, title: "", api: api))],
-        ]
+        paths = [.dashboards: [.folder(FolderScreen(id: nil, title: "", api: api))]]
+        paths[.home] = [first(home)]
     }
 
     /// Nil for a tab that is not built yet.
@@ -39,15 +37,24 @@ public final class Screens {
         if let first = first(of: tab) { paths[tab] = [first] + path }
     }
 
-    /// Opens an authored dashboard. One that runs only in the browser has no screen.
+    /// Opens a dashboard. One that runs only in the browser has no screen.
     public func open(_ entry: DashboardEntry, in tab: AppTab) {
-        guard entry.type == .authored else { return }
-        // A second tap.
-        if case .dashboard(let shown)? = paths[tab]?.last, shown.id == entry.id, shown.folderID == entry.folderID {
-            return
+        guard entry.opensInApp else { return }
+        open(DashboardScreen(entry.type, id: entry.id, title: entry.title, folderID: entry.folderID, api: api), tab)
+    }
+
+    /// Opens the dashboard that a row of a map leads to. `title` is what to show until it is here.
+    public func openDashboard(_ type: DashboardType, id: String, title: String, in tab: AppTab) {
+        open(DashboardScreen(type, id: id, title: title, folderID: nil, api: api), tab)
+    }
+
+    private func open(_ next: DashboardScreen, _ tab: AppTab) {
+        switch paths[tab]?.last {
+        // A second tap, or a row of a map that leads to its own dashboard.
+        case .dashboard(let shown)?, .home(let shown)?: if shown.shows(the: next) { return }
+        default: break
         }
-        paths[tab]?.append(
-            .dashboard(DashboardScreen(id: entry.id, title: entry.title, folderID: entry.folderID, api: api)))
+        paths[tab]?.append(.dashboard(next))
     }
 
     /// Goes to a folder, back to it when the user came from there. A nil ID is the root.
@@ -89,14 +96,26 @@ public final class Screens {
     func show(_ next: Home) {
         guard next != home else { return }
         home = next
-        paths[.home] = [Self.first(next, api)]
+        paths[.home] = [first(next)]
     }
 
-    private static func first(_ home: Home, _ api: DashboardsAPI) -> Screen {
+    private func first(_ home: Home) -> Screen {
         switch home {
-        case .dashboard(let id, let title): .home(DashboardScreen(id: id, title: title, folderID: nil, api: api))
-        case .favorites(let link): .favorites(link, FolderScreen(id: nil, title: "", api: api))
+        case .dashboard(let id, let title):
+            .home(DashboardScreen(.authored, id: id, title: title, folderID: nil, api: api))
+        case .package(let id, let link):
+            // Only the server knows whether the app can show it.
+            .home(
+                DashboardScreen(.package, id: id, title: link.title, folderID: nil, api: api) { [weak self] in
+                    guard let self, self.home == home else { return }
+                    paths[.home]?[0] = favorites(link)
+                })
+        case .favorites(let link): favorites(link)
         case .noDashboards(let reason): .noDashboards(reason)
         }
+    }
+
+    private func favorites(_ link: HomeLink?) -> Screen {
+        .favorites(link, FolderScreen(id: nil, title: "", api: api))
     }
 }

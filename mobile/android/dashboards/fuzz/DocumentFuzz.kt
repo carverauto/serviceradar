@@ -37,6 +37,7 @@ object DocumentFuzz {
         is PanelData.Categories -> check(data.items.all { canBeDrawn(it.value) })
         is PanelData.Table -> check(data.rows.all { it.size == data.columns.size })
         is PanelData.Pivot -> check(data.rows.all { it.cells.size == data.columns.size })
+        is MapData -> check(data.camera?.let { listOf(it.longitude, it.latitude, it.zoom).all(::canBeDrawn) } != false)
         is PanelData.StatusList, is PanelData.Unsupported -> Unit
     }
 

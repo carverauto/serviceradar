@@ -10,8 +10,8 @@ enum class MapColorName { OK, WARNING, CRITICAL, UNKNOWN, BRAND, INK, MUTED }
 /**
  * The colours of one theme, as `#rrggbb`.
  *
- * The names and values are those of mobile/design/tokens.json; a status name stands for its foreground colour.
- * Once the apps use the generated tokens, build the palette from them and delete [Light] and [Dark].
+ * The names are those of mobile/design/tokens.json; a status name stands for its foreground colour. The app makes
+ * its palettes from the generated tokens. [Light] and [Dark] are for MapProof and the shared cases.
  */
 class MapPalette(
     val isDark: Boolean,

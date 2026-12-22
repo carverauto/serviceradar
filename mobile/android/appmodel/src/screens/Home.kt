@@ -12,6 +12,9 @@ sealed interface Home {
     /** The dashboard the user chose as home. */
     data class Dashboard(val id: String, val title: String) : Home
 
+    /** The same for a package. The [link] opens it when the app cannot show it. */
+    data class Package(val id: String, val link: Link) : Home
+
     /** The favorites, below a link to the user's home dashboard when that runs only in the browser. */
     data class Favorites(val link: Link? = null) : Home
 
@@ -29,10 +32,10 @@ sealed interface Home {
             if (availability != Availability.AVAILABLE) return NoDashboards(availability)
             val chosen = bootstrap.homeDashboard ?: return Favorites()
             val title = chosen.string("title").orEmpty()
-            val id = chosen.string("id")
+            val id = chosen.string("id") ?: return Favorites()
             return when (chosen.string("type")) {
-                "authored" -> id?.let { Dashboard(it, title) }
-                "package" -> chosen.string("path")?.let { Favorites(Link(title, it)) }
+                "authored" -> Dashboard(id, title)
+                "package" -> chosen.string("path")?.let { Package(id, Link(title, it)) }
                 else -> null
             } ?: Favorites()
         }

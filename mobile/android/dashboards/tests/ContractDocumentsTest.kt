@@ -55,6 +55,7 @@ class ContractDocumentsTest {
         is PanelData.StatusList -> mapOf("items" to data.items.size)
         is PanelData.Table -> mapOf("columns" to data.columns.size, "rows" to data.rows.size)
         is PanelData.Pivot -> mapOf("columns" to data.columns.size, "rows" to data.rows.size)
+        is MapData -> mapOf("layers" to data.layers.size)
         is PanelData.Unsupported -> null
         is PanelData.Gauge, is PanelData.Availability, null -> emptyMap()
     }

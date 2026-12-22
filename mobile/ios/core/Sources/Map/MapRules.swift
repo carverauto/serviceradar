@@ -36,7 +36,7 @@ public enum MapColor: Decodable, Equatable, Sendable {
 }
 
 /// One colour for every row, or a colour for each value of `field`.
-public struct ColorRule: Sendable {
+public struct ColorRule: Equatable, Sendable {
     public let field: String?
     private let colors: [String: MapColor]
     private let defaultColor: MapColor
@@ -61,7 +61,7 @@ public struct ColorRule: Sendable {
 }
 
 /// One radius for every row, or a radius computed from the number in `field`. In points.
-public struct RadiusRule: Sendable {
+public struct RadiusRule: Equatable, Sendable {
     public let field: String?
     private let fixed: Double
     private let minimum: Double

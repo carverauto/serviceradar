@@ -38,8 +38,14 @@ struct ScreenView: View {
         case .home(let dashboard), .dashboard(let dashboard):
             DashboardView(
                 screen: dashboard, name: installation.name,
-                setFavorite: { screens.setFavorite($0, .authored, id: dashboard.id) },
-                openPage: { openPage($0) })
+                setFavorite: { screens.setFavorite($0, dashboard.type, id: dashboard.id) },
+                openPage: { openPage($0) },
+                openLink: { link, title in
+                    switch link {
+                    case .page(_, let webPath): openPage(webPath)
+                    case .dashboard(let type, let id): screens.openDashboard(type, id: id, title: title, in: tab)
+                    }
+                })
         }
     }
 
@@ -47,7 +53,7 @@ struct ScreenView: View {
         CatalogActions(
             openFolder: { id, title in screens.openFolder(id, title: title, in: tab) },
             openDashboard: { entry in
-                if entry.type == .package { openPage(entry.webPath) } else { screens.open(entry, in: tab) }
+                if entry.opensInApp { screens.open(entry, in: tab) } else { openPage(entry.webPath) }
             },
             setFavorite: { entry, isFavorite in screens.setFavorite(isFavorite, entry.type, id: entry.id) })
     }

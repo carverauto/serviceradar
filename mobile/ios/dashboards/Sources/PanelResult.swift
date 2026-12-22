@@ -14,6 +14,12 @@ public struct PanelInputs: Equatable, Sendable {
     public internal(set) var variables: [String: String]
     /// Nil keeps the time range of each panel's own query.
     public internal(set) var time: TimeRange?
+
+    /// What the dashboard starts with.
+    init(of dashboard: Dashboard) {
+        folderID = dashboard.folder?.id
+        variables = Dictionary(dashboard.variables.map { ($0.name, $0.defaultValue) }) { first, _ in first }
+    }
 }
 
 extension PanelInputs: Encodable {

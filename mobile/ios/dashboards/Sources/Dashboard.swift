@@ -6,8 +6,19 @@ public struct DashboardFolder: Decodable, Equatable, Sendable {
     @LenientList public var path: [FolderLink]
 }
 
-/// An authored dashboard at the folder it was opened from, without the panels' data.
+/// Pictures of a map to draw below the layers of a map panel. `{z}`, `{x}` and `{y}` in the addresses stand for a tile.
+public struct Basemap: Decodable, Equatable, Sendable {
+    public let attribution: String
+    private let lightUrl: String
+    private let darkUrl: String
+
+    public func tiles(isDark: Bool) -> String { isDark ? darkUrl : lightUrl }
+}
+
+/// An authored dashboard at the folder it was opened from, or the mobile view of a package. Without the panels' data.
 public struct Dashboard: ServerDocument, Equatable {
+    /// The document does not say it.
+    public internal(set) var type = DashboardType.authored
     public let id: String
     public let title: String
     public let description: String?
@@ -18,12 +29,14 @@ public struct Dashboard: ServerDocument, Equatable {
     @LenientList private var listedVariables: [DashboardVariable]
     /// In stored order. `phoneRows` and `tabletGrid` arrange them.
     @LenientList public var panels: [Panel]
+    /// Nil when maps have only the app's own outline.
+    public let basemap: Basemap?
 
     private enum CodingKeys: String, CodingKey {
         case id, title, description
         case isFavorite = "favorite"
         case isTemplate = "template"
-        case webPath, folder, panels
+        case webPath, folder, panels, basemap
         case listedVariables = "variables"
     }
 
@@ -31,6 +44,12 @@ public struct Dashboard: ServerDocument, Equatable {
     public var variables: [DashboardVariable] {
         var names: Set<String> = []
         return listedVariables.filter { names.insert($0.name).inserted }
+    }
+
+    /// Whether an open dashboard shows the same with `other`. The title and the favorite are not part of it.
+    public func hasSameContent(as other: Dashboard) -> Bool {
+        description == other.description && folder == other.folder && listedVariables == other.listedVariables
+            && panels == other.panels && basemap == other.basemap
     }
 }
 
@@ -66,6 +85,8 @@ public struct Panel: Decodable, Equatable, Sendable {
 
     /// Shows one small value, so two of these fit side by side on a phone.
     public var isValue: Bool { type == "stat" || type == "count" }
+
+    var isMap: Bool { type == "map" }
 
     private let refresh: Int?
 

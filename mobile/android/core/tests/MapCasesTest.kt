@@ -51,7 +51,7 @@ class MapCasesTest {
     @Test
     fun numbersOutsideTheContractAreLimited() = forEach("limited") { case ->
         fun style(key: String) = Json.parseToJsonElement(
-            mapStyle(listOf(layer(case.getValue(key))), MapPalette.Light, "asset://map"),
+            mapStyle(listOf(layer(case.getValue(key))), MapPalette.Light, null, "asset://map"),
         )
         assertSame(style("drawn_as"), style("layer"), "style")
     }
@@ -89,9 +89,22 @@ class MapCasesTest {
         val style = mapStyle(
             case.getValue("layers").jsonArray.map(::layer),
             palette(case.getValue("theme")),
+            null,
             case.getValue("assets").jsonPrimitive.content,
         )
         assertSame(case.getValue("style"), Json.parseToJsonElement(style), "style")
+    }
+
+    @Test
+    fun tilesCoverTheOutlineAndLieBelowTheData() {
+        val case = read("tiles.json")
+        val address = case.getValue("tiles").jsonPrimitive.content
+        val text = mapStyle(case.getValue("layers").jsonArray.map(::layer), MapPalette.Light, address, "asset://map")
+        val style = Json.parseToJsonElement(text).jsonObject
+        assertSame(case.getValue("source"), style.getValue("sources").jsonObject.getValue("map:tiles"), "source")
+        val layers = style.getValue("layers").jsonArray.associateBy { it.jsonObject.getValue("id") }
+        assertEquals(case.getValue("order").jsonArray.toList(), layers.keys.toList())
+        assertSame(case.getValue("style_layer"), layers.getValue(JsonPrimitive("map:tiles")), "style layer")
     }
 
     private val cases = read("cases.json")

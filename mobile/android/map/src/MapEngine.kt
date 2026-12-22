@@ -2,12 +2,14 @@ package com.serviceradar.mobile.map
 
 import android.content.Context
 import android.graphics.RectF
+import android.view.MotionEvent
 import com.serviceradar.mobile.core.map.MAX_MAP_ZOOM
 import com.serviceradar.mobile.core.map.MapCamera
 import com.serviceradar.mobile.core.map.MapDrawing
 import com.serviceradar.mobile.core.map.MapFeatures
 import com.serviceradar.mobile.core.map.MapLayerRows
-import com.serviceradar.mobile.core.map.clusterLayerId
+import com.serviceradar.mobile.core.map.TapTarget
+import com.serviceradar.mobile.core.map.tapTargets
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -51,6 +53,11 @@ internal class MapEngine(context: Context) {
             .logoEnabled(false)
             .attributionEnabled(false)
         view = MapView(context, options)
+        view.setOnTouchListener { view, event ->
+            // A finger on the map moves the map and not the page around it.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) view.parent?.requestDisallowInterceptTouchEvent(true)
+            false
+        }
         view.onCreate(null)
         view.getMapAsync(::start)
     }
@@ -110,21 +117,20 @@ internal class MapEngine(context: Context) {
     /** Tries exactly the tapped spot first, then the area of a finger; in both, the uppermost layer wins. */
     private fun tapped(map: MapLibreMap, location: LatLng): Boolean {
         val spot = map.projection.toScreenLocation(location)
+        val targets = drawing?.tapTargets.orEmpty()
         return listOf(1f, FINGER_RADIUS_DP * density).any { radius ->
             val area = RectF(spot.x - radius, spot.y - radius, spot.x + radius, spot.y + radius)
-            drawing?.layers.orEmpty().asReversed().any { hit(map, it.source, area) }
+            targets.any { hit(map, it, area) }
         }
     }
 
-    private fun hit(map: MapLibreMap, source: MapLayerRows, area: RectF): Boolean {
-        val layer = source.layer
-        layer.clusterLayerId?.let { id ->
-            map.queryRenderedFeatures(area, id).firstOrNull()?.let {
-                zoomInto(map, layer.id, it)
-                return true
-            }
+    private fun hit(map: MapLibreMap, target: TapTarget, area: RectF): Boolean {
+        val source = target.source
+        val feature = map.queryRenderedFeatures(area, target.styleLayerId).firstOrNull() ?: return false
+        if (target.isCluster) {
+            zoomInto(map, source.layer.id, feature)
+            return true
         }
-        val feature = map.queryRenderedFeatures(area, layer.id).firstOrNull() ?: return false
         val row = feature.getNumberProperty(MapFeatures.ROW).toInt()
         // For a moment after new rows arrived, the map still shows the ones before them.
         if (row < source.rows.count) onTap(source, row)

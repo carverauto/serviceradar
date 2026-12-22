@@ -49,6 +49,9 @@ public struct HTTPResponse: Sendable {
         self.headers = headers
         self.body = body
     }
+
+    /// The value of a header, whose name is given in lower case.
+    public func header(_ name: String) -> String? { headers.first { $0.key.lowercased() == name }?.value }
 }
 
 // Headers and bodies hold tokens and user data, so they stay out of printed values.

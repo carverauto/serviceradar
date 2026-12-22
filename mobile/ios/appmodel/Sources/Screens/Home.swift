@@ -4,6 +4,8 @@ import ServiceRadarCore
 public enum Home: Equatable, Sendable {
     /// The dashboard the user chose as home.
     case dashboard(id: String, title: String)
+    /// The same for a package. The link opens it when the app cannot show it.
+    case package(id: String, HomeLink)
     /// The favorites, below a link to the user's home dashboard when that runs only in the browser.
     case favorites(HomeLink?)
     /// Says why.
@@ -23,10 +25,11 @@ public enum Home: Equatable, Sendable {
         func text(_ name: String) -> String? {
             if case .string(let text)? = fields[name] { text } else { nil }
         }
+        guard let id = text("id") else { return nil }
         let title = text("title") ?? ""
         return switch text("type") {
-        case "authored": text("id").map { .dashboard(id: $0, title: title) }
-        case "package": text("path").map { .favorites(HomeLink(title: title, webPath: $0)) }
+        case "authored": .dashboard(id: id, title: title)
+        case "package": text("path").map { .package(id: id, HomeLink(title: title, webPath: $0)) }
         default: nil
         }
     }

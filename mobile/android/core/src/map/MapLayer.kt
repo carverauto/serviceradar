@@ -24,9 +24,13 @@ sealed interface MapLayer {
     val id: String
     val zoom: ZoomRange
 
+    /** Null when the author names no details for a row. */
+    val sheet: MapSheet?
+
     class Points(
         override val id: String,
         override val zoom: ZoomRange,
+        override val sheet: MapSheet?,
         val position: PositionFields,
         val fill: ColorRule,
         val radius: RadiusRule,
@@ -36,6 +40,7 @@ sealed interface MapLayer {
     class Labels(
         override val id: String,
         override val zoom: ZoomRange,
+        override val sheet: MapSheet?,
         val position: PositionFields,
         val textField: String,
         val size: Double,
@@ -45,6 +50,7 @@ sealed interface MapLayer {
     class Lines(
         override val id: String,
         override val zoom: ZoomRange,
+        override val sheet: MapSheet?,
         val source: PositionFields,
         val target: PositionFields,
         val curved: Boolean,
@@ -57,10 +63,12 @@ sealed interface MapLayer {
         fun parse(json: JsonObject): MapLayer? {
             val id = json.string("id") ?: return null
             val zoom = ZoomRange(json.number("min_zoom"), json.number("max_zoom"))
+            val sheet = (json["sheet"] as? JsonObject)?.let(MapSheet::parse)
             return when (val type = json.string("type")) {
                 "scatterplot" -> Points(
                     id,
                     zoom,
+                    sheet,
                     position = json.position("position") ?: return null,
                     fill = ColorRule.parse(json, "fill_color", MapColorName.BRAND),
                     radius = RadiusRule.parse(json),
@@ -70,6 +78,7 @@ sealed interface MapLayer {
                 "text" -> Labels(
                     id,
                     zoom,
+                    sheet,
                     position = json.position("position") ?: return null,
                     textField = json.string("text_field") ?: return null,
                     size = (json.number("size") ?: 12.0).coerceIn(8.0, 32.0),
@@ -79,6 +88,7 @@ sealed interface MapLayer {
                 "line", "arc" -> Lines(
                     id,
                     zoom,
+                    sheet,
                     source = json.position("source_position") ?: return null,
                     target = json.position("target_position") ?: return null,
                     curved = type == "arc",
@@ -99,7 +109,7 @@ sealed interface MapLayer {
     }
 }
 
-private fun JsonObject.strings(name: String): List<String>? =
+internal fun JsonObject.strings(name: String): List<String>? =
     (this[name] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content }
 
 private fun JsonObject.position(name: String): PositionFields? =

@@ -36,6 +36,7 @@ import com.serviceradar.mobile.dashboards.PanelLayout
 import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.dashboards.tabletGrid
 import com.serviceradar.mobile.dashboards.view.Formats
+import com.serviceradar.mobile.dashboards.view.MapLink
 import com.serviceradar.mobile.dashboards.view.PanelView
 import com.serviceradar.mobile.dashboards.view.gridLines
 import com.serviceradar.mobile.dashboards.view.rows
@@ -48,24 +49,28 @@ import java.time.ZoneId
 
 private val GRID_ROW = 56.dp
 
-/** An authored dashboard, or why it is not here. [describe] tells the user why a request failed. */
+/** A dashboard, or why it is not here. [describe] tells the user why a request failed. */
 @Composable
 fun DashboardContent(
     screen: DashboardScreen,
     describe: (ApiException) -> String,
     onOpenPage: (WebPath) -> Unit,
+    onOpenLink: (MapLink, title: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by screen.state.collectAsState()
     val open = state.open
     val failure = state.failure
     when {
-        open != null -> Panels(open, describe, onOpenPage, modifier)
+        open != null -> Panels(open, state.fullDashboard, describe, onOpenPage, onOpenLink, modifier)
 
         failure != null -> Column(modifier.verticalScroll(rememberScrollState())) {
             TabText(describe(failure))
             TextButton(screen::load, Modifier.padding(horizontal = Spacing.medium)) {
                 Text(stringResource(R.string.try_again))
+            }
+            state.fullDashboard?.let {
+                FullDashboardButton(it, onOpenPage, Modifier.padding(horizontal = Spacing.medium))
             }
         }
 
@@ -73,12 +78,18 @@ fun DashboardContent(
     }
 }
 
+@Composable
+private fun FullDashboardButton(page: WebPath, onOpenPage: (WebPath) -> Unit, modifier: Modifier = Modifier) =
+    TextButton({ onOpenPage(page) }, modifier) { Text(stringResource(R.string.open_full_dashboard)) }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Panels(
     open: OpenDashboard,
+    fullDashboard: WebPath?,
     describe: (ApiException) -> String,
     onOpenPage: (WebPath) -> Unit,
+    onOpenLink: (MapLink, title: String) -> Unit,
     modifier: Modifier,
 ) {
     val state by open.state.collectAsState()
@@ -87,7 +98,7 @@ private fun Panels(
     val formats = remember(locale) { Formats(ZoneId.systemDefault(), locale) }
 
     @Composable
-    fun Card(panel: Panel, modifier: Modifier) {
+    fun Card(panel: Panel, modifier: Modifier, isInGrid: Boolean) {
         val shown = state.panels.getValue(panel.id)
         PanelCard(
             panel.title,
@@ -95,12 +106,16 @@ private fun Panels(
             onRetry = { open.reload(panel.id) },
             onOpenInBrowser = dashboard.webPath?.let { page -> { onOpenPage(page) } },
             modifier,
-        )
+        ) { body ->
+            val height = if (isInGrid) Modifier.weight(1f) else Modifier
+            MapPanel(body.map, dashboard.basemap, onOpenLink, fillsHeight = isInGrid, height)
+        }
     }
 
     @Composable
     fun Header() = Column(verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
         dashboard.description?.ifBlank { null }?.let { Text(it, color = LocalPalette.current.muted) }
+        fullDashboard?.let { FullDashboardButton(it, onOpenPage) }
         DashboardInputs(open, state.inputs)
         if (dashboard.panels.isEmpty()) Text(stringResource(R.string.no_panels))
     }
@@ -116,7 +131,7 @@ private fun Panels(
                     verticalArrangement = Arrangement.spacedBy(Spacing.medium),
                 ) {
                     Header()
-                    PanelGrid(panels.map { it.layout }) { for (panel in panels) Card(panel, Modifier) }
+                    PanelGrid(panels.map { it.layout }) { for (panel in panels) Card(panel, Modifier, isInGrid = true) }
                 }
             } else {
                 val rows = remember(dashboard, textScale) { dashboard.panels.rows(textScale) }
@@ -128,7 +143,7 @@ private fun Panels(
                     item { Header() }
                     items(rows) { row ->
                         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.medium)) {
-                            for (panel in row) Card(panel, Modifier.weight(1f))
+                            for (panel in row) Card(panel, Modifier.weight(1f), isInGrid = false)
                         }
                     }
                 }

@@ -15,23 +15,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.serviceradar.mobile.core.map.MapCamera
+import com.serviceradar.mobile.core.map.MapDrawer
 import com.serviceradar.mobile.core.map.MapDrawing
 import com.serviceradar.mobile.core.map.MapLayerRows
 import com.serviceradar.mobile.core.map.MapPalette
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
- * Draws the layers of a map panel over the bundled country outline.
+ * Draws the layers of a map panel over the bundled country outline, or over [tiles] when there is an address.
  *
  * The map starts at [camera], or shows all rows when that is null, until the user moves it. A tap on a cluster zooms
- * in; a tap on anything else calls [onTap] with the layer and the number of its row.
+ * in; a tap on a row of a layer that has a sheet calls [onTap] with the layer and the number of the row.
  */
 @Composable
 fun LayerMap(
     layers: List<MapLayerRows>,
     camera: MapCamera?,
     palette: MapPalette,
+    tiles: String?,
     onTap: (MapLayerRows, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -39,10 +40,10 @@ fun LayerMap(
     val engine = remember { MapEngine(context) }
     SideEffect { engine.onTap = onTap }
 
+    val drawer = remember { MapDrawer(Dispatchers.Default) }
     var drawing by remember { mutableStateOf<MapDrawing?>(null) }
-    LaunchedEffect(layers, palette) {
-        val previous = drawing
-        drawing = withContext(Dispatchers.Default) { MapDrawing.of(layers, palette, MAP_ASSETS, previous) }
+    LaunchedEffect(layers, palette, tiles) {
+        drawing = drawer.draw(layers, palette, tiles, MAP_ASSETS)
     }
     LaunchedEffect(drawing, camera) { drawing?.let { engine.show(it, camera) } }
 

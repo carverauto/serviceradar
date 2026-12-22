@@ -14,7 +14,7 @@ public struct Folder: Decodable, Equatable, Sendable {
 
 public enum DashboardType: String, Codable, Sendable {
     case authored
-    /// Runs only in the browser.
+    /// Runs in the browser. The app shows one that also has a mobile view.
     case package
 }
 
@@ -31,8 +31,13 @@ public struct DashboardEntry: Decodable, Equatable, Sendable {
     /// The page in the web interface. `InstallationAddress.pageURL` makes it an address.
     public let webPath: String
 
+    private let native: Bool?
+
+    /// Whether this app can show it. If not, the browser can.
+    public var opensInApp: Bool { type == .authored || native == true }
+
     private enum CodingKeys: String, CodingKey {
-        case type, id, title, description
+        case type, id, title, description, native
         case isFavorite = "favorite"
         case isTemplate = "template"
         case folderID = "folderId"

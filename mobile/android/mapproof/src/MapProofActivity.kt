@@ -42,6 +42,7 @@ private fun ProofScreen() {
             layers = layers,
             camera = null,
             palette = if (dark) MapPalette.Dark else MapPalette.Light,
+            tiles = null,
             onTap = { source, row -> tapped = "${source.layer.id}: ${source.rows.value("name", row)}" },
             modifier = Modifier.weight(1f),
         )

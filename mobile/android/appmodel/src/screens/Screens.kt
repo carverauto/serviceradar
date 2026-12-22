@@ -41,13 +41,19 @@ class Screens internal constructor(
     /** Why the last change of a favorite was not saved. */
     val favoriteNotSaved: StateFlow<ApiException?> = notSaved.asStateFlow()
 
-    /** Opens an authored dashboard. One that runs only in the browser has no screen. */
+    /** Opens a dashboard. One that runs only in the browser has no screen. */
     fun open(tab: Tab, entry: DashboardEntry) {
-        if (entry.type != DashboardType.AUTHORED) return
+        if (entry.opensInApp) open(tab, entry.type, entry.id, entry.title, entry.folderId)
+    }
+
+    /** Opens the dashboard that a row of a map leads to. The [title] is what to show until it is here. */
+    fun openDashboard(tab: Tab, type: DashboardType, id: String, title: String) = open(tab, type, id, title, null)
+
+    private fun open(tab: Tab, type: DashboardType, id: String, title: String, folderId: String?) {
         val shown = path(tab).last() as? DashboardScreen
         // A second tap.
-        if (shown?.id == entry.id && shown.folderId == entry.folderId) return
-        push(tab, dashboard(entry.id, entry.title, entry.folderId, Feature.DASHBOARD_VIEW))
+        if (shown?.type == type && shown.id == id && shown.folderId == folderId) return
+        push(tab, dashboard(type, id, title, folderId, Feature.DASHBOARD_VIEW))
     }
 
     /** Goes to a folder, back to it when the user came from there. A null [id] is the root. */
@@ -94,15 +100,36 @@ class Screens internal constructor(
     internal fun close() = scope.cancel()
 
     private fun first(home: Home): Screen = when (home) {
-        is Home.Dashboard -> dashboard(home.id, home.title, null, Feature.HOME_DASHBOARD)
-        is Home.Favorites -> FavoritesScreen(home.link, folder(null, ""))
+        is Home.Dashboard -> dashboard(DashboardType.AUTHORED, home.id, home.title, null, Feature.HOME_DASHBOARD)
+
+        // Only the server knows whether the app can show it.
+        is Home.Package ->
+            dashboard(DashboardType.PACKAGE, home.id, home.link.title, null, Feature.HOME_DASHBOARD) {
+                replaceHome(favorites(home.link))
+            }
+
+        is Home.Favorites -> favorites(home.link)
+
         is Home.NoDashboards -> NoDashboardsScreen(home.availability)
     }
 
+    private fun replaceHome(first: Screen) {
+        path(Tab.HOME).first().close()
+        current.update { it + (Tab.HOME to listOf(first) + it.getValue(Tab.HOME).drop(1)) }
+    }
+
+    private fun favorites(link: Home.Link?) = FavoritesScreen(link, folder(null, ""))
+
     private fun folder(id: String?, title: String) = FolderScreen(id, title, api, scope.child())
 
-    private fun dashboard(id: String, title: String, folderId: String?, feature: Feature) =
-        DashboardScreen(id, title, folderId, feature, api, scope.child(), clock)
+    private fun dashboard(
+        type: DashboardType,
+        id: String,
+        title: String,
+        folderId: String?,
+        feature: Feature,
+        onMissing: () -> Unit = {},
+    ) = DashboardScreen(type, id, title, folderId, feature, api, scope.child(), clock, onMissing)
 
     private fun path(tab: Tab): List<Screen> = current.value.getValue(tab)
 

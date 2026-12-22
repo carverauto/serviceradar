@@ -74,6 +74,39 @@ import Testing
         #expect(dashboard.panels[1].layout.place == [3, 0, 9, 6])
     }
 
+    @Test func aPackageCanHaveAMapWithTiles() throws {
+        let dashboard = try Dashboard(document: example("dashboard_package"))
+        #expect(dashboard.basemap?.attribution == "Example Maps")
+        #expect(dashboard.basemap?.tiles(isDark: true) == "https://tiles.example.com/dark/{z}/{x}/{y}.png")
+        #expect(dashboard.basemap?.tiles(isDark: false) == "https://tiles.example.com/light/{z}/{x}/{y}.png")
+        #expect(try Dashboard(document: example("dashboard")).basemap == nil)
+
+        guard case .map(let map)? = try PanelResult(document: example("panel_map")).data, map.layers.count == 3,
+            case .drawable(let links) = map.layers[0], case .drawable(let sites) = map.layers[2]
+        else { return #expect(Bool(false)) }
+        #expect(map.camera == MapCamera(longitude: 10.5, latitude: 50, zoom: 4))
+        #expect(links.id == "links" && map.layers[1] == .unsupported(id: "heat", type: "added_later"))
+        // The names an author chose stay as they are, also in the keys of a colour map.
+        guard case .points(let position, let fill, _, let cluster?) = sites.kind else { return #expect(Bool(false)) }
+        #expect(position.longitude == "longitude" && cluster.sums == ["ap_count"] && fill.field == "link_state")
+        #expect(fill.color("up_link", .light) != fill.color("downLink", .light))
+        #expect(sites.sheet?.titleField == "site_name" && sites.sheet?.link?.field == "device_uid")
+    }
+
+    @Test(arguments: ["null", "false", "true"])
+    func onlyAPackageWithAMobileViewOpensInTheApp(native: String) throws {
+        func opens(_ type: String) throws -> Bool? {
+            let entry = """
+                {"type":"\(type)","id":"p","title":"","description":null,"favorite":false,"template":false,
+                 "folder_id":null,"path":[],"web_path":"/dashboards/p","native":\(native)}
+                """
+            let page = #"{"folders":[],"dashboards":[\#(entry)],"next_page":null}"#
+            return try SearchPage(document: Data(page.utf8)).dashboards.first?.opensInApp
+        }
+        #expect(try opens("package") == (native == "true"))
+        #expect(try opens("authored") == true)
+    }
+
     @Test func theFirstOfTwoVariablesWithOneNameCounts() throws {
         let variables = ["1", "2"].map {
             #"{"name":"limit","label":"","type":"integer","options":[],"default":"\#($0)"}"#

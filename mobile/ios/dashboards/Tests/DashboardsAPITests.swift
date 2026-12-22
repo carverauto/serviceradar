@@ -38,6 +38,54 @@ import Testing
             ])
     }
 
+    @Test func aPackageHasPlacesOfItsOwn() async throws {
+        let transport = StubTransport(200, body: try example("dashboard_package"))
+        let api = try api(transport)
+        let dashboard = try await api.dashboard("example-package", type: .package, folder: nil)
+        let inputs = try await inputs(dashboard)
+        _ = try? await api.panel("map-1", of: dashboard, inputs: inputs)
+        _ = try? await api.layer("sites", of: "map-1", in: dashboard, inputs: inputs)
+        let requests = await transport.requests
+        let package = Self.root + "/package/example-package"
+        #expect(
+            requests.map(\.url.absoluteString) == [
+                package, package + "/panels/map-1/data", package + "/panels/map-1/layers/sites/data",
+            ])
+        #expect(try body(of: requests[2]) == body(of: requests[1]))
+        #expect(requests[2].maximumResponseBytes == 32 * 1024 * 1024)
+    }
+
+    @Test func aLayerHasRowsOrAReason() async throws {
+        let dashboard = try Dashboard(document: example("dashboard_package"))
+        func layer(_ transport: StubTransport) async throws -> LayerResult {
+            try await api(transport).layer(
+                "sites", of: "map-1", in: dashboard, inputs: try await inputs(dashboard))
+        }
+        let file = ArrowWriter(.init("ap_count", integers: [4, nil])).file()
+        let headers = ["X-ServiceRadar-Truncated": "true", "x-serviceradar-unplaced": "3"]
+        guard case .rows(let rows, true, 3) = try await layer(StubTransport(200, headers: headers, body: file)) else {
+            return #expect(Bool(false))
+        }
+        #expect(rows.count == 2 && rows.value("ap_count", 0) == .integer(4) && rows.value("ap_count", 1) == .null)
+        guard case .rows(_, false, 0) = try await layer(StubTransport(200, body: file)) else {
+            return #expect(Bool(false))
+        }
+
+        for (status, code) in [(403, PanelError.Code.forbidden), (409, .starrocksRequired), (502, .queryFailed)] {
+            let body = Data(#"{"error":{"code":"\#(code.rawValue)","message":"Why"}}"#.utf8)
+            guard case .error(let error) = try await layer(StubTransport(status, body: body)) else {
+                return #expect(Bool(false))
+            }
+            #expect(error.code == code && error.message == "Why")
+        }
+        for (transport, error) in [
+            (StubTransport(502, body: Data("<html>".utf8)), APIError.serverUnavailable(retryAfter: nil)),
+            (StubTransport(404), .notFound), (StubTransport(200, body: Data("{}".utf8)), .unexpected(status: nil)),
+        ] {
+            await #expect(throws: error) { try await layer(transport) }
+        }
+    }
+
     @Test func returnsTheFavoriteTheServerStored() async throws {
         let transport = StubTransport(200, body: Data(#"{"favorite":false}"#.utf8))
         #expect(try await api(transport).setFavorite(true, .package, id: "example-package") == false)
@@ -66,6 +114,11 @@ import Testing
             try body(of: request)
                 == .object(["query": .string("in:devices"), "limit": .integer(2), "cursor": .string("c-1")]))
     }
+}
+
+/// What the dashboard starts with.
+@MainActor private func inputs(_ dashboard: Dashboard) throws -> PanelInputs {
+    OpenDashboard(dashboard, api: DashboardsAPI(client: try signedInClient(StubTransport(404)))).inputs
 }
 
 func body(of request: HTTPRequest) throws -> JSONValue {

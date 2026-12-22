@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,8 +46,8 @@ import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.appmodel.screens.SearchScreen
 import com.serviceradar.mobile.core.ApiException
-import com.serviceradar.mobile.dashboards.DashboardType
 import com.serviceradar.mobile.dashboards.WebPath
+import com.serviceradar.mobile.dashboards.view.MapLink
 import com.serviceradar.mobile.panels.DashboardContent
 import com.serviceradar.mobile.platform.openInBrowser
 import com.serviceradar.mobile.tabs.CatalogActions
@@ -142,6 +143,13 @@ private fun ScreenContent(screen: Screen, tab: Tab, state: AppState.Ready, isCov
     }
 
     val activity = LocalActivity.current
+    if (!isCovered) {
+        DisposableEffect(screen) {
+            // A turned phone still shows the same screen.
+            onDispose { if (activity?.isChangingConfigurations != true) screen.left() }
+        }
+    }
+
     val address = state.installation.address
     var isPageMissing by remember { mutableStateOf(false) }
 
@@ -163,7 +171,7 @@ private fun ScreenContent(screen: Screen, tab: Tab, state: AppState.Ready, isCov
         CatalogActions(
             openFolder = { id, title -> screens.openFolder(tab, id, title) },
             openDashboard = { entry ->
-                if (entry.type == DashboardType.PACKAGE) openPage(entry.webPath) else screens.open(tab, entry)
+                if (entry.opensInApp) screens.open(tab, entry) else openPage(entry.webPath)
             },
             setFavorite = { entry, isFavorite -> screens.setFavorite(entry.type, entry.id, isFavorite) },
             openHomePage = { openPage((screen as? FavoritesScreen)?.link?.page) },
@@ -175,7 +183,18 @@ private fun ScreenContent(screen: Screen, tab: Tab, state: AppState.Ready, isCov
 
         is SearchScreen -> SearchContent(screen, describe, actions, modifier)
 
-        is DashboardScreen -> DashboardContent(screen, describe, ::openPage, modifier)
+        is DashboardScreen -> DashboardContent(
+            screen,
+            describe,
+            ::openPage,
+            onOpenLink = { link, title ->
+                when (link) {
+                    is MapLink.OfDashboard -> screens.openDashboard(tab, link.type, link.id, title)
+                    is MapLink.Page -> openPage(link.path)
+                }
+            },
+            modifier,
+        )
 
         is NoDashboardsScreen -> {
             val reason = screen.availability
@@ -201,7 +220,7 @@ private fun RowScope.ScreenActions(tab: Tab, screen: Screen?, screens: Screens) 
             val dashboard by screen.state.collectAsState()
             dashboard.isFavorite?.let { isFavorite ->
                 FavoriteButton(dashboard.title, isFavorite) {
-                    screens.setFavorite(DashboardType.AUTHORED, screen.id, it)
+                    screens.setFavorite(screen.type, screen.id, it)
                 }
             }
         }

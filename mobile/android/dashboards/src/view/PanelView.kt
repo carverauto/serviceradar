@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.dashboards.view
 
 import com.serviceradar.mobile.core.ApiException
+import com.serviceradar.mobile.dashboards.MapData
 import com.serviceradar.mobile.dashboards.PanelData
 import com.serviceradar.mobile.dashboards.PanelError
 import com.serviceradar.mobile.dashboards.PanelState
@@ -37,6 +38,8 @@ data class PanelView(
 
         /** [description] is what a screen reader says before the rows. */
         data class Rows(val rows: List<RowView>, val description: String?) : Body
+
+        data class Map(val map: MapView) : Body
     }
 
     /** Filled from 0 to 1. [description] is what a screen reader says. */
@@ -58,12 +61,15 @@ data class PanelView(
             return PanelView(
                 body = when {
                     error != null -> Body.Message(error.message)
-                    data != null -> body(data, formats)
+                    data != null -> body(data, state, formats)
                     else -> Body.Message(NO_DATA)
                 },
                 isLoading = state.loading,
-                notes = listOfNotNull(old, part),
-                canRetry = failure != null || error?.code == PanelError.Code.QUERY_FAILED,
+                notes = listOfNotNull(old, part) +
+                    (data as? MapData)?.let { MapView.notes(it, state, formats, describe) }.orEmpty(),
+                canRetry = failure != null ||
+                    error?.code == PanelError.Code.QUERY_FAILED ||
+                    MapView.canRetry(state),
             )
         }
     }
@@ -71,14 +77,22 @@ data class PanelView(
 
 private fun isTruncated(data: PanelData): Boolean = when (data) {
     is PanelData.Series -> data.truncated
+
     is PanelData.Categories -> data.truncated
+
     is PanelData.StatusList -> data.truncated
+
     is PanelData.Table -> data.truncated
+
     is PanelData.Pivot -> data.truncated
+
     is PanelData.Value, is PanelData.Gauge, is PanelData.Availability, is PanelData.Unsupported -> false
+
+    // Each layer says it by itself.
+    is MapData -> false
 }
 
-private fun body(data: PanelData, formats: Formats): PanelView.Body = when (data) {
+private fun body(data: PanelData, state: PanelState, formats: Formats): PanelView.Body = when (data) {
     is PanelData.Value -> figure(
         // The text says why when there is no value.
         if (data.value == null) data.text else withUnit(data.text, data.unit),
@@ -101,6 +115,8 @@ private fun body(data: PanelData, formats: Formats): PanelView.Body = when (data
     is PanelData.Table -> list(rows(data, formats))
 
     is PanelData.Pivot -> list(rows(data, formats))
+
+    is MapData -> MapView.body(data, state, formats)
 
     is PanelData.Unsupported ->
         PanelView.Body.Message("This app cannot show a panel of the type \"${data.kind}\" yet.", opensInBrowser = true)

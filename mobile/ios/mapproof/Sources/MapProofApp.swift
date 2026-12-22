@@ -19,7 +19,7 @@ private struct ProofView: View {
 
     var body: some View {
         VStack {
-            LayerMap(layers: layers, camera: nil, palette: isDark ? .dark : .light) { source, row in
+            LayerMap(layers: layers, camera: nil, palette: isDark ? .dark : .light, tiles: nil) { source, row in
                 if case .string(let name) = source.rows.value("name", row) { tapped = "\(source.layer.id): \(name)" }
             }
             Text(tapped)

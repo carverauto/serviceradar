@@ -8,7 +8,7 @@ public enum MapColorName: String, Sendable {
 /// The colours of one theme, as `#rrggbb`.
 ///
 /// The names and values are those of mobile/design/tokens.json; a status name stands for its foreground colour.
-/// Once the apps use the generated tokens, build the palette from them and delete `light` and `dark`.
+/// They are copies, because the generated tokens hold SwiftUI colours. A test compares them.
 public struct MapPalette: Equatable, Sendable {
     public let isDark: Bool
     public let ok: String

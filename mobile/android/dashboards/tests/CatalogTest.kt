@@ -87,4 +87,19 @@ class CatalogTest {
             )
         others.forEach { assertNull(it, WebPath.parse(it)) }
     }
+
+    @Test
+    fun onlyAPackageWithAMobileViewOpensInTheApp() {
+        fun opens(type: String, native: String): Boolean {
+            val entry = """{"type":"$type","id":"p","title":"","favorite":false,"template":false,"folder_id":null,
+                "path":[],"web_path":"/dashboards/p"$native}"""
+            val page = """{"folders":[],"dashboards":[$entry],"next_page":null}"""
+            return SearchPage.decode(page.toByteArray()).dashboards.single().opensInApp
+        }
+        assertTrue(opens("package", ""","native":true"""))
+        assertFalse(opens("package", ""","native":false"""))
+        // An older server does not say it.
+        assertFalse(opens("package", ""))
+        assertTrue(opens("authored", ""))
+    }
 }

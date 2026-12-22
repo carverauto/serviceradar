@@ -4,9 +4,11 @@ import SwiftUI
 
 struct PanelCard: View {
     let title: String
+    let basemap: Basemap?
     let view: PanelView
     let retry: () -> Void
     let openInBrowser: () -> Void
+    let openLink: (MapLink, _ title: String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
@@ -37,6 +39,7 @@ struct PanelCard: View {
         case .figure(let figure): FigureView(figure: figure)
         case .chart(let chart): LineChartView(chart: chart)
         case .rows(let rows, let description): RowsView(rows: rows, description: description)
+        case .map(let map): MapPanel(title: title, map: map, basemap: basemap, openLink: openLink)
         }
     }
 }

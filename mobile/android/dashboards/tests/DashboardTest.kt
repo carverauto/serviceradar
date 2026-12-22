@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.dashboards
 
 import com.serviceradar.mobile.core.INSTALLATION
+import com.serviceradar.mobile.core.map.MapCamera
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -41,5 +42,19 @@ class DashboardTest {
         val cameras = Dashboard.decode(Documents.read("dashboard")).panels.last()
         assertEquals("camera_grid", cameras.type)
         assertNull(cameras.refreshSeconds)
+    }
+
+    @Test
+    fun aPackageCanHaveAMapWithTiles() {
+        val basemap = checkNotNull(Dashboard.decode(Documents.read("dashboard_package")).basemap)
+        assertEquals("Example Maps", basemap.attribution)
+        assertEquals("https://tiles.example.com/dark/{z}/{x}/{y}.png", basemap.tiles(isDark = true))
+        assertEquals("https://tiles.example.com/light/{z}/{x}/{y}.png", basemap.tiles(isDark = false))
+        assertNull(Dashboard.decode(Documents.read("dashboard")).basemap)
+
+        val map = PanelResult.decode(Documents.read("panel_map")).data as MapData
+        assertEquals(MapCamera(10.5, 50.0, 4.0), map.camera)
+        assertEquals(listOf("links", "sites"), map.drawable.map { it.id })
+        assertEquals(MapData.Layer.Unsupported("heat", "added_later"), map.layers[1])
     }
 }

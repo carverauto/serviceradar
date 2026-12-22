@@ -26,12 +26,13 @@ class DecodingThreadTest {
         val session = signedInSession { ok(Documents.read(answer)) }
         val dashboards = DashboardsApi(session, background)
         val srql = SrqlApi(session, background)
+        val authored = Dashboard.decode(Documents.read("dashboard"))
         val calls =
             mapOf<String, suspend () -> Any>(
                 "dashboards_folder" to { dashboards.folder("f-1") },
                 "dashboards_search" to { dashboards.search("hall") },
                 "dashboard" to { dashboards.dashboard("d-1", null) },
-                "panel_table" to { dashboards.panel("d-1", "p-1", PanelInputs(null, emptyMap(), null)) },
+                "panel_table" to { dashboards.panel(authored, "p-1", PanelInputs(null, emptyMap(), null)) },
                 "srql_rows" to { srql.query("in:devices") },
             )
         for ((document, call) in calls) {

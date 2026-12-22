@@ -32,6 +32,25 @@ class ApiClient(private val address: InstallationAddress, private val transport:
         return send(Method.POST, path, headers, body.toString().toByteArray()).bodyIfOk()
     }
 
+    /**
+     * Sends [body] and asks for a file of the media [type]. Returns every answer except 401, because the
+     * body of another one can say why there is no file. [bodyIfOk] turns the others into an [ApiException].
+     */
+    suspend fun postForFile(
+        path: ServerPath,
+        accessToken: String,
+        body: JsonObject,
+        type: String,
+        maxResponseBytes: Int,
+    ): HttpResponse {
+        val headers =
+            bearer(accessToken) + mapOf("Content-Type" to "application/json", "Accept" to "$type, application/json")
+        val bytes = body.toString().toByteArray()
+        val response = send(Method.POST, path, headers, bytes, maxResponseBytes = maxResponseBytes)
+        if (response.status == UNAUTHORIZED) throw ApiException.Unexpected(response.status)
+        return response
+    }
+
     internal suspend fun postForm(path: ServerPath, fields: Map<String, String>): HttpResponse {
         val headers = mapOf("Content-Type" to "application/x-www-form-urlencoded")
         return send(Method.POST, path, headers, formEncode(fields).toByteArray())
@@ -52,7 +71,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
             HttpRequest(
                 method,
                 if (query.isEmpty()) url else "$url?${formEncode(query)}",
-                headers + ("Accept" to "application/json"),
+                mapOf("Accept" to "application/json") + headers,
                 body,
                 maxResponseBytes,
             )
@@ -82,6 +101,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
 
 private const val OK = 200
 private const val BAD_REQUEST = 400
+private const val UNAUTHORIZED = 401
 private const val FORBIDDEN = 403
 private const val NOT_FOUND = 404
 private const val TOO_MANY_REQUESTS = 429
@@ -90,7 +110,8 @@ private const val FIRST_SERVER_ERROR = 500
 /** A longer pause is a mistake. The user should not have to wait for days. */
 private const val MAX_RETRY_AFTER_SECONDS = 3600L
 
-internal fun HttpResponse.bodyIfOk(): ByteArray {
+/** @throws ApiException when the answer is not a plain success. */
+fun HttpResponse.bodyIfOk(): ByteArray {
     throwIfUnavailable()
     when (status) {
         OK -> return body

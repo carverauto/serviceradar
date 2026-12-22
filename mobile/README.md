@@ -63,8 +63,8 @@ Together they are about 640 KB, and less in the compressed app. `map/downloads.b
 versions and hashes. The licence texts, and those of MapLibre, are in the apps under
 `map/licenses`. Text in other scripts, such as Chinese or Arabic, has no glyphs here.
 
-The colours are in `MapPalette`, once in each core. They are copies of `design/tokens.json`; when
-the generated `DesignTokens` are in this module, make `MapPalette` from those instead.
+The colours are in `MapPalette`. The Android app fills it from the generated design tokens. The iOS app
+uses the copies in the Swift core, which a test compares with `design/tokens.json`.
 
 An Android app that uses `android/map` must ask for `ACCESS_NETWORK_STATE` in its own manifest, or
 it crashes when the map opens. Bazel does not take permissions over from libraries.
