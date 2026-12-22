@@ -106,6 +106,9 @@ func (e *pluginExecution) instantiateHostModule(ctx context.Context, runtime waz
 		WithFunc(e.hostGetConfig).
 		Export("get_config")
 	builder.NewFunctionBuilder().
+		WithFunc(e.hostGetTargetPage).
+		Export("get_target_page")
+	builder.NewFunctionBuilder().
 		WithFunc(e.hostLog).
 		Export("log")
 	builder.NewFunctionBuilder().
@@ -208,6 +211,9 @@ func (e *pluginExecution) hostGetConfig(_ context.Context, mod api.Module, ptr, 
 	}
 
 	if len(payload) > int(size) {
+		return pluginErrTooLarge
+	}
+	if e.hasCapability(pluginCapabilityGetTargetPage) && len(payload) > pluginMaxPayloadBytes {
 		return pluginErrTooLarge
 	}
 

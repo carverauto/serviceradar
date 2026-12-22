@@ -3,7 +3,10 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "sdk",
     testonly = True,
-    srcs = ["sdk.go"],
+    srcs = [
+        "sdk.go",
+        "targets.go",
+    ],
     importpath = "github.com/carverauto/serviceradar-sdk-go/v2/sdk",
     visibility = [
         "//go/cmd/wasm-plugins/axis:__pkg__",
@@ -13,6 +16,9 @@ go_library(
 
 go_test(
     name = "sdk_test",
-    srcs = ["sdk_test.go"],
+    srcs = [
+        "sdk_test.go",
+        "targets_test.go",
+    ],
     embed = [":sdk"],
 )

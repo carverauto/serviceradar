@@ -529,6 +529,86 @@ and alias tokens from the batch.
   camera to the authenticated producing agent. See the
   [data pipeline](./data-pipeline.md) for Core routing.
 
+### Paginated target feeds (`get_target_page`)
+
+Legacy policy-driven assignments deliver inline `serviceradar.plugin_inputs.v1`
+chunks capped at 100 targets per assignment by default (up to 500 targets and
+1 MB per payload). For fleet-scale plugins that manage hundreds or thousands of
+targets per edge agent, declare `get_target_page` in `plugin.yaml`. Import
+review highlights this capability because it grants access to assigned
+targets. A blank approval list accepts all requested capabilities. If you
+specify a list, include `get_target_page` to enable pagination.
+
+Agents that support the host call advertise `get_target_page`. With that
+grant, target policies use 5,000 targets per chunk by default, ignoring
+the policy's inline chunk size. Credential rules can override that default
+with `chunk_size` in rule metadata. The planner limits each input to
+10,000 targets and each assignment payload to 16 MB. It reserves 256 bytes
+of the 2 MiB page for response metadata when checking an individual target.
+Paginated delivery is planned per agent: an agent that does not advertise
+`get_target_page` keeps the legacy inline chunks, and a paginated assignment
+that reaches such an agent is skipped rather than delivered.
+
+The agent keeps the target list outside Wasm memory in the host-only
+`serviceradar.plugin_target_pages.v1` envelope (`host_params_json`).
+The control plane limits the compact configuration to 2 MiB, and the agent
+refuses `get_config` for a plugin granted `get_target_page` when the final
+configuration, including merged run overrides, exceeds 2 MiB. In `get_config`,
+`delivery: "paginated"` and `item_count` describe each input. Its empty
+`items` array does not mean the feed is empty.
+
+The agent compares each compact input with its host block in order, checking
+the name, entity, query, chunk index, chunk total, chunk hash and item count.
+
+TinyGo guests can import the host call with this signature.
+
+```go
+//go:wasmimport env get_target_page
+func hostGetTargetPage(reqPtr, reqLen, respPtr, respLen uint32) int32
+```
+
+Pass a JSON request such as `{"cursor":"","limit":100,"input_name":""}`.
+Set `reqLen` to zero to use the defaults. An empty input name selects all inputs.
+An omitted or zero limit selects 100 items. The host caps positive limits
+at 500 and rejects negative limits.
+
+The return value gives the number of JSON bytes written. The response
+includes `cursor`, `limit`, `items`, `next_cursor`, `total` and `has_more`.
+The host returns as many consecutive items as fit within both `respLen` and
+2 MiB, up to the requested limit. Even a short page can have more results.
+While `has_more` is true, pass `next_cursor` unchanged as the next `cursor`
+and keep the same input selection.
+
+| Return code | Meaning |
+| --- | --- |
+| `-1` | Invalid request, cursor or memory range |
+| `-2` | Capability denied |
+| `-3` | Request too large or insufficient space for even one item or the empty response |
+| `-5` | Target store unavailable, including a missing or rejected host envelope |
+
+The host can also page inline `serviceradar.plugin_inputs.v1` items.
+In the Go test SDK, `Targets.EachPage` uses `FallbackConfigJSON` for inline
+data. Use `NewTargetPageClient(fetch)` to supply a host fetcher. Only an
+unsupported first call triggers inline fallback during iteration. Compact
+metadata alone cannot supply the targets.
+
+### Target ownership across agents
+
+For multi-target credential rules scoped to a gateway or partition, the
+planner distributes targets among connected agents with a live control
+session where the rule wins for that query. This applies to both inline
+and paginated delivery. Single-target integrations require agent scope.
+The planner prefers the explicit recording or relay agent, then the longest
+matching recording subnet, site and zone affinity, and finally the native
+owner. Rendezvous hashing selects among equally eligible agents and keeps
+assignments stable across reconciliations.
+
+For an ordinary target policy with the `get_target_page` grant, the planner
+keeps each target's native owner. It distributes unowned targets among agents
+that already own targets in the same policy. It then chooses inline or
+paginated delivery for each agent, so a change in an agent's pagination
+support alone does not move its targets.
+
 ### Host-proxied unary gRPC (`grpc_request`)
 
 A plugin that declares the `grpc_request` capability can call the `grpc_unary`

@@ -124,6 +124,26 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLiveRenderTest do
     assert html =~ "Etc/UTC"
   end
 
+  test "package review highlights target page access as sensitive" do
+    manifest = Map.put(@manifest, "capabilities", ["get_config", "get_target_page"])
+    package = %{package_fixture() | manifest: manifest, status: :staged, approved_at: nil}
+
+    warnings =
+      package
+      |> assigns_fixture()
+      |> ShowLive.render()
+      |> rendered_to_string()
+      |> LazyHTML.from_document()
+      |> LazyHTML.query(".sr-ui-badge-warning")
+
+    assert LazyHTML.text(warnings) =~ "get_target_page"
+    refute LazyHTML.text(warnings) =~ "get_config"
+    target = Enum.find(warnings, &(LazyHTML.text(&1) =~ "get_target_page"))
+    assert [title] = LazyHTML.attribute(target, "title")
+    assert title =~ "assigned targets"
+    refute title =~ "network egress"
+  end
+
   test "viewer details omit upload controls and upload credentials" do
     package = %{package_fixture() | status: :staged, approved_at: nil}
 
