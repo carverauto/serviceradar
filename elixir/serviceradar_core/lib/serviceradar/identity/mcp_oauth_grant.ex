@@ -49,6 +49,7 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
     define :by_idp_sid, action: :by_idp_sid, args: [:idp_iss, :idp_sid]
     define :revoke
     define :bind_idp
+    define :bind_idp_token
     define :lease_idp_check, args: [:idp_check_until]
     define :release_idp_check
   end
@@ -119,6 +120,12 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
     end
 
     update :bind_idp do
+      accept [:auth_method, :idp_iss, :idp_sid]
+    end
+
+    # A check that is still running asked about the token this one replaces, so
+    # it loses its lease and its answer no longer counts.
+    update :bind_idp_token do
       accept [:auth_method, :idp_iss, :idp_sid, :idp_refresh_token]
       change set_attribute(:idp_check_until, nil)
     end
@@ -166,7 +173,7 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
       authorize_if actor_attribute_equals(:role, :system)
     end
 
-    policy action([:revoke, :bind_idp]) do
+    policy action([:revoke, :bind_idp, :bind_idp_token]) do
       authorize_if expr(user_id == ^actor(:id))
       authorize_if is_admin()
       authorize_if actor_attribute_equals(:role, :system)

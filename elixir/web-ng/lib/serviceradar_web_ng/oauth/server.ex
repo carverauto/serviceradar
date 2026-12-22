@@ -46,6 +46,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   def complete_authorization(%User{} = user, request, idp) when is_map(request) and is_map(idp) do
     with {:ok, client} <- fetch_client(request["client_id"]),
          :ok <- ensure_permitted(user, client),
+         :ok <- ensure_not_completed(user, client, request),
          {:ok, grant} <- Grants.open(user, client, request, idp),
          {:ok, code} <- issue_code(grant, request) do
       Audit.authorize_approved(
@@ -334,39 +335,28 @@ defmodule ServiceRadarWebNG.OAuth.Server do
 
   defp check_leased(token, grant) do
     case McpOAuthRefreshToken.get_by_id(token.id, actor: @actor) do
-      {:ok, %McpOAuthRefreshToken{revoked_at: nil}} -> check_idp_session(grant)
-      {:ok, _spent} -> release_idp_check(grant)
+      {:ok, %McpOAuthRefreshToken{revoked_at: nil}} -> finish_idp_check(grant, IdPSession.check(grant))
+      {:ok, _spent} -> finish_idp_check(grant, {:ok, nil})
       {:error, reason} -> unavailable(reason)
     end
   end
 
-  defp release_idp_check(grant) do
-    case McpOAuthGrant.release_idp_check(grant, actor: @actor) do
-      {:ok, _} -> :ok
-      {:error, reason} -> unavailable(reason)
-    end
-  end
+  defp finish_idp_check(grant, answer) do
+    case Grants.finish_idp_check(grant, answer) do
+      {:ok, result} when result in [:verified, :superseded] ->
+        :ok
 
-  defp check_idp_session(grant) do
-    case IdPSession.check(grant) do
-      {:ok, new_refresh} when is_binary(new_refresh) and new_refresh != "" ->
-        case McpOAuthGrant.bind_idp(grant, %{idp_refresh_token: new_refresh}, actor: @actor) do
-          {:ok, _} -> :ok
-          {:error, reason} -> unavailable(reason)
-        end
+      {:ok, :denied} ->
+        audit = [actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id]
+        Audit.idp_refresh_denied([idp_sid: grant.idp_sid] ++ audit)
+        Audit.grant_revoked(audit)
+        {:error, :invalid_grant}
 
-      {:ok, _} ->
-        release_idp_check(grant)
+      {:ok, :ended} ->
+        {:error, :invalid_grant}
 
-      _ ->
-        Audit.idp_refresh_denied(
-          actor_id: grant.user_id,
-          client_id: grant.client_id,
-          grant_id: grant.id,
-          idp_sid: grant.idp_sid
-        )
-
-        with :ok <- revoke_grant(grant), do: {:error, :invalid_grant}
+      {:error, reason} ->
+        unavailable(reason)
     end
   end
 
@@ -416,6 +406,17 @@ defmodule ServiceRadarWebNG.OAuth.Server do
 
   defp ensure_permitted(user, client) do
     if permitted?(user, client), do: :ok, else: {:error, :forbidden}
+  end
+
+  # The browser keeps a finished request, so Back or a restored tab can approve it
+  # again. That would replace a sign-in the app is using with one it never gets.
+  # A request whose code was never exchanged may be approved again.
+  defp ensure_not_completed(user, client, request) do
+    case McpOAuthCode.completed_requests(user.id, client.id, request["code_challenge"], actor: @actor) do
+      {:ok, []} -> :ok
+      {:ok, _} -> {:error, :already_completed}
+      {:error, _} = error -> error
+    end
   end
 
   defp require_binary(value) when is_binary(value) and value != "", do: {:ok, value}
