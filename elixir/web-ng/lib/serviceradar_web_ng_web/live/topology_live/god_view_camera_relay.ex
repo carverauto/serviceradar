@@ -150,18 +150,11 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
     case CameraAccessRecheck.viewable(socket.assigns.current_scope, [single_id | tile_ids]) do
       {:ok, allowed} ->
         socket
-        |> update(:camera_relay_tiles, fn tiles -> Enum.filter(tiles, &tile_viewable?(&1, allowed)) end)
+        |> update(:camera_relay_tiles, fn tiles -> Enum.reject(tiles, &CameraAccessRecheck.lost?(&1, allowed)) end)
         |> drop_lost_selected_camera(single_id, allowed)
 
       :error ->
         socket
-    end
-  end
-
-  defp tile_viewable?(tile, allowed) do
-    case Map.get(tile, :camera_source_id) do
-      id when is_binary(id) -> MapSet.member?(allowed, id)
-      _ -> true
     end
   end
 

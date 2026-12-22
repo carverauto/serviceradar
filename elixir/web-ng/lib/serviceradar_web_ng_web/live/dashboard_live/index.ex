@@ -487,8 +487,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   defp reload_camera_summary(socket, view_scope, true) do
     scope = socket.assigns.current_scope
 
+    sparklines = Map.put(socket.assigns[:sparklines] || %{}, :camera, [])
+
     socket
     |> assign(:camera_view_scope, view_scope)
+    |> put_sources(%{sparklines: sparklines})
     |> start_async(:camera_summary_load, fn -> Data.load_camera_summary(scope) end)
   end
 

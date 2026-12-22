@@ -815,9 +815,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         end
       end)
 
-    socket
-    |> assign(:camera_tiles, pad_camera_tiles(tiles, socket.assigns.layout_count))
-    |> subscribe_camera_tiles(tiles)
+    socket =
+      if length(tiles) == length(socket.assigns.camera_tiles),
+        do: assign(socket, :camera_tiles, tiles),
+        else: drop_lost_tiles(socket, tiles)
+
+    subscribe_camera_tiles(socket, tiles)
   end
 
   defp recheck_camera_access(socket) do

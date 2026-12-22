@@ -150,6 +150,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:camera_inventory_error, nil)
     |> assign(:active_camera_relay_session, nil)
     |> assign(:last_camera_relay_session, nil)
+    |> assign(:camera_access_recheck_armed?, false)
     |> assign(:active_tab, "details")
     |> assign(:device_events, [])
     |> assign(:device_events_query, nil)

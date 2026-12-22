@@ -84,11 +84,14 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
 
     send(view.pid, {:camera_relay_state, %{relay_session_id: session.id}})
     assert has_element?(view, link)
+    assert render(view) =~ "1 of 4 viewports are backed by active relay sessions."
 
     revoke!(ctx.member, grant)
     send(view.pid, {:camera_relay_state, %{relay_session_id: session.id}})
     refute has_element?(view, link)
-    refute render(view) =~ ctx.granted.source.display_name
+    html = render(view)
+    refute html =~ ctx.granted.source.display_name
+    refute html =~ "viewports are backed by active relay sessions"
   end
 
   describe "the periodic access check" do
@@ -218,6 +221,26 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       revoke!(ctx.member, dock_grant)
       send(view.pid, :recheck_camera_access)
       refute render(view) =~ "Invented Dock"
+    end
+
+    test "takes a device page camera and its recordings link off as each grant is revoked", %{conn: conn} = ctx do
+      viewer = user!(["devices.view"])
+      view_grant = grant!(viewer, ctx.region, [@view])
+      recordings_grant = grant!(viewer, ctx.gate, [@recordings])
+
+      {:ok, view, _html} = live(log_in_user(conn, viewer), ~p"/devices/#{ctx.granted.device_uid}")
+      render_async(view)
+      recordings_link = "#camera-recordings-link-#{ctx.granted.id}"
+      assert has_element?(view, recordings_link)
+
+      revoke!(viewer, recordings_grant)
+      send(view.pid, :recheck_camera_access)
+      refute has_element?(view, recordings_link)
+      assert render(view) =~ ctx.granted.source.display_name
+
+      revoke!(viewer, view_grant)
+      send(view.pid, :recheck_camera_access)
+      refute render(view) =~ ctx.granted.source.display_name
     end
 
     test "reloads dashboard counts when a grant for a camera off the panel is revoked", %{conn: conn} = ctx do
