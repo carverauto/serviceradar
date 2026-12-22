@@ -1,0 +1,143 @@
+## Context
+
+The server is a Phoenix application with bearer-token APIs and SRQL. The
+repository builds with Bazel 9.2 and tests on BuildBuddy Linux executors. Apple
+builds need macOS and Xcode; existing macOS jobs use GitHub-hosted runners.
+Local builds on the shared workstation are not allowed.
+
+## Goals / Non-Goals
+
+- Goals: native look and performance, one behaviour on both platforms, all tests
+  that can run on Linux run on the existing executors, repeatable releases.
+- Non-Goals: administration and settings screens, dashboard authoring, a shared
+  cross-platform runtime, tablets as a separate product, app store listing copy.
+
+## Decisions
+
+### D1. Two native apps, no shared runtime
+
+SwiftUI and Compose, each idiomatic. What they share is data: API contract
+fixtures, design tokens and written behaviour specs. Kotlin Multiplatform was
+rejected because FieldSurvey (ARKit, RoomPlan), video and push are platform
+code, so little would be shared and the Swift build would gain a Kotlin
+toolchain.
+
+A responsive web view was the cheaper alternative. It would reuse the existing
+UI, but gives poor push, video and offline behaviour, cannot host FieldSurvey,
+and risks App Store rejection as a wrapped site.
+
+### D2. Layers
+
+Each app has a platform-free core (API client, session state, SRQL row decoding,
+models) with no UI or OS imports, then feature modules, then the app target. The
+Swift core uses Foundation and swift-crypto only, so it compiles and tests on
+Linux. FieldSurvey plugs in as a feature module.
+
+### D3. Minimum versions
+
+iOS 18 and Android 10 (API 29). FieldSurvey's project currently asks for iOS
+26.2; its code is marked available from iOS 16, so it can come down.
+
+### D4. Installations
+
+A user adds an installation by URL. The app normalizes it, requires HTTPS, reads
+the discovery document and only then opens sign-in. Cloud and self-hosted follow
+the same path. Several installations can be saved. Each has its own tokens,
+cache and push registration, and one is active at a time.
+
+Private certificate authorities are common on-premises. Both apps trust the
+system store plus CAs the user or their MDM installed. There is no switch to
+ignore certificate errors.
+
+### D5. Interface
+
+Five tabs: Home, Dashboards, Devices, Observe, Cameras. Alerts open from Home
+and from notifications; search is available from every tab; FieldSurvey appears
+under a More menu on supported hardware. A tab is hidden when the user lacks the
+permission or the installation lacks the feature. Colours, type, spacing and
+status meanings come from one token file that generates Swift and Kotlin sources.
+Status never relies on colour alone, and text scales with the system setting.
+
+### D6. Bazel layout
+
+The apps form a nested Bazel module, `mobile/`, with its own `MODULE.bazel` and
+lock file. The root graph pins `rules_java` 9.1 and a patched `rules_kotlin` 1.9,
+while current `rules_android` asks for `rules_java` 10 and Compose needs
+`rules_kotlin` 2.x. Sharing one graph would upgrade the toolchain of every
+server target to ship an app, and would add Android SDK fetches to server CI.
+The nested module reads `contracts/mobile/` through a relative repository rule.
+
+Versions with Bazel 9 in their published test matrix: `rules_apple` 5.5,
+`rules_android` 0.8, `rules_kotlin` 2.5. `rules_swift` 4.5 requires Bazel 8 or
+later. `rules_xcodeproj` 4.1 lists only Bazel 8 and is a convenience for
+opening Xcode, so nothing depends on it.
+
+The first task is a time-boxed proof: a Compose app bundle and a SwiftUI IPA
+built by Bazel in CI. The `rules_android` README still warns that its rules may be incomplete, so the
+fallback is stated now: if it cannot produce a signed, Play-accepted app bundle,
+Gradle packages the bundle from the same sources, and Bazel keeps the libraries
+and tests. Other fallbacks need a new decision.
+
+### D7. Tests
+
+| Kind | iOS | Android | Runs on |
+| --- | --- | --- | --- |
+| Unit | Swift Testing | JUnit | Linux executors (core), macOS (UI modules) |
+| Property | PropertyBased (`swift-property-based`) | Kotest property | Linux executors |
+| Fuzz | libFuzzer, swift.org toolchain | Jazzer | Linux executors |
+| Screenshot | swift-snapshot-testing | Roborazzi on Robolectric | macOS; Linux executors |
+| UI | XCUITest on a simulator | Compose UI tests on an emulator | GitHub runners |
+
+Xcode's own toolchain has no libFuzzer, which is one more reason the Swift core
+builds on Linux. Property tests cover the parts with many states: URL
+normalization, token refresh, SRQL row decoding, time ranges and paging. Fuzz
+targets cover everything that parses bytes from a network. Pull requests replay
+the saved corpus with a short time budget; a scheduled job runs longer and saves
+new inputs.
+
+UI tests run against a stub server that serves `contracts/mobile/`. One nightly
+flow signs in to a disposable real installation.
+
+### D8. CI and release
+
+Linux-capable targets run on BuildBuddy. Apple targets run on GitHub-hosted
+macOS runners with the BuildBuddy cache. Both are filtered to `mobile/` and
+`contracts/mobile/` so server pull requests do not pay for them.
+
+Mobile versions are independent of the server's. A `mobile-v*` tag builds,
+tests, signs and uploads to TestFlight and the Play internal track. Promotion to
+external testers or production is a manual step in each store. Signing material
+lives in a protected GitHub environment. Google Play access uses workload
+identity federation, so no long-lived key is stored. App Store Connect needs an
+API key.
+
+### D9. Compatibility
+
+Apps in the store meet servers of many ages. Discovery reports an integer API
+level. The app supports a range, and tells the user which side is too old.
+
+### D10. Data on the phone
+
+Tokens go in Keychain or Keystore-backed storage, never in backups. Cached
+responses are encrypted, limited in size and deleted at sign-out. The apps
+contain no third-party analytics. Crash reports use the stores' own reporting.
+
+## Cost
+
+- Recurring: Apple Developer and Google Play fees, macOS CI minutes if the
+  repository ever becomes private, and two codebases for every mobile feature.
+- Smallest useful release: this change plus the server change and read-only
+  dashboards, devices and alerts. Cameras, push and FieldSurvey can each follow
+  or be dropped independently.
+
+## Risks / Trade-offs
+
+- Android Bazel rules are immature: see the stated fallback in D6.
+- A nested module means a second lock file to update.
+- A new personal Google Play account must run a 12-tester, 14-day closed test
+  before production. An organization account is recommended.
+
+## Open Questions
+
+- Application ID `com.serviceradar.mobile` on both stores. It cannot change
+  after the first upload, so the owner must confirm it before task 5.1.

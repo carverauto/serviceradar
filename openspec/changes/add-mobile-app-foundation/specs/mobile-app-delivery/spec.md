@@ -1,0 +1,40 @@
+## ADDED Requirements
+
+### Requirement: Bazel builds and tests both apps
+The repository SHALL build the libraries and run the tests of both apps through Bazel, in a module separate from the server's module graph.
+Adding the apps MUST NOT change the toolchain versions used by server targets. The Android app bundle MAY be packaged by Gradle only if the recorded build proof shows Bazel cannot produce a bundle Google Play accepts.
+
+#### Scenario: Server build unaffected
+- **WHEN** the mobile module is added
+- **THEN** the root module lock file is unchanged
+
+### Requirement: Mobile changes are tested on pull requests
+CI SHALL run unit, property, corpus-replay fuzz, screenshot and UI tests for both apps on every pull request that changes the apps or the mobile contract, and SHALL skip them otherwise.
+
+#### Scenario: Contract change
+- **WHEN** a pull request changes `contracts/mobile/`
+- **THEN** both apps' tests run
+
+#### Scenario: Server-only change
+- **WHEN** a pull request changes neither the apps nor the contract
+- **THEN** no macOS or emulator job starts
+
+### Requirement: Parsers of untrusted input are fuzzed
+Every app component that parses bytes received from a network SHALL have a coverage-guided fuzz target, a committed synthetic corpus and a scheduled longer run.
+An input that caused a failure MUST be added to the corpus with the fix.
+
+#### Scenario: Crash found by the scheduled run
+- **WHEN** scheduled fuzzing finds a crash
+- **THEN** the job fails and publishes the reproducing input
+
+### Requirement: Releases are built and signed in CI
+A mobile release tag SHALL build, test, sign and upload both apps to TestFlight and the Google Play internal track, with signing credentials available only to that protected workflow.
+Promotion beyond internal testing MUST be a manual action.
+
+#### Scenario: Release tag
+- **WHEN** a `mobile-v*` tag is pushed from a commit on `staging`
+- **THEN** both stores receive a build whose version matches the tag
+
+#### Scenario: Pull request from a fork
+- **WHEN** a fork's pull request runs CI
+- **THEN** no signing credential is available to it
