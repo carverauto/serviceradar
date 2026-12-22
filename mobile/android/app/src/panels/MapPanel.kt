@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -141,7 +142,8 @@ private fun MapWindow(map: MapView, basemap: Basemap?, onTap: (MapLayerRows, Int
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RowList(layers: List<MapView.Layer>, onChoose: (MapView.Layer, Int) -> Unit, onClose: () -> Unit) =
-    ModalBottomSheet(onClose) {
+    // At half height, Back would first make a list smaller that the user has scrolled.
+    ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = Spacing.medium)) {
             for (layer in layers) {
                 item {
