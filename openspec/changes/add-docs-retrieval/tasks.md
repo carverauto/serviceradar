@@ -16,7 +16,8 @@
 - [x] 4.1a Build `pg_textsearch` from a pinned release in `cnpg_image.bzl` with the ABI check.
 - [ ] 4.1b Publish the image and roll out the digest pins and preload settings per the [CNPG rollout](design.md#bm25-with-pg_textsearch).
 - [x] 4.1c Add the [conditional extension migration](specs/cnpg/spec.md).
-- [ ] 4.2 On staging CNPG, prove that BM25 indexes survive a standby switchover without a rebuild. Block launch if they don't.
+- [x] 4.2 On staging CNPG, prove that BM25 indexes survive a standby switchover without a rebuild. Block launch if they don't.
+  - Proved on a throwaway two-instance cluster with the 18.4.0-sr5 image and demo's 2,174 doc chunks (2026-12-21). The standby returned the same results as the primary for 100 queries, and again after it was promoted, with unchanged index relfilenodes. A row written after promotion was found through the index on both nodes.
 
 ## 5. Core
 - [x] 5.1 Add migrations for `platform.doc_bundles` and `platform.doc_chunks`, with [conditional BM25 indexes](specs/cnpg/spec.md) on body and title and a nullable `vector(1024)` with an HNSW index.
