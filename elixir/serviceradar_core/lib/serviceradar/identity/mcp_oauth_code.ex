@@ -34,7 +34,7 @@ defmodule ServiceRadar.Identity.McpOAuthCode do
     end
 
     read :completed_requests do
-      description "Codes of one authorization request that the client has already exchanged"
+      description "At most one code of an authorization request the client has already exchanged; one is enough to know"
       argument :user_id, :uuid, allow_nil?: false
       argument :client_id, :string, allow_nil?: false
       argument :code_challenge, :string, allow_nil?: false, sensitive?: true
@@ -43,6 +43,8 @@ defmodule ServiceRadar.Identity.McpOAuthCode do
                user_id == ^arg(:user_id) and client_id == ^arg(:client_id) and
                  code_challenge == ^arg(:code_challenge) and not is_nil(consumed_at)
              )
+
+      prepare build(limit: 1)
     end
 
     create :create do
