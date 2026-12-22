@@ -79,7 +79,9 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
       phone = installation()
       {grant, tokens} = sign_in(user, phone)
 
-      assert Server.complete_authorization(user, phone.params, %{auth_method: :password}) == {:error, :already_completed}
+      assert Server.complete_authorization(user, phone.params, %{auth_method: :password}) ==
+               {:error, :already_completed}
+
       refute reload(grant).revoked_at
       refute rejected?(tokens.access_token)
     end
@@ -226,17 +228,32 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
       send(first, {:idp_answers, {:ok, "idp-1"}})
 
       # It may ask once the first has stored the new IdP token, but only with that one.
-      receive do
-        {:idp_asked, second, token} ->
-          assert token == "idp-1"
-          send(second, {:idp_answers, {:ok, "idp-2"}})
-      after
-        1_000 -> :ok
-      end
+      {results, asked} = serve_idp(attempts, [], [], System.monotonic_time(:millisecond) + 15_000)
 
-      assert [{:ok, _}, {:ok, _}] = Task.await_many(attempts, 10_000)
+      assert asked in [[], ["idp-1"]]
+      assert [{:ok, _}, {:ok, _}] = results
       refute reload(grant).revoked_at
       assert usable_refresh_tokens(grant) == 1
+    end
+  end
+
+  # Answers every later IdP call until each attempt has replied or the deadline passes.
+  defp serve_idp(tasks, results, asked, _deadline) when length(results) == length(tasks), do: {results, asked}
+
+  defp serve_idp(tasks, results, asked, deadline) do
+    refs = Enum.map(tasks, & &1.ref)
+
+    receive do
+      {:idp_asked, pid, token} ->
+        send(pid, {:idp_answers, {:ok, "idp-#{length(asked) + 2}"}})
+        serve_idp(tasks, results, asked ++ [token], deadline)
+
+      {ref, result} when is_reference(ref) ->
+        assert ref in refs
+        Process.demonitor(ref, [:flush])
+        serve_idp(tasks, [result | results], asked, deadline)
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) -> flunk("the overlapping refreshes did not finish")
     end
   end
 

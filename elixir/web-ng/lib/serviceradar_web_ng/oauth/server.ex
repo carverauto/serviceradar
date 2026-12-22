@@ -204,33 +204,33 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   # `spend` retires the refresh token being exchanged. Only a code exchange has
   # none, and only it may answer with an access token alone: a refresh token that
   # still works after use would escape rotation and reuse detection.
+  #
+  # Both lifetimes are fixed from one clock reading before anything is written,
+  # so a sign-in with no whole second left is refused rather than rolled back.
   defp issue(client, grant, family_id, spend \\ nil) do
-    deadline = SessionLimits.absolute_deadline(client, grant)
+    now = DateTime.utc_now()
+    access = client |> SessionLimits.absolute_deadline(grant) |> SessionLimits.access_expiry(now)
 
-    case SessionLimits.refresh_expires_at(client, grant, DateTime.utc_now()) do
-      {:ok, expires_at} ->
-        with {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
-             :ok <- if(spend, do: spend.(new), else: :ok),
-             {:ok, response} <- access_response(grant, deadline) do
+    case {SessionLimits.refresh_expires_at(client, grant, now), access} do
+      {{:ok, expires_at}, {:ok, expiry, expires_in}} ->
+        with {:ok, response} <- access_response(grant, expiry, expires_in),
+             {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
+             :ok <- if(spend, do: spend.(new), else: :ok) do
           {:issued, grant, Map.put(response, :refresh_token, plaintext)}
         end
 
-      :not_refreshable when is_nil(spend) ->
-        with {:ok, response} <- access_response(grant, deadline), do: {:issued, grant, response}
+      {:not_refreshable, {:ok, expiry, expires_in}} when is_nil(spend) ->
+        with {:ok, response} <- access_response(grant, expiry, expires_in), do: {:issued, grant, response}
 
       _not_refreshable_or_expired ->
         {:refused, :invalid_grant}
     end
   end
 
-  # The expiry is fixed when the token is signed, after the writes before it,
-  # so the time they take cannot carry it past the deadline. Running out of
-  # time there rolls the whole issuance back.
-  defp access_response(grant, deadline) do
-    with {:ok, _} <- McpOAuthGrant.touch(grant, actor: @actor),
-         {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor),
-         {:ok, expiry, expires_in} <- access_expiry(deadline),
-         {:ok, access, _claims} <- mint_access(user, grant, expiry) do
+  defp access_response(grant, expiry, expires_in) do
+    with {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor),
+         {:ok, access, _claims} <- mint_access(user, grant, expiry),
+         {:ok, _} <- McpOAuthGrant.touch(grant, actor: @actor) do
       {:ok,
        %{
          access_token: access,
@@ -238,13 +238,6 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          expires_in: expires_in,
          scope: grant.scope
        }}
-    end
-  end
-
-  defp access_expiry(deadline) do
-    case SessionLimits.access_expiry(deadline, DateTime.utc_now()) do
-      {:ok, _expiry, _expires_in} = ok -> ok
-      :expired -> {:error, :session_expired}
     end
   end
 
