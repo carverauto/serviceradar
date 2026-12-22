@@ -1505,6 +1505,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/profile", UserLive.Settings, :edit)
       live("/settings/api-credentials", UserLive.ApiCredentials, :index)
       live("/settings/mcp-sessions", Settings.McpSessionsLive, :index)
+      live("/settings/mobile-devices", Settings.MobileDevicesLive, :index)
       live("/settings/cli-sessions", Settings.CliSessionsLive, :index)
       live("/oauth/consent", OAuthConsentLive)
       live("/settings/cli-auth", Settings.CliAuthPolicyLive, :index)

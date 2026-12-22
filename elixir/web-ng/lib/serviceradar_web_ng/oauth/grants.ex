@@ -256,14 +256,15 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   @doc """
   Revokes the grant and every refresh token issued under it.
 
-  `:route` names the endpoint the audit record is attributed to.
+  `audit` overrides what is recorded about who ended it, and where: `:route`
+  names the endpoint the record is attributed to.
   """
   @spec revoke(McpOAuthGrant.t(), keyword()) :: :ok | {:error, term()}
-  def revoke(%McpOAuthGrant{} = grant, opts \\ []) do
+  def revoke(%McpOAuthGrant{} = grant, audit \\ []) do
     case transact(fn -> revoke_locked(grant.id) end) do
       {:ok, :revoked} ->
         [actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id]
-        |> Keyword.merge(Keyword.take(opts, [:route]))
+        |> Keyword.merge(audit)
         |> Audit.grant_revoked()
 
         :ok

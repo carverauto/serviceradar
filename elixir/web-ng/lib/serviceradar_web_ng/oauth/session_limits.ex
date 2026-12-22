@@ -3,14 +3,43 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimits do
   How long a grant may be refreshed.
 
   A refresh token lives for the client's idle limit, and an access token for its
-  usual lifetime, both cut short by the grant's absolute limit. An SSO sign-in whose identity provider issued no refresh token
-  cannot be re-checked later, so it gets the client's shorter limit, or no
-  refresh token when the client defines none.
+  usual lifetime, both cut short by the grant's absolute limit. An SSO sign-in
+  whose identity provider issued no refresh token cannot be re-checked later, so
+  it gets the client's shorter limit, or no refresh token when the client defines
+  none.
+
+  Administrators set the limits of the mobile client. A limit they shorten also
+  applies to existing sign-ins, from the next refresh. A limit they lengthen does
+  not revive a refresh token that has already expired.
   """
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.AuthSettings
   alias ServiceRadar.Identity.McpOAuthGrant
+  alias ServiceRadar.Identity.McpOAuthRefreshToken
   alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Client
+
+  @actor SystemActor.system(:oauth_token)
+  @hour 3600
+  @day 24 * @hour
+
+  @doc """
+  Returns `client` with the limits administrators set, read from the database.
+
+  Callers must issue nothing on an error: the built-in limits may be longer than
+  the ones an administrator chose.
+  """
+  @spec put_current(Client.t()) :: {:ok, Client.t()} | {:error, term()}
+  def put_current(%Client{admin_limits?: false} = client), do: {:ok, client}
+
+  def put_current(%Client{} = client) do
+    case Ash.read_one(AuthSettings, actor: @actor) do
+      {:ok, nil} -> {:ok, client}
+      {:ok, settings} -> {:ok, with_settings(client, settings)}
+      {:error, _} = error -> error
+    end
+  end
 
   @doc "Whether each refresh can ask the identity provider if the session is live."
   @spec verifiable?(McpOAuthGrant.t()) :: boolean()
@@ -53,6 +82,26 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimits do
     expiry = if deadline, do: min(usual, DateTime.to_unix(deadline)), else: usual
 
     if expiry > issued, do: {:ok, expiry, expiry - issued}, else: :expired
+  end
+
+  @doc "When a refresh token stops working under the client's current limits."
+  @spec token_expires_at(Client.t(), McpOAuthGrant.t(), McpOAuthRefreshToken.t()) :: DateTime.t()
+  def token_expires_at(%Client{admin_limits?: false}, _grant, token), do: token.expires_at
+
+  def token_expires_at(%Client{} = client, grant, token) do
+    case refresh_expires_at(client, grant, token.inserted_at) do
+      {:ok, current} -> Enum.min([token.expires_at, current], DateTime)
+      _ended_before_it_was_issued -> token.inserted_at
+    end
+  end
+
+  defp with_settings(client, settings) do
+    %{
+      client
+      | idle_seconds: settings.mobile_idle_days * @day,
+        absolute_seconds: settings.mobile_absolute_days * @day,
+        unverifiable_sso_seconds: settings.mobile_unverified_sso_hours * @hour
+    }
   end
 
   defp absolute_seconds(client, %McpOAuthGrant{auth_method: :password}), do: client.absolute_seconds
