@@ -563,6 +563,10 @@ WHERE t.service_name = 'checkout'
   (liveness). The dev `otel.toml` binds it on `0.0.0.0:9464` via `[server.metrics]`; if
   the section is omitted (as in the packaged config) the metrics server is not started,
   and the built-in default port is 9090 when the section is present without a port.
+- The `status_code` label on `serviceradar_grpc_request_duration_seconds`
+  follows the [SRQL gRPC status convention](./srql-language-reference.md#otel_metrics).
+  Update Prometheus selectors such as `status_code="0"` to `status_code="OK"`.
+  A missing status produces the label `unknown`.
 - Span-derived Prometheus metrics admit at most 1,024 distinct label tuples per
   group for the collector process lifetime: span duration/count share one group;
   HTTP duration, gRPC duration, and slow-span count each have their own. Each label

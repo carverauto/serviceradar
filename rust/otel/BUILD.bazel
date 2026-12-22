@@ -72,9 +72,9 @@ rust_library(
         normal = True,
         normal_dev = True,
     ) + [
-        "//rust/cert-policy:cert_policy",
         ":build_script",
         "//rust/addon-sdk:addon_sdk",
+        "//rust/cert-policy:cert_policy",
         "//rust/kvutil",
         "//rust/metric-proto:serviceradar_metric_proto",
     ],
@@ -112,13 +112,13 @@ rust_test(
     deps = [
         ":otel_lib",
         "//rust/metric-proto:serviceradar_metric_proto",
+        "@crates//:anyhow",
         "@crates//:flate2",
         "@crates//:http-body-util",
         "@crates//:hyper",
         "@crates//:serde_json",
         "@crates//:tokio",
         "@crates//:tonic",
-        "@crates//:anyhow",
     ],
 )
 
