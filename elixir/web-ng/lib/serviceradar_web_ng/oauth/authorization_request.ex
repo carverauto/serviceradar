@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNG.OAuth.AuthorizationRequest do
   """
 
   alias ServiceRadarWebNG.OAuth.Client
+  alias ServiceRadarWebNG.OAuth.Pkce
 
   @max_device_name_length 120
 
@@ -81,13 +82,22 @@ defmodule ServiceRadarWebNG.OAuth.AuthorizationRequest do
 
   defp validate_installation(%Client{per_installation?: false}, _params), do: {:ok, %{}}
 
+  # A challenge the token exchange would reject must not get as far as replacing
+  # the installation's working sign-in.
   defp validate_installation(%Client{per_installation?: true}, params) do
-    with {:ok, installation_id} <- cast_uuid(params["installation_id"]),
+    with :ok <- challenge_format(params["code_challenge"]),
+         {:ok, installation_id} <- cast_uuid(params["installation_id"]),
          {:ok, device_name} <- device_name(params["device_name"]) do
       {:ok, %{"installation_id" => installation_id, "device_name" => device_name}}
     else
       {:invalid, description} -> redirect_error(params, "invalid_request", description)
     end
+  end
+
+  defp challenge_format(challenge) do
+    if Pkce.challenge_format?(challenge),
+      do: :ok,
+      else: {:invalid, "code_challenge must be 43 unpadded base64url characters"}
   end
 
   defp cast_uuid(value) when is_binary(value) and byte_size(value) == 36 do
