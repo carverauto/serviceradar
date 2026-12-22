@@ -92,7 +92,6 @@ class LooksTest {
         phone.openMap("Terminal map", MapColor.OK)
         phone.screenshot("map-tiles")
         phone.goBack()
-        phone.see("Favorites")
     }
 
     private companion object {

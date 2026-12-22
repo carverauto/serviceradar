@@ -102,7 +102,7 @@ class Phone(private val look: Look = Look.LIGHT) {
         tap("Remove $name")
         see("Remove this installation?")
         tap("Remove")
-        waitFor("$name is gone") { items -> items.takeIf { items.none { it.label == "Remove $name" } } }
+        seeNoLonger("Remove $name")
     }
 
     fun goBack() {
@@ -123,6 +123,11 @@ class Phone(private val look: Look = Look.LIGHT) {
 
     /** Waits until the label is on the screen and stays at its place. */
     fun see(label: String): Item = waitFor(label) { items -> items.find { it.label == label } }
+
+    /** Waits until something that closes is gone. Until then it takes what is meant for the thing below it. */
+    fun seeNoLonger(label: String) {
+        waitFor("anything but $label") { items -> items.takeIf { items.none { it.label == label } } }
+    }
 
     fun seePart(part: String): Item = waitFor(part) { items -> items.find { part in it.label } }
 

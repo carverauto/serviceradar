@@ -28,6 +28,7 @@ class MapTest {
         phone.tap("Status: up, Ap count: 360")
         phone.see("Open device in browser")
         phone.goBack()
+        phone.seeNoLonger("Open device in browser")
         phone.goBack()
 
         phone.scrollTo("This app cannot show the map layer \"Coverage\"")
