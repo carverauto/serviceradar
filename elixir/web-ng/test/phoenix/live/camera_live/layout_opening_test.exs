@@ -33,6 +33,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
                LayoutOpening.place(tiles, 0, shown("cam-a", "reopened"))
     end
 
+    test "the opener's copy of a session the page has since seen close leaves the closed tile" do
+      tiles = [free(0), shown("cam-a", "same", "medium", :closed)]
+
+      assert LayoutOpening.place(tiles, 0, shown("cam-a", "same")) == tiles
+    end
+
     test "a camera a refresh left without a session is replaced where it is" do
       tiles = [free(0), failed("cam-a")]
 

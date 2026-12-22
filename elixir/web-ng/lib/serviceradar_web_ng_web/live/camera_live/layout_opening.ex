@@ -39,14 +39,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
 
   @doc """
   Shows an opened viewport. `preferred_slot` is only where it would like to be:
-  a camera already on the page live with the same stream profile is left as it
-  is, so its player is not remounted and a refreshed session stays; any other
+  a camera already on the page with the same session, or live with the same
+  stream profile, is left as it is, so its player is not remounted and a
+  refreshed session or a later close stays; any other
   tile of that camera is replaced where it is; a camera not on the page takes
   the preferred slot when that is free, else the first free slot, else nothing
   changes.
   """
   def place(tiles, preferred_slot, tile) do
-    replace_camera(tiles, preferred_slot, tile, &(live?(&1) and same_profile?(&1, tile)))
+    replace_camera(tiles, preferred_slot, tile, fn shown ->
+      CameraMultiview.session_id(shown) == CameraMultiview.session_id(tile) or
+        (live?(shown) and same_profile?(shown, tile))
+    end)
   end
 
   @doc """

@@ -169,6 +169,27 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     refute has_element?(view, player(ended))
   end
 
+  test "a session closed while the layout still opens stays closed when the layout finishes", %{conn: conn} do
+    put_cameras(["camera-a", "camera-b"])
+    {:ok, view, _html} = live(conn, ~p"/cameras")
+
+    closed = answer_open("camera-a")
+    assert eventually(fn -> has_element?(view, player(closed)) end)
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn id, _opts ->
+      status = if id == closed, do: :closed, else: :active
+      {:ok, %RelaySession{id: id, status: status, media_ingest_id: "ingest-invented"}}
+    end)
+
+    send(view.pid, {:camera_relay_state, %{relay_session_id: closed}})
+    assert eventually(fn -> has_element?(view, "#{player(closed)}[data-playback-state=closed]") end)
+
+    answer_open("camera-b")
+    render_async(view)
+
+    assert has_element?(view, "#{player(closed)}[data-playback-state=closed]")
+  end
+
   test "a shown session refreshed to a new one survives the finished layout", %{conn: conn} do
     put_cameras(["camera-a", "camera-b"])
     {:ok, view, _html} = live(conn, ~p"/cameras")
