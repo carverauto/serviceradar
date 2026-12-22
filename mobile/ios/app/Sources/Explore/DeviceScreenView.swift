@@ -140,9 +140,7 @@ private struct UsageRows: View {
     }
 
     var body: some View {
-        TimeMenu(time: screen.time) { screen.setTime($0) }
-            .buttonStyle(.bordered)
-            .font(TypeScale.label)
+        TimeRow(time: screen.time) { screen.setTime($0) }
         if screen.hasNoUsage {
             Text("No agent metrics in this time range.").font(TypeScale.body).foregroundStyle(Palette.muted)
         }

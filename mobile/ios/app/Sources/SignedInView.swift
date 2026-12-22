@@ -12,6 +12,7 @@ struct SignedInView: View {
     let open: (Feature) -> Void
     @State private var selection = AppTab.home
     private var reading = Reading()
+    @Environment(\.horizontalSizeClass) private var width
 
     init(
         model: AppModel, installation: Installation, bootstrap: Bootstrap, screens: Screens,
@@ -65,7 +66,8 @@ struct SignedInView: View {
                             Button("Alerts", systemImage: "bell") { screens.openList(.alerts, in: tab) }
                         }
                     }
-                    ToolbarItem(placement: .topBarTrailing) { accountMenu }
+                    // On an iPad the tabs are in this bar, and leave no room for a third button after them.
+                    ToolbarItem(placement: width == .regular ? .topBarLeading : .topBarTrailing) { accountMenu }
                 }
                 .navigationDestination(for: Screen.self) { screen in
                     ScreenView(screen: screen, tab: tab, screens: screens, installation: installation)

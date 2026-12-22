@@ -189,9 +189,16 @@ internal fun RowItem(row: RowView, onDetails: (() -> Unit)?, inset: Dp = 0.dp, i
             .semantics(mergeDescendants = true) {},
         verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
     ) {
-        val titleLines = if (isShort) 2 else Int.MAX_VALUE
+        val isLarge = LocalDensity.current.fontScale >= LARGE_TEXT
+        val titleLines = if (!isShort) {
+            Int.MAX_VALUE
+        } else if (isLarge) {
+            4
+        } else {
+            2
+        }
         // The largest text has no room for two texts side by side.
-        if (LocalDensity.current.fontScale >= LARGE_TEXT) {
+        if (isLarge) {
             Text(row.title, overflow = TextOverflow.Ellipsis, maxLines = titleLines)
             RowValue(row)
         } else {
@@ -208,7 +215,7 @@ internal fun RowItem(row: RowView, onDetails: (() -> Unit)?, inset: Dp = 0.dp, i
                 it,
                 color = palette.muted,
                 overflow = TextOverflow.Ellipsis,
-                maxLines = if (isShort && LocalDensity.current.fontScale < LARGE_TEXT) 1 else Int.MAX_VALUE,
+                maxLines = if (isShort && !isLarge) 1 else Int.MAX_VALUE,
                 style = MaterialTheme.typography.bodySmall,
             )
         }

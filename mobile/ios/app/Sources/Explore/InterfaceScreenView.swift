@@ -27,9 +27,7 @@ struct InterfaceScreenView: View {
                 }
                 if let traffic = screen.traffic, place.access.canSee(.metrics) {
                     Section("Traffic") {
-                        TimeMenu(time: screen.time) { screen.setTime($0) }
-                            .buttonStyle(.bordered)
-                            .font(TypeScale.label)
+                        TimeRow(time: screen.time) { screen.setTime($0) }
                         PartRows(part: traffic, name: place.name, empty: Self.noTraffic) { rows in
                             if let chart = TrafficChart.chart(rows, reading.formats) {
                                 LineChartView(chart: chart)

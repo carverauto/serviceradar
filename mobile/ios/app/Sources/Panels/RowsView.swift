@@ -67,7 +67,9 @@ struct RowItem: View {
             line {
                 Text(row.title)
                     .font(TypeScale.body)
-                    .lineLimit(isShort ? 2 : nil)
+                    .lineLimit(isShort ? (textSize.isAccessibilitySize ? 4 : 2) : nil)
+                    // A row that grows while it is shown would cut the title off instead.
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let status = row.status {
                     StatusMark(severity: status, word: row.value)

@@ -12,7 +12,7 @@ extension LooksTests {
         phone.see(phone.app.buttons["15 minutes"])
         phone.screenshot("alert-snooze")
         phone.tap("15 minutes")
-        phone.see(phone.app.buttons["Clear snooze"])
+        phone.see(textWith: "Snoozed until ")
         phone.scroll(to: phone.app.buttons["Resolve"]).tap()
         phone.see(text: "Resolve this alert?")
         phone.screenshot("alert-resolve")

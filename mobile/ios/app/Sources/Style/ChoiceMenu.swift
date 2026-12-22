@@ -1,4 +1,5 @@
 import ServiceRadarDashboards
+import ServiceRadarDesign
 import SwiftUI
 
 /// A menu that shows what is chosen.
@@ -21,6 +22,22 @@ struct ChoiceMenu<Value: Hashable>: View {
             Text(verbatim: chosen.wrappedValue == none ? name : "\(name): \(text(chosen.wrappedValue))")
         }
         .menuStyle(.button)
+    }
+}
+
+/// A time menu as a row of its own. Only the menu itself takes a tap, so a screen reader may not get the row.
+struct TimeRow: View {
+    let time: TimeRange
+    let choose: @MainActor (TimeRange) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            TimeMenu(time: time, choose: choose)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .contain)
+        .buttonStyle(.bordered)
+        .font(TypeScale.label)
     }
 }
 
