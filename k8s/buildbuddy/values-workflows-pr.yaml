@@ -72,6 +72,10 @@ config:
       estimated_milli_cpu: 2000
     enable_local_snapshot_sharing: true
     enable_oci: true
+    # Task containers sit on a 1500-MTU veth behind the pod's 1450-MTU eth0. Without this they
+    # advertise a full-size MSS, and a lost "fragmentation needed" reply stalls the connection:
+    # GitHub fetches hung for 150 s and then failed with "Connection reset by peer".
+    clamp_mss_to_pmtu: true
     image_pull_timeout: 15m
     local_cache_directory: /cache
     local_cache_size_bytes: 100000000000

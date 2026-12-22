@@ -146,6 +146,10 @@ config:
       # (SRQL_FIXTURE_CA_URL) resolves here, and BGP leaves the dest IP as the VIP.
       - 192.168.6.87/32
     enable_oci: true
+    # Task containers sit on a 1500-MTU veth behind the pod's 1450-MTU eth0. Without this they
+    # advertise a full-size MSS, and a lost "fragmentation needed" reply stalls the connection:
+    # GitHub fetches hung for 150 s and then failed with "Connection reset by peer".
+    clamp_mss_to_pmtu: true
     default_isolation_type: oci
     default_task_size:
       estimated_milli_cpu: 2000
