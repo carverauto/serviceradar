@@ -1,0 +1,141 @@
+{
+  "type": "object",
+  "properties": {
+    "host": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Camera host or IP. Injected per target at runtime from credential rules or configured inline."
+    },
+    "rtsp_scheme": {
+      "type": "string",
+      "description": "RTSP transport scheme (rtsp or rtsps)",
+      "default": "rtsp",
+      "enum": ["rtsp", "rtsps"]
+    },
+    "rtsp_port": {
+      "type": "integer",
+      "description": "RTSP port (554 for standard RTSP, 322 for RTSPS, 8554 for replayer/dev)",
+      "default": 554,
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "stream_path": {
+      "type": "string",
+      "description": "Primary RTSP path (for example /stream1 or /h264Preview_01_main)",
+      "default": "/stream1"
+    },
+    "sub_stream_path": {
+      "type": "string",
+      "description": "Optional secondary/sub-stream RTSP path"
+    },
+    "profile_name": {
+      "type": "string",
+      "description": "Display name for the primary stream profile",
+      "default": "main"
+    },
+    "sub_profile_name": {
+      "type": "string",
+      "description": "Display name for the optional secondary stream profile",
+      "default": "sub"
+    },
+    "camera_id": {
+      "type": "string",
+      "description": "Optional stable camera identifier (defaults to host or configured camera entry id)"
+    },
+    "display_name": {
+      "type": "string",
+      "description": "Optional friendly camera name"
+    },
+    "vendor": {
+      "type": "string",
+      "description": "Optional camera vendor label reported on inventory descriptors",
+      "default": "rtsp"
+    },
+    "username": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Optional RTSP username. Stored on a username/password credential secret."
+    },
+    "password": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Optional RTSP password resolved at runtime by the credential broker."
+    },
+    "password_secret_ref": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Secret reference for the RTSP password.",
+      "secretRef": true
+    },
+    "insecure_skip_verify": {
+      "type": "boolean",
+      "description": "Skip TLS certificate verification for rtsps:// connections",
+      "default": false
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "description": "RTSP probe timeout in milliseconds",
+      "default": 10000,
+      "minimum": 500,
+      "maximum": 60000
+    },
+    "cameras": {
+      "type": "array",
+      "description": "Optional explicit list of RTSP camera endpoints or multi-path RTSP server streams to monitor in one assignment",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable camera identifier"
+          },
+          "device_uid": {
+            "type": "string",
+            "description": "Optional stable device UID"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Friendly display name"
+          },
+          "host": {
+            "type": "string",
+            "description": "Override host or IP for this camera (defaults to top-level host)"
+          },
+          "rtsp_scheme": {
+            "type": "string",
+            "enum": ["rtsp", "rtsps"]
+          },
+          "rtsp_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "stream_path": {
+            "type": "string",
+            "description": "Primary RTSP path for this camera"
+          },
+          "sub_stream_path": {
+            "type": "string",
+            "description": "Optional secondary RTSP path for this camera"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "profile_name": { "type": "string" },
+                "vendor_profile_id": { "type": "string" },
+                "stream_path": { "type": "string" },
+                "codec_hint": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

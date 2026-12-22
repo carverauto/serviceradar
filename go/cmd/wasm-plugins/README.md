@@ -44,6 +44,7 @@ Replace `<instance-url>` with the URL of your ServiceRadar instance.
 | `netbox` | NetBox DCIM/IPAM — inventory sync |
 | `opentext-nom` | OpenText Network Operations Manager — device and interface health |
 | `proxmox` | Proxmox VE — VM, container, and node metrics |
+| `rtsp-camera` | Generic RTSP/RTSPS IP cameras and multi-path RTSP servers — stream discovery, health, and relay |
 | `sample-northbound` | Reference northbound plugin showing the integration skeleton |
 | `starlink` | Starlink satellite terminals — throughput, latency, GPS, and alerts |
 | `unifi-protect` | UniFi Protect — camera streams and motion events |

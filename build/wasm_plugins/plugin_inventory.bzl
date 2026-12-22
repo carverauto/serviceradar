@@ -21,6 +21,12 @@ WASM_BUILD_TARGETS = [
         "tags": [],
     },
     {
+        "name": "rtsp_camera",
+        "srcs": ["//go/cmd/wasm-plugins/rtsp-camera:srcs"],
+        "main_go": "//go/cmd/wasm-plugins/rtsp-camera:main.go",
+        "tags": [],
+    },
+    {
         "name": "dusk_checker",
         "srcs": ["//go/cmd/wasm-plugins/dusk-checker:srcs"],
         "main_go": "//go/cmd/wasm-plugins/dusk-checker:main.go",
@@ -141,6 +147,28 @@ WASM_PLUGIN_BUNDLES = [
             ("plugin.yaml", "//go/cmd/wasm-plugins/unifi-protect:plugin.stream.yaml"),
             ("plugin.wasm", ":unifi_protect_camera_wasm"),
             ("config.schema.json", "//go/cmd/wasm-plugins/unifi-protect:config.stream.schema.json"),
+        ],
+    },
+    {
+        "name": "rtsp_camera_bundle",
+        "plugin_id": "rtsp-camera",
+        "repository_name": "wasm-plugin-rtsp-camera",
+        "wasm_target": ":rtsp_camera_wasm",
+        "entries": [
+            ("plugin.yaml", "//go/cmd/wasm-plugins/rtsp-camera:plugin.yaml"),
+            ("plugin.wasm", ":rtsp_camera_wasm"),
+            ("config.schema.json", "//go/cmd/wasm-plugins/rtsp-camera:config.schema.json"),
+        ],
+    },
+    {
+        "name": "rtsp_camera_stream_bundle",
+        "plugin_id": "rtsp-camera-stream",
+        "repository_name": "wasm-plugin-rtsp-camera-stream",
+        "wasm_target": ":rtsp_camera_wasm",
+        "entries": [
+            ("plugin.yaml", "//go/cmd/wasm-plugins/rtsp-camera:plugin.stream.yaml"),
+            ("plugin.wasm", ":rtsp_camera_wasm"),
+            ("config.schema.json", "//go/cmd/wasm-plugins/rtsp-camera:config.stream.schema.json"),
         ],
     },
     {
