@@ -110,6 +110,16 @@ describe("CameraStill hook", () => {
     expect(still.shown()).toBe(true)
   })
 
+  it("waits the whole retry-after however long the server asks", async () => {
+    fetchMock.mockResolvedValueOnce(noStill("pending", "120")).mockResolvedValueOnce(stillResponse())
+    mountStill()
+
+    await vi.advanceTimersByTimeAsync(119_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it("stops asking for a still that stays pending", async () => {
     fetchMock.mockImplementation(async () => noStill("pending", "5"))
     mountStill()

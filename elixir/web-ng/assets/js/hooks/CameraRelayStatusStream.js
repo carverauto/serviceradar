@@ -83,7 +83,7 @@ export default {
       reportState: (role, value) => setDataset(this.el, role, value),
       setSurfaceVisibility: (transport) => this.setSurfaceVisibility(transport),
       onStateChange: (state) => this.handleViewerStateChange(state),
-      onPlayingChange: (playing) => announceVideoState(this.el, playing),
+      onPlayingChange: (playing, failed) => announceVideoState(this.el, playing, failed),
     })
 
     if (supportsLiveViewEvents) {
@@ -105,9 +105,7 @@ export default {
   },
 
   handleViewerStateChange(state) {
-    if (state === CAMERA_VIEWER_STATES.FAILED || state === CAMERA_VIEWER_STATES.PLAYING) {
-      this.el.classList.toggle("is-failed", state === CAMERA_VIEWER_STATES.FAILED)
-    }
+    if (state === CAMERA_VIEWER_STATES.FAILED) this.el.classList.add("is-failed")
 
     if (state === CAMERA_VIEWER_STATES.PLAYING) {
       const poster = this.el.querySelector("[data-role='video-poster']")

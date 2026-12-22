@@ -4,12 +4,11 @@ import {canonicalUtcInstant, formatUserTime} from "../utils/user_time"
 // A camera that has no still yet is asked for one, which takes a few seconds.
 const MAX_REQUESTS = 6
 const DEFAULT_RETRY_SECONDS = 5
-const MAX_RETRY_SECONDS = 60
 
 function retryDelayMs(response) {
   const seconds = Number(response.headers.get("retry-after"))
   const usable = Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_RETRY_SECONDS
-  return Math.min(usable, MAX_RETRY_SECONDS) * 1000
+  return usable * 1000
 }
 
 async function isPending(response) {

@@ -628,6 +628,7 @@ describe("CameraRelayStatusStream", () => {
       const announced = []
       viewer.element.dispatchEvent = (event) => announced.push(event.detail.playing)
       const playing = () => viewer.element.classList.contains("is-playing")
+      const failed = () => viewer.element.classList.contains("is-failed")
       return {
         ...viewer,
         statusSocket,
@@ -637,6 +638,7 @@ describe("CameraRelayStatusStream", () => {
         pictures,
         announced,
         playing,
+        failed,
         decoders: VideoDecoder.instances,
       }
     }
@@ -675,13 +677,14 @@ describe("CameraRelayStatusStream", () => {
     })
 
     it("uncovers the still when played WebRTC falls back, and covers it again on the next picture", async () => {
-      const {playWebRtc, peer, sockets, decoders, announced, playing} = await mountWithEarlyMedia()
+      const {playWebRtc, peer, sockets, decoders, announced, playing, failed} = await mountWithEarlyMedia()
       playWebRtc()
       expect(playing()).toBe(true)
 
       peer.iceConnectionState = "failed"
       peer.dispatchEvent(new Event("iceconnectionstatechange"))
       expect(playing()).toBe(false)
+      expect(failed()).toBe(false)
 
       const websocket = sockets[1]
       websocket.emit("message", {data: encodeFrame({sequence: 1, keyframe: true, pts: 0})})
@@ -690,6 +693,7 @@ describe("CameraRelayStatusStream", () => {
 
       websocket.emit("close")
       expect(playing()).toBe(false)
+      expect(failed()).toBe(true)
       expect(announced).toEqual([true, false, true, false])
     })
 
@@ -701,6 +705,22 @@ describe("CameraRelayStatusStream", () => {
 
       statusSocket.emit("close")
       expect(playing()).toBe(false)
+    })
+
+    it("lays the decode error over the still until a new decoder draws a picture", async () => {
+      const {receive, decoders, playing, failed} = await mountWithEarlyMedia()
+      receive(1, true)
+      decoders[0].outputAll()
+      expect(playing()).toBe(true)
+
+      decoders[0].fail()
+      expect(playing()).toBe(false)
+      expect(failed()).toBe(true)
+
+      receive(2, true)
+      decoders[1].outputAll()
+      expect(playing()).toBe(true)
+      expect(failed()).toBe(false)
     })
 
     it("ignores a picture decoded after its socket closed", async () => {

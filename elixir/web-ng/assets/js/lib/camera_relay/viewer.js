@@ -176,7 +176,8 @@ export class CameraRelayViewer {
   //   reportState(role, value)  machine-readable state for a named role
   //   setSurfaceVisibility(transport)
   //   onStateChange(state, detail) one of CAMERA_VIEWER_STATES
-  //   onPlayingChange(playing)     whether a playback surface shows live media
+  //   onPlayingChange(playing, failed) whether a playback surface shows live
+  //                                 media; failed when nothing takes over a lost one
   constructor(options = {}) {
     this.relaySessionId = options.relaySessionId || extractRelaySessionId(options.webrtcSignalingPath)
     this.streamPath = options.streamPath
@@ -247,14 +248,14 @@ export class CameraRelayViewer {
     this.onStateChange(state, detail)
   }
 
-  losePicture() {
+  losePicture(failed = false) {
     if (!this.pictureSource) return
     this.pictureSource = null
-    this.onPlayingChange(false)
+    this.onPlayingChange(false, failed)
   }
 
   loseSource(source) {
-    if (this.pictureSource === source) this.losePicture()
+    if (this.pictureSource === source) this.losePicture(true)
   }
 
   start() {
@@ -425,12 +426,14 @@ export class CameraRelayViewer {
         this.setSurfaceVisibility(CAMERA_RELAY_WEBCODECS_TRANSPORT)
         this.handlePicture(CAMERA_RELAY_WEBCODECS_TRANSPORT, source)
       },
+      onPictureLost: () => this.loseSource(source),
     })
 
     try {
       this.earlyPlayer.consume(data)
     } catch (_error) {
       this.closeEarlyPlayer()
+      this.loseSource(source)
     }
   }
 
@@ -1114,6 +1117,7 @@ export class CameraRelayViewer {
           canvas: this.getCanvas(),
           setStatus: (value) => this.report("player-status", value),
           onFirstFrame,
+          onPictureLost: () => this.loseSource(this.socket),
         })
 
       case CAMERA_RELAY_MSE_TRANSPORT:

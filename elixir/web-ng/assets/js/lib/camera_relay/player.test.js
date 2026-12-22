@@ -154,9 +154,10 @@ describe("CameraRelayCanvasPlayer", () => {
     const drawn = []
     const canvas = {getContext: () => ({drawImage: (frame) => drawn.push(frame.sequence)})}
     const onFirstFrame = vi.fn()
-    const player = new CameraRelayCanvasPlayer({canvas, onFirstFrame})
+    const onPictureLost = vi.fn()
+    const player = new CameraRelayCanvasPlayer({canvas, onFirstFrame, onPictureLost})
     const feed = (sequence, keyframe = false) => player.consume(encodeFrame({sequence, keyframe, pts: sequence * 33_000_000}))
-    return {player, feed, drawn, onFirstFrame, decoders: VideoDecoder.instances}
+    return {player, feed, drawn, onFirstFrame, onPictureLost, decoders: VideoDecoder.instances}
   }
 
   it("decodes a whole replayed GOP but paints only its first picture and the live edge", () => {
@@ -193,6 +194,20 @@ describe("CameraRelayCanvasPlayer", () => {
     expect(feed(3, true).decoded).toBe(true)
     expect(decoders).toHaveLength(2)
     expect(() => player.close()).not.toThrow()
+  })
+
+  it("reports the picture lost on a decode error and found again on the new decoder's first picture", () => {
+    const {feed, decoders, onFirstFrame, onPictureLost} = mountPlayer()
+    feed(1, true)
+    decoders[0].outputAll()
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+
+    decoders[0].fail()
+    expect(onPictureLost).toHaveBeenCalledTimes(1)
+
+    feed(2, true)
+    decoders[1].outputAll()
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
   })
 })
 

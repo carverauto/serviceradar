@@ -283,11 +283,14 @@ export function selectRelayPlaybackTransport(metadata = {}, capabilities = detec
 }
 
 export class CameraRelayCanvasPlayer {
-  // onFirstFrame runs once, when the first picture is on the canvas.
-  constructor({canvas, setStatus, onFirstFrame}) {
+  // onFirstFrame runs when a picture is first on the canvas, and again after a
+  // decoder error lost it (onPictureLost) and a new decoder drew one.
+  constructor({canvas, setStatus, onFirstFrame, onPictureLost}) {
     this.canvas = canvas
     this.setStatus = typeof setStatus === "function" ? setStatus : () => {}
     this.onFirstFrame = typeof onFirstFrame === "function" ? onFirstFrame : () => {}
+    this.onPictureLost = typeof onPictureLost === "function" ? onPictureLost : () => {}
+    this.pictured = false
     this.skippingToKeyframe = false
     this.catchingUp = true
     this.decoder = null
@@ -380,6 +383,10 @@ export class CameraRelayCanvasPlayer {
         error: (error) => {
           if (this.decoder === decoder) this.decoder = null
           this.setStatus(`Video decode error: ${error.message}`)
+          if (this.pictured) {
+            this.pictured = false
+            this.onPictureLost()
+          }
         },
       })
       this.decoder = decoder
@@ -422,7 +429,10 @@ export class CameraRelayCanvasPlayer {
       this.context.drawImage(videoFrame, 0, 0, this.canvas.width, this.canvas.height)
       this.decodedFrameCount += 1
       this.setStatus(`Rendering live video (${this.decodedFrameCount} frames)`)
-      if (this.decodedFrameCount === 1) this.onFirstFrame()
+      if (!this.pictured) {
+        this.pictured = true
+        this.onFirstFrame()
+      }
     } finally {
       videoFrame.close()
     }
