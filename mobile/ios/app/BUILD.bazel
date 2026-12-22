@@ -19,6 +19,7 @@ swift_library(
         "//ios/appmodel:ServiceRadarAppModel",
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/explore:ServiceRadarExplore",
         "//ios/map:ServiceRadarMap",
     ],
 )

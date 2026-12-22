@@ -2,6 +2,12 @@ import ServiceRadarDashboards
 import ServiceRadarDesign
 import SwiftUI
 
+/// What to do with the links of a map.
+struct MapLinks {
+    let canOpen: (MapLink) -> Bool
+    let open: (MapLink, _ title: String) -> Void
+}
+
 /// Everything there is to say about a row.
 struct RowDetails: View {
     let row: RowView
@@ -10,14 +16,7 @@ struct RowDetails: View {
 
     var body: some View {
         List {
-            ForEach(Array(row.fields.enumerated()), id: \.offset) { _, field in
-                VStack(alignment: .leading, spacing: Spacing.xsmall) {
-                    Text(field.label).font(TypeScale.caption).foregroundStyle(Palette.muted)
-                    Text(field.value).font(TypeScale.body).textSelection(.enabled)
-                }
-                .accessibilityElement(children: .combine)
-                .listRowBackground(Palette.surface)
-            }
+            FieldRows(fields: row.fields).listRowBackground(Palette.surface)
             if let link {
                 Button(link.label) { openLink(link, row.title) }.listRowBackground(Palette.surface)
             }

@@ -69,6 +69,13 @@ fun ApiException.message(name: String): String = when (this) {
     else -> checkNotNull(Failure.of(this)).message(name)
 }
 
+/** Why the installation does not offer the [area], such as "Flows". Null when it does. */
+fun Availability.message(area: String): String? = when (this) {
+    Availability.AVAILABLE -> null
+    Availability.STARROCKS_REQUIRED -> "$area need StarRocks on this installation."
+    Availability.UNAVAILABLE -> "$area are not available on this installation."
+}
+
 val SignInNotice.message: String
     get() = when (this) {
         SignInNotice.SESSION_ENDED ->

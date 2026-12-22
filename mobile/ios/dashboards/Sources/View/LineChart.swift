@@ -45,6 +45,11 @@ public struct LineChart: Equatable, Sendable {
             kind: data.style == .area ? "Area chart" : "Line chart", formats)
     }
 
+    /// Lines that this app has put together itself.
+    public init?(lines: [(name: String, points: [SeriesPoint])], unit: String?, _ formats: Formats) {
+        self.init(lines, unit: unit, isArea: false, kind: "Line chart", formats)
+    }
+
     init?(trend points: [SeriesPoint], unit: String?, _ formats: Formats) {
         self.init([("", points)], unit: unit, isArea: false, kind: "Trend", formats)
     }

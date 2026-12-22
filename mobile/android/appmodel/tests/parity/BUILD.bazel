@@ -10,6 +10,7 @@ kt_jvm_test(
     srcs = [
         "Scenario.kt",
         "ScenarioPhone.kt",
+        "ScenarioScreens.kt",
         "ScenarioServer.kt",
         "ScenarioTest.kt",
     ],
@@ -28,6 +29,7 @@ kt_jvm_test(
         "//android/appmodel:test_support",
         "//android/core",
         "//android/dashboards",
+        "//android/explore",
         "@mobile_maven//:junit_junit",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",

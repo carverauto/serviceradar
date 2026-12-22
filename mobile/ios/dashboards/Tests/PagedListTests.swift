@@ -1,3 +1,4 @@
+import Foundation
 import PropertyBased
 import ServiceRadarCore
 import ServiceRadarDashboards
@@ -95,6 +96,28 @@ import Testing
         await screen.run(.retry)
         #expect(screen.server.waiting.isEmpty)
     }
+
+    /// Which is what the user reads above the list.
+    @Test func theRowsAreAsOldAsTheFirstPage() async {
+        let screen = Screen(sizes: [2, 2])
+        for step in [.open, .answer(0), .loadMore, .answer(0)] as [Step] { await screen.run(step) }
+        #expect(screen.list.refreshedAt == Screen.time(ofAnswer: 1))
+        for step in [.refresh, .fail(0, .offline)] as [Step] { await screen.run(step) }
+        #expect(screen.list.refreshedAt == Screen.time(ofAnswer: 1))
+        for step in [.refresh, .answer(0)] as [Step] { await screen.run(step) }
+        #expect(screen.list.refreshedAt == Screen.time(ofAnswer: 4))
+        await screen.run(.open)
+        #expect(screen.list.refreshedAt == nil)
+    }
+
+    @Test func rowsOfAStoreThatIsGoneAreGone() async {
+        let gone = APIError.rejected(reason: "starrocks_required")
+        let screen = Screen(sizes: [2, 2])
+        for step in [.open, .answer(0), .refresh, .fail(0, gone)] as [Step] { await screen.run(step) }
+        #expect(screen.list.pages.isEmpty && screen.list.phase == .failed(gone))
+        await screen.run(.retry)
+        #expect(screen.server.waiting.map(\.page) == [0])
+    }
 }
 
 private struct NumberPage: ResultPage {
@@ -111,6 +134,8 @@ private struct NumberPage: ResultPage {
     /// The list that was opened last.
     var list = 0
     private(set) var requests = 0
+    /// Also those that say why there is no page.
+    private(set) var answers = 0
     /// Resumed when a request arrives or an action of the user ends.
     private var change: CheckedContinuation<Void, Never>?
     private(set) var waiting: [(request: Int, list: Int, page: Int, answer: CheckedContinuation<Answer, Never>)] = []
@@ -143,6 +168,7 @@ private struct NumberPage: ResultPage {
 
     /// Returns the number of the request.
     func answer(_ index: Int, failure: APIError?) -> Int {
+        answers += 1
         let held = waiting.remove(at: index)
         let next = held.page + 1 < pages.count ? held.page + 1 : nil
         let page = NumberPage(list: held.list, rows: pages[held.page], next: next)
@@ -153,12 +179,18 @@ private struct NumberPage: ResultPage {
 
 @MainActor private final class Screen {
     let server: SlowServer
-    let list = PagedList<NumberPage>()
+    let list: PagedList<NumberPage>
     /// The last answer step had a request to answer.
     private(set) var hadRequest = false
     private var unfinished = 0
 
-    init(sizes: [Int]) { server = SlowServer(sizes: sizes) }
+    init(sizes: [Int]) {
+        let server = SlowServer(sizes: sizes)
+        self.server = server
+        list = PagedList(now: { MainActor.assumeIsolated { Self.time(ofAnswer: server.answers) } })
+    }
+
+    static func time(ofAnswer number: Int) -> Date { Date(timeIntervalSince1970: Double(number)) }
 
     /// Does one step and waits until its effects are there. For an answer, returns whether it
     /// was for the newest request.

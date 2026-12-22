@@ -1,13 +1,16 @@
 import ServiceRadarCore
 
+/// A row of an answer: its values by the names of the database.
+public typealias SRQLRow = [String: JSONValue]
+
 /// One page of the answer to a query.
 public struct SRQLResult: ServerDocument, ResultPage, Equatable {
     /// The names in the order the server gives them, or sorted when it gives none.
     public let columns: [String]
     /// The values by name. A row can hold more names than `columns`, such as aliases.
-    public let rows: [[String: JSONValue]]
+    public private(set) var rows: [SRQLRow]
     /// The cursor of the page after this one.
-    public let next: String?
+    public private(set) var next: String?
     /// What the user has to know to read the rows right, such as data that is out of date.
     public let notice: String?
 
@@ -36,8 +39,22 @@ public struct SRQLResult: ServerDocument, ResultPage, Equatable {
         notice = try? container.decode(String.self, forKey: .notice)
     }
 
+    /// The page after the user changed something that is on it.
+    public func mapRows(_ change: (SRQLRow) -> SRQLRow) -> Self {
+        var page = self
+        page.rows = rows.map(change)
+        return page
+    }
+
+    /// The page as the last one, for a query that says itself how many rows it wants.
+    public func asLastPage() -> Self {
+        var page = self
+        page.next = nil
+        return page
+    }
+
     /// The rows of a query with one column can be bare values.
-    private static func row(_ result: JSONValue, schema: [String]) -> [String: JSONValue]? {
+    private static func row(_ result: JSONValue, schema: [String]) -> SRQLRow? {
         let only = schema.isEmpty ? "value" : schema.count == 1 ? schema[0] : nil
         if case .object(let fields) = result, schema.count != 1 || fields[schema[0]] != nil { return fields }
         return only.map { [$0: result] }
@@ -46,17 +63,18 @@ public struct SRQLResult: ServerDocument, ResultPage, Equatable {
 
 /// Runs SRQL queries on the installation.
 public struct SRQLAPI: Sendable {
-    private let client: APIClient
+    private let requests: Requests
 
-    public init(client: APIClient) {
-        self.client = client
+    /// Calls `onSessionEnded` before a request throws `APIError.sessionEnded`.
+    public init(client: APIClient, onSessionEnded: @escaping @Sendable () -> Void = {}) {
+        requests = Requests(client: client, onSessionEnded: onSessionEnded)
     }
 
     /// The page at a cursor, or the first page. All pages of a result need the same query and
     /// limit. Data that needs StarRocks is `rejected` as `starrocks_required` without it.
     public func query(_ query: String, limit: Int = 100, cursor: String? = nil) async throws(APIError) -> SRQLResult {
         let request = Request(query: query, limit: limit, cursor: cursor)
-        return try SRQLResult(document: await client.post("/api/query", json: request))
+        return try SRQLResult(document: await requests.post("/api/query", json: request))
     }
 
     private struct Request: Encodable {

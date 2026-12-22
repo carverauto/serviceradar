@@ -3,6 +3,7 @@ package com.serviceradar.mobile.appmodel
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -14,6 +15,9 @@ interface AppStorage {
 
     fun tokens(id: UUID): Document
 
+    /** The same one for each call, so that a save that is under way ends before a delete. */
+    fun savedQueries(id: UUID): Document
+
     suspend fun deleteCache(id: UUID)
 
     suspend fun deleteEverything()
@@ -24,8 +28,13 @@ class FileStorage(private val root: File, private val io: CoroutineDispatcher, p
     AppStorage {
     override val registry: Document = FileDocument(File(root, "installations.json"), io)
     override val pendingSignIn: Document = sealed("pending-sign-in")
+    private val queries = ConcurrentHashMap<UUID, Document>()
 
     override fun tokens(id: UUID): Document = sealed("tokens/$id")
+
+    // Not encrypted by itself: the phone encrypts the app's files, and there is no secret in it.
+    override fun savedQueries(id: UUID): Document =
+        queries.getOrPut(id) { FileDocument(File(root, "queries/$id.json"), io) }
 
     /** The only place for cached responses of an installation. They are deleted when its session ends. */
     fun cacheDirectory(id: UUID): File = File(root, "cache/$id")

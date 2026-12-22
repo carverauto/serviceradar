@@ -22,7 +22,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
@@ -35,8 +34,6 @@ import com.serviceradar.mobile.dashboards.Panel
 import com.serviceradar.mobile.dashboards.PanelLayout
 import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.dashboards.tabletGrid
-import com.serviceradar.mobile.dashboards.view.Formats
-import com.serviceradar.mobile.dashboards.view.MapLink
 import com.serviceradar.mobile.dashboards.view.PanelView
 import com.serviceradar.mobile.dashboards.view.gridLines
 import com.serviceradar.mobile.dashboards.view.rows
@@ -45,7 +42,7 @@ import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.ui.CenteredProgress
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.TabText
-import java.time.ZoneId
+import com.serviceradar.mobile.ui.rememberFormats
 
 private val GRID_ROW = 56.dp
 
@@ -55,14 +52,14 @@ fun DashboardContent(
     screen: DashboardScreen,
     describe: (ApiException) -> String,
     onOpenPage: (WebPath) -> Unit,
-    onOpenLink: (MapLink, title: String) -> Unit,
+    links: MapLinks,
     modifier: Modifier = Modifier,
 ) {
     val state by screen.state.collectAsState()
     val open = state.open
     val failure = state.failure
     when {
-        open != null -> Panels(open, state.fullDashboard, describe, onOpenPage, onOpenLink, modifier)
+        open != null -> Panels(open, state.fullDashboard, describe, onOpenPage, links, modifier)
 
         failure != null -> Column(modifier.verticalScroll(rememberScrollState())) {
             TabText(describe(failure))
@@ -89,13 +86,12 @@ private fun Panels(
     fullDashboard: WebPath?,
     describe: (ApiException) -> String,
     onOpenPage: (WebPath) -> Unit,
-    onOpenLink: (MapLink, title: String) -> Unit,
+    links: MapLinks,
     modifier: Modifier,
 ) {
     val state by open.state.collectAsState()
     val dashboard = open.dashboard
-    val locale = LocalConfiguration.current.locales[0]
-    val formats = remember(locale) { Formats(ZoneId.systemDefault(), locale) }
+    val formats = rememberFormats()
 
     @Composable
     fun Card(panel: Panel, modifier: Modifier, isInGrid: Boolean) {
@@ -108,7 +104,7 @@ private fun Panels(
             modifier,
         ) { body ->
             val height = if (isInGrid) Modifier.weight(1f) else Modifier
-            MapPanel(body.map, dashboard.basemap, onOpenLink, fillsHeight = isInGrid, height)
+            MapPanel(body.map, dashboard.basemap, links, fillsHeight = isInGrid, height)
         }
     }
 

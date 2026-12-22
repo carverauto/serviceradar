@@ -3,6 +3,7 @@ package com.serviceradar.mobile.appmodel.parity
 import com.serviceradar.mobile.core.HttpRequest
 import com.serviceradar.mobile.core.HttpResponse
 import com.serviceradar.mobile.core.HttpTransport
+import com.serviceradar.mobile.explore.SrqlText
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
@@ -11,6 +12,7 @@ import javax.net.ssl.SSLHandshakeException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -35,13 +37,26 @@ class ScenarioServer : HttpTransport {
     override suspend fun send(request: HttpRequest): HttpResponse {
         val url = URI(request.url)
         val name = "${request.method} ${url.path}"
-        sent += describe(request, name, url.rawQuery)
+        val query = if (url.path == "/api/query") json(request) else null
+        sent += query?.let { describe(name, it) } ?: describe(request, name, url.rawQuery)
+        // A query can have an answer for what it searches.
+        val longer = query?.let { "$name in:${SrqlText.entity(it.getValue("query").text)}" }
         return try {
-            response(checkNotNull(answers[name]) { "no answer" }.jsonObject)
+            response(checkNotNull(answers[longer] ?: answers[name]) { "no answer" }.jsonObject)
         } catch (e: RuntimeException) {
             problems += "$name: ${e.message}"
             throw IOException(e)
         }
+    }
+
+    private fun json(request: HttpRequest) =
+        Json.parseToJsonElement(checkNotNull(request.body).decodeToString()).jsonObject
+
+    /** Without the limit, which is not what a scenario is about. */
+    private fun describe(name: String, query: JsonObject) = buildJsonObject {
+        put("request", name)
+        put("text", query.getValue("query"))
+        query["cursor"]?.takeIf { it != JsonNull }?.let { put("cursor", it) }
     }
 
     private fun describe(request: HttpRequest, name: String, query: String?) = buildJsonObject {

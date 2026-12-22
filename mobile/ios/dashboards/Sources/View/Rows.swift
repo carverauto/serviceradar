@@ -6,12 +6,22 @@ public struct RowView: Equatable, Sendable {
     public struct Field: Equatable, Sendable {
         public let label: String
         public let value: String
+
+        public init(label: String, value: String) {
+            self.label = label
+            self.value = value
+        }
     }
 
     /// A bar between two places, from 0 at the left to 1 at the right.
     public struct Bar: Equatable, Sendable {
         public let start: Double
         public let end: Double
+
+        public init(start: Double, end: Double) {
+            self.start = start
+            self.end = end
+        }
     }
 
     public let title: String
@@ -27,7 +37,9 @@ public struct RowView: Equatable, Sendable {
     /// A phone has no room for more columns next to the first. The others are in the fields.
     static let detailColumns = 2
 
-    init(title: String, detail: String? = nil, value: String? = nil, status: Severity? = nil, bar: Bar? = nil) {
+    public init(
+        title: String, detail: String? = nil, value: String? = nil, status: Severity? = nil, bar: Bar? = nil
+    ) {
         self.title = title
         self.detail = detail
         self.value = value
@@ -36,7 +48,7 @@ public struct RowView: Equatable, Sendable {
     }
 
     /// A row of a table.
-    init(_ all: [Field]) {
+    public init(_ all: [Field]) {
         let shown = all.dropFirst().prefix(Self.detailColumns).map { "\($0.label): \($0.value)" }
         self.init(title: all.first?.value ?? "", detail: shown.isEmpty ? nil : shown.joined(separator: ", "))
         if all.count > 1 + Self.detailColumns { fields = all }
@@ -95,7 +107,8 @@ extension PivotData {
 }
 
 extension JSONValue {
-    fileprivate func cellText(_ type: TableData.Column.ValueType, _ formats: Formats) -> String {
+    /// What a table shows for the value.
+    public func cellText(_ type: TableData.Column.ValueType, _ formats: Formats) -> String {
         switch self {
         case .null, .string(""): "-"
         case .bool(let value): value ? "Yes" : "No"
@@ -106,7 +119,8 @@ extension JSONValue {
         }
     }
 
-    private var json: String {
+    /// As text, with the names of each object in alphabetical order.
+    public var json: String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "-"

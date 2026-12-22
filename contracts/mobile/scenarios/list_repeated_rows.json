@@ -1,0 +1,95 @@
+{
+  "about": "New rows push the older ones down, so the next page starts with rows that are already shown. Each is shown once.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:events": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "message": "Login 01",
+                "time": "2026-06-12T12:00:00Z",
+                "severity_id": 1
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000002",
+                "message": "Login 02",
+                "time": "2026-06-12T12:00:00Z",
+                "severity_id": 1
+              }
+            ],
+            "pagination": {
+              "next_cursor": "cursor-1"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "open_list",
+      "list": "events"
+    },
+    {
+      "expect": {
+        "rows": [
+          "Login 01",
+          "Login 02"
+        ],
+        "more": true,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:events time:last_24h sort:time:desc"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:events": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-000000000002",
+                "message": "Login 02",
+                "time": "2026-06-12T12:00:00Z",
+                "severity_id": 1
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000003",
+                "message": "Login 03",
+                "time": "2026-06-12T12:00:00Z",
+                "severity_id": 1
+              }
+            ],
+            "pagination": {
+              "next_cursor": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "load_more"
+    },
+    {
+      "expect": {
+        "rows": [
+          "Login 01",
+          "Login 02",
+          "Login 03"
+        ],
+        "more": false,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:events time:last_24h sort:time:desc",
+            "cursor": "cursor-1"
+          }
+        ]
+      }
+    }
+  ]
+}

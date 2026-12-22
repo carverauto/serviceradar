@@ -6,14 +6,13 @@ import com.serviceradar.mobile.core.ServerPath
 import com.serviceradar.mobile.core.Session
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
 /** Replaces the time range of every query on a dashboard. */
-enum class TimeRange(internal val code: String) {
+enum class TimeRange(val code: String) {
     LAST_HOUR("last_1h"),
     LAST_6_HOURS("last_6h"),
     LAST_24_HOURS("last_24h"),
@@ -37,9 +36,11 @@ data class PanelInputs(
  */
 class DashboardsApi(
     private val session: Session,
-    private val decoding: CoroutineDispatcher = Dispatchers.Default,
-    private val onSessionEnded: () -> Unit = {},
+    decoding: CoroutineDispatcher = Dispatchers.Default,
+    onSessionEnded: () -> Unit = {},
 ) {
+    private val answers = Answers(decoding, onSessionEnded)
+
     /** Returns a page of a folder, or of the root when [folderId] is null. Pages count from 0. */
     suspend fun folder(folderId: String?, page: Int = 0): FolderPage =
         get("", folderQuery(folderId) + ("page" to "$page"), FolderPage::decode)
@@ -68,7 +69,7 @@ class DashboardsApi(
     /** Returns the rows of one layer of a map panel. */
     suspend fun layer(dashboard: Dashboard, panelId: String, layerId: String, inputs: PanelInputs): LayerResult {
         val path = path("${place(dashboard, panelId)}/layers/${segment(layerId)}/data")
-        return read(LayerResult::decode) {
+        return answers.read(LayerResult::decode) {
             session.postForFile(path, json(inputs), LayerResult.MEDIA_TYPE, ArrowTable.MAX_BYTES)
         }
     }
@@ -85,21 +86,10 @@ class DashboardsApi(
     }
 
     private suspend fun <T> get(rest: String, query: Map<String, String>, decode: (ByteArray) -> T): T =
-        read(decode) { session.get(path(rest), query) }
+        answers.read(decode) { session.get(path(rest), query) }
 
     private suspend fun <T> post(rest: String, body: JsonObject, decode: (ByteArray) -> T): T =
-        read(decode) { session.post(path(rest), body) }
-
-    private suspend fun <A, T> read(decode: (A) -> T, request: suspend () -> A): T {
-        val answer =
-            try {
-                request()
-            } catch (e: ApiException.SessionEnded) {
-                onSessionEnded()
-                throw e
-            }
-        return withContext(decoding) { decode(answer) }
-    }
+        answers.read(decode) { session.post(path(rest), body) }
 
     private fun folderQuery(folderId: String?) = if (folderId == null) emptyMap() else mapOf("folder" to folderId)
 

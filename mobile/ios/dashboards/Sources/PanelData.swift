@@ -48,6 +48,11 @@ public struct SeriesPoint: Decodable, Equatable, Sendable {
     public let time: Date
     public let value: Double?
 
+    public init(time: Date, value: Double?) {
+        self.time = time
+        self.value = value
+    }
+
     public init(from decoder: any Decoder) throws {
         var pair = try decoder.unkeyedContainer()
         time = try pair.decode(Date.self)

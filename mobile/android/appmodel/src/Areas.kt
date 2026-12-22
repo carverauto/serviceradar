@@ -1,14 +1,16 @@
 package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.core.Bootstrap
+import com.serviceradar.mobile.dashboards.view.MapLink
+import com.serviceradar.mobile.explore.ExploreList
 import kotlinx.serialization.json.JsonPrimitive
 
 /** [feature] is what the tab starts with, and null while the app has nothing to show there. */
 enum class Tab(val feature: Feature?) {
     HOME(Feature.HOME_DASHBOARD),
     DASHBOARDS(Feature.DASHBOARD_CATALOG),
-    DEVICES(null),
-    OBSERVE(null),
+    DEVICES(Feature.DEVICE_LIST),
+    OBSERVE(Feature.QUERY_EDITOR),
     CAMERAS(null),
 }
 
@@ -25,8 +27,14 @@ enum class Availability {
 class Areas(bootstrap: Bootstrap) {
     private val features = bootstrap.features.associateBy { it.id }
 
-    val observability: Availability? = availability("observability")
-    val flows: Availability? = availability("flows")
+    private val permissions = bootstrap.permissions
+
+    /** The menu that the Observe tab starts with, without what the user may not see. */
+    val observe: List<ObserveItem> =
+        OBSERVE_LISTS.mapNotNull { list -> this[list]?.let { ObserveItem.OfList(list, it) } } +
+            listOf(ObserveItem.Query, ObserveItem.SavedQueries)
+
+    val canChangeAlerts: Boolean = "observability.alerts.manage" in permissions
 
     val tabs: List<Tab> = Tab.entries.filter { this[it] != null }
 
@@ -37,11 +45,31 @@ class Areas(bootstrap: Bootstrap) {
 
         Tab.DEVICES -> availability("devices")
 
-        // The tab explains each of its two parts itself.
-        Tab.OBSERVE -> Availability.AVAILABLE.takeIf { observability != null || flows != null }
+        // The tab explains each of its parts itself.
+        Tab.OBSERVE -> Availability.AVAILABLE.takeIf { observe.any { it is ObserveItem.OfList } }
 
         Tab.CAMERAS -> availability("cameras")
     }
+
+    operator fun get(list: ExploreList): Availability? = when (list) {
+        ExploreList.DEVICES -> availability("devices")
+        ExploreList.ALERTS -> permission("alerts")
+        ExploreList.LOGS -> permission("logs")
+        ExploreList.EVENTS -> permission("events")
+        ExploreList.TRACES -> permission("traces")
+        ExploreList.METRICS -> permission("metrics")
+        ExploreList.FLOWS -> availability("flows")
+    }
+
+    fun canOpen(list: ExploreList): Boolean = this[list] == Availability.AVAILABLE
+
+    fun canOpen(link: MapLink): Boolean = when (link) {
+        is MapLink.Device -> canOpen(ExploreList.DEVICES)
+        is MapLink.Alert -> canOpen(ExploreList.ALERTS)
+        is MapLink.OfDashboard -> true
+    }
+
+    private fun permission(area: String) = Availability.AVAILABLE.takeIf { "observability.$area.view" in permissions }
 
     private fun availability(id: String): Availability? {
         val feature = features[id]
@@ -52,6 +80,25 @@ class Areas(bootstrap: Bootstrap) {
             else -> Availability.UNAVAILABLE
         }
     }
+
+    private companion object {
+        val OBSERVE_LISTS = listOf(
+            ExploreList.ALERTS,
+            ExploreList.LOGS,
+            ExploreList.EVENTS,
+            ExploreList.TRACES,
+            ExploreList.METRICS,
+            ExploreList.FLOWS,
+        )
+    }
+}
+
+sealed class ObserveItem(val title: String) {
+    data class OfList(val list: ExploreList, val availability: Availability) : ObserveItem(list.title)
+
+    data object Query : ObserveItem("SRQL query")
+
+    data object SavedQueries : ObserveItem("Saved queries")
 }
 
 /** The signed-in user. [name] is the email address when the user has no display name. */

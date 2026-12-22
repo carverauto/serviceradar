@@ -15,7 +15,10 @@ interface ResultPage<out K : Any> {
     val next: K?
 }
 
-/** The pages loaded so far. A [failure] is about the newest request; the pages stay valid. */
+/**
+ * The pages loaded so far. A [failure] is about the newest request; the pages stay valid, except when
+ * the installation no longer has the store they came from.
+ */
 data class PagedState<out P : ResultPage<*>>(
     val pages: List<P> = emptyList(),
     val loading: Loading? = null,
@@ -85,7 +88,7 @@ class PagedList<K : Any, P : ResultPage<K>>(private val scope: CoroutineScope) {
 
     /** Repeats the request that failed. */
     fun retry() {
-        if (current.value.failure != null) start(newest)
+        if (current.value.failure != null) start(if (current.value.pages.isEmpty()) Loading.FIRST else newest)
     }
 
     private fun start(loading: Loading) {
@@ -103,14 +106,17 @@ class PagedList<K : Any, P : ResultPage<K>>(private val scope: CoroutineScope) {
                 current.value =
                     answer.fold(
                         onSuccess = { PagedState(if (loading == Loading.FIRST) listOf(it) else shown + it) },
-                        onFailure = { PagedState(shown, failure = it as ApiException) },
+                        onFailure = {
+                            val failure = it as ApiException
+                            PagedState(if (failure.needsStarRocks) emptyList() else shown, failure = failure)
+                        },
                     )
             }
     }
 }
 
 /** Catches only [ApiException], so a failure of the result always is one. */
-internal suspend fun <T> attempt(call: suspend () -> T): Result<T> = try {
+suspend fun <T> attempt(call: suspend () -> T): Result<T> = try {
     Result.success(call())
 } catch (e: ApiException) {
     Result.failure(e)

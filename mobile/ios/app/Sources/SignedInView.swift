@@ -11,6 +11,18 @@ struct SignedInView: View {
     let screens: Screens
     let open: (Feature) -> Void
     @State private var selection = AppTab.home
+    private var reading = Reading()
+
+    init(
+        model: AppModel, installation: Installation, bootstrap: Bootstrap, screens: Screens,
+        open: @escaping (Feature) -> Void
+    ) {
+        self.model = model
+        self.installation = installation
+        self.bootstrap = bootstrap
+        self.screens = screens
+        self.open = open
+    }
 
     private var tabs: [AppTab] { AppTab.visible(for: bootstrap) }
 
@@ -32,6 +44,15 @@ struct SignedInView: View {
         } message: { error in
             Text(error.message(for: installation.name))
         }
+        // The user has left the alert before the answer came.
+        .alert(
+            Text(verbatim: screens.alertResult?.title ?? ""), isPresented: .constant(screens.alertResult != nil),
+            presenting: screens.alertResult
+        ) { _ in
+            Button("OK") { screens.dismissAlertResult() }
+        } message: { result in
+            Text(result.message(installation: installation.name, reading.context))
+        }
     }
 
     private func stack(of tab: AppTab) -> some View {
@@ -39,6 +60,11 @@ struct SignedInView: View {
         return NavigationStack(path: path) {
             root(of: tab)
                 .toolbar {
+                    if tab == .home, screens.access.canSee(.alerts) {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Alerts", systemImage: "bell") { screens.openList(.alerts, in: tab) }
+                        }
+                    }
                     ToolbarItem(placement: .topBarTrailing) { accountMenu }
                 }
                 .navigationDestination(for: Screen.self) { screen in
@@ -52,9 +78,6 @@ struct SignedInView: View {
             ScreenView(screen: first, tab: tab, screens: screens, installation: installation)
                 // The user's home can change while the app runs.
                 .id(first)
-        } else if tab == .observe {
-            ObserveTab(observability: bootstrap.access(to: .observability), flows: bootstrap.access(to: .flows))
-                .navigationTitle(tab.title)
         } else {
             AreaPlaceholder(symbol: tab.symbol, title: tab.title, access: access(to: tab))
                 .navigationTitle(tab.title)

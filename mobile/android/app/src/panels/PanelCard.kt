@@ -35,6 +35,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.dashboards.Severity
@@ -112,7 +114,7 @@ private fun Figure(figure: PanelView.Body.Figure) {
 
 /** A status is its icon and its [word]. The colour only helps. */
 @Composable
-private fun StatusMark(status: Status, word: String, modifier: Modifier = Modifier) {
+internal fun StatusMark(status: Status, word: String, modifier: Modifier = Modifier) {
     val colors = LocalPalette.current.status(status)
     Row(
         modifier
@@ -126,7 +128,7 @@ private fun StatusMark(status: Status, word: String, modifier: Modifier = Modifi
     }
 }
 
-private val Severity.status: Status
+internal val Severity.status: Status
     get() = when (this) {
         Severity.OK -> Status.OK
         Severity.WARNING -> Status.WARNING
@@ -152,22 +154,29 @@ private fun Rows(body: PanelView.Body.Rows) {
     details?.let { row -> DetailsDialog(row, onClose = { details = null }) }
 }
 
-/** [onDetails] is null when there is nothing more to say about the row. */
+/**
+ * [onDetails] is null when there is nothing more to say about the row. A row that fills the screen from side
+ * to side has an [inset]. One that opens a screen [isShort], because that has all of the text.
+ */
 @Composable
-internal fun RowItem(row: RowView, onDetails: (() -> Unit)?) {
+internal fun RowItem(row: RowView, onDetails: (() -> Unit)?, inset: Dp = 0.dp, isShort: Boolean = false) {
     val palette = LocalPalette.current
     val label = stringResource(R.string.details)
     val action =
         if (onDetails == null) Modifier else Modifier.clickable(onClickLabel = label, onClick = onDetails)
     Column(
-        action.fillMaxWidth().padding(vertical = Spacing.small).semantics(mergeDescendants = true) {},
+        action
+            .fillMaxWidth()
+            .padding(horizontal = inset, vertical = Spacing.small)
+            .semantics(mergeDescendants = true) {},
         verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(Spacing.small),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(row.title, Modifier.weight(1f))
+            val titleLines = if (isShort) 2 else Int.MAX_VALUE
+            Text(row.title, Modifier.weight(1f), overflow = TextOverflow.Ellipsis, maxLines = titleLines)
             val status = row.status?.status
             if (status == null) {
                 row.value?.let { Text(it, color = palette.muted) }
@@ -175,13 +184,21 @@ internal fun RowItem(row: RowView, onDetails: (() -> Unit)?) {
                 StatusMark(status, row.value ?: status.word)
             }
         }
-        row.detail?.let { Text(it, color = palette.muted, style = MaterialTheme.typography.bodySmall) }
+        row.detail?.let {
+            Text(
+                it,
+                color = palette.muted,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = if (isShort) 1 else Int.MAX_VALUE,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         row.bar?.let { BarView(it) }
     }
 }
 
 @Composable
-private fun DetailsDialog(row: RowView, onClose: () -> Unit) = AlertDialog(
+internal fun DetailsDialog(row: RowView, onClose: () -> Unit) = AlertDialog(
     onDismissRequest = onClose,
     confirmButton = { TextButton(onClose) { Text(stringResource(R.string.ok)) } },
     title = { Text(row.title) },

@@ -13,6 +13,7 @@ import com.serviceradar.mobile.core.HttpRequest
 import com.serviceradar.mobile.core.HttpResponse
 import com.serviceradar.mobile.dashboards.DashboardEntry
 import com.serviceradar.mobile.dashboards.DashboardType
+import com.serviceradar.mobile.dashboards.view.MapLink
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -154,14 +155,14 @@ class ScreensTest {
         assertEquals(true, shown.state.value.isFavorite)
 
         // A row of a map can lead to an authored dashboard with any ID.
-        screens.openDashboard(Tab.DASHBOARDS, DashboardType.AUTHORED, "d-4", "SITE01")
+        screens.open(Tab.DASHBOARDS, MapLink.OfDashboard(DashboardType.AUTHORED, "d-4"), "SITE01")
         assertEquals("SITE01", (phone.path(Tab.DASHBOARDS).last() as DashboardScreen).state.value.title)
         val authored = see<DashboardScreen>(phone, Tab.DASHBOARDS)
         assertEquals("/authored/d-4", asked.last())
         assertNull(authored.state.value.fullDashboard)
 
         // Or to a package that only the browser can show.
-        screens.openDashboard(Tab.DASHBOARDS, DashboardType.PACKAGE, "d-3", "SITE02")
+        screens.open(Tab.DASHBOARDS, MapLink.OfDashboard(DashboardType.PACKAGE, "d-3"), "SITE02")
         val unknown = see<DashboardScreen>(phone, Tab.DASHBOARDS).state.value
         assertTrue(unknown.failure is ApiException.NotFound)
         assertEquals("https://host01.example.com/dashboards/d-3", unknown.fullDashboard?.on(address))
@@ -276,7 +277,7 @@ class ScreensTest {
         assertEquals("d-4", map.state.value.open?.dashboard?.id)
         assertEquals(Feature.HOME_DASHBOARD, map.feature)
         // A row of the map leads to the map itself.
-        phone.screens.openDashboard(Tab.HOME, DashboardType.PACKAGE, "d-4", "SITE01")
+        phone.screens.open(Tab.HOME, MapLink.OfDashboard(DashboardType.PACKAGE, "d-4"), "SITE01")
         assertTrue(phone.path(Tab.HOME).single() === map)
 
         // Only the browser can show this one, which the app learns when it asks.

@@ -7,12 +7,13 @@ final class MemoryStorage: InstallationStorage {
     struct Unavailable: Error {}
 
     /// What the device can refuse to read, write or delete.
-    enum Part: CaseIterable { case list, tokens, data }
+    enum Part: CaseIterable { case list, tokens, data, queries }
 
     struct Content {
         var list: Data?
         var tokens: [UUID: TokenPair] = [:]
         var data: Set<UUID> = []
+        var queries: [UUID: Data] = [:]
         var locked: Set<Part> = []
         /// The device can still delete them.
         var areTokensUnreadable = false
@@ -30,7 +31,12 @@ final class MemoryStorage: InstallationStorage {
     func tokens(for id: UUID) -> any TokenStore { Tokens(storage: self, id: id) }
     func deleteData(for id: UUID) throws { try use(.data) { _ = $0.data.remove(id) } }
 
+    func loadSavedQueries(for id: UUID) throws -> Data? { try use(.queries) { $0.queries[id] } }
+    func saveSavedQueries(_ document: Data, for id: UUID) throws { try use(.queries) { $0.queries[id] = document } }
+    func deleteSavedQueries(for id: UUID) throws { try use(.queries) { $0.queries[id] = nil } }
+
     func deleteAll() throws {
+        try use(.queries) { $0.queries = [:] }
         try use(.tokens) { $0.tokens = [:] }
         try use(.data) { $0.data = [] }
         try use(.list) { $0.list = nil }

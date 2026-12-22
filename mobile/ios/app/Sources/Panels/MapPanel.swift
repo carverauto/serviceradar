@@ -20,7 +20,7 @@ struct MapPanel: View {
     let title: String
     let map: MapView
     let basemap: Basemap?
-    let openLink: (MapLink, _ title: String) -> Void
+    let links: MapLinks
     @Environment(\.verticalSizeClass) private var height
     @State private var isListOpen = false
     @State private var chosen: ChosenRow?
@@ -36,16 +36,21 @@ struct MapPanel: View {
             SheetView { details(row) }.presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $isListOpen) {
-            SheetView { MapRowList(title: title, layers: map.layers) { details($0) } }
+            SheetView { MapRowList(title: title, layers: map.layers, details: details) }
         }
     }
 
     private func details(_ chosen: ChosenRow) -> RowDetails {
-        RowDetails(row: chosen.layer.row(chosen.index), link: chosen.layer.link(chosen.index)) { link, title in
+        RowDetails(row: chosen.layer.row(chosen.index), link: link(chosen)) { link, title in
             self.chosen = nil
             isListOpen = false
-            openLink(link, title)
+            links.open(link, title)
         }
+    }
+
+    /// Nil when the row leads nowhere, or to something the user may not see.
+    private func link(_ chosen: ChosenRow) -> MapLink? {
+        chosen.layer.link(chosen.index).flatMap { links.canOpen($0) ? $0 : nil }
     }
 }
 
@@ -114,8 +119,9 @@ private struct MapRowList: View {
     }
 
     @ViewBuilder private func item(_ chosen: ChosenRow) -> some View {
-        let row = chosen.layer.row(chosen.index)
-        if row.fields.isEmpty, chosen.layer.link(chosen.index) == nil {
+        let details = details(chosen)
+        let row = details.row
+        if row.fields.isEmpty, details.link == nil {
             RowItem(row: row).accessibilityElement(children: .combine)
         } else {
             NavigationLink(value: chosen) { RowItem(row: row) }

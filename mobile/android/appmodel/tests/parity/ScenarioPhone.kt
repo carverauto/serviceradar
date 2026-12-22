@@ -26,6 +26,7 @@ class ScenarioPhone(test: TestScope) {
     val server = ScenarioServer()
     private val phone = Phone(test, server)
     private val screens = CoroutineScope(test.coroutineContext + SupervisorJob())
+    private val explorer = ScenarioScreens(test) { phone.state }
     private var codes = 0
     private var folder: PagedList<Int, FolderPage>? = null
     private var dashboard: OpenDashboard? = null
@@ -36,6 +37,7 @@ class ScenarioPhone(test: TestScope) {
             "start" -> phone.app.start()
 
             "restart" -> {
+                explorer.leave()
                 phone.restart()
                 phone.app.start()
             }
@@ -48,12 +50,17 @@ class ScenarioPhone(test: TestScope) {
 
             "refresh" -> phone.app.refresh()
 
+            "sign_out" -> {
+                explorer.leave()
+                phone.app.signOut()
+            }
+
             "open_folder" -> {
                 val (id, api) = parameter("folder") to dashboards()
                 folder = PagedList<Int, FolderPage>(screens).apply { open { api.folder(id, it ?: 0) } }
             }
 
-            "load_more" -> checkNotNull(folder).loadMore()
+            "load_more" -> folder?.loadMore() ?: explorer.perform(action, parameters)
 
             "open_dashboard" -> {
                 val api = dashboards()
@@ -63,7 +70,7 @@ class ScenarioPhone(test: TestScope) {
 
             "set_variable" -> checkNotNull(dashboard).setVariable(parameter("name"), parameter("value"))
 
-            else -> error("unknown action $action")
+            else -> check(explorer.perform(action, parameters)) { "unknown action $action" }
         }
         phone.settle()
     }
@@ -113,7 +120,7 @@ class ScenarioPhone(test: TestScope) {
             },
         )
 
-        "more" -> JsonPrimitive(checkNotNull(folder).state.value.hasMore)
+        "more" -> folder?.let { JsonPrimitive(it.state.value.hasMore) } ?: explorer.value(key)!!
 
         "variables" -> JsonObject(
             checkNotNull(dashboard).state.value.inputs.variables.mapValues {
@@ -123,7 +130,7 @@ class ScenarioPhone(test: TestScope) {
 
         "panels" -> JsonObject(checkNotNull(dashboard).state.value.panels.mapValues { describe(it.value) })
 
-        else -> error("unknown expectation $key")
+        else -> checkNotNull(explorer.value(key)) { "unknown expectation $key" }
     }
 
     private fun screen(): String = when (phone.state) {

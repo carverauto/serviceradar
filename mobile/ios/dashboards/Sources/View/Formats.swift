@@ -17,7 +17,7 @@ public struct Formats: Equatable, Sendable {
         dateTime = style(.abbreviated, .shortened)
     }
 
-    func time(_ at: Date) -> String { at.formatted(time) }
+    public func time(_ at: Date) -> String { at.formatted(time) }
 
     /// The ends of a time axis: times within a day, and dates over more than one.
     func ends(_ start: Date, _ end: Date) -> (String, String) {
@@ -26,5 +26,7 @@ public struct Formats: Equatable, Sendable {
     }
 
     /// Returns the text as it is when it is not a time.
-    func dateTime(_ text: String) -> String { Date(serverText: text)?.formatted(dateTime) ?? text }
+    public func dateTime(_ text: String) -> String { Date(serverText: text).map(dateTime) ?? text }
+
+    public func dateTime(_ at: Date) -> String { at.formatted(dateTime) }
 }

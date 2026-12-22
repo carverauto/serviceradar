@@ -1,0 +1,97 @@
+{
+  "about": "Somebody else was faster. The app says who it was.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:alerts": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000e1",
+                "title": "CPU usage is high on host01.example.com",
+                "severity": "critical",
+                "status": "escalated",
+                "triggered_at": "2026-06-12T11:40:00Z",
+                "snooze_until": null
+              }
+            ],
+            "pagination": {
+              "next_cursor": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "observe"
+    },
+    {
+      "do": "open_list",
+      "list": "alerts"
+    },
+    {
+      "do": "open_row",
+      "index": 0
+    },
+    {
+      "answers": {
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/snooze": {
+          "json": {
+            "alert": {
+              "acknowledged_at": null,
+              "acknowledged_by": "other.operator@example.com",
+              "agent_uid": "agent-site01",
+              "comparison": "greater_than",
+              "description": "CPU usage was above 90 % for 5 minutes",
+              "device_uid": "sr:00000000-0000-4000-8000-0000000000d1",
+              "escalated_at": "2026-06-12T11:50:00Z",
+              "escalation_reason": "Not acknowledged for 10 minutes",
+              "id": "00000000-0000-4000-8000-0000000000e1",
+              "metric_name": "cpu.usage_percent",
+              "metric_value": 97.5,
+              "resolution_note": null,
+              "resolved_at": null,
+              "resolved_by": null,
+              "severity": "critical",
+              "snooze_until": null,
+              "source_type": "device",
+              "status": "acknowledged",
+              "threshold_value": 90.0,
+              "title": "CPU usage is high on host01.example.com",
+              "triggered_at": "2026-06-12T11:40:00Z"
+            },
+            "applied": false
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "title": "CPU usage is high on host01.example.com"
+      }
+    },
+    {
+      "do": "alert_action",
+      "action": "snooze",
+      "duration": "1h"
+    },
+    {
+      "expect": {
+        "message": "Already acknowledged by other.operator@example.com.",
+        "actions": [
+          "Resolve"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/snooze",
+            "json": {
+              "duration": "1h"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

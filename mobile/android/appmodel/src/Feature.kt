@@ -13,10 +13,33 @@ enum class Feature(val id: String) {
     DASHBOARD_PANELS("dashboards.panels"),
     DASHBOARD_VARIABLES("dashboards.variables"),
     PACKAGE_DASHBOARD_LINK("dashboards.package_link"),
+    DEVICE_LIST("devices.list"),
+    DEVICE_DETAIL("devices.detail"),
+    LOGS("observe.logs"),
+    EVENTS("observe.events"),
+    TRACES("observe.traces"),
+    METRICS("observe.metrics"),
+    FLOWS("observe.flows"),
+    QUERY_EDITOR("observe.query"),
+    SAVED_QUERIES("observe.saved_queries"),
+    ALERT_LIST("alerts.list"),
+    ALERT_ACTIONS("alerts.actions"),
     ;
 
     companion object {
         /** Unfinished features. A store build does not offer them. */
-        val unreleased: Set<Feature> = emptySet()
+        val unreleased: Set<Feature> = setOf(
+            DEVICE_LIST,
+            DEVICE_DETAIL,
+            LOGS,
+            EVENTS,
+            TRACES,
+            METRICS,
+            FLOWS,
+            QUERY_EDITOR,
+            SAVED_QUERIES,
+            ALERT_LIST,
+            ALERT_ACTIONS,
+        )
     }
 }
