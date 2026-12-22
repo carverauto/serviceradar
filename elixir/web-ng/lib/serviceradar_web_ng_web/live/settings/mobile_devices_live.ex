@@ -22,7 +22,6 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
      socket
      |> assign(:page_title, "Mobile Devices")
      |> assign(:current_path, @path)
-     |> assign(:can_manage?, RBAC.can?(socket.assigns.current_scope, @manage_permission))
      |> assign(:state, :loading)
      |> assign(:more?, false)
      |> stream(:devices, [])}
@@ -30,10 +29,10 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    view = if params["view"] == "all" and socket.assigns.can_manage?, do: :all, else: :mine
-    socket = socket |> assign(:view, view) |> assign(:page, page(params["page"]))
+    view = if params["view"] == "all", do: :all, else: :mine
+    page = page(params["page"])
 
-    {:noreply, if(connected?(socket), do: load(socket), else: socket)}
+    {:noreply, if(connected?(socket), do: load(socket, view, page), else: assign_view(socket, view, page))}
   end
 
   @impl true
@@ -41,7 +40,8 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
     # The page can stay open for days, so use the user's rights as they are now.
     with {:ok, scope} <- RBAC.authorize_current(socket.assigns.current_scope, []),
          :ok <- MobileDevices.revoke(scope, id) do
-      {:noreply, socket |> put_flash(:info, "The device was signed out.") |> load()}
+      {:noreply,
+       socket |> put_flash(:info, "The device was signed out.") |> load(socket.assigns.view, socket.assigns.page)}
     else
       {:error, :temporarily_unavailable} ->
         {:noreply, put_flash(socket, :error, "The device could not be signed out. Try again.")}
@@ -181,7 +181,23 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
     """
   end
 
-  defp load(socket) do
+  # Reads the user's rights again before every load, as the revoke event does.
+  defp load(socket, view, page) do
+    case RBAC.authorize_current(socket.assigns.current_scope, []) do
+      {:ok, scope} -> socket |> assign(:current_scope, scope) |> assign_view(view, page) |> list_devices()
+      {:error, _reason} -> socket |> assign(can_manage?: false, view: :mine, page: 1) |> assign_failed()
+    end
+  end
+
+  # Without the permission, the all-users view becomes the user's own devices.
+  defp assign_view(socket, view, page) do
+    can_manage? = RBAC.can?(socket.assigns.current_scope, @manage_permission)
+    {view, page} = if view == :all and not can_manage?, do: {:mine, 1}, else: {view, page}
+
+    assign(socket, can_manage?: can_manage?, view: view, page: page)
+  end
+
+  defp list_devices(socket) do
     case MobileDevices.list(socket.assigns.current_scope, socket.assigns.view, socket.assigns.page) do
       {:ok, %{devices: devices, more?: more?}} ->
         socket
@@ -190,11 +206,15 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
         |> stream(:devices, devices, reset: true)
 
       {:error, _reason} ->
-        socket
-        |> assign(:state, :failed)
-        |> assign(:more?, false)
-        |> stream(:devices, [], reset: true)
+        assign_failed(socket)
     end
+  end
+
+  defp assign_failed(socket) do
+    socket
+    |> assign(:state, :failed)
+    |> assign(:more?, false)
+    |> stream(:devices, [], reset: true)
   end
 
   defp page(param) when is_binary(param) do

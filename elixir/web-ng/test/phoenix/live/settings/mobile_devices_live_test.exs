@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLiveTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.McpOAuthGrant
+  alias ServiceRadar.Identity.User
   alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.Accounts.Scope
@@ -88,6 +89,23 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLiveTest do
       assert [event] = revocations(theirs)
       assert event.actor_id == admin.id
       assert event.details["user_id"] == other.id
+    end
+
+    test "sees only their own devices once the permission is removed, even on an open page", %{other: other} do
+      admin = admin_user_fixture()
+      {own, _} = sign_in(admin, installation(device_name: "Own phone"))
+      {theirs, _} = sign_in(other, installation(device_name: "Other phone"))
+
+      {:ok, view, _html} = open(admin, @path)
+      assert has_element?(view, "a[href*='view=all']")
+
+      User.update_role!(admin, %{role: :viewer}, actor: system_actor())
+      view |> element("a[href*='view=all']") |> render_click()
+
+      assert has_element?(view, row(own))
+      refute has_element?(view, row(theirs))
+      refute render(view) =~ to_string(other.email)
+      refute has_element?(view, "a[href*='view=all']")
     end
 
     test "cannot end an MCP grant from this page" do
