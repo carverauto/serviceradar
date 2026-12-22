@@ -29,7 +29,10 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
 
   @spec active?(User.t(), String.t()) :: boolean()
   def active?(user, client_id) when is_binary(client_id) do
-    match?({:ok, %McpOAuthGrant{}}, McpOAuthGrant.active_for(user.id, client_id, actor: @actor))
+    match?(
+      {:ok, %McpOAuthGrant{}},
+      McpOAuthGrant.active_for(user.id, client_id, actor: @actor, not_found_error?: false)
+    )
   end
 
   def active?(_user, _client_id), do: false
@@ -85,22 +88,20 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   end
 
   def open(user, %Client{} = client, request, idp, opts) do
-    active = lock_active(user, client)
-
-    with :ok <- ensure_consented(active, user, client, request, opts),
+    with {:ok, active} <- lock_active(user, client),
+         :ok <- ensure_consented(active, user, client, request, opts),
          {:ok, idp} <- idp |> for_client(client) |> claim_idp_token() do
       case active do
-        {:ok, %McpOAuthGrant{} = grant} -> with {:ok, rebound} <- rebind(grant, idp), do: end_refresh(client, rebound)
-        _ -> user |> new_attrs(client, request, idp) |> McpOAuthGrant.create(actor: @actor)
+        %McpOAuthGrant{} = grant -> with {:ok, rebound} <- rebind(grant, idp), do: end_refresh(client, rebound)
+        nil -> user |> new_attrs(client, request, idp) |> McpOAuthGrant.create(actor: @actor)
       end
     end
   end
 
   defp ensure_consented(active, user, client, request, opts) do
     case {Keyword.get(opts, :consent), active} do
-      {:remembered, {:ok, %McpOAuthGrant{}}} -> ensure_not_completed(user, client, request)
-      {:remembered, {:error, _} = error} -> error
-      {:remembered, _none} -> {:refused, :consent_required}
+      {:remembered, %McpOAuthGrant{}} -> ensure_not_completed(user, client, request)
+      {:remembered, nil} -> {:refused, :consent_required}
       _clicked -> :ok
     end
   end
@@ -114,12 +115,13 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   defp for_client(idp, _client), do: idp
 
   defp lock_active(user, client) do
-    with {:ok, %McpOAuthGrant{} = grant} <- McpOAuthGrant.active_for(user.id, client.id, actor: @actor),
+    with {:ok, %McpOAuthGrant{} = grant} <-
+           McpOAuthGrant.active_for(user.id, client.id, actor: @actor, not_found_error?: false),
          {:ok, %McpOAuthGrant{revoked_at: nil} = locked} <- lock(grant.id) do
       {:ok, locked}
     else
       {:error, _} = error -> error
-      _none -> {:ok, nil}
+      {:ok, _missing_or_revoked} -> {:ok, nil}
     end
   end
 

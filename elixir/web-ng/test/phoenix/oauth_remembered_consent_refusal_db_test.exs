@@ -65,7 +65,9 @@ defmodule ServiceRadarWebNGWeb.OAuthRememberedConsentRefusalDbTest do
     assert Server.complete_authorization(user, request, later_login, consent: :remembered) ==
              {:error, :consent_required}
 
-    assert {:ok, nil} = McpOAuthGrant.active_for(user.id, "serviceradar-mcp", actor: system_actor())
+    assert {:ok, nil} =
+             McpOAuthGrant.active_for(user.id, "serviceradar-mcp", actor: system_actor(), not_found_error?: false)
+
     assert codes_for(user, request) == 0
 
     assert {:ok, grant, _url} = Server.complete_authorization(user, request, later_login)
