@@ -22,7 +22,7 @@
 - [x] 3.2 Settings UI for managing grants (pick a user group, a device group, and the permissions).
 - [x] 3.3 Disable rather than hide device write controls for devices outside the actor's scope, with the reason surfaced.
 - [x] 3.4 Device group settings tree: create, rename, move, delete (refuse delete while members remain).
-- [x] 3.5 Membership add/remove from the device list (bulk) and CSV import (`device_groups` column of group paths).
+- [x] 3.5 Add or remove memberships in bulk from the device list and add memberships through CSV import (`device_groups` column of group paths).
 - [ ] 3.6 Membership add/remove from the camera browser. Delivered by task 4.3 ("bulk add/remove device group membership" in the camera browser) of `openspec/changes/add-camera-walls-and-dashboard-catalog/tasks.md`; until then camera membership is managed from the device list and CSV import.
 
 ## 4. Tests
