@@ -94,10 +94,21 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     end
   end
 
+  @doc """
+  Whether `client` has already exchanged a code issued to `user` for the
+  authorization request with `code_challenge`.
+  """
+  @spec completed?(User.t(), Client.t(), String.t()) :: {:ok, boolean()} | {:error, term()}
+  def completed?(user, %Client{} = client, code_challenge) do
+    with {:ok, codes} <- McpOAuthCode.completed_requests(user.id, client.id, code_challenge, actor: @actor) do
+      {:ok, codes != []}
+    end
+  end
+
   defp ensure_not_completed(user, client, request) do
-    case McpOAuthCode.completed_requests(user.id, client.id, request["code_challenge"], actor: @actor) do
-      {:ok, []} -> :ok
-      {:ok, _} -> {:refused, :already_completed}
+    case completed?(user, client, request["code_challenge"]) do
+      {:ok, false} -> :ok
+      {:ok, true} -> {:refused, :already_completed}
       {:error, _} = error -> error
     end
   end

@@ -165,6 +165,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
 
     with true <- connected?(socket),
          true <- Grants.active?(user, client.id),
+         {:ok, false} <- Grants.completed?(user, client, request["code_challenge"]),
          {:ok, _grant, url} <- Server.complete_authorization(user, request, idp) do
       {:ok, redirect_to_client(socket, url)}
     else
