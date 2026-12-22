@@ -15,14 +15,18 @@ defmodule ServiceRadar.Docs.Ranking do
   @body_index "doc_chunks_body_bm25"
   @title_index "doc_chunks_title_bm25"
 
-  # Same statement as the 20261220090000 migration; see its moduledoc.
+  # The library defines this setting only when PostgreSQL preloads it, and any role
+  # can read it. `shared_preload_libraries` itself needs `pg_read_all_settings`, which
+  # the application role does not have, so asking for it always fell back to ts_rank_cd.
+  @preloaded "current_setting('pg_textsearch.library_version', true) IS NOT NULL"
+
+  # The 20261220090000 migration runs the same statement with the older preload check.
+  # Where that check fails, this creates the indexes at startup.
   @ensure_sql """
   DO $$
   BEGIN
     IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_textsearch')
-       AND 'pg_textsearch' = ANY (
-         string_to_array(translate(current_setting('shared_preload_libraries'), ' "', ''), ',')
-       )
+       AND #{@preloaded}
     THEN
       CREATE EXTENSION IF NOT EXISTS pg_textsearch WITH SCHEMA platform;
     END IF;
@@ -42,9 +46,7 @@ defmodule ServiceRadar.Docs.Ranking do
 
   @mode_sql """
   SELECT
-    'pg_textsearch' = ANY (
-      string_to_array(translate(current_setting('shared_preload_libraries'), ' "', ''), ',')
-    )
+    #{@preloaded}
     AND to_regclass('platform.#{@body_index}') IS NOT NULL
     AND to_regclass('platform.#{@title_index}') IS NOT NULL
   """

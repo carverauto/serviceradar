@@ -52,6 +52,10 @@ Docs search SHALL use BM25 when it detects preloaded `pg_textsearch` and both bo
 - **WHEN** a client searches "configure RUM for a website"
 - **THEN** the top results include the RUM instrumentation docs, each with its published URL
 
+#### Scenario: Application role without server settings access
+- **WHEN** `pg_textsearch` is preloaded, both indexes exist, and the application role is not a member of `pg_read_all_settings`
+- **THEN** docs search ranks with BM25
+
 ### Requirement: Optional embedding search
 When an OpenAI-compatible embeddings endpoint is configured, a background job SHALL embed every chunk whose embedding is missing or was produced by a different model, at 1,024 dimensions. Queries SHALL then combine vector and keyword results by reciprocal rank fusion. Without an endpoint, with a model mismatch, or when the query embedding fails or exceeds 2 seconds, search SHALL use keyword ranking alone. The endpoint token SHALL be stored in the unified CNPG credential model and SHALL NOT come from Kubernetes Secrets, Helm values or environment variables.
 
