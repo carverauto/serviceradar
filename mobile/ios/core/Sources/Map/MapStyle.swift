@@ -116,7 +116,8 @@ public enum MapStyle {
         }
         var sums = styleLayer(layer, "\(layer.id):sums", "symbol")
         sums["filter"] = isCluster
-        sums["layout"] = text(lines, size: 10).merging(alwaysShown) { $1 }.merging([
+        // They give way to the names and sums around them. A closer look shows them.
+        sums["layout"] = text(lines, size: 10).merging([
             "text-anchor": "top",
             "text-offset": bySize(below(16), below(20), below(26)),
         ]) { $1 }

@@ -45,7 +45,11 @@ class MapViewTest {
         for (case in cases.getValue("panels").jsonArray.map { it.jsonObject }) {
             val name = case.string("name")
             val view = view(state(case.getValue("data"), case.getValue("answers").jsonObject))
-            assertEquals(name, case.string("description"), (view.body as PanelView.Body.Map).map.description)
+            val map = (view.body as PanelView.Body.Map).map
+            assertEquals(name, case.string("description"), map.description)
+            case["listed"]?.let { titles ->
+                assertEquals(name, titles.jsonArray.map { it.jsonPrimitive.content }, map.listed.map { it.title })
+            }
             assertEquals(name, case.getValue("notes").jsonArray.map { it.jsonPrimitive.content }, view.notes)
             assertEquals(name, case.boolean("can_retry"), view.canRetry)
         }

@@ -19,7 +19,9 @@ struct RowDetails: View {
                 .listRowBackground(Palette.surface)
             }
             if let link {
-                Button(link.label) { openLink(link, row.title) }.listRowBackground(Palette.surface)
+                Button(link.label) { openLink(link, row.title) }
+                    .foregroundStyle(Palette.brand)
+                    .listRowBackground(Palette.surface)
             }
         }
         .screenBackground()

@@ -1,5 +1,5 @@
 {
-  "about": "What a map panel says. `panels`: the panel's data, the answer of each layer (a number of rows, an error of the server, or `failed` when it could not be asked, for the reason 'Not reachable.'), and what the user sees. `rows`: the title, details and link of one row.",
+  "about": "What a map panel says. `panels`: the panel's data, the answer of each layer (a number of rows, an error of the server, or `failed` when it could not be asked, for the reason 'Not reachable.'), and what the user sees, with the order of the layers in the list where it matters. `rows`: the title, details and link of one row.",
   "panels": [
     {
       "name": "one complete layer needs no words",
@@ -17,7 +17,10 @@
       "data": {
         "kind": "map", "fit": false, "view": {"longitude": 10, "latitude": 50, "zoom": 4.5},
         "layers": [
-          {"id": "links", "type": "line", "source_position": ["a_lng", "a_lat"], "target_position": ["b_lng", "b_lat"]},
+          {
+            "id": "links", "type": "line", "source_position": ["a_lng", "a_lat"], "target_position": ["b_lng", "b_lat"],
+            "sheet": {"fields": ["state"]}
+          },
           {"id": "heat", "type": "heatmap"},
           {"id": "access-points", "type": "scatterplot", "position": ["longitude", "latitude"]},
           {"id": "site_names", "type": "text", "position": ["longitude", "latitude"], "text_field": "name"}
@@ -29,6 +32,7 @@
         "site_names": {"count": 2, "unplaced": 12}
       },
       "description": "Map. Links: 0 rows. Access points: 2 rows. Site names: 2 rows.",
+      "listed": ["Links", "Site names", "Access points"],
       "notes": [
         "Links: You may not see links.",
         "This app cannot show the map layer \"Heat\" of the type \"heatmap\" yet.",

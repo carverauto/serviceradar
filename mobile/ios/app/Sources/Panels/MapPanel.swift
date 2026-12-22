@@ -37,7 +37,7 @@ struct MapPanel: View {
             SheetView { details(row) }.presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $isListOpen) {
-            SheetView { MapRowList(title: title, layers: map.layers) { details($0) } }
+            SheetView { MapRowList(title: title, layers: map.listed) { details($0) } }
         }
     }
 
@@ -82,6 +82,8 @@ private struct MapWindow: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: Radius.small))
+        // Land has the color of the card.
+        .overlay { RoundedRectangle(cornerRadius: Radius.small).strokeBorder(Palette.line).allowsHitTesting(false) }
         .onGeometryChange(for: Bool.self) { window in
             guard let page = window.bounds(of: .scrollView) else { return true }
             return page.intersects(CGRect(origin: .zero, size: window.size))
@@ -98,8 +100,7 @@ private struct MapRowList: View {
 
     var body: some View {
         List {
-            // The uppermost layer is the most important one.
-            ForEach(layers.reversed()) { layer in
+            ForEach(layers) { layer in
                 Section {
                     ForEach(0..<layer.count, id: \.self) { index in item(ChosenRow(layer: layer, index: index)) }
                         .listRowBackground(Palette.surface)

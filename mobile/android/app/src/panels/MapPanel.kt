@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.panels
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -91,7 +92,7 @@ fun MapPanel(
         )
         TextButton({ isListOpen = true }) { Text(stringResource(R.string.show_as_list)) }
     }
-    if (isListOpen) RowList(map.layers, onChoose, onClose = { isListOpen = false })
+    if (isListOpen) RowList(map.listed, onChoose, onClose = { isListOpen = false })
     chosen?.let { row ->
         val openLink = { link: MapLink, title: String ->
             isListOpen = false
@@ -114,6 +115,7 @@ private fun MapWindow(map: MapView, basemap: Basemap?, onTap: (MapLayerRows, Int
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.small))
             .background(palette.subtle)
+            .border(1.dp, palette.line, RoundedCornerShape(Radius.small))
             .onGloballyPositioned { isVisible = !it.boundsInWindow().isEmpty },
     ) {
         if (isVisible) {
@@ -142,8 +144,7 @@ private fun MapWindow(map: MapView, basemap: Basemap?, onTap: (MapLayerRows, Int
 private fun RowList(layers: List<MapView.Layer>, onChoose: (MapView.Layer, Int) -> Unit, onClose: () -> Unit) =
     ModalBottomSheet(onClose) {
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = Spacing.medium)) {
-            // The uppermost layer is the most important one.
-            for (layer in layers.asReversed()) {
+            for (layer in layers) {
                 item {
                     Text(
                         stringResource(R.string.layer_rows, layer.title, layer.count),
