@@ -561,6 +561,36 @@ spec:
           value: {{ $maxAge | quote }}
         {{- end }}
         {{- end }}
+        - name: SERVICERADAR_AUDIT_EVENTS_ENABLED
+          value: {{ include "serviceradar.auditEventsEnabled" . | quote }}
+        {{- if eq (include "serviceradar.auditEventsEnabled" .) "true" }}
+        {{- $auditSources := default (list) (default (dict) $.Values.auditEvents).sources }}
+        - name: SERVICERADAR_AUDIT_EVENTS_SOURCES
+          value: {{ join "," $auditSources | quote }}
+        {{- with $coreJs.auditEvents }}
+        - name: SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_MAX_BYTES
+          value: {{ .maxBytes | quote }}
+        - name: SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_REPLICAS
+          value: {{ .replicas | quote }}
+        {{- $auditMaxAgeValue := (default (dict) $.Values.auditEvents).maxAge }}
+        {{- if not (kindIs "invalid" $auditMaxAgeValue) }}
+        {{- $auditWholeFloat := and (kindIs "float64" $auditMaxAgeValue) (eq $auditMaxAgeValue (float64 (int64 $auditMaxAgeValue))) }}
+        {{- $auditMaxAge := ternary (int64 $auditMaxAgeValue) $auditMaxAgeValue $auditWholeFloat | toString }}
+        {{- if not (regexMatch "^[1-9][0-9]{0,9}d?$" $auditMaxAge) }}
+        {{- fail "auditEvents.maxAge must be whole seconds or days with a d suffix, such as 45d" }}
+        {{- end }}
+        {{- $auditMaxAgeSeconds := ternary (mul (int64 (trimSuffix "d" $auditMaxAge)) 86400) (int64 $auditMaxAge) (hasSuffix "d" $auditMaxAge) }}
+        {{- if lt $auditMaxAgeSeconds 120 }}
+        {{- fail "auditEvents.maxAge must be at least 120 seconds, the stream's duplicate window" }}
+        {{- end }}
+        {{- if gt $auditMaxAgeSeconds 9223372036 }}
+        {{- fail "auditEvents.maxAge must be at most 9223372036 seconds (106751d), the longest age JetStream holds" }}
+        {{- end }}
+        - name: SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_MAX_AGE
+          value: {{ $auditMaxAge | quote }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
         {{- with $coreJs.mqttEvents }}
         {{- $mqttTlsCfg := default (dict) (default (dict) (default (dict) $.Values.nats).mqtt).tls }}
         - name: SERVICERADAR_NATS_MQTT_ENABLED
@@ -1020,7 +1050,12 @@ spec:
           "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED"
           "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES"
           "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS"
-          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE" }}
+          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE"
+          "SERVICERADAR_AUDIT_EVENTS_ENABLED"
+          "SERVICERADAR_AUDIT_EVENTS_SOURCES"
+          "SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_MAX_BYTES"
+          "SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_REPLICAS"
+          "SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_MAX_AGE" }}
         {{- with $coreVals.extraEnv }}
         {{- range $name, $value := . }}
         {{- if not (has $name $recordingEnv) }}

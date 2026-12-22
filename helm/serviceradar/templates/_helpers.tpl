@@ -232,6 +232,11 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.enabled" "value" $recording.enabled "default" (default false .Values.nvr.enabled)) -}}
 {{- end -}}
 
+{{- define "serviceradar.auditEventsEnabled" -}}
+{{- $audit := default (dict) .Values.auditEvents -}}
+{{- include "serviceradar.strictBool" (dict "name" "auditEvents.enabled" "value" $audit.enabled "default" false) -}}
+{{- end -}}
+
 {{- define "serviceradar.recordingEvidenceEnabled" -}}
 {{- $config := default (dict) (default (dict) .Values.webNg).recordingEvidence -}}
 {{- $enabled := eq (include "serviceradar.strictBool" (dict "name" "webNg.recordingEvidence.enabled" "value" $config.enabled "default" false)) "true" -}}
@@ -1875,6 +1880,14 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- $recordingBytes = (get (dict "tenant-2g" "3Mi" "medium" "32Mi") $profileName | default "64Mi") -}}
 {{- end -}}
 {{- $entries = append $entries (dict "id" "cameraRecordingEvents" "stream" "CAMERA_RECORDING_EVENTS" "source" "cameraRecordingEvents.maxBytes" "value" $recordingBytes "replicaSource" "cameraRecordingEvents.replicas" "replicaValue" $events.replicas "counted" true) -}}
+{{- end -}}
+{{- $auditEvents := default (dict) .Values.auditEvents -}}
+{{- if eq (include "serviceradar.auditEventsEnabled" .) "true" -}}
+{{- $auditBytes := $auditEvents.maxBytes -}}
+{{- if kindIs "invalid" $auditBytes -}}
+{{- $auditBytes = (get (dict "tenant-2g" "3Mi" "medium" "32Mi") $profileName | default "64Mi") -}}
+{{- end -}}
+{{- $entries = append $entries (dict "id" "auditEvents" "stream" "AUDIT_CHANGE_EVENTS" "source" "auditEvents.maxBytes" "value" $auditBytes "replicaSource" "auditEvents.replicas" "replicaValue" $auditEvents.replicas "counted" true) -}}
 {{- end -}}
 {{- $sizes := dict -}}
 {{- $full := int64 0 -}}
