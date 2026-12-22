@@ -1,0 +1,293 @@
+{
+  "devices-online": {
+    "type": "stat",
+    "data": {
+      "kind": "value",
+      "value": 42,
+      "text": "42",
+      "unit": null,
+      "label": "online",
+      "severity": "ok",
+      "trend": [
+        [
+          "2026-01-05T00:00:00Z",
+          40
+        ],
+        [
+          "2026-01-05T01:00:00Z",
+          41
+        ],
+        [
+          "2026-01-05T02:00:00Z",
+          41
+        ],
+        [
+          "2026-01-05T03:00:00Z",
+          null
+        ],
+        [
+          "2026-01-05T04:00:00Z",
+          42
+        ],
+        [
+          "2026-01-05T05:00:00Z",
+          42
+        ]
+      ]
+    },
+    "error": null
+  },
+  "cpu": {
+    "type": "gauge",
+    "data": {
+      "kind": "gauge",
+      "value": 87.5,
+      "min": 0,
+      "max": 100,
+      "text": "87.5%",
+      "unit": "%",
+      "label": "host01.example.com",
+      "severity": "warning"
+    },
+    "error": null
+  },
+  "availability": {
+    "type": "availability",
+    "data": {
+      "kind": "availability",
+      "ratio": 0.96,
+      "available": 48,
+      "total": 50,
+      "text": "96%",
+      "label": "48 of 50 devices",
+      "severity": "warning"
+    },
+    "error": null
+  },
+  "traffic": {
+    "type": "timeseries",
+    "data": {
+      "kind": "series",
+      "style": "area",
+      "unit": "bps",
+      "series": [
+        {
+          "name": "in",
+          "points": [
+            [
+              "2026-01-05T00:00:00Z",
+              1200000
+            ],
+            [
+              "2026-01-05T01:00:00Z",
+              1500000
+            ],
+            [
+              "2026-01-05T02:00:00Z",
+              1400000
+            ],
+            [
+              "2026-01-05T03:00:00Z",
+              null
+            ],
+            [
+              "2026-01-05T04:00:00Z",
+              1900000
+            ],
+            [
+              "2026-01-05T05:00:00Z",
+              1700000
+            ]
+          ]
+        },
+        {
+          "name": "out",
+          "points": [
+            [
+              "2026-01-05T00:00:00Z",
+              400000
+            ],
+            [
+              "2026-01-05T01:00:00Z",
+              420000
+            ],
+            [
+              "2026-01-05T02:00:00Z",
+              500000
+            ],
+            [
+              "2026-01-05T03:00:00Z",
+              480000
+            ],
+            [
+              "2026-01-05T04:00:00Z",
+              610000
+            ],
+            [
+              "2026-01-05T05:00:00Z",
+              590000
+            ]
+          ]
+        }
+      ],
+      "truncated": false
+    },
+    "error": null
+  },
+  "top-interfaces": {
+    "type": "bar",
+    "data": {
+      "kind": "categories",
+      "unit": "bps",
+      "items": [
+        {
+          "label": "host01 port 1",
+          "value": 900000,
+          "text": "900 kbps",
+          "severity": null
+        },
+        {
+          "label": "host02 port 4",
+          "value": 350000,
+          "text": "350 kbps",
+          "severity": null
+        }
+      ],
+      "truncated": false
+    },
+    "error": null
+  },
+  "services": {
+    "type": "status_list",
+    "data": {
+      "kind": "status_list",
+      "items": [
+        {
+          "label": "service-1",
+          "status": "ok",
+          "status_text": "Up",
+          "detail": null
+        },
+        {
+          "label": "service-2",
+          "status": "warning",
+          "status_text": "Slow",
+          "detail": "Answers in 900 ms"
+        },
+        {
+          "label": "service-3",
+          "status": "critical",
+          "status_text": "Down",
+          "detail": "No answer from 192.0.2.10"
+        },
+        {
+          "label": "service-4",
+          "status": "unknown",
+          "status_text": "No data",
+          "detail": null
+        }
+      ],
+      "truncated": false
+    },
+    "error": null
+  },
+  "events": {
+    "type": "table",
+    "data": {
+      "kind": "table",
+      "columns": [
+        {
+          "key": "time",
+          "label": "Time",
+          "type": "datetime"
+        },
+        {
+          "key": "host",
+          "label": "Host",
+          "type": "string"
+        },
+        {
+          "key": "count",
+          "label": "Count",
+          "type": "number"
+        },
+        {
+          "key": "acknowledged",
+          "label": "Acknowledged",
+          "type": "boolean"
+        }
+      ],
+      "rows": [
+        [
+          "2026-01-05T01:00:00Z",
+          "host01.example.com",
+          3,
+          true
+        ],
+        [
+          "2026-01-05T02:00:00Z",
+          "host02.example.com",
+          1,
+          false
+        ],
+        [
+          "2026-01-05T03:00:00Z",
+          "host03.example.com",
+          null,
+          null
+        ]
+      ],
+      "truncated": true
+    },
+    "error": null
+  },
+  "by-severity": {
+    "type": "pivot",
+    "data": {
+      "kind": "pivot",
+      "row_label": "Site",
+      "columns": [
+        "Warning",
+        "Critical"
+      ],
+      "rows": [
+        {
+          "label": "SITE01",
+          "cells": [
+            4,
+            1
+          ]
+        },
+        {
+          "label": "SITE02",
+          "cells": [
+            0,
+            null
+          ]
+        }
+      ],
+      "truncated": false
+    },
+    "error": null
+  },
+  "radar": {
+    "type": "radar",
+    "data": {
+      "kind": "radar",
+      "axes": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    "error": null
+  },
+  "flows": {
+    "type": "table",
+    "data": null,
+    "error": {
+      "code": "starrocks_required",
+      "message": "Flows need StarRocks on this installation"
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "folder": {
+    "id": "00000000-0000-4000-8000-000000000011",
+    "title": "Closet A"
+  },
+  "breadcrumbs": [
+    {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "title": "SITE01"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "title": "Closet A"
+    }
+  ],
+  "folders": [],
+  "dashboards": [],
+  "templates": [
+    {
+      "type": "authored",
+      "id": "00000000-0000-4000-8000-000000000005",
+      "title": "Closet template",
+      "description": "One closet at a time",
+      "favorite": false,
+      "template": true,
+      "folder_id": "00000000-0000-4000-8000-000000000011",
+      "path": [
+        {
+          "id": "00000000-0000-4000-8000-000000000010",
+          "title": "SITE01"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000011",
+          "title": "Closet A"
+        }
+      ],
+      "web_path": "/dashboard/closet-template"
+    }
+  ],
+  "next_page": null
+}

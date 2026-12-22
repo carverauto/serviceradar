@@ -1,0 +1,41 @@
+{
+  "results": [
+    {
+      "uid": "sr:00000000-0000-4000-8000-000000000101",
+      "hostname": "host01.example.com",
+      "ip": "192.0.2.1",
+      "device_type": "Switch",
+      "vendor_name": "Example Vendor",
+      "model": "Example Model",
+      "is_available": true,
+      "last_seen_time": "2026-01-05T01:00:00Z"
+    },
+    {
+      "uid": "sr:00000000-0000-4000-8000-000000000102",
+      "hostname": "host02.example.com",
+      "ip": "192.0.2.2",
+      "device_type": "Switch",
+      "vendor_name": "Example Vendor",
+      "model": "Example Model",
+      "is_available": false,
+      "last_seen_time": "2026-01-05T02:00:00Z"
+    },
+    {
+      "uid": "sr:00000000-0000-4000-8000-000000000103",
+      "hostname": "host03.example.com",
+      "ip": "192.0.2.3",
+      "device_type": "Switch",
+      "vendor_name": "Example Vendor",
+      "model": "Example Model",
+      "is_available": null,
+      "last_seen_time": "2026-01-05T03:00:00Z"
+    }
+  ],
+  "pagination": {
+    "next_cursor": "page2",
+    "prev_cursor": null,
+    "limit": 3
+  },
+  "viz": null,
+  "error": null
+}

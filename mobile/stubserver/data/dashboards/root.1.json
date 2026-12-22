@@ -1,0 +1,20 @@
+{
+  "folder": null,
+  "breadcrumbs": [],
+  "folders": [],
+  "dashboards": [
+    {
+      "type": "authored",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "title": "WAN links",
+      "description": null,
+      "favorite": false,
+      "template": false,
+      "folder_id": null,
+      "path": [],
+      "web_path": "/dashboard/wan-links"
+    }
+  ],
+  "templates": [],
+  "next_page": null
+}

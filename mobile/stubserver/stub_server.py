@@ -1,0 +1,214 @@
+"""A ServiceRadar installation for UI tests: stub_server.py [--data DIR] [--port N]
+
+It listens on 127.0.0.1 only and prints its port, alone on the first line. Sign-in needs no
+user: /oauth/authorize goes straight back to the app with a code.
+
+Two endpoints are for the test itself:
+
+  POST /_stub/faults  makes requests to one path fail:
+      {"path": "/oauth/token",
+       "delay_ms": 500,          wait before answering
+       "status": 503,            answer this instead of doing the work
+       "error": "invalid_grant", the error code in that answer
+       "retry_after": 5,         the Retry-After header of that answer
+       "drop": true,             do the work, then close the connection without an answer
+       "times": 1}               how many requests; without it, every one until a reset
+  POST /_stub/reset   forgets the faults, sessions and favourites
+"""
+
+import argparse
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import socket
+import threading
+import time
+from urllib.parse import parse_qsl, urlsplit
+
+from catalog import BadRequest, Catalog, NotFound
+from sign_in import Refused, SignIn
+
+DASHBOARDS = "/api/mobile/v1/dashboards"
+
+
+@dataclass
+class Reply:
+    status: int
+    body: dict | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Fault:
+    path: str
+    delay_ms: int = 0
+    status: int | None = None
+    error: str = "stub_fault"
+    retry_after: int | None = None
+    drop: bool = False
+    times: int | None = None
+
+    def reply(self) -> Reply:
+        headers = {} if self.retry_after is None else {"Retry-After": str(self.retry_after)}
+        return Reply(self.status, {"error": self.error}, headers)
+
+
+class Installation:
+    """What the server remembers between requests. Handlers run in threads of their own."""
+
+    def __init__(self, data: Path):
+        self._data = data
+        self._lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        with self._lock:
+            self._sign_in = SignIn()
+            self._catalog = Catalog(self._data)
+            self._faults: list[Fault] = []
+
+    def add_fault(self, fault: Fault):
+        with self._lock:
+            self._faults.append(fault)
+
+    def take_fault(self, path: str) -> Fault | None:
+        with self._lock:
+            fault = next((fault for fault in self._faults if fault.path == path), None)
+            if fault and fault.times is not None:
+                fault.times -= 1
+                if fault.times <= 0:
+                    self._faults.remove(fault)
+            return fault
+
+    def answer(self, method: str, path: str, query: dict, body: bytes, bearer: str) -> Reply:
+        with self._lock:
+            try:
+                if path.startswith("/api/") and not self._sign_in.accepts(bearer):
+                    return Reply(401, {"error": "unauthorized", "message": "Invalid or missing authentication"})
+                return self._route(method, path, query, body)
+            except Refused as refusal:
+                return Reply(refusal.status, {"error": refusal.error, "error_description": refusal.description})
+            except NotFound:
+                return Reply(404, {"error": "not_found"})
+            except BadRequest as problem:
+                return Reply(400, {"error": str(problem)})
+
+    def _route(self, method, path, query, body) -> Reply:
+        catalog = self._catalog
+        match method, path:
+            case "GET", "/.well-known/serviceradar/mobile":
+                return Reply(200, catalog.discovery())
+            case "GET", "/oauth/authorize":
+                return Reply(302, headers={"Location": self._sign_in.authorize(query)})
+            case "POST", "/oauth/token":
+                return Reply(200, self._sign_in.token(parse_form(body)), {"Cache-Control": "no-store"})
+            case "POST", "/oauth/revoke":
+                self._sign_in.revoke(parse_form(body))
+                return Reply(200)
+            case "GET", "/api/mobile/v1/bootstrap":
+                return Reply(200, catalog.bootstrap())
+            case "GET", "/api/mobile/v1/dashboards":
+                return Reply(200, catalog.folder(query.get("folder"), query.get("page", "0")))
+            case "GET", "/api/mobile/v1/dashboards/search":
+                return Reply(200, catalog.search(query.get("q", "")))
+            case "POST", "/api/mobile/v1/dashboards/favorite":
+                return Reply(200, catalog.set_favorite(parse_json(body)))
+            case "POST", "/api/query":
+                return Reply(200, catalog.query(parse_json(body)))
+        match method, path.removeprefix(DASHBOARDS + "/authored/").split("/"):
+            case "GET", [dashboard]:
+                return Reply(200, catalog.definition(dashboard))
+            case "POST", [dashboard, "panels", panel, "data"]:
+                return Reply(200, catalog.panel(dashboard, panel, parse_json(body)))
+        raise NotFound
+
+
+def parse_form(body: bytes) -> dict[str, str]:
+    return dict(parse_qsl(body.decode("utf-8", "replace")))
+
+
+def parse_json(body: bytes) -> dict:
+    try:
+        value = json.loads(body)
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        raise BadRequest("expected a JSON object")
+    return value
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: "StubServer"
+
+    def do_GET(self):
+        self._handle(b"")
+
+    def do_POST(self):
+        self._handle(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+
+    def _handle(self, body: bytes):
+        url = urlsplit(self.path)
+        if url.path.startswith("/_stub/"):
+            return self._send(self._control(url.path, body))
+
+        installation = self.server.installation
+        fault = installation.take_fault(url.path) or Fault(url.path)
+        time.sleep(fault.delay_ms / 1000)
+        if fault.status:
+            reply = fault.reply()
+        else:
+            bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            reply = installation.answer(self.command, url.path, dict(parse_qsl(url.query)), body, bearer)
+        if fault.drop:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        else:
+            self._send(reply)
+
+    def _control(self, path: str, body: bytes) -> Reply:
+        try:
+            match self.command, path:
+                case "POST", "/_stub/faults":
+                    self.server.installation.add_fault(Fault(**parse_json(body)))
+                case "POST", "/_stub/reset":
+                    self.server.installation.reset()
+                case _:
+                    return Reply(404, {"error": "not_found"})
+        except (BadRequest, TypeError) as problem:
+            return Reply(400, {"error": str(problem)})
+        return Reply(200)
+
+    def _send(self, reply: Reply):
+        body = b"" if reply.body is None else json.dumps(reply.body).encode()
+        self.send_response(reply.status)
+        for name, value in reply.headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        """Request lines hold authorization codes, so nothing is logged."""
+
+
+class StubServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port: int, data: Path):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.installation = Installation(data)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data", type=Path, default=Path(__file__).parent / "data")
+    parser.add_argument("--port", type=int, default=0)
+    options = parser.parse_args()
+    server = StubServer(options.port, options.data)
+    print(server.server_port, flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

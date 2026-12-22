@@ -1,0 +1,31 @@
+{
+  "results": [
+    {
+      "uid": "sr:00000000-0000-4000-8000-000000000104",
+      "hostname": "host04.example.com",
+      "ip": "192.0.2.4",
+      "device_type": "Switch",
+      "vendor_name": "Example Vendor",
+      "model": "Example Model",
+      "is_available": true,
+      "last_seen_time": "2026-01-05T04:00:00Z"
+    },
+    {
+      "uid": "sr:00000000-0000-4000-8000-000000000105",
+      "hostname": "host05.example.com",
+      "ip": "192.0.2.5",
+      "device_type": "Switch",
+      "vendor_name": "Example Vendor",
+      "model": "Example Model",
+      "is_available": true,
+      "last_seen_time": "2026-01-05T05:00:00Z"
+    }
+  ],
+  "pagination": {
+    "next_cursor": null,
+    "prev_cursor": null,
+    "limit": 3
+  },
+  "viz": null,
+  "error": null
+}
