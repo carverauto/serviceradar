@@ -5,8 +5,8 @@ defmodule ServiceRadarWebNGWeb.Api.OAuthScopeAuthorizationDbTest do
   alias ServiceRadar.Identity.OAuthClient.Credentials
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Auth.Guardian
-  alias ServiceRadarWebNG.Mcp.OAuth.Pkce
-  alias ServiceRadarWebNG.Mcp.OAuth.Server
+  alias ServiceRadarWebNG.OAuth.Pkce
+  alias ServiceRadarWebNG.OAuth.Server
   alias ServiceRadarWebNGWeb.UserAuth
 
   @moduletag :web_ng_shared_fixture_db

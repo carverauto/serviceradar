@@ -1,6 +1,6 @@
 defmodule ServiceRadar.Identity.McpOAuthCode do
   @moduledoc """
-  One-time authorization codes for the MCP authorization-code grant.
+  One-time authorization codes for the authorization-code grant.
   """
 
   use Ash.Resource,

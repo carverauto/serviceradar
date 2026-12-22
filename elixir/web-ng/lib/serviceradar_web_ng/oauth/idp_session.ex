@@ -1,4 +1,4 @@
-defmodule ServiceRadarWebNG.Mcp.OAuth.IdPSession do
+defmodule ServiceRadarWebNG.OAuth.IdPSession do
   @moduledoc """
   Confirms the identity-provider session bound to an MCP OAuth grant.
 

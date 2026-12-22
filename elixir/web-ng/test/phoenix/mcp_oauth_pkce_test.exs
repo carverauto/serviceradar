@@ -1,8 +1,8 @@
-defmodule ServiceRadarWebNG.Mcp.OAuth.PkceTest do
+defmodule ServiceRadarWebNG.OAuth.PkceTest do
   use ExUnit.Case, async: true
 
-  alias ServiceRadarWebNG.Mcp.OAuth.Pkce
-  alias ServiceRadarWebNG.Mcp.OAuth.RedirectURI
+  alias ServiceRadarWebNG.OAuth.Pkce
+  alias ServiceRadarWebNG.OAuth.RedirectURI
 
   @moduletag :db_free
 

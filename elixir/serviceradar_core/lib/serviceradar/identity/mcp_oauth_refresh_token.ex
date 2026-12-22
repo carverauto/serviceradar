@@ -1,6 +1,6 @@
 defmodule ServiceRadar.Identity.McpOAuthRefreshToken do
   @moduledoc """
-  Rotating refresh tokens for MCP authorization-code grants.
+  Rotating refresh tokens for authorization-code grants.
   """
 
   use Ash.Resource,
@@ -16,14 +16,22 @@ defmodule ServiceRadar.Identity.McpOAuthRefreshToken do
 
   code_interface do
     define :create
+    define :get_by_id, action: :by_id, args: [:id]
     define :get_by_token_hash, action: :by_token_hash, args: [:token_hash]
     define :list_by_family, action: :by_family, args: [:family_id]
     define :list_by_grant, action: :by_grant, args: [:grant_id]
     define :revoke
+    define :replace_successor
   end
 
   actions do
     defaults [:read]
+
+    read :by_id do
+      argument :id, :uuid, allow_nil?: false
+      get? true
+      filter expr(id == ^arg(:id))
+    end
 
     read :by_token_hash do
       argument :token_hash, :string, allow_nil?: false
@@ -56,6 +64,12 @@ defmodule ServiceRadar.Identity.McpOAuthRefreshToken do
     update :revoke do
       accept [:replaced_by_id]
       change atomic_update(:revoked_at, expr(now()))
+    end
+
+    # Points a spent token at the successor issued by a retry. `revoked_at` must
+    # not move, or each retry would extend the retry window.
+    update :replace_successor do
+      accept [:replaced_by_id]
     end
   end
 

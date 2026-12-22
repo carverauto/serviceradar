@@ -9,9 +9,9 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
   alias ServiceRadar.Identity.OAuthClient.Credentials
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Mcp
-  alias ServiceRadarWebNG.Mcp.OAuth
-  alias ServiceRadarWebNG.Mcp.OAuth.Pkce
-  alias ServiceRadarWebNG.Mcp.OAuth.Server
+  alias ServiceRadarWebNG.OAuth
+  alias ServiceRadarWebNG.OAuth.Pkce
+  alias ServiceRadarWebNG.OAuth.Server
   alias ServiceRadarWebNGWeb.FeatureFlags
 
   @moduletag :web_ng_shared_fixture_db

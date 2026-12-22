@@ -4,8 +4,8 @@ defmodule ServiceRadarWebNGWeb.McpHorizonProtocolTest do
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Mcp
-  alias ServiceRadarWebNG.Mcp.OAuth
-  alias ServiceRadarWebNG.Mcp.OAuth.Pkce
+  alias ServiceRadarWebNG.OAuth
+  alias ServiceRadarWebNG.OAuth.Pkce
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
