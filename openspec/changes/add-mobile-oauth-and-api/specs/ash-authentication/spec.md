@@ -24,6 +24,13 @@ The redirect URI MUST be exactly the app's registered private-use URI. Consent M
 The system SHALL keep one mobile grant per user and app installation, and SHALL let the user, or an administrator, list and revoke grants individually.
 Revoking a grant MUST invalidate its refresh tokens and its unexpired access tokens on the next request.
 
+Changing or resetting a user's password, or deactivating the user, MUST revoke all of that user's grants.
+
+#### Scenario: Password changed
+- **GIVEN** a user signed in on a phone
+- **WHEN** their password is changed, by them or by an administrator
+- **THEN** the phone's next API request and refresh are rejected
+
 #### Scenario: Lost phone
 - **GIVEN** a user signed in on a phone and a tablet
 - **WHEN** they revoke the phone in Settings
@@ -37,6 +44,12 @@ The system SHALL accept the immediately preceding refresh token for up to 60 sec
 - **WHEN** a refresh succeeds on the server but the app never receives the response, and the app retries within 60 seconds
 - **THEN** the app receives a working token pair
 - **AND** the unused successor no longer works
+
+#### Scenario: Retry overlaps a slow identity provider
+- **GIVEN** an SSO grant whose identity provider accepts each refresh token once
+- **WHEN** the app retries a refresh while the first attempt is still waiting for the identity provider
+- **THEN** the identity provider never receives the same refresh token twice
+- **AND** the app stays signed in
 
 #### Scenario: Replay after the successor was used
 - **WHEN** a rotated refresh token is presented after its successor was used

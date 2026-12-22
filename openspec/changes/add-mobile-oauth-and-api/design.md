@@ -65,6 +65,16 @@ grant gets a shorter absolute limit (default 24 hours). Today that case yields
 no refresh token at all, which on a phone means signing in every hour.
 Back-channel logout revokes mobile grants the same way it revokes MCP grants.
 
+A password change, a password reset and a deactivation revoke all of the user's
+mobile and MCP grants in the same transaction, because a refresh token outlives
+the web session by weeks.
+
+Many IdPs accept a refresh token once and end the session when it comes back. So
+one refresh at a time asks the IdP while an overlapping one waits, and the IdP
+refresh token of a web login is given to one authorization only. A later
+authorization from the same SSO session goes through the IdP again, which is
+normally silent.
+
 ### D7. The server evaluates dashboard panels
 
 Variable resolution, folder inheritance, template rendering and data bindings
