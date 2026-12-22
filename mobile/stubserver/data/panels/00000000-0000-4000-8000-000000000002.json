@@ -143,13 +143,13 @@
         {
           "label": "host01 port 1",
           "value": 900000,
-          "text": "900 kbps",
+          "text": "900,000",
           "severity": null
         },
         {
           "label": "host02 port 4",
           "value": 350000,
-          "text": "350 kbps",
+          "text": "350,000",
           "severity": null
         }
       ],

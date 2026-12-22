@@ -1,7 +1,9 @@
 """A ServiceRadar installation for UI tests: stub_server.py [--data DIR] [--port N]
 
 It listens on 127.0.0.1 only and prints its port, alone on the first line. Sign-in needs no
-user: /oauth/authorize goes straight back to the app with a code.
+user: /oauth/authorize goes straight back to the app with a code. With --sign-in-page it shows a
+page with a link "Allow" first, because browsers open an app only after a tap. With --certificate
+and --key it answers https, which is all the apps accept.
 
 Two endpoints are for the test itself:
 
@@ -18,10 +20,12 @@ Two endpoints are for the test itself:
 
 import argparse
 from dataclasses import dataclass, field
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import socket
+import ssl
 import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
@@ -35,7 +39,8 @@ DASHBOARDS = "/api/mobile/v1/dashboards"
 @dataclass
 class Reply:
     status: int
-    body: dict | None = None
+    # JSON, or the HTML of a page.
+    body: dict | str | None = None
     headers: dict[str, str] = field(default_factory=dict)
 
 
@@ -57,8 +62,9 @@ class Fault:
 class Installation:
     """What the server remembers between requests. Handlers run in threads of their own."""
 
-    def __init__(self, data: Path):
+    def __init__(self, data: Path, asks: bool):
         self._data = data
+        self._asks = asks
         self._lock = threading.Lock()
         self.reset()
 
@@ -100,7 +106,10 @@ class Installation:
             case "GET", "/.well-known/serviceradar/mobile":
                 return Reply(200, catalog.discovery())
             case "GET", "/oauth/authorize":
-                return Reply(302, headers={"Location": self._sign_in.authorize(query)})
+                callback = self._sign_in.authorize(query)
+                if self._asks:
+                    return Reply(200, page("Sign in to the example", f'<a href="{escape(callback)}">Allow</a>'))
+                return Reply(302, headers={"Location": callback})
             case "POST", "/oauth/token":
                 return Reply(200, self._sign_in.token(parse_form(body)), {"Cache-Control": "no-store"})
             case "POST", "/oauth/revoke":
@@ -116,12 +125,21 @@ class Installation:
                 return Reply(200, catalog.set_favorite(parse_json(body)))
             case "POST", "/api/query":
                 return Reply(200, catalog.query(parse_json(body)))
+        if method == "GET" and path.startswith("/dashboard/"):
+            return Reply(200, page("ServiceRadar in the browser", escape(path)))
         match method, path.removeprefix(DASHBOARDS + "/authored/").split("/"):
             case "GET", [dashboard]:
                 return Reply(200, catalog.definition(dashboard))
             case "POST", [dashboard, "panels", panel, "data"]:
                 return Reply(200, catalog.panel(dashboard, panel, parse_json(body)))
         raise NotFound
+
+
+def page(title: str, content: str) -> str:
+    return (
+        '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width">'
+        f"<title>{title}</title><h1>{title}</h1><p>{content}</p></html>"
+    )
 
 
 def parse_form(body: bytes) -> dict[str, str]:
@@ -179,11 +197,13 @@ class Handler(BaseHTTPRequestHandler):
         return Reply(200)
 
     def _send(self, reply: Reply):
-        body = b"" if reply.body is None else json.dumps(reply.body).encode()
+        is_page = isinstance(reply.body, str)
+        text = "" if reply.body is None else reply.body if is_page else json.dumps(reply.body)
+        body = text.encode()
         self.send_response(reply.status)
         for name, value in reply.headers.items():
             self.send_header(name, value)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/html; charset=utf-8" if is_page else "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -195,17 +215,27 @@ class Handler(BaseHTTPRequestHandler):
 class StubServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port: int, data: Path):
+    def __init__(self, port: int, installation: Installation, tls: ssl.SSLContext | None):
         super().__init__(("127.0.0.1", port), Handler)
-        self.installation = Installation(data)
+        self.installation = installation
+        if tls:
+            # The handshake is left to the thread of the request, so that no client can hold up the others.
+            self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path(__file__).parent / "data")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--sign-in-page", action="store_true")
+    parser.add_argument("--certificate", type=Path)
+    parser.add_argument("--key", type=Path)
     options = parser.parse_args()
-    server = StubServer(options.port, options.data)
+    tls = None
+    if options.certificate:
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(options.certificate, options.key)
+    server = StubServer(options.port, Installation(options.data, options.sign_in_page), tls)
     print(server.server_port, flush=True)
     server.serve_forever()
 

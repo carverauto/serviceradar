@@ -11,15 +11,41 @@ py_library(
     imports = ["."],
 )
 
-py_binary(
-    name = "stub_server",
+py_library(
+    name = "server",
     srcs = [
         "catalog.py",
         "stub_server.py",
     ],
     data = glob(["data/**"]),
-    visibility = ["//visibility:public"],
+    imports = ["."],
     deps = [":sign_in"],
+)
+
+py_binary(
+    name = "stub_server",
+    srcs = ["stub_server.py"],
+    visibility = ["//visibility:public"],
+    deps = [":server"],
+)
+
+# For the UI tests of both apps. It runs openssl, which macOS and Ubuntu have.
+py_library(
+    name = "installation",
+    srcs = ["installation.py"],
+    imports = ["."],
+    visibility = [
+        "//android/app:__pkg__",
+        "//ios/app:__pkg__",
+    ],
+    deps = [":server"],
+)
+
+py_test(
+    name = "installation_test",
+    size = "small",
+    srcs = ["installation_test.py"],
+    deps = [":installation"],
 )
 
 py_test(
