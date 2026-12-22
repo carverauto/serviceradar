@@ -154,11 +154,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         Private is open only to the owner and administrators who can view all dashboards. Shared adds
         the people and groups below. Public adds everyone with analytics access.
       </p>
-      <p :if={@selected == :private and not @shared? and not @grants_unknown?} class="text-xs text-sr-muted">
+      <p
+        :if={@selected == :private and not @shared? and not @grants_unknown?}
+        class="text-xs text-sr-muted"
+      >
         Adding a person or group changes a private dashboard to Shared.
       </p>
       <p
-        :if={@selected == :private and (@grants_unknown? or (@shared? and @dashboard.visibility != :private))}
+        :if={
+          @selected == :private and
+            (@grants_unknown? or (@shared? and @dashboard.visibility != :private))
+        }
         id="dashboard-private-warning"
         class="text-xs text-amber-700"
         role="status"
@@ -167,7 +173,10 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         again. Their grants are kept.
       </p>
       <p
-        :if={@selected == :private and not @grants_unknown? and @shared? and @dashboard.visibility == :private}
+        :if={
+          @selected == :private and not @grants_unknown? and @shared? and
+            @dashboard.visibility == :private
+        }
         id="dashboard-private-notice"
         class="text-xs text-amber-700"
         role="status"

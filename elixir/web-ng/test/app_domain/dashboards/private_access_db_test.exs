@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
   use ServiceRadarWebNG.DataCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  alias Ash.Error.Forbidden
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadar.Identity.PrivilegedMembership
   alias ServiceRadar.Identity.RoleProfile
@@ -48,7 +49,7 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
       end
 
       assert {:ok, _dashboard} = rename(editor, dashboard)
-      assert {:error, %Ash.Error.Forbidden{}} = rename(viewer, dashboard)
+      assert {:error, %Forbidden{}} = rename(viewer, dashboard)
     end
 
     assert_open.()
@@ -58,7 +59,7 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
     for scope <- [editor, viewer] do
       refute readable?(scope, dashboard)
       assert Dashboards.list_authored_panels(scope, dashboard.id) == []
-      assert {:error, %Ash.Error.Forbidden{}} = rename(scope, dashboard)
+      assert {:error, %Forbidden{}} = rename(scope, dashboard)
     end
 
     for scope <- [owner, bypass] do
@@ -69,7 +70,7 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
     assert {:ok, _dashboard} = rename(owner, dashboard)
 
     # The kept edit grant no longer lets its holder share the dashboard.
-    assert {:error, %Ash.Error.Forbidden{}} = grant_user(editor, dashboard, viewer, :view)
+    assert {:error, %Forbidden{}} = grant_user(editor, dashboard, viewer, :view)
     assert stored(dashboard).visibility == :private
 
     set_visibility(owner, dashboard, :shared)
@@ -83,11 +84,11 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
     editor = scope!(["analytics.view", @query, "analytics.dashboards.edit"])
     admin = scope!(["analytics.view", @query, "analytics.dashboards.edit", "analytics.dashboards.view_all"])
 
-    assert {:error, %Ash.Error.Forbidden{}} = rename(editor, dashboard)
-    assert {:error, %Ash.Error.Forbidden{}} = restore(editor, dashboard)
-    assert {:error, %Ash.Error.Forbidden{}} = create_panel(editor, dashboard)
-    assert {:error, %Ash.Error.Forbidden{}} = Dashboards.update_authored_panel(editor, panel, %{title: "Refused"})
-    assert {:error, %Ash.Error.Forbidden{}} = Dashboards.delete_authored_panel(editor, panel)
+    assert {:error, %Forbidden{}} = rename(editor, dashboard)
+    assert {:error, %Forbidden{}} = restore(editor, dashboard)
+    assert {:error, %Forbidden{}} = create_panel(editor, dashboard)
+    assert {:error, %Forbidden{}} = Dashboards.update_authored_panel(editor, panel, %{title: "Refused"})
+    assert {:error, %Forbidden{}} = Dashboards.delete_authored_panel(editor, panel)
     assert [%{title: "Synthetic panel"}] = Dashboards.list_authored_panels(owner, dashboard.id)
 
     assert_editable = fn scope ->
@@ -114,13 +115,13 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
     admin = scope!(["analytics.view", "analytics.dashboards.view_all", delete])
 
     dashboard = dashboard!(owner, :private)
-    assert {:error, %Ash.Error.Forbidden{}} = archive(operator, dashboard)
-    assert {:error, %Ash.Error.Forbidden{}} = destroy(operator, dashboard)
+    assert {:error, %Forbidden{}} = archive(operator, dashboard)
+    assert {:error, %Forbidden{}} = destroy(operator, dashboard)
     assert stored(dashboard).status == :active
 
     # Ownership does not replace the delete permission.
-    assert {:error, %Ash.Error.Forbidden{}} = archive(owner, dashboard)
-    assert {:error, %Ash.Error.Forbidden{}} = destroy(owner, dashboard)
+    assert {:error, %Forbidden{}} = archive(owner, dashboard)
+    assert {:error, %Forbidden{}} = destroy(owner, dashboard)
 
     set_visibility(owner, dashboard, :shared)
     assert {:ok, _dashboard} = archive(operator, dashboard)
