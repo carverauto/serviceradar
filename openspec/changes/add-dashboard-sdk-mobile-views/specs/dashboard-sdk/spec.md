@@ -1,0 +1,66 @@
+## ADDED Requirements
+
+### Requirement: The SDK describes a mobile view as data
+The SDK SHALL let an author describe a mobile view of a dashboard package as plain data, and the CLI SHALL include it in the built manifest.
+A mobile view MUST NOT contain code. A package without one MUST build, import and render as before.
+
+#### Scenario: Map from an existing frame
+- **GIVEN** a package with an Arrow frame of sites
+- **WHEN** the author adds a map panel that names the frame and its position fields
+- **THEN** the build succeeds without a second query for the same data
+
+#### Scenario: Exported dashboard
+- **GIVEN** a dashboard built in the web editor and exported as JSON
+- **WHEN** the author uses that file as the mobile view
+- **THEN** the package imports without editing the file
+
+#### Scenario: Older server
+- **WHEN** the author builds with `--no-mobile-view`
+- **THEN** the manifest contains no `mobile_view` key
+
+### Requirement: Mobile views are checked before they reach a phone
+The CLI and the server SHALL refuse a mobile view that names an unknown frame, variable, panel type, layer type or link target, or that exceeds the published limits, and MUST name the panel and field.
+
+#### Scenario: Unknown frame
+- **WHEN** a map layer names a frame the manifest does not declare
+- **THEN** `dashboard validate` fails and names the layer and the frame
+- **AND** the server refuses the same package on every import path
+
+### Requirement: Map panels cover common operational maps
+A map panel SHALL support point, label, line and arc layers, clusters with sums, colour by value, size by number, zoom ranges, and a detail sheet with a link to a device, an alert or a dashboard.
+
+#### Scenario: Clusters
+- **GIVEN** a clustered layer that sums the number of devices down
+- **WHEN** the map is zoomed out
+- **THEN** each cluster shows how many points it holds and its sum, and splits when the user zooms in
+
+#### Scenario: Too many points
+- **WHEN** a frame returns more rows than a layer may hold
+- **THEN** the map says that not all points are shown
+
+### Requirement: Authors can preview the mobile view
+`dashboard dev` SHALL show the mobile view at phone size with the package's sample frames, in light and dark mode.
+
+#### Scenario: Edit and preview
+- **WHEN** the author changes a layer's colour rule
+- **THEN** the preview updates without publishing the package
+
+### Requirement: Mobile views follow the package's access rules
+The server SHALL give a mobile view and its data only to users who may open that package instance, and MUST run every query with the viewer's own SRQL permissions.
+Clients MUST NOT be able to supply a query, and the server MUST NOT send an instance setting that holds a credential or an upstream address.
+
+#### Scenario: Instance the user cannot open
+- **WHEN** a user requests the mobile view of a private instance they cannot open
+- **THEN** the answer is the same as for an instance that does not exist
+
+#### Scenario: One frame not permitted
+- **WHEN** a viewer may not query one of the frames
+- **THEN** panels that use it report missing permission and the others show their data
+
+### Requirement: Built-in dashboards have mobile views
+Every dashboard package that ships with ServiceRadar SHALL include a mobile view.
+
+#### Scenario: Default dashboard on a phone
+- **GIVEN** an installation whose default dashboard is Service Availability
+- **WHEN** a permitted user opens it in the app
+- **THEN** availability, services that need attention and SLO risk are shown natively

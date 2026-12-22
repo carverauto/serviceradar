@@ -137,6 +137,35 @@ Tokens go in Keychain or Keystore-backed storage, never in backups. Cached
 responses are encrypted, limited in size and deleted at sign-out. The apps
 contain no third-party analytics. Crash reports use the stores' own reporting.
 
+### D11. One feature list for both apps
+
+`mobile/features.json` is the contract between the two apps. Every user-visible feature
+has one entry with an ID, the spec requirement it implements, and a state per platform:
+
+- `done`: the platform's tests run the feature's shared scenarios;
+- `planned`: not built yet, with an issue number;
+- `exception`: will differ on purpose. It needs a reason from a fixed list
+  (`missing_hardware`, `missing_os_feature`, `store_policy`, `owner_decision`), what the
+  user sees instead, a link to the product owner's approval, and a review date.
+
+Shared scenarios are data files under `contracts/mobile/scenarios/`: given this server
+answer and these actions, the app shows this. Both cores run the same files, so equal
+behaviour is tested and not only claimed.
+
+Three checks enforce it:
+
+1. A Bazel test fails when `done` has no scenario run on that platform, when a scenario runs
+   on only one platform without an exception, and when a review date has passed.
+2. A pull request that changes the shipped code of one app only must also change
+   `features.json`, or carry a `Mobile-Parity: ios-only <reason>` (or `android-only`) line in
+   a commit message. That covers fixes for one platform and refactoring.
+3. A release tag fails while any feature is `done` on one platform and `planned` on the other.
+   Work can land one platform at a time; it cannot ship that way.
+
+What must match is what a user can do and what they are told. Layout, navigation gestures and
+system controls follow each platform. FieldSurvey capture starts as an exception: it uses
+LiDAR, ARKit and RoomPlan, and its Android version is a later project.
+
 ## Cost
 
 - Recurring: Apple Developer and Google Play fees, macOS CI minutes if the

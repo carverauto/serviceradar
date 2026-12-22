@@ -50,3 +50,28 @@ Tests, test doubles and test fixtures MUST live in test-only files and targets, 
 #### Scenario: Test code in a shipped file
 - **WHEN** a file in an app library target imports a test framework
 - **THEN** the layout check fails and names the file
+
+### Requirement: Both apps offer the same features
+The repository SHALL hold one list of user-visible features with their state on iOS and Android, and a feature MUST exist on both platforms before either app is released with it, unless the list records an approved exception.
+An exception SHALL state its reason, what the user sees instead, who approved it and when it is reviewed.
+
+#### Scenario: Feature added to one app
+- **WHEN** a pull request adds a feature to the iOS app and neither adds it to Android nor lists it as planned or as an exception
+- **THEN** a required check fails and names the feature
+
+#### Scenario: Release with a gap
+- **GIVEN** a feature that is done on iOS and planned on Android
+- **WHEN** a release tag is pushed
+- **THEN** the release stops before either app is uploaded
+
+#### Scenario: Missing hardware
+- **GIVEN** a feature that needs a depth sensor Android phones do not have
+- **WHEN** the product owner approves an exception for it
+- **THEN** the checks pass until the review date
+
+### Requirement: Shared behaviour is tested with the same scenarios
+Both apps SHALL run the same scenario files for every feature that exists on both platforms.
+
+#### Scenario: Behaviour drifts
+- **WHEN** a change makes one app answer a shared scenario differently from the expected result
+- **THEN** that app's tests fail

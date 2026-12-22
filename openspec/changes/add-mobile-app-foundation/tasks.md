@@ -8,6 +8,9 @@
 ## 2. Shared
 - [ ] 2.1 Design tokens and generators for Swift and Kotlin.
 - [ ] 2.2 Stub server for `contracts/mobile/`.
+- [ ] 2.3 `mobile/features.json`, its schema and the shared scenario format; entries for everything built so far.
+- [ ] 2.4 Scenario runners in both cores and the feature list test. Prove it fails on a missing platform, an exception without approval and a passed review date.
+- [ ] 2.5 Pull request check for changes to one app only, the release check, and the rule in `mobile/AGENTS.md` for people and agents.
 
 ## 3. Apps (both platforms)
 - [ ] 3.1 Core: URL normalization, discovery, API client, errors, API level check.
