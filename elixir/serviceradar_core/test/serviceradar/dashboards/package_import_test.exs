@@ -53,6 +53,29 @@ defmodule ServiceRadar.Dashboards.PackageImportTest do
     assert attrs.verification_status == "verified"
   end
 
+  test "the stored manifest keeps the mobile view" do
+    view = mobile_view("Sites")
+
+    assert {:ok, attrs} = "Sites" |> mobile_manifest() |> PackageImport.attrs_from_json()
+    assert attrs.manifest["mobile_view"] == view
+  end
+
+  test "a stored manifest matches a republished one until its content changes" do
+    published = fn json ->
+      {:ok, attrs} = PackageImport.attrs_from_json(json)
+      attrs.manifest
+    end
+
+    current = published.(mobile_manifest("Sites"))
+    # Written by an older server that did not fill in `required`.
+    stored = update_in(current, ["data_frames", Access.at(0)], &Map.delete(&1, "required"))
+
+    assert PackageImport.same_manifest?(stored, current)
+    assert PackageImport.same_manifest?(Map.put(stored, "source", %{"ref" => "old"}), current)
+    refute PackageImport.same_manifest?(stored, published.(mobile_manifest("All sites")))
+    refute PackageImport.same_manifest?(Map.delete(stored, "mobile_view"), current)
+  end
+
   test "verifies renderer artifact digest" do
     bytes = "dashboard wasm bytes"
     digest = sha256(bytes)
@@ -119,6 +142,30 @@ defmodule ServiceRadar.Dashboards.PackageImportTest do
   test "returns manifest validation errors from import boundary" do
     assert {:error, errors} = PackageImport.attrs_from_json(~s({"id": "bad"}))
     assert Enum.any?(errors, &String.contains?(&1, "missing required field"))
+  end
+
+  defp mobile_view(title) do
+    panel = %{"title" => title, "visual_type" => "table", "frame" => "sites"}
+    %{"version" => 1, "panels" => [panel]}
+  end
+
+  defp mobile_manifest(title) do
+    Jason.encode!(%{
+      "id" => "com.example.sites",
+      "name" => "Sites",
+      "version" => "1.0.0",
+      "renderer" => %{
+        "kind" => "browser_wasm",
+        "interface_version" => "dashboard-wasm-v1",
+        "artifact" => "dashboard.wasm",
+        "sha256" => sha256("dashboard wasm bytes")
+      },
+      "data_frames" => [
+        %{"id" => "sites", "query" => "in:wifi_sites", "encoding" => "json_rows"}
+      ],
+      "capabilities" => ["srql.execute"],
+      "mobile_view" => mobile_view(title)
+    })
   end
 
   defp sha256(bytes) do

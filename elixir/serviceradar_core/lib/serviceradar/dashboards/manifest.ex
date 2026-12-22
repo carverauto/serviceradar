@@ -7,6 +7,7 @@ defmodule ServiceRadar.Dashboards.Manifest do
   control plane and browser package host.
   """
 
+  alias ServiceRadar.Dashboards.MobileView
   alias ServiceRadar.Plugins.ConfigSchema
 
   @enforce_keys [
@@ -30,6 +31,7 @@ defmodule ServiceRadar.Dashboards.Manifest do
     :settings_schema,
     :source,
     :api_proxy,
+    :mobile_view,
     :schema_version
   ]
 
@@ -65,6 +67,7 @@ defmodule ServiceRadar.Dashboards.Manifest do
           settings_schema: map(),
           source: map(),
           api_proxy: map() | nil,
+          mobile_view: map() | nil,
           schema_version: pos_integer()
         }
 
@@ -163,27 +166,39 @@ defmodule ServiceRadar.Dashboards.Manifest do
     source = normalize_map(Map.get(map, "source")) || %{}
 
     if errors == [] do
-      {:ok,
-       %__MODULE__{
-         id: id,
-         name: name,
-         version: version,
-         description: description,
-         vendor: vendor,
-         renderer: renderer,
-         data_frames: data_frames,
-         capabilities: capabilities,
-         settings_schema: settings_schema,
-         source: source,
-         api_proxy: api_proxy,
-         schema_version: schema_version || 1
-       }}
+      put_mobile_view(
+        %__MODULE__{
+          id: id,
+          name: name,
+          version: version,
+          description: description,
+          vendor: vendor,
+          renderer: renderer,
+          data_frames: data_frames,
+          capabilities: capabilities,
+          settings_schema: settings_schema,
+          source: source,
+          api_proxy: api_proxy,
+          schema_version: schema_version || 1
+        },
+        map
+      )
     else
       {:error, Enum.reverse(errors)}
     end
   end
 
   def from_map(_), do: {:error, ["manifest must be an object"]}
+
+  # Checked last: a mobile view refers to the frames, settings and capabilities above.
+  defp put_mobile_view(manifest, %{"mobile_view" => view}) do
+    case MobileView.validate(view, manifest) do
+      [] -> {:ok, %{manifest | mobile_view: view}}
+      errors -> {:error, errors}
+    end
+  end
+
+  defp put_mobile_view(manifest, _map), do: {:ok, manifest}
 
   defp validate_json_size(json) when byte_size(json) > @max_json_bytes do
     {:error, ["manifest json exceeds maximum size"]}
@@ -194,7 +209,7 @@ defmodule ServiceRadar.Dashboards.Manifest do
   defp validate_root_keys(map, errors) do
     allowed = ~w(
       schema_version id name version description vendor renderer data_frames
-      capabilities settings_schema source api_proxy
+      capabilities settings_schema source api_proxy mobile_view
     )
 
     validate_keys(map, allowed, "manifest", errors)

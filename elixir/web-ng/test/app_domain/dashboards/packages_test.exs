@@ -162,6 +162,25 @@ defmodule ServiceRadarWebNG.Dashboards.PackagesTest do
     assert {:ok, {:binary, @renderer}} = Storage.fetch_blob(object_key)
   end
 
+  test "a new mobile view under a published version is refused, not reported as unchanged" do
+    assert {:ok, %{package: published, result: :written}} =
+             Packages.publish(manifest_json(), @renderer, actor: system_actor())
+
+    view = %{"version" => 1, "panels" => [%{"title" => "Sites", "visual_type" => "table", "frame" => "sites"}]}
+    with_view = manifest_json() |> Jason.decode!() |> Map.put("mobile_view", view)
+
+    assert {:error, {:version_already_published, %{version: "1.0.0"}}} =
+             Packages.publish(Jason.encode!(with_view), @renderer, actor: system_actor())
+
+    next = with_view |> Map.put("version", "1.0.1") |> Jason.encode!()
+
+    assert {:ok, %{package: package, result: :written}} = Packages.publish(next, @renderer, actor: system_actor())
+    assert package.id != published.id
+    assert package.manifest["mobile_view"] == view
+
+    assert {:ok, %{result: :idempotent_noop}} = Packages.publish(next, @renderer, actor: system_actor())
+  end
+
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
   defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
 end

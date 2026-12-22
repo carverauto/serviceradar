@@ -3,7 +3,7 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReportsTest do
 
   alias Ash.Resource.Info
   alias ServiceRadar.Dashboards.DashboardPanel
-  alias ServiceRadarWebNG.Dashboards.Definition
+  alias ServiceRadar.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.SystemReports
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.AccessControls
 

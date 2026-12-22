@@ -4,7 +4,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
 
   defmacro __using__(_opts) do
     quote do
-      alias ServiceRadarWebNG.Dashboards.Authored.PanelConfig
+      alias ServiceRadar.Dashboards.PanelConfig
 
       require Ash.Query
 

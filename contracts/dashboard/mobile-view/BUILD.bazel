@@ -1,0 +1,11 @@
+# Example dashboard manifests with a mobile view, shared by the tests of the server, the CLI
+# schema and the SDK. A file in valid/ must be accepted. A file in invalid/ breaks one rule, and
+# the refusal must start with its "error_path". All values are invented.
+filegroup(
+    name = "examples",
+    srcs = glob([
+        "invalid/*.json",
+        "valid/*.json",
+    ]),
+    visibility = ["//visibility:public"],
+)
