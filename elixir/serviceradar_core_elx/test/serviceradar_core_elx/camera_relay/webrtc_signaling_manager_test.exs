@@ -287,9 +287,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
        session_ttl_ms: 5_000}
     )
 
-    assert {:error, :pipeline_unavailable} =
-             WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :pipeline_unavailable} =
+                 WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+      end)
 
+    assert length(String.split(log, "Camera viewer start failed: reason=add_timeout")) == 2
     assert_receive {:remove_webrtc_viewer, ^relay_session_id, _viewer_session_id}
     refute_receive {:camera_relay_viewer_join, %{relay_session_id: ^relay_session_id}}, 50
   end
@@ -690,6 +694,20 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
       end)
 
     refute quick =~ "viewer start"
+  end
+
+  test "a start that already connected is not reported as failed when it ends" do
+    viewer = %{relay_session_id: "relay-ended", viewer_session_id: "viewer-ended", started_at: 0}
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        viewer
+        |> ViewerStartTiming.new()
+        |> ViewerStartTiming.mark(:connected)
+        |> ViewerStartTiming.failed("connection_failed")
+      end)
+
+    refute log =~ "start failed"
   end
 
   test "releases a viewer whose sink crashed inside the relay pipeline" do

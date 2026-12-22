@@ -476,7 +476,7 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
     assert {:ok, [{:ok, _}, {:ok, _}, {:ok, _}]} = Task.yield(calls, 1_000) || Task.shutdown(calls)
     assert %{relay_session_id: ^gated, last_sequence: 1} = CameraMediaSessionTracker.fetch_session(gated)
 
-    send(writer, :release)
+    release_writers(writer)
   end
 
   test "renewals asked for while one is running collapse into a single further renewal" do
@@ -491,9 +491,9 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
 
     assert_receive {:write_blocked, first}
     refute_received {:write_blocked, _second}
-    send(first, :release)
+    release(first)
     assert_receive {:write_blocked, second}
-    send(second, :release)
+    release(second)
     refute_receive {:write_blocked, _third}, 50
   end
 
@@ -729,4 +729,20 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
   end
 
   defp telemetry_handler_id(test_pid), do: {:camera_media_session_tracker_test, test_pid}
+
+  defp release(writer) do
+    ref = Process.monitor(writer)
+    send(writer, :release)
+    assert_receive {:DOWN, ^ref, :process, ^writer, _reason}, 1_000
+  end
+
+  defp release_writers(writer) do
+    release(writer)
+
+    receive do
+      {:write_blocked, next} -> release_writers(next)
+    after
+      100 -> :ok
+    end
+  end
 end

@@ -97,6 +97,76 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     assert %{session: %RelaySession{status: :active}} = socket.assigns.camera_tile
   end
 
+  describe "a layout that is still opening" do
+    setup do
+      previous = Application.get_env(:serviceradar_web_ng, :camera_relay_poll_interval_ms)
+      Application.put_env(:serviceradar_web_ng, :camera_relay_poll_interval_ms, 10)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:serviceradar_web_ng, :camera_relay_poll_interval_ms, previous),
+          else: Application.delete_env(:serviceradar_web_ng, :camera_relay_poll_interval_ms)
+      end)
+
+      request = make_ref()
+      placeholder = %{label: "Camera 1", detail: "Opening relay session", session: nil, error: "Opening camera relay"}
+
+      socket =
+        socket(%{
+          camera_tiles: [placeholder, %{placeholder | label: "Camera 2"}],
+          camera_layout_request: request,
+          camera_layout_shown: MapSet.new(),
+          camera_layout_open_in_flight?: true,
+          camera_layout_opening_key: {2, "auto"},
+          pending_layout_request: nil,
+          removed_camera_ids: MapSet.new(),
+          relay_notice: nil
+        })
+
+      %{request: request, socket: socket}
+    end
+
+    test "shows a viewport as soon as it opens, and ignores one from an outdated request",
+         %{request: request, socket: socket, tile: tile} do
+      tile = Map.put(tile, :camera_source_id, "front-camera")
+
+      assert {:noreply, ^socket} = CameraIndex.handle_info({:camera_layout_tile, make_ref(), 1, tile}, socket)
+
+      assert {:noreply, shown} = CameraIndex.handle_info({:camera_layout_tile, request, 1, tile}, socket)
+      assert [%{session: nil}, ^tile] = shown.assigns.camera_tiles
+      assert MapSet.member?(shown.assigns.camera_relay_subscriptions, tile.session.id)
+    end
+
+    test "ignores a viewport of a camera removed while the layout opened",
+         %{request: request, socket: socket, tile: tile} do
+      tile = Map.put(tile, :camera_source_id, "removed-camera")
+      socket = put_in(socket.assigns.removed_camera_ids, MapSet.new(["removed-camera"]))
+
+      assert {:noreply, ^socket} = CameraIndex.handle_info({:camera_layout_tile, request, 0, tile}, socket)
+    end
+
+    test "the finished layout keeps the viewport already shown, with one refresh timer per tile",
+         %{request: request, socket: socket, tile: tile, other: other} do
+      shown_id = tile.session.id
+      other_id = other.session.id
+
+      {:noreply, socket} = CameraIndex.handle_info({:camera_layout_tile, request, 0, tile}, socket)
+      assert_receive {:refresh_camera_multiview_relay_session, ^shown_id}
+
+      # A relay state broadcast refreshed the shown tile before the layout finished.
+      refreshed = put_in(tile.session.status, :active)
+      socket = put_in(socket.assigns.camera_tiles, List.replace_at(socket.assigns.camera_tiles, 0, refreshed))
+
+      assert {:noreply, finished} =
+               CameraIndex.handle_async(:camera_layout_open, {:ok, {2, "auto", [tile, other]}}, socket)
+
+      assert [^refreshed, ^other] = finished.assigns.camera_tiles
+      assert_receive {:refresh_camera_multiview_relay_session, ^other_id}
+      refute_receive {:refresh_camera_multiview_relay_session, ^shown_id}, 50
+      assert finished.assigns.camera_layout_request == nil
+    end
+  end
+
   test "the fallback refresh is a slow safety net, not a per-second poll" do
     previous = Application.get_env(:serviceradar_web_ng, :camera_relay_poll_interval_ms)
     Application.delete_env(:serviceradar_web_ng, :camera_relay_poll_interval_ms)

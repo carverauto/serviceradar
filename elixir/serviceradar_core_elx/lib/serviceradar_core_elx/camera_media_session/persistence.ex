@@ -81,17 +81,18 @@ defmodule ServiceRadarCoreElx.CameraMediaSession.Persistence do
 
   defp run_next(store), do: store
 
-  defp next_write(%{renew?: true} = store, viewers) do
-    {:renew, Map.put(viewers, :renew_ingest?, true), %{store | renew?: false, viewers: keep(viewers, store.released)}}
-  end
+  defp next_write(store, viewers) do
+    operation = if store.renew?, do: :renew, else: :sync_viewers
+    attrs = Map.put(viewers, :renew_ingest?, store.renew?)
 
-  defp next_write(%{released: []} = store, viewers) do
-    {:sync_viewers, Map.put(viewers, :renew_ingest?, false), %{store | viewers: nil}}
-  end
+    case store.released do
+      [] ->
+        {operation, attrs, %{store | renew?: false, viewers: nil}}
 
-  defp next_write(%{released: [viewer_id | rest]} = store, viewers) do
-    attrs = Map.merge(viewers, %{renew_ingest?: false, released_viewer_id: viewer_id})
-    {:sync_viewers, attrs, %{store | viewers: keep(viewers, rest), released: rest}}
+      [viewer_id | rest] ->
+        {operation, Map.put(attrs, :released_viewer_id, viewer_id),
+         %{store | renew?: false, viewers: keep(viewers, rest), released: rest}}
+    end
   end
 
   # Releases still waiting are written with the latest snapshot.

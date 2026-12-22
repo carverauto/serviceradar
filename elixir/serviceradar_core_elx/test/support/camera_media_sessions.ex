@@ -1,6 +1,7 @@
 defmodule ServiceRadarCoreElx.TestSupport.CameraMediaSessions do
   @moduledoc """
-  Configures the relay sessions a test opens and ends whatever it left behind.
+  Configures the relay sessions a test opens and ends whatever it left behind,
+  including database writes a test held open.
 
   A session reads its collaborators when it opens, so settings apply to the
   sessions opened after `put/1`.
@@ -10,6 +11,8 @@ defmodule ServiceRadarCoreElx.TestSupport.CameraMediaSessions do
 
   alias ServiceRadarCoreElx.CameraMediaSession
   alias ServiceRadarCoreElx.CameraRelay.PipelineManager
+
+  @persistence_tasks ServiceRadarCoreElx.CameraMediaSession.TaskSupervisor
 
   def configure(settings) do
     previous = Map.new(settings, fn {key, _value} -> {key, Application.fetch_env(:serviceradar_core_elx, key)} end)
@@ -34,6 +37,10 @@ defmodule ServiceRadarCoreElx.TestSupport.CameraMediaSessions do
           Registry.select(CameraMediaSession.registry(), [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}]) do
       _ = DynamicSupervisor.terminate_child(CameraMediaSession.Supervisor, pid)
       _ = PipelineManager.close_session(relay_session_id)
+    end
+
+    for pid <- Task.Supervisor.children(@persistence_tasks) do
+      _ = Task.Supervisor.terminate_child(@persistence_tasks, pid)
     end
   end
 end

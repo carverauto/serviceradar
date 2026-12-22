@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
+  alias ServiceRadarWebNGWeb.CameraLive.LayoutOpening
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraRelayComponents
@@ -47,6 +48,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:camera_relay_subscriptions, MapSet.new())
       |> assign(:camera_layout_open_in_flight?, false)
       |> assign(:camera_layout_opening_key, nil)
+      |> assign(:camera_layout_request, nil)
+      |> assign(:camera_layout_shown, MapSet.new())
       |> assign(:pending_layout_request, nil)
       |> assign(:initial_layout_opened?, false)
       |> assign(:relay_notice, nil)
@@ -609,8 +612,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   @impl true
   def handle_async(:camera_layout_open, {:ok, {count, quality, tiles}}, socket) do
-    tiles = reject_removed_tiles(tiles, socket.assigns.removed_camera_ids)
-    Enum.each(tiles, &schedule_camera_refresh/1)
+    tiles =
+      tiles
+      |> reject_removed_tiles(socket.assigns.removed_camera_ids)
+      |> LayoutOpening.keep_shown(socket.assigns.camera_tiles)
+
+    tiles
+    |> Enum.reject(&MapSet.member?(socket.assigns.camera_layout_shown, CameraMultiview.session_id(&1)))
+    |> Enum.each(&schedule_camera_refresh/1)
 
     socket =
       socket
@@ -639,6 +648,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   end
 
   @impl true
+  # One viewport of the layout still being opened is ready: show it at once.
+  def handle_info({:camera_layout_tile, request, slot, tile}, %{assigns: %{camera_layout_request: request}} = socket) do
+    {:noreply, show_layout_tile(socket, slot, tile)}
+  end
+
+  def handle_info({:camera_layout_tile, _request, _slot, _tile}, socket), do: {:noreply, socket}
+
   # Fallback timer for one tile: re-read it and re-arm.
   def handle_info({:refresh_camera_multiview_relay_session, relay_session_id}, socket) do
     {:noreply, refresh_camera_tile(socket, relay_session_id, rearm: true)}
@@ -824,14 +840,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         assign(socket, :pending_layout_request, {count, quality, reset_existing?})
       else
         scope = socket.assigns.current_scope
+        {request, on_tile} = LayoutOpening.start(self())
 
         socket
         |> assign(:camera_layout_open_in_flight?, true)
         |> assign(:removed_camera_ids, MapSet.new())
         |> assign(:camera_layout_opening_key, request_key)
+        |> assign(:camera_layout_request, request)
+        |> assign(:camera_layout_shown, MapSet.new())
         |> assign(:pending_layout_request, nil)
         |> start_async(:camera_layout_open, fn ->
-          {count, quality, CameraMultiview.open_preview_tiles(scope, count, quality: quality)}
+          {count, quality, CameraMultiview.open_preview_tiles(scope, count, quality: quality, on_tile: on_tile)}
         end)
       end
     else
@@ -849,6 +868,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     socket =
       socket
       |> assign(:camera_layout_open_in_flight?, false)
+      |> assign(:camera_layout_request, nil)
+      |> assign(:camera_layout_shown, MapSet.new())
       |> assign(:removed_camera_ids, MapSet.new())
       |> assign(:pending_layout_request, nil)
 
@@ -886,6 +907,21 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   end
 
   defp visible_camera_tiles(tiles, count), do: Enum.take(tiles, count)
+
+  defp show_layout_tile(socket, slot, tile) do
+    case LayoutOpening.place(socket.assigns.camera_tiles, socket.assigns.removed_camera_ids, slot, tile) do
+      {:ok, tiles} ->
+        schedule_camera_refresh(tile)
+
+        socket
+        |> assign(:camera_tiles, tiles)
+        |> update(:camera_layout_shown, &MapSet.put(&1, CameraMultiview.session_id(tile)))
+        |> subscribe_camera_tiles([tile])
+
+      :ignore ->
+        socket
+    end
+  end
 
   # The removed camera's relays are closed by the removal; its viewport empties,
   # and a layout still opening cannot bring it back.

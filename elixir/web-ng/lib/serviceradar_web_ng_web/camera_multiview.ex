@@ -14,6 +14,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # stale_pending_session?/1 times out after 45s. Tiles used to re-read their
   # session from the database every second, per tile, per viewer.
   @default_fallback_refresh_ms 15_000
+  # Opening a relay reads the source, reserves the relay and dispatches an
+  # agent command; that has no bound of its own.
+  @default_open_timeout_ms 30_000
 
   def quality_options, do: @quality_options
 
@@ -27,13 +30,21 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
   def open_preview_tiles(scope, count, opts \\ [])
 
+  @doc """
+  Opens up to `count` viewports at once, one relay per slot. A slot whose
+  camera fails to open is retried with the next unused candidate and keeps its
+  failure tile when none is left. `:on_tile` is called with `{slot, tile}` as
+  each viewport opens, so a caller can show it before the rest are ready.
+  Returns the tiles in slot order.
+  """
   def open_preview_tiles(scope, count, opts) when is_integer(count) and count > 0 and is_list(opts) do
+    {on_tile, opts} = Keyword.pop(opts, :on_tile, fn _slot_tile -> :ok end)
     quality = opts |> Keyword.get(:quality, "auto") |> normalize_quality()
     loader_opts = Keyword.merge(opts, quality: quality, layout_count: count)
 
     scope
     |> load_relay_candidates(@source_limit, loader_opts)
-    |> open_preview_candidates(scope, count)
+    |> open_preview_candidates(scope, count, on_tile)
   end
 
   def open_preview_tiles(_scope, _count, _opts), do: []
@@ -98,28 +109,95 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     end
   end
 
-  defp open_preview_candidates(candidates, scope, count) when is_list(candidates) do
-    {opened, failed} =
-      Enum.reduce_while(candidates, {[], []}, fn candidate, {opened, failed} ->
-        tile = open_tile(candidate, scope)
+  defp open_preview_candidates(candidates, scope, count, on_tile) when is_list(candidates) do
+    {first, rest} = Enum.split(candidates, count)
 
-        if session_id(tile) do
-          opened = [tile | opened]
+    running =
+      first
+      |> Enum.with_index()
+      |> Map.new(fn {candidate, slot} -> start_open(candidate, slot, scope) end)
 
-          if length(opened) >= count do
-            {:halt, {opened, failed}}
-          else
-            {:cont, {opened, failed}}
-          end
-        else
-          {:cont, {opened, [tile | failed]}}
-        end
-      end)
-
-    Enum.take(Enum.reverse(opened, Enum.reverse(failed)), count)
+    running
+    |> collect_opens(rest, %{scope: scope, on_tile: on_tile}, %{})
+    |> Enum.sort_by(fn {slot, _tile} -> slot end)
+    |> Enum.map(fn {_slot, tile} -> tile end)
   end
 
-  defp open_preview_candidates(_candidates, _scope, _count), do: []
+  defp open_preview_candidates(_candidates, _scope, _count, _on_tile), do: []
+
+  # Linked to the caller; an open that raises returns a failure tile instead.
+  defp start_open(candidate, slot, scope) do
+    task = Task.async(fn -> safe_open_tile(candidate, scope) end)
+    deadline = System.monotonic_time(:millisecond) + open_timeout_ms()
+    {task.ref, %{task: task, slot: slot, candidate: candidate, deadline: deadline}}
+  end
+
+  defp safe_open_tile(candidate, scope) do
+    open_tile(candidate, scope)
+  rescue
+    error -> failed_tile(candidate, Exception.message(error))
+  catch
+    kind, reason -> failed_tile(candidate, "#{kind}: #{inspect(reason)}")
+  end
+
+  defp collect_opens(running, _rest, _ctx, done) when map_size(running) == 0, do: done
+
+  defp collect_opens(running, rest, ctx, done) do
+    wait = running |> Map.values() |> Enum.map(& &1.deadline) |> Enum.min()
+    wait = max(wait - System.monotonic_time(:millisecond), 0)
+
+    {running, rest, done} =
+      receive do
+        {ref, tile} when is_map_key(running, ref) ->
+          Process.demonitor(ref, [:flush])
+          {open, running} = Map.pop!(running, ref)
+          place(open.slot, tile, {running, rest, done}, ctx)
+      after
+        wait -> expire_opens(running, rest, ctx, done)
+      end
+
+    collect_opens(running, rest, ctx, done)
+  end
+
+  defp expire_opens(running, rest, ctx, done) do
+    now = System.monotonic_time(:millisecond)
+    {expired, live} = Enum.split_with(running, fn {_ref, open} -> open.deadline <= now end)
+
+    Enum.reduce(expired, {Map.new(live), rest, done}, fn {_ref, open}, acc ->
+      tile =
+        case Task.shutdown(open.task, :brutal_kill) do
+          {:ok, tile} -> tile
+          _timed_out -> failed_tile(open.candidate, "Relay open timed out")
+        end
+
+      place(open.slot, tile, acc, ctx)
+    end)
+  end
+
+  defp place(slot, tile, {running, rest, done}, ctx) do
+    cond do
+      session_id(tile) ->
+        ctx.on_tile.({slot, tile})
+        {running, rest, Map.put(done, slot, tile)}
+
+      rest == [] ->
+        {running, rest, Map.put(done, slot, tile)}
+
+      true ->
+        [next | rest] = rest
+        {ref, open} = start_open(next, slot, ctx.scope)
+        {Map.put(running, ref, open), rest, done}
+    end
+  end
+
+  defp failed_tile(candidate, error), do: candidate |> Map.put(:session, nil) |> Map.put(:error, error)
+
+  defp open_timeout_ms do
+    case Application.get_env(:serviceradar_web_ng, :camera_relay_open_timeout_ms, @default_open_timeout_ms) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> @default_open_timeout_ms
+    end
+  end
 
   @doc """
   Subscribes the calling LiveView to relay state for the tile's session, once.
@@ -190,9 +268,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         Map.put(candidate, :session, session)
 
       {:error, reason} ->
-        candidate
-        |> Map.put(:session, nil)
-        |> Map.put(:error, format_error(reason))
+        failed_tile(candidate, format_error(reason))
     end
   end
 

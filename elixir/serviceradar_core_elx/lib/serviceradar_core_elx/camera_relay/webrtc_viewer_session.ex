@@ -79,10 +79,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
         {:noreply, mark(state, :sink_added)}
 
       {:error, reason} ->
+        ViewerStartTiming.failed(state.timing, "add_failed")
         close_signaling(state)
         {:stop, :normal, {:error, reason}, state}
 
       {:exit, _reason} ->
+        ViewerStartTiming.failed(state.timing, "add_timeout")
         remove_viewer(state)
         close_signaling(state)
         {:stop, :normal, {:error, :pipeline_unavailable}, state}
@@ -132,6 +134,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
          state.config.pipeline_manager.webrtc_viewer_alive?(state.relay_session_id, state.viewer_session_id) do
       {:noreply, refresh(state)}
     else
+      ViewerStartTiming.failed(state.timing, "expired")
       stop(state, "webrtc signaling session expired")
     end
   end
@@ -204,6 +207,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
 
   defp connection_failed(prefix, reason, state) do
     log_viewer_termination(prefix, state.relay_session_id, state.viewer_session_id, reason)
+    ViewerStartTiming.failed(state.timing, "connection_failed")
     release(state, "webrtc viewer connection failed")
     if state.pending_reply_to, do: GenServer.reply(state.pending_reply_to, {:error, "camera relay webrtc viewer failed"})
     {:stop, :normal, state}

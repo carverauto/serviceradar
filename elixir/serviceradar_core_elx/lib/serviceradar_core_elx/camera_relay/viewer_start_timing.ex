@@ -28,9 +28,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerStartTiming do
 
   def finished(_timing), do: :ok
 
+  @doc "Records a start that ended before it connected; a viewer that already connected did not fail to start."
   def failed(timing, reason) do
-    timing = mark(timing, :failed)
-    log("Camera viewer start failed: reason=#{reason}", timing)
+    if List.keymember?(timing.stages, :connected, 0) do
+      :ok
+    else
+      timing = mark(timing, :failed)
+      log("Camera viewer start failed: reason=#{reason}", timing)
+    end
   end
 
   defp log(message, timing) do
