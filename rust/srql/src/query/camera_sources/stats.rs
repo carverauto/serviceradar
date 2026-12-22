@@ -5,7 +5,10 @@ use super::{
     AVAILABILITY_STATUS_SQL, LIFECYCLE_STATE_SQL,
     device::{MODEL_SQL, REGION_SQL},
 };
-use crate::error::{Result, ServiceError};
+use crate::{
+    error::{Result, ServiceError},
+    parser::{OrderClause, OrderDirection},
+};
 
 const FORM: &str = "camera_sources stats must be of the form 'count() as alias [by field, ...]'";
 
@@ -63,8 +66,9 @@ impl StatsSpec {
     }
 
     /// The aggregate over `where_sql`. Groups are paged, so this binds a limit
-    /// and offset last, as the row query does.
-    pub(super) fn sql(&self, where_sql: &str) -> String {
+    /// and offset last, as the row query does. `order` may name the count
+    /// alias or a group field; the group columns always break ties.
+    pub(super) fn sql(&self, where_sql: &str, order: &[OrderClause]) -> Result<String> {
         let columns: String = self
             .groups
             .iter()
@@ -83,16 +87,48 @@ impl StatsSpec {
         } else {
             format!(" GROUP BY {}", positions.join(", "))
         };
-        let order: String = (0..self.groups.len())
-            .map(|index| format!(", g{index}"))
-            .collect();
+        let mut sort = if order.is_empty() {
+            vec!["n DESC".to_string()]
+        } else {
+            order
+                .iter()
+                .map(|clause| self.sort_term(clause))
+                .collect::<Result<_>>()?
+        };
+        sort.extend((0..self.groups.len()).map(|index| format!("g{index}")));
 
-        format!(
+        Ok(format!(
             "SELECT jsonb_build_object({pairs}'{alias}', n) AS payload FROM (\
              SELECT {columns}COUNT(*) AS n FROM platform.camera_sources AS cs\
-             {where_sql}{group_by}) AS counted ORDER BY n DESC{order} LIMIT ? OFFSET ?",
-            alias = self.alias
-        )
+             {where_sql}{group_by}) AS counted ORDER BY {sort} LIMIT ? OFFSET ?",
+            alias = self.alias,
+            sort = sort.join(", ")
+        ))
+    }
+
+    fn sort_term(&self, clause: &OrderClause) -> Result<String> {
+        let field = clause.field.as_str();
+        let column = if field.eq_ignore_ascii_case(&self.alias) {
+            Some("n".to_string())
+        } else {
+            group_field(field).ok().and_then(|(key, _)| {
+                self.groups
+                    .iter()
+                    .position(|(group, _)| *group == key)
+                    .map(|index| format!("g{index}"))
+            })
+        };
+        let column = column.ok_or_else(|| {
+            ServiceError::InvalidRequest(format!(
+                "camera_sources stats can only sort by '{}' or a group field, not '{field}'",
+                self.alias
+            ))
+        })?;
+        let dir = match clause.direction {
+            OrderDirection::Asc => "ASC",
+            OrderDirection::Desc => "DESC",
+        };
+        Ok(format!("{column} {dir}"))
     }
 }
 

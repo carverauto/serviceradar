@@ -982,7 +982,8 @@ Each row also carries `missing_since`, `retired_at`, `retired_reason` and
 
 `stats:"count() as <alias> [by <field>, ...]"` counts the same cameras, grouped by
 `vendor`, `device_uid`, `availability_status`, `lifecycle_state`,
-`assigned_agent_id`, `region` or `model`.
+`assigned_agent_id`, `region` or `model`. Groups come largest first unless
+`sort:` names the count alias or one of the query's group fields.
 
 Each row carries `stream_profiles`: a list of `{id, profile_name, vendor_profile_id,
 codec_hint, container_hint, rtsp_transport, last_seen_at}` for relay-eligible

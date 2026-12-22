@@ -202,7 +202,9 @@ fn build_sql(plan: &QueryPlan, scope: Option<&CameraScope>) -> Result<BuiltSql> 
     };
 
     let sql = match plan.stats.as_ref().map(|stats| stats.as_raw().trim()) {
-        Some(raw) if !raw.is_empty() => stats::StatsSpec::parse(raw)?.sql(&where_sql),
+        Some(raw) if !raw.is_empty() => {
+            stats::StatsSpec::parse(raw)?.sql(&where_sql, &plan.order)?
+        }
         _ => format!(
             "SELECT {PAYLOAD_SQL} AS payload \
              FROM platform.camera_sources AS cs\
@@ -710,6 +712,41 @@ mod tests {
         ] {
             let query = format!("in:cameras stats:\"{stats}\"");
             assert!(to_sql_and_params(&plan(&query)).is_err(), "{stats}");
+        }
+    }
+
+    #[test]
+    fn stats_follow_an_explicit_sort_on_a_group_field_or_the_count() {
+        let stats_sql = |query: &str| to_sql_and_params(&plan(query)).map(|(sql, _)| sql);
+
+        let sql = stats_sql(
+            "in:cameras stats:\"count() as total by vendor, region\" sort:region:asc limit:1",
+        )
+        .expect("sql");
+        assert!(
+            sql.ends_with("ORDER BY g1 ASC, g0, g1 LIMIT $1 OFFSET $2"),
+            "{sql}"
+        );
+
+        let sql = stats_sql("in:cameras stats:\"count() as total by vendor\" sort:total:asc")
+            .expect("sql");
+        assert!(
+            sql.ends_with("ORDER BY n ASC, g0 LIMIT $1 OFFSET $2"),
+            "{sql}"
+        );
+
+        let sql = stats_sql("in:cameras stats:\"count() as total\" sort:total:desc").expect("sql");
+        assert!(sql.ends_with("ORDER BY n DESC LIMIT $1 OFFSET $2"), "{sql}");
+
+        for query in [
+            "in:cameras stats:\"count() as total by vendor\" sort:display_name:asc",
+            "in:cameras stats:\"count() as total by vendor\" sort:region:asc",
+            "in:cameras stats:\"count() as total\" sort:vendor:asc",
+        ] {
+            assert!(
+                matches!(stats_sql(query), Err(ServiceError::InvalidRequest(_))),
+                "{query}"
+            );
         }
     }
 }
