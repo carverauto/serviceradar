@@ -50,7 +50,9 @@ struct OAuthClient: Sendable {
             success.tokenType.lowercased() == "bearer", success.expiresIn > 0, Self.isHeaderSafe(success.accessToken)
         else { throw .unexpected(status: response.status) }
         return TokenPair(
-            accessToken: success.accessToken, refreshToken: success.refreshToken,
+            accessToken: success.accessToken,
+            // An empty token cannot be used, so it counts as none.
+            refreshToken: success.refreshToken.flatMap { $0.isEmpty ? nil : $0 },
             expiresAt: requestedAt + success.expiresIn)
     }
 

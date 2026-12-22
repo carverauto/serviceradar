@@ -2,30 +2,6 @@ import Foundation
 import ServiceRadarCore
 import Testing
 
-/// One signed-in installation with a fake server and a clock the test moves.
-struct SignedInFixture {
-    let clock = TestClock()
-    let store = MemoryStore()
-    let server: FakeServer
-    let session: Session
-    let client: APIClient
-
-    init() async throws {
-        server = FakeServer(clock: clock, store: store)
-        try await server.signIn()
-        session = Session(
-            endpoints: try oauthEndpoints(), transport: server, store: store, now: { [clock] in clock.now })
-        client = APIClient(address: host01, transport: server, session: session)
-    }
-
-    func expireAccessToken() { clock.advance(FakeServer.accessLifetime + 1) }
-
-    func waitForPausedRefresh() async throws {
-        for _ in 0..<100_000 where await !server.hasPausedRefresh { await Task.yield() }
-        try #require(await server.hasPausedRefresh)
-    }
-}
-
 @Suite struct SessionTests {
     @Test func concurrentCallersShareOneRefresh() async throws {
         let app = try await SignedInFixture()
@@ -41,13 +17,12 @@ struct SignedInFixture {
     @Test func aCancelledCallerDoesNotStopTheRefresh() async throws {
         let app = try await SignedInFixture()
         app.expireAccessToken()
-        await app.server.pauseRefresh()
-        let first = Task { try await app.client.bootstrap() }
-        try await app.waitForPausedRefresh()
+        let first = try await app.hold(.refresh) { try await app.client.bootstrap() }
         let second = Task { try await app.client.bootstrap() }
         first.cancel()
-        await app.server.resumeRefresh()
+        await app.server.resume(.refresh)
         _ = try await second.value
+        await #expect(throws: APIError.cancelled) { try await first.value }
         #expect(await app.server.refreshRequests == 1)
     }
 
@@ -72,7 +47,6 @@ struct SignedInFixture {
     @Test(arguments: [
         (FakeServer.Fault.offline, APIError.offline),
         (.responseLost, .offline),
-        (.slowDown, .serverUnavailable(retryAfter: 7)),
         (.unavailable, .serverUnavailable(retryAfter: nil)),
     ])
     func aTemporaryFailureKeepsTheSession(fault: FakeServer.Fault, error: APIError) async throws {
@@ -84,22 +58,80 @@ struct SignedInFixture {
         _ = try await app.client.bootstrap()
     }
 
+    @Test func waitsAsLongAsTheServerAsked() async throws {
+        let app = try await SignedInFixture()
+        app.expireAccessToken()
+        await app.server.inject(.slowDown)
+        await #expect(throws: APIError.serverUnavailable(retryAfter: 7)) { try await app.client.bootstrap() }
+        app.clock.advance(3)
+        await #expect(throws: APIError.serverUnavailable(retryAfter: 4)) { try await app.client.bootstrap() }
+        #expect(await app.server.refreshRequests == 1)
+        app.clock.advance(4)
+        _ = try await app.client.bootstrap()
+        #expect(await app.server.violations == [])
+    }
+
+    @Test func usesTheOldTokenDuringThePause() async throws {
+        let app = try await SignedInFixture()
+        app.clock.advance(FakeServer.accessLifetime - 30)
+        await app.server.inject(.slowDown)
+        _ = try await app.client.bootstrap()
+        _ = try await app.client.bootstrap()
+        #expect(await app.server.refreshRequests == 1)
+        #expect(await app.server.apiRequests == 2)
+    }
+
+    /// The first wait is the longest pause. In the second the clock was moved back.
+    @Test(arguments: [3600, -600])
+    func noPauseStopsRefreshForGood(wait: TimeInterval) async throws {
+        let app = try await SignedInFixture()
+        app.expireAccessToken()
+        await app.server.setRetryAfter(1_000_000_000)
+        await app.server.inject(.slowDown)
+        await #expect(throws: APIError.serverUnavailable(retryAfter: 1_000_000_000)) {
+            try await app.client.bootstrap()
+        }
+        app.clock.advance(wait)
+        await app.server.rejectAccessTokens()
+        _ = try await app.client.bootstrap()
+    }
+
+    @Test func aNewSessionStartsWithoutThePause() async throws {
+        let app = try await SignedInFixture()
+        app.expireAccessToken()
+        await app.server.inject(.slowDown)
+        await #expect(throws: APIError.serverUnavailable(retryAfter: 7)) { try await app.client.bootstrap() }
+        try await app.session.signIn(with: app.server.consent().code)
+        await app.server.rejectAccessTokens()
+        _ = try await app.client.bootstrap()
+        #expect(await app.server.refreshRequests == 2)
+    }
+
+    @Test func aTokenThatExpiresDuringTheRefreshIsNotSent() async throws {
+        let app = try await SignedInFixture()
+        app.clock.advance(FakeServer.accessLifetime - 20)
+        await app.server.inject(.offline)
+        let request = try await app.hold(.refresh) { try await app.client.bootstrap() }
+        app.clock.advance(30)
+        await app.server.resume(.refresh)
+        await #expect(throws: APIError.offline) { try await request.value }
+        #expect(await app.server.apiRequests == 0)
+    }
+
     @Test func aRevokedGrantEndsTheSession() async throws {
         let app = try await SignedInFixture()
-        await app.server.revokeGrant()
+        await app.server.revokeGrants()
         await #expect(throws: APIError.sessionEnded) { try await app.client.bootstrap() }
         #expect(app.store.tokens == nil)
         #expect(try await !app.session.isSignedIn())
     }
 
-    @Test func anExpiredSessionWithoutARefreshTokenEnds() async throws {
+    @Test func onlyTheServerEndsASessionWithoutARefreshToken() async throws {
         let app = try await SignedInFixture()
-        let tokens = try #require(app.store.tokens)
-        try app.store.save(
-            TokenPair(accessToken: tokens.accessToken, refreshToken: nil, expiresAt: tokens.expiresAt))
-        app.clock.advance(FakeServer.accessLifetime - 1)
+        // The phone's clock is ahead, so the token already looks expired.
+        try app.store.save(TokenPair(accessToken: "access-1", refreshToken: nil, expiresAt: app.clock.now - 1))
         _ = try await app.client.bootstrap()
-        app.clock.advance(1)
+        app.expireAccessToken()
         await #expect(throws: APIError.sessionEnded) { try await app.client.bootstrap() }
         #expect(app.store.tokens == nil)
     }
@@ -144,6 +176,16 @@ struct SignedInFixture {
         #expect(await !app.server.isRevoked)
     }
 
+    @Test func signOutRevokesOnceTheStorageCanBeRead() async throws {
+        let app = try await SignedInFixture()
+        app.store.setAvailable(false)
+        await #expect(throws: APIError.storageUnavailable) { try await app.session.signOut() }
+        app.store.setAvailable(true)
+        try await app.session.signOut()
+        #expect(app.store.tokens == nil)
+        #expect(await app.server.isRevoked)
+    }
+
     @Test func signOutReportsTokensItCouldNotClear() async throws {
         let app = try await SignedInFixture()
         _ = try await app.client.bootstrap()
@@ -155,20 +197,23 @@ struct SignedInFixture {
         #expect(app.store.tokens == nil)
     }
 
-    @Test func aRefreshThatFinishesAfterSignOutIsIgnored() async throws {
-        let app = try await SignedInFixture()
-        app.expireAccessToken()
-        await app.server.pauseRefresh()
-        let request = Task { try await app.client.bootstrap() }
-        try await app.waitForPausedRefresh()
-        // Offline, so the server still answers the refresh with a new pair.
-        await app.server.inject(.offline)
-        try await app.session.signOut()
-        await app.server.resumeRefresh()
+    @Test func anEmptyRefreshTokenIsNone() async throws {
+        let clock = TestClock()
+        let store = MemoryStore()
+        try store.save(TokenPair(accessToken: "access-1", refreshToken: "refresh-1", expiresAt: clock.now))
+        let transport = StubTransport(
+            200,
+            body: Data(
+                #"{"access_token":"access-2","token_type":"Bearer","expires_in":3600,"refresh_token":""}"#.utf8))
+        let session = Session(endpoints: try oauthEndpoints(), transport: transport, store: store, now: { clock.now })
+        // The API request gets the same answer and fails, after the refresh.
+        _ = try? await APIClient(address: host01, transport: transport, session: session).bootstrap()
+        #expect(store.tokens?.accessToken == "access-2")
+        #expect(store.tokens?.refreshToken == "refresh-1")
 
-        await #expect(throws: APIError.sessionEnded) { try await request.value }
-        #expect(app.store.tokens == nil)
-        #expect(try await !app.session.isSignedIn())
+        try await session.signIn(with: authorizationCode("code-1"))
+        #expect(store.tokens?.accessToken == "access-2")
+        #expect(store.tokens?.refreshToken == nil)
     }
 
     @Test(arguments: [

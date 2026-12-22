@@ -4,7 +4,7 @@ public enum DiscoveryError: Error, Equatable {
     /// The address did not answer with a valid ServiceRadar discovery document.
     case notServiceRadar
     case incompatible(APILevelMismatch)
-    /// No answer to judge: the installation is offline or busy.
+    /// No answer to judge: the installation is offline or busy, or the caller was cancelled.
     case unreachable(APIError)
 }
 
@@ -37,17 +37,14 @@ public struct Discovery: Equatable, Sendable {
         if let mismatch = APILevelMismatch(level: header.apiLevel) { throw .incompatible(mismatch) }
         apiLevel = header.apiLevel
 
-        guard let availability = try? decoder.decode(Availability.self, from: document).signIn else {
-            throw .notServiceRadar
-        }
-        guard availability.available else {
-            signIn = .unavailable(availability.reason == "passive_proxy" ? .passiveProxy : .other)
-            return
-        }
-        guard let oauth = try? decoder.decode(OAuth.self, from: document).oauth,
-            let endpoints = OAuthEndpoints(oauth, address: address)
+        guard let body = try? decoder.decode(Body.self, from: document),
+            let endpoints = OAuthEndpoints(body.oauth, address: address)
         else { throw .notServiceRadar }
-        signIn = .available(endpoints)
+        if body.signIn.available {
+            signIn = .available(endpoints)
+        } else {
+            signIn = .unavailable(body.signIn.reason == "passive_proxy" ? .passiveProxy : .other)
+        }
     }
 
     public static func fetch(
@@ -61,7 +58,8 @@ public struct Discovery: Equatable, Sendable {
             body = try await transport.response(to: request).successBody()
         } catch {
             switch error {
-            case .offline, .serverUnavailable, .unexpected(status: nil): throw DiscoveryError.unreachable(error)
+            case .offline, .cancelled, .serverUnavailable, .unexpected(status: nil):
+                throw DiscoveryError.unreachable(error)
             default: throw DiscoveryError.notServiceRadar
             }
         }
@@ -73,15 +71,12 @@ public struct Discovery: Equatable, Sendable {
         let apiLevel: Int
     }
 
-    private struct Availability: Decodable {
+    private struct Body: Decodable {
         struct SignIn: Decodable {
             let available: Bool
             let reason: String?
         }
         let signIn: SignIn
-    }
-
-    private struct OAuth: Decodable {
         let oauth: OAuthEndpoints.Document
     }
 }

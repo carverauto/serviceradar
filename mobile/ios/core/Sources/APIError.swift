@@ -10,6 +10,8 @@ public enum APIError: Error, Equatable {
     case notFound
     /// The device refused to read or write the stored tokens, for example while locked.
     case storageUnavailable
+    /// The calling task was cancelled. Not a failure, so there is nothing to show.
+    case cancelled
     /// The installation was updated, or put back, to a level this app does not support.
     case incompatible(APILevelMismatch)
     /// Any other answer. The status is nil when there was no usable response.
@@ -25,6 +27,7 @@ extension HTTPTransport {
         } catch {
             switch error {
             case .offline: throw APIError.offline
+            case .cancelled: throw APIError.cancelled
             case .failed: throw APIError.unexpected(status: nil)
             }
         }
@@ -43,7 +46,7 @@ extension HTTPResponse {
         case 200..<300: return body
         case 403: throw .forbidden
         case 404: throw .notFound
-        case 429, 502, 503, 504: throw .serverUnavailable(retryAfter: retryAfter)
+        case 429, 500..<600: throw .serverUnavailable(retryAfter: retryAfter)
         default: throw .unexpected(status: status)
         }
     }

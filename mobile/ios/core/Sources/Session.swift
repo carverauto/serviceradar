@@ -10,6 +10,8 @@ public actor Session {
     /// Refresh this long before expiry, so a request does not leave with a token that
     /// runs out on the way.
     static let refreshMargin: TimeInterval = 60
+    /// No pause the server asks for is longer, so a wrong value cannot stop refresh for good.
+    static let longestPause: TimeInterval = 3600
 
     private let oauth: OAuthClient
     private let store: any TokenStore
@@ -21,7 +23,10 @@ public actor Session {
     /// A pair the server issued but the device has not stored yet.
     private var unsaved: TokenPair?
     private var refreshTask: Task<Result<TokenPair, APIError>, Never>?
-    /// Goes up when the session changes hands. A refresh from before is then ignored.
+    /// The time in which the server asked for no further refresh. Has a start, so a clock
+    /// that is moved back does not make it longer.
+    private var pause: Range<Date>?
+    /// Goes up when the user signs in or out. The last of two that overlap wins.
     private var generation = 0
 
     public init(
@@ -34,22 +39,22 @@ public actor Session {
     }
 
     public func isSignedIn() throws(APIError) -> Bool {
-        try current() != nil
+        try storedTokens() != nil
     }
 
     /// Trades the code for tokens. `sessionEnded` means the server refused the code,
     /// and the user has to start again.
     public func signIn(with code: AuthorizationCode) async throws(APIError) {
         generation += 1
-        refreshTask = nil
         let started = generation
+        // Until the answer is here, the session from before keeps working.
         let pair = try await oauth.exchange(code)
         guard started == generation else {
-            await oauth.revoke(pair.refreshToken ?? pair.accessToken)
+            await revoke(pair)
             throw .sessionEnded
         }
+        drop()
         loaded = true
-        tokens = nil
         try adopt(pair)
     }
 
@@ -57,27 +62,36 @@ public actor Session {
     ///
     /// Throws only when the device could not clear its storage. Calling it again retries.
     public func signOut() async throws(APIError) {
-        let last = unsaved ?? (try? current())
+        generation += 1
+        let last = unsaved ?? (try? storedTokens())
         let cleared = forget()
-        if let last { await oauth.revoke(last.refreshToken ?? last.accessToken) }
+        if let last { await revoke(last) }
         if !cleared { throw .storageUnavailable }
     }
 
     /// An access token to send now. Pass the token a 401 answered to get a different one.
     func accessToken(replacing rejected: String? = nil) async throws(APIError) -> String {
-        guard let tokens = try current() else { throw .sessionEnded }
-        let usable = tokens.accessToken != rejected && now() < tokens.expiresAt
-        let fresh = now() < tokens.expiresAt - Self.refreshMargin
-        if usable, fresh || tokens.refreshToken == nil { return tokens.accessToken }
+        let tokens = try currentTokens()
+        let isAccepted = tokens.accessToken != rejected
+        // Without a refresh token only the server can say that the session is over.
+        if isAccepted, tokens.refreshToken == nil || now() < tokens.expiresAt - Self.refreshMargin {
+            return tokens.accessToken
+        }
         do {
             return try await refresh(tokens).accessToken
         } catch {
-            if usable, error != .sessionEnded { return tokens.accessToken }
+            // The clock is read here, because the refresh can take longer than the token had left.
+            if isAccepted, error != .sessionEnded, now() < tokens.expiresAt { return tokens.accessToken }
             throw error
         }
     }
 
-    private func current() throws(APIError) -> TokenPair? {
+    private func currentTokens() throws(APIError) -> TokenPair {
+        guard let tokens = try storedTokens() else { throw .sessionEnded }
+        return tokens
+    }
+
+    private func storedTokens() throws(APIError) -> TokenPair? {
         if let unsaved {
             // The pair before this one can still have a working access token.
             do { try adopt(unsaved) } catch { if tokens == nil { throw error } }
@@ -95,25 +109,43 @@ public actor Session {
             forget()
             throw .sessionEnded
         }
+        let time = now()
+        if let pause, pause.contains(time) {
+            throw .serverUnavailable(retryAfter: pause.upperBound.timeIntervalSince(time))
+        }
         // A task of its own, so a caller that is cancelled does not stop it for the others.
-        let task = refreshTask ?? Task { [generation] in await runRefresh(refreshToken, started: generation) }
+        let task = refreshTask ?? Task { await runRefresh(of: tokens, using: refreshToken) }
         refreshTask = task
         return try await task.value.get()
     }
 
-    private func runRefresh(_ refreshToken: String, started: Int) async -> Result<TokenPair, APIError> {
+    private func runRefresh(of old: TokenPair, using refreshToken: String) async -> Result<TokenPair, APIError> {
+        let answer: Result<TokenPair, APIError>
+        do { answer = .success(try await oauth.refresh(refreshToken)) } catch { answer = .failure(error) }
         do throws(APIError) {
-            let pair = try await oauth.refresh(refreshToken)
-            guard started == generation else { return .failure(.sessionEnded) }
+            // The user signed in or out meanwhile. The answer is for the old session.
+            guard tokens == old else { return .success(try currentTokens()) }
             refreshTask = nil
-            try adopt(pair)
-            return .success(pair)
+            switch answer {
+            case .success(let pair):
+                try adopt(pair)
+            case .failure(.sessionEnded):
+                forget()
+            case .failure(.serverUnavailable(let seconds?)):
+                let start = now()
+                pause = start..<(start + min(seconds, Self.longestPause))
+            case .failure:
+                break
+            }
+            return answer
         } catch {
-            guard started == generation else { return .failure(.sessionEnded) }
-            refreshTask = nil
-            if error == .sessionEnded { forget() }
             return .failure(error)
         }
+    }
+
+    /// Also in a task of its own: closing the screen must not leave the session open on the server.
+    private func revoke(_ pair: TokenPair) async {
+        await Task { await oauth.revoke(pair.refreshToken ?? pair.accessToken) }.value
     }
 
     /// Stores a pair, then puts it to use. A pair that cannot be stored is kept and
@@ -128,11 +160,14 @@ public actor Session {
     /// Returns whether the stored tokens are gone too.
     @discardableResult
     private func forget() -> Bool {
-        generation += 1
+        drop()
+        return (try? store.clear()) != nil
+    }
+
+    private func drop() {
         refreshTask = nil
+        pause = nil
         tokens = nil
         unsaved = nil
-        loaded = true
-        return (try? store.clear()) != nil
     }
 }

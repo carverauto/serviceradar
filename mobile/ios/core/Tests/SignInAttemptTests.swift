@@ -3,8 +3,6 @@ import ServiceRadarCore
 import Testing
 
 private let redirect = "com.serviceradar.mobile:/oauth/callback"
-/// 32 zero bytes, the state of an attempt whose generator has run out.
-private let zeroState = String(repeating: "A", count: 43)
 
 @Suite struct SignInAttemptTests {
     // RFC 7636, appendix B.

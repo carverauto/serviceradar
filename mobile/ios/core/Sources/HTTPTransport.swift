@@ -6,6 +6,7 @@ import Foundation
 /// - return redirects (3xx) as they are and never follow them. Requests carry
 ///   tokens, and a redirect could send them to another host;
 /// - stop reading once a body passes `maximumResponseBytes`, and fail;
+/// - throw `cancelled`, and not `offline`, when the calling task was cancelled;
 /// - use the system's certificate checks, with no way around them;
 /// - never write headers or bodies to a log.
 public protocol HTTPTransport: Sendable {
@@ -16,6 +17,8 @@ public enum TransportError: Error, Equatable {
     /// The installation could not be reached, or the connection broke before the
     /// whole response arrived. The server may still have handled the request.
     case offline
+    /// The calling task was cancelled. The server may still have handled the request.
+    case cancelled
     /// Anything else, such as a refused certificate or a body over the limit.
     case failed
 }

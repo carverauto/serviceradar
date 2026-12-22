@@ -31,6 +31,18 @@ func formFields(_ text: String) throws -> [String: String] {
     return Dictionary(parts.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first + " (repeated)" })
 }
 
+/// 32 zero bytes, the state of an attempt whose generator has run out.
+let zeroState = String(repeating: "A", count: 43)
+
+/// A code as a finished trip through the browser leaves it.
+func authorizationCode(_ code: String) throws -> AuthorizationCode {
+    var generator = ListedBytes()
+    let attempt = SignInAttempt(
+        endpoints: try oauthEndpoints(), installationID: UUID(), deviceName: "Test phone", digest: TestSHA256(),
+        using: &generator)
+    return try attempt.authorizationCode(from: "\(OAuthEndpoints.redirectURI)?code=\(code)&state=\(zeroState)")
+}
+
 /// Gives the listed bytes, then zeros.
 struct ListedBytes: RandomNumberGenerator {
     var bytes: [UInt8] = []

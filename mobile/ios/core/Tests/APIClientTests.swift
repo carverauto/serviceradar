@@ -41,6 +41,20 @@ import Testing
         #expect(request.headers["Authorization"] == "Bearer access-1")
     }
 
+    @Test func skipsMalformedListEntries() async throws {
+        let transport = StubTransport(
+            200,
+            body: Data(
+                """
+                {"api_level":1,"user":{},"permissions":["devices.view",7,null,{"id":"x"}],
+                 "features":[{"id":"flows","available":true,"reason":null},{"available":true},"text",null],
+                 "home_dashboard":null}
+                """.utf8))
+        let bootstrap = try await client(transport).bootstrap()
+        #expect(bootstrap.permissions == ["devices.view"])
+        #expect(bootstrap.features.map(\.id) == ["flows"])
+    }
+
     @Test(arguments: [
         (StubTransport(failing: .offline), APIError.offline),
         (StubTransport(failing: .failed), .unexpected(status: nil)),
@@ -48,7 +62,9 @@ import Testing
         (StubTransport(404), .notFound),
         (StubTransport(429, headers: ["retry-after": "12"]), .serverUnavailable(retryAfter: 12)),
         (StubTransport(503, headers: ["Retry-After": "soon"]), .serverUnavailable(retryAfter: nil)),
-        (StubTransport(500), .unexpected(status: 500)),
+        (StubTransport(500), .serverUnavailable(retryAfter: nil)),
+        (StubTransport(520), .serverUnavailable(retryAfter: nil)),
+        (StubTransport(failing: .cancelled), .cancelled),
         (StubTransport(200, body: Data("[]".utf8)), .unexpected(status: nil)),
         (StubTransport(200, body: Data(#"{"api_level":1}"#.utf8)), .unexpected(status: nil)),
         // The installation was updated after sign-in, and the rest may look different.

@@ -24,6 +24,17 @@ import Testing
         (Data(#"{"product":"serviceradar","api_level":2}"#.utf8), .incompatible(.appTooOld)),
         (Data(#"{"product":"serviceradar","api_level":1}"#.utf8), .notServiceRadar),
         (discoveryDocument(redirect: "https://host02.example.com/callback"), .notServiceRadar),
+        // Checked the same way when sign-in is not available.
+        (
+            discoveryDocument(
+                signIn: #"{"available":false,"reason":"passive_proxy"}"#,
+                redirect: "https://host02.example.com/callback"),
+            .notServiceRadar
+        ),
+        (
+            Data(#"{"product":"serviceradar","api_level":1,"sign_in":{"available":false,"reason":null}}"#.utf8),
+            .notServiceRadar
+        ),
     ])
     func refuses(document: Data, error: DiscoveryError) {
         #expect(throws: error) { try Discovery(document: document, address: host01) }
@@ -32,6 +43,7 @@ import Testing
     @Test(arguments: [
         "", "oauth/token", "//host02.example.com/token", ".example.net/token", "@host02.example.com/token",
         "https://host02.example.com/token", "/oauth/token?next=1", "/oauth/token#x", "/oauth token",
+        "/oauth/%2e%2e/token",
     ])
     func refusesPathsThatAreNotPlain(path: String) {
         #expect(throws: DiscoveryError.notServiceRadar) {
@@ -61,6 +73,8 @@ import Testing
     @Test(arguments: [
         (StubTransport(failing: .offline), DiscoveryError.unreachable(.offline)),
         (StubTransport(503, headers: ["retry-after": "30"]), .unreachable(.serverUnavailable(retryAfter: 30))),
+        (StubTransport(500), .unreachable(.serverUnavailable(retryAfter: nil))),
+        (StubTransport(failing: .cancelled), .unreachable(.cancelled)),
         (StubTransport(404), .notServiceRadar),
         (StubTransport(302, headers: ["Location": "https://host02.example.com/"]), .notServiceRadar),
         (StubTransport(200, body: Data(count: 64 * 1024 + 1)), .notServiceRadar),
