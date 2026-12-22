@@ -872,8 +872,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:pending_layout_request, nil)
 
     case pending do
-      {next_count, next_quality, reset?} -> open_camera_layout(socket, next_count, next_quality, reset_existing?: reset?)
-      nil -> socket
+      {next_count, next_quality, reset?} ->
+        open_camera_layout(socket, next_count, next_quality, reset_existing?: reset?)
+
+      nil ->
+        socket
     end
   end
 

@@ -91,7 +91,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
   # are [B, C, D]; the opens answer in any order.
   test "a shifted candidate list shows every opened camera once and keeps shown ones in their slots" do
     before = [shown("cam-b", "b"), shown("cam-c", "c")]
-    layout = [free(0) | before] |> LayoutOpening.keep(8)
+    layout = LayoutOpening.keep([free(0) | before], 8)
     opened = [shown("cam-b", "b-new"), shown("cam-c", "c-new"), shown("cam-d", "d")]
 
     for order <- permutations(Enum.with_index(opened)) do

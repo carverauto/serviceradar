@@ -40,13 +40,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager, CameraRelaySessionManagerStub)
 
     # Every relay open waits until the test answers it.
-    Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, fn source_id, _profile, _opts ->
-      send(parent, {:open_requested, source_id, self()})
+    Application.put_env(
+      :serviceradar_web_ng,
+      :camera_relay_session_manager_open_result,
+      fn source_id, _profile, _opts ->
+        send(parent, {:open_requested, source_id, self()})
 
-      receive do
-        {:answer, result} -> result
+        receive do
+          {:answer, result} -> result
+        end
       end
-    end)
+    )
 
     %{conn: log_in_user(conn, AshTestHelpers.admin_user_fixture()), system: AshTestHelpers.system_actor()}
   end
@@ -251,7 +255,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
         }
       end)
 
-    Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit, _opts -> candidates end)
+    Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit, _opts ->
+      candidates
+    end)
   end
 
   # Answers the oldest waiting open of `source_id`; other cameras keep waiting.
