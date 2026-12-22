@@ -41,8 +41,6 @@ final class MapTests: XCTestCase {
         let bar = phone.app.navigationBars.firstMatch
         for _ in 0..<10 where page.frame.minY < bar.frame.maxY { phone.swipe(from: 0.4, to: 0.6) }
         phone.tap("Open full dashboard")
-        let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 20))
-        phone.see(browser.staticTexts["/dashboards/site-map"])
+        phone.seeInBrowser("/dashboards/site-map")
     }
 }

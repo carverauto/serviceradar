@@ -57,8 +57,6 @@ final class CatalogTests: XCTestCase {
         phone.signInFromStart()
         phone.openTab("Dashboards")
         phone.see(text: "Network map").tap()
-        let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 20))
-        phone.see(browser.staticTexts["/dashboard/network-map"])
+        phone.seeInBrowser("/dashboard/network-map")
     }
 }
