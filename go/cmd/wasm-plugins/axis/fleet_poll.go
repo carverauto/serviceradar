@@ -432,11 +432,12 @@ func (b *batchHTTPExecutor) pollPage(
 		if b.baseCfg.CollectEvents && ctx.Err() == nil {
 			scheme, _ := b.baseCfg.NormalizedScheme()
 			wsPath := axisEventsWSPath(b.baseCfg.EventSources)
+			eventBudget := b.budget.withhold(axisFleetRunBudget / axisPTZReserveShare)
 			for i, cam := range cameras {
 				if cam.client == nil || len(cam.deviceInfo) == 0 {
 					continue
 				}
-				camCtx, camCfg, ok := b.budget.cameraWindow(ctx, cam.cfg, len(cameras)-i)
+				camCtx, camCfg, ok := eventBudget.cameraWindow(ctx, cam.cfg, len(cameras)-i)
 				if !ok {
 					cam.eventsSkipped = true
 					continue

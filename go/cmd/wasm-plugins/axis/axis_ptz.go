@@ -23,10 +23,9 @@ type CameraPTZ struct {
 }
 
 // collectAxisPTZ asks a single camera for its PTZ report, after everything
-// else polled from it and before cutoff. Nothing left before cutoff means no
-// request and no report.
+// else polled from it and before cutoff, which the caller has already moved up
+// to ctx's deadline. Nothing left before cutoff means no request and no report.
 func collectAxisPTZ(ctx context.Context, client *axisHTTPClient, cutoff axisFleetBudget) *CameraPTZ {
-	cutoff = cutoff.before(ctx)
 	timeout, ok := cutoff.requestTimeout(client.Timeout(), 1)
 	if !ok || ctx.Err() != nil {
 		return nil

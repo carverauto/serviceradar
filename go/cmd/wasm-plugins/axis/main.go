@@ -183,7 +183,8 @@ func run_check() {
 }
 
 func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.OCSFEvent, map[string]metricPoint, sdk.Status, error) {
-	ptzCutoff := newAxisFleetBudget()
+	ptzCutoff := newAxisFleetBudget().before(ctx)
+	eventCutoff := ptzCutoff.withhold(time.Until(ptzCutoff.deadline) / axisPTZReserveShare)
 	client, err := newAxisHTTPClient(cfg, 10*time.Second)
 	if err != nil {
 		return ResultDetails{}, nil, nil, sdk.StatusUnknown, err
@@ -239,18 +240,20 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	var mqttStatus axisMQTTStatus
 	switch eventMode {
 	case axisEventModePullWebSocket:
-		if cfg.CollectEvents && ctx.Err() == nil {
+		eventCtx := axisDeadlineContext{Context: ctx, deadline: eventCutoff.deadline}
+		eventTimeout, ok := eventCutoff.requestTimeout(client.Timeout(), 1)
+		if cfg.CollectEvents && ok && eventCtx.Err() == nil {
 			wsPath := axisEventsWSPath(cfg.EventSources)
-			authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
+			authHeader := client.BuildWebSocketAuthHeader(eventCtx, wsPath)
 			events, eventRes :=
 				collectAxisEvents(
-					ctx,
+					eventCtx,
 					scheme,
 					axisHTTPBaseHost(cfg),
 					authHeader,
 					cfg.EventSources,
 					cfg.EventTopicFilters,
-					client.Timeout(),
+					eventTimeout,
 					cfg.InsecureSkipVerify,
 				)
 			details.Endpoints = append(details.Endpoints, eventRes)
@@ -354,6 +357,10 @@ const axisFleetRunBudget = 8 * time.Second
 
 const axisFleetBudgetExhausted = "fleet run budget exhausted before this camera was polled"
 
+// axisPTZReserveShare is the share of a budget event collection leaves to the
+// PTZ pass that follows it.
+const axisPTZReserveShare = 8
+
 type axisFleetBudget struct {
 	deadline time.Time
 }
@@ -375,6 +382,12 @@ func (b axisFleetBudget) fraction(n int) axisFleetBudget {
 	if left := time.Until(b.deadline); left > 0 && n > 1 {
 		b.deadline = time.Now().Add(left / time.Duration(n))
 	}
+	return b
+}
+
+// withhold is the budget ending d earlier.
+func (b axisFleetBudget) withhold(d time.Duration) axisFleetBudget {
+	b.deadline = b.deadline.Add(-d)
 	return b
 }
 
@@ -720,7 +733,14 @@ func collectAxisEvents(
 	events := make([]sdk.OCSFEvent, 0, 4)
 	buf := make([]byte, 16384)
 	for i := 0; i < 8 && len(events) < 4 && ctx.Err() == nil; i++ {
-		n, recvErr := conn.Recv(buf, 800*time.Millisecond)
+		read := 800 * time.Millisecond
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < read {
+			read = time.Until(deadline)
+		}
+		if read <= 0 {
+			break
+		}
+		n, recvErr := conn.Recv(buf, read)
 		if recvErr != nil || n <= 0 {
 			break
 		}

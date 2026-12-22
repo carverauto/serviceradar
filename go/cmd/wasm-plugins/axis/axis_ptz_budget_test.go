@@ -1,0 +1,161 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
+)
+
+// quietAxisEventWebSocket is a camera with nothing to say: every read waits out
+// its whole timeout.
+type quietAxisEventWebSocket struct{}
+
+func (quietAxisEventWebSocket) Send([]byte, time.Duration) error { return nil }
+
+func (quietAxisEventWebSocket) Recv(_ []byte, timeout time.Duration) (int, error) {
+	time.Sleep(timeout)
+	return 0, errors.New("invented: read timed out")
+}
+
+func (quietAxisEventWebSocket) Close() error { return nil }
+
+const axisTalkativeHost = "192.0.2.80"
+
+// axisQuietFleetRun polls ten quiet cameras and, last, one with an event, with
+// events on. It returns the run's details, the hosts that were asked for PTZ,
+// the hosts whose events arrived and how long the run took.
+func axisQuietFleetRun(t *testing.T, batched bool) (ResultDetails, map[string]bool, []string, time.Duration) {
+	t.Helper()
+	origDial := axisEventWebSocketConnect
+	t.Cleanup(func() { axisEventWebSocketConnect = origDial })
+	axisEventWebSocketConnect = func(wsURL string, _ map[string]string, _ time.Duration, _ bool) (axisEventWebSocket, error) {
+		if parsed, err := url.Parse(wsURL); err == nil && parsed.Hostname() == axisTalkativeHost {
+			return &scriptedAxisWebSocket{responses: [][]byte{
+				[]byte(`{"apiVersion":"1.0","method":"events:configure","data":{}}`),
+				[]byte(`{"apiVersion":"1.0","method":"events:notify","params":{"notification":{"topic":"tns1:VideoSource/Motion","timestamp":1767225600000}}}`),
+			}}, nil
+		}
+		return quietAxisEventWebSocket{}, nil
+	}
+
+	fleet := &fleetMockHandler{cameras: map[string]fleetMockCamera{}}
+	var targets []map[string]any
+	for i := 70; i <= 80; i++ {
+		host := fmt.Sprintf("192.0.2.%d", i)
+		fleet.cameras[host] = fleetMockCamera{
+			serial: fmt.Sprintf("INVENTED00%d", i),
+			mac:    fmt.Sprintf("02:00:5E:10:00:%d", i),
+			model:  "Q3999-TEST",
+		}
+		targets = append(targets, map[string]any{"uid": fmt.Sprintf("sr:cam-%d", i), "ip": host})
+	}
+
+	var mu sync.Mutex
+	asked := map[string]bool{}
+	handle := func(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+		parsed, err := url.Parse(req.URL)
+		if err != nil {
+			return nil, err
+		}
+		if parsed.RequestURI() == axisParamPTZPath {
+			mu.Lock()
+			asked[parsed.Hostname()] = req.TimeoutMS > 0
+			mu.Unlock()
+			return &sdk.HTTPResponse{Status: http.StatusOK, Body: []byte("root.Properties.PTZ.PTZ=no\n")}, nil
+		}
+		return fleet.handle(ctx, req)
+	}
+	hooks := &nativeHostABIHooks{httpRequestBatch: batchHTTPHandlerFromSingle(handle, nil)}
+	if !batched {
+		hooks.httpRequestBatch = func(_, _ []byte) int32 { return hostErrCodeDenied }
+	}
+	installNativeHostABI(t, hooks)
+
+	env := multiCameraEnvelope(targets, false)
+	env["template"].(map[string]any)["collect_events"] = true
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	started := time.Now()
+	capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{ConfigJSON: raw, HTTPHandler: handle}, func() error {
+		run_check()
+		return nil
+	})
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("RunLocalHost: %v", err)
+	}
+	var result struct {
+		Details string `json:"details"`
+	}
+	if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	var details ResultDetails
+	if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+		t.Fatalf("decode details: %v", err)
+	}
+
+	var eventHosts []string
+	for _, rawBatch := range capture.TelemetryJSON {
+		var batch struct {
+			Source  sdk.TelemetrySource `json:"source"`
+			Records []struct {
+				PayloadKind string `json:"payload_kind"`
+			} `json:"records"`
+		}
+		if err := json.Unmarshal(rawBatch, &batch); err != nil {
+			t.Fatalf("decode telemetry batch: %v", err)
+		}
+		for _, record := range batch.Records {
+			if record.PayloadKind == sdk.SignalSchemaPayloadKindOCSFEvent {
+				eventHosts = append(eventHosts, batch.Source.SourceInstance)
+			}
+		}
+	}
+	return details, asked, eventHosts, elapsed
+}
+
+// Quiet cameras whose event reads use their whole windows still leave the PTZ
+// pass its share of the run, in both the batched and the sequential fleet poll.
+func TestAxisPTZQuietEventCamerasStillReportPTZ(t *testing.T) {
+	for _, batched := range []bool{true, false} {
+		t.Run(fmt.Sprintf("batched=%v", batched), func(t *testing.T) {
+			details, asked, eventHosts, elapsed := axisQuietFleetRun(t, batched)
+
+			if len(asked) != 11 {
+				t.Fatalf("ptz asked of %d cameras (%v), want all 11", len(asked), asked)
+			}
+			for host, withTime := range asked {
+				if !withTime {
+					t.Fatalf("ptz request to %s had no time left", host)
+				}
+			}
+			if len(details.CameraDescriptors) != 11 {
+				t.Fatalf("descriptors = %d, want 11", len(details.CameraDescriptors))
+			}
+			for _, descriptor := range details.CameraDescriptors {
+				if !reflect.DeepEqual(descriptor.PTZ, &CameraPTZ{}) {
+					t.Fatalf("camera %s ptz = %+v, want a fixed-camera report", descriptor.CameraID, descriptor.PTZ)
+				}
+			}
+			if strings.Join(eventHosts, ",") != axisTalkativeHost {
+				t.Fatalf("events from %v, want the one from %s", eventHosts, axisTalkativeHost)
+			}
+			if limit := axisFleetRunBudget + 500*time.Millisecond; elapsed > limit {
+				t.Fatalf("run took %v, want within %v", elapsed, limit)
+			}
+		})
+	}
+}
