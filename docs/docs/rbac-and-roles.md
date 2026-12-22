@@ -272,7 +272,8 @@ This surface is not an exclusive access list:
 
 Changing an authored dashboard audience requires `settings.rbac.manage`,
 `analytics.dashboards.share`, and authority over that target as its owner,
-through a direct or inherited `edit` grant on a non-private dashboard, or through
+through a direct `edit` grant on a shared or public dashboard, an `edit` grant
+inherited from its folder on a shared dashboard, or through
 `analytics.dashboards.edit`. The last option lets a policy editor share a
 private dashboard with a group even without permission to open it.
 Changing a packaged dashboard audience similarly requires

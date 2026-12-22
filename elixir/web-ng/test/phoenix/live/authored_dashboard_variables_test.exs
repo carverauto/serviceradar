@@ -79,4 +79,32 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardVariablesTest do
     assert DashboardVariables.values(dashboard, %{}) == %{"site" => "ORD", "terminal" => "T1"}
     assert DashboardVariables.values(dashboard, %{"site" => "MSP"}) == %{"site" => "MSP", "terminal" => "T1"}
   end
+
+  test "a folder value that does not fit a typed variable is ignored and the dashboard default stands" do
+    restricted = %{
+      variables: %{"lanes" => %{"type" => "integer", "default" => 2, "options" => [1, 2]}},
+      resolved_folder_variables: %{"lanes" => "west"}
+    }
+
+    assert [%{name: "lanes", default: "2", options: ["1", "2"]}] = DashboardVariables.list(restricted)
+    assert DashboardVariables.values(restricted, %{}) == %{"lanes" => "2"}
+
+    open = put_in(restricted, [:variables, "lanes", "options"], [])
+    [lanes] = variables = DashboardVariables.list(open)
+    assert lanes.default == "2"
+    values = DashboardVariables.values(variables, %{})
+    assert values == %{"lanes" => "2"}
+    assert DashboardVariables.substitute("in:devices limit:$lanes", values, variables) == "in:devices limit:2"
+
+    flag = %{
+      variables: %{"active" => %{"type" => "boolean", "default" => "true"}},
+      resolved_folder_variables: %{"active" => "maybe"}
+    }
+
+    assert DashboardVariables.values(flag, %{}) == %{"active" => "true"}
+
+    fitting = put_in(restricted, [:resolved_folder_variables, "lanes"], "3")
+    assert [%{default: "3", options: ["1", "2", "3"]}] = DashboardVariables.list(fitting)
+    assert DashboardVariables.values(fitting, %{}) == %{"lanes" => "3"}
+  end
 end

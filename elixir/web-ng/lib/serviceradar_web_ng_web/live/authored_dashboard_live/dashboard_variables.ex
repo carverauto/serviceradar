@@ -10,6 +10,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
   The dashboard's variables, with values inherited from its folder chain
   (`resolved_folder_variables`, when loaded) replacing their defaults and adding
   plain string variables for folder names the dashboard does not define.
+
+  The nearest folder's value for a name is ignored, and the dashboard's own
+  default stands, when it does not fit the type of the dashboard's variable.
   """
   def list(%{variables: _variables} = dashboard) do
     dashboard
@@ -67,11 +70,13 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
 
   # A folder value is the dashboard's default at that folder; when the dashboard
   # restricts its options, the folder's value joins them so it stays selectable.
-  defp folder_default(%{options: []} = variable, value), do: %{variable | default: value}
-
   defp folder_default(variable, value) do
-    options = if value in variable.options, do: variable.options, else: variable.options ++ [value]
-    %{variable | default: value, options: options}
+    cond do
+      not typed_value_valid?(to_string(value), variable.type) -> variable
+      variable.options == [] -> %{variable | default: value}
+      value in variable.options -> %{variable | default: value}
+      true -> %{variable | default: value, options: variable.options ++ [value]}
+    end
   end
 
   def values(variables, current_values) when is_list(variables) do

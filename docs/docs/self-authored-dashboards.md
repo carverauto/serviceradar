@@ -53,7 +53,10 @@ Under **Edit folder**, enter one `name=value` per line in **Variables**.
 For example, set `site=west` on a parent and `site=annex` on a child.
 An authored dashboard in the child uses `annex` by default. A viewer's choice
 wins over the nearest visible folder value, which overrides the dashboard
-default. A folder value joins any restricted list of options. A name defined
+default. A folder value joins any restricted list of options. If the
+nearest folder's value does not fit the type of the dashboard's integer,
+number or boolean variable, that dashboard ignores it and keeps its own
+default. A name defined
 only on a folder becomes a string variable. Panel queries refer to a variable
 as `$site` or `${site}`. A value with surrounding spaces or a line break is
 shown as a quoted JSON string, such as `note="  two\nlines"`.
@@ -184,7 +187,8 @@ have no effect.
 Only the owner and users with the corresponding `view_all` permission can
 open a private authored dashboard or package instance. Neither direct nor
 inherited grants give access while the dashboard is private. Review existing
-grants before switching back to shared because they will apply again.
+grants before switching back: direct grants apply again under Shared or
+Public, and grants inherited from a folder apply again only under Shared.
 
 Revoking a grant takes effect on the next request. Other grants still apply.
 
