@@ -35,14 +35,13 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   def active?(_user, _client_id), do: false
 
   @doc """
-  Whether `user` may skip the consent page for `request`: the client remembers
-  consent, the user holds an active grant for it, and the client has not yet
-  exchanged a code for this request. A request already used waits for a click.
+  Whether `user` may try to skip the consent page for `request`: the client
+  remembers consent and the user holds an active grant for it. `open/5` with
+  `consent: :remembered` still refuses a request already used, which then waits
+  for a click.
   """
   @spec may_skip_consent?(User.t(), Client.t(), map()) :: boolean()
-  def may_skip_consent?(user, %Client{remember_consent?: true} = client, %{} = request) do
-    active?(user, client.id) and completed?(user, client, request["code_challenge"]) == {:ok, false}
-  end
+  def may_skip_consent?(user, %Client{remember_consent?: true} = client, %{}), do: active?(user, client.id)
 
   def may_skip_consent?(_user, _client, _request), do: false
 
@@ -56,14 +55,18 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   approving it again would replace a sign-in the app is using with one it never
   gets. That check holds the installation's lock, so an exchange cannot finish
   between the check and the replacement. A shared grant replaces no sign-in, so
-  an MCP client may authorize again with a challenge it has used before.
+  an MCP client may authorize again with a challenge it has used before, unless
+  the consent page was skipped (`consent: :remembered`): then a used request is
+  refused under the grant's lock, so the user approves it with a click.
 
   The IdP refresh token of the login goes to this grant only if no other grant
   has taken it. Otherwise the grant gets none.
   """
-  @spec open(User.t(), Client.t(), map(), map()) ::
+  @spec open(User.t(), Client.t(), map(), map(), keyword()) ::
           {:ok, McpOAuthGrant.t()} | {:refused, :already_completed} | {:error, term()}
-  def open(user, %Client{per_installation?: true} = client, request, idp) do
+  def open(user, client, request, idp, opts \\ [])
+
+  def open(user, %Client{per_installation?: true} = client, request, idp, _opts) do
     idp = for_client(idp, client)
 
     attrs =
@@ -79,13 +82,20 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     end
   end
 
-  def open(user, %Client{} = client, request, idp) do
-    with {:ok, idp} <- idp |> for_client(client) |> claim_idp_token() do
-      case lock_active(user, client) do
+  def open(user, %Client{} = client, request, idp, opts) do
+    active = lock_active(user, client)
+
+    with :ok <- ensure_consented(user, client, request, opts),
+         {:ok, idp} <- idp |> for_client(client) |> claim_idp_token() do
+      case active do
         {:ok, %McpOAuthGrant{} = grant} -> with {:ok, rebound} <- rebind(grant, idp), do: end_refresh(client, rebound)
         _ -> user |> new_attrs(client, request, idp) |> McpOAuthGrant.create(actor: @actor)
       end
     end
+  end
+
+  defp ensure_consented(user, client, request, opts) do
+    if Keyword.get(opts, :consent) == :remembered, do: ensure_not_completed(user, client, request), else: :ok
   end
 
   defp for_client(%{auth_method: :gateway} = idp, %Client{gateway_auth_method: :oidc}),

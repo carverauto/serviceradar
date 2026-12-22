@@ -97,7 +97,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
   end
 
   defp skip_consent(conn, user, request) do
-    case Server.complete_authorization(user, request, IdP.from_conn(conn)) do
+    case Server.complete_authorization(user, request, IdP.from_conn(conn), consent: :remembered) do
       {:ok, _grant, url} ->
         conn |> IdP.close_request() |> redirect(external: url)
 

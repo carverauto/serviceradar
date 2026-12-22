@@ -169,7 +169,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
 
     with true <- connected?(socket),
          true <- Grants.may_skip_consent?(user, client, request),
-         {:ok, _grant, url} <- Server.complete_authorization(user, request, idp) do
+         {:ok, _grant, url} <- Server.complete_authorization(user, request, idp, consent: :remembered) do
       {:ok, redirect_to_client(socket, url)}
     else
       _ -> {:ok, socket}

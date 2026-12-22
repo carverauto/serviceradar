@@ -40,18 +40,22 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   def permitted?(_user, %Client{permission: nil}), do: true
   def permitted?(user, %Client{permission: permission}), do: RBAC.has_permission?(user, permission)
 
-  @doc "Records consent and returns the redirect that carries the code to the client."
-  @spec complete_authorization(User.t(), map(), map()) ::
+  @doc """
+  Records consent and returns the redirect that carries the code to the client.
+
+  `consent: :remembered` marks an authorization that skipped the consent page.
+  """
+  @spec complete_authorization(User.t(), map(), map(), keyword()) ::
           {:ok, McpOAuthGrant.t(), String.t()} | {:error, term()}
-  def complete_authorization(%User{} = user, request, idp) when is_map(request) and is_map(idp) do
+  def complete_authorization(%User{} = user, request, idp, opts \\ []) when is_map(request) and is_map(idp) do
     with {:ok, client} <- fetch_client(request["client_id"]),
          :ok <- ensure_permitted(user, client),
-         {:ok, grant, code} <- open_with_code(user, client, request, idp) do
+         {:ok, grant, code} <- open_with_code(user, client, request, idp, opts) do
       Audit.authorize_approved(
         actor_id: user.id,
         client_id: client.id,
         grant_id: grant.id,
-        scope: grant.scope,
+        scope: request["scope"],
         idp_sid: idp[:idp_sid],
         route: "/oauth/consent"
       )
@@ -62,9 +66,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
 
   # The grant and its code commit together: a code that cannot be stored must not
   # leave the installation's earlier sign-in closed.
-  defp open_with_code(user, client, request, idp) do
+  defp open_with_code(user, client, request, idp, opts) do
     fn ->
-      with {:ok, grant} <- Grants.open(user, client, request, idp),
+      with {:ok, grant} <- Grants.open(user, client, request, idp, opts),
            {:ok, code} <- issue_code(grant, request) do
         {:opened, grant, code}
       end
