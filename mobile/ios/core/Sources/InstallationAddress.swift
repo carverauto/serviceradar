@@ -36,4 +36,18 @@ public struct InstallationAddress: Hashable, Sendable {
             throw .invalid
         }
     }
+
+    /// The URL of a path on this installation, or nil when the text is not a plain path.
+    ///
+    /// Paths can come from the network, so nothing that could name another host,
+    /// a query or a fragment is accepted.
+    func url(path: String) -> URL? {
+        guard path.utf8.first == UInt8(ascii: "/"), !path.utf8.starts(with: "//".utf8),
+            path.utf8.allSatisfy(Self.pathBytes.contains)
+        else { return nil }
+        return URL(string: origin + path)
+    }
+
+    private static let pathBytes = Set(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/".utf8)
 }

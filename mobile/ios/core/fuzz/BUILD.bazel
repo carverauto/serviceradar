@@ -6,9 +6,20 @@ swift_library(
     name = "ServiceRadarCore",
     testonly = True,
     srcs = ["//ios/core:sources"],
-    copts = ["-sanitize=fuzzer"],
+    copts = [
+        "-sanitize=fuzzer",
+        "-swift-version",
+        "6",
+    ],
     module_name = "ServiceRadarCore",
 )
+
+FUZZ_COPTS = [
+    "-parse-as-library",
+    "-sanitize=fuzzer",
+    "-swift-version",
+    "6",
+]
 
 swift_test(
     name = "installation_address_fuzz_test",
@@ -19,10 +30,42 @@ swift_test(
         "-max_len=512",
         "-seed=1",
     ],
-    copts = [
-        "-parse-as-library",
-        "-sanitize=fuzzer",
+    copts = FUZZ_COPTS,
+    discover_tests = False,
+    linkopts = ["-fsanitize=fuzzer"],
+    deps = [":ServiceRadarCore"],
+)
+
+# The seed input is a valid document, so mutations start past the JSON parser.
+swift_test(
+    name = "discovery_fuzz_test",
+    size = "small",
+    srcs = ["DiscoveryFuzz.swift"],
+    args = [
+        "-runs=20000",
+        "-max_len=1024",
+        "-seed=1",
+        "-seed_inputs=$(rootpath corpus/discovery.json)",
     ],
+    copts = FUZZ_COPTS,
+    data = ["corpus/discovery.json"],
+    discover_tests = False,
+    linkopts = ["-fsanitize=fuzzer"],
+    deps = [":ServiceRadarCore"],
+)
+
+swift_test(
+    name = "sign_in_callback_fuzz_test",
+    size = "small",
+    srcs = ["SignInCallbackFuzz.swift"],
+    args = [
+        "-runs=50000",
+        "-max_len=512",
+        "-seed=1",
+        "-seed_inputs=$(rootpath corpus/callback.txt)",
+    ],
+    copts = FUZZ_COPTS,
+    data = ["corpus/callback.txt"],
     discover_tests = False,
     linkopts = ["-fsanitize=fuzzer"],
     deps = [":ServiceRadarCore"],

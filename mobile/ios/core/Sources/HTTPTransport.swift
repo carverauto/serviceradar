@@ -1,0 +1,55 @@
+import Foundation
+
+/// Sends HTTP requests. Each app implements this with its platform's client.
+///
+/// An implementation must:
+/// - return redirects (3xx) as they are and never follow them. Requests carry
+///   tokens, and a redirect could send them to another host;
+/// - stop reading once a body passes `maximumResponseBytes`, and fail;
+/// - use the system's certificate checks, with no way around them;
+/// - never write headers or bodies to a log.
+public protocol HTTPTransport: Sendable {
+    func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse
+}
+
+public enum TransportError: Error, Equatable {
+    /// The installation could not be reached, or the connection broke before the
+    /// whole response arrived. The server may still have handled the request.
+    case offline
+    /// Anything else, such as a refused certificate or a body over the limit.
+    case failed
+}
+
+public struct HTTPRequest: Sendable {
+    public enum Method: String, Sendable {
+        case get = "GET"
+        case post = "POST"
+    }
+
+    public let method: Method
+    public let url: URL
+    public let headers: [String: String]
+    public let body: Data?
+    public let maximumResponseBytes: Int
+}
+
+public struct HTTPResponse: Sendable {
+    public let status: Int
+    public let headers: [String: String]
+    public let body: Data
+
+    public init(status: Int, headers: [String: String] = [:], body: Data = Data()) {
+        self.status = status
+        self.headers = headers
+        self.body = body
+    }
+}
+
+// Headers and bodies hold tokens and user data, so they stay out of printed values.
+extension HTTPRequest: CustomStringConvertible {
+    public var description: String { "\(method.rawValue) \(url.path)" }
+}
+
+extension HTTPResponse: CustomStringConvertible {
+    public var description: String { "HTTP \(status), \(body.count) bytes" }
+}

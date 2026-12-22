@@ -10,7 +10,11 @@ filegroup(
 swift_library(
     name = "ServiceRadarCore",
     srcs = [":sources"],
-    copts = ["-warnings-as-errors"],
+    copts = [
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
     module_name = "ServiceRadarCore",
     visibility = ["//visibility:public"],
 )
@@ -19,6 +23,11 @@ swift_test(
     name = "core_test",
     size = "small",
     srcs = glob(["Tests/**/*.swift"]) + ["//ios/testing:SwiftTestingMain.swift"],
+    copts = [
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
     discover_tests = False,
     deps = [
         ":ServiceRadarCore",
