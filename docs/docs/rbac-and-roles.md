@@ -127,7 +127,7 @@ profiles (see [Camera Recording & NVR](./camera-recording.md)):
 | Permission | Grants | Default roles |
 | --- | --- | --- |
 | `devices.cameras.recordings.view` | Open `/cameras/:camera_source_id/recordings` (Timeline and Published modes), inspect recording metadata and timeline coverage, issue HLS VOD playlists, fetch clip thumbnails, and stream verified recorded footage (`auto`, `local`, or `archive`). Can also be given for one device group with a grant. | `admin` |
-| `devices.cameras.recordings.hold` | Place and release `investigation` or `export` holds on recorded camera footage from the camera Timeline, and authorize **Accept Archive Loss** on `/settings/recording?tab=health` when an entry is covered by an active hold. | `admin` |
+| `devices.cameras.recordings.hold` | Required for [recording holds](#recording-holds) on the Timeline and for **Accept Archive Loss** on `/settings/recording?tab=health` when an entry is covered by an active hold. | `admin` |
 | `settings.recording.view` | Open `/settings/recording` and inspect NVR installation and recovery-gate status, per-member desired and applied storage budgets (`NVRStorageSettings`), immutable archive destination generations, redacted credential names, per-camera block locations and hold-pin status, recording policies, local and object retention projections, storage usage, daily transfers, cost estimates, and health summaries. | `admin` |
 | `settings.recording.manage` | Register immutable `operator:<name>` archive destination generations, choose the active destination, toggle `archive_enabled`, set or clear the storage price (`?tab=storage`), configure per-camera `CameraRecordingPolicy` assignments (`?tab=policy`), edit deployment local and object `retention` settings (`?tab=retention`), and configure per-member `NVRStorageSettings` local byte budgets and reserves (`?tab=recorders`). | `admin` |
 | `settings.recording.operate` | Start supervised recorder operations (bounded camera captures, block archive uploads, destination connectivity tests, and local or archive retrieval checks) and execute audited **Health** tab dispositions (`?tab=health`: quarantined block export/preserve intent, confirmed `operator_quarantine` delete intent, missing archive copy re-archive, and missing archive copy loss acceptance). | `admin` |
@@ -187,10 +187,9 @@ Every state-changing LiveView event, Core action, and operations call re-checks
 the specific permission for that operation (`manage` versus `operate`, plus
 `devices.cameras.recordings.hold` when accepting archive loss on a held entry)
 against the current actor rather than relying on mount-time access. None of the
-`settings.recording.*` permissions grant recorded footage playback (which keeps
-`devices.cameras.recordings.view`) or recording hold
-placement and release (which require `devices.cameras.recordings.hold`), and
-footage-read or hold access does not open `/settings/recording`.
+`settings.recording.*` permissions alone grant [playback](#recording-metadata-and-footage)
+or the ability to [place or release holds](#recording-holds).
+Playback or hold access does not open `/settings/recording`.
 
 No RBAC permission opens, closes, or modifies the deployment recovery gate from
 the UI or API. The view reports Core and NVR recovery-gate state read-only; gate

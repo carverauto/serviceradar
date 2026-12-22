@@ -299,7 +299,9 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
       Application.get_env(
         :serviceradar_web_ng,
         :camera_relay_session_fetcher,
-        fn session_id, ash_opts -> RelaySession.get_by_id(session_id, ash_opts) end
+        fn session_id, ash_opts ->
+          RelaySession.get_by_id(session_id, Keyword.put(ash_opts, :not_found_error?, false))
+        end
       )
 
     case fetcher.(relay_session_id, scope: scope) do

@@ -47,7 +47,9 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
         Keyword.get(
           options,
           :fetcher,
-          fn session_id, ash_opts -> RelaySession.get_by_id(session_id, ash_opts) end
+          fn session_id, ash_opts ->
+            RelaySession.get_by_id(session_id, Keyword.put(ash_opts, :not_found_error?, false))
+          end
         ),
       poll_interval_ms:
         Keyword.get(

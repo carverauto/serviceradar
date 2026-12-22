@@ -370,6 +370,23 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
     assert {:error, :recording_block_not_found} = CameraArchiveAccess.source(scope, ctx.granted.id)
   end
 
+  test "a removed camera offers Restore only to a deleter with live access to it", %{conn: conn} = ctx do
+    deleter = user!(["devices.delete"])
+    grant!(deleter, ctx.region, [@recordings])
+    restore = "#removed_cameras-#{ctx.granted.id}-restore"
+
+    retire = %{reason: "operator_removed", changed_by: "test-invented", at: DateTime.utc_now()}
+    ctx.granted.source |> Ash.Changeset.for_update(:retire, retire, actor: system()) |> Ash.update!()
+
+    {:ok, view, _html} = live(log_in_user(conn, deleter), ~p"/cameras/removed")
+    assert has_element?(view, "#removed_cameras-#{ctx.granted.id}")
+    refute has_element?(view, restore)
+
+    grant!(deleter, ctx.gate, [@view])
+    {:ok, view, _html} = live(log_in_user(build_conn(), deleter), ~p"/cameras/removed")
+    assert has_element?(view, restore)
+  end
+
   test "in:cameras returns, counts and pages only the caller's cameras", ctx do
     scope = Scope.for_user(ctx.member)
     assert {:error, :forbidden} = SRQL.query("in:cameras", %{scope: scope})
