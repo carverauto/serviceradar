@@ -508,6 +508,11 @@ and alias tokens from the batch.
 - Camera availability comes only from each descriptor's `availability_status`
   for streamed batches. Omitting it preserves stored availability even when
   the batch succeeds.
+- To report camera capabilities, include a top-level `ptz` object in the
+  descriptor with three boolean fields, `pan_tilt`, `zoom`, and `presets`.
+  Set all three to `false` to clear stored capabilities. If support is unknown,
+  omit `ptz`. Core keeps the previous capabilities when the report is missing,
+  partial, or malformed and still processes the camera.
 - Return codes follow the standard host ABI: `0` when every durable spool part
   has been admitted, `-1` for invalid/empty/over-count payloads, `-2` when
   `emit_inventory_batch` is not granted, `-3` when the payload exceeds 2 MiB
