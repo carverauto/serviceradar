@@ -30,6 +30,7 @@ kt_jvm_library(
         size = "small",
         srcs = ["tests/%s.kt" % name],
         data = [
+            "//map:shared_cases",
             "@arrow_files//:BUILD.bazel",
             "@arrow_files//:arrow_files",
         ],

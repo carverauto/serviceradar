@@ -1,0 +1,88 @@
+package com.serviceradar.mobile.core.map
+
+import com.serviceradar.mobile.core.boolean
+import com.serviceradar.mobile.core.string
+import kotlin.math.sqrt
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+
+/** A colour as a layer gives it: a name, or one value for each theme. */
+sealed interface MapColor {
+    fun value(palette: MapPalette): String
+
+    data class Named(val name: MapColorName) : MapColor {
+        override fun value(palette: MapPalette): String = palette[name]
+    }
+
+    data class Themed(val light: String, val dark: String) : MapColor {
+        override fun value(palette: MapPalette): String = if (palette.isDark) dark else light
+    }
+
+    companion object {
+        private val HEX = Regex("#[0-9a-fA-F]{6}")
+
+        internal fun parse(json: JsonElement?): MapColor? = when (json) {
+            is JsonPrimitive -> MapColorName.entries.find { it.name.lowercase() == json.content }?.let(::Named)
+
+            is JsonObject -> {
+                val light = json.string("light")
+                val dark = json.string("dark")
+                if (light?.matches(HEX) == true && dark?.matches(HEX) == true) Themed(light, dark) else null
+            }
+
+            else -> null
+        }
+    }
+}
+
+/** One colour for every row, or a colour for each value of [field]. */
+class ColorRule(val field: String?, private val colors: Map<String, MapColor>, private val default: MapColor) {
+    /** [value] is the text of the row's [field]. */
+    fun color(value: String?, palette: MapPalette): String = (colors[value] ?: default).value(palette)
+
+    companion object {
+        /** Reads [key], or [key]`_field`, [key]`_map` and `default_`[key]. */
+        internal fun parse(layer: JsonObject, key: String, fallback: MapColorName): ColorRule {
+            val field = layer.string("${key}_field")
+                ?: return ColorRule(null, emptyMap(), MapColor.parse(layer[key]) ?: MapColor.Named(fallback))
+            val colors = (layer["${key}_map"] as? JsonObject).orEmpty()
+                .mapNotNull { (value, color) -> MapColor.parse(color)?.let { value to it } }
+                .toMap()
+            val default = MapColor.parse(layer["default_$key"]) ?: MapColor.Named(MapColorName.UNKNOWN)
+            return ColorRule(field, colors, default)
+        }
+    }
+}
+
+/** One radius for every row, or a radius computed from the number in [field]. In points. */
+class RadiusRule(
+    val field: String?,
+    private val fixed: Double,
+    private val min: Double,
+    private val max: Double,
+    private val scale: Double,
+    private val squareRoot: Boolean,
+) {
+    fun radius(value: Double?): Double {
+        if (field == null) return fixed
+        val number = value ?: 0.0
+        val size = if (squareRoot) sqrt(maxOf(number, 0.0)) else number
+        return maxOf(min, minOf(max, size * scale))
+    }
+
+    companion object {
+        internal fun parse(layer: JsonObject): RadiusRule = RadiusRule(
+            field = layer.string("radius_field"),
+            fixed = layer.number("radius") ?: 5.0,
+            min = layer.number("radius_min") ?: 5.0,
+            max = layer.number("radius_max") ?: 24.0,
+            scale = layer.number("radius_scale") ?: 1.0,
+            squareRoot = layer.boolean("radius_sqrt") ?: true,
+        )
+    }
+}
+
+internal fun JsonObject.number(name: String): Double? =
+    (this[name] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() }

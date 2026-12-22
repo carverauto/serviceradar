@@ -1,7 +1,28 @@
+load("@rules_cc//cc/toolchains:tool_map.bzl", "cc_tool_map")
+load("@rules_cc//cc/toolchains:toolchain.bzl", "cc_toolchain")
 load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain")
 
 # Compose is built for JVM 11 and later; the default target is 1.8.
 define_kt_toolchain(
     name = "kotlin",
     jvm_target = "17",
+)
+
+# rules_android looks up a C++ toolchain for each processor, also when the app only copies
+# libraries that others built. This one has no tools, so C++ code for Android fails to build.
+toolchain(
+    name = "android_cc",
+    target_compatible_with = ["@platforms//os:android"],
+    toolchain = ":no_cc",
+    toolchain_type = "@rules_cc//cc:toolchain_type",
+)
+
+cc_toolchain(
+    name = "no_cc",
+    tool_map = ":no_tools",
+)
+
+cc_tool_map(
+    name = "no_tools",
+    tools = {},
 )

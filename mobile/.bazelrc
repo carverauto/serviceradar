@@ -12,6 +12,10 @@ common --incompatible_enable_proto_toolchain_resolution
 # on 2026-12-22. A new SDK version needs a new acceptance.
 common --repo_env=ACCEPTED_ANDROID_SDK_LICENSE_VERSION=37.0
 
+# Without this, an app only gets the native libraries of the build machine's processor.
+# rules_android reads these labels as its own, unless they start with @@.
+common --android_platforms=@@//platforms:android_arm64,@@//platforms:android_armv7,@@//platforms:android_x86_64
+
 test --test_output=errors
 
 # Linux executors. Apple targets build on macOS runners and do not use this config.

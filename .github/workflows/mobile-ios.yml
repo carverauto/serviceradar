@@ -46,9 +46,10 @@ jobs:
           persist-credentials: false
 
       # Device builds need a provisioning profile, which only the release workflow has.
-      - name: Build the app for the simulator
+      # MapProof is the only target that contains the map until the app has a map panel.
+      - name: Build the apps for the simulator
         working-directory: mobile
         run: |
           set -euo pipefail
           xcodebuild -version
-          bazelisk build --config=ios_simulator //ios/app:ServiceRadar
+          bazelisk build --config=ios_simulator //ios/app:ServiceRadar //ios/mapproof:MapProof

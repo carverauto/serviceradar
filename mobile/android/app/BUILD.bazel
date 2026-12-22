@@ -7,6 +7,7 @@ kt_compiler_plugin(
     name = "compose_compiler",
     id = "androidx.compose.compiler.plugins.kotlin",
     target_embedded_compiler = True,
+    visibility = ["//android:__subpackages__"],
     deps = ["@mobile_maven//:org_jetbrains_kotlin_kotlin_compose_compiler_plugin_embeddable"],
 )
 

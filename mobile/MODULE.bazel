@@ -59,6 +59,18 @@ http_jar(
     urls = ["https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar"],
 )
 
+map_downloads = use_repo_rule("//map:downloads.bzl", "map_downloads")
+
+map_downloads(name = "map_downloads")
+
+# Built for iOS by the MapLibre project. The Android library comes from Maven, below.
+http_archive(
+    name = "maplibre_ios",
+    build_file = "//third_party/maplibre_ios:BUILD.overlay",
+    sha256 = "a1b648c78f3a226fbf3c615da67a1abcafa793f7f66cf9835c51808499647e6b",
+    urls = ["https://github.com/maplibre/maplibre-native/releases/download/ios-v7.1.0/MapLibre.dynamic.xcframework.zip"],
+)
+
 mobile_sources = use_repo_rule("//quality:sources.bzl", "mobile_sources")
 
 mobile_sources(name = "mobile_sources")
@@ -73,7 +85,10 @@ new_local_repository(
     path = "../contracts/mobile/arrow",
 )
 
-register_toolchains("//toolchains:kotlin")
+register_toolchains(
+    "//toolchains:android_cc",
+    "//toolchains:kotlin",
+)
 
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(
@@ -102,6 +117,8 @@ maven.install(
         "androidx.compose.ui:ui-util:1.13.1",
         "androidx.compose.ui:ui:1.13.1",
         "androidx.lifecycle:lifecycle-common:2.10.0",
+        "androidx.lifecycle:lifecycle-livedata-core:2.10.0",
+        "androidx.lifecycle:lifecycle-livedata:2.10.0",
         "androidx.lifecycle:lifecycle-runtime:2.10.0",
         "androidx.lifecycle:lifecycle-viewmodel:2.10.0",
         "androidx.navigationevent:navigationevent-android:1.1.0",
@@ -116,6 +133,8 @@ maven.install(
         "org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.10.2",
         # The version of kotlinx-serialization-core that AndroidX already brings in.
         "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.9.0",
+        # Draws with Vulkan, and with OpenGL ES on phones without it.
+        "org.maplibre.gl:android-sdk-vulkan-opengl:13.8.0",
     ],
     lock_file = "//:maven_install.json",
     repositories = [

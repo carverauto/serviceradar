@@ -17,6 +17,24 @@ platform(
     visibility = ["//visibility:public"],
 )
 
+# The processors that the Android apps bring native libraries for (--android_platforms in .bazelrc).
+# Google Play gives each phone only its own.
+[
+    platform(
+        name = "android_" + cpu,
+        constraint_values = [
+            "@platforms//cpu:" + cpu,
+            "@platforms//os:android",
+        ],
+        visibility = ["//visibility:public"],
+    )
+    for cpu in [
+        "arm64",
+        "armv7",
+        "x86_64",
+    ]
+]
+
 # The executor image is a pinned Ubuntu 24.04 with glibc and libstdc++ headers, so the
 # Swift toolchain uses those. The sysroot rules_swift downloads by default can only be
 # unpacked by a Linux Bazel client, which would rule out remote builds from a Mac.
