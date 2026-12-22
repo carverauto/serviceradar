@@ -18,6 +18,9 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
 
   @moduletag :integration
 
+  # Tests wait for a message, never for a guessed duration. This only bounds a hang.
+  @signal_timeout_ms 30_000
+
   setup_all do
     TestSupport.start_core!()
     :ok
@@ -45,6 +48,18 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
       )
       |> Ash.create!(actor: actor)
 
+    handler_id = {__MODULE__, :queue_completion, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:serviceradar, :admission_lane, :completion],
+        &__MODULE__.forward_completion/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
     {:ok, source: source}
   end
 
@@ -59,7 +74,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
       receive do
         {:puback, response} -> response
       after
-        2_000 -> {:error, :timeout}
+        @signal_timeout_ms -> {:error, :timeout}
       end
     end
 
@@ -104,7 +119,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
             end)
           end)
 
-        assert_receive {:permit_held, ^pid}, 1_000
+        assert_receive {:permit_held, ^pid}, @signal_timeout_ms
         pid
       end
 
@@ -131,7 +146,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     assert :ok = SyncIngestorQueue.enqueue(control(first))
     assert {:error, :sync_ingest_queue_full} = SyncIngestorQueue.enqueue(control(middle))
     Enum.each(holders, &send(&1, :release))
-    assert_eventually(fn -> :sys.get_state(queue).bytes == 0 end)
+    await_ingested(queue, 1)
 
     assert {:error, {:source_snapshot_activation_failed, :sync_run_incomplete}} =
              SyncIngestorQueue.ingest_sync_results(control(final))
@@ -156,7 +171,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     send(publisher, :publish)
 
     assert_receive {:metric_publish, ^publisher, "metrics.ingestion_lanes", frame, _opts},
-                   1_000
+                   @signal_timeout_ms
 
     send(publisher, {:puback, {:ok, %{body: Jason.encode!(%{stream: "METRICS", seq: 1})}}})
 
@@ -281,7 +296,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     assert Enum.filter(drain_repo_query_pids(), &(&1 in [self(), queue])) == []
 
     Enum.each(holders, &send(&1, :release))
-    assert_eventually(fn -> :sys.get_state(queue).bytes == 0 end)
+    await_ingested(queue, 1)
     refute queue in drain_repo_query_pids()
 
     assert {:error, {:source_snapshot_activation_failed, :sync_run_incomplete}} =
@@ -294,7 +309,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     final_unattributable = meta(source.id, run_unattributable, 2, 3, true, population(0))
 
     assert :ok = SyncIngestorQueue.enqueue(control(first_unattributable))
-    assert_eventually(fn -> :sys.get_state(queue).bytes == 0 end)
+    await_ingested(queue, 1)
 
     assert {:deferred, :sync_run_incomplete} =
              SyncIngestorQueue.ingest_sync_results(control(final_unattributable))
@@ -347,7 +362,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
              SyncIngestorQueue.enqueue(control(rejected_chunk_1))
 
     Enum.each(holders, &send(&1, :release))
-    assert_eventually(fn -> :sys.get_state(queue_1).bytes == 0 end)
+    await_ingested(queue_1, 1)
 
     :ok = stop_supervised!(:restartable_sync_queue)
 
@@ -363,7 +378,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     Application.put_env(:serviceradar_core, :sync_ingestor_queue_server, queue_2)
 
     assert :ok = SyncIngestorQueue.enqueue(Jason.encode!([rejected_chunk_0]))
-    assert_eventually(fn -> :sys.get_state(queue_2).bytes == 0 end)
+    await_ingested(queue_2, 1)
 
     assert {:error, {:source_snapshot_activation_failed, :sync_run_incomplete}} =
              SyncIngestorQueue.ingest_sync_results(control(rejected_chunk_1))
@@ -385,7 +400,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     mismatch_chunk_1 = meta(source.id, mismatch_run, 1, 2, true, population(2))
 
     assert :ok = SyncIngestorQueue.enqueue(Jason.encode!([mismatch_chunk_0]))
-    assert_eventually(fn -> :sys.get_state(queue_2).bytes == 0 end)
+    await_ingested(queue_2, 1)
 
     :ok = stop_supervised!(:restartable_sync_queue)
 
@@ -402,7 +417,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
 
     assert :ok = SyncIngestorQueue.enqueue(Jason.encode!([mismatch_chunk_0]))
     assert :ok = SyncIngestorQueue.enqueue(control(mismatch_chunk_1))
-    assert_eventually(fn -> :sys.get_state(queue_3).bytes == 0 end)
+    await_ingested(queue_3, 2)
 
     assert %{rows: [[false, [0, 1], 2]]} =
              Repo.query!(
@@ -435,7 +450,8 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
                ])
              )
 
-    assert_eventually(fn -> snapshot_count(source.id, complete_run) == 1 end)
+    await_ingested(queue_3, 2)
+    assert snapshot_count(source.id, complete_run) == 1
     assert present_count(source.id) == 2
   end
 
@@ -460,11 +476,11 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
              DiscoveryCommon.schedule_sync_ingestion(chunk_0)
 
     Application.put_env(:serviceradar_core, :sync_ingestor_queue_server, queue)
+    # Each call returns once its chunk is committed.
     assert :ok = DiscoveryCommon.schedule_sync_ingestion(chunk_0)
-    assert_eventually(fn -> :sys.get_state(queue).bytes == 0 end)
     assert :ok = DiscoveryCommon.schedule_sync_ingestion(final)
 
-    assert_eventually(fn -> snapshot_count(source.id, run) == 1 end)
+    assert snapshot_count(source.id, run) == 1
 
     assert %{rows: [[false, [0, 1], 2]]} =
              Repo.query!(
@@ -657,6 +673,11 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     assert after_redelivery.last_error_message == "502 Bad Gateway"
   end
 
+  # Runs in the queue process, which emits the event.
+  def forward_completion(_event, %{count: count}, _metadata, test_pid) do
+    send(test_pid, {:batch_ingested, self(), count})
+  end
+
   def forward_repo_query(_event, _measurements, _metadata, test_pid) do
     send(test_pid, {:repo_query_pid, self()})
   end
@@ -677,7 +698,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
           end)
         end)
 
-      assert_receive {:permit_held, ^pid}, 1_000
+      assert_receive {:permit_held, ^pid}, @signal_timeout_ms
       pid
     end
   end
@@ -773,16 +794,12 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     count
   end
 
-  defp assert_eventually(fun, attempts \\ 80)
-  defp assert_eventually(fun, 0), do: assert(fun.())
-
-  defp assert_eventually(fun, attempts) do
-    if fun.(),
-      do: :ok,
-      else:
-        (
-          Process.sleep(25)
-          assert_eventually(fun, attempts - 1)
-        )
+  # Waits until `queue` has finished ingesting `chunks` chunks. The queue reports a batch
+  # before it releases the batch's bytes, so the state read is answered after the release.
+  defp await_ingested(queue, chunks) when chunks > 0 do
+    assert_receive {:batch_ingested, ^queue, count}, @signal_timeout_ms
+    await_ingested(queue, chunks - count)
   end
+
+  defp await_ingested(queue, 0), do: assert(:sys.get_state(queue).bytes == 0)
 end
