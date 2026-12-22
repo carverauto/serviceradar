@@ -51,7 +51,7 @@ class LooksTest {
         phone.write("site")
         phone.see("SITE01 overview")
         phone.screenshot("search")
-        phone.goBack()
+        phone.tap("Back")
 
         // A new session loads every list anew.
         phone.openAccountMenu("Sign out")

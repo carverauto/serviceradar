@@ -56,7 +56,8 @@ class UiTest(unittest.TestCase):
         adb("reverse", f"tcp:{port}", f"tcp:{port}")
         trust(installation.authority(directory), Path(scratch.name))
         # Without its welcome, which asks for an account. Only a debugged Chrome reads the file.
-        options = "chrome --disable-fre --no-default-browser-check --no-first-run"
+        # It would leave out parts of a page for a screen reader that it does not know.
+        options = "chrome --disable-fre --no-default-browser-check --no-first-run --force-renderer-accessibility"
         adb("shell", f"echo '{options}' > /data/local/tmp/chrome-command-line")
         adb("shell", "chmod 644 /data/local/tmp/chrome-command-line")
         adb("shell", "am set-debug-app --persistent com.android.chrome")

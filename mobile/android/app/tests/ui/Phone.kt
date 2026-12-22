@@ -21,16 +21,22 @@ class Phone(private val look: Look = Look.LIGHT) {
 
     /** Starts the app without any installation, and the server without any session. */
     fun reset(): Phone {
+        // Android gives the network only to an app on the screen, and the tests run in the app.
+        startAnew()
         StubServer.reset()
         screen.run("cmd uimode night ${look.nightMode}")
         screen.run("settings put system font_scale ${look.fontScale}")
         // 800 x 1280 dp.
         screen.run("wm size ${if (look.isTablet) "1600x2560" else "reset"}")
         screen.run("wm density ${if (look.isTablet) "320" else "reset"}")
-        // Closes a browser that a test left open over the app.
-        screen.run("am start -W -f 0x10008000 -n com.serviceradar.mobile/.MainActivity")
+        startAnew()
         leaveInstallations()
         return this
+    }
+
+    /** Closes a browser that a test left open over the app. */
+    private fun startAnew() {
+        screen.run("am start -W -f 0x10008000 -n com.serviceradar.mobile/.MainActivity")
     }
 
     /** The sessions of the test before are over, so the app shows the sign-in of an installation or has none. */
