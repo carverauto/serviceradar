@@ -1447,11 +1447,8 @@ cnpg:
     enabled: false
     retentionPolicy: "30d"
     target: prefer-standby
-    # Object-store ranges the CNPG instance pods may reach. Set these when
-    # networkPolicy.enabled and networkPolicy.podSelectorMatchAll are true and
-    # CNPG runs in the release namespace; otherwise archiving is blocked. In
-    # any other layout the release egress policies do not select the CNPG pods
-    # and nothing renders. Catch-all ranges are rejected.
+    # For CNPG-only object-store access, see cnpg.backup.egressCIDRs in
+    # README.md (Key Values) for policy prerequisites and range restrictions.
     egressCIDRs: []
     egressPort: 443
     barmanObjectStore:
