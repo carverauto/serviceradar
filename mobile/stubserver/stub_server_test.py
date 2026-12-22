@@ -217,6 +217,19 @@ class StubServerTest(unittest.TestCase):
         self.assertEqual("host20.example.com", first["results"][-1]["hostname"])
         self.assertEqual("host21.example.com", second["results"][0]["hostname"])
 
+    def test_flows_come_with_starrocks_until_a_reset(self):
+        def flows(status):
+            token = self.sign_in()["access_token"]
+            answer = self.call("POST", "/api/query", {"query": "in:flows time:last_1h"}, token, status)
+            [feature] = [f for f in self.call("GET", BOOTSTRAP, token=token)["features"] if f["id"] == "flows"]
+            return feature["available"], bool(answer.get("results"))
+
+        self.assertEqual((False, False), flows(status=400))
+        self.call("POST", "/_stub/starrocks")
+        self.assertEqual((True, True), flows(status=200))
+        self.call("POST", "/_stub/reset")
+        self.assertEqual((False, False), flows(status=400))
+
     def test_a_changed_alert_stays_so_until_a_reset(self):
         def first_open():
             return self.query(OPEN_ALERTS, self.sign_in()["access_token"])["results"][0]["id"]
@@ -229,6 +242,7 @@ class StubServerTest(unittest.TestCase):
         self.assertEqual(ALERT.split("/")[-1], first_open())
 
     def test_the_editor_gets_words_that_the_queries_know(self):
+        self.call("POST", "/_stub/starrocks")
         token = self.sign_in()["access_token"]
         catalog = self.call("GET", "/api/srql/catalog", token=token)
         for entity, words in catalog["entities"].items():

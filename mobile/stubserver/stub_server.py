@@ -5,7 +5,7 @@ user: /oauth/authorize goes straight back to the app with a code. With --sign-in
 page with a link "Allow" first, because browsers open an app only after a tap. With --certificate
 and --key it answers https, which is all the apps accept.
 
-Three endpoints are for the test itself:
+Four endpoints are for the test itself:
 
   POST /_stub/faults    makes requests to one path fail:
       {"path": "/oauth/token",  all queries have one path, so "/api/query in:logs" is that of the logs
@@ -19,6 +19,7 @@ Three endpoints are for the test itself:
   GET  /_stub/requests  the requests since the reset, from the first one, also those that failed:
       {"requests": [{"method": "POST", "path": "/api/query", "query": {}, "body": {"query": "in:logs"}}]}
       Those that are not to /api/ hold secrets, and have only a method and a path.
+  POST /_stub/starrocks gives the installation StarRocks, and with it flows, until a reset
   POST /_stub/reset     forgets the faults, sessions, favourites, requests and what was done to alerts
 """
 
@@ -90,6 +91,10 @@ class Installation:
             self._explore = Explore()
             self._faults: list[Fault] = []
             self._requests: list[dict] = []
+
+    def add_starrocks(self):
+        with self._lock:
+            self._catalog.has_starrocks = self._explore.has_starrocks = True
 
     def add_fault(self, fault: Fault):
         with self._lock:
@@ -245,6 +250,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.installation.add_fault(Fault(**parse_json(body)))
                 case "GET", "/_stub/requests":
                     return Reply(200, {"requests": self.server.installation.requests})
+                case "POST", "/_stub/starrocks":
+                    self.server.installation.add_starrocks()
                 case "POST", "/_stub/reset":
                     self.server.installation.reset()
                 case _:

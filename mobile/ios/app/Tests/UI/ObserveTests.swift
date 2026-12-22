@@ -67,6 +67,25 @@ final class ObserveTests: XCTestCase {
         phone.see(text: "POST /orders/2")
     }
 
+    @MainActor func testShowsFlowsWhereThereIsStarRocks() throws {
+        let phone = try Phone(self)
+        try StubServer.addStarRocks()
+        phone.signInFromStart()
+        phone.openTab("Observe")
+        phone.openFromObserve("Flows")
+        phone.see(text: "192.0.2.1:50001 to 198.51.100.7:443")
+        phone.screenshot("flows")
+
+        phone.tap("Direction")
+        phone.tap("Inbound")
+        phone.seeNoLonger(phone.element("192.0.2.1:50001 to 198.51.100.7:443"))
+        phone.see(text: "198.51.100.8:50002 to 192.0.2.2:443").tap()
+        phone.see(text: "Direction, inbound")
+        phone.scroll(to: phone.element("Process, orders-api"))
+        phone.scroll(to: phone.app.buttons["Open device"]).tap()
+        phone.see(text: "Name, Router 2")
+    }
+
     @MainActor func testAFailedPageOfAListCanBeTriedAgain() throws {
         let phone = try Phone(self)
         phone.signInFromStart()

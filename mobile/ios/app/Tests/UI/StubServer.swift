@@ -54,6 +54,9 @@ enum StubServer {
     /// Ends every session, and forgets the faults, the favorites, the requests and what was done to alerts.
     static func reset() throws { try send("POST", "reset", Data("{}".utf8)) }
 
+    /// Gives the installation StarRocks, and with it flows, until a reset.
+    static func addStarRocks() throws { try send("POST", "starrocks", Data("{}".utf8)) }
+
     /// From the oldest to the newest since the last reset.
     static func requests() throws -> [Request] {
         try JSONDecoder().decode(Requests.self, from: try send("GET", "requests")).requests

@@ -129,6 +129,65 @@ def logs(now: datetime) -> list[dict]:
     return [log(n) for n in range(1, REQUESTS + 1)]
 
 
+def flows(now: datetime) -> list[dict]:
+    """The first is outbound, the second inbound and the third internal, and so on. The fifth is the largest."""
+    kinds = (
+        ("outbound", 6, "TCP", "https", 443, "checkout-api"),
+        ("inbound", 6, "TCP", "https", 443, "orders-api"),
+        ("internal", 17, "UDP", "dns", 53, None),
+    )
+
+    def flow(n):
+        direction, number, protocol, app, port, process = kinds[(n - 1) % len(kinds)]
+        ends = {"outbound": (_ip(n), "198.51.100.7"), "inbound": ("198.51.100.8", _ip(n)), "internal": (_ip(n), _ip(20))}
+        source, destination = ends[direction]
+        end = now - timedelta(minutes=n)
+        size = 9_000_000 if n == 5 else 1_250_000 - 10_000 * n
+        return {
+            "id": _id(7, n),
+            "time": written(end),
+            "device_uid": device_uid(n),
+            "src_endpoint_ip": source,
+            "dst_endpoint_ip": destination,
+            "src_endpoint_port": 50000 + n,
+            "dst_endpoint_port": port,
+            "protocol_num": number,
+            "protocol_name": protocol,
+            "protocol_group": protocol.lower(),
+            "bytes_total": size,
+            "packets_total": size // 700,
+            "bytes_in": size // 5,
+            "bytes_out": size - size // 5,
+            "packets_in": size // 1400,
+            "packets_out": size // 700 - size // 1400,
+            "sampling_rate": 1,
+            "direction_label": direction,
+            "sampler_address": "192.0.2.1",
+            "flow_source": "netflow",
+            "dst_service_label": app,
+            "app": app,
+            "src_as_number": 64496,
+            "dst_as_number": 64497,
+            "tcp_flags": 27 if protocol == "TCP" else None,
+            "input_snmp": 3,
+            "output_snmp": 4,
+            "start_time": written(end - timedelta(seconds=30)),
+            "end_time": written(end),
+            "partition": "default",
+            "agent_id": "agent-site01",
+            "pid": 4000 + n if process else None,
+            "uid": 1000 if process else None,
+            "comm": process,
+            "cmdline": None,
+            "container_id": None,
+            "workload_identity": None,
+            "public_endpoint": None,
+            "attribution_status": None,
+        }
+
+    return [flow(n) for n in range(1, HOSTS + 1)]
+
+
 def events(now: datetime) -> list[dict]:
     kinds = (
         ("Login failed", "Logon", "High", 4, "Failure"),

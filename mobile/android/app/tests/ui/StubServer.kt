@@ -35,6 +35,11 @@ object StubServer {
         send("reset", "{}")
     }
 
+    /** Gives the installation StarRocks, and with it flows, until a reset. */
+    fun addStarRocks() {
+        send("starrocks", "{}")
+    }
+
     /** Makes requests to [path] fail with 503: the next one, or [always] all of them. */
     fun fail(path: String, retryAfter: Int? = null, always: Boolean = false) {
         val fields =

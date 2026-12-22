@@ -30,6 +30,7 @@ class ExploreTest(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 1, 5, 12, tzinfo=timezone.utc)
         self.server = Explore(lambda: self.now)
+        self.server.has_starrocks = True
 
     def rows(self, query, limit=100):
         """All pages, asked for as the apps do."""
@@ -54,14 +55,15 @@ class ExploreTest(unittest.TestCase):
     def test_every_query_of_the_apps_has_an_answer(self):
         for case in example("queries"):
             with self.subTest(id=case["id"]):
-                if case["text"].startswith("in:flows "):
-                    with self.assertRaisesRegex(BadRequest, "^starrocks_required$"):
-                        self.rows(case["text"])
-                    continue
                 rows = self.rows(case["text"])
                 # The chips of a list always find something. Searches and links are about other data.
                 if case["list"] and not case["search"] and not case["scope"]:
                     self.assertTrue(rows)
+
+    def test_without_starrocks_there_are_no_flows(self):
+        self.server.has_starrocks = False
+        with self.assertRaisesRegex(BadRequest, "^starrocks_required$"):
+            self.rows("in:flows time:last_1h")
 
     def test_the_answers_are_like_those_of_the_contract(self):
         for entity, name in (
@@ -69,6 +71,7 @@ class ExploreTest(unittest.TestCase):
             ("alerts", "alerts"),
             ("logs", "logs"),
             ("events", "events"),
+            ("flows", "flows"),
             ("otel_trace_summaries", "traces"),
             ("otel_traces", "spans"),
             ("otel_metrics", "metrics"),
@@ -120,6 +123,9 @@ class ExploreTest(unittest.TestCase):
             ),
             (f'in:events device_uid:("{HOST01}","host02.example.com","192.0.2.3")', "severity_id", [4, 3, 1]),
             ("in:events time:last_1h", "severity_id", [4, 3, 1, 4]),
+            ('in:flows ip:"198.51.100.8" time:last_5m', "src_endpoint_port", [50002, 50005]),
+            ('in:flows cidr:"198.51.100.0/24" protocol_group:tcp time:last_3m', "src_endpoint_port", [50001, 50002]),
+            ("in:flows direction:inbound sort:bytes_total:desc time:last_5m", "src_endpoint_port", [50005, 50002]),
             ("in:otel_trace_summaries error_count:>0 time:last_1h", "trace_id", [f"a{n:031}" for n in (1, 5)]),
             ('in:alerts title:"%(full)%"', "title", []),
         ):

@@ -47,6 +47,8 @@ class Table:
 class Explore:
     def __init__(self, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self._clock = clock
+        # Without it an installation has no flows.
+        self.has_starrocks = False
         now = clock()
         self._tables = {
             "devices": Table(
@@ -75,6 +77,17 @@ class Explore:
                 {"device_uid": ("_uid", "_host", "_ip")},
                 {"severity": ["High", "Informational", "Medium"]},
             ),
+            "flows": Table(
+                rows.flows(now),
+                "time",
+                {
+                    "cidr": ("src_endpoint_ip", "dst_endpoint_ip"),
+                    "device_id": ("device_uid",),
+                    "direction": ("direction_label",),
+                    "ip": ("src_endpoint_ip", "dst_endpoint_ip"),
+                },
+                {"direction": ["inbound", "internal", "outbound"], "protocol_group": ["tcp", "udp"]},
+            ),
             "otel_trace_summaries": Table(rows.traces(now), "timestamp", {"service_name": ("root_service_name",)}),
             "otel_traces": Table(rows.spans(now), "timestamp"),
             "otel_metrics": Table(rows.metrics(now), "timestamp"),
@@ -92,6 +105,7 @@ class Explore:
                 "enums": table.values,
             }
             for name, table in self._tables.items()
+            if name != "flows" or self.has_starrocks
         }
         entities[SERIES] = {"fields": {"filter": ["device_id", "if_index", "metric_name", "metric_type"]}, "enums": {}}
         return {"entities": entities, "control_tokens": CONTROLS}
@@ -104,7 +118,7 @@ class Explore:
             raise srql.invalid("limit must be a positive integer")
         now = self._clock()
         query = srql.parse(text, now)
-        if query.entity == "flows":
+        if query.entity == "flows" and not self.has_starrocks:
             raise BadRequest("starrocks_required")
         if query.entity == SERIES:
             return _answer(["timestamp", "series", "value"], _series(query, now)[:asked], asked)

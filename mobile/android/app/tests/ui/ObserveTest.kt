@@ -71,6 +71,25 @@ class ObserveTest {
     }
 
     @Test
+    fun showsFlowsWhereThereIsStarRocks() {
+        val phone = Phone().reset()
+        StubServer.addStarRocks()
+        phone.signInFromStart()
+        phone.openTab("Observe")
+        phone.tap("Flows")
+        phone.see("192.0.2.1:50001 to 198.51.100.7:443")
+        phone.screenshot("flows")
+
+        phone.choose("Direction", "Inbound")
+        phone.seeNoLonger("192.0.2.1:50001 to 198.51.100.7:443")
+        phone.tap("198.51.100.8:50002 to 192.0.2.2:443")
+        phone.see("inbound")
+        phone.scrollTo("orders-api")
+        phone.scrollAndTap("Open device")
+        phone.see("Router 2")
+    }
+
+    @Test
     fun aFailedPageOfAListCanBeTriedAgain() {
         val phone = Phone().reset()
         phone.signInFromStart()
