@@ -143,11 +143,11 @@ private fun Legend(chart: LineChart) = FlowRow(
 }
 
 @Composable
-fun MeterView(meter: PanelView.Meter, modifier: Modifier = Modifier) = Track(
+fun MeterView(meter: PanelView.Meter, color: Color, modifier: Modifier = Modifier) = Track(
     start = 0f,
     end = meter.filled,
     height = BAR_HEIGHT,
-    color = LocalPalette.current.brand,
+    color = color,
     modifier = modifier.clearAndSetSemantics { contentDescription = meter.description },
 )
 

@@ -23,6 +23,8 @@ struct StatusMark: View {
 }
 
 extension Severity {
+    var color: Color { status.foreground }
+
     fileprivate var status: Status {
         switch self {
         case .ok: .ok
