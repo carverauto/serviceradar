@@ -96,6 +96,47 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardVisibilityLiveTest do
     assert has_element?(view, "#dashboard-private-warning")
   end
 
+  test "saving Private after another session shared the dashboard warns and makes it private", %{conn: conn} do
+    owner = admin_user_fixture()
+    grantee = viewer_user_fixture()
+    scope = Scope.for_user(owner)
+
+    {:ok, dashboard} =
+      Dashboards.create_authored_dashboard(scope, %{
+        title: "Synthetic shared elsewhere #{System.unique_integer([:positive])}",
+        status: :active,
+        visibility: :private
+      })
+
+    {:ok, view, _html} =
+      conn
+      |> log_in_user(owner)
+      |> live(~p"/dashboard/#{Dashboards.authored_dashboard_route_ref(dashboard)}")
+
+    render_async(view, 5_000)
+    view |> element("button[phx-click='open_settings']", "Settings") |> render_click()
+
+    {:ok, _grant} =
+      Dashboards.grant_authored_dashboard_to_user(scope, %{
+        dashboard_id: dashboard.id,
+        subject_user_id: grantee.id,
+        access: :view
+      })
+
+    assert visibility(scope, dashboard) == :shared
+
+    private = %{"dashboard" => %{"visibility" => "private"}}
+    view |> form("#dashboard-visibility-form", private) |> render_change()
+
+    assert has_element?(view, "#dashboard-private-warning")
+    refute has_element?(view, "#dashboard-private-notice")
+
+    html = view |> form("#dashboard-visibility-form", private) |> render_submit()
+
+    assert html =~ "Visibility updated"
+    assert visibility(scope, dashboard) == :private
+  end
+
   defp visibility(scope, dashboard) do
     {:ok, dashboard} = Dashboards.get_authored_dashboard(scope, dashboard.id)
     dashboard.visibility

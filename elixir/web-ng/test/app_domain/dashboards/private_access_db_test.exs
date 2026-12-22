@@ -192,11 +192,13 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
 
   defp readable?(scope, dashboard) do
     listed? = Enum.any?(Dashboards.list_authored_dashboards(scope, %{limit: 200}), &(&1.id == dashboard.id))
+
     opened? =
       case Dashboards.get_authored_dashboard(scope, dashboard.id) do
         {:ok, _dashboard} -> true
         {:error, :not_found} -> false
       end
+
     assert listed? == opened?
     opened?
   end

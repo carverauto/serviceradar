@@ -16,6 +16,8 @@ defmodule ServiceRadar.Dashboards.SharePrivateDashboardsMigrationDbTest do
   # defaults and NOT NULL constraints without updating rows of other tests.
   @tables ~w(authored_dashboards dashboard_access_grants authored_dashboard_versions)
 
+  @actor_id "system:private_dashboard_migration"
+
   setup do
     for table <- @tables do
       Repo.query!("""
@@ -28,34 +30,39 @@ defmodule ServiceRadar.Dashboards.SharePrivateDashboardsMigrationDbTest do
   end
 
   test "shares only private dashboards with a grant, and records it in their history" do
-    private_user_grant = dashboard!("private")
-    private_group_grant = dashboard!("private")
+    private_user_only = dashboard!("private")
+    private_group_only = dashboard!("private")
+    private_several = dashboard!("private")
     private_ungranted = dashboard!("private")
     shared_granted = dashboard!("shared")
     public_granted = dashboard!("public")
 
-    grant!(private_user_grant, "user")
-    # Two grants on one dashboard still make one history row.
-    grant!(private_group_grant, "group")
-    grant!(private_group_grant, "user")
+    grant!(private_user_only, "user")
+    grant!(private_group_only, "group")
+    grant!(private_several, "group")
+    grant!(private_several, "user")
+    grant!(private_several, "user")
     grant!(shared_granted, "user")
     grant!(public_granted, "group")
 
-    before = updated_at(private_user_grant)
+    before = updated_at(private_group_only)
     run_migration()
 
-    assert visibility(private_user_grant) == "shared"
-    assert visibility(private_group_grant) == "shared"
+    for id <- [private_user_only, private_group_only, private_several] do
+      assert visibility(id) == "shared"
+    end
+
     assert visibility(private_ungranted) == "private"
     assert visibility(shared_granted) == "shared"
     assert visibility(public_granted) == "public"
-    assert updated_at(private_user_grant) == before
+    assert updated_at(private_group_only) == before
 
     expected_history =
-      Enum.sort([
-        [private_user_grant, "update", %{"visibility" => "shared"}],
-        [private_group_grant, "update", %{"visibility" => "shared"}]
-      ])
+      Enum.sort(
+        for id <- [private_user_only, private_group_only, private_several] do
+          [id, "update", %{"visibility" => "shared"}, "system", @actor_id, @actor_id]
+        end
+      )
 
     assert history() == expected_history
 
@@ -111,7 +118,7 @@ defmodule ServiceRadar.Dashboards.SharePrivateDashboardsMigrationDbTest do
   defp history do
     %{rows: rows} =
       Repo.query!("""
-      SELECT version_source_id::text, version_action_type, changes
+      SELECT version_source_id::text, version_action_type, changes, actor ->> 'role', actor ->> 'id', actor_id
       FROM migration_authored_dashboard_versions
       """)
 
