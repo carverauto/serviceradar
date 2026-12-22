@@ -10,8 +10,8 @@ ServiceRadar has **two parallel planes** that both feed the UI:
 
 1. **Bulk telemetry plane** — metrics, logs, events and flows ride **NATS JetStream** into
    `serviceradar_core`, the bulk writer. Flows are stored only in StarRocks
-   ([NetFlow](../../docs/docs/netflow.md#flow-cutover-and-delivery)). Other telemetry is written
-   to CNPG unless that dataset's warehouse path is the active store.
+   ([NetFlow](../../docs/docs/netflow.md#flow-storage-and-delivery)). Other telemetry is written
+   to StarRocks when it is enabled, and to CNPG otherwise.
 2. **Control / coordination plane** — `agent-gateway`, `core`, and `web-ng` form one
    **Erlang (ERTS) cluster** and coordinate live status/config over RPC + Phoenix PubSub,
    *not* NATS. The UI gets history from CNPG and live changes from PubSub.
@@ -208,7 +208,7 @@ Foundational migrations:
 `netflow_metrics` was **dropped** (`20260403191500`). The CNPG hypertable
 `ocsf_network_activity` remains until a separate drop. New flow rows are stored only in
 StarRocks (`serviceradar.ocsf_network_activity`); see
-[NetFlow](../../docs/docs/netflow.md#flow-cutover-and-delivery).
+[NetFlow](../../docs/docs/netflow.md#flow-storage-and-delivery).
 
 ### 5.3 Flow / NetFlow
 
@@ -231,7 +231,7 @@ StarRocks (`serviceradar.ocsf_network_activity`); see
 
 ### 5.5 Events / anomalies / alerts
 
-- `platform.events` (`create_timeseries_tables.exs`) -- **deprecated, unused** CloudEvents-style hypertable on `event_timestamp`. No shipped processor writes it and SRQL does not read it. Retained for schema compatibility; its shape is not an ingest contract. NATS `events.>` requires OCSF Event Log Activity with `class_uid` and writes `platform.ocsf_events` (or OCSF-shaped StarRocks `serviceradar.events` when that dataset uses the warehouse). For discrete OpenTelemetry events, send an OTLP log record with `event_name`; `Processors.Logs` persists that field in the active logs backend.
+- `platform.events` (`create_timeseries_tables.exs`) -- **deprecated, unused** CloudEvents-style hypertable on `event_timestamp`. No shipped processor writes it and SRQL does not read it. Retained for schema compatibility; its shape is not an ingest contract. NATS `events.>` requires OCSF Event Log Activity with `class_uid` and writes `platform.ocsf_events` (or OCSF-shaped StarRocks `serviceradar.events` when StarRocks is enabled). For discrete OpenTelemetry events, send an OTLP log record with `event_name`; `Processors.Logs` persists that field in the active logs backend.
 - `ocsf_events` (`20260203120000`) — **hypertable** on `time`, 14-day retention. Primary security/log-derived event store (from log promotion): class/category/type_uid, activity, severity, message, status, metadata/observables jsonb, trace/span ids, actor/device/src/dst endpoint jsonb, raw_data.
 - `event_rules`, `health_events` (`:231`, state-transition history).
 - `alerts` (`:190`) — stateful alerting: title/description/severity/status, source_type/id, `service_check_id`, `device_uid`/`agent_uid`, event_id, metric_name/value, threshold, comparison, triggered/ack/resolved/escalated timestamps, escalation_level, suppressed_until, tags.

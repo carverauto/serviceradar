@@ -43,6 +43,7 @@ defmodule ServiceRadar.Inventory.DeviceIdentifierGcWorker do
   import Ecto.Query, only: [from: 2]
 
   alias ServiceRadar.Inventory.Identity.SourceAuthorityGuard
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
 
@@ -210,7 +211,7 @@ defmodule ServiceRadar.Inventory.DeviceIdentifierGcWorker do
     reschedule_seconds =
       positive_int(Keyword.get(config, :reschedule_seconds), @default_reschedule_seconds)
 
-    _ = ObanSupport.safe_insert(new(%{}, schedule_in: max(reschedule_seconds, 3_600)))
+    _ = SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 3_600))
     :ok
   end
 

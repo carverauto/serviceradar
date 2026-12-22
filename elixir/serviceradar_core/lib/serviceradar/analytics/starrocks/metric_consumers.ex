@@ -215,7 +215,8 @@ defmodule ServiceRadar.Analytics.StarRocks.MetricConsumers do
 
   @doc """
   Per-second rate for each `{device_id, if_index, metric_name}` over the two
-  newest samples in the last five minutes.
+  newest samples of one producer in the last five minutes. The producer with the
+  newest rated sample wins.
 
   The rate is `counter_rate_sql/1`. A missing pair or a reset yields no entry,
   which callers treat as "skip this sample".
@@ -229,15 +230,18 @@ defmodule ServiceRadar.Analytics.StarRocks.MetricConsumers do
 
       predicates ->
         series =
-          "(PARTITION BY device_id, if_index, metric_name ORDER BY `timestamp` DESC)"
+          "(PARTITION BY gateway_id, agent_id, series_key, " <>
+            "device_id, if_index, metric_name ORDER BY `timestamp` DESC)"
 
         elapsed = "TIMESTAMPDIFF(MILLISECOND, previous_timestamp, `timestamp`) / 1000.0"
 
         sql =
           "SELECT device_id, if_index, metric_name, rate_value FROM (" <>
-            "SELECT device_id, if_index, metric_name, #{counter_rate_sql(elapsed)} AS rate_value " <>
+            "SELECT gateway_id, agent_id, series_key, `timestamp`, " <>
+            "device_id, if_index, metric_name, #{counter_rate_sql(elapsed)} AS rate_value " <>
             "FROM (" <>
-            "SELECT device_id, if_index, metric_name, value, counter_width, " <>
+            "SELECT gateway_id, agent_id, series_key, " <>
+            "device_id, if_index, metric_name, value, counter_width, " <>
             "CAST(NULL AS DOUBLE) AS max_rate_per_second, `timestamp`, " <>
             "LEAD(value) OVER #{series} AS previous_value, " <>
             "LEAD(`timestamp`) OVER #{series} AS previous_timestamp, " <>
@@ -248,7 +252,8 @@ defmodule ServiceRadar.Analytics.StarRocks.MetricConsumers do
             "AND (#{Enum.join(predicates, " OR ")}) " <>
             ") samples WHERE sample_rank = 1 " <>
             "AND `timestamp` > previous_timestamp AND previous_value >= 0 AND value >= 0" <>
-            ") rated WHERE rate_value IS NOT NULL"
+            ") rated WHERE rate_value IS NOT NULL " <>
+            "ORDER BY `timestamp` DESC, gateway_id, agent_id, series_key"
 
         case query(opts).(sql) do
           {:ok, %{rows: rows}} when is_list(rows) -> {:ok, decode_latest_rows(rows)}

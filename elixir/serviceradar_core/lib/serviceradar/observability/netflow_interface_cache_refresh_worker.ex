@@ -23,6 +23,7 @@ defmodule ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability
   alias ServiceRadar.Observability.NetflowInterfaceCache
   alias ServiceRadar.Repo
@@ -30,8 +31,6 @@ defmodule ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker do
 
   require Ash.Query
   require Logger
-
-  @successor_unique [period: :infinity, states: [:available, :scheduled, :retryable]]
 
   @seconds_per_day 86_400
   @default_scan_window_seconds 1_800
@@ -115,9 +114,7 @@ defmodule ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker do
            return_errors?: true
          ) do
       %Ash.BulkResult{status: :success} ->
-        ObanSupport.safe_insert(
-          new(%{}, schedule_in: max(reschedule_seconds, 300), unique: @successor_unique)
-        )
+        SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 300))
 
         :ok
 
@@ -131,9 +128,7 @@ defmodule ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker do
 
         # Oban retries this job. Only its final attempt starts the next periodic cycle.
         if job.attempt >= job.max_attempts do
-          ObanSupport.safe_insert(
-            new(%{}, schedule_in: max(reschedule_seconds, 300), unique: @successor_unique)
-          )
+          SelfScheduling.insert_successor(__MODULE__, %{}, max(reschedule_seconds, 300))
         end
 
         {:error, {:interface_cache_upsert_failed, error_types}}

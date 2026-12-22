@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
   @moduledoc false
 
+  alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Common
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Identity
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Processes
@@ -281,7 +282,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
   defp unix_nano_datetime(_value), do: nil
 
   defp finding_annotation_label(row, selected?) do
-    title = finding_title(row)
+    title = row |> finding_title() |> AnomalyCapacityComponents.plain_reason()
 
     cond do
       selected? and not is_nil(episode_peak_time(row)) -> "Selected peak: #{title}"
@@ -327,7 +328,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
     end
   end
 
-  defp finding_annotation_series(row, section_key) when section_key in ["cpu", "disk"] do
+  defp finding_annotation_series(row, "cpu") do
+    case AnomalyCapacityComponents.series_tag(row, "core_id") || row["core_id"] do
+      nil ->
+        case Regex.run(~r/^(?:cpu)?(\d+)$/i, legacy_series(row) || "") do
+          [_, core] -> core
+          _ -> nil
+        end
+
+      core ->
+        to_string(core)
+    end
+  end
+
+  defp finding_annotation_series(row, "disk"), do: legacy_series(row)
+  defp finding_annotation_series(_row, _section_key), do: nil
+
+  defp legacy_series(row) do
     row
     |> first_present([
       ["series_key"],
@@ -349,8 +366,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
         nil
     end
   end
-
-  defp finding_annotation_series(_row, _section_key), do: nil
 
   defp format_sysmon_series(series) when is_binary(series) do
     series
@@ -403,17 +418,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
       |> Enum.reject(&is_nil/1)
       |> MapSet.new()
 
-    Enum.map(annotations, fn
-      %{series: series} = annotation when is_binary(series) ->
-        if MapSet.member?(panel_series, series) do
-          annotation
-        else
-          %{annotation | series: nil}
-        end
+    case get_in(panel, [:assigns, :spec, :series]) do
+      "core_id" -> Enum.filter(annotations, &MapSet.member?(panel_series, &1.series))
+      "series" -> Enum.reject(annotations, &(&1.section_key == "cpu" and not is_nil(&1.series)))
+      _ -> Enum.map(annotations, &match_panel_series(&1, panel_series))
+    end
+  end
 
-      annotation ->
-        annotation
-    end)
+  defp match_panel_series(annotation, panel_series) do
+    if MapSet.member?(panel_series, annotation.series), do: annotation, else: %{annotation | series: nil}
   end
 
   defp first_present(row, paths) do

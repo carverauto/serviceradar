@@ -5,6 +5,29 @@ Copy-paste recipes. Replace hostnames, IPs, uids, and time windows. Grammar:
 
 There is no cross-field `OR`. Do not write `(src_ip:x OR dst_ip:x)`.
 
+## Anomaly episodes and evidence
+
+```
+in:anomaly_episodes status:open detector:drift time:last_7d sort:last_seen_at:desc limit:25
+in:anomaly_transitions episode_uid:"example-episode" sort:observed_at:asc limit:50
+in:events episode_uid:"example-episode" time:last_7d limit:50
+in:events source_event_id:"00000000-0000-4000-8000-000000000001" time:last_7d limit:50
+in:alerts event_id:"00000000-0000-4000-8000-000000000002" time:last_7d limit:50
+```
+
+Use the same episode UID for transitions and events. Compare opening and
+clearing evidence. A heartbeat reports continuing state. Missing transition
+history means the original trigger is unknown. Episode, transition and event
+queries require `observability.events.view`.
+
+An alert does not reference the anomaly event directly. The alert rule records
+a separate fired event, and the alert's `event_id` is that fired event's `id`.
+To reach the alert, pass each episode event's `id` as `source_event_id` to find
+the fired events it triggered, then pass each fired event's `id` as the alert
+`event_id` with alert read access. Allow for alert delivery delay in the time
+windows. This finds direct triggers. A grouped alert may reference only one
+contributing event, so an empty result cannot rule out related alerts.
+
 ## Devices
 
 ```
@@ -430,15 +453,13 @@ in:otel_metrics is_slow:true time:last_1h sort:timestamp:desc
 in:traces status_code:2 time:last_1h sort:timestamp:desc
 ```
 
-## Advisories, CPEs, and vulnerability assessments
+## Vulnerability assessments
 
-Catalog and assessment tables, not OCSF occurrence rows.
+Assessment tables, not OCSF occurrence rows. When the answer has a `notice`,
+vulnerabilities are not checked or the rows are old: tell the user, and do not
+read missing rows as "no vulnerabilities".
 
 ```
-in:cves cve:CVE-2024-1234
-in:advisories kev:true cvss_score:>=9.0 sort:cvss_score:desc
-in:advisory_coordinates cve:CVE-2024-1234 coordinate_type:cpe
-in:advisory_cpes cpe_vendor:nginx cpe_product:nginx
 in:cve_matches status:active assessment:confirmed disposition:affected kev:true sort:cvss_score:desc
 in:cve_matches cve:CVE-2024-1234
 in:cve_matches assessment:candidate
@@ -449,16 +470,15 @@ in:devices kev:true
 in:endpoint_packages cve:CVE-2024-1234 current:true
 ```
 
-`in:cves` is the NVD/KEV catalog. `in:cve_matches` is an alias for stable
-device/package/CVE assessments. Row browsing includes confirmed, candidate, and
+`in:cve_matches` is an alias for stable device/package/CVE assessments. Row browsing includes confirmed, candidate, and
 resolved states unless filtered; no active-only predicate is implicit. An
 unqualified `stats:count()` counts persisted audit/state rows, not exposures.
 Only `status:active assessment:confirmed disposition:affected` rows or counts
 are actionable. `in:security_findings cve:` is the OCSF event stream
-(occurrences), not the catalog. Installed software CPEs stay on
+(occurrences), not the assessments. Installed software CPEs stay on
 `in:endpoint_packages cpe:` / `rollup_stats:current_cpe_counts`. Do not use
 `in:cpes`. Version-range evaluation is not done in SRQL; query matches for
-exposure, coordinates for catalog evidence.
+exposure.
 
 ## Placeholders
 
@@ -490,3 +510,16 @@ for bounded topology reasoning, split between Dgraph and Horizon:
   egress ASNs (otherwise `seed_outside_egress_scope`):
   - `mode: "shared_fate_spofs"`, `min_targets: 2`, `limit: 20`
   - `mode: "customer_cone"`, `seed: "64512"`, `max_hops: 4`
+
+## Optional case and recommendation reads
+
+Check the scoped catalog for each entity, field and mode before using these
+examples. A cases grant alone does not make recommendations available.
+
+- Latest case by identifier `in:cases case_id:example-42`
+- Retained revisions `in:cases case_id:example-42 history:true time:last_7d`
+- One recommendation revision `in:recommendations case_id:example-42 id:example-9 history:true revision:2 time:last_7d`
+- Latest recommendations `in:recommendations confidence:>=0.8 limit:10`
+- Latest counts `in:cases stats:"count() as n by status"`
+
+An empty page does not establish why a record is absent.

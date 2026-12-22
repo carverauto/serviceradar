@@ -954,7 +954,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.WorkerTest do
   end
 
   defp run_window(row) do
-    Worker.run(job(),
+    Worker.run(%{job() | scheduled_at: DateTime.shift(row["bucket"], hour: 1)},
       sources: [source()],
       runner: make_runner([row]),
       verdict_emitter: TestEmitter,

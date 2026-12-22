@@ -69,8 +69,7 @@ config :phoenix_template, :format_encoders, "json-api": Jason
 config :rustler, :tmp_dir, System.get_env("RUSTLER_TMPDIR") || System.tmp_dir!()
 
 # Oban job processing configuration
-# web-ng only processes jobs, it does NOT schedule them
-# core-elx is the Oban coordinator and handles all scheduled/cron jobs
+# core-elx is the Oban coordinator and inserts all cron jobs
 config :serviceradar_core, Oban,
   engine: Oban.Engines.Basic,
   repo: ServiceRadar.Repo,
@@ -83,7 +82,8 @@ config :serviceradar_core, Oban,
   plugins: [
     # Keep jobs for 7 days
     {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7}
-    # No Cron plugin - core-elx handles all scheduled jobs
+    # No Oban.Plugins.Cron: it works only on the Oban leader, which web-ng never is.
+    # Its own scheduled jobs are in ServiceRadarWebNG.Jobs.CronScheduler.
   ],
   peer: {Oban.Peers.Database, []}
 
@@ -295,7 +295,9 @@ config :serviceradar_web_ng, :native_addon_import,
   auto_sync_enabled: false,
   sync_release_limit: 10,
   sync_interval_seconds: 3_600,
-  auto_approve_addon_ids: []
+  auto_approve_addon_ids: [],
+  extra_sources: [],
+  extra_sources_file: nil
 
 config :serviceradar_web_ng, :object_store_retention,
   enabled?: false,
@@ -432,6 +434,7 @@ if System.get_env("SERVICERADAR_SKIP_NIF_COMPILATION") == "1" do
   config :serviceradar_core, ServiceRadar.Observability.Zen.Native, skip_compilation?: true
   config :serviceradar_core, ServiceRadar.PrefixTags.Native, skip_compilation?: true
   config :serviceradar_core, ServiceRadar.TopologyAtlas.Native, skip_compilation?: true
+  config :serviceradar_core, ServiceRadar.VulnerabilityData.Native, skip_compilation?: true
 
   # Import environment-specific config last so it overrides the configuration above.
   config :serviceradar_srql, ServiceRadarSRQL.Native, skip_compilation?: true

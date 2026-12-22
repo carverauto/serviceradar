@@ -1,0 +1,89 @@
+suite: CNPG service database restriction
+templates:
+  - templates/cnpg-cluster.yaml
+tests:
+  - it: preserves the default network rules
+    asserts:
+      - equal:
+          path: spec.postgresql.pg_hba
+          value:
+            - hostnossl all all all reject
+            - hostssl all all all scram-sha-256
+  - it: leaves certificate enforcement unchanged with an empty group
+    set:
+      cnpg.requireClientCert: true
+      cnpg.databaseRestrictedGroup: ""
+    asserts:
+      - equal:
+          path: spec.postgresql.pg_hba
+          value:
+            - hostnossl all all all reject
+            - hostssl all all all scram-sha-256 clientcert=verify-ca
+  - it: permits the group only on the default database before the fallback
+    set:
+      cnpg.databaseRestrictedGroup: example_group
+    asserts:
+      - equal:
+          path: spec.postgresql.pg_hba
+          value:
+            - hostnossl all all all reject
+            - hostssl "serviceradar" +example_group all scram-sha-256
+            - hostssl all +example_group all reject
+            - hostssl all all all scram-sha-256
+  - it: quotes a keyword database and requires certificates on both allow rules
+    set:
+      cnpg.database: all
+      cnpg.databaseRestrictedGroup: example-group
+      cnpg.requireClientCert: true
+    asserts:
+      - equal:
+          path: spec.postgresql.pg_hba
+          value:
+            - hostnossl all all all reject
+            - hostssl "all" +example-group all scram-sha-256 clientcert=verify-ca
+            - hostssl all +example-group all reject
+            - hostssl all all all scram-sha-256 clientcert=verify-ca
+  - it: skips configuration when CNPG is disabled
+    set:
+      cnpg.enabled: false
+      cnpg.databaseRestrictedGroup: example_group
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: rejects booleans even when false
+    set:
+      cnpg.databaseRestrictedGroup: false
+    asserts:
+      - failedTemplate:
+          errorMessage: cnpg.databaseRestrictedGroup must be a string
+  - it: rejects a list of groups in one field
+    set:
+      cnpg.databaseRestrictedGroup: "example,other"
+    asserts:
+      - failedTemplate:
+          errorMessage: cnpg.databaseRestrictedGroup must be a simple identifier of up to 63 ASCII characters
+  - it: rejects unsupported database identifiers when restricting a group
+    set:
+      cnpg.databaseRestrictedGroup: example_group
+      cnpg.database: "example other"
+    asserts:
+      - failedTemplate:
+          errorMessage: cnpg.database must be a simple identifier of up to 63 ASCII characters
+  - it: rejects a non-string database instead of falling back
+    set:
+      cnpg.databaseRestrictedGroup: example_group
+      cnpg.database: false
+    asserts:
+      - failedTemplate:
+          errorMessage: cnpg.database must be a simple identifier of up to 63 ASCII characters
+  - it: restricts service members when using the demo overlay
+    values:
+      - ../values-demo.yaml
+    asserts:
+      - equal:
+          path: spec.postgresql.pg_hba
+          value:
+            - hostnossl all all all reject
+            - hostssl "serviceradar" +sr_database_scoped_services all scram-sha-256
+            - hostssl all +sr_database_scoped_services all reject
+            - hostssl all all all scram-sha-256

@@ -261,6 +261,8 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLiveUnitTest do
       assert Enum.empty?(LazyHTML.query(doc, "#rum-boomerang-snippet"))
       assert Enum.empty?(LazyHTML.query(doc, "#copy-rum-snippet-button"))
       refute Enum.empty?(LazyHTML.query(doc, "#rum-snippet-unconfigured"))
+      refute Enum.empty?(LazyHTML.query(doc, "#website-rum-session-clients-panel"))
+      refute Enum.empty?(LazyHTML.query(doc, "#create-rum-session-client-form"))
     end)
   end
 

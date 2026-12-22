@@ -1,13 +1,20 @@
 defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   @moduledoc false
 
+  alias ServiceRadar.Inventory.DebKernelPackage
   alias ServiceRadar.Inventory.PackageUrl
 
   @spec from_package(map(), map() | nil) :: map()
   def from_package(package, os) when is_map(package) do
     case package_url(package) do
-      {:ok, components, authority} -> from_components(components, package, os, authority)
-      :error -> reconcile(manager_only(package), os)
+      {:ok, %{type: "rpm", qualifiers: %{"sourcerpm" => _}} = components, authority} ->
+        from_rpm(components, package, os, authority)
+
+      {:ok, components, authority} ->
+        from_components(components, package, os, authority)
+
+      :error ->
+        reconcile(manager_only(package), os)
     end
   end
 
@@ -56,10 +63,29 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
 
     source_version =
       cond do
-        source_version_qualifier -> source_version_qualifier
-        source_qualifier && not same_token?(source_qualifier, binary_package) -> nil
-        true -> components.version
+        source_version_qualifier ->
+          source_version_qualifier
+
+        # dpkg writes "Source: name (version)" only when the source version
+        # differs from the binary version (deb-control(5)), so a deb PURL that
+        # names a source without a version has the installed version. Other
+        # package types give no such guarantee.
+        components.type == "deb" ->
+          components.version
+
+        source_qualifier && not same_token?(source_qualifier, binary_package) ->
+          nil
+
+        true ->
+          components.version
       end
+
+    {source_package, source_version} =
+      kernel_source(
+        components,
+        source_qualifier || binary_package,
+        source_version
+      )
 
     reconcile(
       %{
@@ -68,9 +94,9 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
         release: release,
         binary_package: binary_package,
         installed_version: components.version || value(package, :version),
-        source_package: source_qualifier || binary_package,
+        source_package: source_package,
         source_version: source_version,
-        source_package_explicit: not is_nil(source_qualifier),
+        source_package_explicit: not is_nil(source_qualifier) or dpkg_record?(package, authority),
         architecture: Map.get(components.qualifiers, "arch") || value(package, :architecture),
         version_scheme: version_scheme(components.type),
         authority: authority,
@@ -79,6 +105,64 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
       os
     )
   end
+
+  # An rpm PURL written from the rpm database has the epoch, the source package
+  # file and the release (`rhel-9.4`, the id and version of os-release) in
+  # qualifiers.
+  defp from_rpm(components, package, os, authority) do
+    {source_package, source_version} = source_rpm(components.qualifiers["sourcerpm"])
+
+    reconcile(
+      %{
+        package_type: "rpm",
+        namespace: List.first(components.namespace),
+        release: release_version(components.qualifiers["distro"]),
+        binary_package: components.name,
+        installed_version: with_epoch(components.version, components.qualifiers),
+        source_package: source_package,
+        source_version: with_epoch(source_version, components.qualifiers),
+        source_package_explicit: not is_nil(source_package),
+        architecture: Map.get(components.qualifiers, "arch") || value(package, :architecture),
+        version_scheme: version_scheme("rpm"),
+        authority: authority,
+        conflicts: []
+      },
+      os
+    )
+  end
+
+  defp release_version(nil), do: nil
+  defp release_version(distro), do: Regex.replace(~r/\A[a-z_-]+-(?=\d)/, distro, "")
+
+  # The epoch is set in the spec file, so the source package has it too, but no
+  # rpm file name contains it.
+  defp with_epoch(version, %{"epoch" => epoch})
+       when is_binary(version) and epoch not in ["", "0"] do
+    if String.contains?(version, ":"), do: version, else: "#{epoch}:#{version}"
+  end
+
+  defp with_epoch(version, _qualifiers), do: version
+
+  # `name-version-release.src.rpm`; neither version nor release contains a dash.
+  defp source_rpm(file) do
+    case Regex.run(~r/\A(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm\z/, file, capture: :all_but_first) do
+      [name, version] -> {name, version}
+      nil -> {nil, nil}
+    end
+  end
+
+  # Security data lists a signed kernel image under the source it was built
+  # from. The signing package's own version is not comparable (Debian writes
+  # 6.1.140+1 for a 6.1.140-1 kernel); the image has the kernel's version.
+  defp kernel_source(%{type: "deb", version: version}, source_package, source_version) do
+    case DebKernelPackage.signed_from(source_package) do
+      {:ok, kernel_source} -> {kernel_source, version}
+      :error -> {source_package, source_version}
+    end
+  end
+
+  defp kernel_source(_components, source_package, source_version),
+    do: {source_package, source_version}
 
   defp manager_only(package) do
     %{
@@ -98,10 +182,28 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
     }
   end
 
+  # dpkg omits the Source field when the source and binary names are equal
+  # (deb-control(5)). In a PURL read from the dpkg database of an identified
+  # release, a missing source qualifier therefore states the source name. A
+  # PURL without that evidence may simply have lost it.
+  defp dpkg_record?(package, :qualified_purl) do
+    normalize_token(value(package, :package_manager) || value(package, :manager)) == "dpkg"
+  end
+
+  defp dpkg_record?(_package, _authority), do: false
+
   defp purl_authority(%{type: "deb", namespace: [namespace | _], qualifiers: qualifiers})
        when namespace in ["ubuntu", "debian"] do
     if Map.has_key?(qualifiers, "distro"), do: :qualified_purl, else: :purl
   end
+
+  defp purl_authority(%{
+         type: "rpm",
+         version: version,
+         namespace: [_ | _],
+         qualifiers: %{"distro" => distro, "sourcerpm" => _}
+       })
+       when is_binary(version) and distro != "", do: :qualified_purl
 
   defp purl_authority(_components), do: :purl
 
@@ -127,6 +229,7 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
     namespace_conflicts =
       os
       |> evidence_values([:namespace, :id, :provider])
+      |> Enum.map(&purl_namespace/1)
       |> Enum.flat_map(&conflict(value(identity, :namespace), &1, :namespace))
 
     release_conflicts =
@@ -136,6 +239,11 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
 
     namespace_conflicts ++ release_conflicts
   end
+
+  # The PURL namespaces that differ from the id in os-release.
+  defp purl_namespace("sles"), do: "suse"
+  defp purl_namespace("mariner"), do: "azurelinux"
+  defp purl_namespace(id), do: id
 
   defp conflict(nil, _os_value, _field), do: []
   defp conflict(_package_value, nil, _field), do: []
@@ -184,13 +292,14 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentity do
   defp field_rank("release"), do: 1
   defp field_rank(_field), do: 2
 
-  defp version_scheme("deb"), do: "deb"
+  defp version_scheme(type) when type in ["deb", "rpm"], do: type
   defp version_scheme(_type), do: nil
 
   defp manager_type("dpkg"), do: "deb"
   defp manager_type(manager), do: normalize_token(manager)
 
   defp manager_version_scheme("dpkg"), do: "deb"
+  defp manager_version_scheme("rpm"), do: "rpm"
   defp manager_version_scheme(_manager), do: nil
 
   defp release_vocabulary(value) when is_binary(value) do

@@ -14,6 +14,17 @@ edge leaf credentials, which core mints, are outside it.
   * Recording events and the recording reader's inbox are excluded from
     wildcard built-in subscriptions, even when publication is paused.
 
+  * Only core publishes recording catalog events (camera.recording.>). Every
+    other built-in identity whose publish allow patterns reach the namespace,
+    the operator tools pod and the legacy certificate included, is denied it.
+    JetStream requests on CAMERA_RECORDING_EVENTS are left to core, the tools
+    pod (stream maintenance) and the recording reader's scoped grant; the
+    legacy certificate is denied them as the guarded identities are.
+
+  * Recording event replay requests (camera.rpc.recording.replay.v1) are
+    sent only by the recording reader and received only by core. Every other
+    built-in identity whose allow patterns reach the subject is denied it.
+
   * The guard keeps built-in identities from operating on ADDON_RECORDS and
     ADDON_RETURNS through the JetStream API (creating, deleting, pulling from
     or acking consumers, purging, reading stored messages, managing either
@@ -21,8 +32,8 @@ edge leaf credentials, which core mints, are outside it.
     allow patterns, literal or wildcard, intersects a guarded subject is
     denied all of them; one that cannot reach them keeps its permissions
     unchanged. Core, the operator tools pod and the legacy organization-wide
-    O=ServiceRadar certificate stay unrestricted by design, as they are for
-    every other subject. The guard does not hide records from ServiceRadar's
+    O=ServiceRadar certificate are exempt from this add-on stream guard.
+    The guard does not hide records from ServiceRadar's
     own services that already observe broad subject spaces (the gateway's ">"
     subscription, "_INBOX.>" subscribers) or that may manage other streams.
   * A consumer entry names a client certificate CN (`identity`), rendered with
@@ -81,8 +92,9 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- $builtin := include "serviceradar.natsBuiltinUsers" . | fromYamlArray -}}
 {{- $unguarded := list (printf "CN=serviceradar-core%s" $suffix) (printf "CN=serviceradar-tools%s" $suffix) "O=ServiceRadar" -}}
 {{- $guard := list -}}
+{{- $recordingStreamApi := list -}}
 {{- range $stream := list "ADDON_RECORDS" "ADDON_RETURNS" "VANTAGE_STREAM_METADATA" "CAMERA_RECORDING_EVENTS" -}}
-  {{- $guard = concat $guard (list
+  {{- $streamGuard := list
         (printf "$JS.API.STREAM.*.%s" $stream)
         (printf "$JS.API.STREAM.*.*.%s" $stream)
         (printf "$JS.API.CONSUMER.*.%s" $stream)
@@ -92,21 +104,46 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
         (printf "$JS.API.DIRECT.GET.%s" $stream)
         (printf "$JS.API.DIRECT.GET.%s.>" $stream)
         (printf "$JS.ACK.%s.>" $stream)
-        (printf "$JS.ACK.*.*.%s.>" $stream)) -}}
+        (printf "$JS.ACK.*.*.%s.>" $stream) -}}
+  {{- $guard = concat $guard $streamGuard -}}
+  {{- if eq $stream "CAMERA_RECORDING_EVENTS" -}}
+    {{- $recordingStreamApi = $streamGuard -}}
+  {{- end -}}
 {{- end -}}
 {{- $guard = append $guard "addons.returns.>" -}}
-{{- $reservedInboxes := list "_INBOX.serviceradar.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) -}}
+{{- $reservedInboxes := list "_INBOX.serviceradar.>" "_INBOX.integrity-export.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) -}}
 {{- $users := list -}}
 {{- $evidence := eq (include "serviceradar.recordingEvidenceEnabled" .) "true" -}}
+{{- $evidenceExport := eq (include "serviceradar.recordingEvidenceExportEnabled" .) "true" -}}
 {{- $request := "integrity.rpc.evidence.capabilities.v1" -}}
 {{- $response := "integrity.replies.coverage.v1.*" -}}
+{{- $bundleRequest := "integrity.rpc.evidence.bundle.v1" -}}
+{{- $bundleResponse := "_INBOX.integrity-export.*" -}}
+{{- $replay := "camera.rpc.recording.replay.v1" -}}
+{{- $core := printf "CN=serviceradar-core%s" $suffix -}}
 {{- range $user := $builtin -}}
-  {{- /* Only web-ng and the scoped reader participate in receipt queries.
-         Exclude broad built-in grants in both directions. */ -}}
-  {{- if and $evidence (ne $user.user (printf "CN=serviceradar-web-ng%s" $suffix)) -}}
+  {{- /* Only core answers recording event replay requests and only the
+         recording reader sends them. A wildcard subscriber could otherwise
+         answer a request with a forged reply. */ -}}
+  {{- if ne $user.user $core -}}
     {{- range $grant := list $user.publish $user.subscribe -}}
       {{- range $allow := default (list) $grant.allow -}}
-        {{- range $subject := list $request $response -}}
+        {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $replay) -}}
+          {{- $_ := set $grant "deny" (uniq (append (default (list) $grant.deny) $replay)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- /* Only web-ng and the scoped reader participate in receipt and export queries.
+         Exclude broad built-in grants in both directions. */ -}}
+  {{- if and $evidence (ne $user.user (printf "CN=serviceradar-web-ng%s" $suffix)) -}}
+    {{- $evidenceSubjects := list $request $response -}}
+    {{- if $evidenceExport -}}
+      {{- $evidenceSubjects = concat $evidenceSubjects (list $bundleRequest $bundleResponse) -}}
+    {{- end -}}
+    {{- range $grant := list $user.publish $user.subscribe -}}
+      {{- range $allow := default (list) $grant.allow -}}
+        {{- range $subject := $evidenceSubjects -}}
           {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $subject) -}}
             {{- $_ := set $grant "deny" (uniq (append (default (list) $grant.deny) $subject)) -}}
           {{- end -}}
@@ -125,6 +162,15 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
       {{- $_ := set $sub "deny" (uniq (concat (default (list) $sub.deny) (list $recordings $forwarderInbox))) -}}
     {{- else if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $recordings) -}}
       {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $recordings)) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- /* Only core publishes recording catalog events, and a downstream
+         receipt consumer records each one permanently. */ -}}
+  {{- if ne $user.user (printf "CN=serviceradar-core%s" $suffix) -}}
+    {{- range $allow := default (list) (default (dict) $user.publish).allow -}}
+      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $recordings) -}}
+        {{- $_ := set $user.publish "deny" (uniq (append (default (list) $user.publish.deny) $recordings)) -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
   {{- if not (has $user.user $unguarded) -}}
@@ -149,6 +195,18 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
   {{- if and $reaches (not (has $user.user $unguarded)) -}}
     {{- $_ := set $publish "deny" (concat (default (list) $publish.deny) $guard) -}}
     {{- $_ := set $user "publish" $publish -}}
+  {{- end -}}
+  {{- /* The guard above already covers the recording event stream for guarded
+         identities; the otherwise unguarded legacy certificate is denied the
+         same requests, leaving them to core and the operator tools pod. */ -}}
+  {{- if eq $user.user "O=ServiceRadar" -}}
+    {{- range $allow := default (list) $publish.allow -}}
+      {{- range $denied := $recordingStreamApi -}}
+        {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $denied) -}}
+          {{- $_ := set $publish "deny" (uniq (append (default (list) $publish.deny) $denied)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
   {{- end -}}
   {{- range $allow := default (list) (default (dict) $user.subscribe).allow -}}
     {{- if and (hasPrefix "_INBOX." (toString $allow)) (ne (toString $allow) "_INBOX.>") -}}
@@ -247,7 +305,12 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
     {{- $_ := set $reader.subscribe "allow" (append $reader.subscribe.allow $request) -}}
     {{- $_ := set $reader.publish "allow" (append $reader.publish.allow $response) -}}
   {{- end -}}
+  {{- if $evidenceExport -}}
+    {{- $_ := set $reader.subscribe "allow" (append $reader.subscribe.allow $bundleRequest) -}}
+    {{- $_ := set $reader.publish "allow" (append $reader.publish.allow $bundleResponse) -}}
+  {{- end -}}
   {{- $_ := set $reader.publish "allow" (concat $reader.publish.allow (list
+    $replay
     "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS"
     "$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS"
     "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.>"

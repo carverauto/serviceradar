@@ -532,4 +532,30 @@ defmodule ServiceRadarWebNG.Notifications.FirehoseReplayTest do
     send(task_pid, {:firehose_replay_result, reply_ref, :leave_unacked})
     assert_receive {:handler_result, {:noreply, ^state}}
   end
+
+  test "pulls that nobody answers are paced, and the consumer stops when that does not end" do
+    pause_ms = 2
+    state = %{channel_pid: self(), no_responders_pause_ms: pause_ms}
+    started = System.monotonic_time(:millisecond)
+
+    assert catch_exit(
+             Enum.reduce(1..1_000, state, fn pull, state ->
+               Process.put(:pulls, pull)
+               {:ok, state} = FirehoseReplayConsumer.handle_status(%{status: "503"}, state)
+               state
+             end)
+           ) == {:shutdown, :consumer_unavailable}
+
+    assert System.monotonic_time(:millisecond) - started >= (Process.get(:pulls) - 1) * pause_ms
+  end
+
+  test "an answered pull starts the count of unanswered pulls again" do
+    state = %{channel_pid: self(), no_responders_pause_ms: 0}
+
+    Enum.reduce(1..1_000, state, fn _pull, state ->
+      {:ok, state} = FirehoseReplayConsumer.handle_status(%{status: "503"}, state)
+      {:ok, state} = FirehoseReplayConsumer.handle_status(%{status: "100"}, state)
+      state
+    end)
+  end
 end

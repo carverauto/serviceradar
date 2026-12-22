@@ -227,6 +227,32 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   def restore_managed_sources(_packages, _actor), do: {:ok, 0}
 
   @impl true
+  def lock_tracking_source(%resource{id: id}, actor)
+      when resource in [PluginAssignment, PluginTargetPolicy] do
+    resource
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id == ^id)
+    |> Ash.Query.lock("FOR SHARE")
+    |> Ash.read_one(actor: actor)
+    |> case do
+      {:ok, source} when not is_nil(source) ->
+        if tracking_source?(source), do: :ok, else: {:error, :source_not_tracking}
+
+      {:ok, nil} ->
+        {:error, :source_not_tracking}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp tracking_source?(%PluginAssignment{source: source}) when source != :manual, do: false
+
+  defp tracking_source?(source) do
+    source.enabled == true and source.update_policy == :track_latest_approved
+  end
+
+  @impl true
   def source_type(%PluginAssignment{}), do: :assignment
   def source_type(%PluginTargetPolicy{}), do: :target_policy
 

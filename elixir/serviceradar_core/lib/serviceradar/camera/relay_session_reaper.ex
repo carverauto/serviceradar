@@ -18,6 +18,11 @@ defmodule ServiceRadar.Camera.RelaySessionReaper do
 
   Each close carries a compare-and-set filter, so a session renewed between the
   read and the update is left alone.
+
+  Each run also force-closes the live relays of retired camera sources
+  (`ServiceRadar.Camera.RetiredSourceRelays`): a device deletion retires its
+  cameras from a database trigger, and this is what then stops their streams.
+  `opts[:dispatch_close]` is passed to those closes.
   """
 
   import Ash.Expr
@@ -26,6 +31,7 @@ defmodule ServiceRadar.Camera.RelaySessionReaper do
   alias ServiceRadar.Camera.IngestOwnership
   alias ServiceRadar.Camera.RelayOwnership
   alias ServiceRadar.Camera.RelaySession
+  alias ServiceRadar.Camera.RetiredSourceRelays
 
   require Logger
 
@@ -38,7 +44,8 @@ defmodule ServiceRadar.Camera.RelaySessionReaper do
   @type result :: %{
           closed: non_neg_integer(),
           skipped: non_neg_integer(),
-          failed: non_neg_integer()
+          failed: non_neg_integer(),
+          retired: RetiredSourceRelays.result()
         }
 
   @spec reap(keyword()) :: {:ok, result()} | {:error, term()}
@@ -61,7 +68,12 @@ defmodule ServiceRadar.Camera.RelaySessionReaper do
     batch_size = Keyword.get(opts, :batch_size, @default_batch_size)
 
     with {:ok, cleanup} <- IngestOwnership.prune_consumers(actor: actor, batch_size: batch_size),
-         {:ok, sessions} <- lister.(lease_cutoff, unleased_cutoff, batch_size, actor) do
+         {:ok, sessions} <- lister.(lease_cutoff, unleased_cutoff, batch_size, actor),
+         {:ok, retired} <-
+           opts
+           |> Keyword.take([:dispatch_close])
+           |> Keyword.merge(actor: actor, batch_size: batch_size)
+           |> RetiredSourceRelays.close() do
       result =
         Enum.reduce(sessions, %{closed: 0, skipped: 0, failed: 0}, fn session, acc ->
           session
@@ -69,7 +81,7 @@ defmodule ServiceRadar.Camera.RelaySessionReaper do
           |> tally(session, acc)
         end)
 
-      {:ok, Map.put(result, :consumers, cleanup)}
+      {:ok, result |> Map.put(:consumers, cleanup) |> Map.put(:retired, retired)}
     end
   end
 

@@ -20,7 +20,7 @@ terminates them.
 ## What changes
 
 - The singleton publisher finalizes a drained generation inline in its own
-  pass (`Finalizer.step` after the drain is observed) instead of waiting for
+  pass (see [design D1](design.md)) instead of waiting for
   the maintenance tick. Serial order, fencing, and budgets are unchanged; the
   tick remains as a backstop. No parallelism: publication stays one generation
   at a time.

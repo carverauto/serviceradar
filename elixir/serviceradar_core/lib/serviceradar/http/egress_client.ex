@@ -327,6 +327,9 @@ defmodule ServiceRadar.HTTP.EgressClient do
   - Uses passive `Mint.HTTP` with `range_connect_opts/1` so Smokescreen / `goproxy`
     `HTTP/1.0 200 OK` CONNECT replies and `CAStore` trust anchors work identically
     to `fetch_range/3`.
+  - `compress: true` sends the request body with gzip and accepts a gzip response.
+    Both limits apply to the unpacked JSON, so a small compressed response cannot
+    expand past `:max_bytes`.
   """
   @spec request_json(atom(), String.t(), term(), keyword()) ::
           {:ok, Req.Response.t()} | {:error, term()}
@@ -393,8 +396,13 @@ defmodule ServiceRadar.HTTP.EgressClient do
       true ->
         with :ok <- maybe_validate_origin(validate_origin, url),
              {:ok, encoded_body} <- encode_json_request_body(method, body, max_req) do
+          compress? = Keyword.get(opts, :compress, false)
+
+          encoded_body =
+            if compress? and encoded_body, do: :zlib.gzip(encoded_body), else: encoded_body
+
           caller_headers = normalize_headers(Keyword.get(opts, :headers, []))
-          headers = finalize_json_headers(caller_headers, encoded_body)
+          headers = finalize_json_headers(caller_headers, encoded_body, compress?)
           path = if uri.path in [nil, ""], do: "/", else: uri.path
           path = if uri.query, do: path <> "?" <> uri.query, else: path
 
@@ -439,16 +447,17 @@ defmodule ServiceRadar.HTTP.EgressClient do
     end
   end
 
-  defp finalize_json_headers(caller_headers, encoded_body) do
+  defp finalize_json_headers(caller_headers, encoded_body, compress?) do
     filtered =
       Enum.reject(caller_headers, fn {name, _} ->
-        name in ["accept-encoding", "content-length", "transfer-encoding"]
+        name in ["accept-encoding", "content-encoding", "content-length", "transfer-encoding"]
       end)
 
     has_accept? = List.keymember?(filtered, "accept", 0)
     has_ct? = List.keymember?(filtered, "content-type", 0)
 
-    headers = [{"accept-encoding", "identity"} | filtered]
+    accepted = if compress?, do: "gzip", else: "identity"
+    headers = [{"accept-encoding", accepted} | filtered]
     headers = if has_accept?, do: headers, else: [{"accept", "application/json"} | headers]
 
     if is_binary(encoded_body) do
@@ -456,6 +465,8 @@ defmodule ServiceRadar.HTTP.EgressClient do
         if has_ct?,
           do: headers,
           else: [{"content-type", "application/json"} | headers]
+
+      headers = if compress?, do: [{"content-encoding", "gzip"} | headers], else: headers
 
       [{"content-length", Integer.to_string(byte_size(encoded_body))} | headers]
     else
@@ -523,18 +534,62 @@ defmodule ServiceRadar.HTTP.EgressClient do
     end
   end
 
-  defp json_events([{:done, ref} | _events], ref, _max_bytes, state) do
+  defp json_events([{:done, ref} | _events], ref, max_bytes, state) do
     raw_body = state.chunks |> Enum.reverse() |> IO.iodata_to_binary()
 
     if content_length_mismatch?(state.headers, state.size) do
       {:error, :truncated_response}
     else
-      decode_json_response(state.status || 200, state.headers, raw_body)
+      with {:ok, body} <- unpack_json_body(state.headers, raw_body, max_bytes) do
+        decode_json_response(state.status || 200, state.headers, body)
+      end
     end
   end
 
   defp json_events([{:error, ref, reason} | _events], ref, _max_bytes, _state),
     do: {:error, reason}
+
+  defp unpack_json_body(headers, raw_body, max_bytes) do
+    encoding =
+      Enum.find_value(headers, fn {name, value} ->
+        if String.downcase(name) == "content-encoding",
+          do: value |> String.trim() |> String.downcase()
+      end)
+
+    if encoding == "gzip" and raw_body != "",
+      do: gunzip(raw_body, max_bytes),
+      else: {:ok, raw_body}
+  end
+
+  defp gunzip(packed, max_bytes) do
+    stream = :zlib.open()
+
+    try do
+      # 16 + 15: a gzip header with the largest window.
+      :ok = :zlib.inflateInit(stream, 31)
+      inflate(stream, :zlib.safeInflate(stream, packed), [], 0, max_bytes)
+    rescue
+      ErlangError -> {:error, :invalid_compressed_response}
+    after
+      :zlib.close(stream)
+    end
+  end
+
+  defp inflate(stream, {state, output}, chunks, size, max_bytes) do
+    size = size + IO.iodata_length(output)
+
+    cond do
+      size > max_bytes -> {:error, :response_too_large}
+      state == :finished -> finish_inflate(stream, [output | chunks])
+      true -> inflate(stream, :zlib.safeInflate(stream, []), [output | chunks], size, max_bytes)
+    end
+  end
+
+  # Raises when the compressed data ended early.
+  defp finish_inflate(stream, chunks) do
+    :ok = :zlib.inflateEnd(stream)
+    {:ok, chunks |> Enum.reverse() |> IO.iodata_to_binary()}
+  end
 
   defp declared_content_length_exceeded?(headers, max_bytes) do
     Enum.any?(headers, fn {name, val} ->

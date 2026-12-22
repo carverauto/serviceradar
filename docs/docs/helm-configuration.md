@@ -30,7 +30,7 @@ Install/upgrade
   [Erlang distribution TLS runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/agent-runbooks.md#kubernetes-erlang-distribution-tls).
 - MCP (`/mcp`) is off by default. Enable with `--set webNg.mcpEnabled="true"`
   (the chart must template `SERVICERADAR_MCP_*` from that key; `extraEnv` cannot
-  shadow it). Demo overlay `values-demo.yaml` already turns it on. Client setup
+  shadow it). Client setup
   (Codex, Claude Code, Grok) is in [MCP Integration](./mcp-integration.md).
 
 OCI chart quick start
@@ -47,8 +47,8 @@ OCI chart quick start
     further configuration.
 - Treat `global.imageTag` as an override, not a release selector:
   - If you set it, it must be `v<chart-version>` for the same `--version` you
-    install. Any other tag drifts from the `core.migrations.expectedVersion`
-    and templates that chart version ships. To change releases, change
+    install. Any other tag drifts from the templates that chart version ships.
+    To change releases, change
     `--version`.
 - Pin images explicitly (immutable rollouts):
   - Pin per-service digests of those `v<chart-version>` images with
@@ -76,14 +76,12 @@ Optional public endpoint inventory
   Deployment together—do not create the SA by hand for normal installs.
 - Full IR workflow, Argo CD vs manual install notes, and RBAC details:
   [Kubernetes Public Endpoint Inventory](./k8s-public-endpoint-inventory.md).
-- Demo values (`values-demo.yaml`) enable it with `clusterId: demo` once the
-  `serviceradar-k8s-inventory` image is available for that release tag.
 
 NATS server logging
 - `nats.debug` and `nats.trace` (both default `false`) set `debug` and `trace` in the nats-server configuration. Debug logs RAFT and ping-timer activity continuously on every server, and trace also logs every protocol message, so turn them on only while diagnosing the NATS cluster.
 
 JetStream sizing values
-- `nats.jetstream.profile` selects a sizing profile: `compact` (`max_file_store` 9G for a 10Gi PVC), `small` (default, 36G for the default 36Gi PVC), `medium` (100G for a 100Gi PVC) or `large` (500G for a 500Gi PVC), plus `tenant-2g` (2G) for hosted tenant plans. With `nats.replicas` of 1 or 2, `small`, `medium` and `large` use their single-server size table (the Docker Compose sizes); profiles without `singleServerSizes`, including `compact` and `tenant-2g`, reuse `sizes` for every server count. A profile sets `max_file_store` and the default size of every stream, KV bucket and object store ServiceRadar creates. Every size key below is unset by default so the profile supplies it; an explicit value wins, and so does `nats.jetstream.maxFileStore`. The chart renders `max_file_store` as an exact byte count (NATS reads `G` as 10^9 and `Gi` as 2^30).
+- `nats.jetstream.profile` selects a sizing profile: `compact` (`max_file_store` 9G for a 10Gi PVC), `small` (default, 36G for the default 36Gi PVC), `medium` (100G for a 100Gi PVC) or `large` (500G for a 500Gi PVC), plus `tenant-2g` (2G) for hosted tenant plans. With `nats.replicas` of 1 or 2, `small`, `medium` and `large` use their single-server size table (the Docker Compose sizes); profiles without `singleServerSizes`, including `compact` and `tenant-2g`, reuse `sizes` for every server count. A profile sets `max_file_store` and supplies default sizes for profile-managed streams, KV buckets and object stores. [MQTT reservations](#native-nats-mqtt) have separate defaults. For profile-managed sizes, an explicit value wins, and so does `nats.jetstream.maxFileStore`. The chart renders `max_file_store` as an exact byte count (NATS reads `G` as 10^9 and `Gi` as 2^30).
 - `compact` is supported only for new deployments, pilots and other low-data installs. It is not a supported downgrade target from `small` or a larger profile: existing streams and buckets can retain larger limits when their stored data exceeds a compact cap, so the desired profile budget does not prove that a downgrade will fit. Use `small` or larger for any install that has accumulated data beyond compact's stream caps.
 - The chart checks the budget at render time: `helm template` and `helm upgrade` fail, listing every reservation, when the most loaded NATS server would reserve more than 85% of `max_file_store`. `nats.jetstream.allowOvercommit: true` skips that check and also emits `allow_overcommit: true` in the NATS server JetStream config block so the NATS server itself will not enforce reservation accounting (without this, NATS rejects stream and object-store placement when available `max_file_store` is exhausted). `flows` and `ARANCINI_CAUSAL` are always counted at the collector size, even when the collector is disabled.
 - The chart also fails when `max_file_store` exceeds 94% of `nats.persistence.size`, and `allowOvercommit` does not skip it. A profile never resizes the NATS PVC; moving a live install to a larger profile follows the volume-expansion runbook at `docs/nats-jetstream-profile-runbook.md` in the repository.
@@ -151,6 +149,28 @@ knobs). Rather than duplicate that reference here, see:
 Inspect the current defaults for your chart version with
 `helm show values oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version>`.
 
+## Native NATS MQTT
+
+The chart leaves MQTT off by default. With the bundled NATS broker and
+`nats.certificateAuthorization.enabled=true`, set `nats.mqtt.enabled=true`
+to add an MQTT 3.1.1 listener to the NATS Service and enable the
+[AXIS event pipeline](./data-pipeline.md#axis-camera-events).
+
+- The listener uses TLS on TCP port 8883 by default. Set `nats.mqtt.port` to
+  change the port and `nats.mqtt.tls.extraDnsNames` to add server certificate
+  names. Set `nats.mqtt.tls.verify=true` to require client certificates.
+  For isolated labs only, plaintext requires both `nats.mqtt.tls.enabled=false`
+  and `nats.mqtt.tls.allowInsecurePlaintext=true`, with verification off.
+- With `networkPolicy.enabled=true`, populate `nats.mqtt.networkPolicy.allowedCIDRs`
+  or `nats.mqtt.networkPolicy.allowedNamespaces` to allow those sources on
+  the listener port. Empty lists add no MQTT ingress rule.
+- Check JetStream headroom before upgrading. Enabling MQTT adds the
+  `MQTT_EVENTS` reservation from `nats.mqtt.stream.maxBytes` and
+  `nats.mqtt.stream.replicas` (256 MiB and one replica by default).
+  `nats.mqtt.qos1.enabled=true` adds a separate budget allowance for internal
+  `$MQTT_*` streams using `nats.mqtt.qos1.maxBytes` and
+  `nats.mqtt.qos1.replicas` (256 MiB and three replicas by default).
+
 ## Public web and edge-agent endpoints
 
 ServiceRadar publishes two independent paths during agent onboarding:
@@ -203,7 +223,6 @@ Choose one exposure pattern:
 
 1. **Dedicated agent-gateway LoadBalancer.** Give the Service a dedicated DNS
    name, expose `50052` and `50053`, and point `webNg.gatewayAddress` at it.
-   This is the pattern the repository's demo overlay (`helm/serviceradar/values-demo.yaml`) uses.
 
    ```yaml
    webNg:
@@ -325,7 +344,7 @@ Important notes:
 - Edge hosts running `serviceradar-agent` outside Kubernetes need their own egress controls (host firewall/VPC/NACL). This policy only governs Kubernetes workloads.
 - External telemetry collectors have dedicated pod-scoped ingress policies. Use them for syslog, NetFlow, sFlow, SNMP traps, and BMP so opening a collector port does not also expose unrelated workloads. See [Kubernetes External Ingestion](./kubernetes-ingestion.md).
 - Plugins and integrations that call public services need explicit egress. For AlienVault OTX, allow `otx.alienvault.com` with an FQDN-aware policy. Its CDN addresses rotate, so a static `allowedCIDRs` entry requires ongoing DNS resolution and CIDR maintenance.
-- Control-plane notification webhooks (Discord, Slack, Teams, generic HTTPS) egress from the `core` pods. `webNg.obanQueues.notifications` defaults to 0, so web-ng does not run dispatch and does not publish the `notifications.*` firehose. Kubernetes NetworkPolicy cannot match FQDNs, so add the current CDN CIDR for each destination to `networkPolicy.egress.allowedCIDRs`. Discord incoming webhooks currently land on Cloudflare `162.159.128.0/18` (resolved 2026-08-13); if a Discord test send times out with `timeout contacting discord.com`, re-resolve `discord.com:443` and update that CIDR. The demo overlay (`values-demo.yaml`) already includes this range.
+- Control-plane notification webhooks (Discord, Slack, Teams, generic HTTPS) egress from the `core` pods. `webNg.obanQueues.notifications` defaults to 0, so web-ng does not run dispatch and does not publish the `notifications.*` firehose. Kubernetes NetworkPolicy cannot match FQDNs, so add the current CDN CIDR for each destination to `networkPolicy.egress.allowedCIDRs`. Discord incoming webhooks currently land on Cloudflare `162.159.128.0/18` (resolved 2026-08-13); if a Discord test send times out with `timeout contacting discord.com`, re-resolve `discord.com:443` and update that CIDR.
 
 Example:
 
@@ -557,26 +576,32 @@ routing events. It is off by default. NetFlow requires it: the chart refuses
 to render `flowCollector.enabled` unless `analytics.starrocks.enabled` is set.
 Flow storage, acknowledgement and the historical-attribution limitation are
 documented in
-[NetFlow: Flow cutover and delivery](./netflow.md#flow-cutover-and-delivery).
+[NetFlow: Flow storage and delivery](./netflow.md#flow-storage-and-delivery).
 BMP routing events are warehouse-only while StarRocks is enabled; the table
 and retention contract is in `k8s/starrocks/README.md`. So are scalar metrics,
 MTR and OTel metrics and traces.
 
-Each telemetry dataset is written only to the store it is read from; nothing is
-shadowed into CNPG. Logs and events are written to and read from the warehouse
-only once named in `analytics.starrocks.cutoverDatasets`, and from CNPG only
-until then. The one exception is the lifecycle events that `AnalyticsSignals`
+`analytics.starrocks.enabled` is the only switch. While it is set, every
+telemetry dataset, logs and events included, is written to and read from the
+warehouse only; while it is not, from CNPG only. Nothing is shadowed into the
+other store, and turning the warehouse on does not copy the history CNPG
+already holds. The one exception is the lifecycle events that `AnalyticsSignals`
 records (inventory vulnerability findings and causal predictions): their CNPG
 row is the state the next transition is computed from, so it is kept, and the
-event is also loaded into the warehouse when `events` is cut over.
+event is also loaded into the warehouse.
 `analytics.starrocks.shadowDatasets` was removed; the chart refuses to render
 while it is set, including an empty list. Delete it from your values.
+`analytics.starrocks.cutoverDatasets`, the former per-dataset list, no longer
+has any effect: the chart ignores it and says so in its install notes. Delete it
+too. An installation whose list left `logs` or `events` out kept those datasets
+in CNPG; after the upgrade they are written to and read from the warehouse, and
+the rows already in CNPG stay there unread until their retention expires.
 
 web-ng and core read these settings once at boot, so the chart stamps a digest
-of `analytics.starrocks.*` on both pods: a `helm upgrade` that changes the
-cut-over datasets rolls them without a manual restart. Removing `logs` or
-`events` from the list moves that dataset's writes and reads back to CNPG,
-which does not hold what was written while it was listed.
+of `analytics.starrocks.*` on both pods: a `helm upgrade` that changes a
+setting rolls them without a manual restart. Disabling the warehouse moves
+writes and reads back to CNPG, which does not hold what was written while it was
+enabled.
 
 The StarRocks Frontend is never reached passwordless. With
 `analytics.starrocks.enabled=true` the chart **fails to render** unless
@@ -711,9 +736,9 @@ installation, identity bootstrap, configuration, and recovery workflow.
 
 ## Mapper Discovery Settings
 
-Mapper discovery is embedded in `serviceradar-agent` and configured via Settings → Networks → Discovery. Discovery jobs, seeds, and credentials are stored in CNPG and delivered to agents through the GetConfig pipeline.
-
-Configure discovery through Settings or its supported admin API, then trigger an agent config refresh. Do not seed CNPG directly. The current Terraform provider does not manage mapper discovery resources.
+Configure mapper jobs through [Discovery settings](./discovery.md#select-discovery-targets)
+or the supported admin API. Do not seed CNPG directly. The current Terraform
+provider does not manage mapper discovery resources.
 
 ## Device Enrichment Rule Overrides
 

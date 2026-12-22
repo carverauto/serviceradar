@@ -1,6 +1,15 @@
 defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
   @moduledoc false
 
+  alias ServiceRadar.Inventory.InterfaceMetrics
+
+  @error_counters ~w(ifInErrors ifOutErrors)
+  @packet_counters ~w(
+    network.packets_recv network.packets_sent
+    ifInUcastPkts ifOutUcastPkts ifInMulticastPkts ifOutMulticastPkts
+    ifInBroadcastPkts ifOutBroadcastPkts ifInDiscards ifOutDiscards
+  )
+
   @counter_max_32 4_294_967_295.0
   @counter_max_64 18_446_744_073_709_551_615.0
   @rollover_floor_ratio 0.9
@@ -44,6 +53,12 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
       rate_mode == :rate and traffic_series?(series) ->
         :bytes_per_sec
 
+      rate_mode == :rate and counter_in?(series, @error_counters) ->
+        :errors_per_sec
+
+      rate_mode == :rate and counter_in?(series, @packet_counters) ->
+        :count_per_sec
+
       explicit_unit != nil ->
         explicit_unit
 
@@ -79,6 +94,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
       :bytes -> "bytes"
       :hz -> "hz"
       :count_per_sec -> "count_per_sec"
+      :errors_per_sec -> "errors_per_sec"
       _ -> "number"
     end
   end
@@ -92,7 +108,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
       :bits_per_sec -> format_bits_per_sec(value)
       :bytes -> format_bytes(value)
       :hz -> format_hz(value)
-      :count_per_sec -> format_count_per_sec(value)
+      unit when unit in [:count_per_sec, :errors_per_sec] -> format_count_per_sec(value)
       _ -> format_number(value)
     end
   end
@@ -106,7 +122,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
   def humanize_series_name(name), do: name
 
   def traffic_series?(name) when is_binary(name) do
-    series_base_name(name) in ["ifInOctets", "ifOutOctets", "ifHCInOctets", "ifHCOutOctets"]
+    series_base_name(name) in ~w(ifInOctets ifOutOctets ifHCInOctets ifHCOutOctets network.bytes_recv network.bytes_sent)
   end
 
   def traffic_series?(_), do: false
@@ -123,6 +139,10 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
   def utilization_badge_variant(pct) when pct >= 50, do: "info"
   def utilization_badge_variant(_), do: "success"
 
+  defp humanize_base_series_name("network.bytes_recv"), do: "Inbound Traffic"
+  defp humanize_base_series_name("network.bytes_sent"), do: "Outbound Traffic"
+  defp humanize_base_series_name("network.packets_recv"), do: "Inbound Packets"
+  defp humanize_base_series_name("network.packets_sent"), do: "Outbound Packets"
   defp humanize_base_series_name("ifInOctets"), do: "Inbound Traffic"
   defp humanize_base_series_name("ifOutOctets"), do: "Outbound Traffic"
   defp humanize_base_series_name("ifInErrors"), do: "Inbound Errors"
@@ -136,6 +156,12 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
   defp humanize_base_series_name("ifHCInUcastPkts"), do: "Inbound Packets"
   defp humanize_base_series_name("ifHCOutUcastPkts"), do: "Outbound Packets"
   defp humanize_base_series_name(name), do: name
+
+  defp counter_in?(name, counters) when is_binary(name) do
+    name |> series_base_name() |> InterfaceMetrics.counter_names() |> Enum.any?(&(&1 in counters))
+  end
+
+  defp counter_in?(_name, _counters), do: false
 
   defp series_base_name(name) when is_binary(name) do
     case String.split(name, "::", parts: 2) do

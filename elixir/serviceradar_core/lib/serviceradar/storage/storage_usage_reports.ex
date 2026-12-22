@@ -7,24 +7,19 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
-  alias ServiceRadar.Camera.NVRArchiveReceipt
   alias ServiceRadar.Camera.RecordingAccessAudit
   alias ServiceRadar.Camera.RecordingArchiveSettings
-  alias ServiceRadar.Camera.RecordingCatalogEntry
-  alias ServiceRadar.Camera.RecordingDisposition
-  alias ServiceRadar.Camera.RecordingHold
-  alias ServiceRadar.Camera.RecordingHolds
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadar.Policies.Checks.ActorHasPermission
   alias ServiceRadar.Storage.StorageEntitlements
   alias ServiceRadar.Storage.StorageUsageDailyReport
 
+  require Ash.Query
+
   @max_days_per_page 31
-  @seconds_per_day 86_400
-  @window_7d_seconds 604_800
   @system_actor SystemActor.system(:storage_usage_reports)
 
   @doc """
@@ -95,7 +90,7 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
     with :ok <- authorize_system_submitter(opts),
          {:ok, date} <- cast_closed_date(date_or_iso, today),
          {:ok, snapshot} <- load_usage_inputs(opts),
-         payload = compute_day_payload(date, snapshot, opts),
+         {:ok, payload} <- compute_day_payload(date, snapshot, opts),
          {:ok, persisted} <- persist_recomputed_day(date, payload, now, opts) do
       {:ok, format_day_row(persisted)}
     end
@@ -122,7 +117,8 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
     now = Keyword.get(opts, :now, DateTime.utc_now())
     summary_opts = Keyword.merge([actor: @system_actor, now: now], opts)
 
-    with {:ok, summary} <- RetentionCalculator.usage_summary(summary_opts) do
+    with {:ok, summary_opts} <- put_archive_usage(summary_opts, now),
+         {:ok, summary} <- RetentionCalculator.usage_summary(summary_opts) do
       obj = summary.object_projection
       used_bytes = max(0, summary.archive.archive_used_bytes || 0)
       held_bytes = max(0, summary.holds.held_archive_bytes || 0)
@@ -138,6 +134,16 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
          raw_cutoff_days: raw_cutoff,
          held_bytes: held_bytes
        }}
+    end
+  end
+
+  # The gauges are about the archive, so what is on the recorders is not read.
+  defp put_archive_usage(opts, now) do
+    if opts[:loaders] do
+      {:ok, opts}
+    else
+      with {:ok, rows} <- RecordingUsage.archive(nil, now),
+           do: {:ok, Keyword.put(opts, :usage, RecordingUsage.new(archive: rows))}
     end
   end
 
@@ -263,16 +269,21 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
   end
 
   defp compute_and_fill_missing_days(closed_dates, by_date, missing, now, opts) do
-    with {:ok, snapshot} <- load_usage_inputs(opts) do
-      updated_by_date =
-        Enum.reduce(missing, by_date, fn date, acc ->
-          payload = compute_day_payload(date, snapshot, opts)
-          {:ok, row} = persist_initial_day(date, payload, now, opts)
-          Map.put(acc, date, row)
-        end)
-
-      {:ok, Enum.map(closed_dates, &format_day_row(Map.fetch!(updated_by_date, &1)))}
+    with {:ok, snapshot} <- load_usage_inputs(opts),
+         {:ok, filled} <- fill_days(missing, by_date, snapshot, now, opts) do
+      {:ok, Enum.map(closed_dates, &format_day_row(Map.fetch!(filled, &1)))}
     end
+  end
+
+  defp fill_days(missing, by_date, snapshot, now, opts) do
+    Enum.reduce_while(missing, {:ok, by_date}, fn date, {:ok, filled} ->
+      with {:ok, payload} <- compute_day_payload(date, snapshot, opts),
+           {:ok, row} <- persist_initial_day(date, payload, now, opts) do
+        {:cont, {:ok, Map.put(filled, date, row)}}
+      else
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
   end
 
   defp load_existing_reports(from_date, to_date, loaders) do
@@ -359,7 +370,6 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
   ## Closed-Day Calculation (`recordings`)
 
   defp compute_day_payload(date, snapshot, opts) do
-    day_start = DateTime.new!(date, ~T[00:00:00.000000], "Etc/UTC")
     day_end = DateTime.new!(Date.add(date, 1), ~T[00:00:00.000000], "Etc/UTC")
 
     entitlement =
@@ -370,265 +380,81 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
 
     settings = RecordingArchiveSettings.apply_entitlement_bounds(snapshot.settings, entitlement)
 
-    same_bucket_ids =
-      resolve_same_bucket_ids(snapshot.bindings, settings.active_archive_binding_id)
+    with {:ok, figures} <- load_day(date, day_end, settings.active_archive_binding_id, opts) do
+      day_metrics = day_metrics(figures)
 
-    receipts_by_id = Map.new(snapshot.receipts, &{to_string(field(&1, :id)), &1})
+      {rates_json, projection_json} =
+        compute_day_rates_and_projection(
+          snapshot.policies,
+          figures.archive,
+          settings,
+          entitlement,
+          day_metrics,
+          day_end
+        )
 
-    day_metrics =
-      aggregate_day_catalog_and_events(
-        snapshot,
-        same_bucket_ids,
-        receipts_by_id,
-        day_start,
-        day_end
-      )
-
-    {rates_json, projection_json} =
-      compute_day_rates_and_projection(
-        snapshot.policies,
-        snapshot.catalog_entries,
-        receipts_by_id,
-        settings,
-        entitlement,
-        day_metrics,
-        day_end
-      )
-
-    %{
-      "recordings" => %{
-        "retained_bytes_end" => day_metrics.retained_bytes_end,
-        "retained_bytes_max" => day_metrics.retained_bytes_max,
-        "added_bytes" => day_metrics.added_bytes,
-        "deleted_bytes" => day_metrics.deleted_bytes,
-        "held_bytes" => day_metrics.held_bytes,
-        "non_reapable_bytes" => day_metrics.non_reapable_bytes,
-        "object_count" => day_metrics.object_count,
-        "requests" => day_metrics.requests,
-        "archive_read_bytes" => day_metrics.archive_read_bytes,
-        "rates" => rates_json,
-        "projection" => projection_json
-      }
-    }
-  end
-
-  defp aggregate_day_catalog_and_events(
-         snapshot,
-         same_bucket_ids,
-         receipts_by_id,
-         day_start,
-         day_end
-       ) do
-    active_holds_at_end =
-      Enum.filter(snapshot.holds, &hold_active_at?(&1, day_end))
-
-    cat_acc =
-      Enum.reduce(
-        snapshot.catalog_entries,
-        %{
-          retained_start: 0,
-          retained_end: 0,
-          added_bytes: 0,
-          added_objects: 0,
-          held_bytes: 0,
-          non_reapable_bytes: 0,
-          object_count: 0
-        },
-        fn entry, st ->
-          accumulate_day_entry(
-            entry,
-            st,
-            same_bucket_ids,
-            receipts_by_id,
-            active_holds_at_end,
-            day_start,
-            day_end
-          )
-        end
-      )
-
-    {deleted_by_reason, delete_requests, deleted_total} =
-      aggregate_day_deletions(
-        snapshot.dispositions,
-        snapshot.catalog_entries,
-        receipts_by_id,
-        day_start,
-        day_end
-      )
-
-    {get_requests, head_read_requests, archive_read_bytes} =
-      aggregate_day_reads(snapshot.access_audits, day_start, day_end)
-
-    peak_candidate = cat_acc.retained_start + cat_acc.added_bytes
-    retained_max = max(cat_acc.retained_end, max(cat_acc.retained_start, peak_candidate - 0))
-    _ = deleted_total
-
-    %{
-      retained_bytes_end: cat_acc.retained_end,
-      retained_bytes_max: retained_max,
-      added_bytes: cat_acc.added_bytes,
-      deleted_bytes: deleted_by_reason,
-      held_bytes: cat_acc.held_bytes,
-      non_reapable_bytes: cat_acc.non_reapable_bytes,
-      object_count: cat_acc.object_count,
-      requests: %{
-        "put" => cat_acc.added_objects,
-        "get" => get_requests,
-        "head" => cat_acc.added_objects + delete_requests + head_read_requests,
-        "delete" => delete_requests
-      },
-      archive_read_bytes: archive_read_bytes
-    }
-  end
-
-  defp accumulate_day_entry(
-         entry,
-         st,
-         same_bucket_ids,
-         receipts_by_id,
-         active_holds,
-         day_start,
-         day_end
-       ) do
-    local_state = field(entry, :local_state)
-    archive_state = field(entry, :archive_state)
-    binding_id = field(entry, :archive_binding_id) || field(entry, :quarantine_binding_id)
-
-    if in_bucket_group?(binding_id, same_bucket_ids) do
-      {bytes, obj_count} = entry_bytes_and_objects(entry, receipts_by_id)
-      archived_at = field(entry, :archived_at) || field(entry, :sealed_at)
-      deleted_at = if archive_state in [:deleted, "deleted"], do: field(entry, :archive_state_at)
-
-      present_at_start? =
-        archived_before?(archived_at, day_start) and not deleted_before?(deleted_at, day_start)
-
-      present_at_end? =
-        archived_before?(archived_at, day_end) and not deleted_before?(deleted_at, day_end) and
-          archive_state in [
-            :verified,
-            "verified",
-            :deleting,
-            "deleting",
-            :deleted,
-            "deleted"
-          ]
-
-      in_flight_at_end? =
-        archive_state in [:pending, "pending", :failed_retryable, "failed_retryable"] and
-          archived_before?(field(entry, :sealed_at), day_end)
-
-      added_in_day? = timestamp_in_window?(archived_at, day_start, day_end)
-
-      quarantined? = local_state in [:quarantined, "quarantined"]
-      blocked? = field(entry, :archive_last_error_class) == "blocked_by_provider"
-
-      held_end? =
-        present_at_end? and not quarantined? and
-          Enum.any?(active_holds, &RecordingHolds.hold_protects_entry?(&1, entry))
-
-      end_bytes =
-        cond do
-          present_at_end? -> bytes
-          in_flight_at_end? -> bytes
-          true -> 0
-        end
-
-      nr_bytes =
-        cond do
-          in_flight_at_end? -> bytes
-          present_at_end? and (quarantined? or blocked? or held_end?) -> bytes
-          true -> 0
-        end
-
-      %{
-        st
-        | retained_start: st.retained_start + if(present_at_start?, do: bytes, else: 0),
-          retained_end: st.retained_end + end_bytes,
-          added_bytes: st.added_bytes + if(added_in_day?, do: bytes, else: 0),
-          added_objects: st.added_objects + if(added_in_day?, do: obj_count, else: 0),
-          held_bytes: st.held_bytes + if(held_end?, do: bytes, else: 0),
-          non_reapable_bytes: st.non_reapable_bytes + nr_bytes,
-          object_count: st.object_count + if(present_at_end?, do: obj_count, else: 0)
-      }
-    else
-      st
+      {:ok,
+       %{
+         "recordings" => %{
+           "retained_bytes_end" => day_metrics.retained_bytes_end,
+           "retained_bytes_max" => day_metrics.retained_bytes_max,
+           "added_bytes" => day_metrics.added_bytes,
+           "deleted_bytes" => day_metrics.deleted_bytes,
+           "held_bytes" => day_metrics.held_bytes,
+           "non_reapable_bytes" => day_metrics.non_reapable_bytes,
+           "object_count" => day_metrics.object_count,
+           "requests" => day_metrics.requests,
+           "archive_read_bytes" => day_metrics.archive_read_bytes,
+           "rates" => rates_json,
+           "projection" => projection_json
+         }
+       }}
     end
   end
 
-  defp aggregate_day_deletions(dispositions, catalog_entries, receipts_by_id, day_start, day_end) do
-    entries_by_id = Map.new(catalog_entries, &{to_string(field(&1, :id)), &1})
+  # Copies still waiting to be uploaded count as retained and cannot be deleted.
+  defp day_metrics(%{archive: rows, moved: moved, reads: reads}) do
+    total = fn key -> Enum.sum_by(rows, &Map.fetch!(&1, key)) end
+    stored = total.(:stored_bytes)
+    queued = total.(:queued_bytes)
+    stored_at_start = stored - moved.uploaded_bytes + moved.removed_bytes
+    {gets, heads, read_bytes} = count_reads(reads)
 
-    verified_absent_disps =
-      Enum.filter(dispositions, fn d ->
-        field(d, :copy) in [:archive, "archive"] and
-          field(d, :step) in [:verified_absent, "verified_absent"] and
-          timestamp_in_window?(field(d, :inserted_at), day_start, day_end)
-      end)
-
-    initial = %{"object_retention" => 0, "object_capacity" => 0, "operator" => 0}
-
-    {by_reason, del_reqs, total, seen_entry_ids} =
-      Enum.reduce(verified_absent_disps, {initial, 0, 0, MapSet.new()}, fn d,
-                                                                           {map, reqs, sum_b,
-                                                                            seen} ->
-        cid = field(d, :catalog_entry_id) && to_string(field(d, :catalog_entry_id))
-        entry = cid && Map.get(entries_by_id, cid)
-
-        {bytes, obj_count} =
-          if entry, do: entry_bytes_and_objects(entry, receipts_by_id), else: {0, 3}
-
-        bucket = classify_delete_reason(field(d, :reason))
-        next_seen = if cid, do: MapSet.put(seen, cid), else: seen
-
-        {
-          Map.update!(map, bucket, &(&1 + bytes)),
-          reqs + obj_count,
-          sum_b + bytes,
-          next_seen
-        }
-      end)
-
-    Enum.reduce(catalog_entries, {by_reason, del_reqs, total}, fn entry, {map, reqs, sum_b} ->
-      eid = to_string(field(entry, :id))
-
-      if not MapSet.member?(seen_entry_ids, eid) and
-           field(entry, :archive_state) in [:deleted, "deleted"] and
-           timestamp_in_window?(field(entry, :archive_state_at), day_start, day_end) do
-        {bytes, obj_count} = entry_bytes_and_objects(entry, receipts_by_id)
-        bucket = classify_delete_reason(field(entry, :archive_deleted_reason))
-        {Map.update!(map, bucket, &(&1 + bytes)), reqs + obj_count, sum_b + bytes}
-      else
-        {map, reqs, sum_b}
-      end
-    end)
+    %{
+      retained_bytes_end: stored + queued,
+      retained_bytes_max: max(stored + queued, stored_at_start + moved.uploaded_bytes),
+      added_bytes: moved.uploaded_bytes,
+      deleted_bytes: %{
+        "object_retention" =>
+          moved.removed_bytes - moved.removed_for_space_bytes - moved.removed_by_operator_bytes,
+        "object_capacity" => moved.removed_for_space_bytes,
+        "operator" => moved.removed_by_operator_bytes
+      },
+      held_bytes: total.(:held_bytes),
+      non_reapable_bytes: total.(:pinned_bytes) + queued,
+      object_count: total.(:stored_objects),
+      requests: %{
+        "put" => moved.uploaded_objects,
+        "get" => gets,
+        "head" => moved.uploaded_objects + moved.removed_objects + heads,
+        "delete" => moved.removed_objects
+      },
+      archive_read_bytes: read_bytes
+    }
   end
 
-  defp classify_delete_reason(r) when r in [:object_retention, "object_retention"],
-    do: "object_retention"
-
-  defp classify_delete_reason(r) when r in [:object_capacity, "object_capacity"],
-    do: "object_capacity"
-
-  defp classify_delete_reason(_), do: "operator"
-
-  defp aggregate_day_reads(access_audits, day_start, day_end) do
-    Enum.reduce(access_audits, {0, 0, 0}, fn audit, {gets, heads, read_bytes} ->
-      if field(audit, :source_mode) in [:archive, "archive"] and
-           timestamp_in_window?(field(audit, :inserted_at), day_start, day_end) do
-        details = field(audit, :details) || %{}
-        segs = max(1, int_val(field(audit, :segment_count) || details["segment_count"] || 1))
-        bytes = max(0, int_val(details["archive_read_bytes"] || details["bytes_read"] || 0))
-        {gets + segs, heads + 1, read_bytes + bytes}
-      else
-        {gets, heads, read_bytes}
-      end
+  defp count_reads(audits) do
+    Enum.reduce(audits, {0, 0, 0}, fn audit, {gets, heads, read_bytes} ->
+      details = field(audit, :details) || %{}
+      segs = max(1, int_val(field(audit, :segment_count) || details["segment_count"] || 1))
+      bytes = max(0, int_val(details["archive_read_bytes"] || details["bytes_read"] || 0))
+      {gets + segs, heads + 1, read_bytes + bytes}
     end)
   end
 
   defp compute_day_rates_and_projection(
          policies,
-         catalog_entries,
-         receipts_by_id,
+         archive_rows,
          settings,
          entitlement,
          day_metrics,
@@ -644,11 +470,13 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
         []
       end
 
+    by_stream = RecordingUsage.by_stream(archive_rows)
+
     specs =
       Enum.map(archiving_policies, fn pol ->
         ref = opaque_policy_ref(pol)
         est = CameraRecordingPolicies.profile_estimate(field(pol, :stream_profile) || pol)
-        rate = policy_rate_at(pol, est.bitrate_bps, catalog_entries, receipts_by_id, day_end)
+        rate = RetentionCalculator.archive_rate(by_stream, pol, est.bitrate_bps, day_end)
 
         conf_days =
           CameraRecordingPolicies.resolve_policy_archive_retention(pol, settings, entitlement)
@@ -701,44 +529,6 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
     {rates_json, projection_json}
   end
 
-  defp policy_rate_at(pol, nominal_bps, catalog_entries, receipts_by_id, ref_time) do
-    cam_id = to_string(field(pol, :camera_source_id) || "")
-    prof_id = to_string(field(pol, :stream_profile_id) || "")
-    cut_24h = DateTime.shift(ref_time, second: -@seconds_per_day)
-    cut_7d = DateTime.shift(ref_time, second: -@window_7d_seconds)
-
-    matching =
-      Enum.filter(catalog_entries, fn e ->
-        field(e, :local_state) not in [:quarantined, "quarantined"] and
-          to_string(field(e, :camera_source_id) || "") == cam_id and
-          to_string(field(e, :stream_profile_id) || "") == prof_id and
-          archived_before?(field(e, :archived_at) || field(e, :sealed_at), ref_time)
-      end)
-
-    {oldest, b24, b7} =
-      Enum.reduce(matching, {nil, 0, 0}, fn e, {old_acc, s24, s7} ->
-        {bytes, _} = entry_bytes_and_objects(e, receipts_by_id)
-        ts = field(e, :archived_at) || field(e, :sealed_at)
-        in_24? = match?(%DateTime{}, ts) and DateTime.compare(ts, cut_24h) != :lt
-        in_7? = match?(%DateTime{}, ts) and DateTime.compare(ts, cut_7d) != :lt
-        next_old = if is_nil(old_acc) or DateTime.before?(ts, old_acc), do: ts, else: old_acc
-        {next_old, s24 + if(in_24?, do: bytes, else: 0), s7 + if(in_7?, do: bytes, else: 0)}
-      end)
-
-    hist_sec =
-      case oldest do
-        %DateTime{} = dt -> max(0, DateTime.diff(ref_time, dt, :second))
-        _ -> 0
-      end
-
-    RetentionCalculator.rate_from_history_or_nominal(%{
-      history_seconds: hist_sec,
-      trailing_24h_bytes: b24,
-      trailing_7d_bytes: b7,
-      nominal_bitrate_bps: nominal_bps
-    })
-  end
-
   defp json_limit(:infinity), do: nil
   defp json_limit(:unlimited), do: "unlimited"
   defp json_limit(val), do: val
@@ -749,23 +539,11 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
     loaders = Keyword.get(opts, :loaders, %{})
 
     with {:ok, settings} <- load_or_call(loaders, :settings_loader, &default_load_settings/0),
-         {:ok, bindings} <- load_or_call(loaders, :bindings_loader, &default_load_bindings/0),
-         {:ok, receipts} <- load_or_call(loaders, :receipts_loader, &default_load_receipts/0),
-         {:ok, catalog} <- load_or_call(loaders, :catalog_loader, &default_load_catalog/0),
-         {:ok, holds} <- load_or_call(loaders, :holds_loader, &default_load_holds/0),
-         {:ok, policies} <- load_or_call(loaders, :policies_loader, &default_load_policies/0),
-         {:ok, disps} <- load_or_call(loaders, :dispositions_loader, &default_load_dispositions/0),
-         {:ok, audits} <- load_or_call(loaders, :access_audits_loader, &default_load_audits/0) do
+         {:ok, policies} <- load_or_call(loaders, :policies_loader, &default_load_policies/0) do
       {:ok,
        %{
          settings: settings || RecordingArchiveSettings.default_settings(),
-         bindings: bindings,
-         receipts: receipts,
-         catalog_entries: catalog,
-         holds: holds,
-         policies: policies,
-         dispositions: disps,
-         access_audits: audits
+         policies: policies
        }}
     end
   end
@@ -782,10 +560,6 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
   defp default_empty_for(_), do: {:ok, []}
 
   defp default_load_settings, do: RecordingArchiveSettings.get_settings(actor: @system_actor)
-  defp default_load_bindings, do: Ash.read(ArchiveBinding, actor: @system_actor)
-  defp default_load_receipts, do: Ash.read(NVRArchiveReceipt, actor: @system_actor)
-  defp default_load_catalog, do: Ash.read(RecordingCatalogEntry, actor: @system_actor)
-  defp default_load_holds, do: Ash.read(RecordingHold, actor: @system_actor)
 
   defp default_load_policies do
     CameraRecordingPolicy
@@ -795,78 +569,36 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
     |> Ash.read(actor: @system_actor)
   end
 
-  defp default_load_dispositions, do: Ash.read(RecordingDisposition, actor: @system_actor)
-  defp default_load_audits, do: Ash.read(RecordingAccessAudit, actor: @system_actor)
+  # What the archive held when the day ended, what moved during it, and who read it.
+  defp load_day(date, day_end, binding_id, opts) do
+    loaders = Keyword.get(opts, :loaders, %{})
 
-  defp resolve_same_bucket_ids(_bindings, nil), do: nil
-
-  defp resolve_same_bucket_ids(bindings, active_id) do
-    active_str = to_string(active_id)
-
-    case Enum.find(bindings, &(to_string(field(&1, :id)) == active_str)) do
-      nil ->
-        MapSet.new([active_str])
-
-      active ->
-        ep = field(active, :endpoint)
-        bucket = field(active, :bucket)
-
-        bindings
-        |> Enum.filter(&(field(&1, :endpoint) == ep and field(&1, :bucket) == bucket))
-        |> MapSet.new(&to_string(field(&1, :id)))
+    if map_size(loaders) > 0 do
+      figures = Map.get(loaders, :day_loader, fn _date -> %{} end).(date)
+      {:ok, Map.merge(%{archive: [], moved: RecordingUsage.empty_day(date), reads: []}, figures)}
+    else
+      with {:ok, archive} <- RecordingUsage.archive(binding_id, day_end, day_end),
+           {:ok, moved} <- RecordingUsage.days(binding_id, date, date),
+           {:ok, reads} <- archive_reads(date, day_end) do
+        {:ok,
+         %{
+           archive: archive,
+           moved: List.first(moved, RecordingUsage.empty_day(date)),
+           reads: reads
+         }}
+      end
     end
   end
 
-  defp in_bucket_group?(nil, _same_bucket_ids), do: false
-  defp in_bucket_group?(_bid, nil), do: true
+  defp archive_reads(date, day_end) do
+    day_start = DateTime.new!(date, ~T[00:00:00.000000])
 
-  defp in_bucket_group?(bid, %MapSet{} = ids), do: MapSet.member?(ids, to_string(bid))
-
-  defp entry_bytes_and_objects(entry, receipts_by_id) do
-    rid = field(entry, :nvr_archive_receipt_id)
-    local_state = field(entry, :local_state)
-    default_objs = if local_state in [:quarantined, "quarantined"], do: 1, else: 3
-    fallback_b = field(entry, :quarantined_bytes) || field(entry, :media_bytes) || 0
-
-    case rid && Map.get(receipts_by_id, to_string(rid)) do
-      %{} = receipt ->
-        objs = List.wrap(field(receipt, :objects))
-
-        bytes =
-          Enum.reduce(objs, 0, fn o, acc ->
-            acc + max(0, int_val(is_map(o) && field(o, :length)))
-          end)
-
-        {bytes, length(objs)}
-
-      _ ->
-        {max(0, int_val(fallback_b)), default_objs}
-    end
+    RecordingAccessAudit
+    |> Ash.Query.filter(
+      source_mode == :archive and inserted_at >= ^day_start and inserted_at < ^day_end
+    )
+    |> Ash.read(actor: @system_actor)
   end
-
-  defp hold_active_at?(hold, ts) do
-    accepted_at = field(hold, :accepted_at) || field(hold, :inserted_at)
-    released_at = field(hold, :released_at)
-    state = field(hold, :state)
-
-    active_state? = state in [:accepted, "accepted", :released, "released", nil]
-    accepted_ok? = is_nil(accepted_at) or DateTime.before?(accepted_at, ts)
-    not_released_yet? = is_nil(released_at) or DateTime.compare(released_at, ts) != :lt
-
-    active_state? and accepted_ok? and not_released_yet?
-  end
-
-  defp archived_before?(%DateTime{} = ts, bound), do: DateTime.before?(ts, bound)
-  defp archived_before?(_, _), do: false
-
-  defp deleted_before?(%DateTime{} = ts, bound), do: DateTime.before?(ts, bound)
-  defp deleted_before?(_, _), do: false
-
-  defp timestamp_in_window?(%DateTime{} = ts, start_dt, end_dt) do
-    DateTime.compare(ts, start_dt) != :lt and DateTime.before?(ts, end_dt)
-  end
-
-  defp timestamp_in_window?(_, _, _), do: false
 
   defp authorize_usage_reader(opts) do
     actor = Keyword.get(opts, :actor)

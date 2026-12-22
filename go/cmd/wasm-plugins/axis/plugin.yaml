@@ -1,16 +1,19 @@
 id: axis-camera
 name: AXIS Camera
-version: 0.1.4
-description: Collects AXIS VAPIX camera health, inventory and stream metadata
+version: 0.2.1
+description: Collects AXIS VAPIX camera health, inventory, stream metadata, and dual-mode events at fleet scale
 entrypoint: run_check
 runtime: wasi-preview1
 outputs: serviceradar.plugin_result.v1
 capabilities:
   - get_config
+  - get_target_page
   - log
   - submit_result
   - emit_telemetry
+  - emit_inventory_batch
   - http_request
+  - http_request_batch
   - websocket_connect
   - websocket_send
   - websocket_recv
@@ -31,10 +34,13 @@ permissions:
     - 80
     - 443
     - 554
+    - 8080
+    - 8443
+    - 8554
 resources:
   requested_memory_mb: 64
-  requested_cpu_ms: 2000
-  max_open_connections: 2
+  requested_cpu_ms: 15000
+  max_open_connections: 4
 signal_schemas:
   - id: com.carverauto.axis_camera.event_log
     version: 1.0.0
@@ -115,6 +121,11 @@ integrations:
                 key: scheme
                 type: string
                 default: https
+              http_port:
+                $source: metadata
+                key: http_port
+                type: integer
+                omit_if_blank: true
               timeout_ms:
                 $source: metadata
                 key: timeout_ms
@@ -129,6 +140,81 @@ integrations:
                 key: rtsp_port
                 type: integer
                 default: 554
+              collect_events:
+                $source: metadata
+                key: collect_events
+                type: boolean
+                default: false
+              event_mode:
+                $source: metadata
+                key: event_mode
+                type: string
+                default: pull_websocket
+              event_topic_filters:
+                $source: metadata
+                key: event_topic_filters
+                type: string
+                omit_if_blank: true
+              event_sources:
+                $source: metadata
+                key: event_sources
+                type: string
+                omit_if_blank: true
+              manage_camera_mqtt_config:
+                $source: metadata
+                key: manage_camera_mqtt_config
+                type: boolean
+                default: false
+              mqtt_broker_host:
+                $source: metadata
+                key: mqtt_broker_host
+                type: string
+                omit_if_blank: true
+              mqtt_broker_port:
+                $source: metadata
+                key: mqtt_broker_port
+                type: integer
+                default: 8883
+              mqtt_use_tls:
+                $source: metadata
+                key: mqtt_use_tls
+                type: boolean
+                default: true
+              mqtt_username:
+                $source: metadata
+                key: mqtt_username
+                type: string
+                omit_if_blank: true
+              mqtt_password_secret_ref:
+                $source: metadata
+                key: mqtt_password_secret_ref
+                type: string
+                omit_if_blank: true
+              mqtt_site_id:
+                $source: metadata
+                key: mqtt_site_id
+                type: string
+                omit_if_blank: true
+              mqtt_qos:
+                $source: metadata
+                key: mqtt_qos
+                type: integer
+                default: 0
+              mqtt_validate_server_cert:
+                $source: metadata
+                key: mqtt_validate_server_cert
+                type: boolean
+                default: true
+              batch_size:
+                $source: metadata
+                key: batch_size
+                type: integer
+                default: 100
+              http_batch_concurrency:
+                $source: metadata
+                key: http_batch_concurrency
+                type: integer
+                default: 32
               credential_rule_id:
                 $source: rule
                 field: id
@@ -153,6 +239,11 @@ integrations:
                 key: scheme
                 type: string
                 default: https
+              http_port:
+                $source: metadata
+                key: http_port
+                type: integer
+                omit_if_blank: true
               timeout_ms:
                 $source: metadata
                 key: timeout_ms

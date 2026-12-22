@@ -35,6 +35,7 @@ defmodule ServiceRadar.Observability.AnomalyEpisodeStaleCloseWorker do
   @central_seasonal_detector "central_seasonal"
 
   @close_sql """
+  WITH closed AS (
   UPDATE platform.anomaly_episodes
   SET
     status = 'stale_closed',
@@ -50,6 +51,15 @@ defmodule ServiceRadar.Observability.AnomalyEpisodeStaleCloseWorker do
         AND last_seen_at < $1::timestamp(6)
       )
     )
+  RETURNING episode_uid, device_uid, detector, metric_name, if_index, cleared_at
+  )
+  INSERT INTO platform.anomaly_transitions
+    (episode_uid, device_uid, detector, metric_name, if_index, observed_at,
+     transition, reason, evidence, producer_uid)
+  SELECT episode_uid, device_uid, detector, metric_name, if_index, cleared_at,
+         'stale', 'Producer stopped reporting', '{}'::jsonb, 'stale_sweep'
+  FROM closed
+  ON CONFLICT DO NOTHING
   """
 
   @impl Oban.Worker

@@ -390,6 +390,27 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreatorTest do
     assert "manual" in device.discovery_sources
   end
 
+  test "an IP-only reimport keeps the display name and only an explicit name replaces it", %{scope: scope} do
+    ip = "203.0.113.#{rem(System.unique_integer([:positive]), 200) + 20}"
+
+    assert {:ok, :created, created} = ManualDeviceCreator.upsert(scope, %{ip: ip, name: "Lobby Camera"})
+    assert created.name == "Lobby Camera"
+
+    assert {:ok, :updated, reimported} = ManualDeviceCreator.upsert(scope, %{ip: ip, tags: ["site=SITE01"]})
+    assert reimported.uid == created.uid
+    assert reimported.name == "Lobby Camera"
+
+    assert {:ok, :updated, renamed} = ManualDeviceCreator.upsert(scope, %{ip: ip, name: "Dock Camera"})
+    assert renamed.name == "Dock Camera"
+  end
+
+  test "an IP-only device without a name is created with its IP as the name", %{scope: scope} do
+    ip = "203.0.113.#{rem(System.unique_integer([:positive]), 200) + 20}"
+
+    assert {:ok, :created, device} = ManualDeviceCreator.upsert(scope, %{ip: ip})
+    assert device.name == ip
+  end
+
   test "prefers a live IP match over a tombstoned uid when both match the row", %{scope: scope} do
     ip = "203.0.113.#{rem(System.unique_integer([:positive]), 200) + 20}"
     hostname = "host070#{System.unique_integer([:positive])}.example.com"

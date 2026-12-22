@@ -5,17 +5,34 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
   use ServiceRadar.DataCase, async: false
 
+  alias Ash.Error.Invalid
   alias Netperf.V1.NetperfPermitV1
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentCommands.PersistenceWorker
   alias ServiceRadar.AgentCommands.PubSub, as: AgentCommandPubSub
   alias ServiceRadar.AgentCommands.ResultCoordinationTaskSupervisor
   alias ServiceRadar.AgentCommands.StatusHandler
+  alias ServiceRadar.AgentConfig.ConfigCache
+  alias ServiceRadar.AgentConfig.ConfigInstance
+  alias ServiceRadar.AgentConfig.ConfigServer
+  alias ServiceRadar.Credentials.CredentialSecretResolutionAudit
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
+  alias ServiceRadar.Edge.AgentGatewaySync
   alias ServiceRadar.Edge.IssuerKey
   alias ServiceRadar.Edge.NetperfPermitSigning
+  alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceSNMPCredential
+  alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
+  alias ServiceRadar.NetworkDiscovery.MapperRun
+  alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
+  alias ServiceRadar.NetworkDiscovery.MapperSeed
+  alias ServiceRadar.NetworkDiscovery.MapperUnifiController
   alias ServiceRadar.ProcessRegistry
+  alias ServiceRadar.Repo
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.TestSupport
 
@@ -46,6 +63,8 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
          ack_before_reply?: Keyword.get(opts, :ack_before_reply?, false),
          auto_result?: Keyword.get(opts, :auto_result?, false),
          reply_delay_ms: Keyword.get(opts, :reply_delay_ms, 0),
+         delivery: Keyword.get(opts, :delivery),
+         disconnect_after_push?: Keyword.get(opts, :disconnect_after_push?, false),
          marker: Keyword.get(opts, :marker)
        }}
     end
@@ -73,6 +92,15 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       end
 
       {:reply, :ok, state}
+    end
+
+    @impl true
+    def handle_call({:push_config, response, :report_delivery}, _from, state) do
+      send(state.test_pid, {:push_config, response})
+
+      if state.disconnect_after_push?,
+        do: {:stop, :normal, {:ok, state.delivery}, state},
+        else: {:reply, {:ok, state.delivery}, state}
     end
 
     @impl true
@@ -247,6 +275,588 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       assert command.status == :offline
       assert command.failure_reason == "agent_offline"
     end
+  end
+
+  @tag :mapper_seeds
+  test "Run now and the scheduled worker refresh SRQL membership on one collector without leaking the selector",
+       %{
+         agent_id: collector,
+         actor: actor
+       } do
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    hostname = "target-#{suffix}.example.com"
+
+    Ash.create!(
+      Agent,
+      %{
+        uid: collector,
+        name: "Example collector",
+        host: "192.0.2.200",
+        port: 50_051,
+        metadata: %{"partition_id" => partition}
+      },
+      action: :register_connected,
+      actor: actor
+    )
+
+    query = ~s(in:devices hostname:"#{hostname}")
+
+    job =
+      Ash.create!(
+        MapperJob,
+        %{
+          name: "Example discovery #{suffix}",
+          interval: "7m",
+          partition: partition,
+          discovery_type: :interfaces,
+          discovery_mode: :api,
+          options: %{"seed_query" => query}
+        },
+        action: :create,
+        actor: actor
+      )
+
+    manual = "192.0.2.84"
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: manual}, action: :create, actor: actor)
+    now = DateTime.utc_now()
+
+    device =
+      Ash.create!(
+        Device,
+        %{
+          uid: "sr:" <> Ash.UUID.generate(),
+          partition: partition,
+          ip: "192.0.2.45",
+          hostname: hostname,
+          type_id: 10,
+          created_time: now,
+          modified_time: now
+        },
+        action: :create,
+        actor: actor
+      )
+
+    metadata = %{partition_id: partition, capabilities: ["mapper"]}
+    start_control_session(collector, self(), metadata, marker: :first)
+    start_control_session(collector <> "-other", self(), metadata, marker: :second)
+
+    assert {:ok, _} = Ash.update(job, %{}, action: :run_now, actor: actor)
+    assert_receive {:push_config, :first, response}, 2_000
+    refute response.config_json =~ "seed_query"
+    assert_receive {:send_command, :first, command, _}, 2_000
+    assert command.command_type == "mapper.run_job"
+    assert Jason.decode!(command.payload_json)["seeds"] == [manual, device.ip]
+    refute command.payload_json =~ query
+    refute command.payload_json =~ "credentials"
+    config_hash = Jason.decode!(response.config_json)["mapper"]["config_hash"]
+    assert is_binary(config_hash)
+    assert Jason.decode!(command.payload_json)["config_hash"] == config_hash
+
+    # The stored acknowledgement may be older than what the collector runs now.
+    :ok =
+      AgentGatewaySync.record_config_ack(collector, %{
+        config_version: response.config_version,
+        acked_at: DateTime.utc_now(),
+        section_statuses: []
+      })
+
+    Ash.update!(device, %{hostname: "moved-#{suffix}.example.com"}, action: :update, actor: actor)
+    assert {:snooze, delay} = MapperScheduleWorker.perform(mapper_timer(job, 0))
+    assert delay in 360..420
+    assert_receive {:push_config, :first, %{not_modified: false}}, 2_000
+    assert_receive {:send_command, :first, scheduled, _}, 2_000
+    assert Jason.decode!(scheduled.payload_json)["seeds"] == [manual]
+    assert Jason.decode!(scheduled.payload_json)["trigger_source"] == "schedule"
+    refute_received {:send_command, :second, _, _}
+    refute_received {:send_command, :first, _, _}
+    assert is_nil(Ash.get!(MapperJob, job.id, actor: actor).last_run_status)
+  end
+
+  @tag :mapper_seeds
+  test "a scheduled run waits for the collector's current dispatch and skips the slot that passed",
+       %{
+         agent_id: collector,
+         actor: actor
+       } do
+    partition = "example-#{Ash.UUID.generate()}"
+
+    Ash.create!(
+      Agent,
+      %{
+        uid: collector,
+        name: "Example collector",
+        host: "192.0.2.201",
+        port: 50_051,
+        metadata: %{"partition_id" => partition}
+      },
+      action: :register_connected,
+      actor: actor
+    )
+
+    job =
+      Ash.create!(
+        MapperJob,
+        %{
+          name: "Example queue #{partition}",
+          interval: "7m",
+          partition: partition,
+          discovery_mode: :api,
+          options: %{"seed_query" => ~s(in:devices hostname:"unused-#{partition}.example.com")}
+        },
+        action: :create,
+        actor: actor
+      )
+
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.86"},
+      action: :create,
+      actor: actor
+    )
+
+    metadata = %{partition_id: partition, capabilities: ["mapper"]}
+    TestSupport.drain_dependency_dispatcher_tasks()
+    start_control_session(collector, self(), metadata)
+    test_pid = self()
+    lock = {MapperRun, partition, collector}
+
+    holder =
+      spawn_link(fn ->
+        :global.trans({lock, self()}, fn ->
+          send(test_pid, :held)
+
+          receive do
+            :release -> send(test_pid, :released)
+          end
+        end)
+      end)
+
+    assert_receive :held, 2_000
+    run = Task.async(fn -> MapperScheduleWorker.perform(mapper_timer(job, 419_900)) end)
+    refute_receive {:push_config, _}, 300
+    send(holder, :release)
+    assert {:snooze, delay} = Task.await(run, 30_000)
+    assert delay in 360..420
+
+    {:messages, messages} = Process.info(self(), :messages)
+
+    assert [:released, {:push_config, response}, {:send_command, command, _}] =
+             Enum.filter(messages, fn
+               :released -> true
+               {:push_config, _} -> true
+               {:send_command, _, _} -> true
+               _ -> false
+             end)
+
+    assert Jason.decode!(command.payload_json)["config_hash"] ==
+             Jason.decode!(response.config_json)["mapper"]["config_hash"]
+  end
+
+  @tag :mapper_seeds
+  test "a run records deliveries and credential use only once its configuration was sent", %{
+    agent_id: collector,
+    actor: actor
+  } do
+    partition = "example-#{Ash.UUID.generate()}"
+
+    Ash.create!(
+      Agent,
+      %{
+        uid: collector,
+        name: "Example collector",
+        host: "192.0.2.202",
+        port: 50_051,
+        metadata: %{"partition_id" => partition}
+      },
+      action: :register_connected,
+      actor: actor
+    )
+
+    [job_secret, device_secret, unifi_secret, broken_secret] =
+      for {name, provider} <- [
+            {"job", "snmp"},
+            {"device", "snmp"},
+            {"controller", "unifi"},
+            {"broken", "mikrotik"}
+          ] do
+        Ash.create!(
+          NetworkCredentialSecret,
+          %{
+            name: "Example #{name} #{partition}",
+            provider: provider,
+            credential_kind: :opaque,
+            secret_payload: "example-#{name}"
+          },
+          action: :create,
+          actor: actor
+        )
+      end
+
+    Repo.query!(
+      "UPDATE platform.network_credential_secrets SET encrypted_secret_payload = 'AAAA' WHERE id = $1",
+      [Ecto.UUID.dump!(broken_secret.id)]
+    )
+
+    device =
+      Ash.create!(
+        Device,
+        %{uid: "sr:" <> Ash.UUID.generate(), partition: partition, ip: "192.0.2.88"},
+        action: :create,
+        actor: actor
+      )
+
+    Ash.create!(
+      DeviceSNMPCredential,
+      %{device_id: device.uid, version: :v2c, credential_secret_id: device_secret.id},
+      action: :create,
+      actor: actor
+    )
+
+    outcomes = fn secret ->
+      secret.id
+      |> CredentialSecretResolutionAudit.list_for_secret!(actor: actor)
+      |> Enum.map(& &1.outcome)
+    end
+
+    uses = fn -> Enum.map([job_secret, device_secret, unifi_secret], outcomes) end
+
+    job =
+      Ash.create!(
+        MapperJob,
+        %{
+          name: "Example edit #{partition}",
+          partition: partition,
+          discovery_mode: :snmp_api,
+          snmp_credential_secret_id: job_secret.id,
+          options: %{"seed_query" => ~s(in:devices hostname:"unused-#{partition}.example.com")}
+        },
+        action: :create,
+        actor: actor
+      )
+
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.87"},
+      action: :create,
+      actor: actor
+    )
+
+    for {resource, secret} <- [
+          {MapperUnifiController, %{credential_secret_id: unifi_secret.id}},
+          {MapperMikrotikController,
+           %{username: "example", credential_secret_id: broken_secret.id}}
+        ] do
+      controller = %{mapper_job_id: job.id, name: "Example", base_url: "https://192.0.2.203"}
+      Ash.create!(resource, Map.merge(controller, secret), action: :create, actor: actor)
+    end
+
+    instance =
+      Ash.create!(
+        ConfigInstance,
+        %{
+          config_type: :bumblebee,
+          partition: partition,
+          agent_id: collector,
+          compiled_config: %{"enabled" => false},
+          source_ids: []
+        },
+        action: :create,
+        actor: actor
+      )
+
+    deliveries = fn -> Ash.get!(ConfigInstance, instance.id, actor: actor).delivery_count end
+
+    TestSupport.drain_dependency_dispatcher_tasks()
+    metadata = %{partition_id: partition, capabilities: ["mapper"]}
+    {session, _} = start_control_session(collector, self(), metadata)
+    uuid = Ecto.UUID.dump!(job.id)
+
+    # The selection and then the compiler each read the seeds and both
+    # controller tables, so the third read is the selection's last and the sixth
+    # is the compiler's.
+    edits = [
+      {3, "UPDATE platform.mapper_jobs SET concurrency = 4 WHERE id = $1"},
+      {6,
+       "UPDATE platform.mapper_unifi_controllers SET insecure_skip_verify = true WHERE mapper_job_id = $1"},
+      {6,
+       "UPDATE platform.mapper_mikrotik_controllers SET updated_at = updated_at + interval '1 second' WHERE mapper_job_id = $1"},
+      {6, "UPDATE platform.mapper_jobs SET concurrency = 3 WHERE id = $1"},
+      {6, "UPDATE platform.mapper_job_seeds SET seed = '192.0.2.88' WHERE mapper_job_id = $1"},
+      {6, "UPDATE platform.mapper_jobs SET enabled = false WHERE id = $1"}
+    ]
+
+    for {last_read, edit} <- edits do
+      current = Ash.get!(MapperJob, job.id, actor: actor)
+      reads = edit_after_read(last_read, edit, uuid)
+      assert {:error, {:seed_selection, message}} = MapperRun.dispatch(current, actor: actor)
+      assert :atomics.get(reads, 1) >= last_read
+      assert message =~ "job changed"
+      assert ConfigCache.get(:mapper, partition, collector) == :miss
+      assert deliveries.() == 0
+      assert uses.() == [[], [], []]
+      refute_received {:push_config, _}
+      refute_received {:send_command, _, _}
+    end
+
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 5)
+
+    Repo.query!("UPDATE platform.mapper_jobs SET enabled = true WHERE id = $1", [uuid])
+    current = Ash.get!(MapperJob, job.id, actor: actor)
+    ConfigCache.put(:mapper, partition, collector, %{config: %{}, hash: "outdated"})
+    assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
+    assert_received {:push_config, response}
+    assert deliveries.() == 0
+    assert uses.() == [[], [], []]
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 6)
+
+    assert [%{"concurrency" => 3}] =
+             Jason.decode!(response.config_json)["mapper"]["scheduled_jobs"]
+
+    assert_received {:send_command, command, _}
+    payload = Jason.decode!(command.payload_json)
+    assert payload["seeds"] == ["192.0.2.88"]
+
+    assert {:ok, polled} = ConfigServer.get_config(:mapper, partition, collector, actor: actor)
+    assert polled.config["config_hash"] == payload["config_hash"]
+    assert uses.() == List.duplicate([:success], 3)
+
+    stop_control_session(partition, collector, session)
+    version = response.config_version
+
+    reporting = Map.put(metadata, :reports_config_delivery, true)
+
+    # The broken controller's failed row is always written on its own.
+    for {delivery, total} <- [held: 0, sent: 1] do
+      {reporter, _} = start_control_session(collector, self(), reporting, delivery: delivery)
+      inserts = count_audit_inserts()
+      assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
+      assert :counters.get(inserts, 1) == 1 + total
+      assert_received {:push_config, %{config_version: ^version}}
+      assert deliveries.() == total
+      assert uses.() == List.duplicate(List.duplicate(:success, 1 + total), 3)
+      stop_control_session(partition, collector, reporter)
+    end
+
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 9)
+
+    {reporter, _} = start_control_session(collector, self(), reporting, delivery: :sent)
+    edit_after_read(6, "UPDATE platform.mapper_jobs SET concurrency = 5 WHERE id = $1", uuid)
+
+    assert {:error, %Invalid{errors: errors}} =
+             Ash.update(current, %{}, action: :run_now, actor: actor)
+
+    assert Enum.any?(errors, &(&1.message =~ "job changed"))
+    assert deliveries.() == 1
+    assert uses.() == List.duplicate([:success, :success], 3)
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 10)
+    stop_control_session(partition, collector, reporter)
+
+    failed_commands = fn ->
+      AgentCommand
+      |> Ash.Query.filter(agent_id == ^collector and status == :failed)
+      |> Ash.count!(actor: actor)
+    end
+
+    assert failed_commands.() == 0
+    current = Ash.get!(MapperJob, job.id, actor: actor)
+
+    start_control_session(collector, self(), reporting,
+      delivery: :sent,
+      disconnect_after_push?: true
+    )
+
+    assert {:error, _} = Ash.update(current, %{}, action: :run_now, actor: actor)
+    assert failed_commands.() == 1
+    assert deliveries.() == 2
+    assert uses.() == List.duplicate(List.duplicate(:success, 3), 3)
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 11)
+  end
+
+  defp mapper_timer(job, age_ms) do
+    created = DateTime.add(DateTime.utc_now(), -age_ms, :millisecond)
+
+    %Oban.Job{
+      args: %{"job_id" => job.id, "interval" => job.interval},
+      inserted_at: created,
+      scheduled_at: created
+    }
+  end
+
+  defp count_audit_inserts do
+    inserts = :counters.new(1, [])
+    handler = "audit-inserts-#{System.unique_integer([:positive])}"
+    test_pid = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:service_radar, :repo, :query],
+        fn _event, _measurements, %{query: query}, _config ->
+          if test_pid in [self() | Process.get(:"$callers", [])] and
+               query =~ ~r/^INSERT INTO .*"credential_secret_resolution_audits"/ do
+            :counters.add(inserts, 1, 1)
+          end
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    inserts
+  end
+
+  defp edit_after_read(last_read, statement, uuid) do
+    reads = :atomics.new(1, [])
+    handler = "mapper-edit-#{System.unique_integer([:positive])}"
+    test_pid = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:service_radar, :repo, :query],
+        fn _event, _measurements, %{query: query}, _config ->
+          if test_pid in [self() | Process.get(:"$callers", [])] and
+               query =~ ~r/"mapper_(job_seeds|unifi_controllers|mikrotik_controllers)"/ and
+               :atomics.add_get(reads, 1, 1) == last_read do
+            Repo.query!(statement, [uuid])
+          end
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    reads
+  end
+
+  @tag :mapper_seeds
+  test "Run now and the scheduled worker name a missing capability of an online collector", %{
+    agent_id: collector,
+    actor: actor
+  } do
+    partition = "example-#{Ash.UUID.generate()}"
+
+    Ash.create!(
+      Agent,
+      %{
+        uid: collector,
+        name: "Example collector",
+        host: "192.0.2.204",
+        port: 50_051,
+        metadata: %{"partition_id" => partition}
+      },
+      action: :register_connected,
+      actor: actor
+    )
+
+    job =
+      Ash.create!(
+        MapperJob,
+        %{
+          name: "Example capability #{partition}",
+          partition: partition,
+          agent_id: collector,
+          interval: "7m",
+          discovery_mode: :api,
+          options: %{"seed_query" => ~s(in:devices hostname:"unused-#{partition}.example.com")}
+        },
+        action: :create,
+        actor: actor
+      )
+
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.89"},
+      action: :create,
+      actor: actor
+    )
+
+    TestSupport.drain_dependency_dispatcher_tasks()
+    start_control_session(collector, self(), %{partition_id: partition, capabilities: ["mtr"]})
+
+    assert {:error, %Invalid{errors: errors}} =
+             Ash.update(job, %{}, action: :run_now, actor: actor)
+
+    assert Enum.any?(errors, &(&1.message =~ "does not support discovery"))
+
+    assert {:snooze, delay} = MapperScheduleWorker.perform(mapper_timer(job, 0))
+    assert delay in 360..420
+    failed = Ash.get!(MapperJob, job.id, actor: actor)
+    assert failed.last_run_error =~ "does not support discovery"
+    refute_received {:send_command, _, _}
+  end
+
+  @tag :mapper_seeds
+  test "a mapper command is refused when its collector session was replaced", %{
+    agent_id: collector,
+    actor: actor
+  } do
+    partition = "example-#{Ash.UUID.generate()}"
+    metadata = %{partition_id: partition, capabilities: ["mapper"]}
+    {current, _} = start_control_session(collector, self(), metadata)
+
+    job = %{
+      id: Ash.UUID.generate(),
+      name: "Example discovery",
+      partition: partition,
+      agent_id: collector
+    }
+
+    run = fn session ->
+      AgentCommandBus.run_mapper_job(job,
+        seeds: ["192.0.2.45"],
+        required_control_session_pid: session
+      )
+    end
+
+    replaced = spawn(fn -> :ok end)
+    assert {:error, :control_session_changed} = run.(replaced)
+    refute_received {:send_command, _, _}
+
+    commands =
+      AgentCommand |> Ash.Query.filter(agent_id == ^collector) |> Ash.read!(actor: actor)
+
+    assert Enum.map(commands, & &1.status) == [:failed]
+
+    assert {:ok, _} = run.(current)
+    assert_received {:send_command, %{command_type: "mapper.run_job"}, _}
+  end
+
+  @tag :mapper_seeds
+  test "a mapper command names a registry lost after its collector was selected", %{
+    agent_id: collector,
+    actor: actor
+  } do
+    partition = "example-#{Ash.UUID.generate()}"
+
+    job = %{
+      id: Ash.UUID.generate(),
+      name: "Example discovery",
+      partition: partition,
+      agent_id: collector
+    }
+
+    assert {:error, {:agent_offline, ^collector}} =
+             AgentCommandBus.run_mapper_job(job, seeds: ["192.0.2.46"])
+
+    start_control_session(collector, self(), %{
+      partition_id: partition,
+      capabilities: ["mapper"]
+    })
+
+    assert {:ok, ^collector, selected, _metadata} =
+             AgentCommandBus.lookup_online_agent(partition, collector, "mapper")
+
+    TestSupport.without_process_registry(fn ->
+      for opts <- [[], [required_control_session_pid: selected]] do
+        assert {:error, :registry_unavailable} =
+                 AgentCommandBus.run_mapper_job(job, [seeds: ["192.0.2.46"]] ++ opts)
+      end
+    end)
+
+    refute_received {:send_command, _, _}
+
+    commands =
+      AgentCommand |> Ash.Query.filter(agent_id == ^collector) |> Ash.read!(actor: actor)
+
+    assert commands |> Enum.map(&{&1.status, &1.failure_reason}) |> Enum.sort() == [
+             {:failed, "registry_unavailable"},
+             {:failed, "registry_unavailable"},
+             {:offline, "agent_offline"}
+           ]
   end
 
   describe "online command agents" do
@@ -871,7 +1481,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       assert command.result_payload == %{"completed_targets" => 4, "failed_targets" => 0}
 
       assert {:ok, %{rows: [["object", "object", "4"]]}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT
                    jsonb_typeof(progress_payload),
@@ -1001,7 +1611,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       command_id_text = uuid_text(command.id)
 
       assert {:ok, %{rows: [["object", "object"]]}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT jsonb_typeof(payload), jsonb_typeof(context)
                  FROM platform.agent_commands
@@ -1011,7 +1621,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
                )
 
       assert {:ok, %{rows: rows}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT target, status
                  FROM platform.mtr_bulk_job_targets
@@ -1050,7 +1660,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       command = wait_for_status(command_id, :sent, actor)
 
       assert {:ok, %{rows: rows}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT target, protocol, status
                  FROM platform.mtr_bulk_job_targets
@@ -1166,7 +1776,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       _command = wait_for_status(command.id, :running, actor)
 
       assert {:ok, %{rows: [["object"]]}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT jsonb_typeof(progress_payload)
                  FROM platform.agent_commands
@@ -1438,7 +2048,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       refute_received {:send_command, _command, _context}
 
       assert %{rows: [[0]]} =
-               ServiceRadar.Repo.query!(
+               Repo.query!(
                  "SELECT count(*) FROM platform.agent_commands WHERE agent_id = $1",
                  [agent_id]
                )
@@ -1697,7 +2307,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       hub_uid = "#{agent_id}-hub-epoch"
 
       {:ok, _hub_agent} =
-        ServiceRadar.Infrastructure.Agent
+        Agent
         |> Ash.Changeset.for_create(:register, %{uid: hub_uid}, actor: actor)
         |> Ash.create()
 
@@ -1919,7 +2529,14 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
           agent_id: agent_id,
           partition_id: metadata.partition_id
         ] ++
-          Keyword.take(opts, [:ack_before_reply?, :auto_result?, :marker, :reply_delay_ms])
+          Keyword.take(opts, [
+            :ack_before_reply?,
+            :auto_result?,
+            :delivery,
+            :disconnect_after_push?,
+            :marker,
+            :reply_delay_ms
+          ])
       )
 
     on_exit(fn ->
@@ -1962,6 +2579,15 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       Process.sleep(25)
       wait_for_control_session(partition_id, agent_id, pid, attempts - 1)
     end
+  end
+
+  defp stop_control_session(partition_id, agent_id, pid) do
+    :ok = GenServer.stop(pid)
+
+    assert Enum.any?(1..40, fn _ ->
+             Process.sleep(25)
+             AgentCommandBus.lookup_control_session_entries(partition_id, agent_id) == []
+           end)
   end
 
   defp create_mtr_command(actor, agent_id, target, opts) do
@@ -2030,7 +2656,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
   # The capability list the agent advertised, as Core persists it on the agent.
   defp advertise_capabilities!(agent_id, capabilities) do
-    ServiceRadar.Repo.query!(
+    Repo.query!(
       """
       INSERT INTO platform.ocsf_agents (uid, capabilities) VALUES ($1, $2)
       ON CONFLICT (uid) DO UPDATE SET capabilities = EXCLUDED.capabilities
@@ -2079,7 +2705,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
   defp wait_for_rows(sql, params, expected_rows) do
     Enum.reduce_while(1..40, nil, fn _, _previous ->
-      assert {:ok, %{rows: rows}} = ServiceRadar.Repo.query(sql, params)
+      assert {:ok, %{rows: rows}} = Repo.query(sql, params)
 
       if rows == expected_rows do
         {:halt, rows}

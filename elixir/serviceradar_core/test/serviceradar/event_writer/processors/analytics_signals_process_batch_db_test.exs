@@ -1956,7 +1956,18 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
   test "episode path folds stale producer replays into one transition row and stale-closes" do
     unique = System.unique_integer([:positive])
     series_key = "test-series-episode-fold-#{unique}"
-    messages = Enum.map(1..5, &anomaly_message(series_key, "episode-fold-#{unique}-#{&1}"))
+
+    messages =
+      Enum.map(
+        1..5,
+        &anomaly_message(
+          series_key,
+          "episode-fold-#{unique}-#{&1}",
+          1_812_456_000_000_000_000,
+          4,
+          1_812_456_000_000 + &1 * 1_000
+        )
+      )
 
     on_exit(fn -> delete_episode_fixture!(series_key) end)
     delete_episode_fixture!(series_key)
@@ -2013,8 +2024,20 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
     series_key = "test-series-rate-guard-#{unique}"
 
     messages = [
-      anomaly_message(series_key, "rate-guard-#{unique}-1", 1_812_456_000_000_000_000, 3),
-      anomaly_message(series_key, "rate-guard-#{unique}-2", 1_812_456_000_000_000_000, 4)
+      anomaly_message(
+        series_key,
+        "rate-guard-#{unique}-1",
+        1_812_456_000_000_000_000,
+        3,
+        1_812_456_000_000
+      ),
+      anomaly_message(
+        series_key,
+        "rate-guard-#{unique}-2",
+        1_812_456_000_000_000_000,
+        4,
+        1_812_456_001_000
+      )
     ]
 
     on_exit(fn -> delete_episode_fixture!(series_key) end)
@@ -2243,14 +2266,15 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest
          series_key,
          event_id,
          episode_started_at_unix_nano \\ 1_812_456_000_000_000_000,
-         severity_id \\ 4
+         severity_id \\ 4,
+         time_ms \\ 1_812_456_000_000
        ) do
     payload = %{
       "event_id" => event_id,
       "signal_type" => "prediction",
       "event_type" => "anomaly",
       "class_uid" => 2004,
-      "time" => 1_812_456_000_000,
+      "time" => time_ms,
       "severity_id" => severity_id,
       "device_uid" => "sr:episode-fold-device",
       "verdict_source" => "edge-drift",

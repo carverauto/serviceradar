@@ -305,7 +305,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
     <div
       id={"chart-#{@id}-#{@data.idx}"}
       class={[
-        "rounded-lg border border-sr-line bg-sr-surface relative group",
+        "min-w-0 rounded-lg border border-sr-line bg-sr-surface relative group",
         @compact && "p-3",
         not @compact && "p-4"
       ]}
@@ -350,7 +350,10 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
           not @compact && "text-xs"
         ]}>
           <span style={"color: #{@data.stroke}"}>
-            {Metrics.format_value(@data.paths.latest, @data.unit)}
+            <span :if={@data.annotations != []}>Last point </span>{Metrics.format_value(
+              @data.paths.latest,
+              @data.unit
+            )}
           </span>
         </div>
       </div>
@@ -462,6 +465,23 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
             stroke-linejoin="round"
             data-series-shape={@encoding.shape}
           />
+          <line
+            :for={marker <- @data.annotations}
+            tabindex="0"
+            role="img"
+            aria-label={marker.title}
+            data-marker-label={marker.label}
+            data-marker-position={Map.get(marker, :window_position, :in_window)}
+            data-marker-time={Map.get(marker, :time_iso)}
+            x1={marker.x}
+            x2={marker.x}
+            y1={@chart_top_pad}
+            y2={@chart_height - @chart_bottom_pad}
+            stroke="transparent"
+            stroke-width="16"
+            vector-effect="non-scaling-stroke"
+            class="cursor-help"
+          />
         </svg>
 
         <div
@@ -476,6 +496,51 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
         </div>
       </div>
 
+      <div :if={length(@data.annotations) == 1} class="mt-2 flex items-center gap-2 text-xs">
+        <% marker = hd(@data.annotations) %>
+        <span
+          aria-hidden="true"
+          class="h-4 border-l-2 border-dashed"
+          style={"border-color: #{marker.color}"}
+        ></span>
+        <span class="min-w-0 truncate" title={marker.label}>{marker.label}</span>
+        <.user_time
+          id={"timeseries-#{@id}-#{series_dom_id(@data)}-marker-0"}
+          value={marker.time_iso}
+          timezone={@timezone}
+          style={:compact}
+          class="min-w-0 truncate text-sr-muted"
+        />
+      </div>
+      <details :if={length(@data.annotations) > 1} class="mt-2 text-xs">
+        <summary class="cursor-pointer font-medium text-sr-muted hover:text-sr-text">
+          {length(@data.annotations)} markers
+        </summary>
+        <ol
+          class="mt-1 max-h-32 overflow-y-auto divide-y divide-sr-line"
+          tabindex="0"
+          aria-label="Chart markers, newest first"
+        >
+          <li
+            :for={{marker, index} <- Enum.with_index(Enum.reverse(@data.annotations))}
+            class="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5"
+          >
+            <span
+              class="min-w-0 flex-1 border-l-2 border-dashed pl-2 break-words"
+              style={"border-color: #{marker.color}"}
+            >
+              {marker.label}
+            </span>
+            <.user_time
+              id={"timeseries-#{@id}-#{series_dom_id(@data)}-marker-#{index}"}
+              value={marker.time_iso}
+              timezone={@timezone}
+              style={:compact}
+              class="text-sr-muted"
+            />
+          </li>
+        </ol>
+      </details>
       <div
         :if={@annotation_window_notice}
         data-testid="timeseries-marker-window-note"

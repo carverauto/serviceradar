@@ -6,6 +6,7 @@ defmodule ServiceRadar.Storage.StorageEntitlementsUnitTest do
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Camera.RecordingHolds
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Storage.StorageEntitlement
   alias ServiceRadar.Storage.StorageEntitlements
   alias ServiceRadar.Storage.StorageUsageReports
@@ -450,6 +451,34 @@ defmodule ServiceRadar.Storage.StorageEntitlementsUnitTest do
     entry_id = "00000000-0000-7000-8000-000000000805"
     hold_id = "00000000-0000-7000-8000-000000000806"
 
+    day = %{
+      archive:
+        RecordingUsage.new(
+          archive: [
+            %{
+              archive_binding_id: binding_id,
+              camera_source_id: cam_id,
+              stream_profile_id: prof_id,
+              stored_bytes: 5500,
+              stored_objects: 3,
+              stored_copies: 1,
+              pinned_bytes: 5500,
+              held_bytes: 5500,
+              held_copies: 1
+            }
+          ]
+        ).archive,
+      moved: %{
+        RecordingUsage.empty_day(~D[2026-11-16])
+        | uploaded_bytes: 6000,
+          uploaded_objects: 6,
+          removed_bytes: 500,
+          removed_objects: 3,
+          removed_for_space_bytes: 200
+      },
+      reads: [%{segment_count: 4, details: %{"archive_read_bytes" => 900}}]
+    }
+
     usage_loaders = %{
       settings_loader: fn ->
         {:ok,
@@ -462,10 +491,7 @@ defmodule ServiceRadar.Storage.StorageEntitlementsUnitTest do
              object_capacity_policy: :reap_oldest
          }}
       end,
-      bindings_loader: fn ->
-        {:ok,
-         [%{id: binding_id, endpoint: "https://objects.example.com", bucket: "example-bucket"}]}
-      end,
+      day_loader: fn ~D[2026-11-16] -> day end,
       receipts_loader: fn ->
         {:ok,
          [
@@ -570,7 +596,17 @@ defmodule ServiceRadar.Storage.StorageEntitlementsUnitTest do
              report["days"]
 
     assert rec["retained_bytes_end"] == 5500
-    assert rec["added_bytes"] == 5500
+    assert rec["retained_bytes_max"] == 6000
+    assert rec["added_bytes"] == 6000
+
+    assert rec["deleted_bytes"] == %{
+             "object_retention" => 300,
+             "object_capacity" => 200,
+             "operator" => 0
+           }
+
+    assert rec["requests"] == %{"put" => 6, "get" => 4, "head" => 10, "delete" => 3}
+    assert rec["archive_read_bytes"] == 900
     assert rec["held_bytes"] == 5500
     assert rec["object_count"] == 3
     assert [%{"policy_ref" => policy_ref}] = rec["rates"]

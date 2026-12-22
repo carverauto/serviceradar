@@ -13,7 +13,7 @@ import (
 //export run_check
 func run_check() {
 	raw, rawErr := loadRawConfigBytes()
-	if handleProtectSourceResolution(raw) {
+	if handleProtectSourceResolution(raw) || handleProtectSnapshot(raw) {
 		return
 	}
 
@@ -84,6 +84,11 @@ func run_check() {
 		details.Cameras = bootstrap.Cameras
 		details.Streams = buildProtectStreams(cfg, bootstrap.Cameras)
 		details.CameraDescriptors = buildProtectCameraDescriptors(cfg, bootstrap.Cameras, networkClients)
+		// The host marks cameras absent from a complete list as missing, so the
+		// list is complete only when the snapshot was read without error and
+		// every camera it returned produced a descriptor.
+		details.InventoryComplete = snapshotErr == "" &&
+			len(details.CameraDescriptors) == len(bootstrap.Cameras)
 		if len(networkClients) > 0 {
 			details.Metadata["network_client_matches"] = len(networkClients)
 		}

@@ -38,6 +38,13 @@ func isAttestation(name string) bool {
 	return hasAnySuffix(name, ".provenance.json")
 }
 
+// isReferenceData reports whether the file is data a running install reads rather than
+// something an operator installs: the docs search bundle. It is listed in SHA256SUMS and
+// has no sidecar of its own.
+func isReferenceData(name string) bool {
+	return strings.HasPrefix(name, "docs-bundle-") && strings.HasSuffix(name, ".tar")
+}
+
 // releaseChecksums is the checksum material for one release, computed from the
 // files this process is about to upload.
 type releaseChecksums struct {
@@ -231,7 +238,7 @@ func requireChecksumCoverage(plan []uploadAsset) error {
 			continue
 		}
 		installable := isInstallable(name)
-		if !installable && !isAttestation(name) {
+		if !installable && !isAttestation(name) && !isReferenceData(name) {
 			return fmt.Errorf("%w: asset %q has no checksum rule; classify its file type before publishing it", errChecksumCoverage, name)
 		}
 		digest, err := fileSHA256(asset.sourcePath)

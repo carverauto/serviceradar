@@ -21,6 +21,8 @@ defmodule ServiceRadarWebNG.Notifications.FirehoseReplayConsumer do
   # so its server-side window must exceed this callback wait.
   @request_expires_ns 60_000_000_000
   @idle_heartbeat_ns 30_000_000_000
+  @no_responders_pause_ms 1_000
+  @max_unanswered_pulls 60
 
   defguardp is_connection_ref(ref) when is_atom(ref) or is_pid(ref)
 
@@ -40,7 +42,8 @@ defmodule ServiceRadarWebNG.Notifications.FirehoseReplayConsumer do
              is_binary(stream_name) do
     state = %{
       channel_pid: channel_pid,
-      reply_timeout_ms: @reply_timeout_ms
+      reply_timeout_ms: @reply_timeout_ms,
+      no_responders_pause_ms: @no_responders_pause_ms
     }
 
     consumer_opts = [
@@ -59,6 +62,8 @@ defmodule ServiceRadarWebNG.Notifications.FirehoseReplayConsumer do
 
   @impl true
   def handle_message(%{body: body} = message, state) when is_binary(body) and is_map(state) do
+    state = Map.delete(state, :unanswered_pulls)
+
     case Jason.decode(body) do
       {:ok, envelope} when is_map(envelope) ->
         await_channel(message, envelope, state)
@@ -77,6 +82,21 @@ defmodule ServiceRadarWebNG.Notifications.FirehoseReplayConsumer do
     Logger.error("discarding malformed notification firehose record")
     {:term, state}
   end
+
+  # The broker answers a pull with 503 at once when the durable is gone or has no
+  # leader, and Gnat pulls again right after this callback. The pause keeps that from
+  # being a busy loop. A leader comes back within seconds; a durable that is gone does
+  # not, so stop with the linked channel and let the client join again.
+  @impl true
+  def handle_status(%{status: "503"}, state) do
+    unanswered = Map.get(state, :unanswered_pulls, 0) + 1
+    if unanswered > @max_unanswered_pulls, do: exit({:shutdown, :consumer_unavailable})
+
+    Process.sleep(state.no_responders_pause_ms)
+    {:ok, Map.put(state, :unanswered_pulls, unanswered)}
+  end
+
+  def handle_status(_message, state), do: {:ok, Map.delete(state, :unanswered_pulls)}
 
   defp await_channel(message, envelope, state) do
     reply_ref = make_ref()

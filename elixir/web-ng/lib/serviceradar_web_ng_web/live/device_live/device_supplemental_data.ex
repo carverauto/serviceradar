@@ -111,10 +111,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
 
     interface_settings = extract_interface_settings(batch_results, load_interfaces_data?)
     favorited_interfaces = interface_settings.favorited
-    metrics_enabled_interfaces = interface_settings.metrics_enabled
 
     network_interfaces =
       InterfaceData.apply_interface_settings(network_interfaces, interface_settings.by_uid)
+
+    metrics_enabled_interfaces = InterfaceData.metrics_enabled_uids(network_interfaces)
 
     interface_availability =
       determine_interface_availability(
@@ -405,11 +406,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
   defp extract_log_results(_batch_results, false), do: {[], %{}, nil}
 
   defp extract_interface_settings(batch_results, true) do
-    Map.get(batch_results, :iface_settings, %{
-      favorited: MapSet.new(),
-      metrics_enabled: MapSet.new(),
-      by_uid: %{}
-    })
+    Map.get(batch_results, :iface_settings, InterfaceData.unread_interface_settings())
   end
 
   defp extract_interface_settings(_batch_results, false) do

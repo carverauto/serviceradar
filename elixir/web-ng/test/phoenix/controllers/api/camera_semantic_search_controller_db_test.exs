@@ -440,7 +440,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSemanticSearchControllerDBTest do
       |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: actor)
       |> Ash.update!()
 
-    Cache.put(user.id, MapSet.new(permissions))
+    Cache.put(user.id, %ServiceRadar.Identity.RBAC.AuthorizationContext{permissions: MapSet.new(permissions)})
     on_exit(fn -> Cache.invalidate(user.id) end)
     {user, profile}
   end

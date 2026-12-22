@@ -1716,7 +1716,9 @@ class WorkflowIntegrationLifecycleContractTest(unittest.TestCase):
                     self.assertEqual("run //rust/integration-db:release_generation", calls[-1])
                 self.assertIn(marker, shell)
 
-    def assert_database_action_harness(self, action: str, compile_line: str, provision: str, suite: str) -> None:
+    def assert_database_action_harness(
+        self, action: str, compile_lines: tuple[str, ...], provision: str, suite: str
+    ) -> None:
         """Run the lifecycle with stubbed Bazel: compile, then observer, clone and suite."""
         shell = database_lifecycle_shell(action)
         lifecycle = shell[shell.index("\nRUN_ID=") + 1:]
@@ -1725,16 +1727,22 @@ class WorkflowIntegrationLifecycleContractTest(unittest.TestCase):
             result = run_lifecycle(lifecycle, tmp)
             self.assertEqual(0, result.returncode, result.stderr)
             calls = Path(tmp, "lifecycle.log").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(1, sum(call.startswith("build ") for call in calls))
-            self.assertLess(calls.index("run //rust/integration-db:prepare_generation"), calls.index(compile_line))
-            self.assertLess(calls.index(compile_line), calls.index(observer))
+            self.assertEqual(
+                list(compile_lines),
+                [call for call in calls if call.startswith("build ")],
+            )
+            self.assertLess(
+                calls.index("run //rust/integration-db:prepare_generation"),
+                calls.index(compile_lines[0]),
+            )
+            self.assertLess(calls.index(compile_lines[-1]), calls.index(observer))
             self.assertLess(calls.index(observer), calls.index(provision))
             self.assertLess(calls.index(provision), calls.index(suite))
         with tempfile.TemporaryDirectory() as tmp:
             result = run_lifecycle(lifecycle, tmp, BUILD_FAILURE="5")
             self.assertEqual(5, result.returncode, result.stderr)
             calls = Path(tmp, "lifecycle.log").read_text(encoding="utf-8").splitlines()
-            self.assertIn(compile_line, calls)
+            self.assertIn(compile_lines[0], calls)
             self.assertNotIn(provision, calls)
             self.assertNotIn(observer, calls)
             self.assertEqual(
@@ -1772,7 +1780,10 @@ class WorkflowIntegrationLifecycleContractTest(unittest.TestCase):
             action,
         )
         self.assert_database_action_harness(
-            action, "build //...", "run //rust/integration-db:provision_generation", "test //..."
+            action,
+            ("build //...", "build //rust/integration-db:observe_connections"),
+            "run //rust/integration-db:provision_generation",
+            "test //...",
         )
 
     def test_bazel_ci_web_ng_db_action_runs_every_web_ng_owner_concurrently(self):
@@ -1781,7 +1792,7 @@ class WorkflowIntegrationLifecycleContractTest(unittest.TestCase):
         targets = " ".join(self.web_ng_db_targets)
         self.assert_database_action_harness(
             action,
-            f"build {targets}",
+            (f"build {targets} //rust/integration-db:observe_connections",),
             "run //rust/integration-db:provision_generation_web_ng",
             f"test {targets}",
         )
@@ -1846,10 +1857,12 @@ timeout() {
   "$@"
 }
 bazel() {
-  if [[ " $* " == *" //rust/integration-db:observe_connections "* ]]; then record_observer "$@"; return 0; fi
+  if [[ "$1" == run && " $* " == *" //rust/integration-db:observe_connections "* ]]; then record_observer "$@"; return 0; fi
+  local arg targets=()
+  for arg in "$@"; do [[ "$arg" == //* ]] && targets+=("$arg"); done
   target="${@: -1}"
   case "$1" in
-    build) echo "$1 $target" ;;
+    build) echo "$1 ${targets[*]}" ;;
     test)
       case "$target" in
         //elixir/web-ng:topology_bitmap_scale_*)
@@ -1889,7 +1902,15 @@ wait_for_observer_ready() { return 0; }
                 target = f"//elixir/web-ng:topology_bitmap_scale_{selected}_acceptance"
                 # Scale runs first; each existing case is then bounded by the
                 # observer deadline (950 + 3300) less the 165s reserve.
-                expected = [f"build {target}", f"test {target}", "limit=3080s"] if enabled else []
+                scale_build = (
+                    "build //elixir/web-ng:networks_live_db_test //elixir/web-ng:plugin_config_cli_db_test "
+                    f"{target} //rust/integration-db:observe_connections"
+                )
+                expected = (
+                    [scale_build, f"test {target}", "limit=3080s"]
+                    if enabled
+                    else ["build //rust/integration-db:observe_connections"]
+                )
                 expected.append("test //elixir/web-ng:networks_live_db_test")
                 if enabled:
                     expected.append("limit=3080s")
@@ -1913,7 +1934,12 @@ wait_for_observer_ready() { return 0; }
                     SCALE_BAD_CLONE=bad_clone,
                 )
                 self.assertNotEqual(0, result.returncode)
-                self.assertNotIn("test //elixir/web-ng:topology_bitmap_scale_", result.stdout)
+                self.assertFalse(
+                    any(
+                        line.startswith("test //elixir/web-ng:topology_bitmap_scale_")
+                        for line in result.stdout.splitlines()
+                    )
+                )
 
         # Both independent deadlines include the command envelope, quiet period
         # and cleanup. An otherwise passing workload must not start too late.
@@ -1932,7 +1958,10 @@ wait_for_observer_ready() { return 0; }
                     SCALE_OBSERVER_START=str(observer_start),
                 )
                 self.assertEqual(admitted, result.returncode == 0, result.stderr)
-                self.assertEqual(admitted, "test //elixir/web-ng:topology_bitmap_scale_compact_acceptance" in result.stdout)
+                self.assertEqual(
+                    admitted,
+                    "test //elixir/web-ng:topology_bitmap_scale_compact_acceptance" in result.stdout.splitlines(),
+                )
                 if not admitted:
                     self.assertIn("Scale admission refused", result.stderr)
 
@@ -2012,10 +2041,14 @@ wait_for_observer_ready() { return 0; }
                 expected = list(preparation)
                 if reached != "migrate":
                     expected.append("run //rust/integration-db:prepare_generation")
-                    expected.append(
-                        "build //elixir/web-ng:networks_live_db_test //elixir/web-ng:plugin_config_cli_db_test "
-                        f"//elixir/web-ng:topology_bitmap_scale_{selected}_acceptance"
-                    )
+                    if scale:
+                        expected.append(
+                            "build //elixir/web-ng:networks_live_db_test //elixir/web-ng:plugin_config_cli_db_test "
+                            f"//elixir/web-ng:topology_bitmap_scale_{selected}_acceptance "
+                            "//rust/integration-db:observe_connections"
+                        )
+                    else:
+                        expected.append("build //rust/integration-db:observe_connections")
                 if reached == "observer":
                     expected.append("timeout --signal=TERM --kill-after=5s 3295s //rust/integration-db:observe_connections")
                     expected.append("run //rust/integration-db:observe_connections")
@@ -2307,6 +2340,12 @@ print(open(sys.argv[2]).read().strip())
             commands,
         )
         self.assertFalse(any("$FLAGS //..." in command for command in commands))
+        self.assert_database_action_harness(
+            action,
+            ("build //rust/integration-db:observe_connections",),
+            "run //rust/integration-db:provision_generation_large_ingestion",
+            "test //elixir/serviceradar_core:large_ingestion_release_gate",
+        )
 
     def test_world_worker_scale_runs_nightly_and_on_dispatch_only(self):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
@@ -2367,6 +2406,14 @@ print(open(sys.argv[2]).read().strip())
             result = run_lifecycle(lifecycle, tmp)
             self.assertEqual(0, result.returncode, result.stderr)
             calls = Path(tmp, "lifecycle.log").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                ["build //rust/dgraph-topology:world_worker_test //rust/integration-db:observe_connections"],
+                [call for call in calls if call.startswith("build ")],
+            )
+            self.assertLess(
+                calls.index("build //rust/dgraph-topology:world_worker_test //rust/integration-db:observe_connections"),
+                calls.index("run //rust/integration-db:observe_connections"),
+            )
             self.assertLess(
                 calls.index("run //rust/integration-db:provision_generation_serial_0"),
                 calls.index("test //rust/dgraph-topology:world_worker_test"),

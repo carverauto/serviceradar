@@ -57,6 +57,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
     tokens =
       ["in:#{entity}"]
+      |> maybe_add_context(state, entity, mode)
       |> maybe_add_time(time)
       |> maybe_add_downsample(entity, time, bucket, agg, value_field, series)
       |> maybe_add_filters(entity, filters)
@@ -68,7 +69,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   def update(%{} = state, %{} = params) do
     {next, _stripped} = update_meta(state, params)
-    next
+    if drops_resource_context?(state, next, params), do: state, else: next
   end
 
   @doc """
@@ -78,8 +79,24 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   def update_meta(%{} = state, %{} = params) do
     state
     |> Map.merge(stringify_map(params))
+    |> reset_resource_sort(state)
     |> normalize_state_meta()
   end
+
+  defp reset_resource_sort(%{"context" => "resource", "entity" => entity} = next, %{"entity" => previous})
+       when entity != previous do
+    case Catalog.resource_builder(Catalog.entity(entity).id) do
+      %{sorts: [default | _] = sorts} ->
+        if Map.get(next, "sort_field") in sorts,
+          do: next,
+          else: Map.merge(next, %{"sort_field" => default, "sort_dir" => "desc"})
+
+      nil ->
+        next
+    end
+  end
+
+  defp reset_resource_sort(next, _state), do: next
 
   @doc """
   Active query mode for builder composition: `:downsample` when `bucket` is set,
@@ -101,6 +118,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   Filter field options for the current builder state (mode-aware).
   Returns a list, or `nil` when the entity does not constrain fields.
   """
+  def filter_fields_for(%{"context" => "resource", "entity" => entity}), do: Catalog.resource_builder(entity).filters
+
   def filter_fields_for(%{} = state) do
     entity = Map.get(state, "entity", "devices")
     Catalog.filter_fields(entity, mode(state))
@@ -108,13 +127,20 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   def filter_fields_for(_), do: nil
 
+  def filter_ops_for(%{"context" => "resource"}, _field), do: Catalog.resource_filter_ops()
+  def filter_ops_for(state, field), do: Catalog.filter_ops(Map.get(state, "entity", "devices"), field)
+
+  def sort_fields_for(%{"context" => "resource", "entity" => entity}), do: Catalog.resource_builder(entity).sorts
+  def sort_fields_for(_), do: nil
+
   def parse(query) when is_binary(query) do
     tokens =
       query
       |> String.trim()
       |> tokenize()
 
-    with {:ok, parts} <- parse_tokens(tokens),
+    with {:ok, context, tokens} <- split_context(tokens),
+         {:ok, parts} <- parse_tokens(tokens),
          :ok <- reject_unknown_tokens(tokens, parts),
          :ok <- validate_filter_fields(parts.entity, parts.filters),
          :ok <- validate_non_list_fields(parts.entity, parts.filters),
@@ -128,6 +154,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
            ) do
       case normalize_state_meta(%{
              "entity" => parts.entity,
+             "context" => context,
              "time" => parts.time,
              "bucket" => parts.bucket,
              "agg" => parts.agg,
@@ -138,7 +165,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
              "limit" => parts.limit,
              "filters" => parts.filters
            }) do
-        {state, []} -> {:ok, state}
+        {state, []} -> validate_context_round_trip(context, query, state)
         {_state, stripped} -> {:error, {:unsupported_mode_filter_fields, stripped}}
       end
     end
@@ -164,9 +191,11 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp token_key(token), do: token |> String.trim_leading("!") |> String.split(":", parts: 2) |> hd() |> String.downcase()
 
-  defp tokenize(""), do: []
+  @doc "Splits an SRQL query into tokens on whitespace outside double quotes."
+  @spec tokenize(String.t()) :: [String.t()]
+  def tokenize(""), do: []
 
-  defp tokenize(query) when is_binary(query) do
+  def tokenize(query) when is_binary(query) do
     {tokens_rev, current, _in_quotes, _escaped} =
       query
       |> String.graphemes()
@@ -249,7 +278,95 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       "filters" => filters
     }
 
-    {normalized, stripped}
+    if Map.get(state, "context") == "resource" and resource_context_supported?(normalized) do
+      {Map.put(normalized, "context", "resource"), stripped}
+    else
+      {normalized, stripped}
+    end
+  end
+
+  @doc """
+  Whether the builder can show this row state under `context:resource`:
+  the source supports it, its sort is one the context builder offers, and
+  every filter is an editable field whose value serializes literally.
+  """
+  def resource_context_supported?(%{"entity" => entity, "filters" => filters} = state) do
+    case Catalog.resource_builder(entity) do
+      %{filters: fields, sorts: sorts} ->
+        set = Enum.reject(filters, &(String.trim(&1["value"]) == ""))
+
+        mode(state) == :row and state["sort_field"] in sorts and
+          Enum.all?(filters, &(&1["field"] in fields and literal_value?(&1))) and
+          Enum.uniq_by(set, & &1["field"]) == set
+
+      nil ->
+        false
+    end
+  end
+
+  def resource_context_supported?(_), do: false
+
+  @doc """
+  Whether `state` builds exactly the tokens of `query`, so the builder shows
+  the draft without dropping or rewriting any part of it.
+  """
+  def represents?(%{} = state, query) when is_binary(query) do
+    Enum.sort(tokenize(String.trim(query))) == Enum.sort(tokenize(build(state)))
+  end
+
+  def represents?(_state, _query), do: false
+
+  @doc """
+  Whether the builder may offer `context:resource` for `draft`: the state is
+  already projected, or it is a supported plain state that shows the draft losslessly.
+  """
+  def resource_context_available?(%{"context" => "resource"}, _draft), do: true
+
+  def resource_context_available?(state, draft), do: resource_context_supported?(state) and represents?(state, draft)
+
+  defp literal_value?(%{"op" => op, "value" => value}) do
+    op in Catalog.resource_filter_ops() and value == String.trim(value) and
+      String.match?(value, ~r/^[A-Za-z0-9 _.\/@-]*$/) and
+      (op in ~w(equals not_equals) or not String.contains?(value, "_"))
+  end
+
+  @doc """
+  Whether `next` would lose a resource context the user kept selected on the
+  same source. Such an edit is not representable and is rejected whole.
+  """
+  def drops_resource_context?(%{"context" => "resource", "entity" => entity}, %{"entity" => entity} = next, params) do
+    next["context"] != "resource" and Map.get(stringify_map(params), "context", "resource") == "resource"
+  end
+
+  def drops_resource_context?(_previous, _next, _params), do: false
+
+  defp maybe_add_context(tokens, %{"context" => "resource"}, entity, :row) do
+    if Catalog.resource_source?(entity), do: tokens ++ ["context:resource"], else: tokens
+  end
+
+  defp maybe_add_context(tokens, _, _, _), do: tokens
+
+  defp validate_context_round_trip("resource", query, state) do
+    if represents?(state, query), do: {:ok, state}, else: {:error, :unsupported_context_shape}
+  end
+
+  defp validate_context_round_trip(_, _, state), do: {:ok, state}
+
+  defp split_context(tokens) do
+    case Enum.split_with(tokens, &(token_key(&1) == "context")) do
+      {[], _} -> {:ok, nil, tokens}
+      {["context:resource"], rest} -> resource_tokens(rest)
+      _ -> {:error, :invalid_context}
+    end
+  end
+
+  defp resource_tokens(tokens) do
+    with ["in:" <> source] <- Enum.filter(tokens, &(token_key(&1) == "in")),
+         true <- Catalog.resource_source?(source) do
+      {:ok, "resource", tokens}
+    else
+      _ -> {:error, :invalid_context}
+    end
   end
 
   # Drop filters whose field is illegal for the active mode. Unrestricted

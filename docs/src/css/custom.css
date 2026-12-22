@@ -329,8 +329,7 @@ summary:focus-visible {
   color: var(--sr-color-brand);
 }
 
-/* Primary button: Live demo. */
-.navbar__items--right > .navbar__link[href*='demo.serviceradar'] {
+.navbar__items--right > .navbar__link[href$='/request-demo'] {
   padding: 0.75rem 1.15rem;
   border-radius: var(--sr-radius-button);
   background: var(--sr-color-brand);
@@ -339,7 +338,7 @@ summary:focus-visible {
   line-height: 1.2;
 }
 
-.navbar__items--right > .navbar__link[href*='demo.serviceradar']:hover {
+.navbar__items--right > .navbar__link[href$='/request-demo']:hover {
   background: var(--sr-color-brand-strong);
   color: var(--sr-color-on-brand);
   text-decoration: none;

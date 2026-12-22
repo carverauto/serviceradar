@@ -140,7 +140,7 @@ defmodule ServiceRadar.EventWriter.ExposureSnapshotIngestion do
 
       :missing when phase == "planning" ->
         # No warehouse call is allowed before the applying state. Reconstruct
-        # only this unstarted plan from the retained source page.
+        # only this unstarted plan from the retained snapshot envelope.
         if generation["status"] == "aborted" do
           mark_cleanup(generation["id"], lane, pending)
         else

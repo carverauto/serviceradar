@@ -299,9 +299,9 @@ and v3.0.4.
 
 ## Decision 7: The monitor
 
-**Amended 2026-11-18.** The monitor scans the self-hosted log, not public-good Rekor. That log holds
-only ServiceRadar's entries (46 on 2026-11-18), so every run reads the whole log. The scan
-interval is one hour. Open Question 1 is resolved by this change of log: the measurement in
+**Amended 2026-11-18.** The monitor scans the self-hosted log, not public-good Rekor. Each run
+reads the whole log. The scan interval is one hour.
+Open Question 1 is resolved by this change of log: the measurement in
 Context shows the public log cannot be scanned in full. Where the text below says "Rekor v1" or
 "the log", it means the self-hosted log.
 
@@ -347,10 +347,10 @@ every digest whether its signature was created or reused in the run. The ledger 
 uploaded with `if: always()` as a workflow artifact named per run attempt, retained 90 days, and
 for tag runs it is also attached to the GitHub release.
 
-The release-key signing workflows are every workflow that signs with `hashivault://cosign-release`:
-`release.yml`, `publish-oci.yml`, `wasm-plugins.yml`, `native-addons.yml` and
-`external-wasm-plugin.yml` (through `sign-wasm-plugin-publish.sh`). Each of them writes and uploads
-the ledger.
+Every workflow that signs with `hashivault://cosign-release` writes and uploads a ledger.
+See `SIGNING_WORKFLOWS` in `build/ci/rekor_signing_monitor.py` for local workflows and
+[Signing ledgers from other repositories](../../../docs/sigstore/README.md#signing-ledgers-from-other-repositories)
+for external sources.
 
 A Rekor entry is pending while a run of any release-key signing workflow that was active at the
 entry's `integratedTime` (started before it, and still running or ended after it) is in progress.

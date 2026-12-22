@@ -62,9 +62,9 @@ and MUST NOT be re-derived here:
   these into `DeviceRiskReducer`, but CVE coordinate-matching is delegated.
 
 Companion analysis lives in the product repo at
-`docs/docs/Integration-assessment.md`,
-`docs/docs/causal-engine-integration-points.md`, and
-`docs/docs/unblock-capabilities.md`. This design grounds and corrects those
+`docs/Integration-assessment.md`,
+`docs/causal-engine-integration-points.md`, and
+`docs/unblock-capabilities.md`. This design grounds and corrects those
 documents against the codebase.
 
 ## Goals / Non-Goals

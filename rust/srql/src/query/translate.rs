@@ -1,15 +1,14 @@
 use super::{
-    PaginationMeta, QueryRequest, TranslateResponse, addon_statuses, advisory_coordinates, agents,
-    alerts, bmp_events, build_query_plan, camera_sources, capacity_forecasts, composite_results,
+    PaginationMeta, QueryRequest, TranslateResponse, addon_statuses, agents, alerts, bmp_events,
+    build_query_plan, camera_sources, capacity_forecasts, composite_results,
     dashboard_service_views, dashboards, declarative_check_results, device_availability_history,
     device_graph, device_sweep_overlap, devices, downsample, endpoint_inventory_scans,
-    endpoint_package_catalog, endpoint_packages, endpoint_vulnerability_matches, events,
+    endpoint_package_catalog, endpoint_packages, endpoint_vulnerability_assessments, events,
     field_survey, gateways, graph_dql, identity, interfaces, is_exhaustive_profile_query, logs,
     mtr_hops, mtr_traces, otel_metric_points, otel_metrics, otel_services, public_endpoints,
     rum_beacons, security_events, services, source_fact_disagreements, starrocks, sweep_coverage,
     sweep_executions, sweep_groups, sweep_profiles, sweep_results, threat_intel_matches,
-    timeseries_metrics, trace_summaries, traces, virtualization, viz, vulnerability_advisories,
-    websites, wifi_map,
+    timeseries_metrics, trace_summaries, traces, virtualization, viz, websites, wifi_map,
 };
 use crate::{
     config::AppConfig,
@@ -18,8 +17,26 @@ use crate::{
     parser::{self, Entity},
 };
 
-pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<TranslateResponse> {
-    let ast = parser::parse(&request.query)?;
+const RESOURCE_PAGE_LIMIT: i64 = 20;
+
+pub fn translate_request(
+    config: &AppConfig,
+    mut request: QueryRequest,
+) -> Result<TranslateResponse> {
+    let mut ast = parser::parse(&request.query)?;
+    if matches!(ast.entity, Entity::Cases | Entity::Recommendations) {
+        return super::provider::translate(config, &request, ast);
+    }
+    let context = ast.context.take();
+    if context.is_some() {
+        request.limit = Some(
+            request
+                .limit
+                .or(ast.limit)
+                .unwrap_or(config.default_limit)
+                .min(RESOURCE_PAGE_LIMIT),
+        );
+    }
     let plan = build_query_plan(config, &request, ast)?;
     let viz = viz::meta_for_plan(&plan);
     let read_model = super::fleet::is_entity(&plan.entity)
@@ -73,6 +90,7 @@ pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<Tr
     } else {
         match plan.entity {
             Entity::Agents => agents::to_sql_and_params(&plan)?,
+            Entity::Cases | Entity::Recommendations => unreachable!("scoped provider plan"),
             Entity::AddonFleet | Entity::PluginFleet => {
                 unreachable!("fleet plans dispatch before SQL")
             }
@@ -114,6 +132,9 @@ pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<Tr
             Entity::MtrHops => mtr_hops::to_sql_and_params(&plan)?,
             Entity::MtrTraces => mtr_traces::to_sql_and_params(&plan)?,
             Entity::RumBeacons => rum_beacons::to_sql_and_params(&plan)?,
+            Entity::AnomalyEpisodes | Entity::AnomalyTransitions => {
+                super::anomalies::to_sql_and_params(&plan)?
+            }
             Entity::CapacityForecasts => capacity_forecasts::to_sql_and_params(&plan)?,
             Entity::CompositeResults => composite_results::to_sql_and_params(&plan)?,
             Entity::DeclarativeCheckResults => declarative_check_results::to_sql_and_params(&plan)?,
@@ -174,10 +195,8 @@ pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<Tr
             Entity::SweepResults => sweep_results::to_sql_and_params(&plan)?,
             Entity::SweepCoverage => sweep_coverage::to_sql_and_params(&plan)?,
             Entity::DeviceSweepOverlap => device_sweep_overlap::to_sql_and_params(&plan)?,
-            Entity::VulnerabilityAdvisories => vulnerability_advisories::to_sql_and_params(&plan)?,
-            Entity::AdvisoryCoordinates => advisory_coordinates::to_sql_and_params(&plan)?,
             Entity::EndpointVulnerabilityAssessments => {
-                endpoint_vulnerability_matches::to_sql_and_params(&plan)?
+                endpoint_vulnerability_assessments::to_sql_and_params(&plan)?
             }
         }
     };
@@ -192,6 +211,21 @@ pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<Tr
         offset_cursors(config, &plan)?
     };
 
+    // Keep executable SQL inside the read model so consumers cannot
+    // accidentally run a projection as a plain SQL request.
+    let (read_model, sql, params) = match context {
+        Some(parser::QueryContext::Resource) => (
+            Some(serde_json::json!({
+                "kind": "resource_context",
+                "version": 1,
+                "entity": plan.entity,
+                "source": {"sql": sql, "params": params}
+            })),
+            String::new(),
+            Vec::new(),
+        ),
+        None => (read_model, sql, params),
+    };
     Ok(TranslateResponse {
         read_model,
         sql,

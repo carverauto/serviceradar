@@ -73,7 +73,6 @@ defmodule ServiceRadarWebNG.HorizonIspAccountabilityModeTest do
       StarRocks,
       prev
       |> Keyword.put(:enabled, true)
-      |> Keyword.put(:cutover_datasets, [])
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -240,7 +239,6 @@ defmodule ServiceRadarWebNG.HorizonIspAccountabilityModeTest do
       StarRocks,
       prev
       |> Keyword.put(:enabled, true)
-      |> Keyword.put(:cutover_datasets, [])
       |> Keyword.put(:mysql, mysql)
     )
 

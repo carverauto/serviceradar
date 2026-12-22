@@ -65,6 +65,19 @@ defmodule ServiceRadar.NetworkDiscovery.WorldPosition do
       accept [:label, :min_zoom]
     end
 
+    update :relocate_external do
+      accept [
+        :x,
+        :y,
+        :parent_id,
+        :component_id,
+        :component_z,
+        :component_x,
+        :component_y,
+        :placement_depth
+      ]
+    end
+
     destroy :discard
   end
 

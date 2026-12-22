@@ -96,10 +96,35 @@ message EndpointInventoryPackageV1 {
   string ecosystem = 5;
   string purl = 6;
   repeated string cpes = 7;
+  repeated string paths = 8;
+  // Absent when the scanner did not collect origin evidence (older scanners).
+  EndpointInventoryPackageOriginV1 origin = 9;
 }
 
-// EndpointInventoryPackageChangeV1 mirrors endpointinventory.PackageChange in
-// go/pkg/endpointinventory/delta.go.
+// EndpointInventoryPackageOriginV1 mirrors endpointinventory.PackageOrigin in
+// go/pkg/endpointinventory/types.go, which describes each field. An
+// evidence_version of 0 means that no evidence was collected; a positive version
+// with every field empty is evidence that was collected and found nothing.
+// apt_source, apt_origin and apt_label hold one value per line when several apt
+// archives have the installed version; apk_repository_tag does the same when a
+// tag names several repositories.
+message EndpointInventoryPackageOriginV1 {
+  int32 evidence_version = 1;
+  string deb_maintainer = 2;
+  string deb_origin = 3;
+  string apt_source = 4;
+  string apt_origin = 5;
+  string apt_label = 6;
+  string rpm_vendor = 7;
+  string rpm_packager = 8;
+  string signing_key_id = 9;
+  string signing_key_fingerprint = 10;
+  string apk_repository_tag = 11;
+}
+
+// EndpointInventoryPackageChangeV1 is a package version whose PURL, paths or
+// origin changed. previous_version comes from agents that aligned packages
+// without their version.
 message EndpointInventoryPackageChangeV1 {
   string name = 1;
   string version = 2;
@@ -109,6 +134,8 @@ message EndpointInventoryPackageChangeV1 {
   string purl = 6;
   repeated string cpes = 7;
   string previous_version = 8;
+  repeated string paths = 9;
+  EndpointInventoryPackageOriginV1 origin = 10;
 }
 
 // EndpointInventoryPackageSetDeltaV1 mirrors endpointinventory.PackageSetDelta
@@ -192,6 +219,8 @@ message EndpointInventoryCycloneDXComponentV1 {
   string purl = 5;
   string cpe = 6;
   repeated EndpointInventoryCycloneDXPropertyV1 properties = 7;
+  // Locations of the component's evidence occurrences.
+  repeated string occurrence_locations = 8;
 }
 
 // EndpointInventoryCycloneDXPropertyV1 mirrors

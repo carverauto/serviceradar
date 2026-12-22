@@ -16,3 +16,7 @@
 - [x] 3.2 Focused Go tests for `go/pkg/scalibrinventory`
 - [x] 3.3 Native add-on version-bump gate for the touched add-on paths
   Manifest version 0.1.6 -> 0.1.7. The git gate compares commits; it will apply once this branch is committed.
+
+## 4. Read package databases directly
+- [x] 4.1 Visit only the package database locations of the enabled OS package readers when `paths_to_extract` is empty.
+- [x] 4.2 Do not apply `max_file_size` to those databases.

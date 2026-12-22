@@ -11,16 +11,8 @@ defmodule ServiceRadar.Identity.OAuthClient.Credentials do
 
   ## Client Secret
 
-  The client secret is a cryptographically secure random string with a
-  configurable prefix for identification. The format is:
-
-      sr_<32_hex_chars>
-
-  Example: `sr_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6`
-
-  The secret is only shown once at creation time, then hashed with bcrypt
-  and stored. Only the first 8 characters are stored in plain text for
-  display purposes.
+  Each creation or rotation reveals the new secret once. The client record
+  stores its bcrypt hash and the first eight characters for identification.
   """
 
   alias ServiceRadar.Identity.OAuthClient
@@ -136,6 +128,149 @@ defmodule ServiceRadar.Identity.OAuthClient.Credentials do
 
       {:error, error} ->
         {:error, error}
+    end
+  end
+
+  @doc """
+  Creates a new web-property-bound `rum.session_summary` OAuth client and
+  returns `{:ok, client, raw_secret}`.
+
+  Options:
+  - `:name` - Required. Display name for the client
+  - `:description` - Optional description
+  - `:scope` or `:actor` - Required authorization context
+  """
+  @spec create_web_property_client(Ecto.UUID.t(), Ecto.UUID.t(), keyword()) ::
+          {:ok, OAuthClient.t(), raw_secret :: String.t()}
+          | {:error, term()}
+  def create_web_property_client(web_property_id, user_id, opts) do
+    {raw_secret, _prefix} = generate_secret()
+    name = Keyword.fetch!(opts, :name)
+
+    params = %{
+      web_property_id: web_property_id,
+      user_id: user_id,
+      name: name,
+      description: Keyword.get(opts, :description),
+      client_secret: raw_secret
+    }
+
+    case OAuthClient
+         |> Ash.Changeset.for_create(:create_for_web_property, params)
+         |> Ash.create(auth_opts(opts)) do
+      {:ok, client} ->
+        {:ok, client, raw_secret}
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  @doc """
+  Rotates the secret of an active web-property-bound OAuth client, incrementing
+  its `secret_version` so previously issued tokens are invalidated immediately.
+  """
+  @spec rotate_web_property_client(OAuthClient.t(), keyword()) ::
+          {:ok, OAuthClient.t(), raw_secret :: String.t()}
+          | {:error, term()}
+  def rotate_web_property_client(%OAuthClient{} = client, opts) do
+    {raw_secret, _prefix} = generate_secret()
+
+    case client
+         |> Ash.Changeset.for_update(:rotate_for_web_property, %{client_secret: raw_secret})
+         |> Ash.update(auth_opts(opts)) do
+      {:ok, updated} ->
+        {:ok, updated, raw_secret}
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  @doc """
+  Revokes a web-property-bound OAuth client so neither its secret nor any
+  previously issued tokens can be used.
+  """
+  @spec revoke_web_property_client(OAuthClient.t(), keyword()) ::
+          {:ok, OAuthClient.t()} | {:error, term()}
+  def revoke_web_property_client(%OAuthClient{} = client, opts) do
+    client
+    |> Ash.Changeset.for_update(:revoke_for_web_property, %{})
+    |> Ash.update(auth_opts(opts))
+  end
+
+  @doc """
+  Creates a new dedicated `docs.search` OAuth client and returns
+  `{:ok, client, raw_secret}`.
+
+  Options:
+  - `:name` - Required. Display name for the client
+  - `:description` - Optional description
+  - `:scope` or `:actor` - Required authorization context
+  """
+  @spec create_docs_search_client(Ecto.UUID.t(), keyword()) ::
+          {:ok, OAuthClient.t(), raw_secret :: String.t()}
+          | {:error, term()}
+  def create_docs_search_client(user_id, opts) do
+    {raw_secret, _prefix} = generate_secret()
+    name = Keyword.fetch!(opts, :name)
+
+    params = %{
+      user_id: user_id,
+      name: name,
+      description: Keyword.get(opts, :description),
+      client_secret: raw_secret
+    }
+
+    case OAuthClient
+         |> Ash.Changeset.for_create(:create_docs_search_client, params)
+         |> Ash.create(auth_opts(opts)) do
+      {:ok, client} ->
+        {:ok, client, raw_secret}
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  @doc """
+  Rotates the secret of an active `docs.search` OAuth client, incrementing its
+  `secret_version` so previously issued tokens are invalidated immediately.
+  """
+  @spec rotate_docs_search_client(OAuthClient.t(), keyword()) ::
+          {:ok, OAuthClient.t(), raw_secret :: String.t()}
+          | {:error, term()}
+  def rotate_docs_search_client(%OAuthClient{} = client, opts) do
+    {raw_secret, _prefix} = generate_secret()
+
+    case client
+         |> Ash.Changeset.for_update(:rotate_docs_search_client, %{client_secret: raw_secret})
+         |> Ash.update(auth_opts(opts)) do
+      {:ok, updated} ->
+        {:ok, updated, raw_secret}
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  @doc """
+  Revokes a `docs.search` OAuth client so neither its secret nor any previously
+  issued tokens can be used.
+  """
+  @spec revoke_docs_search_client(OAuthClient.t(), keyword()) ::
+          {:ok, OAuthClient.t()} | {:error, term()}
+  def revoke_docs_search_client(%OAuthClient{} = client, opts) do
+    client
+    |> Ash.Changeset.for_update(:revoke_docs_search_client, %{})
+    |> Ash.update(auth_opts(opts))
+  end
+
+  defp auth_opts(opts) do
+    cond do
+      Keyword.has_key?(opts, :scope) -> [scope: Keyword.fetch!(opts, :scope)]
+      Keyword.has_key?(opts, :actor) -> [actor: Keyword.fetch!(opts, :actor)]
+      true -> raise KeyError, key: :scope, term: opts
     end
   end
 

@@ -378,6 +378,151 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
     assert_receive {:stream_reply, %Monitoring.ControlStreamResponse{payload: {:config, %{config_version: "config-v1"}}}}
   end
 
+  test "a pushed version is sent again once a poll has replaced it, and the session reports which happened" do
+    ensure_process_registry!()
+
+    agent_id = "agent-replaced-#{System.unique_integer([:positive])}"
+    identity = identity_context(agent_id, "partition-a")
+    pid = start_push_session!(agent_id, [])
+    assert registry_metadata("partition-a", agent_id, pid).reports_config_delivery
+
+    push = fn version ->
+      config = %Monitoring.AgentConfigResponse{config_version: version}
+      GenServer.call(pid, {:push_config, config, :report_delivery})
+    end
+
+    report = fn payload ->
+      ControlStreamSession.handle_message(pid, %Monitoring.ControlStreamRequest{payload: payload}, identity)
+    end
+
+    ack = fn version -> report.({:config_ack, %Monitoring.ConfigAck{config_version: version}}) end
+
+    sent = fn version ->
+      assert_receive {:stream_reply, %Monitoring.ControlStreamResponse{payload: {:config, %{config_version: ^version}}}}
+    end
+
+    assert {:ok, :sent} = push.("config-a")
+    sent.("config-a")
+    assert {:ok, :sent} = push.("config-a")
+    sent.("config-a")
+    ack.("config-a")
+    assert {:ok, :held} = push.("config-a")
+
+    # A polled version reaches the session only in the agent's next hello.
+    report.({:hello, %Monitoring.ControlStreamHello{agent_id: agent_id, config_version: "config-b"}})
+    assert {:ok, :held} = push.("config-b")
+    refute_received {:stream_reply, _response}
+
+    assert {:ok, :sent} = push.("config-a")
+    sent.("config-a")
+    assert registry_metadata("partition-a", agent_id, pid).pending_config_version == "config-a"
+    ack.("config-a")
+
+    assert_registry_evidence("partition-a", agent_id, pid, fn metadata ->
+      metadata.config_version == "config-a" and metadata.pending_config_version == nil
+    end)
+
+    # The agent deferred this push, so it never acknowledges it.
+    hello = fn version ->
+      report.({:hello, %Monitoring.ControlStreamHello{agent_id: agent_id, config_version: version}})
+    end
+
+    ordinary = fn version ->
+      ControlStreamSession.push_config(pid, %Monitoring.AgentConfigResponse{config_version: version})
+    end
+
+    assert :ok = ordinary.("config-c")
+    sent.("config-c")
+    hello.("config-a")
+    assert :ok = ordinary.("config-c")
+    refute_received {:stream_reply, _response}
+    assert {:ok, :sent} = push.("config-c")
+    sent.("config-c")
+    hello.("config-b")
+    assert :ok = ordinary.("config-c")
+    sent.("config-c")
+    assert :ok = ordinary.("config-c")
+    refute_received {:stream_reply, _response}
+  end
+
+  test "a delivery is reported and the next command is sent while core still records the push" do
+    ensure_process_registry!()
+
+    agent_id = "agent-slow-core-#{System.unique_integer([:positive])}"
+    identity = identity_context(agent_id, "partition-a")
+    pid = start_push_session!(agent_id, [], config_sync_rpc: held_push_rpc())
+    config = %Monitoring.AgentConfigResponse{config_version: "config-v2"}
+    command = %Monitoring.CommandRequest{command_id: "command-1", command_type: "mapper.run_job"}
+
+    assert {:ok, :sent} = GenServer.call(pid, {:push_config, config, :report_delivery})
+    assert_receive {:core_write, :record_config_push, "config-v2", first_write}
+    assert {:ok, "command-1"} = ControlStreamSession.send_command(pid, command)
+
+    assert_receive {:stream_reply, %Monitoring.ControlStreamResponse{payload: {:config, _config}}}
+    assert_receive {:stream_reply, %Monitoring.ControlStreamResponse{payload: {:command, ^command}}}
+
+    ControlStreamSession.handle_message(
+      pid,
+      %Monitoring.ControlStreamRequest{payload: {:config_ack, %Monitoring.ConfigAck{config_version: "config-v2"}}},
+      identity
+    )
+
+    assert_registry_evidence("partition-a", agent_id, pid, fn metadata ->
+      metadata.config_version == "config-v2" and metadata.pending_config_version == "config-v2"
+    end)
+
+    refute_received {:core_write, :record_config_ack, _version, _writer}
+
+    send(first_write, :unavailable)
+    assert_receive {:core_write, :record_config_ack, "config-v2", _writer}
+    assert_receive {:core_write, :record_config_push, "config-v2", second_write}, 5_000
+    assert registry_metadata("partition-a", agent_id, pid).pending_config_version == "config-v2"
+    send(second_write, :recorded)
+
+    assert_registry_evidence("partition-a", agent_id, pid, fn metadata ->
+      metadata.pending_config_version == nil
+    end)
+
+    refute_received {:stream_reply, _response}
+  end
+
+  test "a late write of a replaced push does not complete a later push of the same version" do
+    ensure_process_registry!()
+
+    agent_id = "agent-replaced-write-#{System.unique_integer([:positive])}"
+    pid = start_push_session!(agent_id, [], config_sync_rpc: held_push_rpc())
+
+    for version <- ["config-a", "config-b", "config-a"] do
+      config = %Monitoring.AgentConfigResponse{config_version: version}
+      assert {:ok, :sent} = GenServer.call(pid, {:push_config, config, :report_delivery})
+    end
+
+    assert_receive {:core_write, :record_config_push, "config-a", replaced_write}
+    send(replaced_write, :recorded)
+    assert_receive {:core_write, :record_config_push, "config-b", other_write}
+
+    ControlStreamSession.handle_message(
+      pid,
+      %Monitoring.ControlStreamRequest{payload: {:config_ack, %Monitoring.ConfigAck{config_version: "config-a"}}},
+      identity_context(agent_id, "partition-a")
+    )
+
+    assert_registry_evidence("partition-a", agent_id, pid, fn metadata -> metadata.config_version == "config-a" end)
+    assert registry_metadata("partition-a", agent_id, pid).pending_config_version == "config-a"
+
+    send(other_write, :recorded)
+    assert_receive {:core_write, :record_config_push, "config-a", latest_write}
+    send(latest_write, :unavailable)
+
+    assert_receive {:core_write, :record_config_push, "config-a", retried_write}, 5_000
+    assert registry_metadata("partition-a", agent_id, pid).pending_config_version == "config-a"
+    send(retried_write, :recorded)
+
+    assert_registry_evidence("partition-a", agent_id, pid, fn metadata ->
+      metadata.pending_config_version == nil
+    end)
+  end
+
   test "config push to a config_push_chunks agent arrives as ordered chunks that reassemble to the config" do
     ensure_process_registry!()
 
@@ -1136,6 +1281,45 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
                    1_000
   end
 
+  test "the largest camera still fits its result cap, and a larger payload is refused" do
+    ensure_pubsub!()
+    :ok = AgentCommandPubSub.subscribe_ingress()
+    pid = start_supervised!({ControlStreamSession, stream: nil})
+
+    for {image_bytes, success?} <- [{256 * 1024, true}, {300 * 1024, false}] do
+      command_id = Ecto.UUID.generate()
+
+      :sys.replace_state(pid, fn state ->
+        %{
+          state
+          | agent_id: "agent-owned",
+            partition_id: "partition-a",
+            commands: %{command_id => %{command_type: "camera.capture_snapshot"}}
+        }
+      end)
+
+      image = Base.encode64(:binary.copy(<<0>>, image_bytes))
+
+      ControlStreamSession.handle_message(pid, %Monitoring.ControlStreamRequest{
+        payload:
+          {:command_result,
+           %Monitoring.CommandResult{
+             command_id: command_id,
+             command_type: "camera.capture_snapshot",
+             success: true,
+             message: "done",
+             payload_json: Jason.encode!(%{"image_base64" => image}),
+             timestamp: 123
+           }}
+      })
+
+      assert_receive {:command_result, %{command_id: ^command_id, success: ^success?, payload: payload}},
+                     1_000
+
+      assert payload == if(success?, do: %{"image_base64" => image}, else: %{"error" => "payload_too_large"})
+    end
+  end
+
   test "bounded AWX catalog projections may exceed the generic result cap" do
     ensure_pubsub!()
 
@@ -1724,6 +1908,28 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
          {:report, result} -> send(session, {:sweep_lease_refresh_result, attempt, result})
        end
      end)}
+  end
+
+  # Core holds each push write until the test answers its writer.
+  defp held_push_rpc do
+    test_pid = self()
+
+    fn
+      function, [_agent_id, %{config_version: version}] ->
+        send(test_pid, {:core_write, function, version, self()})
+
+        if function == :record_config_push do
+          receive do
+            :unavailable -> exit(:timeout)
+            :recorded -> :ok
+          end
+        else
+          :ok
+        end
+
+      _function, _args ->
+        :ok
+    end
   end
 
   defp start_push_session!(agent_id, capabilities, opts \\ []) do

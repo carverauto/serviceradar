@@ -289,12 +289,7 @@ fn evaluate_detector(
         ),
     ];
 
-    let signals = apply_burst_envelope(
-        signals,
-        thresholds.burst_envelope,
-        state.rolling_stats.center,
-        state.sample.value,
-    );
+    let signals = apply_burst_envelope(signals, thresholds.burst_envelope, state.sample.value);
     let ready = signals.iter().any(|signal| signal.ready);
     let breached = signals.iter().any(|signal| signal.breached);
     let score = signals
@@ -317,7 +312,7 @@ fn evaluate_detector(
     }
 }
 
-/// The burst-envelope gate: an UPWARD sample (above the rolling center) that is
+/// The burst-envelope gate: an UPWARD sample (above its own signal center) that is
 /// no taller than the series' recent bursts is expected, not anomalous, however
 /// far over the z threshold it lands. Applied once to the combined signal set —
 /// a recurring sub-hour burst breaches the hour-of-week seasonal signal just as
@@ -327,18 +322,19 @@ fn evaluate_detector(
 fn apply_burst_envelope(
     mut signals: Vec<SignalVerdict>,
     envelope: Option<f64>,
-    rolling_center: f64,
     sample_value: f64,
 ) -> Vec<SignalVerdict> {
     let Some(envelope) = envelope.filter(|value| value.is_finite()) else {
         return signals;
     };
-    let upward = rolling_center.is_finite() && sample_value > rolling_center;
-    if !upward || sample_value > envelope {
+    if sample_value > envelope {
         return signals;
     }
 
-    for signal in signals.iter_mut().filter(|signal| signal.breached) {
+    for signal in signals
+        .iter_mut()
+        .filter(|signal| signal.breached && signal.mean.is_some_and(|center| sample_value > center))
+    {
         signal.breached = false;
         signal.reason = format!(
             "{} z-score {:.3} over {:.3} but within recent burst envelope {:.3}",
@@ -471,6 +467,29 @@ mod tests {
                 && signal.reason.contains("within recent burst envelope")),
             "rolling signal must record the envelope suppression: {:?}",
             verdict.signals
+        );
+    }
+
+    #[test]
+    fn envelope_uses_each_signals_direction() {
+        let mut ctx = context_with_envelope(200.0);
+        ctx.seasonal_enabled = Some(true);
+        ctx.seasonal_baseline = Some(vec![10.0, 12.0, 10.0, 12.0, 10.0, 12.0]);
+        // Below the rolling median but well above the seasonal expectation.
+        let quiet = reason_impl(ctx.clone(), sample(99.5)).expect("quiet sample");
+        assert!(!quiet.breached);
+        assert!(
+            quiet
+                .signals
+                .iter()
+                .any(|s| s.name == "seasonal" && s.reason.contains("within recent burst envelope"))
+        );
+        // Seasonal increase is suppressed, rolling drop must survive.
+        let drop = reason_impl(ctx, sample(50.0)).expect("drop");
+        assert!(
+            drop.signals
+                .iter()
+                .any(|s| s.name == "rolling" && s.breached)
         );
     }
 

@@ -282,12 +282,49 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
     |> Enum.reduce(%{}, fn field, acc ->
       case fetch_projected_value(row, field) do
         {:ok, value} -> Map.put(acc, field, value)
-        :error -> acc
+        :error -> project_path(acc, row, field)
       end
     end)
   end
 
   defp project_result(row, _fields), do: row
+
+  # "metadata.site" keeps only that key, at the same nesting, so a renderer reads
+  # row.metadata.site whether it asked for the whole column or one key of it. An
+  # exact top-level key is tried first, so a column named with a dot still projects.
+  defp project_path(acc, row, field) do
+    path = String.split(field, ".")
+
+    with [_parent, _child | _rest] <- path,
+         {:ok, value} <- fetch_path(row, path) do
+      put_path(acc, path, value)
+    else
+      _ -> acc
+    end
+  end
+
+  defp fetch_path(value, []), do: {:ok, value}
+
+  defp fetch_path(map, [key | rest]) when is_map(map) and not is_struct(map) do
+    case fetch_projected_value(map, key) do
+      {:ok, value} -> fetch_path(value, rest)
+      :error -> :error
+    end
+  end
+
+  defp fetch_path(_value, _path), do: :error
+
+  defp put_path(map, [key], value), do: Map.put(map, key, value)
+
+  defp put_path(map, [key | rest], value) do
+    child =
+      case Map.get(map, key) do
+        existing when is_map(existing) and not is_struct(existing) -> existing
+        _ -> %{}
+      end
+
+    Map.put(map, key, put_path(child, rest, value))
+  end
 
   defp fetch_projected_value(row, field) when is_binary(field) do
     if Map.has_key?(row, field) do

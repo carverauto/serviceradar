@@ -352,3 +352,150 @@ func TestLifecycleScopedRecursiveDiscovery(t *testing.T) {
 		})
 	}
 }
+
+func manualAndQueryJobs(community string) *Config {
+	job := func(name string, enabled bool, seeds []string) *ScheduledJob {
+		return &ScheduledJob{
+			Name: name, Interval: "10m", Enabled: enabled, Seeds: seeds, Type: "interfaces", DiscoveryMode: "snmp",
+			Credentials: SNMPCredentials{
+				Version: SNMPVersion2c, Community: "example-base",
+				TargetSpecific: map[string]*SNMPCredentials{
+					"192.0.2.31": {Version: SNMPVersion2c, Community: community},
+				},
+			},
+		}
+	}
+
+	return &Config{
+		Workers: 1, MaxActiveJobs: 8,
+		ScheduledJobs: []*ScheduledJob{
+			job("manual", true, []string{"192.0.2.31"}),
+			job("query", false, nil),
+		},
+	}
+}
+
+func targetCommunity(job *DiscoveryJob) string {
+	return job.Params.Credentials.TargetSpecific["192.0.2.31"].Community
+}
+
+func TestTargetCredentialRefreshKeepsManualTimerAndQueuedRun(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		engine := exampleEngine()
+		engine.config = manualAndQueryJobs("example-old")
+		engine.jobChan = make(chan *DiscoveryJob, 8)
+		engine.schedulers = make(map[string]*time.Ticker)
+		if err := validateConfig(engine.config); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		engine.scheduleJobs(ctx)
+		queued := <-engine.jobChan
+
+		time.Sleep(6 * time.Minute)
+		if !engine.RefreshTargetCredentials(manualAndQueryJobs("example-new")) {
+			t.Fatal("a target credential change must apply in place")
+		}
+		if got := targetCommunity(queued); got != "example-old" {
+			t.Fatalf("refresh changed a queued run's credentials to %q", got)
+		}
+
+		if _, err := engine.RunScheduledJobWithSeeds(ctx, "query", []string{"192.0.2.31"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := targetCommunity(<-engine.jobChan); got != "example-new" {
+			t.Fatalf("command run used %q", got)
+		}
+
+		time.Sleep(4*time.Minute - time.Second)
+		synctest.Wait()
+		if len(engine.jobChan) != 0 {
+			t.Fatal("refresh started the manual job before its interval elapsed")
+		}
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(engine.jobChan) != 1 {
+			t.Fatalf("manual timer produced %d runs at its original deadline, want 1", len(engine.jobChan))
+		}
+		if got := targetCommunity(<-engine.jobChan); got != "example-new" {
+			t.Fatalf("timed run used %q", got)
+		}
+
+		cancel()
+		engine.wg.Wait()
+	})
+}
+
+func TestTargetCredentialRefreshRefusesOtherChanges(t *testing.T) {
+	t.Parallel()
+
+	changes := map[string]func(*Config){
+		"seeds":           func(c *Config) { c.ScheduledJobs[0].Seeds = []string{"198.51.100.4"} },
+		"interval":        func(c *Config) { c.ScheduledJobs[0].Interval = "5m" },
+		"base credential": func(c *Config) { c.ScheduledJobs[0].Credentials.Community = "example-other" },
+		"removed job":     func(c *Config) { c.ScheduledJobs = c.ScheduledJobs[:1] },
+		"workers":         func(c *Config) { c.Workers = 2 },
+		"invalid job":     func(c *Config) { c.ScheduledJobs[0].Seeds = nil },
+	}
+
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			engine := exampleEngine()
+			engine.config = manualAndQueryJobs("example-old")
+			if err := validateConfig(engine.config); err != nil {
+				t.Fatal(err)
+			}
+
+			next := manualAndQueryJobs("example-new")
+			change(next)
+			if engine.RefreshTargetCredentials(next) {
+				t.Fatal("refresh must leave this change to a restart")
+			}
+
+			id, err := engine.RunScheduledJob(t.Context(), "manual")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := targetCommunity(engine.activeJobs[id]); got != "example-old" {
+				t.Fatalf("a refused refresh changed the credentials to %q", got)
+			}
+		})
+	}
+}
+
+func TestTargetCredentialRefreshIsSafeDuringRuns(t *testing.T) {
+	t.Parallel()
+
+	engine := exampleEngine()
+	engine.config = manualAndQueryJobs("example-0")
+	engine.jobChan = make(chan *DiscoveryJob, 64)
+	if err := validateConfig(engine.config); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 32 {
+			if !engine.RefreshTargetCredentials(manualAndQueryJobs("example-1")) {
+				t.Error("refresh refused")
+			}
+		}
+	})
+	for range 32 {
+		wg.Go(func() {
+			if _, err := engine.RunScheduledJob(t.Context(), "manual"); err != nil {
+				t.Error(err)
+			}
+			if got := targetCommunity(<-engine.jobChan); got != "example-0" && got != "example-1" {
+				t.Errorf("run saw a mixed configuration: %q", got)
+			}
+		})
+	}
+	wg.Wait()
+}

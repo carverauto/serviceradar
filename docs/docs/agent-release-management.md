@@ -14,7 +14,9 @@ This runbook covers:
 Before using release management in production:
 
 - Install agents with the package-managed launcher and updater layout.
-- Ensure the agent runtime host has write access to `/var/lib/serviceradar/agent/releases` or the override set by `SERVICERADAR_AGENT_RUNTIME_ROOT`.
+- Give the agent write access to `/var/lib/serviceradar/agent` and its `tmp` and `versions` directories. Package-managed updates ignore `SERVICERADAR_AGENT_RUNTIME_ROOT`.
+- Use real directories for the runtime root, `versions`, and the staged version directory. Activation rejects symlinks at those locations. Keep `current` as a symlink to the active version.
+- When the updater runs setuid root, every ancestor of the runtime root must also be a real directory. Omit `--runtime-root`, leave its value empty, or pass exactly `/var/lib/serviceradar/agent`. The updater rejects alternate spellings, including trailing slashes and surrounding whitespace.
 - For Helm-managed in-cluster agents, keep `agent.runtimeStorage.enabled=true` so `/var/lib/serviceradar/agent` is backed by a PVC instead of pod ephemeral storage.
 - Ensure the control plane has the trusted Ed25519 public key configured before operators publish releases.
 - Ensure every managed agent package embeds the trusted Ed25519 public key. It is compiled in from the committed `go/pkg/agent/release_signing_key.txt`, so every build carries it; the release workflow asserts that the committed value matches the key derived from the signing secret.

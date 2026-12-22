@@ -92,7 +92,7 @@ defmodule ServiceRadar.Observability.NetflowSettingsGeoipStatusTest do
     assert Exception.message(deletion_error) =~ "credential_in_use"
 
     assert {:ok, ^token} =
-             ServiceRadar.Inventory.AdvisoryFeeds.CredentialResolver.resolve_otx(
+             ServiceRadar.Observability.OtxCredentialResolver.resolve(
                migrated.otx_credential_secret_id
              )
 

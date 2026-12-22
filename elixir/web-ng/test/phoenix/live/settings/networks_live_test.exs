@@ -6,12 +6,16 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
 
   alias Ash.Error.Invalid
   alias Ecto.Adapters.SQL
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
+  alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.SweepGroup
   alias ServiceRadar.SweepJobs.SweepGroupExecution
@@ -1111,6 +1115,21 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     end
   end
 
+  @tag :mapper_seeds
+  test "a discovery job can return to any collector in its partition", %{conn: conn, scope: scope} do
+    unique = System.unique_integer([:positive])
+    mapper = agent_fixture(gateway_fixture(), %{uid: "assigned-mapper-#{unique}", capabilities: ["mapper"]})
+
+    {:ok, job} =
+      Ash.create(MapperJob, %{name: "Assigned #{unique}", agent_id: mapper.uid}, action: :create, scope: scope)
+
+    for {input, expected} <- [{%{"description" => "Example"}, mapper.uid}, {%{"agent_id" => ""}, nil}] do
+      {:ok, edit, _html} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+      edit |> form("#mapper-job-form", %{"mapper_job" => input}) |> render_submit()
+      assert Ash.get!(MapperJob, job.id, scope: scope).agent_id == expected
+    end
+  end
+
   test "an SNMP discovery job without its own credential is flagged until one is chosen", %{
     conn: conn,
     scope: scope
@@ -1159,6 +1178,349 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     refute has_element?(list, "#mapper-job-#{snmp_job.id}-snmp-credential-missing")
   end
 
+  @tag :mapper_seeds
+  test "a forged preview event requires network management permission" do
+    user = %{role: :viewer} |> AccountsFixtures.user_fixture() |> grant_permissions(["networks.sweeps.view"])
+
+    socket = %Phoenix.LiveView.Socket{
+      assigns: %{
+        __changed__: %{},
+        current_scope: Scope.for_user(user),
+        show_mapper_form: :new_mapper_job,
+        flash: %{},
+        mapper_seed_preview: nil
+      }
+    }
+
+    assert {:noreply, denied} =
+             ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper.handle_event(
+               "preview_mapper_seeds",
+               %{},
+               socket
+             )
+
+    assert denied.assigns.flash["error"] =~ "not authorized"
+    assert is_nil(denied.assigns.mapper_seed_preview)
+  end
+
+  @tag :mapper_seeds
+  test "preview uses the unsaved inputs, leaves inventory unchanged and clears on edits", %{conn: conn, scope: scope} do
+    name = "Example preview #{Ash.UUID.generate()}"
+    {:ok, job} = Ash.create(MapperJob, %{name: name, options: %{"recursive" => "true"}}, action: :create, scope: scope)
+    {:ok, edit, _html} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+
+    query = ~s(in:agents status:connected host:"unused-#{job.id}.example.org")
+
+    input = %{
+      "mapper_job" => %{"seed_query" => query},
+      "seeds" => "192.0.2.46\n192.0.2.46,2001:db8::9"
+    }
+
+    edit |> form("#mapper-job-form", input) |> render_change()
+    edit |> element("#preview-mapper-seeds") |> render_click()
+    render_async(edit, 15_000)
+    assert has_element?(edit, "#mapper-seed-preview", "2 manual")
+    assert has_element?(edit, "#mapper-seed-preview", "1 duplicate")
+    assert has_element?(edit, "#mapper-seed-preview li", "192.0.2.46")
+    unchanged = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+    assert unchanged.seeds == []
+    assert unchanged.options == job.options
+
+    invalid = put_in(input, ["mapper_job", "seed_query"], "in:devices limit:1")
+    edit |> form("#mapper-job-form", invalid) |> render_change()
+    refute has_element?(edit, "#mapper-seed-preview li")
+    edit |> element("#preview-mapper-seeds") |> render_click()
+    render_async(edit, 15_000)
+    assert has_element?(edit, "#mapper-seed-preview [role=alert]", "limit:1")
+    edit |> form("#mapper-job-form", invalid) |> render_submit()
+    assert has_element?(edit, "#flash-error", "limit:1")
+    assert Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds]).seeds == []
+
+    edit |> form("#mapper-job-form", input) |> render_submit()
+    saved = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+
+    assert Map.take(saved.options, ["recursive", "seed_query"]) ==
+             Map.put(job.options, "seed_query", query)
+
+    assert Enum.sort(Enum.map(saved.seeds, & &1.seed)) == ["192.0.2.46", "2001:db8::9"]
+    {:ok, list, _} = live(conn, ~p"/settings/networks/discovery")
+    assert has_element?(list, "#mapper-job-#{job.id}-source", "Manual + SRQL")
+    {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+    assert has_element?(edit, "textarea[name='mapper_job[seed_query]']", query)
+    edit |> form("#mapper-job-form", %{"mapper_job" => %{"seed_query" => ""}}) |> render_submit()
+    cleared = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+    refute Map.has_key?(cleared.options, "seed_query")
+    assert cleared.options["recursive"] == "true"
+    assert Enum.sort(Enum.map(cleared.seeds, & &1.seed)) == ["192.0.2.46", "2001:db8::9"]
+  end
+
+  @tag :mapper_seeds
+  test "preview explains why an inactive device is excluded", %{conn: conn, scope: scope} do
+    {:ok, job} =
+      Ash.create(MapperJob, %{name: "Example inactive #{Ash.UUID.generate()}"}, action: :create, scope: scope)
+
+    hostname = "target-#{job.id}.example.org"
+    now = DateTime.utc_now()
+
+    Ash.create!(
+      Device,
+      %{
+        uid: "sr:" <> Ash.UUID.generate(),
+        partition: "default",
+        ip: "198.18.0.2",
+        hostname: hostname,
+        type_id: 10,
+        is_active: false,
+        created_time: now,
+        modified_time: now
+      },
+      action: :create,
+      actor: SystemActor.system(:test)
+    )
+
+    query = ~s(in:devices hostname:"#{hostname}" include_inactive:true)
+    {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+    edit |> form("#mapper-job-form", %{"mapper_job" => %{"seed_query" => query}}) |> render_change()
+    edit |> element("#preview-mapper-seeds") |> render_click()
+    render_async(edit, 15_000)
+    assert has_element?(edit, "#mapper-seed-preview", "0 seeds")
+    assert has_element?(edit, "#mapper-seed-preview li", "Device is marked inactive")
+  end
+
+  @tag :mapper_seeds
+  test "an operator edits the query without losing the manual list or an enabled job's targets", %{scope: scope} do
+    operator = Scope.for_user(AccountsFixtures.user_fixture(%{role: :operator}))
+    {:ok, job} = Ash.create(MapperJob, %{name: "Example edit #{Ash.UUID.generate()}"}, action: :create, scope: scope)
+    query = ~s(in:devices hostname:"unused-#{job.id}.example.org")
+
+    save = fn query, seeds, editor ->
+      ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence.save_mapper_job(
+        Ash.get!(MapperJob, job.id, scope: scope),
+        %{"seed_query" => query},
+        seeds,
+        %{},
+        %{},
+        editor
+      )
+    end
+
+    stored = fn -> Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds]) end
+
+    assert {:ok, _} = save.("", ["192.0.2.51"], operator)
+    [original] = stored.().seeds
+    assert {:ok, _} = save.(query, ["192.0.2.51", "192.0.2.52"], operator)
+    assert original.id in Enum.map(stored.().seeds, & &1.id)
+
+    assert {:error, _} = save.(query, ["192.0.2.52"], operator)
+    assert {:error, _} = save.("", [], scope)
+    unchanged = stored.()
+    assert unchanged.options["seed_query"] == query
+    assert Enum.sort(Enum.map(unchanged.seeds, & &1.seed)) == ["192.0.2.51", "192.0.2.52"]
+
+    assert {:ok, _} = save.(query, [], scope)
+    assert {:ok, _} = save.("", ["198.51.100.8"], operator)
+    restored = stored.()
+    refute Map.has_key?(restored.options, "seed_query")
+    assert Enum.map(restored.seeds, & &1.seed) == ["198.51.100.8"]
+  end
+
+  @tag :mapper_seeds
+  test "an editor opened before another change cannot overwrite it", %{conn: conn, scope: scope} do
+    name = "Example tabs #{Ash.UUID.generate()}"
+    query = ~s(in:devices hostname:"unused-#{Ash.UUID.generate()}.example.org")
+    attrs = %{name: name, enabled: false, options: %{"seed_query" => query}}
+    {:ok, job} = Ash.create(MapperJob, attrs, action: :create, scope: scope)
+
+    open = fn ->
+      {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+      edit
+    end
+
+    stored = fn ->
+      job = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+      {job.enabled, job.options["seed_query"], Enum.map(job.seeds, & &1.seed)}
+    end
+
+    submit = fn edit, input -> edit |> form("#mapper-job-form", input) |> render_submit() end
+    clear = %{"mapper_job" => %{"seed_query" => ""}}
+
+    before_seed = open.()
+    submit.(open.(), %{"seeds" => "192.0.2.56"})
+    assert stored.() == {false, query, ["192.0.2.56"]}
+    submit.(before_seed, %{"seeds" => "192.0.2.57"})
+    assert has_element?(before_seed, "#flash-error", "Reload it")
+    assert stored.() == {false, query, ["192.0.2.56"]}
+
+    before_enable = open.()
+    {:ok, list, _} = live(conn, ~p"/settings/networks/discovery")
+    render_click(list, "toggle_mapper_job", %{"id" => job.id})
+    assert stored.() == {true, query, ["192.0.2.56"]}
+    submit.(before_enable, clear)
+    assert has_element?(before_enable, "#flash-error", "Reload it")
+    assert stored.() == {true, query, ["192.0.2.56"]}
+
+    submit.(open.(), clear)
+    assert stored.() == {true, nil, ["192.0.2.56"]}
+  end
+
+  @tag :mapper_seeds
+  test "an editor opened before a controller change cannot restore the old controller", %{conn: conn, scope: scope} do
+    suffix = Ash.UUID.generate()
+    query = ~s(in:devices hostname:"unused-#{suffix}.example.org")
+    attrs = %{name: "Example controllers #{suffix}", discovery_mode: :api}
+    {:ok, job} = Ash.create(MapperJob, attrs, action: :create, scope: scope)
+
+    for {resource, login} <- [
+          {MapperUnifiController, %{api_key: "example-key"}},
+          {MapperMikrotikController, %{username: "example-reader", password: "example-password"}}
+        ] do
+      attrs = Map.merge(login, %{mapper_job_id: job.id, name: "Example", base_url: "https://old.example.com"})
+      Ash.create!(resource, attrs, action: :create, scope: scope)
+    end
+
+    open = fn ->
+      {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+      edit
+    end
+
+    stored = fn ->
+      job = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds, :unifi_controllers, :mikrotik_controllers])
+      [unifi] = job.unifi_controllers
+      [mikrotik] = job.mikrotik_controllers
+      {job.options["seed_query"], Enum.map(job.seeds, & &1.seed), unifi.name, mikrotik.name}
+    end
+
+    submit = fn edit, input -> edit |> form("#mapper-job-form", input) |> render_submit() end
+    selector = %{"mapper_job" => %{"seed_query" => query}, "seeds" => "192.0.2.58"}
+
+    for {changed, expected} <- [
+          {"unifi", {nil, [], "New unifi", "Example"}},
+          {"mikrotik", {nil, [], "New unifi", "New mikrotik"}}
+        ] do
+      stale = open.()
+      submit.(open.(), %{changed => %{"name" => "New #{changed}"}})
+      assert stored.() == expected
+      submit.(stale, selector)
+      assert has_element?(stale, "#flash-error", "Reload it")
+      assert stored.() == expected
+    end
+
+    submit.(open.(), selector)
+    assert stored.() == {query, ["192.0.2.58"], "New unifi", "New mikrotik"}
+  end
+
+  @tag :mapper_seeds
+  test "preview and save accept 64 KiB of encoded seeds and refuse one more byte", %{conn: conn, scope: scope} do
+    {:ok, job} = Ash.create(MapperJob, %{name: "Example size #{Ash.UUID.generate()}"}, action: :create, scope: scope)
+    {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+    hostname = "target-#{job.id}.example.org"
+    query = ~s(in:devices hostname:"#{hostname}")
+    matched = "198.18.0.1"
+    names = for n <- 1..43, do: "host#{n}." <> String.duplicate("a", 1_500)
+
+    encoded =
+      ~s({"discovery_id":"#{Ash.UUID.generate()}","job_id":"#{job.id}","job_name":"#{job.name}","seeds":[) <>
+        Enum.map_join(names ++ ["", matched], ",", &~s("#{&1}")) <> "]}"
+
+    padding = String.duplicate("b", 65_536 - byte_size(encoded))
+    now = DateTime.utc_now()
+
+    Ash.create!(
+      Device,
+      %{
+        uid: "sr:" <> Ash.UUID.generate(),
+        partition: "default",
+        ip: matched,
+        hostname: hostname,
+        type_id: 10,
+        created_time: now,
+        modified_time: now
+      },
+      action: :create,
+      actor: SystemActor.system(:test)
+    )
+
+    preview = fn seeds ->
+      input = %{"mapper_job" => %{"seed_query" => query}, "seeds" => Enum.join(seeds, "\n")}
+      edit |> form("#mapper-job-form", input) |> render_change()
+      edit |> element("#preview-mapper-seeds") |> render_click()
+      render_async(edit, 15_000)
+      input
+    end
+
+    oversized = preview.(names ++ [padding <> "b"])
+    assert has_element?(edit, "#mapper-seed-preview [role=alert]", "size limit")
+    edit |> form("#mapper-job-form", oversized) |> render_submit()
+    assert has_element?(edit, "#flash-error", "size limit")
+    unchanged = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+    assert {unchanged.options, unchanged.seeds} == {job.options, []}
+
+    fitting = preview.(names ++ [padding])
+    refute has_element?(edit, "#mapper-seed-preview [role=alert]")
+    assert has_element?(edit, "#mapper-seed-preview", "45 seeds")
+    edit |> form("#mapper-job-form", fitting) |> render_submit()
+    saved = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+    assert saved.options["seed_query"] == query
+    assert Enum.sort(Enum.map(saved.seeds, & &1.seed)) == Enum.sort(names ++ [padding])
+  end
+
+  @tag :mapper_seeds
+  test "the editor keeps the submitted seed order across reorder, insert and removal", %{conn: conn, scope: scope} do
+    {:ok, job} = Ash.create(MapperJob, %{name: "Example order #{Ash.UUID.generate()}"}, action: :create, scope: scope)
+    stored = fn -> Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds]) end
+    ids = fn -> Map.new(stored.().seeds, &{&1.seed, &1.id}) end
+
+    submit = fn seeds ->
+      {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+      edit |> form("#mapper-job-form", %{"seeds" => Enum.join(seeds, "\n")}) |> render_submit()
+      MapperTargets.manual_seeds(stored.())
+    end
+
+    [a, b, c] = ["192.0.2.53", "192.0.2.54", "192.0.2.55"]
+    assert submit.([a, b]) == [a, b]
+    original = ids.()
+    assert submit.([b, a]) == [b, a]
+    assert ids.() == original
+    assert submit.([c, b, a]) == [c, b, a]
+    assert Map.take(ids.(), [a, b]) == original
+    assert submit.([c, a]) == [c, a]
+
+    {:ok, _, html} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+    assert html =~ ~r/192\.0\.2\.55\s+192\.0\.2\.53/
+    refute html =~ b
+  end
+
+  @tag :mapper_seeds
+  test "enabling a job without targets explains the problem and leaves it paused", %{conn: conn, scope: scope} do
+    attrs = %{name: "Example paused #{Ash.UUID.generate()}", enabled: false}
+    {:ok, job} = Ash.create(MapperJob, attrs, action: :create, scope: scope)
+    {:ok, list, _} = live(conn, ~p"/settings/networks/discovery")
+
+    html = render_click(list, "toggle_mapper_job", %{"id" => job.id})
+    assert html =~ "Add a manual IP address or network"
+    refute html =~ "Ash.Error"
+    refute Ash.get!(MapperJob, job.id, scope: scope).enabled
+  end
+
+  @tag :mapper_seeds
+  test "a new query-only job saves without materializing or starting a scan", %{conn: conn, scope: scope} do
+    name = "Example selector #{Ash.UUID.generate()}"
+    {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/new")
+    query = ~s(in:devices hostname:"unmatched-#{Ash.UUID.generate()}.example.org")
+    input = %{"mapper_job" => %{"name" => name, "seed_query" => query, "discovery_mode" => "snmp"}}
+    edit |> form("#mapper-job-form", input) |> render_change()
+    edit |> element("#preview-mapper-seeds") |> render_click()
+    render_async(edit, 15_000)
+    assert has_element?(edit, "#mapper-seed-preview", "No eligible targets")
+    edit |> form("#mapper-job-form", input) |> render_submit()
+    saved = Ash.get!(MapperJob, %{name: name}, scope: scope, load: [:seeds])
+    assert saved.options["seed_query"] == query
+    assert saved.seeds == []
+    assert is_nil(saved.last_run_at)
+    {:ok, list, _} = live(conn, ~p"/settings/networks/discovery")
+    assert has_element?(list, "#mapper-job-#{saved.id}-source", "SRQL query")
+  end
+
   test "discovery job form renders mikrotik api fields", %{conn: conn} do
     {:ok, lv, html} = live(conn, ~p"/settings/networks/discovery/new")
 
@@ -1181,16 +1543,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     assert has_element?(lv, "#run-mapper-job-#{job.id}")
   end
 
-  test "run now shows an actionable validation message when no mapper agent is online", %{
+  test "run now shows an actionable validation message when the partition has no online mapper", %{
     conn: conn,
     scope: scope
   } do
+    ensure_process_registry!()
+    assert ProcessRegistry.registry_present?()
     unique = System.unique_integer([:positive])
 
     {:ok, job} =
       MapperJob
       |> Ash.Changeset.for_create(:create, %{
         name: "Offline Discovery #{unique}",
+        partition: "empty-mapper-#{unique}",
         enabled: false
       })
       |> Ash.create(scope: scope)
@@ -1202,8 +1567,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
       |> element("#run-mapper-job-#{job.id}")
       |> render_click()
 
-    assert html =~
-             "Failed to run discovery job: No online mapper-capable agent is available for this discovery job."
+    message =
+      "Failed to run discovery job: No online mapper-capable agent is available for this discovery job. " <>
+        "Connect one in the selected partition or assign an online mapper agent, then try again."
+
+    assert has_element?(lv, ~s(#flash-error[data-toast-message="#{message}"]))
 
     refute html =~ "Ash.Error"
   end
@@ -1358,7 +1726,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
       |> Ash.update!()
 
     RBAC.clear_process_cache()
-    RBAC.Cache.put(updated.id, MapSet.new(permissions))
+    RBAC.Cache.put(updated.id, %ServiceRadar.Identity.RBAC.AuthorizationContext{permissions: MapSet.new(permissions)})
 
     updated
   end

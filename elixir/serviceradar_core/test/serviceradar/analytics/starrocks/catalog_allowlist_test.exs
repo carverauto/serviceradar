@@ -74,7 +74,7 @@ defmodule ServiceRadar.Analytics.StarRocks.CatalogAllowlistTest do
     end
 
     for table <-
-          ~w(endpoint_vulnerability_assessments endpoint_vulnerability_matches endpoint_inventory_packages endpoint_packages vulnerability_advisories advisory_coordinates device_fleet_ordinals ocsf_agents alerts) do
+          ~w(endpoint_vulnerability_assessments endpoint_inventory_packages endpoint_packages device_fleet_ordinals ocsf_agents alerts) do
       assert {:error, :not_allowlisted} == CatalogAllowlist.qualify(table)
 
       assert {:error, {:not_allowlisted, ^table}} =
@@ -157,11 +157,10 @@ defmodule ServiceRadar.Analytics.StarRocks.CatalogAllowlistTest do
     refute sql =~ "network_credential_secrets"
   end
 
-  test "env config stays off and mint-no atoms from unknown dataset names" do
+  test "env config stays off until enabled" do
     keys = [
       "SERVICERADAR_STARROCKS_ENABLED",
       "SERVICERADAR_STARROCKS_CATALOG_ENABLED",
-      "SERVICERADAR_STARROCKS_CUTOVER_DATASETS",
       "SERVICERADAR_STARROCKS_FE_HTTP"
     ]
 
@@ -178,7 +177,6 @@ defmodule ServiceRadar.Analytics.StarRocks.CatalogAllowlistTest do
     cfg = Env.config()
     refute cfg[:enabled]
     refute cfg[:catalog_enabled]
-    assert cfg[:cutover_datasets] == []
     assert cfg[:fe_http] == "http://127.0.0.1:8030"
 
     System.put_env("SERVICERADAR_STARROCKS_ENABLED", "true")
@@ -186,11 +184,9 @@ defmodule ServiceRadar.Analytics.StarRocks.CatalogAllowlistTest do
     assert cfg[:enabled]
 
     System.put_env("SERVICERADAR_STARROCKS_CATALOG_ENABLED", "true")
-    System.put_env("SERVICERADAR_STARROCKS_CUTOVER_DATASETS", "flows,not_a_dataset,metrics")
     System.put_env("SERVICERADAR_STARROCKS_FE_HTTP", "http://lab-fe-service.starrocks.svc:8030")
     cfg = Env.config()
     assert cfg[:catalog_enabled]
-    assert cfg[:cutover_datasets] == [:flows, :metrics]
     assert cfg[:fe_http] == "http://lab-fe-service.starrocks.svc:8030"
   end
 

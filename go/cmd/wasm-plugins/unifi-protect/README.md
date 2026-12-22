@@ -58,6 +58,7 @@ Runtime config after materialization looks like:
 - Set `insecure_skip_verify: true` when the controller or RTSPS relay uses a self-signed certificate.
 - When `relay.source_url` is absent, the streaming path requires both `relay.camera_source_id` and `relay.stream_profile_id`; it does not guess across the bootstrap payload.
 - If Protect omits a per-camera host in bootstrap, RTSP alias fallback uses the configured controller host.
+- The plugin sets `details.inventory_complete` to `true` only when it reads the controller snapshot (integration API or bootstrap) without error and every camera has an ID or a MAC address. See [Missing and removed cameras](../../../../docs/docs/vantage.md#missing-and-removed-cameras).
 - Future slices can expand event ingestion and broader controller auth/session variants without changing the host ABI.
 
 ## Stream Source Resolution
@@ -95,6 +96,19 @@ opens streams through the resolver. With it, every stream and profile reports
 `source_origin` (`scheme://host:port`) and no `source_url`,
 `source_url_override`, `streams[].url`, `cameras[].channels`, alias metadata or
 raw controller response bodies.
+
+## Camera Snapshots
+
+For [camera snapshots](../../../../docs/docs/camera-recording.md#camera-snapshots),
+`run_check` handles the [agent snapshot request](../../../pkg/agent/camera_snapshot.go)
+without running inventory.
+
+The image is
+`GET /proxy/protect/integration/v1/cameras/{id}/snapshot?highQuality=false`. A
+controller without that API answers HTTP 404 and is asked for
+`/proxy/protect/api/cameras/{id}/snapshot` instead. Configure `api_key`: an
+assignment that signs in with a username and password answers `api_key_required`,
+because a sign-in for every still would reach the controller's login limit.
 
 ## Live Controller Smoke Test
 

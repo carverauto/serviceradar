@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView do
   use ServiceRadarWebNGWeb, :html
 
   import ServiceRadarWebNGWeb.DeviceLive.IndexView.Breakdown, only: [breakdown_modal: 1]
+  import ServiceRadarWebNGWeb.DeviceLive.IndexView.BulkGroupsModal, only: [bulk_groups_modal: 1]
 
   import ServiceRadarWebNGWeb.DeviceLive.IndexView.BulkModals,
     only: [bulk_availability_source_modal: 1, bulk_delete_modal: 1, bulk_edit_modal: 1]
@@ -103,6 +104,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView do
         csv_errors={@csv_errors}
         csv_warnings={@csv_warnings}
         importing={@importing}
+        import_preset={@import_preset}
+        import_dry_run={@import_dry_run}
+        import_progress={@import_progress}
+        import_credential_preview={@import_credential_preview}
         import_result={@import_result}
         import_partition={@import_partition}
         import_partition_error={@import_partition_error}
@@ -132,6 +137,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView do
         :if={@show_bulk_availability_source_modal}
         form={@availability_source_form}
         agent_options={@availability_source_agent_options}
+        selected_count={@effective_count}
+      />
+
+      <.bulk_groups_modal
+        :if={@show_bulk_groups_modal}
+        form={@bulk_groups_form}
+        group_options={@bulk_groups_options}
         selected_count={@effective_count}
       />
 

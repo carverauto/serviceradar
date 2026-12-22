@@ -3,6 +3,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.Security.SecurityEvent
+  alias ServiceRadarWebNG.SRQL.EntityAccess
+  alias ServiceRadarWebNG.SRQL.Provider
   alias ServiceRadarWebNGWeb.CompositeChecks.Catalog, as: CompositeCatalog
 
   require Logger
@@ -773,10 +775,13 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "device_id",
         "source_device_uid",
         "service_radar_device_uid",
+        "episode_uid",
+        "source_event_id",
         "host",
         "message",
         "short_message"
       ],
+      exact_fields: ["episode_uid", "source_event_id"],
       downsample: false
     },
     %{
@@ -837,6 +842,32 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "target_kind" => ["singleton", "device", "service_target"]
       },
       stats_fields: ["status", "verdict", "check_slug", "check", "state", "target_kind"],
+      downsample: false
+    },
+    %{
+      id: "anomaly_episodes",
+      label: "Anomaly Episodes",
+      route: "/observability/anomalies",
+      default_time: "last_7d",
+      default_sort_field: "last_seen_at",
+      default_sort_dir: "desc",
+      default_filter_field: "device_uid",
+      filter_fields:
+        ~w(episode_uid finding_uid device_uid detector status metric_name metric_class if_index severity_id peak_severity_id),
+      numeric_fields: ~w(if_index severity_id peak_severity_id),
+      known_values: %{"status" => ~w(open cleared stale_closed)},
+      downsample: false
+    },
+    %{
+      id: "anomaly_transitions",
+      label: "Anomaly Transitions",
+      route: "/observability/anomalies",
+      default_time: "last_7d",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "episode_uid",
+      filter_fields: ~w(episode_uid device_uid detector transition metric_name if_index),
+      numeric_fields: ~w(if_index),
       downsample: false
     },
     %{
@@ -1543,6 +1574,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "agent_uid",
         "event_id"
       ],
+      exact_fields: ["event_id"],
       downsample: false
     },
     %{
@@ -2004,10 +2036,19 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "assigned_gateway_id",
         "vendor_camera_id",
         "last_event_type",
-        "viewable"
+        "viewable",
+        "lifecycle_state",
+        "retired_reason",
+        "include_retired"
       ],
+      # Retired cameras are hidden unless the query asks: `include_retired:true`, or a
+      # `lifecycle_state` / `retired_reason` filter. Missing cameras stay listed.
+      boolean_fields: ["viewable", "include_retired"],
       known_values: %{
-        "viewable" => ["true", "false"]
+        "viewable" => ["true", "false"],
+        "include_retired" => ["true", "false"],
+        "lifecycle_state" => ["active", "missing", "retired"],
+        "retired_reason" => ["device_deleted", "vendor_removed", "operator_removed"]
       },
       downsample: false
     },
@@ -2313,85 +2354,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       downsample: false
     },
     %{
-      id: "vulnerability_advisories",
-      label: "Vulnerability Advisories",
-      route: "/dashboards/endpoint-inventory",
-      default_time: "",
-      # The Rust query has a stable compound default (published_at, then cve_id).
-      # Leaving this blank keeps the visual builder from replacing it with a
-      # weaker single-column sort unless the operator explicitly chooses one.
-      default_sort_field: "",
-      default_sort_dir: "desc",
-      default_filter_field: "cve_id",
-      filter_fields: [
-        "id",
-        "cve",
-        "cve_id",
-        "advisory_id",
-        "provider",
-        "feed_key",
-        "severity",
-        "title",
-        "description",
-        "kev",
-        "exploit_available",
-        "current",
-        "cvss_score",
-        "cpe",
-        "cpes",
-        "cpe_vendor",
-        "cpe_product",
-        "cpe_part",
-        "cpe_version"
-      ],
-      exact_fields: ["id", "feed_key", "severity"],
-      boolean_fields: ["kev", "exploit_available", "current"],
-      numeric_fields: ["cvss_score"],
-      stats_fields: [
-        "severity",
-        "kev",
-        "exploit_available",
-        "provider",
-        "feed_key",
-        "cve_id"
-      ],
-      downsample: false
-    },
-    %{
-      id: "advisory_coordinates",
-      label: "Advisory Coordinates",
-      route: "/dashboards/endpoint-inventory",
-      default_time: "",
-      # Preserve the engine's vendor/product/value ordering when no explicit
-      # sort is present in the query.
-      default_sort_field: "",
-      default_sort_dir: "asc",
-      default_filter_field: "cve_id",
-      filter_fields: [
-        "id",
-        "cve",
-        "cve_id",
-        "coordinate_type",
-        "value",
-        "cpe",
-        "cpes",
-        "cpe_part",
-        "cpe_vendor",
-        "cpe_product",
-        "cpe_version",
-        "advisory_ref",
-        "provider",
-        "feed_key",
-        "kev",
-        "current",
-        "cvss_score"
-      ],
-      exact_fields: ["id", "advisory_ref", "coordinate_type", "cpe_part", "feed_key"],
-      boolean_fields: ["kev", "current"],
-      numeric_fields: ["cvss_score"],
-      downsample: false
-    },
-    %{
       id: "endpoint_vulnerability_assessments",
       label: "Vulnerability Assessments",
       route: "/dashboards/endpoint-inventory",
@@ -2409,7 +2371,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "cve",
         "cve_id",
         "advisory_id",
-        "advisory_ref",
         "provider",
         "feed_key",
         "assessment",
@@ -2443,13 +2404,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "architecture",
         "version_scheme",
         "fixed_version",
-        "coordinate_type",
-        "coordinate_value",
-        "cpe",
-        "cpes",
         "status",
         "severity",
-        "confidence",
         "kev",
         "exploit_available",
         "cvss_score",
@@ -2484,12 +2440,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "distro",
         "architecture",
         "version_scheme",
-        "coordinate_type",
         "status",
         "severity",
-        "confidence",
         "package_id",
-        "advisory_ref",
         "endpoint_package_ref",
         "inventory_package_ref",
         "scan_ref",
@@ -2896,14 +2849,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "sweep_host_results" => "sweep_results",
     "sweep_coverage_daily" => "sweep_coverage",
     "sweep_overlap" => "device_sweep_overlap",
-    "vulnerability_advisory" => "vulnerability_advisories",
-    "advisories" => "vulnerability_advisories",
-    "cves" => "vulnerability_advisories",
-    "advisory_cpes" => "advisory_coordinates",
-    "cpe_coordinates" => "advisory_coordinates",
     "endpoint_vulnerability_assessment" => "endpoint_vulnerability_assessments",
     "package_vulnerabilities" => "endpoint_vulnerability_assessments",
-    "endpoint_vulnerability_matches" => "endpoint_vulnerability_assessments",
     "vulnerability_matches" => "endpoint_vulnerability_assessments",
     "cve_matches" => "endpoint_vulnerability_assessments",
     "advisory_matches" => "endpoint_vulnerability_assessments",
@@ -2948,6 +2895,45 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   def entities, do: @entities
 
+  @context_option %{
+    "token" => "context:resource",
+    "output" => "json",
+    "shape" => "rows",
+    "field" => "resource_context",
+    "version" => 1,
+    "max_limit" => 20
+  }
+
+  @resource_builder %{
+    "logs" => %{sorts: ~w(timestamp severity_number), filters: ~w(message service_name severity trace_id)},
+    "events" => %{sorts: ~w(time), filters: ~w(message severity status trace_id)},
+    "alerts" => %{sorts: ~w(timestamp triggered_at severity status title), filters: ~w(title severity status device_uid)}
+  }
+  @context_sources Map.keys(@resource_builder)
+
+  def resource_source?(id), do: id in @context_sources
+
+  @doc """
+  Sorts and text filters the visual builder may edit under `context:resource`.
+  Every listed filter supports equality and implicit-ILIKE `contains` natively.
+  """
+  def resource_builder(id), do: Map.get(@resource_builder, id)
+
+  def resource_filter_ops, do: ~w(contains not_contains equals not_equals)
+
+  def resource_context(id, scope) when id in @context_sources do
+    if EntityAccess.authorize("in:#{id} context:resource", scope) == :ok, do: @context_option
+  end
+
+  def resource_context(_, _), do: nil
+
+  defp with_context(entity, options) do
+    case Map.get(options, entity.id) do
+      nil -> entity
+      option -> Map.put(entity, :read_options, %{"resource_context" => option})
+    end
+  end
+
   def completion_tokens, do: @completion_tokens
 
   @doc """
@@ -2959,16 +2945,52 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     composite_checks = CompositeCatalog.enabled_with_verdicts(scope: scope)
     declarative_checks = enabled_declarative_checks_with_verdicts(scope: scope)
 
-    case {composite_checks, declarative_checks} do
-      {[], []} ->
+    providers = provider_entities(scope)
+
+    options = for id <- @context_sources, option = resource_context(id, scope), into: %{}, do: {id, option}
+
+    case {composite_checks, declarative_checks, providers} do
+      {[], [], []} when map_size(options) == 0 ->
         structured()
 
       _ ->
-        @entities
+        (@entities ++ providers)
+        |> Enum.map(&with_context(&1, options))
         |> with_composite_checks(composite_checks)
         |> with_declarative_checks(declarative_checks)
         |> structured_from_entities()
     end
+  end
+
+  @doc "Scoped additions only. Never store these in the process-independent static catalog."
+  def provider_entities(scope) do
+    scope |> Provider.discover() |> Enum.map(&provider_entity/1)
+  end
+
+  defp provider_entity({id, %{"fields" => fields, "history" => history}}) do
+    filters = Enum.filter(~w(id case_id device_uid status priority action confidence), &(&1 in fields))
+    sources = if "sources" in fields, do: ~w(source_kind source_id), else: []
+    versions = if history, do: ~w(history revision), else: []
+    groups = Enum.filter(~w(status action), &(&1 in fields))
+    controls = if groups == [], do: ~w(time: limit:), else: ~w(time: limit: stats:)
+
+    %{
+      id: id,
+      label: String.capitalize(id),
+      default_filter_field: "case_id",
+      filter_fields: filters ++ sources ++ versions,
+      numeric_fields: Enum.filter(filters, &(&1 == "confidence")),
+      known_values: if(history, do: %{"history" => ["true"]}, else: %{}),
+      read_options: %{
+        "result_fields" => fields,
+        "history" => history,
+        "control_tokens" => controls,
+        "operators" => [":"],
+        "field_operators" => if("confidence" in fields, do: %{"confidence" => ~w(: > >= < <=)}, else: %{}),
+        "count_by" => groups,
+        "max_limit" => 100
+      }
+    }
   end
 
   def structured do
@@ -3292,19 +3314,39 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     entity_id |> entity() |> default_filter_op(field)
   end
 
-  def default_filter_op(%{} = entity, field) when is_binary(field) do
-    exact? =
-      field in Map.get(entity, :boolean_fields, []) or
-        field in Map.get(entity, :numeric_fields, []) or
-        field in Map.get(entity, :timestamp_fields, []) or
-        field in address_fields(entity) or
-        field in exact_fields(entity) or
-        field in default_exact_fields(entity)
-
-    if exact?, do: "equals", else: "contains"
-  end
+  def default_filter_op(%{} = entity, field) when is_binary(field), do: entity |> filter_ops(field) |> hd()
 
   def default_filter_op(_entity, _field), do: "contains"
+
+  @doc """
+  Operators the visual builder offers for a field, in display order.
+
+  Addresses match exactly by default; `contains` on an address is a substring
+  match (10.0.0.1 also matching 110.0.0.1), so it stays available but is not
+  first.
+  """
+  def filter_ops(entity_id, field) when is_binary(entity_id), do: entity_id |> entity() |> filter_ops(field)
+
+  def filter_ops(%{} = entity, field) do
+    cond do
+      field in Map.get(entity, :boolean_fields, []) or field in exact_fields(entity) ->
+        ~w(equals not_equals)
+
+      field in Map.get(entity, :numeric_fields, []) or field in Map.get(entity, :timestamp_fields, []) ->
+        ~w(equals not_equals gt gte lt lte)
+
+      field in address_fields(entity) or field in default_exact_fields(entity) ->
+        ~w(equals not_equals contains not_contains)
+
+      true ->
+        ~w(contains not_contains equals not_equals)
+    end
+  end
+
+  defp structured_entity(%{read_options: options} = entity) do
+    {id, metadata} = structured_entity(Map.delete(entity, :read_options))
+    {id, Map.merge(metadata, options)}
+  end
 
   defp structured_entity(%{} = entity) do
     fields = %{

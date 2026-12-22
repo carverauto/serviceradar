@@ -314,10 +314,15 @@ in-memory coordinator state:
     the retired pre-edge-record ingest tree (flow attribution, sweep, mapper,
     bumblebee, endpoint and legacy plugin results) no longer exist. The
     `retained_plugin_result` (plugin result quarantine), `other_results`
-    (device correlation timeouts), `service_state`, `topology_projection` and
-    `dgraph` lanes are published on `metrics.ingestion_lanes` and are not rows
-    in this table; for the last two see
+    (device correlation timeouts), `service_state`, `topology_projection`,
+    `dgraph` and `vulnerability_fleet` lanes are published on
+    `metrics.ingestion_lanes` and are not rows in this table; for
+    `topology_projection` and `dgraph` see
     [Projection lag](docs/network-topology.md#projection-lag).
+    `vulnerability_fleet` reports the vulnerability fleet index of each core
+    node: `memory_bytes`, `host_count`, the `duration_ms` of each rebuild or
+    update, and `lag_ms`, how long after the newest stored change the index
+    reflected it.
 
 Two synthetic harnesses are selected by ordinary PR BazelCI:
 

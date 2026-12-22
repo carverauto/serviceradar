@@ -735,7 +735,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       Application.put_env(
         :serviceradar_core,
         StarRocks,
-        Keyword.merge(previous_config, enabled: true, cutover_datasets: [])
+        Keyword.put(previous_config, :enabled, true)
       )
 
       on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, previous_config) end)

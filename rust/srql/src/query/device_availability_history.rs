@@ -90,6 +90,7 @@ pub(super) const CONFLICT_FIELD: &str = "conflict";
 pub(super) enum SortColumn {
     ChangedAt,
     CreatedAt,
+    ToState,
     DeviceUid,
 }
 
@@ -98,6 +99,7 @@ impl SortColumn {
         Some(match field {
             "changed_at" | "time" | "timestamp" => Self::ChangedAt,
             "created_at" => Self::CreatedAt,
+            "to_state" => Self::ToState,
             "device_uid" | "device_id" => Self::DeviceUid,
             _ => return None,
         })
@@ -107,6 +109,7 @@ impl SortColumn {
         match self {
             Self::ChangedAt => "changed_at",
             Self::CreatedAt => "created_at",
+            Self::ToState => "to_state",
             Self::DeviceUid => "device_uid",
         }
     }
@@ -315,6 +318,7 @@ fn apply_ordering<'a>(
         query = match column {
             SortColumn::ChangedAt => by!(col_changed_at),
             SortColumn::CreatedAt => by!(col_created_at),
+            SortColumn::ToState => by!(col_to_state),
             SortColumn::DeviceUid => by!(col_device_uid),
         };
         applied = true;
@@ -546,11 +550,11 @@ mod tests {
     fn sort_terms_apply_in_order_and_unknown_ones_are_skipped() {
         let (sql, _) = sql_for(
             "in:device_availability_history sort:unknown:asc sort:changed_at:desc \
-             sort:created_at:asc limit:5",
+             sort:created_at:asc,to_state:desc limit:5",
         );
         assert!(
             sql.contains(
-                r#"ORDER BY "device_availability_transitions"."changed_at" DESC, "device_availability_transitions"."created_at" ASC"#
+                r#"ORDER BY "device_availability_transitions"."changed_at" DESC, "device_availability_transitions"."created_at" ASC, "device_availability_transitions"."to_state" DESC"#
             ),
             "{sql}"
         );

@@ -38,8 +38,8 @@ for a signed test build. Check the cluster context, the deployed images and
 the current revision of `demo/prod-release` before starting. The
 [signed test build handoff](RELEASE_PUBLISHING.md#signed-test-builds-before-a-release)
 describes which digests to change, the sole exception for advancing an older
-effective `core.migrations.expectedVersion` guard (whether from an existing pin
-or the deployment branch's chart default), running `scripts/preflight-demo-pin.py`,
+effective `core.migrations.expectedVersion` guard (from an existing pin, the
+deployment branch's chart default, or that branch's newest migration), running `scripts/preflight-demo-pin.py`,
 and how to verify the rollout.
 
 Keep the `values-demo.yaml` overlay and the existing chart version. The overlay
@@ -530,6 +530,49 @@ Restart the checker using the persisted config:
 - The Core API is on port 8090 (direct); browser access goes through the edge proxy on 80/443.
 - Edge packages expire based on `download_token_ttl_seconds` (default: 10 minutes).
 
+## Stuck or Missing Background Jobs
+
+Every server that runs Oban starts four processes, in this order
+(`ServiceRadar.Application.oban_children/1`):
+
+- `ServiceRadar.Jobs.TimeLimit` stops a job at its time limit: 15 minutes unless the
+  worker defines `timeout/1` or is listed in that module. The run counts as a failed
+  attempt. Add a worker to the list when its run can take longer in a large
+  installation. No limit can exceed `TimeLimit.longest/0`.
+- `ServiceRadar.Jobs.JobHealthMonitor` raises one alert per episode when a recurring
+  job misses three runs, or is stopped or loses its server three times in six hours.
+- `ServiceRadar.Jobs.ServerHeartbeat` writes a heartbeat every 30 seconds. It returns
+  the jobs of its own server when that stops, and rescues those of a server that was
+  not seen for two minutes or came back under the same name. Servers of versions before
+  the heartbeat have no row; their jobs count as lost after an hour (so a job taking
+  longer than an hour on an old server running alongside a new one can run twice during
+  a rolling upgrade).
+- `Oban`, configured with `Oban.Plugins.Lifeline` as the last fallback. Lifeline goes by
+  age and never acts before `TimeLimit.rescue_after/0`, whatever
+  `OBAN_LIFELINE_RESCUE_AFTER_MS` says.
+
+None of this needs a free queue slot. To see what is running, and on which server:
+
+```sql
+SELECT j.id, j.worker, j.queue, j.attempted_at, j.attempted_by[1] AS node, h.last_seen
+FROM platform.oban_jobs j
+LEFT JOIN platform.oban_server_heartbeats h ON h.node = j.attempted_by[1]
+WHERE j.state = 'executing'
+ORDER BY j.attempted_at;
+
+SELECT name, last_completed_at, overdue_at, interruptions, last_interruption
+FROM platform.background_job_health
+WHERE overdue_alert IS NOT NULL OR interrupted_alert IS NOT NULL;
+```
+
+The `errors` of a job say why a run ended. A job that is stopped at its limit on every
+attempt needs a faster query or a longer limit, not a retry.
+
+web-ng never leads Oban, so a crontab in its configuration does nothing. Its own
+recurring jobs are listed in `ServiceRadarWebNG.Jobs.CronScheduler` and schedule
+themselves from their cron setting (`ServiceRadar.Jobs.CronChain`). Each enabled one
+has exactly one pending job with `cron_expr` in its `meta`.
+
 ## Release Playbook
 
 Follow [Release Publishing](RELEASE_PUBLISHING.md) for release metadata,
@@ -739,7 +782,7 @@ recovery. Every prepare or clone renews the run's lease for `lease_seconds`.
 and has no live lease, no builder lock and no connections, and it never forces a drop. The
 ordinary scratch sweep never touches the `sr_tpl_` namespace. JSON output formats, the fencing
 protocol and failure recovery are in
-[docs/docs/ci-schema-templates.md](docs/docs/ci-schema-templates.md).
+[docs/ci-schema-templates.md](ci-schema-templates.md).
 
 **The legacy `sr_core_template` lifecycle is retired.** Its writers
 (`//elixir/serviceradar_core:migrate_template`, `//rust/integration-db:prepare_template`,
@@ -942,18 +985,17 @@ a version, a `defmodule` name, or identical bytes, and the message names every
 file. A push of `staging` compares that commit with itself: a clean tree
 passes, and a duplicate that has just landed fails.
 
-Helm `core.migrations.expectedVersion` tracks the newest migration version.
-`//helm/serviceradar:migrations_expected_version_test` checks that value;
-it does not update the chart. The author must update the chart value when
-changing the newest migration version. See `protected_paths` in
-`.no-mistakes.yaml` for the automatic gate commit restrictions.
+A new migration needs no chart change. The build lists the shipped migrations
+in the tools image, and the chart's `wait-migrations` init container holds core
+and web-ng back until the database has all of them. Leave
+`core.migrations.expectedVersion` empty in `values.yaml`.
+`//helm/serviceradar:wait_migrations_test` covers the check.
 
 ### Recovery when two versions already landed
 
 Keep the file that merged first. A database may already have recorded that
 version. Rename each later file to a free UTC timestamp, preserving the order
 those later files had relative to each other. Leave the file body unchanged.
-Bump `core.migrations.expectedVersion` only when the newest version changed.
 Leave a migration that has already been applied on its recorded version.
 
 ## Why the schema baseline cannot be replayed

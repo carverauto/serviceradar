@@ -5,6 +5,10 @@
 //! CNPG, `log_severity_bucket_sql` on StarRocks): recognised text in mixed case, text that
 //! outranks a disagreeing number, a number with no text, unrecognised text that falls back to
 //! the number, and a row neither classifies.
+//!
+//! The OpenTelemetry services carry a scope, an instance, trace flags and JSON attribute
+//! documents; the syslog service has none of those except attributes written as `key=value`
+//! text, the other form both dialects read a gateway, agent or device identity from.
 
 use super::{
     Anchor, BATCH_ROWS, Backend, instant, opt_instant, opt_num, opt_text, synthetic_uuid, text,
@@ -24,6 +28,50 @@ pub struct LogRow {
     pub source: &'static str,
     pub ingest_agent_id: &'static str,
     pub source_ip: &'static str,
+    pub otel: OtelFields,
+    /// When the row was stored. CNPG defaults it, so the fixture pins it on both backends.
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The columns only an OpenTelemetry record fills. CNPG stores the attribute columns as text,
+/// so both backends must return them byte for byte.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OtelFields {
+    pub trace_flags: Option<i32>,
+    pub service_instance: Option<String>,
+    pub scope_name: Option<&'static str>,
+    pub scope_version: Option<&'static str>,
+    pub scope_attributes: Option<&'static str>,
+    pub attributes: Option<String>,
+    pub resource_attributes: Option<String>,
+}
+
+fn otel_fields(service: &str, source: &str, n: i64) -> OtelFields {
+    if source != "otel" {
+        return OtelFields {
+            attributes: Some(format!(
+                "gateway_id=gateway-parity-{:02} device_uid=sr:parity-dev-{n}",
+                n % 2
+            )),
+            ..OtelFields::default()
+        };
+    }
+    OtelFields {
+        trace_flags: Some((n % 2) as i32),
+        service_instance: Some(format!("{service}-{}", n % 3)),
+        scope_name: Some(if n % 2 == 0 {
+            "parity.http"
+        } else {
+            "parity.db"
+        }),
+        scope_version: Some("1.2.3"),
+        scope_attributes: Some(r#"{"scope.kind":"synthetic"}"#),
+        attributes: Some(format!(r#"{{"attempt":{n},"route":"/items"}}"#)),
+        resource_attributes: Some(format!(
+            r#"{{"serviceradar.agent_id":"agent-parity-{:02}","service.name":"{service}"}}"#,
+            n % 2
+        )),
+    }
 }
 
 const SEVERITIES: [(Option<&str>, Option<i32>); 12] = [
@@ -67,6 +115,8 @@ pub fn logs(anchor: Anchor) -> Vec<LogRow> {
                 source,
                 ingest_agent_id: "agent-parity-01",
                 source_ip: ip,
+                otel: otel_fields(service, source, minute),
+                created_at: anchor.at(minute * 60 + 20 + index as i64),
             });
         }
     }
@@ -90,6 +140,8 @@ pub fn logs(anchor: Anchor) -> Vec<LogRow> {
             source,
             ingest_agent_id: "agent-parity-01",
             source_ip: ip,
+            otel: otel_fields(service, source, n as i64),
+            created_at: timestamp + chrono::Duration::seconds(7),
         });
     }
 
@@ -119,6 +171,8 @@ pub fn logs(anchor: Anchor) -> Vec<LogRow> {
             source,
             ingest_agent_id: "agent-parity-01",
             source_ip: ip,
+            otel: otel_fields(service, source, n as i64),
+            created_at: anchor.at(11 * 3600 + observed_offset + 7),
         });
     }
     rows
@@ -127,7 +181,9 @@ pub fn logs(anchor: Anchor) -> Vec<LogRow> {
 pub fn inserts(rows: &[LogRow], backend: Backend, qualifier: &str) -> Vec<String> {
     let columns = "id, `timestamp`, ingest_identity, severity_text, severity_number, body, \
                    service_name, source, ingest_agent_id, ingest_partition, source_ip, \
-                   observed_timestamp";
+                   observed_timestamp, trace_flags, service_instance, scope_name, \
+                   scope_version, scope_attributes, attributes, resource_attributes, \
+                   created_at";
     let columns = match backend {
         Backend::Cnpg => columns.replace('`', "\""),
         Backend::StarRocks => columns.to_string(),
@@ -142,7 +198,8 @@ pub fn inserts(rows: &[LogRow], backend: Backend, qualifier: &str) -> Vec<String
                         Backend::StarRocks => text(&r.id),
                     };
                     format!(
-                        "({id}, {}, {}, {}, {}, {}, {}, {}, {}, 'default', {}, {})",
+                        "({id}, {}, {}, {}, {}, {}, {}, {}, {}, 'default', {}, {}, \
+                         {}, {}, {}, {}, {}, {}, {}, {})",
                         instant(r.timestamp, backend),
                         text(&format!("parity:{}", r.id)),
                         opt_text(r.severity_text),
@@ -153,6 +210,14 @@ pub fn inserts(rows: &[LogRow], backend: Backend, qualifier: &str) -> Vec<String
                         text(r.ingest_agent_id),
                         text(r.source_ip),
                         opt_instant(r.observed_timestamp, backend),
+                        opt_num(r.otel.trace_flags),
+                        opt_text(r.otel.service_instance.as_deref()),
+                        opt_text(r.otel.scope_name),
+                        opt_text(r.otel.scope_version),
+                        opt_text(r.otel.scope_attributes),
+                        opt_text(r.otel.attributes.as_deref()),
+                        opt_text(r.otel.resource_attributes.as_deref()),
+                        instant(r.created_at, backend),
                     )
                 })
                 .collect();

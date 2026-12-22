@@ -163,8 +163,8 @@ const config: Config = {
           position: 'right',
         },
         {
-          href: 'https://demo.serviceradar.cloud',
-          label: 'Live demo',
+          href: 'https://serviceradar.cloud/request-demo',
+          label: 'Request a demo',
           position: 'right',
         },
       ],
@@ -205,8 +205,8 @@ const config: Config = {
               href: 'https://developer.serviceradar.cloud',
             },
             {
-              label: 'Live demo',
-              href: 'https://demo.serviceradar.cloud',
+              label: 'Request a demo',
+              href: 'https://serviceradar.cloud/request-demo',
             },
           ],
         },

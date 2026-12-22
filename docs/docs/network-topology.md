@@ -25,9 +25,9 @@ Runtime behavior:
 The overview is a quadtree of world tiles over a persisted, versioned radial
 ELK layout. The background worker composes bounded ELK batches before publishing
 coordinates; individual tiles never run their own layout. Additions that leave
-the trusted parent tree unchanged preserve existing positions. A change to that
-tree, including deletion of a connected endpoint, stages a fresh layout under a
-new layout version and keeps the accepted world until that replacement
+the trusted parent tree unchanged preserve existing internal positions. A change
+to that tree, including deletion of a connected endpoint, stages a fresh layout
+under a new layout version and keeps the accepted world until that replacement
 activates. After wireless association selection, stable identifiers break ties
 between equally trusted eligible edges regardless of observation time. A refresh
 that makes a stale attachment current can still change the parent tree.
@@ -61,6 +61,17 @@ coordinates and flies to them; opening a device or attachment group enters a bou
 and returns to the tile map on exit. These bounded map pages reuse the radial
 overview projection, including real attachment fans; older detail payloads
 without that profile retain their layered layout.
+
+Hovering or clicking a link on the tiled overview shows its endpoints (plus
+represented link count when bundled), link type (Physical Link, Internet
+Egress, Logical Link, WireGuard Tunnel, Hosted Link, Endpoint Link, or Inferred
+L2, marked Last known when stale), live measured traffic rate when eligible
+(suppressed for stale, inferred, or partially filtered links), and Horizon
+egress metadata (interface, speed, source, health, and measured RTT/loss) for
+external links. On an unfiltered map, hovering an edge fetches bounded
+authorized link details after a short delay (cancelling on hover-out, camera
+movement, or layer and scene changes) to update the tooltip in place with
+interface pairs and negotiated link speed; filtered maps skip detail fetches.
 
 The overview's "devices" total counts all active nodes in the published world,
 including external upstream autonomous systems when present.
@@ -325,9 +336,12 @@ one edge per `(interface, upstream ASN)`.
 
 When Atlas places new external nodes linked to a single internal gateway, it
 prefers a nearby cell outside the LAN component where each new link from that
-gateway clears the internal device positions. Atlas uses its usual disjoint
-external placement when no nearby cell qualifies or when the layer links to
-multiple internal gateways. Existing external nodes keep their positions.
+gateway crosses the fewest internal links and devices, avoiding physical links
+first. Atlas uses its usual disjoint external placement when no nearby cell is
+free or when the layer links to multiple internal gateways. Existing external
+nodes keep their positions unless their gateway links are obstructed and a
+strictly cleaner nearby cell exists. Atlas then moves the external layer within
+the same layout version; internal positions do not change.
 
 Per egress interface, `EgressStitch` selects the primary upstream
 (`topo.egress_primary: true`) using the first source that applies:

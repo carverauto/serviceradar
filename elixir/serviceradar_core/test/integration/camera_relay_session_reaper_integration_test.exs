@@ -161,4 +161,57 @@ defmodule ServiceRadar.Camera.RelaySessionReaperIntegrationTest do
 
     assert reload(stuck, ctx.actor).status == :closing
   end
+
+  # A device deletion retires its cameras from a database trigger; the reaper is
+  # what then stops their streams (add-camera-walls-and-dashboard-catalog, 1.4).
+  test "force-closes the live relay of a retired camera and tells its agent to stop", ctx do
+    retired_live = create_session(ctx, :active, 20)
+    other = create_session(Map.merge(ctx, other_camera(ctx)), :active, 20)
+
+    {:ok, _retired} =
+      ctx.source
+      |> Ash.Changeset.for_update(
+        :retire,
+        %{reason: "device_deleted", changed_by: "user-invented", at: DateTime.utc_now()},
+        actor: ctx.actor
+      )
+      |> Ash.update()
+
+    parent = self()
+
+    dispatch = fn agent, payload, opts, _requester ->
+      send(parent, {:stop_relay, agent, payload.relay_session_id, payload.reason})
+      {:ok, opts[:command_id]}
+    end
+
+    assert {:ok, %{retired: %{closed: 1, failed: 0}}} =
+             RelaySessionReaper.reap(actor: ctx.actor, dispatch_close: dispatch)
+
+    retired_id = retired_live.id
+    assert_receive {:stop_relay, "agent-test", ^retired_id, "camera retired"}
+    assert reload(retired_live, ctx.actor).status == :closing
+    assert reload(other, ctx.actor).status == :active
+  end
+
+  defp other_camera(ctx) do
+    unique = System.unique_integer([:positive])
+
+    {:ok, source} =
+      Source.create_source(
+        %{
+          device_uid: "sr:reaper-test-#{unique}",
+          vendor: "acme",
+          vendor_camera_id: "cam-#{unique}"
+        },
+        actor: ctx.actor
+      )
+
+    {:ok, profile} =
+      StreamProfile.create_profile(
+        %{camera_source_id: source.id, profile_name: "main-#{unique}"},
+        actor: ctx.actor
+      )
+
+    %{source: source, profile: profile}
+  end
 end

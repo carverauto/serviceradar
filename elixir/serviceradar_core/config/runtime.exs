@@ -8,6 +8,7 @@ alias Cluster.Strategy.Kubernetes.DNS
 alias Geolix.Adapter.MMDB2
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
+alias ServiceRadar.Camera.RecordingEventRelay
 alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.Edge.RemoteAccessSSHCACommandSigner
 alias ServiceRadar.EventWriter.Config
@@ -140,6 +141,22 @@ config :serviceradar,
 config :serviceradar,
        :nats_leaf_listener_enabled,
        System.get_env("SERVICERADAR_NATS_LEAF_LISTENER_ENABLED") == "true"
+
+config :serviceradar,
+       :nats_mqtt_allow_insecure_plaintext,
+       System.get_env("SERVICERADAR_NATS_MQTT_ALLOW_INSECURE_PLAINTEXT") == "true"
+
+config :serviceradar,
+       :nats_mqtt_enabled,
+       System.get_env("SERVICERADAR_NATS_MQTT_ENABLED") == "true"
+
+case Integer.parse(System.get_env("SERVICERADAR_NATS_MQTT_MAX_PAYLOAD", "65536")) do
+  {bytes, ""} when bytes > 0 ->
+    config :serviceradar, :nats_mqtt_max_payload, bytes
+
+  _ ->
+    raise "SERVICERADAR_NATS_MQTT_MAX_PAYLOAD must be a positive integer"
+end
 
 # The chart's built-in NATS identities (serviceradar-nats-static-users ConfigMap).
 # Unset, or a missing file, leaves every adopted component on its stored grant.
@@ -1284,22 +1301,7 @@ if config_env() == :prod do
         ExposureTransitionRelay.default_max_bytes()
       )
 
-  # The NATS bucket collectors read Zen rule bundles from. Unset or blank means a
-  # 1 MiB cap and one replica (the chart sets the datasvc bucket's replica count);
-  # an invalid value fails boot naming the variable.
-  config :serviceradar_core, RuleBucket,
-    max_bytes:
-      StateBucketSizing.bytes_from_env!(
-        "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_MAX_BYTES",
-        RuleBucket.default_max_bytes()
-      ),
-    replicas:
-      StateBucketSizing.replicas_from_env!(
-        "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_REPLICAS",
-        RuleBucket.default_replicas()
-      )
-
-  config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
+  config :serviceradar_core, RecordingEventRelay,
     enabled:
       System.get_env(
         "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
@@ -1314,6 +1316,24 @@ if config_env() == :prod do
       StateBucketSizing.replicas_from_env!(
         "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
         1
+      ),
+    # Event retention: whole seconds, or days with a d suffix. Unset or blank
+    # means 30 days; an invalid value fails boot naming the variable.
+    max_age_seconds: RecordingEventRelay.max_age_seconds_from_env!()
+
+  # The NATS bucket collectors read Zen rule bundles from. Unset or blank means a
+  # 1 MiB cap and one replica (the chart sets the datasvc bucket's replica count);
+  # an invalid value fails boot naming the variable.
+  config :serviceradar_core, RuleBucket,
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_MAX_BYTES",
+        RuleBucket.default_max_bytes()
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_REPLICAS",
+        RuleBucket.default_replicas()
       )
 
   config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
@@ -1478,7 +1498,6 @@ if config_env() == :prod do
 
   config :serviceradar_core, RefreshTraceSummariesWorker,
     retention_days: trace_summary_retention_days,
-    orphan_grace_seconds: "TRACE_SUMMARIES_ORPHAN_GRACE_SECONDS" |> parse_int_env.(60) |> max(1),
     cleanup_batch_size: "TRACE_SUMMARIES_CLEANUP_BATCH_SIZE" |> parse_int_env.(5_000) |> max(1),
     cleanup_time_budget_ms:
       "TRACE_SUMMARIES_CLEANUP_TIME_BUDGET_MS" |> parse_int_env.(10_000) |> max(1),
@@ -1706,14 +1725,18 @@ if config_env() == :prod do
     |> String.downcase()
     |> Kernel.in(["1", "true", "yes", "on"])
 
+  # Lifeline rescues by age alone. It is the last resort, for jobs whose server has
+  # no heartbeat (ServiceRadar.Jobs.OrphanRescue), and must never take a live job
+  # away, so it waits longer than any job may run.
   oban_lifeline_rescue_after_ms =
     "OBAN_LIFELINE_RESCUE_AFTER_MS"
-    |> System.get_env(Integer.to_string(to_timeout(hour: 4)))
+    |> System.get_env("0")
     |> String.to_integer()
+    |> max(ServiceRadar.Jobs.TimeLimit.rescue_after())
 
   # How long a stopping node waits for executing jobs before killing them. A job
-  # killed here is left `executing` for a rescuer to find, so this is what keeps
-  # a routine rollout from orphaning in-flight jobs. The pod's
+  # killed here starts over on another node (ServiceRadar.Jobs.ServerHeartbeat),
+  # so this is what keeps a routine rollout from throwing work away. The pod's
   # terminationGracePeriodSeconds must exceed it (the chart sets both); keep in
   # step with serviceradar_core_elx's runtime.exs.
   oban_shutdown_grace_period_ms =
@@ -1775,6 +1798,9 @@ if config_env() == :prod do
     shutdown_grace_period: oban_shutdown_grace_period_ms,
     queues: [
       default: String.to_integer(System.get_env("OBAN_QUEUE_DEFAULT") || "10"),
+      exposure_preparation: 1,
+      exposure_publication: 1,
+      exposure_reconciliation: 1,
       maintenance: String.to_integer(System.get_env("OBAN_QUEUE_MAINTENANCE") || "2"),
       alert_recovery: String.to_integer(System.get_env("OBAN_QUEUE_ALERT_RECOVERY") || "1"),
       # Each world builder owns a complete native graph. Keep one per core.
@@ -2049,6 +2075,7 @@ if config_env() == :prod do
         # entry missing here refuses every publish to its subject.
         Config.scan_results_stream(),
         Config.mtr_results_stream(),
+        Config.mqtt_events_stream(),
         Config.availability_transitions_stream(),
         Config.rum_beacons_stream(),
         Config.exposure_transitions_stream(),
@@ -2094,10 +2121,12 @@ if config_env() == :prod do
           batch_size: 100,
           batch_timeout: 1_000
         },
-        # Dedicated anomaly/capacity verdict stream (restore-anomaly-alerting
-        # design D9); definition shared with Config.default_streams/0 so the
-        # retention stanza cannot drift.
+        # Anomaly/capacity verdicts and inventory signals share the
+        # `analytics_predictions` stream (restore-anomaly-alerting design D9);
+        # definitions shared with Config.default_streams/0 so the retention
+        # stanza cannot drift.
         Config.analytics_predictions_stream(),
+        Config.analytics_inventory_stream(),
         # Durable edge records the agent gateway publishes with PubAck, their
         # audit and security-quarantine routes, and EventWriter's dead-letter
         # for records whose projection kept failing; shared with
@@ -2131,17 +2160,22 @@ if config_env() == :prod do
 
     config :serviceradar_core, :event_writer_enabled, true
   end
+
+  # Outbound mail.
+  #
+  # The adapter is derived from the environment in exactly one place -
+  # `ServiceRadar.OutboundMail.RuntimeConfig` - so this release and
+  # `serviceradar_core_elx` cannot resolve different mailers from the same
+  # variables. With nothing set it still resolves to `Swoosh.Adapters.Test`,
+  # which is what it did before; the difference is that
+  # `ServiceRadar.OutboundMail.diagnose/0` now names that state instead of
+  # letting every send report success.
 end
 
-# Outbound mail.
-#
-# The adapter is derived from the environment in exactly one place -
-# `ServiceRadar.OutboundMail.RuntimeConfig` - so this release and
-# `serviceradar_core_elx` cannot resolve different mailers from the same
-# variables. With nothing set it still resolves to `Swoosh.Adapters.Test`,
-# which is what it did before; the difference is that
-# `ServiceRadar.OutboundMail.diagnose/0` now names that state instead of
-# letting every send report success.
+# Overrides the compile-time `false` in config.exs: an API adapter with no
+# HTTP client raises on every send, and config.exs cannot know which adapter
+# this deployment picked because it is chosen here. `Req` is already a
+# dependency, so this costs nothing when the adapter needs no HTTP client.
 if config_env() == :prod do
   mailer_env = System.get_env()
 
@@ -2149,10 +2183,6 @@ if config_env() == :prod do
          ServiceRadar.Mailer,
          ServiceRadar.OutboundMail.RuntimeConfig.mailer_config(mailer_env)
 
-  # Overrides the compile-time `false` in config.exs: an API adapter with no
-  # HTTP client raises on every send, and config.exs cannot know which adapter
-  # this deployment picked because it is chosen here. `Req` is already a
-  # dependency, so this costs nothing when the adapter needs no HTTP client.
   config :swoosh, :api_client, Swoosh.ApiClient.Req
   config :swoosh, local: ServiceRadar.OutboundMail.RuntimeConfig.local?(mailer_env)
 end

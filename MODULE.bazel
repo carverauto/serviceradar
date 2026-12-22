@@ -769,6 +769,12 @@ go_deps.gazelle_override(
     path = "github.com/nats-io/nats.go",
 )
 go_deps.gazelle_override(
+    directives = [
+        "gazelle:proto disable",
+    ],
+    path = "deps.dev/api/v3",
+)
+go_deps.gazelle_override(
     build_file_generation = "on",
     directives = [
         "gazelle:resolve go github.com/google/osv-scalibr/binary/proto/scan_result_go_proto //binary/proto/scan_result_go_proto",
@@ -824,6 +830,7 @@ use_repo(
     "com_github_charmbracelet_bubbletea",
     "com_github_charmbracelet_lipgloss",
     "com_github_cilium_ebpf",
+    "com_github_erikvarga_go_rpmdb",
     "com_github_google_osv_scalibr",
     "com_github_google_uuid",
     "com_github_gorilla_websocket",
@@ -838,6 +845,7 @@ use_repo(
     "com_github_nats_io_nats_go",
     "com_github_nats_io_nats_server_v2",
     "com_github_nats_io_nkeys",
+    "com_github_pierrec_lz4_v4",
     "com_github_pion_rtcp",
     "com_github_pion_rtp",
     "com_github_pkg_sftp",
@@ -2199,17 +2207,17 @@ http_file(
 
 http_file(
     name = "alpine_3_24_postgresql_common_apk",
-    sha256 = "749d8a88b56c84b415372655435600c749345113e21ce8fe9964f7e22345cbff",
+    sha256 = "a7fe8f52b265d64c50902477fbebc7da6b672245d8f5855d48c4405576aa5b46",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/postgresql-common-1.3-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/postgresql-common-1.3-r1.apk",
     ],
 )
 
 http_file(
     name = "alpine_3_24_postgresql_common_apk_arm64",
-    sha256 = "ecddbd6272f5034f30d78ff59634c07f862a13a2ad3d29078c0e7985b827fc73",
+    sha256 = "9ea28ae06f340c4cd7cbe095baf83ae9cb6758500e61a3a9fe6f83bf8a0336d4",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/postgresql-common-1.3-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/postgresql-common-1.3-r1.apk",
     ],
 )
 
@@ -2404,6 +2412,24 @@ filegroup(
     urls = [
         "https://archive.apache.org/dist/age/PG18/1.7.0/apache-age-1.7.0-src.tar.gz",
         "https://downloads.apache.org/age/PG18/1.7.0/apache-age-1.7.0-src.tar.gz",
+    ],
+)
+
+# BM25 ranking for docs search (OpenSpec add-docs-retrieval). PostgreSQL license, from the
+# TimescaleDB vendor. Needs shared_preload_libraries; see cnpg_image.bzl.
+http_archive(
+    name = "pg_textsearch_src",
+    build_file_content = """
+filegroup(
+    name = "all_srcs",
+    srcs = glob(["**"], exclude = ["BUILD", "BUILD.bazel"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "ab8d12cf67ae5b838deed415b2e3a1fd2fae8e627d2ef4dcdf43d6be3f5445b3",
+    strip_prefix = "pg_textsearch-1.6.1",
+    urls = [
+        "https://github.com/timescale/pg_textsearch/archive/refs/tags/v1.6.1.tar.gz",
     ],
 )
 

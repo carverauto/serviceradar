@@ -79,3 +79,11 @@ e541642dd71ef1cb04faaea78a4df9fe77c84bd1:demo/rtsp-replayer/lock_test.go:generic
 # the first 16 hex characters of a SHA-256 hash of an example query string;
 # it is not a credential.
 9c4929c3dffe18574c1e468f5d68fab5ab0e3ee0:openspec/changes/refactor-sweep-config-shared-targets/design.md:generic-api-key:196
+
+# Public rpm signing-key fingerprints (distribution release keys published by each
+# vendor) in the vulnerability-service origin conformance vector; not secrets.
+elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/origin_rules.json:generic-api-key:2767
+elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/origin_rules.json:generic-api-key:2792
+elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/origin_rules.json:generic-api-key:2804
+elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/origin_rules.json:generic-api-key:3768
+elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/origin_rules.json:generic-api-key:3858

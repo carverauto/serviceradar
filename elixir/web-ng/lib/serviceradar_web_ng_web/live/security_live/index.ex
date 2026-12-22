@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
 
   alias ServiceRadar.Monitoring.OcsfEvent
   alias ServiceRadar.Observability.TrivyFinding
+  alias ServiceRadar.VulnerabilityService
+  alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
 
   require Ash.Query
 
@@ -16,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
       socket
       |> assign(:page_title, "Security")
       |> assign(:security_overview, empty_security_overview(:loading))
+      |> assign(:vulnerability_service, VulnerabilityCheckComponents.pending())
       |> assign(:selected_trivy_finding_uuid, nil)
       |> assign(:selected_detection_event_id, nil)
       |> assign(:selected_trivy_finding, nil)
@@ -68,12 +71,12 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
                   <.icon name="hero-arrow-top-right-on-square" class="size-4" /> Raw Findings
                 </.ui_button>
                 <.ui_button
-                  navigate={~p"/settings/security/vulnerability-feeds"}
+                  navigate={~p"/settings/security/vulnerability-service"}
                   size="sm"
                   variant="ghost"
                   class="text-sr-muted hover:bg-sr-subtle hover:text-sr-ink"
                 >
-                  <.icon name="hero-cog-6-tooth" class="size-4" /> Advisory Feeds
+                  <.icon name="hero-cog-6-tooth" class="size-4" /> Vulnerability Service
                 </.ui_button>
               </div>
             </div>
@@ -113,6 +116,12 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
           <.selected_trivy_finding_panel finding={@selected_trivy_finding} />
           <.selected_detection_panel detection={@selected_detection} />
         </div>
+
+        <VulnerabilityCheckComponents.vulnerability_check_notice
+          id="security-vulnerability-check"
+          service={@vulnerability_service}
+          timezone={@current_scope.user.timezone || "Etc/UTC"}
+        />
 
         <.security_overview_panel
           overview={@security_overview}
@@ -511,7 +520,9 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
 
   defp assign_security_overview(socket) do
     if connected?(socket) do
-      assign(socket, :security_overview, load_security_overview(socket.assigns.current_scope))
+      socket
+      |> assign(:security_overview, load_security_overview(socket.assigns.current_scope))
+      |> assign(:vulnerability_service, VulnerabilityService.status())
     else
       assign(socket, :security_overview, empty_security_overview(:loading))
     end

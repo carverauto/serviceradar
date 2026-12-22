@@ -2,6 +2,7 @@ package mapper
 
 import (
 	"net"
+	"slices"
 	"testing"
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -62,5 +63,28 @@ func TestExpandCIDR_SmallRangeReturnsUsableHosts(t *testing.T) {
 
 	if targets[0] != "192.168.0.1" || targets[1] != "192.168.0.2" {
 		t.Fatalf("unexpected targets: %v", targets)
+	}
+}
+
+func TestExpandSeeds_LiteralOutsideRetainedCIDRHostsIsHonored(t *testing.T) {
+	t.Parallel()
+
+	engine := &DiscoveryEngine{logger: logger.NewTestLogger()}
+
+	for _, tc := range []struct {
+		name  string
+		seeds []string
+		want  []string
+	}{
+		{"broadcast literal", []string{"192.0.2.0/30", "192.0.2.3"}, []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}},
+		{"network literal", []string{"192.0.2.0/30", "192.0.2.0"}, []string{"192.0.2.1", "192.0.2.2", "192.0.2.0"}},
+		{"host literal after", []string{"192.0.2.0/30", "192.0.2.2"}, []string{"192.0.2.1", "192.0.2.2"}},
+		{"host literals before", []string{"192.0.2.2", "192.0.2.1", "192.0.2.0/30"}, []string{"192.0.2.2", "192.0.2.1"}},
+		{"repeated network", []string{"192.0.2.0/30", "192.0.2.0/30"}, []string{"192.0.2.1", "192.0.2.2"}},
+		{"point to point", []string{"192.0.2.0/31", "192.0.2.1"}, []string{"192.0.2.0", "192.0.2.1"}},
+	} {
+		if got := engine.expandSeeds(tc.seeds); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

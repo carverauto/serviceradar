@@ -1424,3 +1424,190 @@ fn sweep_entities_never_expose_compiled_config_or_credentials() {
         }
     }
 }
+
+#[test]
+fn event_episode_uid_restricts_rows_and_counts() {
+    for suffix in ["", " stats:count() as total"] {
+        let plan = plan_for(&format!("in:events episode_uid:example-episode{suffix}"));
+        let (sql, _) = events::to_sql_and_params(&plan).unwrap();
+        assert!(
+            sql.contains("metadata #>> '{service_radar,episode_uid}' = 'example-episode'"),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn event_source_event_id_matches_both_fired_event_source_paths() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    for suffix in ["", " stats:count() as total"] {
+        let plan = plan_for(&format!("in:events source_event_id:{id}{suffix}"));
+        let (sql, _) = events::to_sql_and_params(&plan).unwrap();
+        assert!(
+            sql.contains(&format!("unmapped ->> 'source_event_id' = '{id}'")),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(&format!(
+                "metadata #>> '{{serviceradar,diagnostics,source,source_event_id}}' = '{id}'"
+            )),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn negated_event_trigger_lookups_keep_events_without_the_key() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    for field in ["episode_uid", "source_event_id"] {
+        for suffix in ["", " stats:count() as total"] {
+            let plan = plan_for(&format!("in:events !{field}:{id}{suffix}"));
+            let (sql, _) = events::to_sql_and_params(&plan).unwrap();
+            assert!(sql.contains("NOT COALESCE(("), "{sql}");
+            assert!(sql.contains("), FALSE)"), "{sql}");
+        }
+    }
+}
+
+#[test]
+fn negated_existing_event_exact_filters_keep_their_semantics() {
+    for field in [
+        "agent_id",
+        "finding_uid",
+        "device_uid_exact",
+        "service_radar_device_uid",
+    ] {
+        let plan = plan_for(&format!("in:events !{field}:example-agent"));
+        let (sql, _) = events::to_sql_and_params(&plan).unwrap();
+        assert!(sql.contains("NOT ("), "{sql}");
+        assert!(!sql.contains("NOT COALESCE"), "{sql}");
+    }
+}
+
+#[test]
+fn event_trigger_lookups_support_lists_and_reject_range_operators() {
+    let first = "00000000-0000-4000-8000-000000000001";
+    let second = "00000000-0000-4000-8000-000000000002";
+
+    for field in ["episode_uid", "source_event_id"] {
+        let err = events::to_sql_and_params(&plan_for(&format!("in:events {field}:>example")))
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("only supports equality and IN/NOT IN comparisons"),
+            "{err}"
+        );
+
+        let (literal_pct_sql, _) =
+            events::to_sql_and_params(&plan_for(&format!("in:events {field}:%example%"))).unwrap();
+        assert!(
+            literal_pct_sql.contains("= '%example%'"),
+            "{literal_pct_sql}"
+        );
+        assert!(!literal_pct_sql.contains("ILIKE"), "{literal_pct_sql}");
+
+        let (in_sql, _) =
+            events::to_sql_and_params(&plan_for(&format!("in:events {field}:({first},{second})")))
+                .unwrap();
+        assert!(in_sql.contains(first), "{in_sql}");
+        assert!(in_sql.contains(second), "{in_sql}");
+
+        let (not_in_sql, _) =
+            events::to_sql_and_params(&plan_for(&format!("in:events !{field}:({first},{second})")))
+                .unwrap();
+        assert!(not_in_sql.contains("NOT COALESCE(("), "{not_in_sql}");
+        assert!(not_in_sql.contains("), FALSE)"), "{not_in_sql}");
+        assert!(not_in_sql.contains(first), "{not_in_sql}");
+        assert!(not_in_sql.contains(second), "{not_in_sql}");
+    }
+}
+
+#[test]
+fn negated_alert_event_id_keeps_alerts_without_a_trigger_event() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    for suffix in ["", " stats:count() as n by severity"] {
+        let plan = plan_for(&format!("in:alerts !event_id:{id}{suffix}"));
+        let (sql, params) = alerts::to_sql_and_params(&plan).unwrap();
+        assert!(sql.contains(r#""alerts"."event_id" IS NULL"#), "{sql}");
+        assert!(sql.contains(r#""alerts"."event_id" != $"#), "{sql}");
+        assert!(
+            params
+                .iter()
+                .any(|p| matches!(p, BindParam::Uuid(v) if v.to_string() == id))
+        );
+    }
+}
+
+#[test]
+fn alert_event_id_binds_the_trigger_uuid_for_rows_and_groups() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    let other = "00000000-0000-4000-8000-000000000002";
+    for suffix in ["", " stats:count() as n by severity"] {
+        let plan = plan_for(&format!("in:alerts event_id:{id}{suffix}"));
+        let (sql, params) = alerts::to_sql_and_params(&plan).unwrap();
+        assert!(sql.contains(r#""alerts"."event_id" = $"#), "{sql}");
+        assert!(
+            params
+                .iter()
+                .any(|p| matches!(p, BindParam::Uuid(v) if v.to_string() == id))
+        );
+
+        let list_plan = plan_for(&format!("in:alerts event_id:({id},{other}){suffix}"));
+        let (_, list_params) = alerts::to_sql_and_params(&list_plan).unwrap();
+        let bound: Vec<_> = list_params
+            .iter()
+            .filter_map(|p| match p {
+                BindParam::Uuid(v) => Some(v.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bound, [id, other]);
+
+        for invalid_filter in [
+            "event_id:invalid".to_string(),
+            format!("event_id:%{id}%"),
+            format!("event_id:({id},invalid)"),
+            format!("event_id:>{id}"),
+        ] {
+            assert!(
+                alerts::to_sql_and_params(&plan_for(&format!(
+                    "in:alerts {invalid_filter}{suffix}"
+                )))
+                .is_err(),
+                "expected invalid alerts filter `{invalid_filter}{suffix}` to be rejected"
+            );
+        }
+    }
+}
+
+#[test]
+fn alert_link_candidates_break_trigger_time_ties_by_id() {
+    let plan = plan_for("in:alerts sort:triggered_at:desc,id:desc limit:200");
+    let (sql, _) = alerts::to_sql_and_params(&plan).unwrap();
+    assert!(
+        sql.contains(r#"ORDER BY "alerts"."triggered_at" DESC, "alerts"."id" DESC"#),
+        "{sql}"
+    );
+
+    let (sql, _) =
+        alerts::to_sql_and_params(&plan_for("in:alerts sort:timestamp:desc,id:desc")).unwrap();
+    assert!(
+        sql.contains(r#"ORDER BY "alerts"."triggered_at" DESC, "alerts"."id" DESC"#),
+        "{sql}"
+    );
+
+    for query in [
+        "in:alerts sort:id:desc",
+        "in:alerts sort:triggered_at:desc,id:asc",
+        "in:alerts sort:triggered_at:asc,id:desc",
+        "in:alerts sort:severity:desc,id:desc",
+        "in:alerts sort:status:asc,id:desc",
+        "in:alerts sort:title:desc,id:desc",
+        "in:alerts sort:triggered_at:desc,severity:desc,id:desc",
+        "in:alerts sort:triggered_at:desc,id:desc,severity:desc",
+    ] {
+        let (sql, _) = alerts::to_sql_and_params(&plan_for(query)).unwrap();
+        assert!(!sql.contains(r#""alerts"."id" DESC"#), "{sql}");
+        assert!(!sql.contains(r#""alerts"."id" ASC"#), "{sql}");
+    }
+}

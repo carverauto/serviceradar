@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
   alias Ash.Query, as: AshQuery
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.Observability.AnomalyEpisode
+  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
 
   require AshQuery
@@ -13,9 +14,118 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
 
   @metric_classes ~w(cpu memory disk interface snmp other)
   @anomaly_page_limit 5
-  @capacity_limit 12
+  @capacity_limit 100
   @query_timeout_ms 5_000
   @episode_cursor_prefix "offset:"
+
+  def device_names([], _scope), do: %{}
+
+  def device_names(ids, scope) do
+    module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
+    values = Enum.map_join(ids, ",", fn id -> ~s|"#{QueryData.escape_value(id)}"| end)
+    query = "in:devices uid:(#{values}) limit:#{length(ids)}"
+    {devices, _, _} = QueryData.execute(module, query, scope)
+
+    Map.new(devices, fn device ->
+      name = Enum.find([device["name"], device["hostname"], device["ip"]], &(&1 not in [nil, "", device["uid"]]))
+      {device["uid"], name}
+    end)
+  end
+
+  def forecast_history(srql, row, scope) do
+    with id when is_binary(id) and id != "" <- row["resource_id"],
+         %DateTime{} = first <- datetime_value(row["window_started_at"]),
+         %DateTime{} = last <- datetime_value(row["window_ended_at"]),
+         {query, title, mount} <- history_query(row, id, first, last),
+         {:ok, %{"results" => rows}} when is_list(rows) <- srql.query(query, %{scope: scope, limit: 5000}),
+         [_, _ | _] = points <- history_points(rows, id, mount, first, last) do
+      [history_section(row["metric_class"], title, points, row["exhaustion_threshold"])]
+    else
+      _ -> []
+    end
+  end
+
+  defp history_query(%{"metric_class" => "disk", "resource_key" => key}, id, first, last) when is_binary(key) do
+    prefix = "disk_usage:" <> id <> ":"
+
+    if String.starts_with?(key, prefix) and key != prefix do
+      mount = String.replace_prefix(key, prefix, "")
+      {disk_query(id, mount, first, last), "Disk usage · #{mount}", mount}
+    end
+  end
+
+  defp history_query(%{"metric_class" => class}, id, first, last) when class in ["memory", "cpu"] do
+    {metric, title} =
+      if class == "cpu", do: {"cpu.usage_percent", "CPU usage"}, else: {"memory.used_percent", "Memory usage"}
+
+    stop = DateTime.shift(last, second: 1)
+
+    query =
+      Enum.join(
+        [
+          ~s|in:timeseries_metrics metric_type:"sysmon.#{class}" metric_name:"#{metric}"|,
+          ~s|device_id:"#{QueryData.escape_value(id)}" time:[#{iso8601(first)},#{iso8601(stop)}]|,
+          "bucket:1h agg:avg series:uid sort:timestamp:desc limit:5000"
+        ],
+        " "
+      )
+
+    {query, title, nil}
+  end
+
+  defp history_query(_, _, _, _), do: nil
+
+  defp disk_query(id, mount, first, last) do
+    stop = DateTime.shift(last, second: 1)
+
+    Enum.join(
+      [
+        ~s|in:timeseries_metric_disk_hourly metric_type:"sysmon.disk" metric_name:"disk.used_percent"|,
+        ~s|device_id:"#{QueryData.escape_value(id)}" mount_point:"#{QueryData.escape_value(mount)}"|,
+        "time:[#{iso8601(first)},#{iso8601(stop)}] sort:bucket:desc limit:5000"
+      ],
+      " "
+    )
+  end
+
+  defp history_sample(%{"series" => id, "timestamp" => bucket, "value" => avg}, id, nil), do: {bucket, avg}
+
+  defp history_sample(%{"device_id" => id, "mount_point" => mount, "bucket" => bucket, "avg_value" => avg}, id, mount)
+       when is_binary(mount), do: {bucket, avg}
+
+  defp history_sample(_, _, _), do: nil
+
+  defp history_points(rows, id, mount, first, last) do
+    points =
+      for row <- rows,
+          {bucket, avg} <- [history_sample(row, id, mount)],
+          is_number(avg),
+          %DateTime{} = time <- [datetime_value(bucket)],
+          DateTime.compare(time, first) != :lt,
+          DateTime.compare(time, last) != :gt do
+        {time, avg * 1.0}
+      end
+
+    Enum.sort_by(points, &elem(&1, 0), DateTime)
+  end
+
+  defp history_section(class, title, points, threshold) do
+    label = if class == "cpu", do: "Hourly CPU usage", else: "Hourly #{class} usage"
+    lines = if is_number(threshold), do: [%{value: threshold, label: "Warning level", severity: "warning"}], else: []
+
+    panel = %{
+      id: "usage",
+      plugin: Timeseries,
+      assigns: %{
+        chart_mode: :single,
+        series_points: [{label, points}],
+        spec: %{series_units: %{label => :percent}},
+        reference_lines: lines
+      }
+    }
+
+    %{key: class, title: title, panels: [panel], warning: threshold}
+  end
 
   def empty(status \\ :ok) do
     %{
@@ -47,6 +157,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
       anomaly_task =
         Task.Supervisor.async_nolink(ServiceRadarWebNG.TaskSupervisor, fn ->
           load_anomaly_first(srql_module, anomaly_candidates, scope,
+            identity: identity,
             cursor: Keyword.get(opts, :anomaly_cursor),
             limit: @anomaly_page_limit,
             severity: Keyword.get(opts, :anomaly_severity),
@@ -166,9 +277,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
           rows =
             rows
             |> Enum.filter(&is_map/1)
+            |> maybe_dedupe_rows(Keyword.get(opts, :dedupe_by))
             |> Enum.map(project_fun)
             |> Enum.reject(&is_nil/1)
-            |> maybe_dedupe_rows(Keyword.get(opts, :dedupe_by))
 
           result = %{
             rows: rows,
@@ -207,8 +318,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
       Application.get_env(:serviceradar_web_ng, :anomaly_capacity_anomaly_source, :ash)
   end
 
-  defp load_anomaly_source(:ash, _srql_module, candidate, scope, opts) do
-    load_anomaly_episode_rows(candidate, scope, opts)
+  defp load_anomaly_source(:ash, srql, candidate, scope, opts) do
+    binding = verified_host(srql, opts[:identity], scope)
+    load_anomaly_episode_rows(candidate, scope, opts, binding)
   end
 
   defp load_anomaly_source(:legacy_srql, srql_module, candidate, scope, opts) do
@@ -381,14 +493,42 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
   defp anomaly_sort_token("oldest"), do: "sort:time:asc"
   defp anomaly_sort_token(_), do: "sort:time:desc"
 
-  defp load_anomaly_episode_rows(%{value: device_uid} = candidate, scope, opts) do
+  # Older agents key sysmon episodes by host. Require a unique inventory match
+  # and the reporting agent on the episode before including it in the same page.
+  defp verified_host(srql, %{device_uid: "sr:" <> _ = uid, host_id: host, agent_id: agent}, scope)
+       when is_binary(host) and host != "" and is_binary(agent) and agent != "" do
+    query = ~s|in:devices hostname:"#{QueryData.escape_value(host)}" agent_id:"#{QueryData.escape_value(agent)}" limit:2|
+
+    case srql.query(query, %{scope: scope, limit: 2}) do
+      {:ok, %{"results" => [%{"uid" => ^uid}]}} -> {host, agent}
+      _ -> nil
+    end
+  end
+
+  defp verified_host(_, _, _), do: nil
+
+  defp filter_device(query, uid, nil), do: AshQuery.filter(query, expr(device_uid == ^uid))
+
+  defp filter_device(query, uid, {host, agent}) do
+    AshQuery.filter(
+      query,
+      expr(
+        device_uid == ^uid or
+          (device_uid == ^host and metric_class in ["sysmon.cpu", "sysmon.disk", "sysmon.memory", "sysmon.network"] and
+             get_path(last_payload, ["source_identity", "agent_id"]) == ^agent and
+             get_path(last_payload, ["source_identity", "host_id"]) == ^host)
+      )
+    )
+  end
+
+  defp load_anomaly_episode_rows(%{value: device_uid} = candidate, scope, opts, binding) do
     limit = Keyword.get(opts, :limit, @anomaly_page_limit)
     offset = episode_cursor_offset(Keyword.get(opts, :cursor))
 
     query =
       AnomalyEpisode
       |> AshQuery.for_read(:read, %{}, scope: scope)
-      |> AshQuery.filter(expr(device_uid == ^device_uid))
+      |> filter_device(device_uid, binding)
       |> maybe_filter_episode_status(Keyword.get(opts, :status))
       |> maybe_filter_episode_severity(Keyword.get(opts, :severity))
       |> sort_episode_query(Keyword.get(opts, :sort))
@@ -402,7 +542,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
         {:ok,
          %{
            rows: Enum.map(page_rows, &project_episode/1),
-           query: anomaly_episode_drilldown_query(candidate, opts),
+           query: episode_page_query(page_rows, candidate, opts, binding),
            pagination: episode_pagination(offset, limit, has_next?)
          }}
 
@@ -471,29 +611,56 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     end
   end
 
-  defp anomaly_episode_drilldown_query(%{field: field, value: value}, opts) do
+  # SRQL cannot scope a hostname by the agent inside last_payload. Link only
+  # to the verified episodes on this page when the device has a host alias.
+  defp episode_page_query([_ | _] = rows, candidate, opts, {_, _}) do
+    ids = Enum.map_join(rows, ",", fn row -> ~s|"#{QueryData.escape_value(row.episode_uid)}"| end)
+    anomaly_episode_drilldown_query(candidate, opts, "episode_uid:(#{ids})")
+  end
+
+  defp episode_page_query(_, candidate, opts, _), do: anomaly_episode_drilldown_query(candidate, opts)
+
+  defp anomaly_episode_drilldown_query(candidate, opts, filter \\ nil)
+
+  defp anomaly_episode_drilldown_query(%{value: value}, opts, filter) do
+    severity = episode_severity_id(Keyword.get(opts, :severity))
+    status = Keyword.get(opts, :status)
+
+    sort =
+      case Keyword.get(opts, :sort) do
+        "oldest" -> "opened_at:asc"
+        "severity" -> "peak_severity_id:desc"
+        _ -> "last_seen_at:desc"
+      end
+
     [
-      "in:events",
-      "finding_rollup:health",
-      ~s|#{field}:"#{QueryData.escape_value(value)}"|,
-      "time:last_7d",
-      anomaly_severity_token(Keyword.get(opts, :severity)),
-      anomaly_status_token(Keyword.get(opts, :status)),
-      anomaly_sort_token(Keyword.get(opts, :sort)),
+      "in:anomaly_episodes",
+      filter || ~s|device_uid:"#{QueryData.escape_value(value)}"|,
+      if(severity, do: "peak_severity_id:#{severity}"),
+      if(status in ["open", "cleared"], do: "status:#{status}"),
+      "sort:#{sort}",
       "limit:50"
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
   end
 
+  # Read evidence only for the episode a user opens, never during disconnected mount.
+  def detail("anomaly", %{"episode_uid" => uid} = row, scope) when is_binary(uid) do
+    transitions = AnomalyEpisode.transitions(uid, scope)
+    opening = Enum.find(transitions, &(&1.transition == "open"))
+    reason = opening && (opening.reason || get_in(opening, [:evidence, "reason"]))
+    row = if reason, do: Map.put(row, "opening_reason", reason), else: row
+    %{kind: "anomaly", row: row, transitions: transitions}
+  end
+
+  def detail(kind, row, _scope), do: %{kind: kind, row: row}
+
   defp capacity_query(%{field: field, value: value}) do
     Enum.join(
       [
         "in:capacity_forecasts",
-        # The worker/DB only ever persist status projected|skipped (DB CHECK);
-        # at_risk/exhaustion_projected never occur as row statuses.
-        "status:projected",
-        "has_exhaustion:true",
+        # Include skips so a newer decision can supersede an old projection.
         ~s|#{field}:"#{QueryData.escape_value(value)}"|,
         "time:last_24h",
         "sort:forecasted_at:desc",
@@ -529,7 +696,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     metric_class = episode_value(episode, :metric_class)
     detector = episode_value(episode, :detector)
     clear_reason = episode_value(episode, :clear_reason)
-    opening_reason = reason(payload)
+    latest_reason = reason(payload)
+
+    opening_reason =
+      lifecycle_reason(payload, "opening_reason") ||
+        if(episode_value(episode, :last_transition) == "open", do: latest_reason)
 
     anomaly =
       Map.merge(
@@ -538,7 +709,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
           "state" => episode_state(status),
           "status" => status,
           "score" => episode_value(episode, :peak_score),
-          "reason" => episode_reason(status, opening_reason, clear_reason),
+          "reason" => episode_reason(status, latest_reason, clear_reason),
           "opening_reason" => opening_reason,
           "resolution_reason" => clear_reason,
           "episode_started_at_unix_nano" => unix_nano(opened_at),
@@ -551,6 +722,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
       "id" => episode_value(episode, :episode_uid),
       "episode_uid" => episode_value(episode, :episode_uid),
       "finding_uid" => episode_value(episode, :finding_uid),
+      "source_identity" => payload["source_identity"],
       "source_device_uid" => episode_value(episode, :device_uid),
       "device_label" => episode_value(episode, :device_uid),
       "time" => iso8601(last_seen_at),
@@ -572,11 +744,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
       "episode_started_at_unix_nano" => unix_nano(opened_at),
       "episode_ended_at_unix_nano" => unix_nano(cleared_at),
       "observed_at_unix_nano" => unix_nano(last_seen_at),
+      "detector" => detector,
+      "metric_value" => anomaly["sample_value"] || anomaly["value"],
       "occurrence_count" => episode_value(episode, :occurrence_count),
       "reopen_count" => episode_value(episode, :reopen_count),
       "producer_version" => episode_value(episode, :producer_version),
       "last_transition" => episode_value(episode, :last_transition),
-      "reason" => episode_reason(status, opening_reason, clear_reason),
+      "reason" => episode_reason(status, latest_reason, clear_reason),
       "opening_reason" => opening_reason,
       "resolution_reason" => clear_reason,
       "anomaly" => anomaly,
@@ -593,7 +767,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
           "state" => episode_state(status),
           "status" => status,
           "score" => episode_value(episode, :peak_score),
-          "reason" => episode_reason(status, opening_reason, clear_reason),
+          "reason" => episode_reason(status, latest_reason, clear_reason),
           "opening_reason" => opening_reason,
           "resolution_reason" => clear_reason,
           "episode_started_at_unix_nano" => unix_nano(opened_at),
@@ -696,6 +870,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
         "interface_uid" => interface_uid(row),
         "if_index" => if_index(row),
         "device_label" => device_label(row),
+        "source_identity" => row["source_identity"],
         "source_device_uid" => map_value(row, "source_device_uid"),
         "severity" => map_value(row, "severity"),
         "effective_severity" => effective_severity(row),
@@ -712,6 +887,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
         "episode_peak_at_unix_nano" => detection_value(row, "episode_peak_at_unix_nano"),
         "observed_at_unix_nano" => detection_value(row, "observed_at_unix_nano"),
         "signals" => detection_value(row, "signals"),
+        "detector" => map_value(row, "detector"),
+        "last_transition" => map_value(row, "last_transition"),
+        "detector_method" => detection_value(row, "detector_method"),
+        "drift_level" => detection_value(row, "drift_level"),
+        "drift_target" => detection_value(row, "drift_target"),
+        "drift_scale" => detection_value(row, "drift_scale"),
+        "drift_shift_sigma" => detection_value(row, "drift_shift_sigma"),
+        "drift_direction" => detection_value(row, "drift_direction"),
+        "update_reason" => detection_value(row, "update_reason"),
+        "cusum_pos" => detection_value(row, "cusum_pos"),
+        "cusum_neg" => detection_value(row, "cusum_neg"),
         "anomaly_disposition" => anomaly_disposition(row)
       }
       |> reject_nil_values()
@@ -822,6 +1008,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
         "metric_class" => map_value(row, "metric_class"),
         "value_unit" => unit,
         "status" => map_value(row, "status"),
+        "skip_reason" => map_value(row, "skip_reason"),
+        "slope_per_second" => map_value(row, "slope_per_second"),
         "model" => map_value(row, "model"),
         "sample_count" => map_value(row, "sample_count"),
         "horizon_seconds" => map_value(row, "horizon_seconds"),
@@ -844,10 +1032,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     projected_exhaustion_at = row |> map_value("projected_exhaustion_at") |> datetime_value()
     horizon_ends_at = row |> map_value("horizon_ends_at") |> datetime_value()
 
+    forecasted_at = row |> map_value("forecasted_at") |> datetime_value()
+
     status in ["projected", "at_risk", "exhaustion_projected"] and
       match?(%DateTime{}, projected_exhaustion_at) and
-      match?(%DateTime{}, horizon_ends_at) and
-      DateTime.after?(projected_exhaustion_at, horizon_ends_at)
+      ((match?(%DateTime{}, horizon_ends_at) and DateTime.after?(projected_exhaustion_at, horizon_ends_at)) or
+         (match?(%DateTime{}, forecasted_at) and DateTime.before?(projected_exhaustion_at, forecasted_at)))
   end
 
   defp finding_title(row) do
@@ -1224,6 +1414,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
 
   defp anomaly_status(rows) do
     cond do
+      Enum.all?(rows, &(status_value(&1) in ["cleared", "stale_closed"])) ->
+        if Enum.any?(rows, &(status_value(&1) == "stale_closed")), do: "stale_closed", else: "cleared"
+
       Enum.any?(rows, &(status_value(&1) == "suppressed")) ->
         "suppressed"
 
@@ -1373,6 +1566,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData do
     value
     |> normalize_text()
     |> case do
+      "sysmon.cpu" -> "cpu"
+      "sysmon.memory" -> "memory"
+      "sysmon.disk" -> "disk"
+      "sysmon.network" -> "interface"
       "memory_metrics" -> "memory"
       "cpu_metrics" -> "cpu"
       "disk_metrics" -> "disk"

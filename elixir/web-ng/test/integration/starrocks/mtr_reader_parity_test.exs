@@ -1,9 +1,7 @@
 defmodule ServiceRadarWebNGWeb.DashboardLive.MtrReaderParityTest do
   @moduledoc """
-  Reader-level parity for the MTR warehouse readers: the same synthetic traces
-  and hops are seeded into a throwaway CNPG database and the StarRocks
-  warehouse, every `MtrData` reader is run against both, and the answers are
-  compared.
+  Reader-level parity for MTR and resource-context evidence. Both backends
+  use the same synthetic data and clock.
 
   This is the Elixir tier the extend-starrocks-to-all-telemetry issue asked
   for, chosen over extending the Rust harness (`//integration_tests/srql_parity`)
@@ -19,6 +17,9 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.MtrReaderParityTest do
 
   What is compared:
 
+  * Resource-context active-probe transitions for exact device UIDs. The
+    comparison uses normalized evidence from the native SRQL translation
+    on each backend. Inventory, alerts and anomaly episodes stay on CNPG.
   * `MtrData.list_traces/1`, `list_traces_paginated/1`, `trace_coverage/1`,
     `get_trace_detail/3` and `compare_windows/1` (which covers the Compare
     summary, timeline, route signatures and agent comparison), CNPG answer
@@ -37,15 +38,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.MtrReaderParityTest do
   seam) and the pending/bulk job listings (Ash reads of `AgentCommand`, not
   telemetry readers).
 
-  Runs only where both endpoints are configured: the SrqlParity workflow
-  dispatch in buildbuddy.yaml names this target with the same environment the
-  Rust harness gets. The env contract is that harness's own: the CNPG side is
-  `SRQL_PARITY_CNPG_ADMIN_URL` (a role that may CREATE/DROP DATABASE) with
-  `SRQL_PARITY_CNPG_CA_PEM` / `SRQL_PARITY_CNPG_SERVER_NAME` for TLS, and the
-  StarRocks side is `SRQL_PARITY_STARROCKS_HOST/_PORT/_USER/_PASSWORD/
-  _DATABASE` naming the fixed `srql_parity_*` warehouse database. A missing
-  variable fails the test rather than skipping it: a parity check that
-  silently skips protects nothing.
+  The SrqlParity action in `buildbuddy.yaml` defines the fixture environment
+  and passes the warehouse database to the native translator before BEAM
+  startup. The CNPG admin role must be able to create and drop a disposable
+  database. StarRocks uses a fixed `srql_parity_*` database and cleans up
+  fixture-owned objects. Missing fixture variables fail the test instead of
+  skipping it.
 
   All data here is synthetic: documentation-range addresses, private-use
   ASNs, invented agents, targets and devices, and timestamps derived from the
@@ -57,9 +55,14 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.MtrReaderParityTest do
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.MySQL
+  alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.Retention
   alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNG.SRQL.EntityAccess
+  alias ServiceRadarWebNG.SRQL.ResourceContext.Evidence
   alias ServiceRadarWebNGWeb.DiagnosticsLive.MtrData
   alias ServiceRadarWebNGWeb.DiagnosticsLive.MtrWarehouse
 
@@ -310,6 +313,149 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.MtrReaderParityTest do
              end)
 
     assert_maps_equal(cnpg, warehouse, "compare windows")
+  end
+
+  # Reuse the isolated reader databases and their ownership/cleanup checks.
+  # Telemetry is switched. Inventory, alerts and episodes remain control-plane
+  # reads, so limit the scope to reachability for this comparison.
+  @subject "sr:1b9b6555-458a-47e6-849b-47a7106f86a8"
+  @peer "sr:bf503388-1859-4d51-a252-1c5cfb24facd"
+  test "resource context batches later active probes on the configured telemetry store", ctx do
+    seed_transitions!(ctx)
+    pg = cnpg(fn -> probe_contexts(ctx, nil) end)
+    sr = warehouse(fn -> probe_contexts(ctx, "starrocks") end)
+    assert pg == sr
+
+    assert [
+             %{
+               "coverage" => "partial",
+               "reasons" => ["conflict"],
+               "items" => [{30, "unavailable", true}, {20, "available", false}]
+             },
+             %{"coverage" => "complete", "items" => []},
+             %{"coverage" => "complete", "items" => [{25, "unknown", false}]}
+           ] = pg
+  end
+
+  defp seed_transitions!(ctx) do
+    pg!(
+      ctx.cnpg_query.(
+        """
+        CREATE TABLE device_availability_transitions (
+          device_uid text NOT NULL, changed_at timestamptz NOT NULL,
+          to_state text NOT NULL, from_state text NOT NULL, from_since timestamptz,
+          authority_class text, source_kind text, reporter_agent_id text, rule text,
+          conflict boolean NOT NULL, created_at timestamptz NOT NULL,
+          PRIMARY KEY (device_uid, changed_at, to_state)
+        )
+        """,
+        []
+      )
+    )
+
+    rows = [
+      {@subject, 10, "unknown", "active_probe", false},
+      {@subject, 20, "available", "active_probe", false},
+      {@peer, 25, "unknown", "active_probe", false},
+      {@subject, 26, "unknown", "inferred", false},
+      {@subject, 30, "unavailable", "active_probe", true},
+      {@subject, 31, "available", "active_probe", false}
+    ]
+
+    columns = "(device_uid,changed_at,to_state,from_state,authority_class,conflict,created_at)"
+
+    for {uid, seconds, state, authority, conflict} <- rows do
+      at = shift(ctx.anchor, seconds, :second)
+
+      pg!(
+        ctx.cnpg_query.("INSERT INTO device_availability_transitions #{columns} VALUES ($1,$2,$3,'available',$4,$5,$2)", [
+          uid,
+          at,
+          state,
+          authority,
+          conflict
+        ])
+      )
+
+      time = Calendar.strftime(at, "%Y-%m-%d %H:%M:%S")
+
+      sr!(
+        ctx.starrocks_query.(
+          "INSERT INTO #{ctx.database}.device_availability_transitions #{columns} VALUES ('#{uid}','#{time}','#{state}','available','#{authority}',#{conflict},'#{time}')"
+        )
+      )
+    end
+  end
+
+  defp probe_contexts(ctx, expected_mode) do
+    parent = self()
+    scope = %Scope{permissions: MapSet.new(["devices.view", "observability.logs.view"])}
+
+    contexts =
+      for {uid, seconds} <- [{@subject, 10}, {@subject, 30}, {@peer, 10}] do
+        %{"subject" => %{"uid" => uid}, "source_at" => SRQL.encode_result_value(shift(ctx.anchor, seconds, :second))}
+      end
+
+    query = fn statement, opts ->
+      mode = Readers.mode_for(EntityAccess.extract_entity(statement))
+      send(parent, {:probe_read, mode, statement, opts.scope})
+
+      assert {:ok, plan} =
+               statement |> ServiceRadarSRQL.Native.translate(opts.limit, nil, nil, mode) |> SRQL.decode_translation()
+
+      {:ok, result} = probe_read(ctx, mode, plan)
+
+      rows =
+        for row <- result.rows do
+          Map.new(Enum.zip(result.columns, row), fn {key, value} -> {key, SRQL.encode_result_value(value)} end)
+        end
+
+      {:ok, %{"results" => rows, "pagination" => %{"next_cursor" => nil}}}
+    end
+
+    page = %{
+      query: query,
+      scope: scope,
+      entity: "logs",
+      checked: shift(ctx.anchor, 30, :second),
+      deadline: System.monotonic_time(:millisecond) + 2000
+    }
+
+    projected = Evidence.attach(contexts, List.duplicate(%{}, 3), page)
+    assert_received {:probe_read, ^expected_mode, statement, ^scope}
+    assert statement =~ "device_uid:(#{@subject},#{@peer})"
+    refute_received {:probe_read, _, _, _}
+
+    for %{"evidence" => evidence, "subject" => %{"uid" => uid}} <- projected do
+      assert Map.keys(evidence) == ["transitions"]
+      family = evidence["transitions"]
+      assert family["through"] == SRQL.encode_result_value(page.checked)
+
+      update_in(family["items"], fn items ->
+        for item <- items do
+          {:ok, time, 0} = DateTime.from_iso8601(item["time"])
+          assert item["id"] == "#{uid}/#{item["time"]}/#{item["state"]}"
+          assert item["previous_state"] == "available"
+          assert item["relationship"] == "same_device"
+          {DateTime.diff(time, ctx.anchor), item["state"], item["conflict"]}
+        end
+      end)
+    end
+  end
+
+  defp probe_read(ctx, nil, plan) do
+    params =
+      Enum.map(plan["params"], fn param ->
+        {:ok, value} = SRQL.decode_param(param)
+        value
+      end)
+
+    ctx.cnpg_query.(plan["sql"], params)
+  end
+
+  defp probe_read(ctx, "starrocks", plan) do
+    assert plan["sql"] =~ "#{ctx.database}.device_availability_transitions"
+    ctx.starrocks_query.(plan["sql"])
   end
 
   # `MtrData` dispatches on the global warehouse flag, not on which query seam

@@ -266,8 +266,10 @@ in:memory_metrics usage_percent:>90 time:last_15m sort:usage_percent:desc
 ```
 
 Each entity exposes its own set of filterable fields. The
-[SRQL Reference](./srql-language-reference.md#queryable-entities) lists every entity
-and its fields.
+[SRQL Reference](./srql-language-reference.md#queryable-entities) lists the
+built-in entities and their fields. Optional provider entities are included
+only in the caller's catalog; see
+[Scoped SRQL read adapters](https://github.com/carverauto/serviceradar/blob/staging/docs/srql-provider-reads.md).
 
 ---
 
@@ -301,13 +303,13 @@ The available aggregation functions are `count`, `sum`, `avg`, `min`, and `max`.
 
 ## Where to go next
 
-- **[SRQL Reference](./srql-language-reference.md)** — the complete grammar, every
-  queryable entity, all filterable fields, operators, and time syntax.
+- **[SRQL Reference](./srql-language-reference.md)** — the grammar, built-in
+  queryable entities and their filterable fields, operators, and time syntax.
 - **[SRQL Cookbook](./srql-cookbook.md)** — copy-paste recipes for everyday tasks:
   finding devices, inspecting events and logs, NetFlow analysis, BGP routing, and
   building queries that feed alert rules.
 - **[Threat Investigation](./threat-investigation.md)** — CVE, CPE, KEV, and
-  matcher queries for fleet exposure.
+  vulnerability assessment queries for fleet exposure.
 
 Common mistakes to avoid as you start out:
 

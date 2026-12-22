@@ -17,7 +17,6 @@ defmodule ServiceRadar.HTTP.EgressClientTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadar.HTTP.EgressClient
-  alias ServiceRadar.Inventory.AdvisoryFeeds.Acquisition
   alias ServiceRadar.Observability.GeoLiteMmdbDownloadWorker
   alias ServiceRadar.Observability.IpinfoMmdbDownloadWorker
 
@@ -295,6 +294,34 @@ defmodule ServiceRadar.HTTP.EgressClientTest do
              EgressClient.request_json(:post, "http://localhost/gitops-echo", %{}, req_opts)
   end
 
+  test "request_json compresses both directions and limits the unpacked response", ctx do
+    req_opts = [
+      proxy: %{scheme: :http, host: "127.0.0.1", port: ctx.proxy.port},
+      cacerts: ctx.cacerts,
+      receive_timeout: 15_000,
+      compress: true
+    ]
+
+    payload = %{"packages" => List.duplicate("synthetic", 200)}
+
+    assert {:ok, %Req.Response{status: 200, body: ^payload}} =
+             EgressClient.request_json(:post, "https://localhost/gzip-echo", payload, req_opts)
+
+    assert_receive {:origin_request, request}
+    assert byte_size(request) < byte_size(Jason.encode!(payload))
+
+    assert {:error, :response_too_large} =
+             EgressClient.request_json(
+               :post,
+               "https://localhost/gzip-echo",
+               payload,
+               Keyword.put(req_opts, :max_bytes, 1_000)
+             )
+
+    assert {:error, :invalid_compressed_response} =
+             EgressClient.request_json(:get, "https://localhost/gzip-cut-off", nil, req_opts)
+  end
+
   defp range_opts(ctx, extra \\ []) do
     opts(
       ctx,
@@ -310,73 +337,24 @@ defmodule ServiceRadar.HTTP.EgressClientTest do
     )
   end
 
-  @tag :tmp_dir
-  test "acquires CISA through CONNECT and cleans up failed transfers", ctx do
-    use_advisory_staging_dir(ctx.tmp_dir)
-    download_opts = opts(ctx, timeout_ms: 2_000)
-
-    assert {:ok, acquired} =
-             Acquisition.acquire_cisa(
-               "https://localhost/cisa.json",
-               "connect-success",
-               download_opts
-             )
-
-    assert File.read!(Path.join(acquired.extracted_dir, "cisa-kev.json")) == @body
-
-    assert {:error, {:download_failed, %{host: "localhost", reason: {:http_status, 302}}}} =
-             Acquisition.acquire_cisa(
-               "https://localhost/redirect",
-               "connect-redirect",
-               download_opts
-             )
-
-    refute File.exists?(Path.join([ctx.tmp_dir, "cisa-kev", "connect-redirect"]))
-
-    assert {:error, {:download_failed, %{host: "localhost", reason: :timeout}}} =
-             Acquisition.acquire_cisa(
-               "https://localhost/stall",
-               "connect-timeout",
-               download_opts
-             )
-
-    refute File.exists?(Path.join([ctx.tmp_dir, "cisa-kev", "connect-timeout"]))
-  end
-
   # Smokescreen refuses a destination that is not on its allowlist by answering
-  # CONNECT with 407, which :httpc reports without the destination. VulnCheck
-  # picks the archive host in its backup index, so when that host moved off the
-  # allowlist the feed failed with an error that never said which host to allow.
+  # CONNECT with 407. The caller needs that status to tell a refused host from an
+  # unreachable proxy.
   @tag :tmp_dir
-  test "names the archive host an egress proxy refused", ctx do
-    use_advisory_staging_dir(ctx.tmp_dir)
+  test "a download reports the status an egress proxy refused CONNECT with", ctx do
     refusing_proxy = start_connect_proxy(ctx.origin.port, @proxy_refusal_reply)
     on_exit(refusing_proxy.stop)
-
-    backup_index = fn _url, _headers ->
-      {:ok, %{"data" => [%{"url" => "https://localhost/backup.zip?X-Signature=synthetic"}]}}
-    end
+    destination = Path.join(ctx.tmp_dir, "refused.json")
 
     assert {:error,
-            {:download_failed,
-             %{
-               host: "localhost",
-               reason:
-                 {:could_not_establish_ssl_tunnel,
-                  {~c"HTTP/1.1", 407, ~c"Request rejected by proxy"}}
-             }}} =
-             Acquisition.acquire_vulncheck(
-               "vulncheck-kev",
-               "synthetic-token",
-               "proxy-refused",
-               opts(ctx,
-                 proxy: %{scheme: :http, host: "127.0.0.1", port: refusing_proxy.port},
-                 http_get_json: backup_index,
-                 timeout_ms: 2_000
-               )
+            {:could_not_establish_ssl_tunnel, {~c"HTTP/1.1", 407, ~c"Request rejected by proxy"}}} =
+             EgressClient.download_to_file(
+               "https://localhost/release.json",
+               destination,
+               opts(ctx, proxy: %{scheme: :http, host: "127.0.0.1", port: refusing_proxy.port})
              )
 
-    refute File.exists?(Path.join([ctx.tmp_dir, "vulncheck-kev", "proxy-refused"]))
+    refute File.exists?(destination)
   end
 
   test "revalidates an artifact's validators with HEAD through the tunnel", ctx do
@@ -909,6 +887,14 @@ defmodule ServiceRadar.HTTP.EgressClientTest do
       String.contains?(request, "/cross-host-redirect") ->
         redirect_response("https://artifact.example.com/echo-headers")
 
+      String.contains?(request, "/gzip-echo") ->
+        [_head, body] = String.split(request, "\r\n\r\n", parts: 2)
+        body |> :zlib.gunzip() |> :zlib.gzip() |> gzip_response()
+
+      String.contains?(request, "/gzip-cut-off") ->
+        packed = :zlib.gzip(~s({"name":"synthetic"}))
+        gzip_response(binary_part(packed, 0, byte_size(packed) - 12))
+
       String.contains?(request, "/json-") ->
         body =
           cond do
@@ -1009,6 +995,11 @@ defmodule ServiceRadar.HTTP.EgressClientTest do
     end
   end
 
+  defp gzip_response(packed) do
+    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: gzip\r\n" <>
+      "content-length: #{byte_size(packed)}\r\nconnection: close\r\n\r\n" <> packed
+  end
+
   defp range_response_headers(framing \\ "content-length: 3\r\n") do
     "HTTP/1.1 206 Partial Content\r\n" <>
       "content-range: bytes 1-3/9\r\netag: \"synthetic-v1\"\r\nx-amz-version-id: version-a\r\n" <>
@@ -1083,19 +1074,6 @@ defmodule ServiceRadar.HTTP.EgressClientTest do
   defp redirect_response(location) do
     "HTTP/1.1 302 Found\r\nlocation: #{location}\r\n" <>
       "content-length: 0\r\nconnection: close\r\n\r\n"
-  end
-
-  defp use_advisory_staging_dir(dir) do
-    previous_root = System.get_env("SERVICERADAR_ADVISORY_STAGING_DIR")
-    System.put_env("SERVICERADAR_ADVISORY_STAGING_DIR", dir)
-
-    on_exit(fn ->
-      if previous_root do
-        System.put_env("SERVICERADAR_ADVISORY_STAGING_DIR", previous_root)
-      else
-        System.delete_env("SERVICERADAR_ADVISORY_STAGING_DIR")
-      end
-    end)
   end
 
   # An HTTP CONNECT proxy shaped like elazarl/goproxy: it answers with an

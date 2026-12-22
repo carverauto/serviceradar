@@ -138,7 +138,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     ctx.capacity.overwritable_entries(
       ctx.settings,
       ctx.entitlement,
-      ctx.now,
       selected,
       @max_entries_per_pass - length(selected)
     )

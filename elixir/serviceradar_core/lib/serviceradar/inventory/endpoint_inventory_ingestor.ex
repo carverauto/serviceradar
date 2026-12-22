@@ -8,6 +8,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Events.OcsfEventPublisher
+  alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.OCSF
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.EndpointInventoryArtifactPersistence
@@ -17,18 +18,25 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   alias ServiceRadar.Inventory.EndpointInventoryPayload, as: Payload
   alias ServiceRadar.Inventory.EndpointInventoryTelemetry
   alias ServiceRadar.Inventory.EndpointInventoryVulnerabilityRisk
+  alias ServiceRadar.Inventory.EndpointPackageSets
   alias ServiceRadar.Repo
 
   require Logger
 
   @collector_name "serviceradar-endpoint-inventory"
+  # What an upload that names no hash algorithm hashed with.
   @hash_algorithm "sha256-v1"
   @upload_reason_changed "changed"
   @upload_reason_unchanged "unchanged"
   @metadata_reason_full_scan_hash_unchanged "full_scan_hash_unchanged"
   @metadata_reason_upload_already_acknowledged "upload_already_acknowledged"
   @state_not_scanned "not_scanned"
+  # Storing the largest scan a record can carry takes longer than the default of
+  # 15 seconds. The limit stays below the time after which the record is redelivered.
+  @transaction_timeout_ms 60_000
+
   @state_upload_deferred "upload_deferred"
+  @status_detail_full_upload_requested "full_upload_requested"
   @coverage_state_unchanged "unchanged"
   @default_reconcile_floor_scan_count 24
   @default_reconcile_floor_max_age_days 7
@@ -41,16 +49,21 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   from the agent's current scan as the projection recorded it: while that scan has reached the
   floor, every status interval asks the agent for a full upload, until the full upload is
   projected and clears it. Repeating the request is harmless; the agent records the newest one.
+  An agent without a current scan is answered from the scan it reported last, which asks for
+  a full upload when it was an unchanged upload the server had no inventory for.
   """
   @spec status_directives(String.t()) :: {:ok, map()}
   def status_directives(agent_id) when is_binary(agent_id) do
     floor_due? =
-      Repo.exists?(
+      Repo.one(
         from(s in "endpoint_inventory_scans",
-          where: s.agent_id == ^agent_id and s.current == true and s.reconcile_floor_due == true
+          where: s.agent_id == ^agent_id,
+          order_by: [desc: s.current, desc_nulls_last: s.ingested_at, desc: s.inserted_at],
+          limit: 1,
+          select: s.reconcile_floor_due
         ),
         prefix: "platform"
-      )
+      ) == true
 
     {:ok, scan_ack_directives(%{reconcile_floor_due?: floor_due?})}
   end
@@ -72,48 +85,53 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
              EndpointInventoryArtifactPersistence.maybe_upload(payload, context, opts) do
         context = EndpointInventoryArtifactPersistence.apply_metadata(context, artifact)
 
-        case Repo.transaction(fn ->
-               current = current_scan_snapshot(context.agent_id)
-               current_row_count = current_package_row_count(context.agent_id)
-               previous_packages = current_package_rows(context)
-               context = maybe_apply_package_delta(context, current, previous_packages)
-               context = apply_hash_freshness(context, current, current_row_count)
-               scan_ref = upsert_scan(context, artifact)
-               insert_scan_activity_event(scan_ref, context)
-               EndpointInventoryArtifactPersistence.replace(scan_ref, context, artifact)
-               package_count = maybe_replace_packages(scan_ref, context)
+        case Repo.transaction(
+               fn ->
+                 current = current_scan_snapshot(context.agent_id)
+                 context = require_base(context, current)
+                 current_row_count = current_package_row_count(context.agent_id)
+                 previous_packages = current_package_rows(context)
+                 context = maybe_apply_package_delta(context, current, previous_packages)
+                 context = apply_hash_freshness(context, current, current_row_count)
+                 package_set = package_set(context, current)
+                 scan_ref = upsert_scan(context, artifact, package_set.set_ref)
+                 insert_scan_activity_event(scan_ref, context)
+                 EndpointInventoryArtifactPersistence.replace(scan_ref, context, artifact)
+                 package_count = maybe_replace_packages(scan_ref, context, package_set)
 
-               history =
-                 EndpointInventoryHistory.record_changed(
-                   scan_ref,
-                   current,
-                   previous_packages,
-                   Map.put(context, :successful_scan?, successful_scan?(context))
-                 )
+                 history =
+                   EndpointInventoryHistory.record_changed(
+                     scan_ref,
+                     current,
+                     previous_packages,
+                     Map.put(context, :successful_scan?, successful_scan?(context))
+                   )
 
-               maybe_promote_current(scan_ref, context)
+                 current? = maybe_promote_current(scan_ref, context)
 
-               %{
-                 agent_id: context.agent_id,
-                 device_uid: context.device_uid,
-                 scan_id: context.scan_id,
-                 scan_ref: scan_ref,
-                 package_count: package_count,
-                 artifact_uploaded?: not is_nil(artifact),
-                 package_rows_replaced?: not context.package_replacement_noop?,
-                 scan_history_recorded?: history.scan_history_recorded?,
-                 package_event_count: history.package_event_count,
-                 package_set_hash_mismatch?: context.package_set_hash_mismatch?,
-                 reconcile_floor?: context.reconcile_floor_due?,
-                 upload_reason: context.upload_reason,
-                 directives:
-                   scan_ack_directives(%{
-                     reconcile_floor_due?: newly_reconcile_floor_due?(context, current)
-                   }),
-                 current?: successful_scan?(context),
-                 package_change_signals: history.package_change_signals
-               }
-             end) do
+                 %{
+                   agent_id: context.agent_id,
+                   device_uid: context.device_uid,
+                   scan_id: context.scan_id,
+                   scan_ref: scan_ref,
+                   package_count: package_count,
+                   artifact_uploaded?: not is_nil(artifact),
+                   package_rows_replaced?: not context.package_replacement_noop?,
+                   scan_history_recorded?: history.scan_history_recorded?,
+                   package_event_count: history.package_event_count,
+                   package_set_hash_mismatch?: context.package_set_hash_mismatch?,
+                   reconcile_floor?: context.reconcile_floor_due?,
+                   upload_reason: context.upload_reason,
+                   directives:
+                     scan_ack_directives(%{
+                       reconcile_floor_due?: newly_reconcile_floor_due?(context, current)
+                     }),
+                   current?: current?,
+                   package_change_signals: history.package_change_signals
+                 }
+               end,
+               timeout: @transaction_timeout_ms
+             ) do
           {:ok, result} ->
             published_count =
               result
@@ -131,10 +149,38 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         end
       end
 
+    case with_result do
+      {:ok, %{duplicate_scan?: true}} -> :ok
+      {:ok, %{agent_id: agent_id}} -> store_running_kernel(payload, agent_id)
+      _not_ingested -> :ok
+    end
+
     normalize_short_circuit_result(with_result)
   end
 
   def ingest_report(_payload, _opts), do: {:error, :invalid_endpoint_inventory_payload}
+
+  # A restart changes the running kernel and no package. Reports without a change
+  # are not stored otherwise, so the current scan takes the kernel from them too.
+  defp store_running_kernel(payload, agent_id) do
+    case payload |> Payload.metadata() |> Payload.value(:running_kernel) do
+      release when is_binary(release) ->
+        Repo.query!(
+          """
+          UPDATE platform.endpoint_inventory_scans
+          SET metadata =
+                COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('running_kernel', $2::text),
+              updated_at = now() AT TIME ZONE 'utc'
+          WHERE agent_id = $1 AND current
+            AND (metadata ->> 'running_kernel') IS DISTINCT FROM $2::text
+          """,
+          [agent_id, release]
+        )
+
+      _not_reported ->
+        :ok
+    end
+  end
 
   defp maybe_short_circuit_hash_noop(context) do
     if hash_noop_candidate?(context) do
@@ -382,11 +428,16 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   defp maybe_short_circuit_noop(payload, agent_id, scan_id) do
     cond do
-      scan = existing_short_circuit_scan(payload, agent_id, scan_id) ->
-        {:ok, emit_short_circuit_result(scan, agent_id, scan_id, short_circuit_reason(payload))}
-
       upload_already_acknowledged?(payload) ->
         short_circuit_acknowledged_unchanged(payload, agent_id, scan_id)
+
+      scan = existing_short_circuit_scan(payload, agent_id, scan_id) ->
+        duplicate? = EndpointInventoryPackageSet.scan_state(payload) != "unchanged"
+
+        {:ok,
+         scan
+         |> emit_short_circuit_result(agent_id, scan_id, short_circuit_reason(payload))
+         |> Map.put(:duplicate_scan?, duplicate?)}
 
       empty_not_scanned_payload?(payload) ->
         short_circuit_repeated_not_scanned(payload, agent_id, scan_id)
@@ -454,7 +505,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp normalize_short_circuit_result({:ok, %{short_circuited?: true} = result}) do
-    {:ok, Map.delete(result, :short_circuited?)}
+    {:ok, Map.drop(result, [:short_circuited?, :duplicate_scan?])}
   end
 
   defp normalize_short_circuit_result(other), do: other
@@ -506,11 +557,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp short_circuit_reason(payload) do
-    cond do
-      upload_already_acknowledged?(payload) -> @metadata_reason_upload_already_acknowledged
-      empty_not_scanned_payload?(payload) -> "duplicate_not_scanned"
-      true -> "duplicate_scan"
-    end
+    if empty_not_scanned_payload?(payload), do: "duplicate_not_scanned", else: "duplicate_scan"
   end
 
   @spec ingest_vulnerability_match(map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -551,7 +598,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       |> EndpointInventoryPackageSet.normalize_diagnostics()
 
     reported_hash = Payload.string_value(payload, :package_set_hash)
-    server_hash = EndpointInventoryPackageSet.server_package_set_hash(packages)
+    hash_algorithm = Payload.string_value(payload, :hash_algorithm) || @hash_algorithm
+    server_hash = EndpointInventoryPackageSet.server_package_set_hash(packages, hash_algorithm)
 
     {:ok,
      %{
@@ -573,7 +621,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
        reported_package_set_hash: reported_hash,
        package_set_hash: reported_hash || server_hash,
        artifact_hash: Payload.string_value(payload, :artifact_hash),
-       hash_algorithm: Payload.string_value(payload, :hash_algorithm) || @hash_algorithm,
+       hash_algorithm: hash_algorithm,
        upload_reason:
          Payload.string_value(payload, :upload_reason) ||
            EndpointInventoryPackageSet.inferred_upload_reason(payload),
@@ -586,6 +634,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
        unchanged_scan_count: 0,
        last_changed_scan_at: nil,
        reconcile_floor_due?: false,
+       missing_base?: false,
        reconcile_floor_scan_count:
          Keyword.get(opts, :reconcile_floor_scan_count, @default_reconcile_floor_scan_count),
        reconcile_floor_max_age_days:
@@ -626,7 +675,11 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
          current_hash when current_hash == base_hash <-
            current_package_set_hash(current),
          reconstructed = reconstruct_packages_from_delta(current_packages, delta),
-         ^target_hash <- EndpointInventoryPackageSet.server_package_set_hash(reconstructed) do
+         ^target_hash <-
+           EndpointInventoryPackageSet.server_package_set_hash(
+             reconstructed,
+             context.hash_algorithm
+           ) do
       apply_reconstructed_packages(context, reconstructed, target_hash)
     else
       _ -> context
@@ -704,7 +757,22 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   defp call_device_fleet_ordinal_allocator(_allocator, _device_uid), do: {:ok, nil}
 
-  defp upsert_scan(context, artifact) do
+  # A scan that keeps the current packages keeps their set too. One that did not
+  # succeed and has no packages of its own says nothing about what is installed.
+  defp package_set(%{package_replacement_noop?: true} = context, current) do
+    set_ref = if successful_scan?(context), do: Map.get(current || %{}, :package_set_ref)
+    %{set_ref: set_ref, package_refs: %{}}
+  end
+
+  defp package_set(context, _current) do
+    if context.packages != [] or successful_scan?(context) do
+      EndpointPackageSets.store(context.packages, context.now)
+    else
+      %{set_ref: nil, package_refs: %{}}
+    end
+  end
+
+  defp upsert_scan(context, artifact, package_set_ref) do
     row = %{
       device_uid: context.device_uid,
       agent_id: context.agent_id,
@@ -731,6 +799,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       package_set_hash_mismatch: context.package_set_hash_mismatch?,
       unchanged_scan_count: context.unchanged_scan_count,
       reconcile_floor_due: context.reconcile_floor_due?,
+      package_set_ref: package_set_ref,
       metadata: scan_metadata(context),
       inserted_at: context.now,
       updated_at: context.now
@@ -767,6 +836,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
              :package_set_hash_mismatch,
              :unchanged_scan_count,
              :reconcile_floor_due,
+             :package_set_ref,
              :metadata,
              :updated_at
            ]},
@@ -777,16 +847,18 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     id
   end
 
-  defp replace_packages(scan_ref, context) do
+  defp replace_packages(scan_ref, context, package_set) do
     delete_scan_rows("endpoint_inventory_packages", scan_ref)
-    endpoint_package_refs = ensure_endpoint_packages(context.packages, context.now)
 
     rows =
       Enum.map(context.packages, fn package ->
         Map.merge(package, %{
           scan_ref: scan_ref,
           endpoint_package_ref:
-            Map.fetch!(endpoint_package_refs, EndpointInventoryPackageSet.coordinate_key(package)),
+            Map.fetch!(
+              package_set.package_refs,
+              EndpointInventoryPackageSet.coordinate_key(package)
+            ),
           device_uid: context.device_uid,
           agent_id: context.agent_id,
           current: false,
@@ -795,18 +867,21 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         })
       end)
 
-    if rows != [] do
-      Repo.insert_all("endpoint_inventory_packages", rows, prefix: "platform")
-    end
+    BulkInsert.insert_all("endpoint_inventory_packages", rows, prefix: "platform")
 
     length(rows)
   end
 
-  defp maybe_replace_packages(_scan_ref, %{package_replacement_noop?: true} = context) do
+  defp maybe_replace_packages(
+         _scan_ref,
+         %{package_replacement_noop?: true} = context,
+         _package_set
+       ) do
     context.package_count
   end
 
-  defp maybe_replace_packages(scan_ref, context), do: replace_packages(scan_ref, context)
+  defp maybe_replace_packages(scan_ref, context, package_set),
+    do: replace_packages(scan_ref, context, package_set)
 
   defp insert_scan_activity_event(scan_ref, context) do
     event_time = context.last_scan_at || context.ingested_at || context.now
@@ -830,7 +905,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       status_id: status_id,
       status: OCSF.status_name(status_id),
       status_code: context.state,
-      status_detail: context.coverage_state,
+      status_detail: endpoint_inventory_scan_status_detail(context),
       metadata: endpoint_inventory_scan_activity_metadata(scan_ref, context),
       observables: [],
       trace_id: nil,
@@ -842,7 +917,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       dst_endpoint: %{},
       log_name: "endpoint_inventory.scan",
       log_provider: "endpoint_inventory",
-      log_level: if(successful_scan?(context), do: "INFO", else: "WARN"),
+      log_level: if(received_scan?(context), do: "INFO", else: "WARN"),
       log_version: Payload.string_value(context.payload, :schema_version),
       unmapped: %{
         "agent_id" => context.agent_id,
@@ -882,18 +957,32 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   defp uuid_string(id) when is_binary(id), do: id
   defp uuid_string(_id), do: nil
 
+  # A scan the agent completed, whether or not it changed the inventory. An
+  # unchanged upload without a stored inventory is not a failed scan.
+  defp received_scan?(%{missing_base?: true}), do: true
+  defp received_scan?(context), do: successful_scan?(context)
+
   defp endpoint_inventory_scan_activity_id(context) do
-    if successful_scan?(context),
+    if received_scan?(context),
       do: OCSF.activity_scan_completed(),
       else: OCSF.activity_scan_error()
   end
 
   defp endpoint_inventory_scan_status_id(context) do
-    if successful_scan?(context), do: OCSF.status_success(), else: OCSF.status_failure()
+    if received_scan?(context), do: OCSF.status_success(), else: OCSF.status_failure()
   end
 
   defp endpoint_inventory_scan_severity_id(context) do
-    if successful_scan?(context), do: OCSF.severity_informational(), else: OCSF.severity_medium()
+    if received_scan?(context), do: OCSF.severity_informational(), else: OCSF.severity_medium()
+  end
+
+  defp endpoint_inventory_scan_status_detail(%{missing_base?: true}),
+    do: @status_detail_full_upload_requested
+
+  defp endpoint_inventory_scan_status_detail(context), do: context.coverage_state
+
+  defp endpoint_inventory_scan_message(%{missing_base?: true} = context) do
+    "Endpoint inventory scan unchanged on #{context.agent_id}: no stored inventory to compare, full upload requested"
   end
 
   defp endpoint_inventory_scan_message(context) do
@@ -945,45 +1034,52 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     |> deterministic_uuid()
   end
 
-  defp ensure_endpoint_packages([], _now), do: %{}
-
-  defp ensure_endpoint_packages(packages, now) do
-    rows =
-      packages
-      |> Enum.map(&EndpointInventoryPackageSet.endpoint_package_row(&1, now))
-      |> Enum.uniq_by(& &1.coordinate_key)
-
-    {_count, returned} =
-      Repo.insert_all("endpoint_packages", rows,
-        prefix: "platform",
-        on_conflict:
-          {:replace,
-           [
-             :purl_canonical,
-             :primary_cpe,
-             :cpes,
-             :package_manager,
-             :name,
-             :version,
-             :architecture,
-             :ecosystem,
-             :source_scope,
-             :metadata,
-             :updated_at
-           ]},
-        conflict_target: [:coordinate_key],
-        returning: [:id, :coordinate_key]
-      )
-
-    Map.new(returned, fn row -> {row.coordinate_key, row.id} end)
-  end
-
+  # Returns whether the scan is current once the device's other scans were compared.
   defp maybe_promote_current(scan_ref, context) do
     if successful_scan?(context) do
       promote_current(scan_ref, context)
+      scan_ref not in supersede_device_scans(context)
     else
-      :ok
+      false
     end
+  end
+
+  # A device has one current inventory per collector: the newest scan. An agent
+  # that is enrolled again reports the same host under a new id, and the old id's
+  # scan must stop being current, because nothing else would ever replace it once
+  # the old id stops reporting. A scan delivered late by the old id stays history.
+  # Scans by another collector are another inventory of the device and stay
+  # current. Returns the ids of the scans that stopped being current.
+  defp supersede_device_scans(%{device_uid: nil}), do: []
+
+  defp supersede_device_scans(context) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        WITH superseded AS (
+          UPDATE platform.endpoint_inventory_scans AS scan
+          SET current = FALSE, updated_at = $2
+          FROM (
+            SELECT id, row_number() OVER (
+                     PARTITION BY collector_name
+                     ORDER BY last_scan_at DESC NULLS LAST, inserted_at DESC, id DESC) AS rank
+            FROM platform.endpoint_inventory_scans
+            WHERE device_uid = $1 AND current
+          ) AS ranked
+          WHERE scan.id = ranked.id AND ranked.rank > 1
+          RETURNING scan.id
+        ), packages AS (
+          UPDATE platform.endpoint_inventory_packages AS package
+          SET current = FALSE, updated_at = $2
+          FROM superseded
+          WHERE package.scan_ref = superseded.id AND package.current
+        )
+        SELECT id FROM superseded
+        """,
+        [context.device_uid, DateTime.to_naive(context.now)]
+      )
+
+    Enum.map(rows, fn [id] -> id end)
   end
 
   defp promote_current(scan_ref, context) do
@@ -1031,6 +1127,29 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       )
     end
   end
+
+  # An unchanged upload names the inventory the server already holds for the
+  # agent. Without a current scan of the agent there is none, for example after
+  # another agent's scan of the device superseded it: storing the upload as
+  # current would make an empty inventory current and supersede the real one. It
+  # is kept as history under a scan id of its own, so that it never replaces a
+  # scan the agent reported under the same id, and the agent is asked for a full
+  # upload.
+  defp require_base(%{upload_reason: @upload_reason_unchanged, packages: []} = context, nil) do
+    if successful_scan?(context) do
+      %{
+        context
+        | missing_base?: true,
+          scan_id: "#{context.scan_id}:#{@status_detail_full_upload_requested}"
+      }
+    else
+      context
+    end
+  end
+
+  defp require_base(context, _current), do: context
+
+  defp successful_scan?(%{missing_base?: true}), do: false
 
   defp successful_scan?(%{state: "unchanged", coverage_state: coverage})
        when coverage in [@coverage_state_unchanged, "complete"], do: true
@@ -1114,6 +1233,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
           last_changed_scan_at: s.last_changed_scan_at,
           unchanged_scan_count: s.unchanged_scan_count,
           reconcile_floor_due: s.reconcile_floor_due,
+          package_set_ref: s.package_set_ref,
           metadata: s.metadata,
           current: s.current
         },
@@ -1153,7 +1273,18 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
             license: p.license,
             source: p.source,
             evidence: p.evidence,
-            metadata: p.metadata
+            metadata: p.metadata,
+            origin_evidence_version: p.origin_evidence_version,
+            origin_deb_maintainer: p.origin_deb_maintainer,
+            origin_deb_origin: p.origin_deb_origin,
+            origin_apt_source: p.origin_apt_source,
+            origin_apt_origin: p.origin_apt_origin,
+            origin_apt_label: p.origin_apt_label,
+            origin_rpm_vendor: p.origin_rpm_vendor,
+            origin_rpm_packager: p.origin_rpm_packager,
+            origin_signing_key_id: p.origin_signing_key_id,
+            origin_signing_key_fingerprint: p.origin_signing_key_fingerprint,
+            origin_apk_repository_tag: p.origin_apk_repository_tag
           }
         ),
         prefix: "platform"
@@ -1343,6 +1474,9 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   defp changed_upload?(context), do: context.upload_reason != @upload_reason_unchanged
 
+  defp reconcile_floor_due?(%{missing_base?: true}, _last_changed_at, _unchanged_scan_count),
+    do: true
+
   defp reconcile_floor_due?(context, last_changed_at, unchanged_scan_count) do
     successful_scan?(context) and context.upload_reason == @upload_reason_unchanged and
       (scan_floor_due?(context.reconcile_floor_scan_count, unchanged_scan_count) or
@@ -1471,7 +1605,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   defp normalize_scan_activity_raw_payload(payload) when is_map(payload) do
     payload
-    |> Map.drop([:sbom, "sbom"])
+    |> Map.drop([:sbom, "sbom", :package_delta, "package_delta"])
     |> Jason.encode()
     |> case do
       {:ok, encoded} -> encoded

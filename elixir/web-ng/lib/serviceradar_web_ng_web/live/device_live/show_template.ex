@@ -16,7 +16,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   import ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents
   import ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents
   import ServiceRadarWebNGWeb.DeviceLive.DiscoverySourcesComponents
-  import ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents
   import ServiceRadarWebNGWeb.DeviceLive.FactProvenanceComponents
   import ServiceRadarWebNGWeb.DeviceLive.FlowComponents
   import ServiceRadarWebNGWeb.DeviceLive.HealthcheckComponents
@@ -26,6 +25,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   import ServiceRadarWebNGWeb.DeviceLive.MtrComponents
   import ServiceRadarWebNGWeb.DeviceLive.OcsfComponents
   import ServiceRadarWebNGWeb.DeviceLive.ProcessMetricsComponents
+  import ServiceRadarWebNGWeb.DeviceLive.SoftwareComponents
   import ServiceRadarWebNGWeb.DeviceLive.SweepComponents
   import ServiceRadarWebNGWeb.DeviceLive.SysmonProfileComponents
   import ServiceRadarWebNGWeb.DeviceLive.VirtualizationComponents
@@ -36,11 +36,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
+  alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData
+  alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
   alias ServiceRadarWebNGWeb.ObservabilityPaths
 
@@ -48,11 +51,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
     device_row = List.first(Enum.filter(assigns.results, &is_map/1))
     rdp_desktop_target = Map.get(assigns, :rdp_desktop_target)
 
+    edit_access = Map.get(assigns, :edit_access) || DeviceEditAccess.fleet_wide(assigns.current_scope)
+
     assigns =
       assigns
       |> assign(:device_row, device_row)
       |> assign(:rdp_desktop_target, rdp_desktop_target)
-      |> assign(:can_edit, can_edit_device?(assigns.current_scope))
+      |> assign(:can_edit, edit_access.can_edit)
+      |> assign(:edit_disabled_reason, if(edit_access.show_disabled, do: edit_access.reason))
       |> assign(:can_manage, can_manage_device?(assigns.current_scope))
       |> assign(:can_console, can_console_device?(assigns.current_scope))
       |> assign(:can_remote_access, RemoteAccessData.can_ssh?(assigns.current_scope, device_row))
@@ -139,6 +145,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
           can_remote_access_app={@can_remote_access_app}
           can_manage_rdp_targets={@can_manage_rdp_targets}
           can_edit={@can_edit}
+          edit_disabled_reason={@edit_disabled_reason}
           can_manage={@can_manage}
           editing={@editing}
           proxmox_console_target={@proxmox_console_target}
@@ -170,6 +177,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             device_form={@device_form}
             device_snmp_credential={@device_snmp_credential}
             snmp_credential_form={@snmp_credential_form}
+            can_save_snmp={@current_scope.user.role in [:operator, :admin]}
+            can_clear_snmp={@current_scope.user.role == :admin}
           />
 
           <.device_tabs
@@ -195,7 +204,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               <.ocsf_info_section
                 :if={is_map(@device_row)}
                 device_row={@device_row}
-                vulnerability_assessments={@endpoint_inventory_vulnerability_assessments}
+                vulnerability_score={@software.risk_score}
               />
 
               <.discovery_sources_section
@@ -352,6 +361,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               <.anomaly_capacity_section
                 :if={@can_view_anomaly_capacity}
                 loading={@metrics_loading}
+                load_mode={@device_load_mode}
                 overview={@anomaly_capacity}
                 anomaly_page={@anomaly_capacity_page}
                 anomaly_filters={@anomaly_capacity_filters}
@@ -378,32 +388,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
           </div>
 
           <div :if={@active_tab == "software" and @software_tab_visible}>
-            <.endpoint_inventory_section
-              scan={@endpoint_inventory_scan}
-              scans={@endpoint_inventory_scans}
-              packages={@endpoint_inventory_packages}
-              package_total={@endpoint_inventory_package_total}
-              package_page={@endpoint_inventory_package_page}
-              package_page_size={@endpoint_inventory_package_page_size}
-              stored_package_count={@endpoint_inventory_stored_package_count}
-              artifacts={@endpoint_inventory_artifacts}
-              vulnerability_assessments={@endpoint_inventory_vulnerability_assessments}
-              cpe_catalog_current={@endpoint_inventory_cpe_catalog_current}
-              error={@endpoint_inventory_error}
-              loading={@endpoint_inventory_loading}
-              has_inventory={@has_software_inventory}
-              show_controls={device_has_agent?(@device_row)}
-              device_row={@device_row}
-              query_form={@endpoint_inventory_query_form}
-              cohort_form={@endpoint_inventory_cohort_form}
-              package_filter_form={@endpoint_inventory_package_filter_form}
-              live_query_result={@endpoint_inventory_live_query_result}
-              cohort_query_result={@endpoint_inventory_cohort_query_result}
-              command_notice={@endpoint_inventory_command_notice}
-              command_error={@endpoint_inventory_command_error}
-              query_running={@endpoint_inventory_query_running}
-              force_refresh_running={@endpoint_inventory_force_refresh_running}
-              cohort_running={@endpoint_inventory_cohort_running}
+            <.software_tab
+              software={@software}
+              view={@software_view}
+              commands={@software_commands}
+              loading={@software_loading}
+              agent?={device_has_agent?(@device_row)}
+              permissions={SoftwareRuntime.permissions(@current_scope)}
               timezone={@current_scope.user.timezone || "Etc/UTC"}
             />
           </div>
@@ -436,7 +427,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               northbound_actions={@northbound_interface_actions}
               northbound_actions_loading={@northbound_interface_actions_loading}
               can_launch_northbound={can_launch_northbound_actions?(@current_scope)}
-              can_edit={@can_edit}
+              can_edit={@can_manage}
               snmp_polling_source={@snmp_polling_source}
               interface_metrics_busy={@interface_metrics_busy}
             />
@@ -706,26 +697,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
         timezone={@current_scope.user.timezone || "Etc/UTC"}
       />
 
-      <.endpoint_inventory_package_modal
-        show={@show_endpoint_inventory_package_modal}
-        package={@endpoint_inventory_selected_package}
-        assessment_details={@endpoint_inventory_selected_package_assessment_details}
-        cpe_catalog_current={@endpoint_inventory_cpe_catalog_current}
-        timezone={@current_scope.user.timezone || "Etc/UTC"}
-      />
-
-      <.endpoint_inventory_match_modal
-        show={@show_endpoint_inventory_match_modal}
-        group={@endpoint_inventory_selected_match_group}
-        timezone={@current_scope.user.timezone || "Etc/UTC"}
-      />
-
       <%!-- Interfaces Bulk Edit Modal --%>
       <.interfaces_bulk_edit_modal
         :if={@show_interfaces_bulk_edit}
         form={@interfaces_bulk_edit_form}
         selected_count={MapSet.size(@selected_interfaces)}
         interface_metrics_busy={@interface_metrics_busy}
+        can_enable_metrics={
+          not MapSet.disjoint?(
+            @selected_interfaces,
+            InterfaceData.metrics_editable_uids(@network_interfaces, true)
+          )
+        }
+        can_disable_metrics={
+          not MapSet.disjoint?(
+            @selected_interfaces,
+            InterfaceData.metrics_editable_uids(@network_interfaces, false)
+          )
+        }
       />
 
       <.northbound_action_modal
@@ -768,7 +757,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   defp format_value(v) when is_binary(v), do: v
   defp format_value(v), do: to_string(v)
 
-  defp can_edit_device?(scope), do: RBAC.can?(scope, "devices.update")
   defp can_manage_device?(scope), do: RBAC.can?(scope, "devices.update")
 
   defp can_console_device?(scope) do
@@ -796,8 +784,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
     # row loaded (the old `is_map(device_row)` clause made this true for every device,
     # so routers like farm01/tonka01 wrongly showed the tab).
     DeviceStateData.agent?(device_row) or
-      Map.get(assigns, :has_software_inventory, false) or
-      is_binary(Map.get(assigns, :endpoint_inventory_error))
+      assigns.software.has_inventory or
+      is_binary(assigns.software.error)
   end
 
   defp sysmon_metrics_visible?(assigns) do

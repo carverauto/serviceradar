@@ -52,6 +52,7 @@ impl Default for SeasonalSettings {
 #[derive(Clone, Debug, Default)]
 pub struct SeasonalProfile {
     buckets: Vec<Option<SeasonalBucket>>,
+    pub(crate) expires_at_unix: Option<u64>,
 }
 
 impl SeasonalProfile {
@@ -64,7 +65,15 @@ impl SeasonalProfile {
                 buckets[index] = Some(bucket);
             }
         }
-        Self { buckets }
+        Self {
+            buckets,
+            expires_at_unix: None,
+        }
+    }
+
+    pub(crate) fn expired(&self, sample_ns: u64) -> bool {
+        self.expires_at_unix
+            .is_some_and(|expiry| sample_ns / 1_000_000_000 >= expiry)
     }
 
     pub(crate) fn bucket(&self, index: usize) -> Option<SeasonalBucket> {

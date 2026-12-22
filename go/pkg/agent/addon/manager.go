@@ -19,6 +19,7 @@ package addon
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -221,9 +222,13 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 			retire(id, r)
 			m.startRunnerLocked(spec)
 		case r.finished():
-			// Circuit-open runners stay visible until their cooldown expires,
-			// but still absorb config-only updates for the eventual restart.
+			// Refused and circuit-open runners stay visible until their limits
+			// change or cooldown expires, while still absorbing config-only
+			// updates for the eventual restart.
 			r.update(spec)
+			if r.refusedWith(spec.Resources) {
+				continue
+			}
 			if r.circuitBreakerCoolingDown(time.Now().UTC()) || r.circuitOpenCoolingDown(time.Now().UTC()) {
 				continue
 			}
@@ -384,6 +389,9 @@ type runner struct {
 	restartWindow []time.Time
 	circuitUntil  time.Time
 	healthySince  time.Time
+	// refusedLimits are the limits the add-on was refused with, nil when it was
+	// not refused. Guarded by mu.
+	refusedLimits *Resources
 	commandClient coreaddon.CommandClient
 	returnClient  coreaddon.RecordReturnClient
 	returning     bool
@@ -516,6 +524,11 @@ func (r *runner) run(ctx context.Context) {
 			return
 		}
 
+		if errors.Is(err, errResourceLimitUnenforceable) {
+			r.cfg.Logger.Warn().Err(err).Str("addon", r.id).Msg("addon not started")
+			return
+		}
+
 		if !r.recordRestart(err) {
 			r.setCircuitOpen(errString(err))
 			return
@@ -572,9 +585,13 @@ func (r *runner) runOnce(ctx context.Context) error {
 	}
 
 	// Enforce the manifest resource limits on the add-on subprocess (cgroup v2 on
-	// Linux). Best-effort: a failure to enforce logs, is surfaced through status,
-	// and launches without limits rather than blocking the add-on.
-	if cleanup, cgroupPath, err := applyResourceLimits(cmd, r.id, spec.Resources, r.cfg.AddonCgroupRoot, r.cfg.Logger); err != nil {
+	// Linux). Best-effort there: a failure to enforce logs, is surfaced through
+	// status, and launches without limits rather than blocking the add-on. A
+	// system that cannot limit add-ons at all refuses the start instead.
+	if cleanup, cgroupPath, err := applyResourceLimits(cmd, r.id, spec.Resources, r.cfg.AddonCgroupRoot, r.cfg.Logger); errors.Is(err, errResourceLimitUnenforceable) {
+		r.setRefused(spec.Resources, err)
+		return err
+	} else if err != nil {
 		r.cfg.Logger.Warn().Err(err).Str("addon", r.id).
 			Msg("addon resource limits not enforced; launching without limits")
 		r.setResourceLimits("", fmt.Sprintf("resource limits not enforced: %v", err))
@@ -1094,6 +1111,25 @@ func (r *runner) setResourceLimits(cgroupPath, limitErr string) {
 	defer r.mu.Unlock()
 	r.status.ResourceCgroup = cgroupPath
 	r.status.ResourceLimitErr = limitErr
+}
+
+// setRefused records that the add-on was not started because of its limits.
+func (r *runner) setRefused(limits Resources, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refusedLimits = &limits
+	r.status.State = StateUnhealthy
+	r.status.PID = 0
+	r.status.LastError = err.Error()
+	r.status.DegradationReason = err.Error()
+}
+
+// refusedWith reports whether the add-on was refused with the same limits, so
+// that another start is refused again.
+func (r *runner) refusedWith(limits Resources) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.refusedLimits != nil && *r.refusedLimits == limits
 }
 
 func (r *runner) setHealthy(pid int, h coreaddon.Health) {

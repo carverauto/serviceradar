@@ -9,8 +9,76 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Mcp.Runner
   alias ServiceRadarWebNG.TestSupport.McpSRQLTranslationProbe
+  alias ServiceRadarWebNGWeb.SRQL.Builder
 
   @moduletag :db_free
+
+  defmodule ResourceProbe do
+    @moduledoc false
+    @behaviour ServiceRadarWebNG.SRQLBehaviour
+
+    alias ServiceRadarSRQL.Native
+    alias ServiceRadarWebNG.SRQL
+    alias ServiceRadarWebNG.SRQL.ResourceContext
+
+    @uid "sr:00000000-0000-4000-8000-0000000000d1"
+    @row_id "00000000-0000-4000-8000-000000000001"
+    @time_keys %{"events" => "time", "logs" => "timestamp", "alerts" => "triggered_at"}
+
+    def device_uid, do: @uid
+
+    @impl true
+    def query_request(%{"query" => query, "scope" => scope} = request) do
+      with {:ok, %{"read_model" => %{"kind" => "resource_context", "entity" => entity}} = translation} <-
+             query |> Native.translate(request["limit"], request["cursor"], nil, nil) |> SRQL.decode_translation() do
+        translation
+        |> Map.merge(%{"_scope" => scope, "_deadline" => System.monotonic_time(:millisecond) + 3000})
+        |> ResourceContext.execute(&source(entity, &1), &reader/2)
+      end
+    end
+
+    defp source(entity, %{"pagination" => pagination}) do
+      at = ago(10)
+
+      reference =
+        if entity == "logs", do: %{"resource_attributes" => %{"device_uid" => @uid}}, else: %{"device_uid" => @uid}
+
+      row = Map.merge(%{"id" => @row_id, @time_keys[entity] => at}, reference)
+      {:ok, %{"results" => [row], "pagination" => pagination, "schema" => %{"columns" => Map.keys(row)}}}
+    end
+
+    defp reader("in:devices " <> _, _opts) do
+      device = %{
+        "uid" => @uid,
+        "is_active" => true,
+        "last_seen_time" => ago(1),
+        "availability_state" => "available",
+        "availability_changed_at" => ago(5),
+        "availability_conflict" => false
+      }
+
+      {:ok, %{"results" => [device], "pagination" => %{"next_cursor" => nil}}}
+    end
+
+    defp reader("in:device_availability_history " <> _, _opts) do
+      transition = %{
+        "authority_class" => "active_probe",
+        "device_uid" => @uid,
+        "changed_at" => ago(5),
+        "from_state" => "unavailable",
+        "to_state" => "available",
+        "conflict" => false
+      }
+
+      {:ok, %{"results" => [transition], "pagination" => %{"next_cursor" => nil}}}
+    end
+
+    defp reader(_statement, _opts), do: {:ok, %{"results" => [], "pagination" => %{"next_cursor" => nil}}}
+
+    defp ago(minutes) do
+      DateTime.utc_now() |> DateTime.shift(minute: -minutes) |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    end
+  end
 
   defmodule FakeGraphStore do
     @moduledoc false
@@ -78,6 +146,87 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
     end)
   end
 
+  test "resource discovery and continued execution require source and inventory access" do
+    Application.put_env(:serviceradar_web_ng, :srql_module, ResourceProbe)
+    caller = fn grants -> %{context: %{scope: %Scope{permissions: MapSet.new(grants)}}} end
+
+    for entity <- ~w(events alerts logs) do
+      permission = "observability.#{entity}.view"
+      allowed = caller.([permission, "devices.view"])
+      lookup = %{arguments: %{entity: entity}}
+      assert {:ok, catalog} = Runner.get_srql_catalog(lookup, allowed)
+
+      assert %{
+               "token" => "context:resource",
+               "output" => "json",
+               "shape" => "rows",
+               "max_limit" => 20,
+               "field" => "resource_context",
+               "version" => 1
+             } = catalog["entities"][entity]["resource_context"]
+
+      query = entity |> Builder.default_state() |> Map.put("context", "resource") |> Builder.build()
+
+      assert {:ok, %{"pagination" => %{"limit" => 20, "next_cursor" => cursor} = pagination} = first} =
+               Runner.execute_srql(%{arguments: %{query: query}}, allowed)
+
+      assert {200, %{"pagination" => ^pagination} = json_first} = json_api(allowed, %{"query" => query})
+      Enum.each([first, json_first], &assert_projection(&1, entity))
+      assert is_binary(cursor)
+      next = %{arguments: %{query: query, cursor: cursor}}
+
+      assert {:ok, %{"pagination" => %{"limit" => 20} = page} = continued} = Runner.execute_srql(next, allowed)
+      assert {200, %{"pagination" => ^page} = json_next} = json_api(allowed, %{"query" => query, "cursor" => cursor})
+      Enum.each([continued, json_next], &assert_projection(&1, entity))
+      assert is_binary(page["prev_cursor"])
+      refute page["next_cursor"] == cursor
+
+      for revoked <- [caller.([permission]), caller.(["devices.view"])] do
+        assert {:ok, restricted} = Runner.get_srql_catalog(lookup, revoked)
+        refute restricted["entities"][entity]["resource_context"]
+        refute restricted["version"] == catalog["version"]
+        assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(next, revoked)
+        assert {403, %{"error" => "forbidden"}} = json_api(revoked, %{"query" => query, "cursor" => cursor})
+      end
+    end
+  end
+
+  defp assert_projection(%{"results" => [%{"resource_context" => context}]}, entity) do
+    uid = ResourceProbe.device_uid()
+
+    assert %{
+             "version" => 1,
+             "resolution" => "resolved",
+             "basis" => "direct_device",
+             "identity_observed_at" => observed,
+             "subject" => %{"kind" => "device", "uid" => ^uid, "available" => true},
+             "evidence" => evidence
+           } = context
+
+    assert is_binary(observed)
+    assert context["identity_observations"] == %{"subject_last_seen_at" => observed}
+    refute observed == context["subject"]["observed_at"]
+
+    assert %{
+             "coverage" => "complete",
+             "reasons" => [],
+             "items" => [%{"state" => "available", "previous_state" => "unavailable", "relationship" => "same_device"}]
+           } = evidence["transitions"]
+
+    assert Map.has_key?(evidence, "alerts") == (entity == "alerts")
+    refute Map.has_key?(context, "source_links")
+  end
+
+  defp json_api(%{context: %{scope: scope}}, params) do
+    conn =
+      :post
+      |> Plug.Test.conn("/api/query", params)
+      |> Plug.Conn.assign(:current_scope, scope)
+      |> ServiceRadarWebNGWeb.Api.QueryController.execute(params)
+
+    {conn.status, Jason.decode!(conn.resp_body)}
+  end
+
   test "execute_srql uses an in-query limit unless the tool limit is explicitly set" do
     context = %{context: %{scope: %{permissions: MapSet.new(["devices.view"])}}}
 
@@ -93,6 +242,49 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
 
       assert {:ok, %{"pagination" => %{"limit" => ^expected_limit}}} =
                Runner.execute_srql(input, context)
+    end
+  end
+
+  test "execute_srql continues a signed page only while the caller has access" do
+    allowed = %{context: %{scope: %Scope{permissions: MapSet.new(["devices.view"])}}}
+    denied = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.logs.view"])}}}
+    args = %{query: "in:devices limit:2"}
+
+    assert {:ok, %{"pagination" => %{"next_cursor" => cursor}}} = Runner.execute_srql(%{arguments: args}, allowed)
+    assert is_binary(cursor)
+    next = %{arguments: Map.put(args, :cursor, cursor)}
+
+    assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(next, denied)
+    assert {:ok, %{"pagination" => page}} = Runner.execute_srql(next, allowed)
+    assert is_binary(page["prev_cursor"])
+    refute page["next_cursor"] == cursor
+  end
+
+  test "episode, event trigger, and alert trigger queries enforce RBAC and translate through MCP" do
+    events_reader = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.events.view"])}}}
+    alerts_reader = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.alerts.view"])}}}
+    metrics_only = %{context: %{scope: %Scope{permissions: MapSet.new(["observability.metrics.view"])}}}
+
+    for query <- [
+          "in:anomaly_episodes detector:drift status:open sort:last_seen_at:desc limit:5",
+          "in:anomaly_transitions episode_uid:example-episode sort:observed_at:asc limit:5",
+          ~s(in:events episode_uid:"example-episode" time:last_7d limit:5),
+          ~s(in:events source_event_id:"00000000-0000-4000-8000-000000000001" time:last_7d limit:5)
+        ] do
+      input = %{arguments: %{query: query}}
+      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, metrics_only)
+      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, alerts_reader)
+      assert {:ok, %{"pagination" => %{"limit" => 5}}} = Runner.execute_srql(input, events_reader)
+    end
+
+    for query <- [
+          ~s|in:alerts event_id:"00000000-0000-4000-8000-000000000002" time:last_7d limit:5|,
+          ~s|in:alerts event_id:"00000000-0000-4000-8000-000000000002" stats:count() as n by severity limit:5|
+        ] do
+      input = %{arguments: %{query: query}}
+      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, metrics_only)
+      assert {:error, %InvalidArgument{message: "forbidden"}} = Runner.execute_srql(input, events_reader)
+      assert {:ok, %{"pagination" => %{"limit" => 5}}} = Runner.execute_srql(input, alerts_reader)
     end
   end
 

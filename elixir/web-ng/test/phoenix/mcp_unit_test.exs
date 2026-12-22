@@ -12,7 +12,7 @@ defmodule ServiceRadarWebNG.McpUnitTest do
 
   @moduletag :db_free
 
-  test "v1 tool allowlist is the read-only facades plus SRQL docs lookup" do
+  test "v1 tool allowlist is the read-only facades plus SRQL and product docs lookup" do
     names =
       Mcp
       |> AshAi.Info.tools()
@@ -22,12 +22,15 @@ defmodule ServiceRadarWebNG.McpUnitTest do
     assert names == Enum.sort(Mcp.v1_tools())
 
     assert names == [
+             :docs_outline,
              :execute_srql,
              :get_device,
              :get_srql_catalog,
              :horizon_intel_lookup,
              :list_devices,
              :lookup_srql_docs,
+             :read_doc_section,
+             :search_docs,
              :topology_blast_radius
            ]
   end
@@ -49,6 +52,8 @@ defmodule ServiceRadarWebNG.McpUnitTest do
     assert text =~ "serviceradar://srql/grammar"
     assert text =~ "execute_srql"
     assert text =~ "in:<entity>"
+    assert text =~ "search_docs"
+    assert text =~ "read_doc_section"
     refute text =~ "SELECT"
   end
 
@@ -93,6 +98,63 @@ defmodule ServiceRadarWebNG.McpUnitTest do
 
     assert entities_seen ==
              MapSet.new(~w(horizon_outages horizon_bgp horizon_zombies horizon_paths horizon_isp_accountability))
+  end
+
+  test "anomaly episode and alert trigger cookbook recipes translate through the Rust NIF and surface in docs lookup" do
+    cookbook = Docs.cookbook()
+    [_before, anomaly_section] = String.split(cookbook, "## Anomaly episodes and evidence", parts: 2)
+    [section_body | _rest] = String.split(anomaly_section, "\n## ", parts: 2)
+
+    recipes =
+      ~r/```\n(.*?)\n```/s
+      |> Regex.scan(section_body, capture: :all_but_first)
+      |> List.flatten()
+      |> Enum.flat_map(&String.split(&1, "\n", trim: true))
+      |> Enum.map(&String.trim/1)
+      |> Enum.filter(&String.starts_with?(&1, "in:"))
+
+    assert Enum.any?(recipes, &String.starts_with?(&1, "in:events episode_uid:"))
+    assert Enum.any?(recipes, &String.starts_with?(&1, "in:events source_event_id:"))
+    assert Enum.any?(recipes, &String.starts_with?(&1, "in:alerts event_id:"))
+    assert section_body =~ "grouped alert"
+
+    for query <- recipes do
+      assert {:ok, legacy_json} = Native.translate(query, nil, nil, nil, "legacy"),
+             "expected CNPG SRQL NIF translation to accept #{inspect(query)}"
+
+      assert %{"sql" => legacy_sql} = Jason.decode!(legacy_json)
+      assert is_binary(legacy_sql) and legacy_sql != ""
+
+      if String.starts_with?(query, "in:events ") do
+        assert {:ok, sr_json} = Native.translate(query, nil, nil, nil, "starrocks"),
+               "expected StarRocks SRQL NIF translation to accept #{inspect(query)}"
+
+        assert %{"sql" => sr_sql} = Jason.decode!(sr_json)
+        assert sr_sql =~ "get_json_string("
+      end
+    end
+
+    previous = Application.get_env(:serviceradar_web_ng, :srql_catalog)
+    Application.put_env(:serviceradar_web_ng, :srql_catalog, fn _scope -> Catalog.structured() end)
+
+    on_exit(fn ->
+      if previous do
+        Application.put_env(:serviceradar_web_ng, :srql_catalog, previous)
+      else
+        Application.delete_env(:serviceradar_web_ng, :srql_catalog)
+      end
+    end)
+
+    for term <- ~w(episode_uid source_event_id event_id) do
+      assert {:ok, hit} = Docs.lookup(term, :unused)
+      assert hit["hit_count"] > 0
+      assert hit["text"] =~ term
+    end
+
+    catalog = Catalog.structured()
+    assert "episode_uid" in catalog["entities"]["events"]["fields"]["filter"]
+    assert "source_event_id" in catalog["entities"]["events"]["fields"]["filter"]
+    assert "event_id" in catalog["entities"]["alerts"]["fields"]["filter"]
   end
 
   test "live entity index and lookup_srql_docs surface all Horizon entities and intel tool" do
@@ -183,6 +245,20 @@ defmodule ServiceRadarWebNG.McpUnitTest do
       assert result["text"] =~ "in:devices"
       assert result["text"] =~ "hostname"
     end)
+  end
+
+  test "lookup_srql_docs serves optional case and recommendation reads" do
+    assert {:ok, result} = Docs.lookup("recommendations", :unused)
+    text = result["text"]
+
+    assert text =~ "in:recommendations confidence:>=0.8 limit:10"
+    assert text =~ "in:cases case_id:example-42 history:true time:last_7d"
+    assert text =~ "revision:2"
+    assert text =~ "does not make recommendations available"
+    assert text =~ "fields.filter"
+    assert text =~ "result_fields"
+    assert text =~ "output-only"
+    refute text =~ "commercial"
   end
 
   test "lookup_srql_docs finds grammar for operators and cookbook for tasks" do

@@ -73,8 +73,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.AlertsPanel do
         <.icon name="hero-exclamation-triangle" class="size-4 shrink-0 text-amber-500" />
         <span>
           Alert evaluation is not activated ({@alert_evaluation_mode}). Showing retained alerts only; set
-          <code>core.alertEvaluation.mode=active</code>
-          to evaluate alert rules.
+          <code>core.alertEvaluation.mode=active</code> to evaluate alert rules.
         </span>
       </.link>
       <div :if={@alert_feed != []} class="sr-ops-alert-feed" data-testid="alerts-feed">

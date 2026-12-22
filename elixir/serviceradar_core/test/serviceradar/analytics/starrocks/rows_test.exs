@@ -167,6 +167,64 @@ defmodule ServiceRadar.Analytics.StarRocks.RowsTest do
     assert encoded["created_at"] == "2026-09-22T12:00:01Z"
   end
 
+  # CNPG keeps a log's attributes as text: an OTLP record's are a JSON document,
+  # another producer's are whatever it wrote. Text is stored as it came.
+  test "a log row carries every column of the shipped CREATE, CNPG's fields included" do
+    assert [encoded] =
+             Rows.encode(:logs, [
+               log_row(%{
+                 timestamp: ~U[2026-09-22 12:00:00.123456Z],
+                 trace_flags: 1,
+                 service_instance: "alpha-1",
+                 scope_name: "alpha.http",
+                 scope_version: "1.2.3",
+                 scope_attributes: ~s({"scope.kind": "synthetic"}),
+                 attributes: "route=/items attempt=2",
+                 resource_attributes: %{"service.name" => "alpha"},
+                 created_at: ~U[2026-09-22 12:00:01Z]
+               })
+             ])
+
+    assert encoded |> Map.keys() |> Enum.sort() == ddl_columns("logs")
+
+    assert encoded["timestamp"] == "2026-09-22T12:00:00.123456Z"
+    assert encoded["trace_flags"] == 1
+    assert encoded["service_instance"] == "alpha-1"
+    assert encoded["scope_name"] == "alpha.http"
+    assert encoded["scope_version"] == "1.2.3"
+    assert encoded["scope_attributes"] == ~s({"scope.kind": "synthetic"})
+    assert encoded["attributes"] == "route=/items attempt=2"
+    assert encoded["resource_attributes"] == ~s({"service.name":"alpha"})
+    assert encoded["created_at"] == "2026-09-22T12:00:01Z"
+
+    assert [%{"attributes" => nil, "scope_name" => nil, "trace_flags" => nil}] =
+             Rows.encode(:logs, [log_row()])
+  end
+
+  test "log attributes that cannot be stored whole are dropped and reported, never cut" do
+    handler = {__MODULE__, :log_document_dropped, System.unique_integer()}
+    parent = self()
+
+    :telemetry.attach(
+      handler,
+      [:serviceradar, :starrocks, :logs, :document_dropped],
+      fn _event, measurements, metadata, _ -> send(parent, {measurements, metadata}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    widest = String.duplicate("a", 1_048_576)
+
+    assert [%{"attributes" => ^widest, "resource_attributes" => nil, "body" => "kept"}] =
+             Rows.encode(:logs, [
+               log_row(%{attributes: widest, resource_attributes: widest <> "a", body: "kept"})
+             ])
+
+    assert_received {%{bytes: 1_048_577}, %{field: "resource_attributes", reason: :too_large}}
+    refute_received {_measurements, _metadata}
+  end
+
   test "a normal event row is unchanged" do
     row = encode_event(%{})
 
@@ -1014,6 +1072,13 @@ defmodule ServiceRadar.Analytics.StarRocks.RowsTest do
         %{field: "pathsense_model_date"}
       }
     end
+  end
+
+  defp log_row(overrides \\ %{}) do
+    Map.merge(
+      %{id: "log-alpha-0001", timestamp: ~U[2026-09-22 12:00:00Z], body: "synthetic"},
+      overrides
+    )
   end
 
   # The column list of the shipped CREATE, so an encoder that misses or

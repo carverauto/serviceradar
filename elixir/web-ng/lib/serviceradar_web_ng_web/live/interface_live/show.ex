@@ -6,16 +6,31 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   import ServiceRadarWebNGWeb.NorthboundActionComponents, only: [northbound_action_history: 1]
 
+  alias Ash.Error.Changes.InvalidAttribute
   alias ServiceRadar.Automation.Northbound.History, as: NorthboundHistory
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
+  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsPanels
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
   alias ServiceRadarWebNGWeb.InterfaceLive.SnmpMetricNames
 
   require Logger
+
+  @settings_edits ~w(toggle_metric toggle_favorite save_egress_settings save_metric_settings save_group delete_group)
+  @settings_unread "Interface settings could not be loaded. Reload the page to change them."
+  @metric_changed "This metric changed after this form was opened. Review the current values below, then save again."
+  @submitted_numbers [
+    {"value", "Threshold value", nil},
+    {"duration_seconds", "Duration", 0},
+    {"alert_threshold", "Event count", 1},
+    {"alert_window_seconds", "Window", 1},
+    {"alert_cooldown_seconds", "Cooldown", 0},
+    {"alert_renotify_seconds", "Renotify", 0}
+  ]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -39,8 +54,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      socket
      |> assign(:page_title, "Interface Details")
      |> assign(:interface, nil)
+     |> assign(:metric_source, :snmp)
+     |> assign(:available_metrics, [])
      |> assign(:device, nil)
      |> assign(:settings, nil)
+     |> assign(:settings_unread?, false)
      |> assign(:srql, srql)
      |> assign(:metric_form, to_form(%{}, as: :metric))
      |> assign(:egress_form, to_form(egress_form_values(nil), as: :egress))
@@ -70,9 +88,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     {device, _device_error} = load_device(srql_module, device_uid, scope)
 
     # Load interface settings (favorites, metrics enabled)
-    settings = load_interface_settings(scope, device_uid, interface_uid)
+    {settings, settings_unread?} =
+      case InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope, not_found_error?: false) do
+        {:ok, settings} -> {settings, false}
+        {:error, _reason} -> {nil, true}
+      end
+
+    socket = if settings_unread?, do: put_flash(socket, :error, @settings_unread), else: socket
 
     # Load metrics for this interface
+    metric_source = MetricsQuery.source(interface)
     metrics = load_interface_metrics(srql_module, device_uid, interface, settings, scope)
     can_view_northbound_history = RBAC.can?(scope, "northbound.actions.view")
     can_update_devices = RBAC.can?(scope, "devices.update")
@@ -125,8 +150,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      |> assign(:device_uid, device_uid)
      |> assign(:interface_uid, interface_uid)
      |> assign(:interface, interface)
+     |> assign(:metric_source, metric_source)
+     |> assign(:available_metrics, MetricsQuery.available_metrics(interface || %{}, metric_source))
      |> assign(:device, device)
      |> assign(:settings, settings)
+     |> assign(:settings_unread?, settings_unread?)
      |> assign(:egress_form, to_form(egress_form_values(settings), as: :egress))
      |> assign(:can_update_devices, can_update_devices)
      |> assign(:srql, srql)
@@ -176,54 +204,25 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      )}
   end
 
-  @impl true
-  def handle_event("toggle_metric", %{"metric" => metric_name}, socket) do
-    device_uid = socket.assigns.device_uid
-    interface_uid = socket.assigns.interface_uid
-    scope = socket.assigns.current_scope
-    current_settings = socket.assigns.settings
-    selected_metrics = settings_list_value(current_settings, :metrics_selected)
+  def handle_event(event, _params, %{assigns: %{settings_unread?: true}} = socket) when event in @settings_edits,
+    do: {:noreply, put_flash(socket, :error, @settings_unread)}
 
-    if metric_name == "Unknown" do
+  def handle_event("toggle_metric", %{"metric" => metric_name}, socket) do
+    source = socket.assigns.metric_source
+    shown? = metric_name in MetricsQuery.selection(socket.assigns.settings, source)
+
+    if metric_name == "Unknown" or not Enum.any?(socket.assigns.available_metrics, &(metric_raw_name(&1) == metric_name)) do
       {:noreply, socket}
     else
-      updated_metrics =
-        if metric_name in selected_metrics do
-          List.delete(selected_metrics, metric_name)
-        else
-          Enum.uniq([metric_name | selected_metrics])
-        end
-
-      updated_metrics = Enum.sort(updated_metrics)
-
-      attrs =
-        if updated_metrics == [] do
-          %{metrics_selected: updated_metrics, metrics_enabled: false}
-        else
-          %{metrics_selected: updated_metrics, metrics_enabled: true}
-        end
-
-      case upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
-        {:ok, updated_settings} ->
-          srql_module =
-            Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
-
-          metrics =
-            load_interface_metrics(
-              srql_module,
-              device_uid,
-              socket.assigns.interface,
-              updated_settings,
-              scope
-            )
-
-          {:noreply,
-           socket
-           |> assign(:settings, updated_settings)
-           |> assign(:metrics, metrics)}
-
-        {:error, _reason} ->
-          {:noreply, put_flash(socket, :error, "Failed to update metric selection")}
+      with {:ok, current} <- reload_settings(socket),
+           selected = MetricsQuery.selection(current.assigns.settings, source),
+           updated = if(shown?, do: List.delete(selected, metric_name), else: Enum.uniq([metric_name | selected])),
+           attrs = updated |> Enum.sort() |> MetricsQuery.selection_attrs(source, current.assigns.settings),
+           {:ok, updated_settings} <- upsert_chart_settings(current, attrs) do
+        {:noreply, refresh_interface_metrics(current, updated_settings)}
+      else
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, metrics_save_error(reason, "Failed to update metric selection."))}
       end
     end
   end
@@ -263,18 +262,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   def handle_event("open_metric_modal", %{"metric" => metric_name}, socket) do
-    if metric_name == "Unknown" do
+    if metric_name == "Unknown" or socket.assigns.metric_source == :sysmon do
       {:noreply, socket}
     else
-      config = metric_threshold_config(socket.assigns.settings, metric_name)
-      interface = socket.assigns.interface
-      form = to_form(metric_form_values(metric_name, config, interface), as: :metric)
-
-      {:noreply,
-       socket
-       |> assign(:metric_form, form)
-       |> assign(:metric_modal_metric, metric_name)
-       |> assign(:metric_modal_open, true)}
+      {:noreply, show_metric_form(socket, metric_name)}
     end
   end
 
@@ -287,88 +278,60 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   def handle_event("update_threshold_form", %{"metric" => params}, socket) do
     # Update form with new values when threshold type changes
-    form = to_form(params, as: :metric)
+    form = params |> keep_threshold_type(params["name"], socket) |> to_form(as: :metric)
     {:noreply, assign(socket, :metric_form, form)}
   end
 
+  def handle_event("save_metric_settings", _params, %{assigns: %{metric_source: :sysmon}} = socket),
+    do: {:noreply, socket}
+
   def handle_event("save_metric_settings", %{"metric" => params}, socket) do
-    device_uid = socket.assigns.device_uid
-    interface_uid = socket.assigns.interface_uid
-    scope = socket.assigns.current_scope
     metric_name = params["name"] || params["metric"]
 
     if is_nil(metric_name) or metric_name == "" do
       {:noreply, put_flash(socket, :error, "Metric name is required")}
     else
-      current_settings = socket.assigns.settings
-      thresholds = settings_map_value(current_settings, :metric_thresholds)
-      selected_metrics = settings_list_value(current_settings, :metrics_selected)
-      updated_config = build_metric_config(params)
+      with {:ok, params} <- submitted_numbers(params),
+           {:ok, current} <- reload_settings(socket),
+           {:shown, true, _current} <- {:shown, same_metric?(socket, current, metric_name), current},
+           {:ok, updated_settings} <- save_metric_settings(current, params, metric_name) do
+        {:noreply,
+         current
+         |> refresh_interface_metrics(updated_settings)
+         |> assign(:metric_modal_open, false)
+         |> assign(:metric_modal_metric, nil)
+         |> put_flash(:info, "Metric settings saved")}
+      else
+        {:invalid, message} ->
+          {:noreply, put_flash(socket, :error, message)}
 
-      updated_thresholds = Map.put(thresholds, metric_name, updated_config)
-
-      selected_metrics =
-        if config_enabled?(updated_config) and metric_name not in selected_metrics do
-          Enum.sort([metric_name | selected_metrics])
-        else
-          selected_metrics
-        end
-
-      attrs = %{
-        metric_thresholds: updated_thresholds,
-        metrics_selected: selected_metrics,
-        metrics_enabled: selected_metrics != []
-      }
-
-      case upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
-        {:ok, updated_settings} ->
-          srql_module =
-            Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
-
-          metrics =
-            load_interface_metrics(
-              srql_module,
-              device_uid,
-              socket.assigns.interface,
-              updated_settings,
-              scope
-            )
-
+        {:shown, false, current} ->
           {:noreply,
-           socket
-           |> assign(:settings, updated_settings)
-           |> assign(:metrics, metrics)
-           |> assign(:metric_modal_open, false)
-           |> assign(:metric_modal_metric, nil)
-           |> put_flash(:info, "Metric settings saved")}
+           current
+           |> refresh_interface_metrics(current.assigns.settings)
+           |> show_metric_form(metric_name)
+           |> put_flash(:error, @metric_changed)}
 
-        {:error, _reason} ->
-          {:noreply, put_flash(socket, :error, "Failed to save metric settings")}
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, metrics_save_error(reason, "Failed to save metric settings."))}
       end
     end
   end
 
   # Chart Group Management Events
   def handle_event("open_group_modal", params, socket) do
-    group_id = params["group_id"]
-    groups = settings_list_value(socket.assigns.settings, :metric_groups)
-
     {group, form_values} =
-      if group_id do
-        group = Enum.find(groups, &(&1["id"] == group_id))
+      case find_chart_group(socket, params["group_id"]) do
+        nil ->
+          {nil, new_group_form_values()}
 
-        if group do
+        group ->
           {group,
            %{
              "id" => group["id"],
              "name" => group["name"],
              "metrics" => group["metrics"] || []
            }}
-        else
-          {nil, new_group_form_values()}
-        end
-      else
-        {nil, new_group_form_values()}
       end
 
     form = to_form(form_values, as: :group)
@@ -403,52 +366,143 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   def handle_event("delete_group", %{"group_id" => group_id}, socket) do
-    device_uid = socket.assigns.device_uid
-    interface_uid = socket.assigns.interface_uid
-    scope = socket.assigns.current_scope
-    current_settings = socket.assigns.settings
-    groups = settings_list_value(current_settings, :metric_groups)
+    with %{} = group <- find_chart_group(socket, group_id),
+         {:ok, current} <- reload_settings(socket),
+         groups = settings_list_value(current.assigns.settings, :metric_groups),
+         true <- group in groups,
+         {:ok, updated_settings} <- upsert_chart_settings(current, %{metric_groups: List.delete(groups, group)}) do
+      {:noreply,
+       current
+       |> refresh_interface_metrics(updated_settings)
+       |> put_flash(:info, "Chart group deleted")}
+    else
+      _ ->
+        {:noreply, put_flash(socket, :error, "Failed to delete chart group. Reload the page and try again.")}
+    end
+  end
 
-    updated_groups = Enum.reject(groups, &(&1["id"] == group_id))
-    attrs = %{metric_groups: updated_groups}
+  defp show_metric_form(socket, metric_name) do
+    config = metric_threshold_config(socket.assigns.settings, metric_name)
+    form = to_form(metric_form_values(metric_name, config, socket.assigns.interface), as: :metric)
 
-    case upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
-      {:ok, updated_settings} ->
-        {:noreply,
-         socket
-         |> assign(:settings, updated_settings)
-         |> put_flash(:info, "Chart group deleted")}
+    socket
+    |> assign(:metric_form, form)
+    |> assign(:metric_modal_metric, metric_name)
+    |> assign(:metric_modal_open, true)
+  end
 
-      {:error, _reason} ->
-        {:noreply, put_flash(socket, :error, "Failed to delete chart group")}
+  defp same_metric?(shown, current, metric_name) do
+    names = InterfaceMetrics.counter_names(metric_name)
+
+    [shown, current] =
+      for %{assigns: %{settings: settings}} <- [shown, current] do
+        selected = MetricsQuery.selection(settings, :snmp)
+        thresholds = settings |> settings_map_value(:metric_thresholds) |> Map.take(names)
+        {Enum.filter(names, &(&1 in selected)), %{metric_thresholds: thresholds}}
+      end
+
+    elem(shown, 0) == elem(current, 0) and InterfaceMetrics.same_thresholds?(elem(shown, 1), elem(current, 1))
+  end
+
+  defp submitted_numbers(params) do
+    Enum.reduce_while(@submitted_numbers, {:ok, params}, fn {field, label, min}, {:ok, params} ->
+      text = to_string(params[field])
+      number = submitted_number(text, min)
+
+      cond do
+        text == "" -> {:cont, {:ok, params}}
+        number -> {:cont, {:ok, Map.put(params, field, number)}}
+        min -> {:halt, {:invalid, "#{label} must be a whole number of at least #{min}."}}
+        true -> {:halt, {:invalid, "#{label} must be a number."}}
+      end
+    end)
+  end
+
+  defp submitted_number(text, min) do
+    case text |> String.replace(~r/\A(-?)\./, "\\g{1}0.") |> Float.parse() do
+      {number, ""} when is_nil(min) -> number
+      {number, ""} when number >= min and trunc(number) == number -> trunc(number)
+      _ -> nil
+    end
+  end
+
+  defp save_metric_settings(socket, params, metric_name) do
+    %{settings: settings, interface: interface} = socket.assigns
+    stored = metric_threshold_config(settings, metric_name)
+    config = params |> keep_threshold_type(metric_name, socket) |> edited_metric_config(metric_name, stored, interface)
+
+    if config == stored,
+      do: {:ok, settings},
+      else: upsert_chart_settings(socket, metric_settings_attrs(settings, metric_name, config))
+  end
+
+  defp metric_settings_attrs(settings, metric_name, config) do
+    selected = MetricsQuery.selection(settings, :snmp)
+    attrs = %{metric_thresholds: settings |> settings_map_value(:metric_thresholds) |> Map.put(metric_name, config)}
+
+    if InterfaceMetrics.evaluated_threshold?([metric_name], metric_name, config) and metric_name not in selected do
+      [metric_name | selected] |> Enum.sort() |> MetricsQuery.selection_attrs(:snmp, settings) |> Map.merge(attrs)
+    else
+      attrs
     end
   end
 
   defp save_group_with_name(socket, params, group_name) do
-    device_uid = socket.assigns.device_uid
-    interface_uid = socket.assigns.interface_uid
-    scope = socket.assigns.current_scope
-    current_settings = socket.assigns.settings
-    groups = settings_list_value(current_settings, :metric_groups)
-
     group_id = params["id"]
+    group = find_chart_group(socket, group_id)
     metrics = parse_metrics_from_params(params["metrics"])
-    updated_groups = update_or_create_group(groups, group_id, group_name, metrics)
+    added = metrics -- ((group && group["metrics"]) || [])
 
-    attrs = %{metric_groups: updated_groups}
-
-    case upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
-      {:ok, updated_settings} ->
-        {:noreply,
-         socket
-         |> assign(:settings, updated_settings)
-         |> assign(:group_modal_open, false)
-         |> assign(:group_modal_group, nil)
-         |> put_flash(:info, "Chart group saved")}
+    with {:ok, current} <- reload_settings(socket),
+         %{settings: settings, metric_source: source} = current.assigns,
+         groups = settings_list_value(settings, :metric_groups),
+         {:ok, updated_groups} <- update_or_create_group(groups, group, group_id, group_name, metrics),
+         {:ok, attrs} <- group_settings(source, settings, updated_groups, metrics, added),
+         {:ok, updated_settings} <- upsert_chart_settings(current, attrs) do
+      {:noreply,
+       current
+       |> refresh_interface_metrics(updated_settings)
+       |> assign(:group_modal_open, false)
+       |> assign(:group_modal_group, nil)
+       |> put_flash(:info, "Chart group saved")}
+    else
+      {:error, :invalid_metrics} ->
+        {:noreply, put_flash(socket, :error, "Choose at least one available counter.")}
 
       {:error, _reason} ->
-        {:noreply, put_flash(socket, :error, "Failed to save chart group")}
+        {:noreply, put_flash(socket, :error, "Failed to save chart group. Reload the page and try again.")}
     end
+  end
+
+  defp group_settings(source, settings, groups, metrics, added) do
+    cond do
+      metrics == [] or InterfaceMetrics.group_source(%{"metrics" => metrics}) != source ->
+        {:error, :invalid_metrics}
+
+      source == :sysmon and added != [] ->
+        selected = Enum.uniq(MetricsQuery.selection(settings, :sysmon) ++ added)
+        {:ok, selected |> MetricsQuery.selection_attrs(:sysmon) |> Map.put(:metric_groups, groups)}
+
+      true ->
+        {:ok, %{metric_groups: groups}}
+    end
+  end
+
+  defp find_chart_group(_socket, group_id) when group_id in [nil, ""], do: nil
+
+  defp find_chart_group(socket, group_id) do
+    socket.assigns.settings
+    |> chart_groups(socket.assigns.metric_source)
+    |> Enum.find(&(&1["id"] == group_id))
+  end
+
+  defp refresh_interface_metrics(socket, settings) do
+    srql = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
+    %{device_uid: uid, interface: interface, current_scope: scope} = socket.assigns
+
+    socket
+    |> assign(:settings, settings)
+    |> assign(:metrics, load_interface_metrics(srql, uid, interface, settings, scope))
   end
 
   defp parse_metrics_from_params(metrics) when is_map(metrics) do
@@ -461,22 +515,25 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp parse_metrics_from_params(metrics) when is_list(metrics), do: Enum.sort(metrics)
   defp parse_metrics_from_params(_), do: []
 
-  defp update_or_create_group(groups, group_id, group_name, metrics) when is_binary(group_id) and group_id != "" do
-    Enum.map(groups, fn g ->
-      if g["id"] == group_id,
-        do: %{"id" => group_id, "name" => group_name, "metrics" => metrics},
-        else: g
-    end)
+  defp update_or_create_group(groups, %{} = group, group_id, group_name, metrics) do
+    updated = %{"id" => group_id, "name" => group_name, "metrics" => metrics}
+
+    if group in groups,
+      do: {:ok, Enum.map(groups, &if(&1 == group, do: updated, else: &1))},
+      else: {:error, :group_changed}
   end
 
-  defp update_or_create_group(groups, _group_id, group_name, metrics) do
+  defp update_or_create_group(_groups, nil, group_id, _group_name, _metrics) when is_binary(group_id) and group_id != "",
+    do: {:error, :group_not_found}
+
+  defp update_or_create_group(groups, nil, _group_id, group_name, metrics) do
     new_group = %{
       "id" => Ecto.UUID.generate(),
       "name" => group_name,
       "metrics" => metrics
     }
 
-    groups ++ [new_group]
+    {:ok, groups ++ [new_group]}
   end
 
   defp load_northbound_interface_history(_scope, _device_uid, _interface_uid, false), do: {[], nil}
@@ -802,70 +859,74 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
             <div class="sr-ui-card bg-sr-surface border border-sr-line lg:col-span-2">
               <div class="sr-ui-card-body">
                 <h2 class="sr-ui-card-title text-lg">
-                  <.icon name="hero-chart-bar" class="size-5 text-sr-brand" /> Metrics Collection
+                  <.icon name="hero-chart-bar" class="size-5 text-sr-brand" />
+                  {if @metric_source == :sysmon, do: "Interface Charts", else: "Metrics Collection"}
                 </h2>
                 <div class="divide-y divide-sr-line">
-                  <% selected_metrics = settings_list_value(@settings, :metrics_selected) %>
-                  <% metrics_enabled =
-                    settings_value(@settings, :metrics_enabled) and selected_metrics != [] %>
-                  <% available_metrics = Map.get(@interface, "available_metrics") %>
-                  <div class="py-3">
+                  <% selected_metrics = MetricsQuery.selection(@settings, @metric_source) %>
+                  <.sysmon_metrics
+                    :if={@metric_source == :sysmon}
+                    metrics={@available_metrics}
+                    selected={selected_metrics}
+                    can_edit={@can_update_devices}
+                  />
+                  <div :if={@metric_source == :snmp && @available_metrics != []} class="py-3">
                     <div class="flex items-start justify-between gap-4">
-                      <div>
-                        <span class="text-sm font-medium">Metrics Collection</span>
-                        <p class="text-xs text-sr-muted mt-0.5">
-                          Enable collection per metric and configure event/alert settings.
-                        </p>
-                      </div>
-                      <.ui_badge
-                        size="sm"
-                        variant={if(metrics_enabled, do: "success", else: "ghost")}
-                      >
-                        {if metrics_enabled, do: "Enabled", else: "Disabled"}
+                      <p class="text-xs text-sr-muted">
+                        Enable SNMP collection per metric and configure events and alerts.
+                      </p>
+                      <% enabled = MetricsQuery.enabled?(@settings, @metric_source) %>
+                      <.ui_badge size="sm" variant={if(enabled, do: "success", else: "ghost")}>
+                        {if enabled, do: "Enabled", else: "Disabled"}
                       </.ui_badge>
                     </div>
                     <p :if={selected_metrics == []} class="text-xs text-warning mt-2">
                       Select at least one metric to enable collection.
                     </p>
                   </div>
-                  <% normalized_metrics =
-                    if available_metrics, do: Enum.filter(available_metrics, &is_map/1), else: [] %>
-                  <%!-- Available Metrics Section --%>
-                  <div :if={normalized_metrics != []} class="py-3 space-y-3">
+                  <div
+                    :if={@metric_source == :snmp && @available_metrics != []}
+                    class="py-3 space-y-3"
+                  >
                     <h3 class="text-sm font-medium">Available Metrics</h3>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <.available_metric_card
-                        :for={metric <- normalized_metrics}
+                        :for={metric <- @available_metrics}
                         metric={metric}
                         enabled={metric_selected?(metric, selected_metrics)}
-                        event_enabled={
-                          metric_event_enabled?(metric_threshold_config(@settings, metric))
-                        }
-                        alert_enabled={
-                          metric_alert_enabled?(metric_threshold_config(@settings, metric))
+                        event_enabled={metric_event_enabled?(@settings, metric, @interface)}
+                        alert_enabled={metric_alert_enabled?(@settings, metric, @interface)}
+                        threshold_skipped={
+                          invalid_percentage?(
+                            metric_raw_name(metric),
+                            config_value(metric_threshold_config(@settings, metric), :threshold_type)
+                          )
                         }
                       />
                     </div>
                   </div>
-                  <div :if={normalized_metrics == []} class="py-3">
+                  <div :if={@available_metrics == []} class="py-3">
                     <div class="flex items-start gap-2 text-sr-muted">
                       <.icon name="hero-question-mark-circle" class="size-4 mt-0.5" />
                       <div>
                         <span class="text-sm">Available metrics unknown</span>
                         <p class="text-xs mt-0.5">
-                          Metric discovery not yet performed. Run a discovery scan to detect available metrics.
+                          No SNMP counters were reported for this interface. Check SNMP access and run interface discovery.
                         </p>
                       </div>
                     </div>
                   </div>
                   <%!-- Chart Groups Section --%>
-                  <% metric_groups = settings_list_value(@settings, :metric_groups) %>
-                  <div class="py-3 space-y-3 border-t border-sr-line">
-                    <div class="flex items-center justify-between">
+                  <% metric_groups = chart_groups(@settings, @metric_source) %>
+                  <div
+                    :if={@available_metrics != [] || metric_groups != []}
+                    class="py-3 space-y-3 border-t border-sr-line"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 class="text-sm font-medium">Composite Charts</h3>
                         <p class="text-xs text-sr-muted">
-                          Group metrics together to display on a single chart.
+                          Show metrics with the same units on one chart.
                         </p>
                       </div>
                       <.ui_button
@@ -873,6 +934,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                         size="xs"
                         variant="primary"
                         phx-click="open_group_modal"
+                        disabled={not @can_update_devices or @available_metrics == []}
                       >
                         <.icon name="hero-plus-mini" class="size-3" /> New Group
                       </.ui_button>
@@ -881,7 +943,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                       <.chart_group_card
                         :for={group <- metric_groups}
                         group={group}
-                        available_metrics={normalized_metrics}
+                        can_edit={@can_update_devices}
+                        available_metrics={@available_metrics}
                       />
                     </div>
                     <div :if={metric_groups == []} class="text-xs text-sr-muted">
@@ -904,8 +967,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
             :if={@group_modal_open}
             form={@group_form}
             group={@group_modal_group}
-            available_metrics={Map.get(@interface, "available_metrics") || []}
-            selected_metrics={settings_list_value(@settings, :metrics_selected)}
+            available_metrics={@available_metrics}
+            selected_metrics={MetricsQuery.selection(@settings, @metric_source)}
           />
         </div>
 
@@ -914,7 +977,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           <.icon name="hero-question-mark-circle" class="size-16 text-sr-ink/30 mx-auto" />
           <h3 class="text-lg font-semibold mt-4">Interface Not Found</h3>
           <p class="text-sr-muted mt-2">
-            The requested interface could not be found.
+            The requested interface could not be found. Check SNMP access and run interface discovery.
           </p>
           <.ui_button navigate={~p"/devices/#{@device_uid}"} size="sm" variant="primary" class="mt-4">
             Back to Device
@@ -952,10 +1015,59 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     """
   end
 
+  attr :metrics, :list, required: true
+  attr :selected, :list, required: true
+  attr :can_edit, :boolean, required: true
+
+  defp sysmon_metrics(assigns) do
+    ~H"""
+    <div id="sysmon-interface-metrics" class="space-y-3 py-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-sm font-medium">Sysmon agent</span>
+        <.ui_badge size="sm" variant="ghost">
+          {length(@selected)} of {length(@metrics)} selected
+        </.ui_badge>
+      </div>
+      <p class="text-sm text-sr-muted">
+        Select the rates to chart. The agent keeps collecting when you hide a rate.
+      </p>
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <%= for metric <- @metrics do %>
+          <% selected = metric_selected?(metric, @selected) %>
+          <button
+            type="button"
+            aria-pressed={to_string(selected)}
+            disabled={not @can_edit}
+            phx-click="toggle_metric"
+            phx-value-metric={metric_raw_name(metric)}
+            class={[
+              "flex min-w-0 items-center gap-3 rounded-lg border p-3 text-left text-sm transition disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-sr-brand",
+              if(selected,
+                do: "border-sr-brand bg-sr-brand/5",
+                else: "border-sr-line bg-sr-subtle/50 enabled:hover:border-sr-brand/50"
+              )
+            ]}
+          >
+            <.icon
+              name={if selected, do: "hero-check-circle-solid", else: "hero-plus-circle"}
+              class={["size-5 shrink-0", if(selected, do: "text-sr-brand", else: "text-sr-muted")]}
+            />
+            <span class="min-w-0 flex-1 font-medium">{metric_display_name(metric)}</span>
+            <span class="shrink-0 text-xs text-sr-muted">
+              {if metric["category"] == "traffic", do: "B/s", else: "packets/s"}
+            </span>
+          </button>
+        <% end %>
+      </div>
+    </div>
+    """
+  end
+
   attr :metric, :map, required: true
   attr :enabled, :boolean, default: false
   attr :event_enabled, :boolean, default: false
   attr :alert_enabled, :boolean, default: false
+  attr :threshold_skipped, :boolean, default: false
 
   defp available_metric_card(assigns) do
     ~H"""
@@ -1004,11 +1116,27 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         phx-value-metric={metric_raw_name(@metric)}
       >
         <div class="flex items-center gap-2 text-xs">
-          <.ui_badge size="xs" variant={if(@event_enabled, do: "info", else: "ghost")}>
+          <.ui_badge
+            size="xs"
+            variant={if(@event_enabled, do: "info", else: "ghost")}
+            title={if(@event_enabled, do: "Events are on", else: "Events are off")}
+          >
             <.icon name="hero-bolt" class="size-3" /> Event
           </.ui_badge>
-          <.ui_badge size="xs" variant={if(@alert_enabled, do: "success", else: "ghost")}>
+          <.ui_badge
+            size="xs"
+            variant={if(@alert_enabled, do: "success", else: "ghost")}
+            title={if(@alert_enabled, do: "Alerts are on", else: "Alerts are off")}
+          >
             <.icon name="hero-bell-alert" class="size-3" /> Alert
+          </.ui_badge>
+          <.ui_badge
+            :if={@threshold_skipped}
+            size="xs"
+            variant="warning"
+            title="A percentage threshold applies to octet counters only"
+          >
+            Threshold skipped
           </.ui_badge>
         </div>
         <span class="text-xs text-sr-muted">
@@ -1021,6 +1149,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   attr :group, :map, required: true
   attr :available_metrics, :list, default: []
+
+  attr :can_edit, :boolean, required: true
 
   defp chart_group_card(assigns) do
     metrics = assigns.group["metrics"] || []
@@ -1060,7 +1190,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           No metrics selected
         </div>
       </div>
-      <div class="flex items-center gap-1">
+      <div :if={@can_edit} class="flex items-center gap-1">
         <.ui_icon_button
           type="button"
           size="xs"
@@ -1096,10 +1226,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   attr :selected_metrics, :list, default: []
 
   defp chart_group_modal(assigns) do
-    # Normalize available metrics
+    catalog = Enum.filter(assigns.available_metrics, &is_map/1)
+    stored = if assigns.group, do: assigns.group["metrics"] || [], else: []
+
+    undiscovered =
+      for name <- Enum.uniq(stored) -- Enum.map(catalog, &metric_raw_name/1),
+          do: %{"name" => name, "category" => "not discovered"}
+
     available_metrics =
-      assigns.available_metrics
-      |> Enum.filter(&is_map/1)
+      (catalog ++ undiscovered)
       |> Enum.map(fn m ->
         name = metric_raw_name(m)
         display = metric_display_name(m)
@@ -1154,7 +1289,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           {if @is_editing, do: "Edit Chart Group", else: "Create Chart Group"}
         </h3>
         <p class="text-sm text-sr-muted mt-1">
-          Select metrics to display together on a single chart.
+          Select metrics to group. Bytes and packets use separate charts.
         </p>
 
         <.form
@@ -1246,12 +1381,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp metric_settings_modal(assigns) do
     # Extract interface speed for percentage threshold context
-    interface_speed_bps = interface_speed_bps(assigns.interface)
+    interface_speed_bps = InterfaceMetrics.link_speed_bps(assigns.interface)
 
     assigns =
       assigns
       |> assign(:interface_speed_bps, interface_speed_bps)
-      |> assign(:has_speed_data, is_number(interface_speed_bps) and interface_speed_bps > 0)
+      |> assign(:has_speed_data, has_interface_speed?(assigns.interface))
+      |> assign(:octets, InterfaceMetrics.octet_counter?(assigns.metric_name))
+      |> assign(:percentage_available, percentage_available?(assigns.metric_name, assigns.interface))
+      |> assign(:unit, threshold_unit(assigns.form[:threshold_type].value, assigns.metric_name))
 
     ~H"""
     <dialog
@@ -1294,12 +1432,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   Create an event when this metric crosses the threshold.
                 </p>
               </div>
+              <input type="hidden" name="metric[enabled]" value="false" />
               <input
                 type="checkbox"
                 name="metric[enabled]"
                 value="true"
                 class={ui_toggle_class(class: "toggle-info")}
-                checked={@form[:enabled].value}
+                checked={Phoenix.HTML.Form.normalize_value("checkbox", @form[:enabled].value)}
               />
             </div>
 
@@ -1307,7 +1446,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
             <div class="flex flex-col gap-1.5">
               <label class="flex items-center justify-between gap-2">
                 <span class="text-xs font-medium text-sr-ink font-medium">Threshold Type</span>
-                <span :if={!@has_speed_data} class="text-xs text-sr-muted text-warning text-xs">
+                <span
+                  :if={@octets and !@has_speed_data}
+                  class="text-xs text-sr-muted text-warning text-xs"
+                >
                   <.icon name="hero-exclamation-triangle-mini" class="size-3" />
                   Interface speed unknown
                 </span>
@@ -1327,7 +1469,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     class="hidden"
                     checked={@form[:threshold_type].value != "percentage"}
                   />
-                  <.icon name="hero-cube" class="size-4" /> Absolute (bytes/sec)
+                  <.icon name="hero-cube" class="size-4" />
+                  Absolute ({threshold_unit("absolute", @metric_name)})
                 </label>
                 <label class={[
                   "flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-sr-control border px-3 py-2 text-sm font-semibold transition-colors",
@@ -1335,7 +1478,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     "border-transparent bg-sr-brand text-sr-on-brand shadow-sr-button",
                   @form[:threshold_type].value != "percentage" &&
                     "border-sr-line bg-transparent text-sr-muted hover:bg-sr-subtle hover:text-sr-ink",
-                  !@has_speed_data && "pointer-events-none opacity-50"
+                  !@percentage_available && "pointer-events-none opacity-50"
                 ]}>
                   <input
                     type="radio"
@@ -1343,12 +1486,22 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     value="percentage"
                     class="hidden"
                     checked={@form[:threshold_type].value == "percentage"}
-                    disabled={!@has_speed_data}
+                    disabled={!@percentage_available}
                   />
                   <.icon name="hero-chart-pie" class="size-4" /> Percentage (% of speed)
                 </label>
               </div>
-              <div :if={@has_speed_data} class="flex items-center justify-between gap-2">
+              <p
+                :if={invalid_percentage?(@metric_name, @form[:threshold_type].value)}
+                class="text-xs text-warning"
+              >
+                This percentage is not evaluated because this counter does not measure octets.
+                Select Absolute to use the threshold.
+              </p>
+              <div
+                :if={@octets and @has_speed_data}
+                class="flex items-center justify-between gap-2"
+              >
                 <span class="text-xs text-sr-muted">
                   Interface speed: {format_bps(@interface_speed_bps) || "Unknown"}
                 </span>
@@ -1377,6 +1530,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   <option value="eq" selected={@form[:comparison].value == "eq"}>
                     Equal to (=)
                   </option>
+                  <.stored_option value={@form[:comparison].value} known={~w(gt gte lt lte eq)} />
                 </select>
               </div>
               <div class="flex flex-col gap-1.5">
@@ -1390,14 +1544,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     type="number"
                     name="metric[value]"
                     value={@form[:value].value}
-                    placeholder={threshold_placeholder(@form[:threshold_type].value)}
+                    placeholder={threshold_placeholder(@unit)}
                     min={if @form[:threshold_type].value == "percentage", do: "0", else: nil}
                     max={if @form[:threshold_type].value == "percentage", do: "100", else: nil}
-                    step={if @form[:threshold_type].value == "percentage", do: "1", else: "any"}
+                    step="any"
                     class={ui_field_class(size: "sm", class: "w-full sr-ui-join-item")}
                   />
                   <span class="inline-flex min-h-9 items-center rounded-r-sr-control border border-l-0 border-sr-line bg-sr-subtle px-3 text-sm text-sr-muted">
-                    {threshold_unit(@form[:threshold_type].value)}
+                    {@unit}
                   </span>
                 </div>
               </div>
@@ -1437,6 +1591,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   <option value="emergency" selected={@form[:event_severity].value == "emergency"}>
                     Emergency
                   </option>
+                  <.stored_option
+                    value={@form[:event_severity].value}
+                    known={~w(info warning critical emergency)}
+                  />
                 </select>
               </div>
               <div class="flex flex-col gap-1.5">
@@ -1494,7 +1652,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   type="number"
                   name="metric[alert_window_seconds]"
                   value={@form[:alert_window_seconds].value}
-                  min="60"
+                  min="1"
                   class={ui_field_class(size: "sm", class: "w-full")}
                 />
               </div>
@@ -1506,7 +1664,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   type="number"
                   name="metric[alert_cooldown_seconds]"
                   value={@form[:alert_cooldown_seconds].value}
-                  min="60"
+                  min="0"
                   class={ui_field_class(size: "sm", class: "w-full")}
                 />
               </div>
@@ -1521,7 +1679,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   type="number"
                   name="metric[alert_renotify_seconds]"
                   value={@form[:alert_renotify_seconds].value}
-                  min="300"
+                  min="0"
                   class={ui_field_class(size: "sm", class: "w-full")}
                 />
               </div>
@@ -1533,6 +1691,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   name="metric[alert_severity]"
                   class={ui_field_class(size: "sm", class: "w-full")}
                 >
+                  <option :if={@form[:alert_severity].value == ""} value="" selected>
+                    Select severity
+                  </option>
                   <option value="info" selected={@form[:alert_severity].value == "info"}>
                     Info
                   </option>
@@ -1545,6 +1706,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   <option value="emergency" selected={@form[:alert_severity].value == "emergency"}>
                     Emergency
                   </option>
+                  <.stored_option
+                    value={@form[:alert_severity].value}
+                    known={~w(info warning critical emergency)}
+                  />
                 </select>
               </div>
             </div>
@@ -1591,6 +1756,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         <button phx-click="close_metric_modal">close</button>
       </form>
     </dialog>
+    """
+  end
+
+  attr :value, :any, required: true
+  attr :known, :list, required: true
+
+  defp stored_option(assigns) do
+    ~H"""
+    <option :if={@value not in [nil, "" | @known]} value={@value} selected>{@value}</option>
     """
   end
 
@@ -1663,9 +1837,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   defp load_interface_metrics(srql_module, device_uid, interface, settings, scope) do
+    source = MetricsQuery.source(interface)
+
     cond do
-      not settings_value(settings, :metrics_enabled) or
-          settings_list_value(settings, :metrics_selected) == [] ->
+      source == :sysmon and not MetricsQuery.enabled?(settings, source) ->
+        %{panels: [], error: nil, message: "Select a Sysmon counter under Interface Charts to see its history."}
+
+      not MetricsQuery.enabled?(settings, source) ->
         %{
           panels: [
             interface_metrics_empty_panel(
@@ -1701,22 +1879,29 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
     # SRQL agg:rate returns per-second rates; Timeseries uses rate_mode :rate
     # below only for units/labels, never for a second client-side delta.
-    query = MetricsQuery.build_snmp_counter_query(device_uid, if_index, metric_query_names(settings))
+    source = MetricsQuery.source(interface)
+    query = MetricsQuery.build_counter_query(device_uid, if_index, metric_query_names(settings, source), source)
 
     # Get interface speed for proper graph scaling (bps -> bytes per second)
-    if_speed_bps = Map.get(interface, "speed_bps") || Map.get(interface, "if_speed")
+    if_speed_bps = InterfaceMetrics.link_speed_bps(interface)
     if_speed_bytes_per_sec = if is_number(if_speed_bps), do: if_speed_bps / 8
 
     # Get user-defined metric groups for composite charts
-    metric_groups = settings_list_value(settings, :metric_groups)
+    metric_groups = chart_groups(settings, source)
 
-    reference_lines_by_metric =
-      metric_threshold_reference_lines(settings, if_speed_bytes_per_sec)
+    reference_lines = metric_threshold_reference_lines(settings, if_speed_bytes_per_sec)
 
     case srql_module.query(query, %{scope: scope}) do
       {:ok, %{"results" => results} = response} when is_list(results) and results != [] ->
-        panels = build_metrics_panels(response, if_speed_bytes_per_sec, metric_groups, reference_lines_by_metric)
+        panels = build_metrics_panels(response, if_speed_bytes_per_sec, metric_groups, reference_lines)
         %{panels: panels, error: nil, message: nil}
+
+      {:ok, %{"results" => []}} when source == :sysmon ->
+        %{
+          panels: [],
+          error: nil,
+          message: "No Sysmon rates for this interface in the last 24 hours. Check the agent’s network metrics."
+        }
 
       {:ok, %{"results" => []}} ->
         %{
@@ -1738,17 +1923,21 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           reason: inspect(reason)
         )
 
-        %{
-          panels: [
-            interface_metrics_empty_panel(
-              :query_error,
-              "Metrics query failed",
-              "SNMP metric samples could not be loaded for this interface. Check logs and SNMP settings."
-            )
-          ],
-          error: nil,
-          message: nil
-        }
+        if source == :sysmon do
+          %{panels: [], error: "Could not load Sysmon rates for this interface.", message: nil}
+        else
+          %{
+            panels: [
+              interface_metrics_empty_panel(
+                :query_error,
+                "Metrics query failed",
+                "SNMP metric samples could not be loaded for this interface. Check logs and SNMP settings."
+              )
+            ],
+            error: nil,
+            message: nil
+          }
+        end
 
       _ ->
         %{panels: [], error: nil, message: nil}
@@ -1775,129 +1964,53 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     }
   end
 
-  # Build panels for interface metrics with speed scaling and combined chart mode
-  # Takes the full SRQL response (including viz) to properly handle series grouping
-  # If metric_groups is provided and non-empty, group panels according to user configuration
-  defp build_metrics_panels(srql_response, max_speed_bytes_per_sec, metric_groups, reference_lines_by_metric)
+  # Use the same SRQL decoder for grouped and individual charts. The renderer
+  # needs the original counter names to distinguish packet rates from bytes.
+  defp build_metrics_panels(response, speed, groups, reference_lines) do
+    rows = Map.get(response, "results", [])
+    opts = [max_speed_bytes_per_sec: speed, reference_lines: reference_lines]
 
-  defp build_metrics_panels(srql_response, max_speed_bytes_per_sec, [], reference_lines_by_metric) do
-    panels = MetricsPanels.from_srql(srql_response, max_speed_bytes_per_sec: max_speed_bytes_per_sec)
+    grouped =
+      Enum.flat_map(groups, fn group ->
+        names = group["metrics"] || []
+        selected = Enum.filter(rows, &SnmpMetricNames.selected?(metric_result_name(&1), names))
+        title = group["name"] || "Combined Chart"
 
-    Enum.map(panels, fn panel ->
-      assigns = maybe_put_reference_lines(panel.assigns, reference_lines_for_panel(panel, reference_lines_by_metric))
-
-      %{panel | assigns: assigns}
-    end)
-  end
-
-  defp build_metrics_panels(srql_response, max_speed_bytes_per_sec, metric_groups, reference_lines_by_metric) do
-    results = Map.get(srql_response, "results", [])
-
-    if results == [] do
-      []
-    else
-      # Build panels for each user-defined group
-      grouped_panels =
-        metric_groups
-        |> Enum.filter(fn group ->
-          metrics = group["metrics"] || []
-          metrics != []
+        response
+        |> Map.put("results", selected)
+        |> MetricsPanels.from_srql(Keyword.merge(opts, id: "group-#{group["id"]}", title: title))
+        |> Enum.map(fn panel ->
+          assigns = Map.merge(panel.assigns, %{combine_all_series: true, combined_title: title, group_id: group["id"]})
+          %{panel | assigns: assigns}
         end)
-        |> Enum.map(fn group ->
-          build_grouped_panel(group, results, max_speed_bytes_per_sec, reference_lines_by_metric)
-        end)
-        |> Enum.filter(&(&1 != nil))
+      end)
 
-      # Get all metrics that are in groups
-      grouped_metric_names =
-        metric_groups
-        |> Enum.flat_map(fn g -> g["metrics"] || [] end)
-        |> MapSet.new()
+    grouped_names = Enum.flat_map(groups, &(&1["metrics"] || []))
+    remaining = Enum.reject(rows, &SnmpMetricNames.selected?(metric_result_name(&1), grouped_names))
+    individual = MetricsPanels.from_srql(Map.put(response, "results", remaining), opts)
 
-      # Build panels for ungrouped metrics
-      ungrouped_results =
-        Enum.filter(results, fn result ->
-          not SnmpMetricNames.selected?(metric_result_name(result), MapSet.to_list(grouped_metric_names))
-        end)
-
-      ungrouped_panels =
-        build_ungrouped_panels(srql_response, ungrouped_results, max_speed_bytes_per_sec, reference_lines_by_metric)
-
-      grouped_panels ++ ungrouped_panels
-    end
+    grouped ++ individual
   end
 
-  defp build_ungrouped_panels(_srql_response, [], _max_speed_bytes_per_sec, _reference_lines_by_metric), do: []
-
-  defp build_ungrouped_panels(srql_response, ungrouped_results, max_speed_bytes_per_sec, reference_lines_by_metric) do
-    ungrouped_response = Map.put(srql_response, "results", ungrouped_results)
-
-    ungrouped_response
-    |> MetricsPanels.from_srql(max_speed_bytes_per_sec: max_speed_bytes_per_sec)
-    |> Enum.map(&add_panel_assigns(&1, max_speed_bytes_per_sec, reference_lines_by_metric))
-  end
-
-  defp add_panel_assigns(panel, max_speed_bytes_per_sec, reference_lines_by_metric) do
-    assigns =
-      panel.assigns
-      |> Map.put(:max_speed_bytes_per_sec, max_speed_bytes_per_sec)
-      |> Map.put(:chart_mode, :combined)
-      |> Map.put(:rate_mode, :rate)
-      |> maybe_put_reference_lines(reference_lines_for_panel(panel, reference_lines_by_metric))
-
-    %{panel | assigns: assigns}
-  end
-
-  # Build a single panel for a group of metrics
-  defp build_grouped_panel(group, results, max_speed_bytes_per_sec, reference_lines_by_metric) do
-    group_name = group["name"] || "Combined Chart"
-    group_metrics = group["metrics"] || []
-
-    # Filter results to only include metrics in this group
-    group_results = filter_results_by_metrics(results, group_metrics)
-
-    if group_results == [] do
-      nil
-    else
-      series = build_series_from_results(group_results)
-
-      %{
-        id: "group-#{group["id"]}",
-        plugin: Timeseries,
-        title: group_name,
-        assigns: %{
-          series: series,
-          max_speed_bytes_per_sec: max_speed_bytes_per_sec,
-          chart_mode: :combined,
-          group_id: group["id"],
-          rate_mode: :rate,
-          reference_lines: reference_lines_for_group(group_metrics, reference_lines_by_metric)
-        }
-      }
-    end
-  end
+  defp metric_result_name(row), do: row["metric_name"] || row[:metric_name] || row["series"] || row[:series]
 
   defp metric_threshold_reference_lines(settings, max_speed_bytes_per_sec) do
     settings
     |> settings_map_value(:metric_thresholds)
-    |> Enum.reduce(%{}, fn {metric_name, config}, acc ->
-      metric_name = to_string(metric_name)
-
-      case metric_threshold_reference_line(metric_name, config, max_speed_bytes_per_sec) do
-        nil -> acc
-        reference_line -> Map.put(acc, metric_name, [reference_line])
-      end
+    |> Enum.map(fn {metric_name, config} ->
+      metric_threshold_reference_line(settings, to_string(metric_name), config, max_speed_bytes_per_sec)
     end)
+    |> Enum.reject(&is_nil/1)
   end
 
-  defp metric_threshold_reference_line(metric_name, config, max_speed_bytes_per_sec) do
-    with true <- config_enabled?(config),
+  defp metric_threshold_reference_line(settings, metric_name, config, max_speed_bytes_per_sec) do
+    with true <- InterfaceMetrics.evaluated_threshold?(settings.metrics_selected, metric_name, config),
          threshold_value when is_number(threshold_value) <-
            threshold_chart_value(metric_name, config, max_speed_bytes_per_sec) do
       %{
         value: threshold_value,
         label: threshold_reference_label(metric_name, config),
-        severity: threshold_reference_severity(config),
+        severity: InterfaceMetrics.event_severity(config),
         series: metric_name
       }
     else
@@ -1906,9 +2019,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   defp threshold_chart_value(metric_name, config, max_speed_bytes_per_sec) do
-    value = parse_number(config_value(config, :value))
+    value = InterfaceMetrics.threshold_number(config_value(config, :value))
+    octets? = InterfaceMetrics.octet_counter?(metric_name)
 
-    case {config_value(config, :threshold_type), traffic_metric?(metric_name), max_speed_bytes_per_sec, value} do
+    case {config_value(config, :threshold_type), octets?, max_speed_bytes_per_sec, value} do
       {"percentage", true, speed, percent} when is_number(speed) and speed > 0 and is_number(percent) ->
         speed * percent / 100.0
 
@@ -1927,6 +2041,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     comparison =
       config
       |> config_value(:comparison)
+      |> to_string()
+      |> String.downcase()
       |> comparison_symbol()
 
     value = config_value(config, :value)
@@ -1937,129 +2053,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  defp threshold_reference_severity(config) do
-    event = config_value(config, :event, %{})
-    config_value(event, :severity) || config_value(config, :severity) || "warning"
-  end
-
   defp comparison_symbol("gt"), do: ">"
   defp comparison_symbol("gte"), do: ">="
   defp comparison_symbol("lt"), do: "<"
   defp comparison_symbol("lte"), do: "<="
   defp comparison_symbol("eq"), do: "="
   defp comparison_symbol(_), do: "threshold"
-
-  defp maybe_put_reference_lines(assigns, []), do: assigns
-  defp maybe_put_reference_lines(assigns, reference_lines), do: Map.put(assigns, :reference_lines, reference_lines)
-
-  defp reference_lines_for_panel(panel, reference_lines_by_metric) when is_map(reference_lines_by_metric) do
-    panel
-    |> panel_series_names()
-    |> Enum.flat_map(fn series_name ->
-      [series_name]
-      |> SnmpMetricNames.expand()
-      |> Enum.flat_map(&Map.get(reference_lines_by_metric, &1, []))
-    end)
-    |> Enum.uniq_by(&{&1.value, &1.label, &1.severity, &1.series})
-  end
-
-  defp reference_lines_for_panel(_panel, _reference_lines_by_metric), do: []
-
-  defp panel_series_names(panel) do
-    assigns = Map.get(panel, :assigns, %{})
-
-    series_point_names =
-      assigns
-      |> Map.get(:series_points, [])
-      |> Enum.map(fn
-        {series, _points} -> to_string(series)
-        _ -> nil
-      end)
-
-    series_names =
-      assigns
-      |> Map.get(:series, [])
-      |> Enum.map(fn
-        %{name: name} -> to_string(name)
-        %{"name" => name} -> to_string(name)
-        _ -> nil
-      end)
-
-    (series_point_names ++ series_names)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.uniq()
-  end
-
-  defp reference_lines_for_group(group_metrics, reference_lines_by_metric) do
-    group_metrics
-    |> Enum.flat_map(fn metric_name ->
-      metric_name = to_string(metric_name)
-
-      reference_lines_by_metric
-      |> Map.get(metric_name, [])
-      |> Enum.map(&Map.put(&1, :series, format_metric_series_name(metric_name)))
-    end)
-    |> Enum.uniq_by(&{&1.value, &1.label, &1.severity, &1.series})
-  end
-
-  defp filter_results_by_metrics(results, group_metrics) do
-    Enum.filter(results, fn result ->
-      SnmpMetricNames.selected?(metric_result_name(result), group_metrics)
-    end)
-  end
-
-  defp build_series_from_results(group_results) do
-    group_results
-    |> Enum.map(&extract_metric_point/1)
-    |> Enum.group_by(& &1.name)
-    |> Enum.map(&format_series/1)
-  end
-
-  defp extract_metric_point(result) do
-    %{
-      name: metric_result_name(result),
-      time: metric_result_time(result),
-      value: first_key(result, [:value]),
-      metadata: Map.get(result, "metadata") || Map.get(result, :metadata) || %{}
-    }
-  end
-
-  defp metric_result_name(result) when is_map(result), do: first_key(result, [:metric_name, :series])
-
-  defp metric_result_name(_), do: nil
-
-  defp metric_result_time(result) when is_map(result), do: first_key(result, [:time, :timestamp])
-
-  defp metric_result_time(_), do: nil
-
-  defp first_key(map, keys) when is_map(map) and is_list(keys) do
-    Enum.find_value(keys, fn key ->
-      Map.get(map, to_string(key)) || Map.get(map, key)
-    end)
-  end
-
-  defp format_series({name, points}) do
-    data =
-      points
-      |> Enum.map(fn p -> %{time: p.time, value: p.value} end)
-      |> Enum.sort_by(& &1.time)
-
-    series = %{name: format_metric_series_name(name), data: data}
-    metadata = merge_point_metadata(points)
-
-    if metadata == %{} do
-      series
-    else
-      Map.put(series, :metadata, metadata)
-    end
-  end
-
-  defp merge_point_metadata(points) do
-    Enum.reduce(points, %{}, fn
-      %{metadata: metadata}, acc when is_map(metadata) -> Map.merge(metadata, acc)
-      _point, acc -> acc
-    end)
-  end
 
   # Format metric name for display in chart legend
   defp format_metric_series_name(name) when is_binary(name) do
@@ -2082,18 +2081,18 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp format_metric_series_name(name), do: to_string(name)
 
-  defp metric_query_names(settings) do
-    selected_metrics = settings_list_value(settings, :metrics_selected)
+  defp chart_groups(settings, source) do
+    settings
+    |> settings_list_value(:metric_groups)
+    |> Enum.filter(&(InterfaceMetrics.group_source(&1) == source))
+  end
 
-    grouped_metrics =
-      settings
-      |> settings_list_value(:metric_groups)
-      |> Enum.flat_map(fn
-        %{} = group -> Map.get(group, "metrics") || Map.get(group, :metrics) || []
-        _ -> []
-      end)
+  # A hidden Sysmon counter stays hidden in its groups; SNMP groups chart every member.
+  defp metric_query_names(settings, :sysmon), do: MetricsQuery.selection(settings, :sysmon)
 
-    selected_metrics ++ grouped_metrics
+  defp metric_query_names(settings, :snmp) do
+    grouped_metrics = settings |> chart_groups(:snmp) |> Enum.flat_map(&(&1["metrics"] || []))
+    MetricsQuery.selection(settings, :snmp) ++ MetricsQuery.selected_metrics(grouped_metrics, :snmp)
   end
 
   defp escape_value(value) when is_binary(value) do
@@ -2190,25 +2189,38 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp admin_status_text(_), do: "Unknown"
 
   # Interface settings helpers
-  defp load_interface_settings(scope, device_uid, interface_uid) do
-    case InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope) do
-      {:ok, settings} -> settings
-      {:error, _} -> nil
-    end
-  end
-
   defp upsert_interface_setting(_scope, nil, _interface_uid, _attrs), do: {:error, :no_device}
   defp upsert_interface_setting(_scope, _device_uid, nil, _attrs), do: {:error, :no_interface}
 
   defp upsert_interface_setting(scope, device_uid, interface_uid, attrs, opts \\ []) do
-    ash_opts =
-      if Keyword.get(opts, :skip_snmp_config_invalidation, false) do
-        [scope: scope, context: %{skip_snmp_config_invalidation: true}]
-      else
-        [scope: scope]
-      end
+    InterfaceSettings.upsert(device_uid, interface_uid, attrs, scope: scope, context: Map.new(opts))
+  end
 
-    InterfaceSettings.upsert(device_uid, interface_uid, attrs, ash_opts)
+  defp reload_settings(socket) do
+    %{current_scope: scope, device_uid: device_uid, interface_uid: interface_uid} = socket.assigns
+
+    with {:ok, settings} <-
+           InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope, not_found_error?: false),
+         do: {:ok, assign(socket, :settings, settings)}
+  end
+
+  defp upsert_chart_settings(%{assigns: assigns}, attrs) do
+    upsert_interface_setting(
+      assigns.current_scope,
+      assigns.device_uid,
+      assigns.interface_uid,
+      attrs,
+      metric_source: assigns.metric_source
+    )
+  end
+
+  defp metrics_save_error(reason, summary) do
+    errors = if is_struct(reason, Ash.Error.Invalid), do: reason.errors, else: []
+
+    Enum.find_value(errors, "#{summary} Reload the page and try again.", fn
+      %InvalidAttribute{field: :metrics_selected, message: message} -> "#{summary} #{message}"
+      _error -> nil
+    end)
   end
 
   defp save_egress_settings(socket, scope, params) do
@@ -2282,7 +2294,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp parse_optional_pos_int(_val, label), do: {:error, "#{label} must be a positive integer"}
 
   defp egress_speed_placeholder(interface) do
-    case interface_speed_bps(interface) do
+    case InterfaceMetrics.link_speed_bps(interface) do
       bps when is_integer(bps) and bps >= 1_000_000 ->
         "Auto (#{div(bps, 1_000_000)} Mbps)"
 
@@ -2338,72 +2350,114 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       end
 
     thresholds = settings_map_value(settings, :metric_thresholds)
-    Map.get(thresholds, metric_name) || Map.get(thresholds, to_string(metric_name)) || %{}
+    normalize_map(Map.get(thresholds, metric_name) || Map.get(thresholds, to_string(metric_name)))
   end
 
-  defp metric_event_enabled?(config) do
-    config_enabled?(config)
+  defp metric_event_enabled?(settings, metric, interface) do
+    config = metric_threshold_config(settings, metric)
+
+    InterfaceMetrics.evaluated_threshold?(
+      settings_list_value(settings, :metrics_selected),
+      metric_raw_name(metric),
+      config
+    ) and (config_value(config, :threshold_type) != "percentage" or has_interface_speed?(interface))
   end
 
-  defp metric_alert_enabled?(config) do
-    alert = config_value(config, :alert)
-    config_enabled?(config) and config_bool(alert, :enabled, false)
+  defp metric_alert_enabled?(settings, metric, interface) do
+    alert = settings |> metric_threshold_config(metric) |> config_value(:alert)
+
+    metric_event_enabled?(settings, metric, interface) and
+      InterfaceMetrics.enabled_flag?(config_value(alert, :enabled), false)
   end
 
   defp metric_form_values(metric_name, config, interface) do
     alert = config_value(config, :alert, %{})
     event = config_value(config, :event, %{})
 
-    # Default to percentage for traffic metrics when interface has speed data
-    # and threshold_type hasn't been explicitly set
-    default_threshold_type =
-      case config_value(config, :threshold_type) do
-        nil ->
-          if traffic_metric?(metric_name) and has_interface_speed?(interface) do
-            "percentage"
-          else
-            "absolute"
-          end
-
-        existing ->
-          existing
-      end
-
     %{
       "name" => metric_name,
-      "enabled" => config_bool(config, :enabled, true),
-      "threshold_type" => default_threshold_type,
+      "threshold_type" => current_threshold_type(metric_name, config, interface),
       "comparison" => config_value(config, :comparison, ""),
-      "value" => config_value(config, :value, ""),
-      "duration_seconds" => config_value(config, :duration_seconds, 0),
-      "event_severity" => config_value(event, :severity, "warning"),
+      "value" => InterfaceMetrics.threshold_number(config_value(config, :value)) || "",
+      "duration_seconds" => InterfaceMetrics.duration_seconds(config_value(config, :duration_seconds)),
+      "event_severity" => InterfaceMetrics.event_severity(config),
       "event_message" => config_value(event, :message, ""),
-      "alert_enabled" => config_bool(alert, :enabled, false),
-      "alert_threshold" => config_value(alert, :threshold, 1),
-      "alert_window_seconds" => config_value(alert, :window_seconds, 300),
-      "alert_cooldown_seconds" => config_value(alert, :cooldown_seconds, 300),
-      "alert_renotify_seconds" => config_value(alert, :renotify_seconds, 21_600),
+      "alert_threshold" => parse_int(config_value(alert, :threshold)) || 1,
+      "alert_window_seconds" => parse_int(config_value(alert, :window_seconds)) || 300,
+      "alert_cooldown_seconds" => parse_int(config_value(alert, :cooldown_seconds)) || 300,
+      "alert_renotify_seconds" => parse_int(config_value(alert, :renotify_seconds)) || 21_600,
       "alert_severity" => config_value(alert, :severity, "warning"),
       "alert_title" => config_value(alert, :title, ""),
       "alert_description" => config_value(alert, :description, "")
     }
+    |> Map.new(fn {key, value} -> {key, if(is_binary(value) or is_number(value), do: value, else: "")} end)
+    |> Map.merge(%{
+      "enabled" => InterfaceMetrics.enabled_flag?(config_value(config, :enabled), true),
+      "alert_enabled" => InterfaceMetrics.enabled_flag?(config_value(alert, :enabled), false)
+    })
   end
 
-  # Check if metric is a traffic/bytes metric that makes sense for percentage thresholds
-  defp traffic_metric?(name) when is_binary(name) do
-    SnmpMetricNames.base_name(name) in ["ifInOctets", "ifOutOctets", "ifHCInOctets", "ifHCOutOctets"]
+  # Default to percentage for new traffic thresholds when interface has speed data
+  defp current_threshold_type(metric_name, config, interface) do
+    default =
+      if config == %{} and percentage_available?(metric_name, interface),
+        do: "percentage",
+        else: "absolute"
+
+    if config_value(config, :threshold_type, default) == "percentage", do: "percentage", else: "absolute"
   end
 
-  defp traffic_metric?(_), do: false
+  defp keep_threshold_type(params, metric_name, socket) do
+    %{settings: settings, interface: interface} = socket.assigns
 
-  defp has_interface_speed?(nil), do: false
+    type =
+      case params["threshold_type"] do
+        "absolute" ->
+          "absolute"
 
-  defp has_interface_speed?(interface) when is_map(interface) do
-    speed = interface_speed_bps(interface)
-    is_number(speed) and speed > 0
+        submitted ->
+          if submitted == "percentage" and percentage_available?(metric_name, interface),
+            do: submitted,
+            else: current_threshold_type(metric_name, metric_threshold_config(settings, metric_name), interface)
+      end
+
+    Map.put(params, "threshold_type", type)
   end
 
-  defp has_interface_speed?(_), do: false
+  defp percentage_available?(metric_name, interface),
+    do: InterfaceMetrics.octet_counter?(metric_name) and has_interface_speed?(interface)
+
+  defp invalid_percentage?(metric_name, threshold_type),
+    do: threshold_type == "percentage" and not InterfaceMetrics.octet_counter?(metric_name)
+
+  defp has_interface_speed?(interface), do: is_number(InterfaceMetrics.link_speed_bps(interface))
+
+  defp edited_metric_config(params, metric_name, stored, interface) do
+    [shown, edited] =
+      for values <- [metric_form_values(metric_name, stored, interface), params] do
+        values
+        |> Map.new(fn {key, value} -> {key, value |> to_string() |> String.replace(["\r", "\n"], "")} end)
+        |> build_metric_config()
+      end
+
+    cond do
+      edited == shown -> stored
+      stored == %{} -> edited
+      edited["severity"] == shown["severity"] -> apply_edits(stored, shown, edited)
+      true -> stored |> apply_edits(shown, edited) |> Map.update!("event", &Map.delete(&1, "severity_id"))
+    end
+  end
+
+  defp apply_edits(stored, shown, edited) do
+    for key <- Map.keys(Map.merge(shown, edited)), shown[key] != edited[key], reduce: stored do
+      config ->
+        case edited[key] do
+          nil -> Map.delete(config, key)
+          %{} = nested -> Map.put(config, key, config |> settings_map_value(key) |> apply_edits(shown[key], nested))
+          value -> Map.put(config, key, value)
+        end
+    end
+  end
 
   defp build_metric_config(params) do
     event = %{}
@@ -2423,48 +2477,30 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
     %{
       "enabled" => param_bool(params["enabled"], true),
-      "threshold_type" => blank_to_nil(params["threshold_type"]) || "absolute",
+      "threshold_type" => params["threshold_type"],
       "comparison" => blank_to_nil(params["comparison"]),
-      "value" => parse_number(params["value"]),
-      "duration_seconds" => parse_int(params["duration_seconds"]) || 0,
+      "value" => InterfaceMetrics.threshold_number(params["value"]),
+      "duration_seconds" => InterfaceMetrics.duration_seconds(params["duration_seconds"]),
       "severity" => blank_to_nil(params["event_severity"]),
       "event" => compact_map(event),
       "alert" => compact_map(alert)
     }
   end
 
-  defp config_enabled?(config) do
-    enabled = config_bool(config, :enabled, true)
-    comparison = config_value(config, :comparison)
-    value = config_value(config, :value)
-
-    enabled and comparison not in ["", nil] and not is_nil(value)
-  end
-
   defp config_value(config, key, default \\ nil)
 
   defp config_value(config, key, default) when is_map(config) do
-    Map.get(config, key) || Map.get(config, Atom.to_string(key)) || default
+    Enum.find([Map.get(config, key), Map.get(config, Atom.to_string(key))], default, &(not is_nil(&1)))
   end
 
   defp config_value(_, _key, default), do: default
-
-  defp config_bool(config, key, default) when is_map(config) do
-    case config_value(config, key) do
-      nil -> default
-      value when is_boolean(value) -> value
-      value when is_binary(value) -> String.downcase(value) in ["true", "1", "yes", "on"]
-      _ -> true
-    end
-  end
-
-  defp config_bool(_config, _key, default), do: default
 
   defp param_bool(nil, default), do: default
   defp param_bool("true", _default), do: true
   defp param_bool("on", _default), do: true
   defp param_bool(true, _default), do: true
   defp param_bool(false, _default), do: false
+  defp param_bool("false", _default), do: false
   defp param_bool(_value, default), do: default
 
   defp parse_int(nil), do: nil
@@ -2472,26 +2508,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp parse_int(value) when is_binary(value) do
     case Integer.parse(value) do
-      {int, _} -> int
-      :error -> nil
+      {int, ""} -> int
+      _ -> nil
     end
   end
 
   defp parse_int(value) when is_integer(value), do: value
   defp parse_int(_), do: nil
-
-  defp parse_number(nil), do: nil
-  defp parse_number(""), do: nil
-
-  defp parse_number(value) when is_binary(value) do
-    case Float.parse(value) do
-      {float, _} -> float
-      :error -> nil
-    end
-  end
-
-  defp parse_number(value) when is_number(value), do: value
-  defp parse_number(_), do: nil
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
@@ -2516,42 +2539,28 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   # Threshold type UI helpers
-  defp interface_speed_bps(nil), do: nil
-
-  defp interface_speed_bps(interface) when is_map(interface) do
-    speed_bps = Map.get(interface, "speed_bps") || Map.get(interface, :speed_bps)
-    if_speed = Map.get(interface, "if_speed") || Map.get(interface, :if_speed)
-    speed_bps || if_speed
-  end
-
   defp threshold_value_label("percentage"), do: "Threshold (%)"
   defp threshold_value_label(_), do: "Threshold Value"
 
-  defp threshold_placeholder("percentage"), do: "e.g., 80"
-  defp threshold_placeholder(_), do: "e.g., 10000000"
+  defp threshold_placeholder("%"), do: "e.g., 80"
+  defp threshold_placeholder("B/s"), do: "e.g., 10000000"
+  defp threshold_placeholder(_), do: "e.g., 100"
 
-  defp threshold_unit("percentage"), do: "%"
-  defp threshold_unit(_), do: "B/s"
+  defp threshold_unit("percentage", _metric_name), do: "%"
+
+  defp threshold_unit(_threshold_type, metric_name) do
+    case Metrics.unit_for_series(metric_name, %{}, :rate) do
+      :bytes_per_sec -> "B/s"
+      :count_per_sec -> "packets/s"
+      :errors_per_sec -> "errors/s"
+      _ -> "/s"
+    end
+  end
 
   # Available metrics helpers
   defp metric_display_name(metric) when is_map(metric) do
     name = Map.get(metric, "name") || Map.get(metric, :name) || "Unknown"
-    # Convert OID names to human-readable format
-    case SnmpMetricNames.base_name(name) do
-      "ifInOctets" -> "Inbound Traffic"
-      "ifOutOctets" -> "Outbound Traffic"
-      "ifHCInOctets" -> "Inbound Traffic"
-      "ifHCOutOctets" -> "Outbound Traffic"
-      "ifInErrors" -> "Inbound Errors"
-      "ifOutErrors" -> "Outbound Errors"
-      "ifInDiscards" -> "Inbound Discards"
-      "ifOutDiscards" -> "Outbound Discards"
-      "ifInUcastPkts" -> "Inbound Packets"
-      "ifOutUcastPkts" -> "Outbound Packets"
-      "ifHCInUcastPkts" -> "Inbound Packets"
-      "ifHCOutUcastPkts" -> "Outbound Packets"
-      other -> other
-    end
+    name |> SnmpMetricNames.base_name() |> Metrics.humanize_series_name()
   end
 
   defp metric_display_name(_), do: "Unknown"

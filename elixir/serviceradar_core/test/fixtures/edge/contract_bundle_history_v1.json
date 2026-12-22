@@ -11,6 +11,14 @@
         {
           "contract_bundle_sha256": "c2d3e235808725e7036b1a8fb1300a112dfd055c44802a41f49cce26ac81246f",
           "projection_revision": 2
+        },
+        {
+          "contract_bundle_sha256": "da3699a3cc988c3b32a9159f387f1d61a258ac1faad4216abbaf9c920f4d055d",
+          "projection_revision": 3
+        },
+        {
+          "contract_bundle_sha256": "133503fa20f4a971aa706033cbe276abff6cbd1a82910da720aea2cd646b5d97",
+          "projection_revision": 4
         }
       ]
     },
@@ -133,6 +141,10 @@
         {
           "contract_bundle_sha256": "41f521b40a40bb57b4a676df51f84fecf85fd6945071d656829c92f88dbb9b99",
           "projection_revision": 2
+        },
+        {
+          "contract_bundle_sha256": "2dce5470a786a8d02c50417a7dd045d09e3fe9b3b8562a41def17950cdb68362",
+          "projection_revision": 3
         }
       ]
     },
@@ -223,5 +235,5 @@
       ]
     }
   ],
-  "registry_snapshot_sha256": "087cb75ebdc44845a802a9de1ef9c11c85b1956d568979b7b21ab91959106d82"
+  "registry_snapshot_sha256": "0313fa47124d3f064cf16ab0cc3a2b4c54c225a5b225cc1e6bf28525625e43bc"
 }

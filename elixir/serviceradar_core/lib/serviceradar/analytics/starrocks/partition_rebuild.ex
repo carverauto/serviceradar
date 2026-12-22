@@ -341,8 +341,7 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
   # swapped it lands on the new table. The days it touches are caught up before
   # anything is asked of the warehouse, with what the refresh already knew.
   defp swap(state, %{spec: spec} = plan, columns, recent) do
-    with :ok <-
-           exec(state, "DROP MATERIALIZED VIEW IF EXISTS #{qualified(state, spec.table)}_hourly"),
+    with :ok <- drop_views(state, rollup_names(spec.table)),
          :ok <- exec(state, "ALTER TABLE #{qualified(state, spec.table)} SWAP WITH #{spec.copy}"),
          :ok <- catch_up_hours(state, spec, columns, recent) do
       cut_over(state, %{plan | step: :finish})
@@ -355,14 +354,13 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
   # give it. A table without a shipped rollup (logs, MTR) has nothing to
   # restore, and is skipped rather than sent an empty statement.
   defp restore_rollups(state, retention) do
-    retention
-    |> Enum.flat_map(fn {table, _days} ->
-      case rollup_statements(state, table) do
-        nil -> []
-        statements -> [{table, statements}]
-      end
-    end)
-    |> restore_missing_rollups(state)
+    rollups =
+      for {table, _days} <- retention,
+          view <- rollup_names(table),
+          statements = view_statements(state, view),
+          do: {table, view, statements}
+
+    restore_missing_rollups(rollups, state)
   end
 
   defp restore_missing_rollups([], _state), do: []
@@ -370,10 +368,10 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
   defp restore_missing_rollups(rollups, state) do
     with {:ok, layout} <- layout(state),
          {:ok, views} <- refresh_types(state) do
-      for {table, statements} <- rollups,
+      for {table, view, statements} <- rollups,
           Map.get(layout, table) == :current,
           not Map.has_key?(layout, table <> @suffix),
-          pending = pending_rollup(statements, Map.get(views, table <> "_hourly", :missing)),
+          pending = pending_rollup(statements, Map.get(views, view, :missing)),
           pending != [],
           {:error, reason} <- [exec_all(state, pending)] do
         Logger.error("StarRocks rollup of #{table} could not be restored: #{inspect(reason)}")
@@ -483,10 +481,11 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
     end
   end
 
-  # The newest CREATE of the rollup and every ALTER of it shipped after that
-  # one: a view created REFRESH DEFERRED MANUAL (0040) only gets its refresh
-  # schedule from the ALTER that follows, and without it would never refresh.
-  defp rollup_statements(state, table), do: view_statements(state, "#{table}_hourly")
+  defp rollup_names("timeseries_metrics"),
+    do:
+      ~w(timeseries_metrics_hourly timeseries_metrics_disk_hourly timeseries_metrics_interface_hourly)
+
+  defp rollup_names(table), do: ["#{table}_hourly"]
 
   defp exec_all(state, statements) do
     Enum.reduce_while(statements, :ok, fn sql, :ok ->

@@ -2,8 +2,13 @@ defmodule ServiceRadarWebNG.Dashboards.ReportScannerWorker do
   @moduledoc """
   Periodic scanner for due authored dashboard email reports.
 
-  This is intentionally one Oban cron job for all dashboard schedules. Each due
-  schedule produces an idempotent delivery row and one delivery worker job.
+  This is intentionally one job for all dashboard schedules. Each due schedule
+  produces an idempotent delivery row and one delivery worker job. It runs by
+  `SERVICERADAR_DASHBOARD_REPORT_SCANNER_CRON`, see `ServiceRadar.Jobs.CronChain`.
+
+  A due time that passed while no scan ran is delivered once, however many later
+  ones passed with it. After more than six hours it is not delivered any more: the
+  schedule continues with its next regular time.
   """
 
   use Oban.Worker,
@@ -11,9 +16,11 @@ defmodule ServiceRadarWebNG.Dashboards.ReportScannerWorker do
     max_attempts: 3,
     unique: [period: 55, states: :incomplete]
 
+  alias Oban.Cron.Expression
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Dashboards.DashboardReportDelivery
   alias ServiceRadar.Dashboards.DashboardReportSchedule
+  alias ServiceRadar.Jobs.CronChain
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadarWebNG.Dashboards.Authored
@@ -22,9 +29,25 @@ defmodule ServiceRadarWebNG.Dashboards.ReportScannerWorker do
   require Logger
 
   @default_limit 100
+  @default_cron "* * * * *"
+  # A report is still worth sending this long after its due time.
+  @late_seconds 6 * 3_600
+
+  @doc "The cron expression this job runs by, or `nil` while it is disabled."
+  @spec schedule() :: String.t() | nil
+  def schedule, do: if(config(:enabled?, false), do: config(:scanner_cron, @default_cron))
+
+  @doc "Inserts the next scheduled run unless one is pending. Does nothing while disabled."
+  @spec ensure_scheduled() ::
+          {:ok, Oban.Job.t() | :already_scheduled | :disabled} | {:error, term()}
+  def ensure_scheduled, do: CronChain.ensure_scheduled(__MODULE__, schedule())
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: args}) do
+  def perform(%Oban.Job{args: args} = job) do
+    CronChain.run(job, schedule(), fn -> run(args) end)
+  end
+
+  defp run(args) do
     if enabled?(args) do
       scan_due_schedules(limit_arg(args))
     else
@@ -33,8 +56,9 @@ defmodule ServiceRadarWebNG.Dashboards.ReportScannerWorker do
     end
   end
 
-  @spec enqueue_now(keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def enqueue_now(opts \\ []) do
+  @doc "Enqueue a manual scan, also while scheduled reports are disabled."
+  @spec enqueue_manual(keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue_manual(opts \\ []) do
     args = maybe_put(%{"enabled" => true, "manual" => true}, "limit", Keyword.get(opts, :limit))
 
     args
@@ -44,18 +68,22 @@ defmodule ServiceRadarWebNG.Dashboards.ReportScannerWorker do
 
   defp scan_due_schedules(limit) do
     actor = system_actor()
+    now = DateTime.utc_now()
 
     case due_schedules(actor, limit) do
       {:ok, schedules} ->
         summary =
-          Enum.reduce(schedules, %{queued: 0, failed: 0}, fn schedule, acc ->
-            case enqueue_delivery(actor, schedule) do
-              {:ok, _delivery} -> %{acc | queued: acc.queued + 1}
+          Enum.reduce(schedules, %{queued: 0, skipped: 0, failed: 0}, fn schedule, acc ->
+            case handle_due(actor, schedule, now) do
+              {:ok, outcome} -> Map.update!(acc, outcome, &(&1 + 1))
               {:error, reason} -> record_scan_failure(actor, schedule, reason, acc)
             end
           end)
 
-        Logger.info("Dashboard report scanner completed: queued=#{summary.queued} failed=#{summary.failed}")
+        Logger.info(
+          "Dashboard report scanner completed: queued=#{summary.queued} " <>
+            "skipped=#{summary.skipped} failed=#{summary.failed}"
+        )
 
         :ok
 
@@ -73,22 +101,52 @@ defmodule ServiceRadarWebNG.Dashboards.ReportScannerWorker do
     |> Ash.read(actor: actor)
   end
 
-  defp enqueue_delivery(actor, schedule) do
-    due_at = schedule.next_due_at || DateTime.utc_now()
-    next_due_at = next_due_at(schedule, due_at)
+  defp handle_due(actor, schedule, now) do
+    due_at = schedule.next_due_at
+    # Counted from now and not from the old due time: otherwise every due time that
+    # passed while no scan ran would send its own report.
+    next_due_at = next_due_at(schedule, Enum.max([due_at, now], DateTime))
 
+    if DateTime.before?(due_at, oldest_due_at(now)) do
+      skip_missed(actor, schedule, due_at, next_due_at)
+    else
+      enqueue_delivery(actor, schedule, due_at, next_due_at)
+    end
+  end
+
+  # What the previous scan could not see yet is not late, however seldom scans run.
+  defp oldest_due_at(now) do
+    previous_scan = (schedule() || @default_cron) |> Expression.parse!() |> Expression.last_at(now)
+    DateTime.shift(previous_scan, second: -@late_seconds)
+  end
+
+  defp skip_missed(actor, schedule, due_at, next_due_at) do
+    with {:ok, _schedule} <-
+           schedule
+           |> Ash.Changeset.for_update(:skip_missed, %{due_at: due_at, next_due_at: next_due_at}, actor: actor)
+           |> Ash.update(actor: actor) do
+      Logger.warning(
+        "Dashboard report schedule #{schedule.id} was due at #{due_at}, too long ago to deliver; " <>
+          "its next report is due at #{next_due_at}"
+      )
+
+      {:ok, :skipped}
+    end
+  end
+
+  defp enqueue_delivery(actor, schedule, due_at, next_due_at) do
     case Repo.transaction(fn ->
            with {:ok, delivery, delivery_notifications} <- create_delivery(actor, schedule, due_at),
                 {:ok, _schedule, schedule_notifications} <- record_due_enqueue(actor, schedule, due_at, next_due_at),
                 {:ok, _job} <- ensure_delivery_job(delivery) do
-             {delivery, delivery_notifications ++ schedule_notifications}
+             delivery_notifications ++ schedule_notifications
            else
              {:error, reason} -> Repo.rollback(reason)
            end
          end) do
-      {:ok, {delivery, notifications}} ->
+      {:ok, notifications} ->
         Ash.Notifier.notify(notifications)
-        {:ok, delivery}
+        {:ok, :queued}
 
       {:error, reason} ->
         {:error, reason}
@@ -145,12 +203,8 @@ defmodule ServiceRadarWebNG.Dashboards.ReportScannerWorker do
     %{acc | failed: acc.failed + 1}
   end
 
-  defp next_due_at(schedule, due_at) do
-    Authored.next_due_at(
-      schedule.cron,
-      schedule.timezone || "UTC",
-      DateTime.shift(due_at, second: 1)
-    )
+  defp next_due_at(schedule, after_time) do
+    Authored.next_due_at(schedule.cron, schedule.timezone || "UTC", after_time)
   end
 
   defp system_actor, do: SystemActor.system(:dashboard_report_scanner)

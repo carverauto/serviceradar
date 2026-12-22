@@ -220,6 +220,13 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.Worker do
     end
   end
 
+  @doc "A weekly slot must have been observed in the last week, allowing one day for late materialization."
+  def current_weekly_bucket?(%{bucket_started_at: %DateTime{} = at}, evaluated_at) do
+    DateTime.diff(evaluated_at, at) in 0..691_200
+  end
+
+  def current_weekly_bucket?(_, _), do: false
+
   defp profile_rows(%Source{} = source, raw_rows, config, opts) when is_list(raw_rows) do
     hydrated_rows =
       raw_rows
@@ -233,7 +240,9 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.Worker do
 
     cond do
       hydrated_rows != [] ->
-        hydrate_state(source, hydrated_rows, opts)
+        evaluated_at = Keyword.fetch!(opts, :evaluated_at)
+        current = Enum.filter(hydrated_rows, &current_weekly_bucket?(&1, evaluated_at))
+        hydrate_state(source, current, opts)
 
       raw_rows == [] ->
         {:ok, []}
@@ -640,7 +649,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.Worker do
             %{bucket_count: count, center: center * 1.0, mad: mad * 1.0}
 
           null_fields?(raw, [source.center_field, source.mad_field]) ->
-            %{bucket_count: count, center: 0.0, mad: 0.0}
+            %{bucket_count: 0, center: 0.0, mad: 0.0}
 
           true ->
             nil
@@ -663,7 +672,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.Worker do
             %{bucket_count: count, center: center * 1.0, p05: p05 * 1.0, p95: p95 * 1.0}
 
           null_fields?(raw, [source.center_field, source.p05_field, source.p95_field]) ->
-            %{bucket_count: count, center: 0.0, p05: 0.0, p95: 0.0}
+            %{bucket_count: 0, center: 0.0, p05: 0.0, p95: 0.0}
 
           true ->
             nil

@@ -5,8 +5,11 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
   """
   use ServiceRadarWebNGWeb, :live_view
 
+  import ServiceRadarWebNGWeb.Components.OAuthClientComponents
   import ServiceRadarWebNGWeb.UIComponents
 
+  alias ServiceRadar.Identity.OAuthClient
+  alias ServiceRadar.Identity.OAuthClient.Credentials, as: OAuthCredentials
   alias ServiceRadar.Inventory.WebProperty
   alias ServiceRadar.Inventory.WebPropertyBinding
   alias ServiceRadar.Inventory.WebPropertyPubSub
@@ -36,19 +39,25 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
      |> assign(:error, nil)
      |> assign(:form_error, nil)
      |> assign(:binding_error, nil)
+     |> assign(:rum_client_error, nil)
      |> assign(:editing?, false)
      |> assign(:edit_form, nil)
      |> assign(:binding_form, default_binding_form())
+     |> assign(:rum_client_form, default_rum_client_form())
+     |> assign(:revealed_rum_client, nil)
      |> assign(:bindings_count, 0)
      |> assign(:service_checks_count, 0)
+     |> assign(:rum_session_clients_count, 0)
      |> assign(:synthetic_assignments, [])
      |> assign(:rum_beacon_url, rum_beacon_url())
      |> assign(:rum_script_url, ServiceRadarWebNGWeb.Endpoint.static_url() <> "/assets/rum/boomerang-sr.min.js")
      |> assign(:srql, %{enabled: false, page_path: "/websites"})
      |> stream_configure(:bindings, dom_id: &"binding-#{&1.id}")
      |> stream_configure(:service_checks, dom_id: &"service-check-#{&1.id}")
+     |> stream_configure(:rum_session_clients, dom_id: &"rum-session-client-#{&1.id}")
      |> stream(:bindings, [])
-     |> stream(:service_checks, [])}
+     |> stream(:service_checks, [])
+     |> stream(:rum_session_clients, [])}
   end
 
   @impl true
@@ -180,6 +189,106 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     {:noreply, push_event(socket, "clipboard", %{text: text})}
   end
 
+  def handle_event("create_rum_session_client", %{"rum_client" => params}, socket) do
+    scope = socket.assigns[:current_scope]
+    name = params |> Map.get("name", "") |> String.trim()
+    description = trim_or_nil(Map.get(params, "description"))
+
+    with true <- RBAC.can?(scope, "settings.networks.manage"),
+         %WebProperty{} = wp <- socket.assigns.web_property,
+         %{user: %{id: user_id}} when is_binary(user_id) <- scope do
+      if name == "" do
+        {:noreply,
+         socket
+         |> assign(:rum_client_error, "Client name is required.")
+         |> assign(:rum_client_form, to_form(params, as: :rum_client))}
+      else
+        case OAuthCredentials.create_web_property_client(wp.id, user_id,
+               name: name,
+               description: description,
+               scope: scope
+             ) do
+          {:ok, client, raw_secret} ->
+            {:noreply,
+             socket
+             |> assign(:rum_client_error, nil)
+             |> assign(:rum_client_form, default_rum_client_form())
+             |> assign(:revealed_rum_client, %{client: client, secret: raw_secret, action: :created})
+             |> reload_rum_session_clients(wp.id, scope)
+             |> put_flash(
+               :info,
+               "RUM session-summary credential created. Copy the client secret now — it will not be shown again."
+             )}
+
+          {:error, error} ->
+            {:noreply,
+             socket
+             |> assign(:rum_client_error, format_ash_error(error))
+             |> assign(:rum_client_form, to_form(params, as: :rum_client))}
+        end
+      end
+    else
+      _ ->
+        {:noreply, put_flash(socket, :error, "You do not have permission to manage RUM credentials.")}
+    end
+  end
+
+  def handle_event("rotate_rum_session_client", %{"id" => client_id}, socket) do
+    scope = socket.assigns[:current_scope]
+
+    with true <- RBAC.can?(scope, "settings.networks.manage"),
+         %WebProperty{} = wp <- socket.assigns.web_property,
+         {:ok, %OAuthClient{} = client} <- find_bound_rum_client(wp.id, client_id, scope) do
+      case OAuthCredentials.rotate_web_property_client(client, scope: scope) do
+        {:ok, updated, raw_secret} ->
+          {:noreply,
+           socket
+           |> assign(:revealed_rum_client, %{client: updated, secret: raw_secret, action: :rotated})
+           |> reload_rum_session_clients(wp.id, scope)
+           |> put_flash(:info, "Client secret rotated. Previous secret and tokens are now invalidated.")}
+
+        {:error, error} ->
+          {:noreply, put_flash(socket, :error, "Failed to rotate client secret: #{format_ash_error(error)}")}
+      end
+    else
+      _ ->
+        {:noreply, put_flash(socket, :error, "Unable to rotate RUM session-summary credential.")}
+    end
+  end
+
+  def handle_event("revoke_rum_session_client", %{"id" => client_id}, socket) do
+    scope = socket.assigns[:current_scope]
+
+    with true <- RBAC.can?(scope, "settings.networks.manage"),
+         %WebProperty{} = wp <- socket.assigns.web_property,
+         {:ok, %OAuthClient{} = client} <- find_bound_rum_client(wp.id, client_id, scope) do
+      case OAuthCredentials.revoke_web_property_client(client, scope: scope) do
+        {:ok, _revoked} ->
+          revealed =
+            case socket.assigns.revealed_rum_client do
+              %{client: %{id: id}} when id == client.id -> nil
+              other -> other
+            end
+
+          {:noreply,
+           socket
+           |> assign(:revealed_rum_client, revealed)
+           |> reload_rum_session_clients(wp.id, scope)
+           |> put_flash(:info, "RUM session-summary credential revoked.")}
+
+        {:error, error} ->
+          {:noreply, put_flash(socket, :error, "Failed to revoke credential: #{format_ash_error(error)}")}
+      end
+    else
+      _ ->
+        {:noreply, put_flash(socket, :error, "Unable to revoke RUM session-summary credential.")}
+    end
+  end
+
+  def handle_event("dismiss_rum_client_secret", _params, socket) do
+    {:noreply, assign(socket, :revealed_rum_client, nil)}
+  end
+
   def handle_event("create_binding", %{"binding" => params}, socket) do
     scope = socket.assigns[:current_scope]
 
@@ -272,7 +381,8 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
       bindings = load_bindings(wp.id, scope)
       checks = load_service_checks(wp.id, scope)
       synthetic = load_synthetic_assignments(wp.id, scope)
-      apply_property_state(socket, wp, bindings, checks, synthetic)
+      rum_clients = load_rum_session_clients(wp.id, scope)
+      apply_property_state(socket, wp, bindings, checks, synthetic, rum_clients)
     else
       _ ->
         socket
@@ -280,14 +390,16 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
         |> assign(:error, "Web property not found")
         |> assign(:bindings_count, 0)
         |> assign(:service_checks_count, 0)
+        |> assign(:rum_session_clients_count, 0)
         |> assign(:synthetic_assignments, [])
         |> stream(:bindings, [], reset: true)
         |> stream(:service_checks, [], reset: true)
+        |> stream(:rum_session_clients, [], reset: true)
     end
   end
 
   @doc false
-  def apply_property_state(socket, %WebProperty{} = wp, bindings, checks, synthetic) do
+  def apply_property_state(socket, %WebProperty{} = wp, bindings, checks, synthetic, rum_clients \\ []) do
     edit_form =
       if socket.assigns[:editing?] && not is_nil(socket.assigns[:edit_form]) do
         socket.assigns.edit_form
@@ -304,7 +416,34 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     |> stream(:bindings, bindings, reset: true)
     |> assign(:service_checks_count, length(checks))
     |> stream(:service_checks, checks, reset: true)
+    |> assign(:rum_session_clients_count, length(rum_clients))
+    |> stream(:rum_session_clients, rum_clients, reset: true)
     |> assign(:synthetic_assignments, synthetic)
+  end
+
+  defp reload_rum_session_clients(socket, web_property_id, scope) do
+    clients = load_rum_session_clients(web_property_id, scope)
+
+    socket
+    |> assign(:rum_session_clients_count, length(clients))
+    |> stream(:rum_session_clients, clients, reset: true)
+  end
+
+  defp load_rum_session_clients(web_property_id, scope) do
+    case OAuthClient.list_by_web_property(web_property_id, scope: scope) do
+      {:ok, clients} -> clients
+      _ -> []
+    end
+  end
+
+  defp find_bound_rum_client(web_property_id, client_id, scope) do
+    with true <- valid_uuid?(client_id),
+         {:ok, clients} <- OAuthClient.list_by_web_property(web_property_id, scope: scope),
+         %OAuthClient{} = client <- Enum.find(clients, &(to_string(&1.id) == client_id)) do
+      {:ok, client}
+    else
+      _ -> {:error, :not_found}
+    end
   end
 
   defp reload_bindings(socket, web_property_id, scope) do
@@ -374,6 +513,16 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
         "anonymize_client_ip" => to_string(wp.anonymize_client_ip)
       },
       as: :web_property
+    )
+  end
+
+  defp default_rum_client_form do
+    to_form(
+      %{
+        "name" => "",
+        "description" => ""
+      },
+      as: :rum_client
     )
   end
 
@@ -805,6 +954,235 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
             <p :if={!@rum_beacon_url} id="rum-snippet-unconfigured" class="text-xs text-sr-muted">
               No public RUM ingest endpoint is configured. Set SERVICERADAR_OTLP_HTTP_ENDPOINT to the externally reachable OTLP/HTTP URL that routes /rum/v1/beacon to the collector.
             </p>
+          </.ui_panel>
+
+          <%!-- RUM Session Summary OAuth Clients --%>
+          <.ui_panel :if={@can_manage} id="website-rum-session-clients-panel">
+            <:header>
+              <div>
+                <span class="text-sm font-semibold text-sr-ink">
+                  RUM Session Summary Credentials ({@rum_session_clients_count})
+                </span>
+                <p class="text-xs text-sr-muted">
+                  Read-only OAuth2 client credentials (<code>rum.session_summary</code>) bound strictly to this web property for <code>POST /api/v1/rum/session-summary</code>.
+                </p>
+              </div>
+            </:header>
+
+            <div class="space-y-4">
+              <div
+                :if={@revealed_rum_client}
+                id="rum-session-client-secret-banner"
+                class="rounded-sr-control border border-amber-500/40 bg-amber-500/10 p-4 space-y-3"
+              >
+                <div class="flex items-start justify-between gap-3">
+                  <div>
+                    <div class="text-xs font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-200">
+                      {if(@revealed_rum_client.action == :rotated,
+                        do: "Client Secret Rotated — Copy Now",
+                        else: "New Client Created — Copy Secret Now"
+                      )}
+                    </div>
+                    <p class="mt-0.5 text-xs text-sr-muted">
+                      This secret is shown only once. Exchange it at <code>POST /oauth/token</code>
+                      with <code>grant_type=client_credentials</code>
+                      and <code>scope=rum.session_summary</code>.
+                    </p>
+                  </div>
+                  <.ui_button
+                    id="dismiss-rum-client-secret-button"
+                    variant="ghost"
+                    size="xs"
+                    phx-click="dismiss_rum_client_secret"
+                  >
+                    Dismiss
+                  </.ui_button>
+                </div>
+
+                <dl class="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
+                  <div>
+                    <dt class="text-[11px] uppercase tracking-wider text-sr-muted">Client ID</dt>
+                    <dd class="mt-1 flex items-center gap-2">
+                      <code
+                        id="revealed-rum-client-id"
+                        class="rounded-sr-control border border-sr-line bg-sr-surface px-2 py-1 font-mono text-xs text-sr-ink break-all"
+                      >
+                        {@revealed_rum_client.client.id}
+                      </code>
+                      <.ui_button
+                        id="copy-revealed-rum-client-id"
+                        variant="ghost"
+                        size="xs"
+                        phx-click="copy_value"
+                        phx-value-value={to_string(@revealed_rum_client.client.id)}
+                      >
+                        Copy
+                      </.ui_button>
+                    </dd>
+                  </div>
+
+                  <div>
+                    <dt class="text-[11px] uppercase tracking-wider text-sr-muted">Client Secret</dt>
+                    <dd class="mt-1 flex items-center gap-2">
+                      <code
+                        id="revealed-rum-client-secret"
+                        class="rounded-sr-control border border-sr-line bg-sr-surface px-2 py-1 font-mono text-xs text-sr-ink break-all"
+                      >
+                        {@revealed_rum_client.secret}
+                      </code>
+                      <.ui_button
+                        id="copy-revealed-rum-client-secret"
+                        variant="ghost"
+                        size="xs"
+                        phx-click={
+                          JS.dispatch("phx:clipboard", detail: %{text: @revealed_rum_client.secret})
+                        }
+                      >
+                        Copy
+                      </.ui_button>
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div class="sr-ui-table-shell overflow-x-auto">
+                <table
+                  id="rum-session-clients-table"
+                  class={ui_table_class(size: "sm", zebra: true, class: "w-full")}
+                >
+                  <thead>
+                    <tr>
+                      <th class="text-xs font-semibold text-sr-muted bg-sr-subtle/60">Name</th>
+                      <th class="text-xs font-semibold text-sr-muted bg-sr-subtle/60">Client ID</th>
+                      <th class="text-xs font-semibold text-sr-muted bg-sr-subtle/60">Prefix</th>
+                      <th class="text-xs font-semibold text-sr-muted bg-sr-subtle/60">Version</th>
+                      <th class="text-xs font-semibold text-sr-muted bg-sr-subtle/60">Status</th>
+                      <th class="text-xs font-semibold text-sr-muted bg-sr-subtle/60">Last Used</th>
+                      <th class="text-xs font-semibold text-sr-muted bg-sr-subtle/60">Uses</th>
+                      <th class="text-xs font-semibold text-sr-muted bg-sr-subtle/60"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="rum-session-clients-rows" phx-update="stream">
+                    <tr id="rum-session-clients-empty-row" class="hidden only:table-row">
+                      <td colspan="8" class="py-6 text-center text-xs text-sr-muted">
+                        No RUM session-summary credentials bound to this web property yet.
+                      </td>
+                    </tr>
+                    <tr :for={{dom_id, client} <- @streams.rum_session_clients} id={dom_id}>
+                      <td class="text-xs">
+                        <div class="font-medium text-sr-ink">{client.name}</div>
+                        <div :if={client.description} class="text-[11px] text-sr-muted">
+                          {client.description}
+                        </div>
+                      </td>
+                      <td class="whitespace-nowrap font-mono text-xs text-sr-ink">
+                        <div class="flex items-center gap-1.5">
+                          <span>{client.id |> to_string() |> String.slice(0, 8)}...</span>
+                          <.ui_button
+                            id={"copy-rum-client-id-#{client.id}"}
+                            variant="ghost"
+                            size="xs"
+                            phx-click="copy_value"
+                            phx-value-value={to_string(client.id)}
+                          >
+                            Copy
+                          </.ui_button>
+                        </div>
+                      </td>
+                      <td class="whitespace-nowrap font-mono text-xs text-sr-muted">
+                        {client.secret_prefix}...
+                      </td>
+                      <td class="whitespace-nowrap font-mono text-xs text-sr-muted">
+                        v{client.secret_version || 1}
+                      </td>
+                      <td class="whitespace-nowrap text-xs">
+                        <.oauth_client_status_badge client={client} size="xs" />
+                      </td>
+                      <td class="whitespace-nowrap font-mono text-xs text-sr-muted">
+                        <%= if client.last_used_at do %>
+                          <.user_time
+                            id={"rum-client-last-used-#{client.id}"}
+                            value={client.last_used_at}
+                            timezone={@timezone}
+                            style={:compact}
+                          />
+                        <% else %>
+                          —
+                        <% end %>
+                      </td>
+                      <td class="whitespace-nowrap font-mono text-xs text-sr-muted">
+                        {client.use_count}
+                      </td>
+                      <td class="whitespace-nowrap text-right">
+                        <div
+                          :if={is_nil(client.revoked_at)}
+                          class="flex items-center justify-end gap-1.5"
+                        >
+                          <.ui_button
+                            id={"rotate-rum-client-#{client.id}"}
+                            variant="warning"
+                            size="xs"
+                            phx-click="rotate_rum_session_client"
+                            phx-value-id={client.id}
+                            data-confirm="Rotate this client secret? Previous secrets and issued tokens will be invalidated immediately."
+                          >
+                            Rotate Secret
+                          </.ui_button>
+                          <.ui_button
+                            id={"revoke-rum-client-#{client.id}"}
+                            variant="danger"
+                            size="xs"
+                            phx-click="revoke_rum_session_client"
+                            phx-value-id={client.id}
+                            data-confirm="Revoke this RUM session-summary credential? It will stop working immediately."
+                          >
+                            Revoke
+                          </.ui_button>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="border-t border-sr-line pt-4">
+                <div
+                  :if={@rum_client_error}
+                  id="rum-client-form-error"
+                  class="mb-2 rounded-sr-control border border-red-500/40 bg-red-500/10 p-2 text-xs text-red-700 dark:text-red-300"
+                >
+                  {@rum_client_error}
+                </div>
+                <.form
+                  for={@rum_client_form}
+                  id="create-rum-session-client-form"
+                  phx-submit="create_rum_session_client"
+                  class="grid grid-cols-1 gap-3 md:grid-cols-3 items-end"
+                >
+                  <.input
+                    field={@rum_client_form[:name]}
+                    label="Credential Name"
+                    placeholder="Public site assistant"
+                    required
+                  />
+                  <.input
+                    field={@rum_client_form[:description]}
+                    label="Description"
+                    placeholder="Optional purpose"
+                  />
+                  <div class="flex gap-2">
+                    <.ui_button
+                      id="submit-create-rum-session-client"
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                    >
+                      Create Credential
+                    </.ui_button>
+                  </div>
+                </.form>
+              </div>
+            </div>
           </.ui_panel>
 
           <%!-- Infrastructure Bindings --%>

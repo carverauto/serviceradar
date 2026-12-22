@@ -166,24 +166,13 @@ impl DetectorEngine {
             return None;
         };
 
-        // Reset lineage changed (counter restart): store, drop — a rate across a
-        // reset is meaningless.
-        if reset_anchor_changed(&previous.reset_anchor, reset_anchor) {
-            previous.value = raw_value;
-            previous.timestamp = observed_at_unix_nano;
-            replace_reset_anchor(&mut previous.reset_anchor, reset_anchor);
-            self.counter_drop_counts
-                .record(CounterDropReason::ResetLineage);
-            return None;
-        }
-
         // Non-monotonic time: drop WITHOUT advancing, keeping the older valid
         // reading as the baseline (matches central) — UNLESS the stored baseline is
         // implausibly far AHEAD of this reading (more than COUNTER_MAX_GAP_NS). A
         // single point carrying a bad future timestamp would otherwise become the
         // baseline and silently drop every subsequent real reading (each is "older")
         // until wall-clock catches up — and that poisoned future timestamp is immune
-        // to age-based eviction and survives the checkpoint. When the backward jump
+        // to age-based eviction. When the backward jump
         // is that large the STORED timestamp is the suspect, so re-anchor to this
         // reading (symmetric with the over-long forward gap below) and recover on the
         // next real point. A small backward step (clock skew) still drops, as before.
@@ -195,6 +184,17 @@ impl DetectorEngine {
             }
             self.counter_drop_counts
                 .record(CounterDropReason::NonMonotonicTime);
+            return None;
+        }
+
+        // Reset lineage changed (counter restart): store, drop — a rate across a
+        // reset is meaningless.
+        if reset_anchor_changed(&previous.reset_anchor, reset_anchor) {
+            previous.value = raw_value;
+            previous.timestamp = observed_at_unix_nano;
+            replace_reset_anchor(&mut previous.reset_anchor, reset_anchor);
+            self.counter_drop_counts
+                .record(CounterDropReason::ResetLineage);
             return None;
         }
 

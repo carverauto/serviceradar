@@ -97,6 +97,29 @@ defmodule Serviceradar.Edge.V1.EndpointInventoryPackageV1 do
   field :ecosystem, 5, type: :string
   field :purl, 6, type: :string
   field :cpes, 7, repeated: true, type: :string
+  field :paths, 8, repeated: true, type: :string
+  field :origin, 9, type: Serviceradar.Edge.V1.EndpointInventoryPackageOriginV1
+end
+
+defmodule Serviceradar.Edge.V1.EndpointInventoryPackageOriginV1 do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "serviceradar.edge.v1.EndpointInventoryPackageOriginV1",
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :evidence_version, 1, type: :int32, json_name: "evidenceVersion"
+  field :deb_maintainer, 2, type: :string, json_name: "debMaintainer"
+  field :deb_origin, 3, type: :string, json_name: "debOrigin"
+  field :apt_source, 4, type: :string, json_name: "aptSource"
+  field :apt_origin, 5, type: :string, json_name: "aptOrigin"
+  field :apt_label, 6, type: :string, json_name: "aptLabel"
+  field :rpm_vendor, 7, type: :string, json_name: "rpmVendor"
+  field :rpm_packager, 8, type: :string, json_name: "rpmPackager"
+  field :signing_key_id, 9, type: :string, json_name: "signingKeyId"
+  field :signing_key_fingerprint, 10, type: :string, json_name: "signingKeyFingerprint"
+  field :apk_repository_tag, 11, type: :string, json_name: "apkRepositoryTag"
 end
 
 defmodule Serviceradar.Edge.V1.EndpointInventoryPackageChangeV1 do
@@ -115,6 +138,8 @@ defmodule Serviceradar.Edge.V1.EndpointInventoryPackageChangeV1 do
   field :purl, 6, type: :string
   field :cpes, 7, repeated: true, type: :string
   field :previous_version, 8, type: :string, json_name: "previousVersion"
+  field :paths, 9, repeated: true, type: :string
+  field :origin, 10, type: Serviceradar.Edge.V1.EndpointInventoryPackageOriginV1
 end
 
 defmodule Serviceradar.Edge.V1.EndpointInventoryPackageSetDeltaV1 do
@@ -279,6 +304,8 @@ defmodule Serviceradar.Edge.V1.EndpointInventoryCycloneDXComponentV1 do
   field :properties, 7,
     repeated: true,
     type: Serviceradar.Edge.V1.EndpointInventoryCycloneDXPropertyV1
+
+  field :occurrence_locations, 8, repeated: true, type: :string, json_name: "occurrenceLocations"
 end
 
 defmodule Serviceradar.Edge.V1.EndpointInventoryCycloneDXPropertyV1 do

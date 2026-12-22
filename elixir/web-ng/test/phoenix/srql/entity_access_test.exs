@@ -257,26 +257,12 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
     assert EntityAccess.permission_for_entity("flow") ==
              EntityAccess.permission_for_entity("flows")
 
-    assert EntityAccess.permission_for_entity("cves") ==
-             EntityAccess.permission_for_entity("vulnerability_advisories")
-
-    assert EntityAccess.permission_for_entity("advisories") ==
-             EntityAccess.permission_for_entity("vulnerability_advisories")
-
-    assert EntityAccess.permission_for_entity("advisory_cpes") ==
-             EntityAccess.permission_for_entity("advisory_coordinates")
-
     assert EntityAccess.permission_for_entity("cve_matches") ==
-             EntityAccess.permission_for_entity("endpoint_vulnerability_assessments")
-
-    assert EntityAccess.permission_for_entity("endpoint_vulnerability_matches") ==
              EntityAccess.permission_for_entity("endpoint_vulnerability_assessments")
 
     assert EntityAccess.permission_for_entity("package_vulnerabilities") ==
              EntityAccess.permission_for_entity("endpoint_vulnerability_assessments")
 
-    assert {:ok, "devices.view"} = EntityAccess.permission_for_entity("cves")
-    assert {:ok, "devices.view"} = EntityAccess.permission_for_entity("advisory_cpes")
     assert {:ok, "devices.view"} = EntityAccess.permission_for_entity("cve_matches")
 
     assert EntityAccess.permission_for_entity("ioc_matches") ==
@@ -347,6 +333,15 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
 
     assert {:error, :forbidden} =
              ServiceRadarWebNG.SRQL.query("in:not_a_real_entity_zzz", %{scope: devices})
+  end
+
+  test "dashboard discovery refuses a top-level context modifier before reading" do
+    scope = %Scope{user: nil, permissions: MapSet.new()}
+
+    for query <- ["in:dashboards context:resource title:%ZZC%", "in:dashboards title:%ZZC% Context:Resource"] do
+      assert {:error, "context:resource requires a logs, events or alerts row query"} =
+               ServiceRadarWebNG.SRQL.query(query, %{scope: scope})
+    end
   end
 
   test "authorize without optional_scope forbids a missing scope" do
@@ -610,6 +605,52 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
 
       assert {:error, :forbidden} =
                EntityAccess.authorize("in:horizon_paths limit:1 in:horizon_bgp", traces_only)
+    end
+  end
+
+  describe "retired advisory feed SRQL surface" do
+    test "removed advisory, coordinate and match entities are forbidden by RBAC, absent from Catalog, and rejected by the Rust parser" do
+      devices = %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
+      catalog_ids = MapSet.new(Catalog.entities(), & &1.id)
+      structured_entities = Catalog.structured()["entities"]
+
+      for entity <- ~w(
+            vulnerability_advisories
+            vulnerability_advisory
+            advisories
+            cves
+            advisory_coordinates
+            advisory_cpes
+            cpe_coordinates
+            endpoint_vulnerability_matches
+          ) do
+        assert :unknown = EntityAccess.permission_for_entity(entity)
+        assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", devices)
+        refute MapSet.member?(catalog_ids, entity)
+        refute Map.has_key?(structured_entities, entity)
+        assert Catalog.entity(entity).filter_fields == []
+        assert {:error, _reason} = Native.parse_ast("in:#{entity} limit:1")
+      end
+    end
+
+    test "assessment filters on retired advisory and match evidence are not offered and are rejected" do
+      advisory_ref = "bbbbbbbb-1111-4111-8111-111111111111"
+      assessments = Catalog.entity("endpoint_vulnerability_assessments")
+
+      for {field, value} <- [
+            {"advisory_ref", advisory_ref},
+            {"cpe", "%example:widget%"},
+            {"cpes", "%example:widget%"},
+            {"coordinate_type", "cpe"},
+            {"coordinate_value", "%example:widget%"},
+            {"confidence", "high"}
+          ] do
+        refute field in assessments.filter_fields, field
+        refute field in assessments.exact_fields, field
+
+        query = "in:endpoint_vulnerability_assessments #{field}:#{value}"
+        assert {:error, _reason} = Native.translate(query, nil, nil, nil, "legacy"), query
+      end
     end
   end
 end

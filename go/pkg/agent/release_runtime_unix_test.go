@@ -332,3 +332,71 @@ func TestUnreadableDeviceGrantIsNotTreatedAsAbsent(t *testing.T) {
 		t.Fatalf("withdrawal with an unreadable drop-in = %v, want a retryable refusal", err)
 	}
 }
+
+func TestOpenDirFromAnchorNoFollowRejectsIntermediateSymlink(t *testing.T) {
+	anchor := t.TempDir()
+	outside := filepath.Join(anchor, "outside")
+	if err := os.MkdirAll(filepath.Join(outside, "agent"), 0o755); err != nil {
+		t.Fatalf("MkdirAll(outside) error = %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(anchor, "serviceradar")); err != nil {
+		t.Fatalf("Symlink(serviceradar) error = %v", err)
+	}
+
+	fd, err := openDirFromAnchorNoFollow(anchor, filepath.Join("serviceradar", "agent"))
+	if err == nil {
+		_ = syscall.Close(fd)
+		t.Fatal("openDirFromAnchorNoFollow followed intermediate symlink")
+	}
+	if !errors.Is(err, errReleaseRuntimeRootUnsafe) {
+		t.Fatalf("openDirFromAnchorNoFollow error = %v, want errReleaseRuntimeRootUnsafe", err)
+	}
+
+	realAnchor := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(realAnchor, "serviceradar", "agent"), 0o755); err != nil {
+		t.Fatalf("MkdirAll(real) error = %v", err)
+	}
+	fd, err = openDirFromAnchorNoFollow(realAnchor, filepath.Join("serviceradar", "agent"))
+	if err != nil {
+		t.Fatalf("openDirFromAnchorNoFollow(real) error = %v", err)
+	}
+	if err := syscall.Close(fd); err != nil {
+		t.Fatalf("Close(fd) error = %v", err)
+	}
+}
+
+func TestValidateSetuidReleaseRuntimeRoot(t *testing.T) {
+	t.Parallel()
+
+	accepted := []string{
+		"",
+		defaultReleaseRuntimeRoot,
+	}
+	for _, root := range accepted {
+		got, err := validateSetuidReleaseRuntimeRoot(root)
+		if err != nil {
+			t.Fatalf("validateSetuidReleaseRuntimeRoot(%q) error = %v", root, err)
+		}
+		if got != defaultReleaseRuntimeRoot {
+			t.Fatalf("validateSetuidReleaseRuntimeRoot(%q) = %q, want %q", root, got, defaultReleaseRuntimeRoot)
+		}
+	}
+
+	rejected := []string{
+		"   ",
+		defaultReleaseRuntimeRoot + "/",
+		" " + defaultReleaseRuntimeRoot,
+		"/tmp/pwnroot",
+		"/var/lib/serviceradar",
+		"/var/lib/serviceradar/agent/../evil",
+		"/var/lib/serviceradar/../serviceradar/agent",
+		"/var/lib//serviceradar/agent",
+		"var/lib/serviceradar/agent",
+		defaultReleaseRuntimeRoot + "\n",
+	}
+	for _, root := range rejected {
+		if got, err := validateSetuidReleaseRuntimeRoot(root); !errors.Is(err, errReleaseRuntimeRootUnsafe) {
+			t.Fatalf("validateSetuidReleaseRuntimeRoot(%q) = (%q, %v), want errReleaseRuntimeRootUnsafe", root, got, err)
+		}
+	}
+}

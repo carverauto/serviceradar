@@ -1,4 +1,7 @@
-use super::metadata::{LOG_DEVICE_IDENTITY_KEYS, apply_metadata_identity_filter};
+use super::metadata::{
+    LOG_AGENT_IDENTITY_KEYS, LOG_DEVICE_IDENTITY_KEYS, LOG_GATEWAY_IDENTITY_KEYS,
+    apply_metadata_identity_filter,
+};
 use super::{LogsQuery, RECOGNIZED_SEVERITY_TEXTS, enforce_list_limit};
 use crate::{
     error::{Result, ServiceError},
@@ -95,18 +98,10 @@ pub(super) fn apply_filter<'a>(mut query: LogsQuery<'a>, filter: &Filter) -> Res
             query = apply_text_filter!(query, filter, col_ingest_partition)?;
         }
         "gateway_id" => {
-            query = apply_metadata_identity_filter(
-                query,
-                filter,
-                &["serviceradar.gateway_id", "gateway_id"],
-            )?;
+            query = apply_metadata_identity_filter(query, filter, LOG_GATEWAY_IDENTITY_KEYS)?;
         }
         "agent_id" => {
-            query = apply_metadata_identity_filter(
-                query,
-                filter,
-                &["serviceradar.agent_id", "agent_id"],
-            )?;
+            query = apply_metadata_identity_filter(query, filter, LOG_AGENT_IDENTITY_KEYS)?;
         }
         "severity_number" => match filter.op {
             FilterOp::Eq | FilterOp::NotEq => {

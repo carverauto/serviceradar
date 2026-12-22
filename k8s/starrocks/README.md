@@ -1007,9 +1007,9 @@ SELECT dataset, days, seed_days, last_applied_days, last_applied_status, last_ap
 FROM platform.warehouse_retention_settings ORDER BY dataset;
 ```
 
-Metric, log and event panels stay on CNPG until explicitly cut over. For the
-flow-specific defaults and delivery contract, see
-[NetFlow: Flow cutover and delivery](../../docs/docs/netflow.md#flow-cutover-and-delivery).
+With `analytics.starrocks.enabled` every metric, log, event and flow panel reads
+the warehouse; there is no per-dataset list. For the flow delivery contract, see
+[NetFlow: Flow storage and delivery](../../docs/docs/netflow.md#flow-storage-and-delivery).
 
 ## Host sysctl
 
@@ -1129,9 +1129,19 @@ does not decode is left as text rather than failing the row.
 
 `0036` adds the rest of the CNPG `ocsf_events` row (the `actor` and endpoint
 documents, `status_code`, `status_detail`, `log_version`, `raw_data` and
-`created_at`), so a cut-over event loses no field; a row loaded before `0036`
+`created_at`), so an event loses no field; a row loaded before `0036`
 reads NULL in each. `0037` widens the free-text columns of `events` and `logs`
 to `VARCHAR(1048576)` (the shipped NATS `max_payload`), so free text is stored
 whole. An identifier past its protocol width (`trace_id`, `span_id`,
 `src_endpoint_ip`, `source_ip`) is stored as NULL and counted on
 `[:serviceradar, :starrocks, dataset, :scalar_invalid]` rather than cut.
+
+### Log row shape
+
+`0048` adds the rest of the CNPG `logs` row (`trace_flags`, `service_instance`,
+`scope_name`, `scope_version`, `scope_attributes`, `attributes`,
+`resource_attributes` and `created_at`), so a log loses no field; a row loaded
+before `0048` reads NULL in each. The three attribute columns are text in CNPG
+too, and both stores return that text, undecoded. One wider than
+`VARCHAR(1048576)` is dropped from its field and counted on
+`[:serviceradar, :starrocks, :logs, :document_dropped]`; the log still lands.

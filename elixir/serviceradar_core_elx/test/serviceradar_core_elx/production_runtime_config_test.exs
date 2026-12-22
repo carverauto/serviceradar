@@ -7,6 +7,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
   use ExUnit.Case, async: false
 
   alias Oban.Plugins.Cron
+  alias Oban.Plugins.Lifeline
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
   alias ServiceRadar.Edge.AgentCommandCleanupWorker
@@ -14,6 +15,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
   alias ServiceRadar.Jobs.RootSpanRatioWorker
   alias ServiceRadar.Jobs.SecurityEventsRetentionWorker
   alias ServiceRadar.Jobs.SettingsBackupDestination.ExportScheduler
+  alias ServiceRadar.Jobs.TimeLimit
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.Observability.ApiEventsRetentionWorker
   alias ServiceRadar.Observability.CapacityForecasting.Worker
@@ -359,6 +361,36 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     end
   end
 
+  test "prod recording event retention defaults to 30 days and reads seconds or days" do
+    retention = fn ->
+      read_prod_config()[:serviceradar_core][ServiceRadar.Camera.RecordingEventRelay][
+        :max_age_seconds
+      ]
+    end
+
+    variable = "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE"
+
+    for {value, seconds} <- [
+          {nil, 2_592_000},
+          {"  ", 2_592_000},
+          {"45d", 3_888_000},
+          {"7200", 7_200},
+          {"9223372036", 9_223_372_036},
+          {"106751d", 9_223_286_400}
+        ] do
+      with_env(variable, value)
+      assert retention.() == seconds, "#{variable}=#{inspect(value)}"
+    end
+
+    # Malformed, shorter than the stream's two-minute duplicate window, or longer
+    # than signed 64-bit nanoseconds hold, all of which JetStream refuses.
+    for value <- ["60", "0d", "30days", "-1", "9223372037", "106752d"] do
+      with_env(variable, value)
+      error = catch_error(read_prod_config())
+      assert Exception.message(error) =~ variable
+    end
+  end
+
   test "prod EventWriter consumes edge records from the stream the gateway publishes to" do
     edge_record = Enum.find(read_prod_event_writer_streams(), &(&1.name == "EDGE_RECORD"))
 
@@ -664,10 +696,6 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
     assert starrocks[:enabled] == true
     assert starrocks[:catalog_enabled] == true
-
-    # Hard cutover (captain decision 2026-09-28): with the warehouse enabled
-    # and no explicit cutover list, flows are cut over by default.
-    assert starrocks[:cutover_datasets] == [:flows]
 
     assert starrocks[:fe_http] == "http://lab-fe-service.starrocks.svc:8030"
     assert starrocks[:fe_mysql_host] == "lab-fe-service.starrocks.svc"
@@ -1202,20 +1230,31 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     assert queues_override[:nvr_archive] == 4
   end
 
+  # It goes by age alone: below the longest time limit it would start a second run of
+  # a job that still runs.
+  test "prod Oban rescues by age only what no time limit allows, whatever is configured" do
+    with_env("OBAN_LIFELINE_RESCUE_AFTER_MS", "60000")
+    plugins = read_prod_config()[:serviceradar_core][Oban][:plugins]
+
+    assert {Lifeline, opts} = List.keyfind(plugins, Lifeline, 0)
+    assert opts[:rescue_after] > TimeLimit.longest()
+  end
+
   test "prod Oban crontab schedules the NVR member jobs on maintenance" do
     crontab = oban_crontab(read_prod_config())
     assert {"* * * * *", ServiceRadarCoreElx.CameraRecording.LocalRetentionJob, [queue: :maintenance]} in crontab
     assert {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.NVRReconcileJob, [queue: :maintenance]} in crontab
   end
 
-  test "prod Oban crontab schedules object retention and the archive space warnings" do
+  test "prod Oban crontab schedules object retention, the archive space warnings and the recount" do
     crontab = oban_crontab(read_prod_config())
 
-    for {worker, queue} <- [
-          {ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, :nvr_archive},
-          {ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, :maintenance}
+    for {schedule, worker, queue} <- [
+          {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, :nvr_archive},
+          {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, :maintenance},
+          {"27 2 * * *", ServiceRadarCoreElx.CameraRecording.ArchiveTotalsRecountJob, :maintenance}
         ] do
-      assert {"*/5 * * * *", worker, [queue: queue]} in crontab
+      assert {schedule, worker, [queue: queue]} in crontab
     end
   end
 

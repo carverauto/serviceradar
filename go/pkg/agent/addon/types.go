@@ -58,6 +58,9 @@ var (
 	// ErrAddonAssignmentNotFound indicates no running add-on assignment matched a
 	// command invocation.
 	ErrAddonAssignmentNotFound = errors.New("addon assignment not found")
+	// errResourceLimitUnenforceable refuses an add-on whose declared limits this
+	// system cannot apply. The names of the limits follow it.
+	errResourceLimitUnenforceable = errors.New("refused: resource_limit_unenforceable")
 )
 
 // State is the lifecycle state reported for a supervised add-on.

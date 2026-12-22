@@ -371,6 +371,7 @@ fn config_accepts_additive_nested_profile_sections() {
                 ]
             },
             "a-series": {
+                "expires_at_unix": 120,
                 "buckets": [
                     {"dow": 1, "hod": 10, "center": 60.0, "scale": 2.0, "sample_count": 8}
                 ]
@@ -382,6 +383,8 @@ fn config_accepts_additive_nested_profile_sections() {
     assert_eq!(config.metric_class_override_count(), 2);
     let baselines = config.resolve_seasonal_baselines();
     assert_eq!(baselines.len(), 1);
+    assert!(!baselines["a-series"].expired(119_999_999_999));
+    assert!(baselines["a-series"].expired(120_000_000_000));
     assert!(
         baselines.contains_key("a-series"),
         "seasonal.max_baselines caps deterministically by sorted key"

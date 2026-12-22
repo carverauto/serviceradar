@@ -8,6 +8,7 @@ defmodule ServiceRadar.Camera.ArchiveRates do
   alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.RetentionCalculator
 
   require Ash.Query
@@ -32,7 +33,7 @@ defmodule ServiceRadar.Camera.ArchiveRates do
           {:ok, [rate()]} | {:error, term()}
   def load(%{archive_enabled: true} = settings, entitlement, usage, %DateTime{} = now) do
     with {:ok, policies} <- archiving_policies() do
-      by_stream = Map.new(usage.cameras, &{{&1.camera_source_id, &1.stream_profile_id}, &1})
+      by_stream = RecordingUsage.by_stream(usage.cameras)
       {:ok, Enum.map(policies, &rate(&1, by_stream, settings, entitlement, now))}
     end
   end
@@ -47,16 +48,8 @@ defmodule ServiceRadar.Camera.ArchiveRates do
   end
 
   defp rate(policy, by_stream, settings, entitlement, now) do
-    stored = Map.get(by_stream, {policy.camera_source_id, policy.stream_profile_id}, %{})
-
-    rate =
-      RetentionCalculator.rate_from_history_or_nominal(%{
-        history_seconds: history_seconds(stored[:measured_since], now),
-        trailing_24h_bytes: stored[:trailing_24h_bytes],
-        trailing_7d_bytes: stored[:trailing_7d_bytes],
-        nominal_bitrate_bps:
-          CameraRecordingPolicies.profile_estimate(policy.stream_profile).bitrate_bps
-      })
+    nominal_bps = CameraRecordingPolicies.profile_estimate(policy.stream_profile).bitrate_bps
+    rate = RetentionCalculator.archive_rate(by_stream, policy, nominal_bps, now)
 
     retention =
       CameraRecordingPolicies.effective_policy_retention_details(policy, settings, entitlement)
@@ -69,7 +62,4 @@ defmodule ServiceRadar.Camera.ArchiveRates do
       configured_days: retention.configured_days
     }
   end
-
-  defp history_seconds(%DateTime{} = since, now), do: max(0, DateTime.diff(now, since))
-  defp history_seconds(nil, _now), do: 0
 end

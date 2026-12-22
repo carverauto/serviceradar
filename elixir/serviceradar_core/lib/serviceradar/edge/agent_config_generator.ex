@@ -79,6 +79,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   alias ServiceRadar.Plugins.CredentialBrokerDelivery
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.PluginAssignment
+  alias ServiceRadar.Plugins.PluginInputs
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.ProxmoxHostAuthority
   alias ServiceRadar.Plugins.RetiredNativeAddons
@@ -128,6 +129,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   @type agent_config :: %{
           optional(:mapper_jobs_count) => non_neg_integer(),
+          optional(:mapper_config_hash) => String.t() | nil,
           optional(:config_json) => String.t(),
           optional(atom()) => term(),
           config_version: String.t(),
@@ -199,7 +201,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         generate_collecting_audits(agent_id, partition_id)
 
       config = materialize_config_json(config)
-      commit_deferred_audits(audits)
+      SecretBroker.write_audits(audits)
       commit_deferred_instance_deliveries(delivered_instance_ids)
       {:ok, config}
     end
@@ -246,6 +248,33 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     end
   end
 
+  @doc """
+  Generates the configuration for one mapper run without recording a delivery.
+
+  Pass the returned delivery to `record_delivery/1` once the agent has been sent
+  the configuration.
+  """
+  def generate_mapper_run_config(agent_id, partition_id, mapper_selection) do
+    with {:ok, partition_id} <- authenticated_partition(partition_id) do
+      {config, audits, instance_ids} =
+        generate_collecting_audits(agent_id, partition_id, mapper_selection)
+
+      {:ok, materialize_config_json(config), {audits, instance_ids}}
+    end
+  rescue
+    error ->
+      {:error, {:database_error, error}}
+  catch
+    :mapper_job_changed ->
+      {:error, :mapper_job_changed}
+  end
+
+  @doc "Records the credential use and deliveries of a configuration the agent was sent."
+  def record_delivery({audits, instance_ids}) do
+    SecretBroker.write_audits(audits)
+    commit_deferred_instance_deliveries(instance_ids)
+  end
+
   defp do_get_config_if_changed(agent_id, partition_id, current_version) do
     {config, deferred_audits, delivered_instance_ids} =
       generate_collecting_audits(agent_id, partition_id)
@@ -257,7 +286,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       :not_modified
     else
       config = materialize_config_json(config)
-      commit_deferred_audits(deferred_audits)
+      SecretBroker.write_audits(deferred_audits)
       commit_deferred_instance_deliveries(delivered_instance_ids)
       # An empty current_version is a first fetch / not-yet-committed agent (e.g. a config
       # section that deferred its version commit), not an operator config change. It would
@@ -354,17 +383,17 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         generate_collecting_audits(agent_id, partition_id)
 
       config = materialize_config_json(config)
-      commit_deferred_audits(audits)
+      SecretBroker.write_audits(audits)
       commit_deferred_instance_deliveries(delivered_instance_ids)
       to_proto_response(config)
     end
   end
 
-  defp generate_config!(agent_id, partition_id) do
+  defp generate_config!(agent_id, partition_id, mapper_selection) do
     checks = load_agent_checks!(agent_id)
     sync_payload = load_sync_payload!(agent_id)
     sweep_config = load_sweep_config!(partition_id, agent_id)
-    mapper_config = load_mapper_config!(partition_id, agent_id)
+    mapper_config = load_mapper_config!(partition_id, agent_id, mapper_selection)
     sysmon_config = load_sysmon_config!(partition_id, agent_id)
     snmp_config = load_snmp_config!(partition_id, agent_id)
     visibility_config = load_visibility_config!(partition_id, agent_id)
@@ -507,6 +536,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       |> Ash.read!()
 
     grant_mode = plugin_credential_grant_mode(agent_id, actor)
+    agent_capabilities = resolve_agent_addon_profile(agent_id, actor).capabilities
 
     stored_assignments =
       assignments
@@ -514,7 +544,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       |> Enum.map(&ensure_plugin_package_loaded(&1, actor))
       |> Enum.filter(&has_approved_package?/1)
       |> drop_conflicting_assignments()
-      |> Enum.map(&build_plugin_assignment_config(&1, grant_mode))
+      |> Enum.map(&build_plugin_assignment_config(&1, grant_mode, agent_capabilities))
       |> Enum.reject(&is_nil/1)
       |> attach_run_overrides(actor)
 
@@ -1556,7 +1586,11 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   defp camera_inventory_package?(_manifest), do: false
 
-  defp build_plugin_assignment_config(%PluginAssignment{} = assignment, grant_mode) do
+  defp build_plugin_assignment_config(
+         %PluginAssignment{} = assignment,
+         grant_mode,
+         agent_capabilities
+       ) do
     package = assignment.plugin_package
     manifest = normalize_map(package.manifest)
     config_schema = normalize_map(package.config_schema)
@@ -1580,6 +1614,16 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
              resolved_params,
              assignment.id
            ),
+         capabilities = effective_capabilities(package, manifest),
+         {:ok, {wasm_params, host_params}} <-
+           maybe_externalize_paginated_targets(
+             wasm_params,
+             host_params,
+             capabilities,
+             agent_capabilities
+           ),
+         wasm_params = put_camera_stream_address_cutover(wasm_params, manifest),
+         :ok <- PluginInputs.validate_externalized_wasm_config(wasm_params, host_params),
          :ok <-
            ensure_proxmox_host_authority(
              package.plugin_id,
@@ -1597,8 +1641,8 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         entrypoint: package.entrypoint,
         runtime: package.runtime,
         outputs: package.outputs,
-        capabilities: effective_capabilities(package, manifest),
-        params: put_camera_stream_address_cutover(wasm_params, manifest),
+        capabilities: capabilities,
+        params: wasm_params,
         host_params: host_params,
         permissions: effective_permissions(assignment, package, manifest),
         resources: effective_resources(assignment, package, manifest),
@@ -1913,6 +1957,28 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       {params, nil}
     end
   end
+
+  # A paginated payload is planned only for an agent advertising
+  # `get_target_page`; one that reaches an agent without it (a plan made
+  # before a downgrade) is skipped rather than delivered as an empty feed.
+  defp maybe_externalize_paginated_targets(wasm_params, nil, capabilities, agent_capabilities)
+       when is_map(wasm_params) and is_list(capabilities) do
+    capability = PluginInputs.paginated_targets_capability()
+
+    cond do
+      capability not in capabilities or not PluginInputs.paginated_payload?(wasm_params) ->
+        {:ok, {wasm_params, nil}}
+
+      capability in agent_capabilities ->
+        {:ok, PluginInputs.externalize_paginated_targets(wasm_params)}
+
+      true ->
+        {:error, {:agent_missing_capability, capability}}
+    end
+  end
+
+  defp maybe_externalize_paginated_targets(wasm_params, host_params, _capabilities, _agent),
+    do: {:ok, {wasm_params, host_params}}
 
   # The interface addresses each device reports, from which host authority picks
   # the one a multi-homed Proxmox node's certificate lists. Host authority asks
@@ -2421,16 +2487,21 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     :ok
   end
 
+  defp deferred_use_sink(%{outcome: outcome} = attrs) when outcome in [:denied, :failed],
+    do: SecretBroker.write_audit(attrs)
+
+  defp deferred_use_sink(attrs), do: deferred_audit_sink(attrs)
+
   # Generates a config with deferred-audit and deferred-instance-delivery
   # collectors active, returning the config plus the audits and ConfigInstance
   # IDs collected during generation (chronological order). The collectors are
   # always restored, even on error.
-  defp generate_collecting_audits(agent_id, partition_id) do
+  defp generate_collecting_audits(agent_id, partition_id, mapper_selection \\ nil) do
     previous_audits = Process.put(@audit_collector_key, [])
     previous_instances = Process.put(@delivered_instance_collector_key, [])
 
     try do
-      config = generate_config!(agent_id, partition_id)
+      config = generate_config!(agent_id, partition_id, mapper_selection)
 
       {
         config,
@@ -2469,8 +2540,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   end
 
   defp authenticated_partition(_value), do: {:error, :authenticated_partition_required}
-
-  defp commit_deferred_audits(audits), do: Enum.each(audits, &SecretBroker.write_audit/1)
 
   defp commit_deferred_instance_deliveries([]), do: :ok
 
@@ -2715,13 +2784,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   end
 
   defp effective_capabilities(%PluginPackage{} = package, manifest) do
-    approved = package.approved_capabilities || []
-
-    if approved == [] do
-      Map.get(manifest, "capabilities") || Map.get(manifest, :capabilities) || []
-    else
-      approved
-    end
+    PluginPackage.effective_capabilities(package, manifest)
   end
 
   @doc """
@@ -3084,6 +3147,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       plugins: plugin_assignments,
       plugin_engine_limits: plugin_engine_limits,
       mapper_jobs_count: mapper_scheduled_job_count(mapper_config),
+      mapper_config_hash: mapper_config["config_hash"],
       config_json_payload: full_payload,
       sysmon_config: build_sysmon_proto_config(sysmon_config),
       snmp_config: build_snmp_proto_config(snmp_config),
@@ -3923,7 +3987,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   # Load mapper discovery configuration from the AgentConfig system.
   # No config found is a valid empty config; a compile or read error raises so
   # generation fails instead of delivering a blank discovery config.
-  defp load_mapper_config!(partition, agent_id) do
+  defp load_mapper_config!(partition, agent_id, selection) do
     actor = SystemActor.system(:mapper_config_loader)
     device_uid = resolve_agent_device_uid(agent_id, actor)
 
@@ -3931,10 +3995,17 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       "AgentConfigGenerator: loading mapper config for agent_id=#{inspect(agent_id)}, partition=#{inspect(partition)}"
     )
 
-    case ConfigServer.get_config(:mapper, partition, agent_id,
-           actor: actor,
-           device_uid: device_uid
-         ) do
+    opts = [actor: actor, device_uid: device_uid]
+
+    result =
+      if selection do
+        opts = Keyword.put(opts, :audit_sink, &deferred_use_sink/1)
+        ConfigServer.compile_mapper_run(partition, agent_id, selection, opts)
+      else
+        ConfigServer.get_config(:mapper, partition, agent_id, opts)
+      end
+
+    case result do
       {:ok, entry} ->
         entry.config
 
@@ -3944,6 +4015,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         )
 
         %{}
+
+      {:error, :mapper_job_changed} ->
+        throw(:mapper_job_changed)
 
       {:error, reason} ->
         raise "failed to load mapper config for agent #{agent_id}: #{inspect(reason)}"

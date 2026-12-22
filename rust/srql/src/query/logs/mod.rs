@@ -13,6 +13,13 @@ use self::{
     stats::{LogsStatsPayload, bind_param_from_stats, build_stats_query},
     time::{apply_ordering, log_timestamp_expr},
 };
+pub(super) use self::{
+    metadata::{
+        LOG_AGENT_IDENTITY_KEYS, LOG_DEVICE_IDENTITY_KEYS, LOG_GATEWAY_IDENTITY_KEYS,
+        escape_like_fragment,
+    },
+    stats_expr::resolve_group_field,
+};
 use super::{BindParam, QueryPlan, rewrite_placeholders};
 use crate::{
     error::{Result, ServiceError},

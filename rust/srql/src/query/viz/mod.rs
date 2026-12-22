@@ -109,14 +109,13 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
     }
 
     Some(match plan.entity {
+        Entity::Cases | Entity::Recommendations => return None,
         Entity::Agents => inventory::agents(),
         Entity::AddonFleet | Entity::PluginFleet => inventory::fleet(&plan.entity),
         Entity::AddonStatuses => inventory::addon_statuses(),
         Entity::EndpointInventoryScans => sbom::endpoint_inventory_scans(),
         Entity::EndpointPackages => sbom::endpoint_packages(),
         Entity::EndpointPackageCatalog => sbom::endpoint_package_catalog(),
-        Entity::VulnerabilityAdvisories => sbom::vulnerability_advisories(),
-        Entity::AdvisoryCoordinates => sbom::advisory_coordinates(),
         Entity::EndpointVulnerabilityAssessments => sbom::endpoint_vulnerability_assessments(),
         Entity::Devices => inventory::devices(),
         Entity::CompositeResults => inventory::composite_results(),
@@ -168,6 +167,8 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
         Entity::OtelServices => observability::otel_services(),
         Entity::OtelMetrics => observability::otel_metrics(),
         Entity::OtelMetricPoints => observability::otel_metric_points(),
+        Entity::AnomalyEpisodes => observability::anomalies(false),
+        Entity::AnomalyTransitions => observability::anomalies(true),
         Entity::CapacityForecasts => observability::capacity_forecasts(),
         Entity::TimeseriesMetrics
         | Entity::TimeseriesMetricInterfaceHourly

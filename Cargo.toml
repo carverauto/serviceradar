@@ -12,6 +12,7 @@ members = [
     "elixir/serviceradar_core/native/network_config_nif",
     "elixir/serviceradar_core/native/prefix_tags_nif",
     "elixir/serviceradar_core/native/topology_atlas_nif",
+    "elixir/serviceradar_core/native/vulnerability_catalog_nif",
     "elixir/serviceradar_core/native/zen_nif",
     "elixir/serviceradar_srql/native/srql_nif",
     "elixir/serviceradar_object_storage/native/longshore_nif",
@@ -110,6 +111,8 @@ ed25519-dalek = { version = "3", default-features = false }
 env_logger = { version = "0.11"}
 envy = "0.4"
 etherparse = "0.20"
+# Perl-compatible patterns from signed vulnerability data: lookaround, no back references.
+fancy-regex = { version = "0.19", default-features = false, features = ["std", "perf", "unicode"] }
 flate2 = "1"
 flowparser-sflow = "0.3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
@@ -149,7 +152,7 @@ openssl-sys = "=0.9.118"
 # client certificate. Pure Rust beside ring on purpose; the rationale lives on
 # `EcdsaP521Sha512` in rust/addon-sdk/src/tls.rs.
 p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
-parking_lot = "0.12"
+parking_lot = "0.13"
 pcap = "2.4.0"
 phf = "0.14"
 phf_codegen = "0.11"
@@ -181,6 +184,7 @@ quickcheck = "1"
 rand = "0.10"
 rcgen = "0.12"
 redis = { version = "1.4", default-features = false }
+regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }
 regex-automata = { version = "0.4", default-features = false, features = ["std"] }
 roaring = "0.12"
 rquickjs = "=0.14.0"
@@ -224,6 +228,8 @@ x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 zen-engine = "2.0"
 zen-expression = "2.0"
 zeroize = { version = "1", default-features = false }
+# One-shot and patch-from (prefix) decompression with an explicit window limit.
+zstd = { version = "0.14", default-features = false }
 
 [profile.release]
 opt-level = 3

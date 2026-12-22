@@ -145,7 +145,7 @@ func TestComputeArtifactHashSortsComponentProperties(t *testing.T) {
 	}
 }
 
-// packageSetHashVectors is testdata/package_set_hash_v1.json, generated from
+// packageSetHashVectors is testdata/package_set_hash_v2.json, generated from
 // core's ServiceRadar.Inventory.EndpointInventoryPackageSet. Core tests against
 // the same file, so a mismatch here is a hash the server will reject.
 type packageSetHashVectors struct {
@@ -161,7 +161,7 @@ type packageSetHashVectors struct {
 }
 
 func TestPackageSetHashMatchesCoreVectors(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("testdata", "package_set_hash_v1.json"))
+	data, err := os.ReadFile(filepath.Join("testdata", "package_set_hash_v2.json"))
 	if err != nil {
 		t.Fatalf("read vectors: %v", err)
 	}

@@ -21,11 +21,11 @@ defmodule ServiceRadar.Analytics.StarRocks.Destination do
   (`:mtr_traces`, `:mtr_hops`), OTel metrics (`:otel_metrics`,
   `:otel_metric_points`), OTel spans (`:otel_traces`), BMP routing events and
   flow process attribution observations (`:flow_attribution_observations`)
-  are routed on `enabled?/0` alone. Flows have no CNPG write at all; without
-  StarRocks they are not stored. Logs and events are routed on
-  `cutover_datasets` (`Readers.mode_for/1`). Assessment exposure facts and
-  transition history also use the warehouse-only path. Their consumer attaches
-  only when StarRocks is enabled and requires both loads before ACK. Horizon
+  are routed on `enabled?/0` alone, as are logs and events (`store/3`). Flows
+  have no CNPG write at all; without StarRocks they are not stored. Assessment
+  exposure facts and transition history also use the warehouse-only path. Their
+  consumer attaches only when StarRocks is enabled and requires both loads
+  before ACK. Horizon
   datasets (`:horizon_outages`, `:horizon_bgp_events`, `:horizon_bgp_zombies`,
   `:horizon_path_hops`) are also warehouse-only, loaded via `persist_warehouse/2`
   when StarRocks is enabled (`HorizonProjection` handles load failures fail-open
@@ -133,10 +133,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Destination do
   Whether `dataset` is written to the warehouse, and therefore not to CNPG.
 
   True exactly when `Readers.backend/1` serves the dataset from the warehouse,
-  so a dataset is always written to the one store it is read from. For logs
-  and events that is StarRocks enabled with the dataset in
-  `cutover_datasets`; a dataset that is not routed to the warehouse is written
-  to CNPG only.
+  so a dataset is always written to the one store it is read from.
   """
   @spec warehouse?(dataset()) :: boolean()
   def warehouse?(dataset), do: Readers.backend(dataset) == :starrocks

@@ -14,14 +14,25 @@ go_library(
         "cyclonedx.go",
         "delta.go",
         "hashes.go",
+        "macos.go",
         "packages.go",
+        "platform_sources.go",
         "profile.go",
         "spool.go",
         "types.go",
         "upload.go",
+        "windows_registry_other.go",
+        "windows_registry_windows.go",
+        "windows_version.go",
     ],
     importpath = "github.com/carverauto/serviceradar/go/pkg/endpointinventory",
     visibility = ["//visibility:public"],
+    deps = select({
+        "@io_bazel_rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows/registry",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -35,11 +46,13 @@ go_test(
         "config_test.go",
         "delta_test.go",
         "hashes_test.go",
+        "macos_test.go",
         "packages_test.go",
         "spool_test.go",
         "spool_unix_test.go",
         "stabilize_test.go",
         "upload_test.go",
+        "windows_version_test.go",
     ],
     data = [":package_set_hash_golden"],
     embed = [":endpointinventory"],
@@ -50,6 +63,9 @@ go_test(
 # producer and the server cannot drift apart without one side failing.
 filegroup(
     name = "package_set_hash_golden",
-    srcs = ["testdata/package_set_hash_v1.json"],
+    srcs = [
+        "testdata/package_set_hash_v1.json",
+        "testdata/package_set_hash_v2.json",
+    ],
     visibility = ["//visibility:public"],
 )

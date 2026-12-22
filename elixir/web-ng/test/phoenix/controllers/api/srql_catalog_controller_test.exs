@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.DeclarativeChecks
+  alias ServiceRadarWebNG.Api.Access
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   @moduletag :web_ng_shared_fixture_db
@@ -17,8 +18,10 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
       conn = get(conn, ~p"/api/srql/catalog")
       response = json_response(conn, 200)
 
-      assert get_resp_header(conn, "etag") == [Catalog.etag()]
-      assert get_resp_header(conn, "cache-control") == ["private, max-age=300, must-revalidate"]
+      assert [etag] = get_resp_header(conn, "etag")
+      assert etag == Catalog.etag(Access.srql_catalog(conn.assigns.current_scope))
+      assert_resource_context(response)
+      assert get_resp_header(conn, "cache-control") == ["private, no-cache"]
       assert is_map(response["entities"])
       assert is_map(response["entities"]["devices"])
       assert "hostname" in response["entities"]["devices"]["fields"]["filter"]
@@ -51,7 +54,7 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
       refute "in:" in response["control_tokens"]
       assert "time:" in response["control_tokens"]
       assert ":" in response["operators"]
-      assert response["version"] == String.trim(Catalog.etag(), ~s("))
+      assert etag == ~s("#{response["version"]}")
     end
 
     test "exposes canonical log severity fields so Monaco stops flagging them", %{conn: conn} do
@@ -111,7 +114,9 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
     end
 
     test "returns 304 for a matching If-None-Match", %{conn: conn} do
-      etag = Catalog.etag()
+      first = get(conn, ~p"/api/srql/catalog")
+      assert first.status == 200
+      assert [etag] = get_resp_header(first, "etag")
 
       conn =
         conn
@@ -120,7 +125,22 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
 
       assert response(conn, 304) == ""
       assert get_resp_header(conn, "etag") == [etag]
-      assert get_resp_header(conn, "cache-control") == ["private, max-age=300, must-revalidate"]
+      assert get_resp_header(conn, "cache-control") == ["private, no-cache"]
+    end
+
+    test "returns authorized metadata for a global catalog validator", %{conn: conn} do
+      global = Catalog.structured()
+
+      for entity <- ~w(logs events alerts) do
+        refute global["entities"][entity]["resource_context"]
+      end
+
+      conn =
+        conn
+        |> put_req_header("if-none-match", Catalog.etag(global))
+        |> get(~p"/api/srql/catalog")
+
+      assert_resource_context(json_response(conn, 200))
     end
 
     test "rejects unauthenticated requests", %{conn: conn} do
@@ -232,6 +252,19 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
                "down",
                "unknown"
              ]
+    end
+  end
+
+  defp assert_resource_context(catalog) do
+    for entity <- ~w(logs events alerts) do
+      assert %{
+               "token" => "context:resource",
+               "output" => "json",
+               "shape" => "rows",
+               "field" => "resource_context",
+               "version" => 1,
+               "max_limit" => 20
+             } = catalog["entities"][entity]["resource_context"]
     end
   end
 

@@ -1,6 +1,9 @@
 defmodule ServiceRadarWebNG.Plugins.BlobRetentionWorker do
   @moduledoc """
   Oban worker for plugin package blob retention.
+
+  Runs by `OBJECT_STORE_RETENTION_CRON` when `OBJECT_STORE_RETENTION_ENABLED=true`.
+  See `ServiceRadar.Jobs.CronChain`.
   """
 
   use Oban.Worker,
@@ -8,10 +11,20 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetentionWorker do
     max_attempts: 3,
     unique: [period: :infinity, states: :incomplete]
 
+  alias ServiceRadar.Jobs.CronChain
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadarWebNG.Plugins.BlobRetention
 
   require Logger
+
+  @doc "The cron expression this job runs by, or `nil` while it is disabled."
+  @spec schedule() :: String.t() | nil
+  def schedule, do: if(config(:enabled?, false), do: config(:cron, "0 3 * * *"))
+
+  @doc "Inserts the next scheduled run unless one is pending. Does nothing while disabled."
+  @spec ensure_scheduled() ::
+          {:ok, Oban.Job.t() | :already_scheduled | :disabled} | {:error, term()}
+  def ensure_scheduled, do: CronChain.ensure_scheduled(__MODULE__, schedule())
 
   @doc """
   Enqueue a manual plugin blob retention run.
@@ -28,8 +41,16 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetentionWorker do
     end
   end
 
+  # One object-store request after the other.
   @impl Oban.Worker
-  def perform(%Oban.Job{args: args}) do
+  def timeout(_job), do: to_timeout(hour: 1)
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: args} = job) do
+    CronChain.run(job, schedule(), fn -> run(args) end)
+  end
+
+  defp run(args) do
     if enabled?(args) do
       case BlobRetention.run(
              dry_run?: bool_arg(args, "dry_run", config(:dry_run?, true)),

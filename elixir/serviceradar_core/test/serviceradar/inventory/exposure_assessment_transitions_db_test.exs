@@ -2,9 +2,9 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
   @moduledoc """
   The transactional outbox contract of *Assessment Transitions Are Published On
   JetStream*, at the database boundary that owns it: the triggers on
-  `endpoint_vulnerability_assessments`, whichever writer changes a row. The
-  matcher lifecycle (enter, resolve on upgrade, unchanged rerun) is asserted in
-  `EndpointVulnerabilityAssessmentMatcherTest`.
+  `endpoint_vulnerability_assessments`, whichever writer changes a row. Which
+  rows the vulnerability check writes is asserted in
+  `ServiceRadar.VulnerabilityService.CheckRunDbTest`.
   """
 
   use ServiceRadar.DataCase, async: false
@@ -25,11 +25,11 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
   alias ServiceRadar.EventWriter.Processors.ExposureSnapshots
   alias ServiceRadar.EventWriter.Processors.ExposureTransitions
   alias ServiceRadar.Inventory.ExposureDeviceRefreshWorker
-  alias ServiceRadar.Inventory.ExposureDimensionRefreshWorker
   alias ServiceRadar.Inventory.ExposureDimensionRelay
   alias ServiceRadar.Inventory.ExposurePublicationPrepareWorker
   alias ServiceRadar.Inventory.ExposureReadiness
   alias ServiceRadar.Inventory.ExposureReconciliationWorker
+  alias ServiceRadar.Inventory.ExposureRecoveryWorker
   alias ServiceRadar.Inventory.ExposureSnapshotFinalizer
   alias ServiceRadar.Inventory.ExposureSnapshotPublisherWorker, as: PublisherWorker
   alias ServiceRadar.Inventory.ExposureSnapshotRepairs
@@ -1192,6 +1192,209 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
         Process.sleep(20)
         live_empty_table!(table, deadline)
     end
+  end
+
+  @tag sandbox: :unboxed
+  @tag :tmp_dir
+  test "a matching device waits without warehouse polling and rechecks a settled generation",
+       ctx do
+    previous = System.get_env("EXPOSURE_RECOVERY_MODE")
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("EXPOSURE_RECOVERY_MODE", previous),
+        else: System.delete_env("EXPOSURE_RECOVERY_MODE")
+    end)
+
+    System.put_env("EXPOSURE_RECOVERY_MODE", "isolated")
+    {scope, payload, dimensions} = reconciliation_source!(ctx, "EXAMPLE-WAIT-SETTLEMENT")
+    {:ok, [%{fact: stored}]} = ExposureTransitions.decode([%{data: Jason.encode!(payload)}])
+    work = ExposureReconciliationWorker.new(%{"device_ord" => scope})
+    assert Ecto.Changeset.get_field(work, :queue) == "exposure_reconciliation"
+    assert Ecto.Changeset.get_field(PublisherWorker.new(%{}), :queue) == "exposure_publication"
+
+    assert Ecto.Changeset.get_field(ExposurePublicationPrepareWorker.new(%{}), :queue) ==
+             "exposure_preparation"
+
+    assert Ecto.Changeset.get_field(ExposureDeviceRefreshWorker.new(%{}), :queue) == "maintenance"
+
+    complete = fn id ->
+      {:ok, :ok} =
+        ExposureSnapshotState.change(id, fn current ->
+          {:ok, Map.put(current, "status", "complete"), :ok}
+        end)
+    end
+
+    complete.(finalizing_generation!(scope))
+    blocked = finalizing_generation!(scope)
+    job = %Oban.Job{args: %{"device_ord" => scope}}
+    owner = self()
+    observe = fn -> send(owner, :warehouse_read) end
+
+    publishers = fn ->
+      Repo.query!(
+        "SELECT count(*) FROM platform.oban_jobs WHERE worker=$1 AND state IN ('available','scheduled')",
+        ["ServiceRadar.Inventory.ExposureSnapshotPublisherWorker"]
+      ).rows
+    end
+
+    idle_publishers = publishers.()
+    reconciliation_queries!([stored], dimensions, [], observe)
+    assert :ok = ExposureReconciliationWorker.perform(job)
+    assert_received :warehouse_read
+    assert ExposureRecoveryWorker.held?(scope)
+    assert publishers.() == idle_publishers
+
+    page = fn pending ->
+      {:ok, :ok} =
+        ExposureSnapshotState.change(blocked, fn current ->
+          {:ok, Map.put(current, "pending", pending), :ok}
+        end)
+    end
+
+    page.(%{"facts" => %{"hash" => "example-page", "state" => "settled", "repairs" => []}})
+    assert ExposureRecoveryWorker.held?(scope)
+    page.(%{})
+    assert ExposureRecoveryWorker.held?(scope)
+
+    shared = fn change ->
+      Repo.query!(
+        "UPDATE platform.exposure_dimension_state SET payload = payload #{change} WHERE kind = 'package' AND ordinal = $1",
+        [payload["pkgver_ord"]]
+      )
+    end
+
+    shared.("|| '{\"example_probe\": 1}'::jsonb")
+    refute ExposureRecoveryWorker.held?(scope)
+    shared.("- 'example_probe'")
+    assert ExposureRecoveryWorker.held?(scope)
+    assert {:ok, %{ready: false, reasons: [:snapshot_recovery]}} = ExposureReadiness.status(scope)
+
+    snapshot_query!(fn _ ->
+      send(owner, :unexpected_read)
+      warehouse_rows([])
+    end)
+
+    assert :ok = ExposureReconciliationWorker.perform(job)
+    refute_received :unexpected_read
+
+    complete.(blocked)
+    refute ExposureRecoveryWorker.held?(scope)
+
+    {:error, woken} =
+      Repo.transaction(fn ->
+        ExposureRecoveryWorker.handoff(:forward)
+
+        Repo.rollback(
+          Repo.query!(
+            "SELECT queue, args FROM platform.oban_jobs WHERE worker=$1 AND args->>'device_ord'=$2 AND state='available'",
+            ["ServiceRadar.Inventory.ExposureReconciliationWorker", to_string(scope)]
+          ).rows
+        )
+      end)
+
+    assert [["exposure_reconciliation", args]] = woken
+    reconciliation_queries!([stored], dimensions)
+    assert :ok = ExposureReconciliationWorker.perform(%Oban.Job{args: args})
+    assert {:ok, %{ready: true, generation: ^blocked}} = ExposureReadiness.status(scope)
+
+    assert [] ==
+             Repo.query!("SELECT 1 FROM platform.exposure_snapshot_waits WHERE device_ord=$1", [
+               scope
+             ]).rows
+
+    assessment = fn change ->
+      Repo.query!(
+        "UPDATE platform.endpoint_vulnerability_assessments SET #{change} WHERE device_uid=$1",
+        [ctx.device_uid]
+      )
+
+      Repo.query!(
+        "SELECT last_exposure_publication FROM platform.endpoint_vulnerability_assessments WHERE device_uid=$1",
+        [ctx.device_uid]
+      ).rows
+    end
+
+    retained = assessment.("disposition='not_affected'")
+    token = DirectSession.run(&ExposureRecoveryWorker.version(&1, scope))
+
+    Repo.query!(
+      """
+      INSERT INTO platform.exposure_snapshot_waits(device_ord,comparison_started_at,version)
+      SELECT device_ord, (control->>'started_at')::timestamp, $2
+      FROM platform.exposure_reconciliation_checks WHERE device_ord=$1
+      """,
+      [scope, token]
+    )
+
+    assert ExposureRecoveryWorker.held?(scope)
+    assert assessment.("installed_version='9.9.9-example'") == retained
+    refute ExposureRecoveryWorker.held?(scope)
+  end
+
+  test "mixed queue handoff preserves scheduled jobs and retains waits on conflict", ctx do
+    previous = System.get_env("EXPOSURE_RECOVERY_MODE")
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("EXPOSURE_RECOVERY_MODE", previous),
+        else: System.delete_env("EXPOSURE_RECOVERY_MODE")
+    end)
+
+    scope = ctx.unique + 100_000_000
+    System.delete_env("EXPOSURE_RECOVERY_MODE")
+
+    scheduled =
+      Oban.insert!(
+        ExposureReconciliationWorker.new(%{"device_ord" => scope}, schedule_in: 600, priority: 2)
+      )
+
+    assert scheduled.queue == "maintenance"
+    running = Oban.insert!(ExposureReconciliationWorker.new(%{"device_ord" => scope + 1}))
+    Repo.query!("UPDATE platform.oban_jobs SET state='executing' WHERE id=$1", [running.id])
+    System.put_env("EXPOSURE_RECOVERY_MODE", "isolated")
+    ExposureRecoveryWorker.handoff(:forward)
+    moved = Repo.get!(Oban.Job, scheduled.id)
+    assert moved.queue == "exposure_reconciliation"
+    assert moved.scheduled_at == scheduled.scheduled_at
+    assert moved.priority == 2
+    assert Repo.get!(Oban.Job, running.id).queue == "maintenance"
+
+    Repo.query!(
+      "INSERT INTO platform.exposure_reconciliation_checks(device_ord,inserted_at,updated_at) VALUES ($1,now(),now())",
+      [scope]
+    )
+
+    Repo.query!(
+      "INSERT INTO platform.exposure_snapshot_waits(device_ord,comparison_started_at,version) VALUES ($1,now(),'[]')",
+      [scope]
+    )
+
+    ExposureRecoveryWorker.handoff(:forward)
+    System.delete_env("EXPOSURE_RECOVERY_MODE")
+    ExposureRecoveryWorker.handoff(:reverse)
+    assert Repo.get!(Oban.Job, scheduled.id).queue == "maintenance"
+
+    assert [[^scope]] =
+             Repo.query!(
+               "SELECT device_ord FROM platform.exposure_snapshot_waits WHERE device_ord=$1",
+               [scope]
+             ).rows
+
+    Repo.query!("UPDATE platform.oban_jobs SET state='completed' WHERE id=$1", [scheduled.id])
+    ExposureRecoveryWorker.handoff(:reverse)
+
+    assert [] =
+             Repo.query!(
+               "SELECT device_ord FROM platform.exposure_snapshot_waits WHERE device_ord=$1",
+               [scope]
+             ).rows
+
+    assert [["maintenance"]] =
+             Repo.query!(
+               "SELECT queue FROM platform.oban_jobs WHERE worker=$1 AND args->>'device_ord'=$2 AND state='available'",
+               [scheduled.worker, to_string(scope)]
+             ).rows
   end
 
   @tag sandbox: :unboxed
@@ -4492,68 +4695,6 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
              )
   end
 
-  test "daily priority refresh changes and clears EPSS without rewriting assessments", ctx do
-    cve_id = "EXAMPLE-EPSS-#{ctx.unique}"
-    feed = "example-dimension-#{ctx.unique}"
-    package = insert_endpoint_package!(ctx.unique)
-    insert_assessment!(ctx, package, cve_id)
-    original = transitions(ctx.device_uid)
-
-    Repo.insert_all(
-      "vulnerability_feed_definitions",
-      [
-        %{
-          provider: "example",
-          feed_key: feed,
-          display_name: "Synthetic dimension feed",
-          feed_type: "kev",
-          enabled: true
-        }
-      ],
-      prefix: "platform"
-    )
-
-    Repo.insert_all(
-      "vulnerability_advisories",
-      [
-        %{
-          provider: "example",
-          feed_key: feed,
-          source_object_id: cve_id,
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          kev: true,
-          current: true,
-          metadata: %{"priority" => %{"epss_score" => 0.0}}
-        }
-      ],
-      prefix: "platform"
-    )
-
-    assert :ok = ExposureDimensionRefreshWorker.perform(%Oban.Job{})
-    after_refresh = dimension_messages(ctx, cve_id)
-    assert List.last(after_refresh)["epss_score"] == 0.0
-    assert transitions(ctx.device_uid) == original
-    assert :ok = ExposureDimensionRefreshWorker.perform(%Oban.Job{})
-    assert dimension_messages(ctx, cve_id) == after_refresh
-
-    # A later fact transition re-registers identity without losing enrichment.
-    update_assessment!(ctx.device_uid, cve_id, kev: true)
-    assert dimension_messages(ctx, cve_id) == after_refresh
-
-    Repo.update_all(
-      from(f in "vulnerability_feed_definitions", where: f.feed_key == ^feed),
-      [set: [enabled: false]],
-      prefix: "platform"
-    )
-
-    assert :ok = ExposureDimensionRefreshWorker.perform(%Oban.Job{})
-    cleared = List.last(dimension_messages(ctx, cve_id))
-    assert Map.has_key?(cleared, "epss_score") and cleared["epss_score"] == nil
-    assert cleared["transition_seq"] > List.last(after_refresh)["transition_seq"]
-    assert ctx.device_uid |> transitions() |> length() == 2
-  end
-
   test "dimension relay retains the exact failed publication until PubAck", ctx do
     cve_id = "EXAMPLE-RELAY-#{ctx.unique}"
     insert_assessment!(ctx, insert_endpoint_package!(ctx.unique), cve_id)
@@ -4724,8 +4865,6 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
           installed_version: "1.0.0",
           severity: "high",
           cvss_score: 7.5,
-          supporting_match_ids: [],
-          supporting_assertion_ids: [],
           evidence: %{},
           metadata: %{},
           first_seen_at: now,

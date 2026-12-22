@@ -11,22 +11,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
   alias ServiceRadar.Inventory.DeduplicationTask
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceCleanupSettings
-  alias ServiceRadar.Inventory.EndpointInventoryArtifact
-  alias ServiceRadar.Inventory.EndpointInventoryArtifactContent
-  alias ServiceRadar.Inventory.EndpointInventoryPackage
-  alias ServiceRadar.Inventory.EndpointInventoryScan
-  alias ServiceRadar.Inventory.EndpointPackage
-  alias ServiceRadar.Inventory.EndpointVulnerabilityAssessment
-  alias ServiceRadar.Inventory.EndpointVulnerabilityMatch
   alias ServiceRadar.Inventory.Identity.Deduplication
   alias ServiceRadar.Inventory.IntegrationIdentity
+  alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Inventory.VirtualizationDatastore
   alias ServiceRadar.Inventory.VirtualizationGuest
   alias ServiceRadar.Inventory.VirtualizationHost
   alias ServiceRadar.Inventory.VirtualizationHostDisk
   alias ServiceRadar.Inventory.VirtualizationNetworkInterface
   alias ServiceRadar.Inventory.VirtualizationStorageSystem
-  alias ServiceRadar.Inventory.VulnerabilityAdvisory
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadarWebNG.AshTestHelpers
@@ -1909,7 +1902,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       metric_class: "cpu",
       last_payload: %{
         "finding_title" => "Unexpected connection to K8s API Server",
-        "reason" => "breach confirmed after 5/5 consecutive anomalous slots"
+        "reason" => "Agent-only synthetic breach"
       }
     })
 
@@ -1965,28 +1958,109 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     end)
 
     {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
-    html = render_until(view, "CPU saturation anomaly", 10_000)
+    html = render_until(view, "Open · cpu.usage_percent · spike", 10_000)
     queries = drain_srql_queries()
 
     assert html =~ "Anomaly &amp; Capacity"
-    assert html =~ "CPU saturation anomaly"
-    assert html =~ "breach confirmed after 5/5 consecutive anomalous slots"
+    assert html =~ "Open · cpu.usage_percent · spike"
+    assert html =~ "5 readings in a row were outside the expected range."
     assert html =~ "cpu.usage_percent"
     assert html =~ "eth0 / ifIndex 2"
     assert html =~ "value 97.40"
-    assert html =~ "score 4.80"
-    refute html =~ "Unexpected connection to K8s API Server"
+    refute html =~ "peak score 4.80"
+    refute html =~ "Agent-only synthetic breach"
     assert html =~ "Filesystem /"
     assert html =~ "threshold 95.00%"
     assert html =~ "headroom 22.50%"
     assert html =~ "open_anomaly_capacity_detail"
-    assert html =~ "device service_radar_device_uid=#{uid}"
-    assert html =~ "device resource_id=#{uid}"
+    refute html =~ "device service_radar_device_uid=#{uid}"
+    refute html =~ "device resource_id=#{uid}"
     capacity_queries = Enum.filter(queries, &String.starts_with?(&1, "in:capacity_forecasts"))
     assert Enum.any?(capacity_queries, &String.contains?(&1, ~s|resource_id:"#{uid}"|))
     refute Enum.any?(capacity_queries, &String.contains?(&1, ~s|resource_id:"#{agent_id}"|))
     refute Enum.any?(capacity_queries, &String.contains?(&1, "host_id:"))
     refute Enum.any?(capacity_queries, &String.contains?(&1, "resource_key:"))
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "an interface finding charts the counters selected for its own metric source", %{conn: conn, scope: scope} do
+    unique = System.unique_integer([:positive])
+    uid = "sr:test-device-interface-finding-#{unique}"
+    previous_srql_module = Application.get_env(:serviceradar_web_ng, :srql_module)
+    previous_responder = Application.get_env(:serviceradar_web_ng, :device_live_srql_responder)
+    previous_test_pid = Application.get_env(:serviceradar_web_ng, :device_live_srql_test_pid)
+
+    insert_anomaly_episode!(%{
+      episode_uid: "episode-interface-#{unique}",
+      finding_uid: "finding-interface-#{unique}",
+      device_uid: uid,
+      series_key: "sysmon:#{uid}:network.packets_recv",
+      metric_name: "network.packets_recv",
+      metric_class: "network",
+      if_index: 7,
+      last_payload: %{"finding_title" => "Interface packet anomaly", "reason" => "synthetic breach"}
+    })
+
+    sysmon_port = %{
+      "device_id" => uid,
+      "interface_uid" => "ifindex:7",
+      "if_index" => 7,
+      "metadata" => %{"source" => "sysmon"},
+      "available_metrics" => nil
+    }
+
+    respond_with = fn port ->
+      Application.put_env(:serviceradar_web_ng, :device_live_srql_responder, fn query, _opts ->
+        cond do
+          String.starts_with?(query, "in:devices") ->
+            {:ok, %{"results" => [%{"uid" => uid, "hostname" => "host01.example.test", "is_available" => true}]}}
+
+          String.starts_with?(query, "in:interfaces") and String.contains?(query, "if_index:7") ->
+            port
+
+          true ->
+            {:ok, %{"results" => [], "pagination" => %{}}}
+        end
+      end)
+    end
+
+    Application.put_env(:serviceradar_web_ng, :srql_module, __MODULE__.RecordingSRQLStub)
+    Application.put_env(:serviceradar_web_ng, :device_live_srql_test_pid, self())
+    respond_with.({:ok, %{"results" => [sysmon_port]}})
+
+    on_exit(fn ->
+      restore_env(:srql_module, previous_srql_module)
+      restore_env(:device_live_srql_responder, previous_responder)
+      restore_env(:device_live_srql_test_pid, previous_test_pid)
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/devices/#{uid}")
+    assert render_until(view, "Open · network.packets_recv · spike", 10_000) =~ "Open · network.packets_recv · spike"
+
+    chart_queries = fn ->
+      drain_srql_queries()
+      render_click(view, "open_anomaly_capacity_detail", %{"kind" => "anomaly", "index" => "0"})
+      Enum.filter(drain_srql_queries(), &(&1 =~ "if_index:7" and &1 =~ "agg:rate"))
+    end
+
+    select = fn names ->
+      attrs = %{sysmon_metrics_selected: names}
+      assert {:ok, _} = InterfaceSettings.upsert(uid, "ifindex:7", attrs, scope: scope)
+    end
+
+    select.(["network.packets_recv"])
+    assert [query] = chart_queries.()
+    assert query =~ "metric_type:sysmon.network"
+    assert query =~ "network.packets_recv"
+
+    select.([])
+    assert chart_queries.() == []
+
+    respond_with.({:error, :synthetic_failure})
+    assert chart_queries.() == []
+
+    respond_with.({:ok, %{"results" => []}})
+    assert ["in:snmp_metrics" <> _rest] = chart_queries.()
   end
 
   @tag :web_ng_shared_fixture_db
@@ -2171,798 +2245,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
   end
 
   @tag :web_ng_shared_fixture_db
-  test "renders endpoint software inventory on device details", %{conn: conn, scope: scope} do
+  test "offers the Software tab only for a device with an agent or with software", %{conn: conn} do
     unique = System.unique_integer([:positive])
-    uid = "sr:test-device-endpoint-inventory-#{unique}"
-    agent_id = "agent-endpoint-inventory-#{unique}"
+    uid = "sr:test-device-without-agent-#{unique}"
+    hostname = "without-agent-#{unique}"
     now = DateTime.truncate(DateTime.utc_now(), :second)
 
     Repo.insert_all("ocsf_devices", [
-      %{
-        uid: uid,
-        type_id: 0,
-        hostname: "endpoint-inventory-#{unique}",
-        is_available: true,
-        risk_level: "High",
-        risk_level_id: 3,
-        risk_score: 87,
-        first_seen_time: now,
-        last_seen_time: now
-      }
+      %{uid: uid, type_id: 0, hostname: hostname, is_available: true, first_seen_time: now, last_seen_time: now}
     ])
-
-    {:ok, scan} =
-      EndpointInventoryScan
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          device_uid: uid,
-          agent_id: agent_id,
-          scan_id: "scan-#{unique}",
-          collector_name: "serviceradar-endpoint-inventory",
-          collector_version: "test",
-          state: "scanned",
-          coverage_state: "complete",
-          package_count: 2,
-          enabled_sources: ["dpkg", "rpm"],
-          manager_counts: %{"dpkg" => 1, "rpm" => 1},
-          source_summaries: [
-            %{"source" => "dpkg", "state" => "scanned", "package_count" => 1},
-            %{"source" => "rpm", "state" => "scanned", "package_count" => 1}
-          ],
-          artifact_count: 1,
-          current: true,
-          last_successful_scan_at: now,
-          last_scan_at: now,
-          last_changed_scan_at: now,
-          ingested_at: now,
-          package_set_hash: "sha256:package-set-#{unique}",
-          artifact_hash: "sha256:artifact-#{unique}",
-          hash_algorithm: "sha256-v1",
-          upload_reason: "changed",
-          unchanged_scan_count: 0,
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, endpoint_package} =
-      EndpointPackage
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          coordinate_key: "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64",
-          purl_canonical: "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64",
-          package_manager: "dpkg",
-          name: "zlib-sr-#{unique}",
-          version: "1.24.0-#{unique}",
-          architecture: "amd64",
-          ecosystem: "deb",
-          source_scope: "host",
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, package_row} =
-      EndpointInventoryPackage
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          scan_ref: scan.id,
-          endpoint_package_ref: endpoint_package.id,
-          device_uid: uid,
-          agent_id: agent_id,
-          name: "zlib-sr-#{unique}",
-          version: "1.24.0-#{unique}",
-          architecture: "amd64",
-          package_manager: "dpkg",
-          ecosystem: "deb",
-          purl: "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64",
-          purl_canonical: "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64",
-          cpes: ["cpe:2.3:a:zlib-sr:zlib-sr:1.24.0:*:*:*:*:*:*:*"],
-          source: "dpkg",
-          current: true,
-          evidence: %{},
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, advisory} =
-      VulnerabilityAdvisory
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          provider: "fixture",
-          feed_key: "cisa-kev",
-          source_object_id: "CVE-2026-#{unique}",
-          advisory_id: "CVE-2026-#{unique}",
-          cve_id: "CVE-2026-#{unique}",
-          title: "zlib-sr fixture vulnerability",
-          severity: "critical",
-          cvss_score: 9.8,
-          kev: true,
-          exploit_available: true,
-          affected_coordinates: [
-            %{
-              "type" => "purl",
-              "value" => "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64",
-              "version_ranges" => [%{"fixed_version" => "1.24.1-#{unique}"}]
-            }
-          ],
-          references: ["https://example.test/CVE-2026-#{unique}"],
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, match} =
-      EndpointVulnerabilityMatch
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          device_uid: uid,
-          agent_id: agent_id,
-          scan_ref: scan.id,
-          inventory_package_ref: package_row.id,
-          endpoint_package_ref: endpoint_package.id,
-          advisory_ref: advisory.id,
-          provider: "fixture",
-          feed_key: "cisa-kev",
-          advisory_id: "CVE-2026-#{unique}",
-          cve_id: "CVE-2026-#{unique}",
-          coordinate_type: "purl",
-          coordinate_value: "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64",
-          version_evidence: %{"installed_version" => "1.24.0-#{unique}"},
-          confidence: "high",
-          status: "active",
-          severity: "critical",
-          cvss_score: 9.8,
-          fixed_version: "1.24.1-#{unique}",
-          kev: true,
-          exploit_available: true,
-          evidence: %{
-            "package" => %{
-              "name" => "zlib-sr-#{unique}",
-              "version" => "1.24.0-#{unique}",
-              "package_manager" => "dpkg",
-              "purl_canonical" => "pkg:deb/zlib-sr-#{unique}@1.24.0-#{unique}?arch=amd64"
-            }
-          },
-          first_seen_at: now,
-          last_seen_at: now,
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    # The Software tab renders adjudicated assessments; the raw match above is the
-    # supporting evidence the assessment cites.
-    {:ok, _assessment} =
-      EndpointVulnerabilityAssessment
-      |> Ash.Changeset.for_create(:upsert, %{
-        device_uid: uid,
-        package_identity_key: "pkgid:v1:zlib-sr-#{unique}",
-        agent_id: agent_id,
-        scan_ref: scan.id,
-        inventory_package_ref: package_row.id,
-        endpoint_package_ref: endpoint_package.id,
-        cve_id: "CVE-2026-#{unique}",
-        status: "active",
-        assessment: "confirmed",
-        disposition: "affected",
-        authority: "fixture:zlib-sr-#{unique}",
-        applicability_reason: "exact package range",
-        freshness: "fresh",
-        provider: "fixture",
-        feed_key: "cisa-kev",
-        package_manager: "dpkg",
-        package_name: "zlib-sr-#{unique}",
-        installed_version: "1.24.0-#{unique}",
-        fixed_version: "1.24.1-#{unique}",
-        severity: "critical",
-        cvss_score: 9.8,
-        kev: true,
-        exploit_available: true,
-        supporting_match_ids: [match.id],
-        evidence: %{},
-        metadata: %{},
-        first_seen_at: now,
-        last_seen_at: now
-      })
-      |> Ash.create(scope: scope)
-
-    {:ok, rpm_endpoint_package} =
-      EndpointPackage
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          coordinate_key: "pkg:rpm/rpm-sr-#{unique}@3.0.13-#{unique}?arch=x86_64",
-          purl_canonical: "pkg:rpm/rpm-sr-#{unique}@3.0.13-#{unique}?arch=x86_64",
-          package_manager: "rpm",
-          name: "rpm-sr-#{unique}",
-          version: "3.0.13-#{unique}",
-          architecture: "x86_64",
-          ecosystem: "rpm",
-          source_scope: "host",
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, _rpm_package_row} =
-      EndpointInventoryPackage
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          scan_ref: scan.id,
-          endpoint_package_ref: rpm_endpoint_package.id,
-          device_uid: uid,
-          agent_id: agent_id,
-          name: "rpm-sr-#{unique}",
-          version: "3.0.13-#{unique}",
-          architecture: "x86_64",
-          package_manager: "rpm",
-          ecosystem: "rpm",
-          purl: "pkg:rpm/rpm-sr-#{unique}@3.0.13-#{unique}?arch=x86_64",
-          purl_canonical: "pkg:rpm/rpm-sr-#{unique}@3.0.13-#{unique}?arch=x86_64",
-          cpes: ["cpe:2.3:a:rpm-sr:rpm-sr:3.0.13:*:*:*:*:*:*:*"],
-          source: "rpm",
-          current: true,
-          evidence: %{},
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, content} =
-      EndpointInventoryArtifactContent
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          artifact_hash: "sha256:artifact-#{unique}",
-          object_key: "endpoint-inventory/by-hash/#{unique}.cdx.json",
-          content_type: "application/vnd.cyclonedx+json",
-          format: "CycloneDX",
-          spec_version: "1.6",
-          sha256: "artifact-#{unique}",
-          size_bytes: 4096,
-          first_uploaded_at: now,
-          last_referenced_at: now,
-          reference_count: 1,
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, _artifact} =
-      EndpointInventoryArtifact
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          scan_ref: scan.id,
-          artifact_content_ref: content.id,
-          agent_id: agent_id,
-          device_uid: uid,
-          artifact_hash: "sha256:artifact-#{unique}",
-          object_key: "endpoint-inventory/by-hash/#{unique}.cdx.json",
-          content_type: "application/vnd.cyclonedx+json",
-          format: "CycloneDX",
-          spec_version: "1.6",
-          sha256: "artifact-#{unique}",
-          size_bytes: 4096,
-          uploaded_at: now,
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
 
     {:ok, view, _html} = live(conn, ~p"/devices/#{uid}?tab=software")
-    html = render_until(view, "Endpoint Software", 10_000)
-
-    assert html =~ "Endpoint Software"
-    assert html =~ "Software"
-    assert html =~ "Live Query"
-    assert html =~ "Cohort Query"
-    assert html =~ "Source Diagnostics"
-    assert html =~ "Package Managers"
-    assert html =~ "endpoint_inventory_query"
-    assert html =~ "endpoint_inventory_cohort_query"
-    assert html =~ "endpoint-inventory-package-filter"
-    assert html =~ ~s(data-testid="vulnerability-assessment-sections")
-    assert html =~ "Confirmed vulnerabilities"
-    assert has_element?(view, ~s([data-testid="cve-finding"][data-cve="CVE-2026-#{unique}"]), "KEV")
-    assert html =~ "fix 1.24.1-#{unique}"
-    assert html =~ "fixture:zlib-sr-#{unique}"
-    assert html =~ "scanned"
-    assert html =~ "complete"
-    assert html =~ agent_id
-    assert html =~ "serviceradar-endpoint-inventory test"
-    assert html =~ "Showing 1-2 of 2"
-    assert html =~ "zlib-sr-#{unique}"
-    assert html =~ "rpm-sr-#{unique}"
-    assert html =~ "1.24.0-#{unique}"
-    assert html =~ "3.0.13-#{unique}"
-    assert html =~ "dpkg"
-    assert html =~ "rpm"
-    assert html =~ "pkg:deb/zlib-sr"
-    assert html =~ "High"
-    assert html =~ "87"
-    assert html =~ "endpoint-inventory/by-hash/#{unique}.cdx.json"
-
-    filtered_html =
-      view
-      |> form("#endpoint-inventory-package-filter", %{
-        "endpoint_inventory_filter" => %{"package_manager" => "rpm"}
-      })
-      |> render_change()
-
-    assert filtered_html =~ "Filtered"
-    assert filtered_html =~ "Showing 1-1 of 1"
-    assert filtered_html =~ "(of 2 total)"
-    assert filtered_html =~ "rpm-sr-#{unique}"
-    refute filtered_html =~ "zlib-sr-#{unique}</td>"
-
-    no_match_html =
-      view
-      |> form("#endpoint-inventory-package-filter", %{
-        "endpoint_inventory_filter" => %{"q" => "does-not-match-#{unique}"}
-      })
-      |> render_change()
-
-    assert no_match_html =~ "No package rows match the current filters."
-  end
-
-  @tag :web_ng_shared_fixture_db
-  test "groups NVD and KEV rows for the same CVE into one Software-tab card", %{
-    conn: conn,
-    scope: scope
-  } do
-    unique = System.unique_integer([:positive])
-    uid = "sr:test-device-cve-priority-#{unique}"
-    agent_id = "agent-cve-priority-#{unique}"
-    now = DateTime.truncate(DateTime.utc_now(), :second)
-    cve_id = "CVE-2026-#{unique}"
-
-    Repo.insert_all("ocsf_devices", [
-      %{
-        uid: uid,
-        type_id: 0,
-        hostname: "cve-priority-#{unique}",
-        is_available: true,
-        risk_level: "Critical",
-        risk_level_id: 4,
-        risk_score: 90,
-        first_seen_time: now,
-        last_seen_time: now
-      }
-    ])
-
-    {:ok, scan} =
-      EndpointInventoryScan
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          device_uid: uid,
-          agent_id: agent_id,
-          scan_id: "scan-cve-priority-#{unique}",
-          collector_name: "serviceradar-endpoint-inventory",
-          collector_version: "test",
-          state: "scanned",
-          coverage_state: "complete",
-          package_count: 1,
-          enabled_sources: ["dpkg"],
-          manager_counts: %{"dpkg" => 1},
-          source_summaries: [%{"source" => "dpkg", "state" => "scanned", "package_count" => 1}],
-          current: true,
-          last_successful_scan_at: now,
-          last_scan_at: now,
-          ingested_at: now,
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, endpoint_package} =
-      EndpointPackage
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          coordinate_key: "pkg:deb/openssl-#{unique}@3.0.13",
-          purl_canonical: "pkg:deb/openssl-#{unique}@3.0.13",
-          package_manager: "dpkg",
-          name: "openssl-#{unique}",
-          version: "3.0.13",
-          architecture: "amd64",
-          ecosystem: "deb",
-          source_scope: "host",
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, package_row} =
-      EndpointInventoryPackage
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          scan_ref: scan.id,
-          endpoint_package_ref: endpoint_package.id,
-          device_uid: uid,
-          agent_id: agent_id,
-          name: "openssl-#{unique}",
-          version: "3.0.13",
-          architecture: "amd64",
-          package_manager: "dpkg",
-          ecosystem: "deb",
-          purl: "pkg:deb/openssl-#{unique}@3.0.13",
-          purl_canonical: "pkg:deb/openssl-#{unique}@3.0.13",
-          cpes: ["cpe:2.3:a:openssl:openssl:3.0.13:*:*:*:*:*:*:*"],
-          source: "dpkg",
-          current: true,
-          evidence: %{},
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, nvd_advisory} =
-      VulnerabilityAdvisory
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          provider: "nvd",
-          feed_key: "nist-nvd2",
-          source_object_id: "#{cve_id}-nvd",
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          title: cve_id,
-          description: "OpenSSL overflow for grouping test",
-          severity: "high",
-          cvss_score: 7.5,
-          kev: false,
-          exploit_available: false,
-          affected_coordinates: [],
-          references: ["https://example.test/#{cve_id}"],
-          metadata: %{}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, kev_advisory} =
-      VulnerabilityAdvisory
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          provider: "cisa",
-          feed_key: "cisa-kev",
-          source_object_id: "#{cve_id}-kev",
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          title: "OpenSSL KEV",
-          description: "Known exploited",
-          kev: true,
-          exploit_available: true,
-          affected_coordinates: [],
-          references: [],
-          metadata: %{"priority" => %{"due_date" => "2024-02-01"}}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, nvd_match} =
-      EndpointVulnerabilityMatch
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          device_uid: uid,
-          agent_id: agent_id,
-          scan_ref: scan.id,
-          inventory_package_ref: package_row.id,
-          endpoint_package_ref: endpoint_package.id,
-          advisory_ref: nvd_advisory.id,
-          provider: "nvd",
-          feed_key: "nist-nvd2",
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          coordinate_type: "cpe",
-          coordinate_value: "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*",
-          version_evidence: %{"installed_version" => "3.0.13"},
-          confidence: "medium",
-          status: "active",
-          severity: "high",
-          cvss_score: 7.5,
-          fixed_version: "3.0.14",
-          kev: false,
-          exploit_available: false,
-          evidence: %{
-            "package" => %{"name" => "openssl-#{unique}", "version" => "3.0.13"}
-          },
-          first_seen_at: now,
-          last_seen_at: now,
-          metadata: %{"description" => "OpenSSL overflow for grouping test"}
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    {:ok, kev_match} =
-      EndpointVulnerabilityMatch
-      |> Ash.Changeset.for_create(
-        :upsert,
-        %{
-          device_uid: uid,
-          agent_id: agent_id,
-          scan_ref: scan.id,
-          inventory_package_ref: package_row.id,
-          endpoint_package_ref: endpoint_package.id,
-          advisory_ref: kev_advisory.id,
-          provider: "cisa",
-          feed_key: "cisa-kev",
-          advisory_id: cve_id,
-          cve_id: cve_id,
-          coordinate_type: "vendor_product",
-          coordinate_value: "openssl",
-          version_evidence: %{"installed_version" => "3.0.13"},
-          confidence: "low",
-          status: "active",
-          kev: true,
-          exploit_available: true,
-          evidence: %{
-            "package" => %{"name" => "openssl-#{unique}", "version" => "3.0.13"}
-          },
-          first_seen_at: now,
-          last_seen_at: now,
-          metadata: %{
-            "match_kind" => "name",
-            "priority" => %{"due_date" => "2024-02-01"}
-          }
-        }
-      )
-      |> Ash.create(scope: scope)
-
-    # One adjudicated assessment for the package/CVE cites both feeds' raw matches.
-    {:ok, _assessment} =
-      EndpointVulnerabilityAssessment
-      |> Ash.Changeset.for_create(:upsert, %{
-        device_uid: uid,
-        package_identity_key: "pkgid:v1:openssl-#{unique}",
-        agent_id: agent_id,
-        scan_ref: scan.id,
-        inventory_package_ref: package_row.id,
-        endpoint_package_ref: endpoint_package.id,
-        cve_id: cve_id,
-        status: "active",
-        assessment: "confirmed",
-        disposition: "affected",
-        authority: "fixture:openssl-#{unique}",
-        applicability_reason: "exact package range",
-        freshness: "fresh",
-        provider: "nvd",
-        feed_key: "nist-nvd2",
-        package_manager: "dpkg",
-        package_name: "openssl-#{unique}",
-        installed_version: "3.0.13",
-        fixed_version: "3.0.14",
-        severity: "high",
-        cvss_score: 7.5,
-        kev: true,
-        exploit_available: true,
-        supporting_match_ids: [nvd_match.id, kev_match.id],
-        evidence: %{},
-        metadata: %{},
-        first_seen_at: now,
-        last_seen_at: now
-      })
-      |> Ash.create(scope: scope)
-
-    {:ok, view, _html} = live(conn, ~p"/devices/#{uid}?tab=software")
-    html = render_until(view, cve_id, 10_000)
-
-    assert html =~ cve_id
-    assert html =~ "KEV"
-    assert html =~ "7.5"
-    assert length(Regex.scan(~r/data-testid="cve-finding"/, html)) == 1
-
-    modal_html =
-      view
-      |> element("tr[phx-click=endpoint_inventory_open_package]", "openssl-#{unique}")
-      |> render_click()
-
-    assert modal_html =~ cve_id
-    assert modal_html =~ "KEV"
-    assert modal_html =~ "OpenSSL overflow for grouping test"
-    assert modal_html =~ "3.0.14"
-    assert modal_html =~ "2024-02-01"
-    assert modal_html =~ "cpe:2.3:a:openssl:openssl"
-    refute modal_html =~ "2 CVEs"
-    # Table row + modal card, still one CVE.
-    assert length(Regex.scan(~r/data-testid="cve-finding"/, modal_html)) == 2
-  end
-
-  @tag :web_ng_shared_fixture_db
-  test "renders endpoint software empty and unhealthy scan states on device details", %{
-    conn: conn,
-    scope: scope
-  } do
-    unique = System.unique_integer([:positive])
-    now = DateTime.truncate(DateTime.utc_now(), :second)
-    grace_window_at = DateTime.shift(now, hour: -25)
-    stale_at = DateTime.shift(now, hour: -27)
-
-    # The agent-only Software tab is not offered for a device that hosts no agent
-    # and has no inventory.
-    no_agent_uid = "sr:test-device-endpoint-state-no-agent-#{unique}"
-
-    Repo.insert_all("ocsf_devices", [
-      %{
-        uid: no_agent_uid,
-        type_id: 0,
-        hostname: "endpoint-state-no-agent-#{unique}",
-        is_available: true,
-        first_seen_time: now,
-        last_seen_time: now
-      }
-    ])
-
-    {:ok, no_agent_view, _html} = live(conn, ~p"/devices/#{no_agent_uid}?tab=software")
-    assert render_until(no_agent_view, "endpoint-state-no-agent-#{unique}", 10_000) =~ "endpoint-state-no-agent"
-    refute has_element?(no_agent_view, "button[phx-click='switch_tab'][phx-value-tab='software']")
-    refute render(no_agent_view) =~ "Endpoint Software"
-
-    scenarios = [
-      %{
-        suffix: "no-scan",
-        scan: nil,
-        title: "No endpoint inventory scan yet",
-        detail: "no endpoint inventory scan has been ingested",
-        empty: "Endpoint inventory is available for this device, but no scan has reported yet."
-      },
-      %{
-        suffix: "disabled",
-        scan: %{
-          state: "disabled",
-          coverage_state: "disabled",
-          package_count: 0,
-          last_scan_at: now,
-          last_successful_scan_at: nil,
-          source_summaries: []
-        },
-        title: "Endpoint inventory is disabled",
-        detail: "collector is disabled",
-        empty: "Endpoint inventory is disabled for this device."
-      },
-      %{
-        suffix: "failed",
-        scan: %{
-          state: "scan_failed",
-          coverage_state: "failed",
-          package_count: 0,
-          last_scan_at: now,
-          last_successful_scan_at: nil,
-          source_summaries: [
-            %{"source" => "dpkg", "state" => "failed", "reason" => "dpkg exited 2"}
-          ]
-        },
-        title: "Latest endpoint inventory scan failed",
-        detail: "dpkg exited 2",
-        empty: "The latest endpoint inventory scan failed before package rows were accepted."
-      },
-      %{
-        suffix: "partial",
-        scan: %{
-          state: "scanned",
-          coverage_state: "partial",
-          package_count: 0,
-          last_scan_at: now,
-          last_successful_scan_at: now,
-          source_summaries: [
-            %{"source" => "rpm", "state" => "partial", "reason" => "rpm output truncated"}
-          ]
-        },
-        title: "Latest endpoint inventory scan is partial",
-        detail: "rpm output truncated",
-        empty: "The latest endpoint inventory scan is partial and produced no current package rows."
-      },
-      %{
-        suffix: "grace-window",
-        scan: %{
-          state: "scanned",
-          coverage_state: "complete",
-          package_count: 0,
-          last_scan_at: grace_window_at,
-          last_successful_scan_at: grace_window_at,
-          source_summaries: [%{"source" => "dpkg", "state" => "complete", "package_count" => 0}]
-        },
-        title: "Scan completed with no package rows",
-        detail: "reported complete coverage",
-        empty: "The latest endpoint inventory scan completed, but it did not report current package rows."
-      },
-      %{
-        suffix: "stale",
-        scan: %{
-          state: "scanned",
-          coverage_state: "complete",
-          package_count: 0,
-          last_scan_at: stale_at,
-          last_successful_scan_at: stale_at,
-          source_summaries: [%{"source" => "dpkg", "state" => "complete", "package_count" => 0}]
-        },
-        title: "Latest successful scan is stale",
-        detail: "older than 26 hours",
-        empty: "No current package rows are available and the latest successful scan is stale."
-      },
-      %{
-        suffix: "complete-empty",
-        scan: %{
-          state: "scanned",
-          coverage_state: "complete",
-          package_count: 0,
-          last_scan_at: now,
-          last_successful_scan_at: now,
-          source_summaries: [%{"source" => "dpkg", "state" => "complete", "package_count" => 0}]
-        },
-        title: "Scan completed with no package rows",
-        detail: "reported complete coverage",
-        empty: "The latest endpoint inventory scan completed, but it did not report current package rows."
-      }
-    ]
-
-    for scenario <- scenarios do
-      uid = "sr:test-device-endpoint-state-#{scenario.suffix}-#{unique}"
-      agent_id = "agent-endpoint-state-#{scenario.suffix}-#{unique}"
-
-      Repo.insert_all("ocsf_devices", [
-        %{
-          uid: uid,
-          type_id: 0,
-          hostname: "endpoint-state-#{scenario.suffix}-#{unique}",
-          agent_id: agent_id,
-          is_available: true,
-          first_seen_time: now,
-          last_seen_time: now
-        }
-      ])
-
-      # The device hosts the registered agent, which is what offers the Software tab.
-      Repo.insert_all("ocsf_agents", [
-        %{
-          uid: agent_id,
-          name: agent_id,
-          type_id: 0,
-          device_uid: uid,
-          capabilities: ["endpoint_inventory"],
-          status: "connected",
-          is_healthy: true,
-          first_seen_time: now,
-          last_seen_time: now,
-          created_time: now,
-          modified_time: now
-        }
-      ])
-
-      if is_map(scenario.scan) do
-        insert_endpoint_inventory_scan!(scope, %{
-          device_uid: uid,
-          agent_id: agent_id,
-          scan_id: "scan-#{scenario.suffix}-#{unique}",
-          state: scenario.scan.state,
-          coverage_state: scenario.scan.coverage_state,
-          package_count: scenario.scan.package_count,
-          last_scan_at: scenario.scan.last_scan_at,
-          last_successful_scan_at: scenario.scan.last_successful_scan_at,
-          source_summaries: scenario.scan.source_summaries
-        })
-      end
-
-      {:ok, view, _html} = live(conn, ~p"/devices/#{uid}?tab=software")
-      html = render_until(view, scenario.title, 10_000)
-
-      assert html =~ "Endpoint Software"
-      assert html =~ scenario.title
-      assert html =~ scenario.detail
-      assert html =~ scenario.empty
-    end
+    assert render_until(view, hostname, 10_000) =~ hostname
+    refute has_element?(view, "button[phx-click='switch_tab'][phx-value-tab='software']")
+    refute has_element?(view, "#device-software")
   end
 
   @tag :web_ng_shared_fixture_db
@@ -3892,9 +3188,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       send(view.pid, {:device_updated, device_uid, %{}})
 
       # Past cooldown expiry the single deferred refresh fires and reloads.
-      Process.sleep(800)
-      render(view)
-      assert current_hostname(view) == "refresh-host-after"
+      assert eventually_hostname?(view, "refresh-host-after")
     end
 
     # Stored availability history is announced only as an invalidation hint.
@@ -4804,6 +4098,28 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
   defp refresh_assigns(view), do: :sys.get_state(view.pid).socket.assigns
 
+  # Polls the rendered page for up to ten seconds.
+  defp eventually_hostname?(view, hostname) do
+    poll_hostname(view, hostname, System.monotonic_time(:millisecond) + 10_000)
+  end
+
+  defp poll_hostname(view, hostname, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+    render(view)
+
+    cond do
+      current_hostname(view) == hostname ->
+        true
+
+      remaining <= 0 ->
+        false
+
+      true ->
+        Process.sleep(min(50, remaining))
+        poll_hostname(view, hostname, deadline)
+    end
+  end
+
   defp current_hostname(view) do
     refresh_assigns(view).results
     |> Enum.find(%{}, &is_map/1)
@@ -5169,39 +4485,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
   defp uuid_binary do
     Ecto.UUID.dump!(Ecto.UUID.generate())
-  end
-
-  defp insert_endpoint_inventory_scan!(scope, attrs) do
-    now = DateTime.truncate(DateTime.utc_now(), :second)
-
-    params =
-      Map.merge(
-        %{
-          collector_name: "serviceradar-endpoint-inventory",
-          collector_version: "test",
-          enabled_sources: [],
-          manager_counts: %{},
-          source_summaries: [],
-          artifact_count: 0,
-          current: true,
-          last_changed_scan_at: Map.get(attrs, :last_successful_scan_at) || Map.get(attrs, :last_scan_at) || now,
-          ingested_at: now,
-          package_set_hash: "sha256:package-set-#{Map.fetch!(attrs, :scan_id)}",
-          artifact_hash: nil,
-          hash_algorithm: "sha256-v1",
-          upload_reason: "changed",
-          unchanged_scan_count: 0,
-          metadata: %{}
-        },
-        attrs
-      )
-
-    {:ok, scan} =
-      EndpointInventoryScan
-      |> Ash.Changeset.for_create(:create, params)
-      |> Ash.create(scope: scope)
-
-    scan
   end
 
   defp manual_device_uid(ip) do

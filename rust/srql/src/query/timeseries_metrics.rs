@@ -576,7 +576,7 @@ fn build_interface_hourly_order_clause(order: &[OrderClause]) -> String {
     }
 }
 
-fn interface_hourly_order_column(field: &str) -> Option<&'static str> {
+pub(super) fn interface_hourly_order_column(field: &str) -> Option<&'static str> {
     match field {
         "bucket" | "time" | "timestamp" => Some("bucket"),
         "partition" => Some("partition"),
@@ -746,7 +746,7 @@ fn build_disk_hourly_order_clause(order: &[OrderClause]) -> String {
     }
 }
 
-fn disk_hourly_order_column(field: &str) -> Option<&'static str> {
+pub(super) fn disk_hourly_order_column(field: &str) -> Option<&'static str> {
     match field {
         "bucket" | "time" | "timestamp" => Some("bucket"),
         "device_id" => Some("device_id"),
@@ -1289,15 +1289,16 @@ fn build_interface_profile_hour_of_week_query(
         r#"WITH hourly AS (
   SELECT
     device_id AS series,
-    partition,
+    MIN(partition) AS partition,
     target_device_ip,
     if_index,
     metric_type,
     metric_name,
     bucket,
-    avg_rate_per_second::float8 AS sample_value
+    AVG(avg_rate_per_second)::float8 AS sample_value
   FROM {INTERFACE_HOURLY_TABLE}
   {where_sql}
+  GROUP BY device_id, target_device_ip, if_index, metric_type, metric_name, bucket
 ),
 local_hourly AS (
   SELECT
@@ -1314,7 +1315,7 @@ local_hourly AS (
   FROM hourly
 ),
 latest AS (
-  SELECT DISTINCT ON (series, if_index, metric_name)
+  SELECT DISTINCT ON (series, if_index, metric_name, target_device_ip)
     series,
     partition,
     target_device_ip,
@@ -1326,10 +1327,10 @@ latest AS (
     EXTRACT(DOW FROM timezone(?, bucket))::int AS dow,
     EXTRACT(HOUR FROM timezone(?, bucket))::int AS hod
   FROM hourly
-  ORDER BY series, if_index, metric_name, bucket DESC
+  ORDER BY series, if_index, metric_name, target_device_ip, bucket DESC
 ),
 profile_rows AS (
-  SELECT DISTINCT ON (series, if_index, metric_name, dow, hod)
+  SELECT DISTINCT ON (series, if_index, metric_name, target_device_ip, dow, hod)
     series,
     partition,
     target_device_ip,
@@ -1341,10 +1342,10 @@ profile_rows AS (
     dow,
     hod
   FROM local_hourly
-  ORDER BY series, if_index, metric_name, dow, hod, bucket DESC
+  ORDER BY series, if_index, metric_name, target_device_ip, dow, hod, bucket DESC
 ),
 profile_keys AS (
-  SELECT DISTINCT series, if_index, metric_name, dow, hod
+  SELECT DISTINCT series, if_index, metric_name, target_device_ip, dow, hod
   FROM {selected_rows}
 ),
 mean_profile AS (
@@ -1352,6 +1353,7 @@ mean_profile AS (
     h.series,
     h.if_index,
     h.metric_name,
+    h.target_device_ip,
     h.dow,
     h.hod,
     COUNT(*)::bigint AS bucket_count,
@@ -1362,9 +1364,10 @@ mean_profile AS (
     ON k.series = h.series
    AND k.if_index = h.if_index
    AND k.metric_name = h.metric_name
+   AND k.target_device_ip IS NOT DISTINCT FROM h.target_device_ip
    AND k.dow = h.dow
    AND k.hod = h.hod
-  GROUP BY 1, 2, 3, 4, 5
+  GROUP BY 1, 2, 3, 4, 5, 6
 ),
 robust_values AS (
   SELECT h.*
@@ -1373,12 +1376,14 @@ robust_values AS (
     ON k.series = h.series
    AND k.if_index = h.if_index
    AND k.metric_name = h.metric_name
+   AND k.target_device_ip IS NOT DISTINCT FROM h.target_device_ip
    AND k.dow = h.dow
    AND k.hod = h.hod
   LEFT JOIN latest l
     ON l.series = h.series
    AND l.if_index = h.if_index
    AND l.metric_name = h.metric_name
+   AND l.target_device_ip IS NOT DISTINCT FROM h.target_device_ip
    AND l.bucket = h.bucket
   WHERE l.bucket IS NULL
 ),
@@ -1387,19 +1392,21 @@ robust_base AS (
     series,
     if_index,
     metric_name,
+    target_device_ip,
     dow,
     hod,
     percentile_cont(0.5) WITHIN GROUP (ORDER BY sample_value)::float8 AS center,
     percentile_cont(0.05) WITHIN GROUP (ORDER BY sample_value)::float8 AS p05,
     percentile_cont(0.95) WITHIN GROUP (ORDER BY sample_value)::float8 AS p95
   FROM robust_values
-  GROUP BY 1, 2, 3, 4, 5
+  GROUP BY 1, 2, 3, 4, 5, 6
 ),
 robust_profile AS (
   SELECT
     b.series,
     b.if_index,
     b.metric_name,
+    b.target_device_ip,
     b.dow,
     b.hod,
     b.center,
@@ -1412,9 +1419,10 @@ robust_profile AS (
     ON v.series = b.series
    AND v.if_index = b.if_index
    AND v.metric_name = b.metric_name
+   AND v.target_device_ip IS NOT DISTINCT FROM b.target_device_ip
    AND v.dow = b.dow
    AND v.hod = b.hod
-  GROUP BY b.series, b.if_index, b.metric_name, b.dow, b.hod, b.center, b.p05, b.p95
+  GROUP BY b.series, b.if_index, b.metric_name, b.target_device_ip, b.dow, b.hod, b.center, b.p05, b.p95
 )
 SELECT jsonb_build_object(
   'series', l.series,
@@ -1441,12 +1449,14 @@ JOIN mean_profile p
   ON p.series = l.series
  AND p.if_index = l.if_index
  AND p.metric_name = l.metric_name
+ AND p.target_device_ip IS NOT DISTINCT FROM l.target_device_ip
  AND p.dow = l.dow
  AND p.hod = l.hod
 LEFT JOIN robust_profile r
   ON r.series = l.series
  AND r.if_index = l.if_index
  AND r.metric_name = l.metric_name
+ AND r.target_device_ip IS NOT DISTINCT FROM l.target_device_ip
  AND r.dow = l.dow
  AND r.hod = l.hod{}
 LIMIT {} OFFSET {}"#,
@@ -1477,12 +1487,13 @@ fn build_interface_profile_filter_clause(
     }
 }
 
-fn build_interface_profile_order_clause(plan: &QueryPlan) -> String {
+pub(super) fn build_interface_profile_order_clause(plan: &QueryPlan) -> String {
     let mut parts = Vec::new();
     for clause in &plan.order {
         let column = match clause.field.as_str() {
             "series" | "series_key" => "l.series",
             "if_index" => "l.if_index",
+            "target_device_ip" => "l.target_device_ip",
             "metric_name" => "l.metric_name",
             "dow" => "l.dow",
             "hod" => "l.hod",
@@ -1509,6 +1520,7 @@ fn build_interface_profile_order_clause(plan: &QueryPlan) -> String {
         ("metric_name", "l.metric_name"),
         ("dow", "l.dow"),
         ("hod", "l.hod"),
+        ("target_device_ip", "l.target_device_ip"),
     ] {
         if !plan.order.iter().any(|clause| {
             matches!(field, "series") && matches!(clause.field.as_str(), "series" | "series_key")
@@ -3261,10 +3273,10 @@ mod tests {
             sql.sql.contains("FROM timeseries_metrics_interface_hourly")
                 && sql
                     .sql
-                    .contains("avg_rate_per_second::float8 AS sample_value")
-                && sql
-                    .sql
-                    .contains("SELECT DISTINCT ON (series, if_index, metric_name)")
+                    .contains("AVG(avg_rate_per_second)::float8 AS sample_value")
+                && sql.sql.contains(
+                    "SELECT DISTINCT ON (series, if_index, metric_name, target_device_ip)"
+                )
                 && sql.sql.contains("profile_keys AS")
                 && sql.sql.contains("JOIN profile_keys k")
                 && sql.sql.contains("'if_index', l.if_index")

@@ -97,7 +97,16 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
       Task.async(fn ->
         DirectSession.run(fn session ->
           [[true]] = Postgrex.query!(session, "SELECT pg_try_advisory_lock(74526, 0)", []).rows
-          Process.sleep(60_000)
+
+          try do
+            receive do
+              :release -> :ok
+            after
+              60_000 -> :ok
+            end
+          after
+            Postgrex.query(session, "SELECT pg_advisory_unlock_all()", [])
+          end
         end)
       end)
 
@@ -112,8 +121,94 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
                  [base]
                ).rows
     after
-      Task.shutdown(holder, :brutal_kill)
+      send(holder.pid, :release)
+      Task.await(holder, 5_000)
+      await_lock_released()
     end
+  end
+
+  @tag sandbox: :unboxed
+  test "a disconnected broker stops the drain without exhausting or advancing demand", %{
+    base: base
+  } do
+    assert {:error, :not_connected} = ServiceRadar.NATS.Connection.get()
+    assert :ok = Scopes.request(base)
+    assert :ok = Scopes.request(base + 1)
+    backdate_scope_request(base + 1)
+    create_generation(base + 1, "complete")
+
+    Repo.query!(
+      "UPDATE platform.exposure_snapshot_scopes SET attempts = 9 WHERE scope_ord = $1",
+      [base]
+    )
+
+    assert :ok = PublisherWorker.perform(%Oban.Job{id: base, args: %{}})
+
+    assert [["pending", 9, nil], ["pending", 0, nil]] =
+             Repo.query!(
+               """
+               SELECT status, attempts, claimed_by FROM platform.exposure_snapshot_scopes
+               WHERE scope_ord IN ($1, $2) ORDER BY scope_ord
+               """,
+               [base, base + 1]
+             ).rows
+  end
+
+  @tag sandbox: :unboxed
+  test "a publisher that loses the session lock returns its claim and stops", %{base: base} do
+    assert :ok = Scopes.request(base)
+    assert :ok = Scopes.request(base + 1)
+    backdate_scope_request(base)
+    backdate_scope_request(base + 1)
+
+    # A new backend has taken the advisory lock after the old reader disconnected.
+    assert :ok =
+             DirectSession.run(fn owner ->
+               [[true]] = Postgrex.query!(owner, "SELECT pg_try_advisory_lock(74526, 0)", []).rows
+
+               try do
+                 assert :ok =
+                          DirectSession.run(fn stale -> PublisherWorker.drain(stale, base, 0) end)
+
+                 assert [[0, "pending", nil, nil, true], [0, "pending", nil, nil, true]] =
+                          Repo.query!(
+                            """
+                            SELECT attempts, status, claimed_by, error,
+                                   not_before < now() - interval '30 seconds'
+                            FROM platform.exposure_snapshot_scopes
+                            WHERE scope_ord IN ($1, $2) ORDER BY scope_ord
+                            """,
+                            [base, base + 1]
+                          ).rows
+
+                 assert {:ok, %{scope_ord: ^base}} = Scopes.claim(base + 1)
+                 :ok
+               after
+                 Postgrex.query(owner, "SELECT pg_advisory_unlock_all()", [])
+               end
+             end)
+
+    await_lock_released()
+  end
+
+  @tag sandbox: :unboxed
+  test "a stale publisher's requeue leaves a replacement claim intact", %{base: base} do
+    assert :ok = Scopes.request(base)
+    assert {:ok, %{id: id, scope_ord: ^base}} = Scopes.claim(base)
+
+    # Fresh demand re-pends the row and another publisher claims it.
+    assert :ok = Scopes.request(base)
+    assert {:ok, %{id: ^id}} = Scopes.claim(base + 1)
+
+    assert :ok = Scopes.requeue(id, base)
+
+    assert [["publishing", claimed_by]] =
+             Repo.query!(
+               "SELECT status, claimed_by FROM platform.exposure_snapshot_scopes WHERE id = $1",
+               [id]
+             ).rows
+
+    assert claimed_by == base + 1
   end
 
   @tag sandbox: :unboxed
@@ -425,6 +520,45 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
              ).rows
   end
 
+  # The publisher is bounded at two scans per second across scope boundaries:
+  # a scope that settles right after the previous scope's last check still
+  # waits out the 500 ms interval instead of scanning immediately.
+  @tag sandbox: :unboxed
+  test "consecutive scope settlements keep the two-per-second scan bound", %{base: base} do
+    [first, second] =
+      for scope <- [base, base + 1] do
+        generation = create_generation(scope, "complete")
+
+        [[id]] =
+          Repo.query!(
+            """
+            INSERT INTO platform.exposure_snapshot_scopes
+              (scope_ord, status, generation_id, claimed_by, lease_expires_at)
+            VALUES ($1, 'publishing', $2, 12345, now() + interval '1 minute')
+            RETURNING id
+            """,
+            [scope, generation]
+          ).rows
+
+        {id, generation}
+      end
+
+    started = System.monotonic_time(:millisecond)
+    {first_id, first_generation} = first
+    {second_id, second_generation} = second
+
+    assert {:ok, ready_at} = PublisherWorker.await_settlement(first_id, first_generation, started)
+    assert {:ok, _} = PublisherWorker.await_settlement(second_id, second_generation, ready_at)
+
+    assert System.monotonic_time(:millisecond) - started >= 500
+
+    assert [["complete"], ["complete"]] =
+             Repo.query!(
+               "SELECT status FROM platform.exposure_snapshot_scopes WHERE id = ANY($1) ORDER BY id",
+               [[first_id, second_id]]
+             ).rows
+  end
+
   defp create_generation(scope, status) do
     owner = Ecto.UUID.generate()
     [[snapshot]] = Repo.query!("SELECT pg_current_snapshot()::text", []).rows
@@ -471,17 +605,8 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
   end
 
   defp await_lock_held(attempts \\ 60) do
-    [[held]] =
-      Repo.query!(
-        """
-        SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
-          AND granted AND classid::bigint = 74526 AND objid = 0 AND objsubid = 2)
-        """,
-        []
-      ).rows
-
     cond do
-      held ->
+      lock_held?() ->
         :ok
 
       attempts <= 1 ->
@@ -491,5 +616,33 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherDbTest do
         Process.sleep(250)
         await_lock_held(attempts - 1)
     end
+  end
+
+  defp await_lock_released(attempts \\ 60) do
+    cond do
+      not lock_held?() ->
+        :ok
+
+      attempts <= 1 ->
+        flunk("publisher session lock was not released by the holder")
+
+      true ->
+        Process.sleep(250)
+        await_lock_released(attempts - 1)
+    end
+  end
+
+  defp lock_held? do
+    [[held]] =
+      Repo.query!(
+        """
+        SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+          AND granted AND classid::bigint = 74526 AND objid = 0 AND objsubid = 2
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))
+        """,
+        []
+      ).rows
+
+    held
   end
 end

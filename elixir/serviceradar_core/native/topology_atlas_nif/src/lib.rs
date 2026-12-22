@@ -33,7 +33,8 @@ use model::{
 
 mod atoms {
     rustler::atoms! {ok, error, not_found, items, next_cursor, device, aggregate, boundary,
-    insert_positions, update_positions, activate_device_ids, deactivate_device_ids,
+    insert_positions, update_positions, relocate_positions, activate_device_ids,
+    deactivate_device_ids,
     upsert_relations, deactivate_relation_ids}
 }
 
@@ -580,6 +581,8 @@ fn delta_page(
                     indexed_page(env, &c.positions, &d.insert_positions, cursor, limit)
                 } else if operation == atoms::update_positions() {
                     page(env, &d.update_positions, cursor, limit)
+                } else if operation == atoms::relocate_positions() {
+                    indexed_page(env, &c.positions, &d.relocate_positions, cursor, limit)
                 } else if operation == atoms::activate_device_ids() {
                     page(env, &d.activate_device_ids, cursor, limit)
                 } else if operation == atoms::deactivate_device_ids() {

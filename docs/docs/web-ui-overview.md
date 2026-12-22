@@ -82,7 +82,7 @@ order, so only matching results appear.
   to each other. See [Network Topology](./network-topology.md).
 - **NetFlow Map / Spatial** — geospatial views of traffic flows and field
   survey data. Flow panels are served from the StarRocks warehouse and report a
-  warehouse-required error until the `flows` dataset is cut over; see
+  warehouse-required error until StarRocks is enabled; see
   [NetFlow](./netflow.md).
 
 ## Diagnostics
@@ -132,8 +132,8 @@ groups:
     - **Remote Access**: Session Recordings, Host Keys and Desktop Targets.
       See [Remote Access](./remote-access.md).
     - **Threat Intelligence**: Threat Intel
-      (`/settings/networks/threat-intel`) and Vulnerability Feeds
-      (`/settings/security/vulnerability-feeds`).
+      (`/settings/networks/threat-intel`) and Vulnerability Service
+      (`/settings/security/vulnerability-service`).
   - **Alerts**: Rules (`/settings/rules`; see the
     [Rule Builder](./rule-builder.md)), Anomaly Detection, and Notifications
     (`/settings/notifications`; start with the

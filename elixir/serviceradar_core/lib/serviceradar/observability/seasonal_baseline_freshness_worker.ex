@@ -3,13 +3,13 @@ defmodule ServiceRadar.Observability.SeasonalBaselineFreshnessWorker do
   Tripwire for seasonal baseline delivery going stale (design D7).
 
   `SeasonalDisposition.EdgeBaselineProducer` records a
-  `seasonal-baseline-producer` health-event heartbeat on every successful
-  delivery run. If no healthy heartbeat landed within
+  `seasonal-baseline-producer` health-event heartbeat on every delivery run.
+  If no `:healthy` heartbeat landed within
   `:seasonal_baseline_freshness_hours` (default #{26} — a daily seasonal
   cycle plus margin over the hourly producer cron), baseline delivery is
-  dead or silently failing (crashed cron, params rejected on write) and an
-  unhealthy `:core` health event (`seasonal-baseline-freshness`) is recorded
-  via `TripwireHealth`.
+  dead, partially failing, or delivering zero usable baselines to enabled
+  assignments, and an unhealthy `:core` health event
+  (`seasonal-baseline-freshness`) is recorded via `TripwireHealth`.
 
   No enabled anomaly profiles means there is nothing to deliver — skip, no
   signal. The producer's env gates are honored at schedule time:
@@ -94,9 +94,9 @@ defmodule ServiceRadar.Observability.SeasonalBaselineFreshnessWorker do
     :ok
   end
 
-  # The producer writes one `seasonal-baseline-producer` health event per
-  # successful run, so "any healthy event inside the window" == "delivery ran
-  # recently".
+  # The producer writes one `seasonal-baseline-producer` health event per run,
+  # recording `:healthy` only when all sources succeed and enabled assignments
+  # receive usable baselines (or no assignments exist).
   defp load_heartbeats(opts, hours) do
     case Keyword.get(opts, :heartbeat_loader) do
       loader when is_function(loader, 1) ->

@@ -69,6 +69,22 @@ pub(super) fn apply_filter<'a>(
     filter: &Filter,
 ) -> Result<EventsQuery<'a>> {
     match filter.field.as_str() {
+        "id" if matches!(filter.op, crate::parser::FilterOp::In) => {
+            // Scalar UUID binds work in both Diesel and translated queries.
+            type Predicate = Box<
+                dyn BoxableExpression<
+                        crate::schema::ocsf_events::table,
+                        diesel::pg::Pg,
+                        SqlType = Bool,
+                    >,
+            >;
+            let ids = super::event_ids(filter)?;
+            let mut predicate: Predicate = Box::new(col_id.eq(ids[0]));
+            for id in &ids[1..] {
+                predicate = Box::new(predicate.or(col_id.eq(*id)));
+            }
+            query = query.filter(predicate);
+        }
         "id" => {
             query = apply_eq_filter!(
                 query,
@@ -179,6 +195,27 @@ pub(super) fn apply_filter<'a>(
         }
         "device_uid_exact" => {
             query = apply_device_uid_exact_filter(query, filter)?;
+        }
+        "episode_uid" => {
+            query = apply_metadata_exact_filter(
+                query,
+                filter,
+                &["metadata #>> '{service_radar,episode_uid}'"],
+                "episode_uid",
+                true,
+            )?;
+        }
+        "source_event_id" => {
+            query = apply_metadata_exact_filter(
+                query,
+                filter,
+                &[
+                    "unmapped ->> 'source_event_id'",
+                    "metadata #>> '{serviceradar,diagnostics,source,source_event_id}'",
+                ],
+                "source_event_id",
+                true,
+            )?;
         }
         "service_radar_device_uid" => {
             query = apply_service_radar_device_uid_filter(query, filter)?;
@@ -417,6 +454,7 @@ fn apply_device_uid_exact_filter<'a>(
             "device ->> 'uid'",
         ],
         "device_uid_exact",
+        false,
     )
 }
 
@@ -429,6 +467,7 @@ fn apply_service_radar_device_uid_filter<'a>(
         filter,
         &["metadata #>> '{service_radar,device_uid}'"],
         "service_radar_device_uid",
+        false,
     )
 }
 
@@ -444,6 +483,7 @@ fn apply_agent_id_filter<'a>(query: EventsQuery<'a>, filter: &Filter) -> Result<
             "device ->> 'uid'",
         ],
         "agent_id",
+        false,
     )
 }
 
@@ -463,6 +503,7 @@ fn apply_host_id_filter<'a>(query: EventsQuery<'a>, filter: &Filter) -> Result<E
             "device ->> 'hostname'",
         ],
         "host_id",
+        false,
     )
 }
 
@@ -471,6 +512,7 @@ fn apply_metadata_exact_filter<'a>(
     filter: &Filter,
     expressions: &[&str],
     label: &str,
+    absent_matches_negation: bool,
 ) -> Result<EventsQuery<'a>> {
     let negate = matches!(
         filter.op,
@@ -515,7 +557,11 @@ fn apply_metadata_exact_filter<'a>(
 
     let clause = clauses.join(" OR ");
     let sql_clause = if negate {
-        format!("NOT ({clause})")
+        if absent_matches_negation {
+            format!("NOT COALESCE(({clause}), FALSE)")
+        } else {
+            format!("NOT ({clause})")
+        }
     } else {
         format!("({clause})")
     };
@@ -863,6 +909,8 @@ pub(super) fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter
         | "uid"
         | "source_device_uid"
         | "device_uid_exact"
+        | "episode_uid"
+        | "source_event_id"
         | "service_radar_device_uid"
         | "agent_id"
         | "host_id"
@@ -884,6 +932,10 @@ pub(super) fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter
             params.push(BindParam::Int(i64::from(parse_i32(
                 filter.value.as_scalar()?,
             )?)));
+            Ok(())
+        }
+        "id" if matches!(filter.op, crate::parser::FilterOp::In) => {
+            params.extend(super::event_ids(filter)?.into_iter().map(BindParam::Uuid));
             Ok(())
         }
         "id" => {

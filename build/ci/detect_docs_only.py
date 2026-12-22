@@ -11,7 +11,7 @@ BUILD_INPUT_PATTERNS. Such a change runs no heavy CI:
   * GitHub Actions workflows carry a `paths:` filter derived from these patterns (print it
     with --print-github-paths). build/contracts/docs_only_ci_contract_test.py checks every
     workflow against this module, so the two cannot drift.
-  * The no-mistakes gates in .no-mistakes.yaml short-circuit through --check.
+  * The no-mistakes gates and formatter in .no-mistakes.yaml short-circuit through --check.
 
 LargeIngestionGate is deliberately not short-circuited. It runs on every staging push, on
 its own executor pool, and release qualification (build/ci/large_ingestion_gate.py) reads
@@ -57,6 +57,11 @@ BUILD_INPUT_PATTERNS = (
     "docs/lint_placeholder.sh",
     "docs/cosign.pub",
     "docs/sigstore/**",
+    # Published docs ship in the core-elx image as the docs search bundle
+    # (//docs:docs_bundle), so editing one rebuilds and retests that image.
+    "docs/docs/**",
+    "docs/sidebars.json",
+    "docs/assistant-denylist.txt",
     # Hashed by //build/contracts:ci_heavy_gate_contract_test.
     "openspec/changes/parallelize-core-integration-tests/benchmark.md",
     # Vendored sources: crates embed their own README.md through include_str!, and vendored

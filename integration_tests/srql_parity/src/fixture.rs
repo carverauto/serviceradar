@@ -417,7 +417,12 @@ pub fn metrics(anchor: Anchor) -> Vec<MetricRow> {
     }
 
     // 2. A clean 64-bit counter beside it, so `series:metric_name` has two series.
-    let hc_out = snmp(DEVICE_A, "ifHCOutOctets", Some(7), Some(64), "if7");
+    let mut hc_out = snmp(DEVICE_A, "ifHCOutOctets", Some(7), Some(64), "if7");
+    hc_out.target_device_ip = Some("192.0.2.55");
+    hc_out.metadata = Some(
+        r#"{"kind":"counter","temporality":"cumulative","is_monotonic":true,"raw_value":true}"#
+            .to_string(),
+    );
     for poll in 0..MAIN_POLLS {
         rows.push(hc_out.row(anchor.at(poll * POLL_SECONDS), 1.0e11 + 1.5e9 * poll as f64));
     }

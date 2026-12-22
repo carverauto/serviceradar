@@ -20,7 +20,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -45,6 +47,7 @@ type artifactHashComponentPayload struct {
 	PURL       string                 `json:"purl,omitempty"`
 	CPE        string                 `json:"cpe,omitempty"`
 	Properties []artifactHashProperty `json:"properties,omitempty"`
+	Paths      []string               `json:"paths,omitempty"`
 }
 
 type artifactHashProperty struct {
@@ -52,17 +55,20 @@ type artifactHashProperty struct {
 	Value string `json:"value"`
 }
 
-// ComputePackageSetHash returns the sha256-v1 package_set_hash core recomputes
+// ComputePackageSetHash returns the sha256-v2 package_set_hash core recomputes
 // on ingest (ServiceRadar.Inventory.EndpointInventoryPackageSet, which is
 // authoritative). Core flags any difference as a mismatch and forces a full
 // re-upload, so every step here mirrors it byte for byte:
-// testdata/package_set_hash_v1.json holds vectors generated from the Elixir
+// testdata/package_set_hash_v2.json holds vectors generated from the Elixir
 // code, and core tests against the same file.
 //
 // Core hashes the package set it reads back out of the uploaded CycloneDX
 // anchor, so the identity uses only fields BuildCycloneDX puts on the wire:
-// name, version, architecture, package manager and the raw PURL. Ecosystem is
-// not uploaded and is therefore not an input.
+// name, version, architecture, package manager, the raw PURL, the paths of an
+// application library and the origin evidence of a package. Ecosystem is not
+// uploaded and is therefore not an input. A package without paths hashes as it
+// did before paths existed, and one without origin evidence as it did in
+// sha256-v1, apart from the version byte.
 //
 // Unlike core, an empty set still hashes (to the digest of the version byte);
 // core treats an empty set as having no hash and never compares it.
@@ -120,6 +126,7 @@ func canonicalArtifactComponents(components []CycloneDXComponent) []artifactHash
 			PURL:       strings.TrimSpace(component.PURL),
 			CPE:        strings.TrimSpace(component.CPE),
 			Properties: canonicalArtifactProperties(component.Properties),
+			Paths:      hashPaths(component.Locations()),
 		}
 		if payload.Name == "" {
 			continue
@@ -169,6 +176,8 @@ type packageHashIdentity struct {
 	Version        string
 	Architecture   string
 	PURLCanonical  string
+	Paths          []string
+	Origin         *PackageOrigin
 }
 
 // hashLine renders the identity exactly as core does: fixed key order and Jason
@@ -186,6 +195,25 @@ func (identity packageHashIdentity) hashLine() string {
 	writeJasonString(&builder, identity.Architecture)
 	builder.WriteString(`,"purl_canonical":`)
 	writeJasonString(&builder, identity.PURLCanonical)
+	if len(identity.Paths) > 0 {
+		builder.WriteString(`,"paths":[`)
+		for index, path := range identity.Paths {
+			if index > 0 {
+				builder.WriteByte(',')
+			}
+			writeJasonString(&builder, path)
+		}
+		builder.WriteByte(']')
+	}
+	if identity.Origin != nil {
+		builder.WriteString(`,"origin":{"evidence_version":`)
+		builder.WriteString(strconv.Itoa(identity.Origin.EvidenceVersion))
+		for _, field := range identity.Origin.fields() {
+			builder.WriteString(`,"` + field.name + `":`)
+			writeJasonString(&builder, field.value)
+		}
+		builder.WriteByte('}')
+	}
 	builder.WriteString(`}`)
 
 	return builder.String()
@@ -210,6 +238,8 @@ func packageSetIdentities(packages []Package) []packageHashIdentity {
 			Version:        pkg.Version,
 			Architecture:   pkg.Arch,
 			PURLCanonical:  canonicalPackagePURL(pkg),
+			Paths:          pkg.Paths,
+			Origin:         pkg.Origin,
 		}
 
 		key := identity.PURLCanonical
@@ -237,7 +267,43 @@ func normalizeHashPackage(pkg Package) Package {
 		Arch:    hashField(pkg.Arch),
 		Manager: hashField(pkg.Manager),
 		PURL:    hashField(pkg.PURL),
+		Paths:   hashPaths(pkg.Paths),
+		Origin:  hashOrigin(pkg.Origin),
 	}
+}
+
+// hashOrigin returns the origin as core reads it from the component
+// properties, or nil when no evidence was collected.
+func hashOrigin(origin *PackageOrigin) *PackageOrigin {
+	if !origin.Collected() {
+		return nil
+	}
+
+	return &PackageOrigin{
+		EvidenceVersion:       origin.EvidenceVersion,
+		DebMaintainer:         hashField(origin.DebMaintainer),
+		DebOrigin:             hashField(origin.DebOrigin),
+		AptSource:             hashField(origin.AptSource),
+		AptOrigin:             hashField(origin.AptOrigin),
+		AptLabel:              hashField(origin.AptLabel),
+		RPMVendor:             hashField(origin.RPMVendor),
+		RPMPackager:           hashField(origin.RPMPackager),
+		SigningKeyID:          hashField(origin.SigningKeyID),
+		SigningKeyFingerprint: hashField(origin.SigningKeyFingerprint),
+		APKRepositoryTag:      hashField(origin.APKRepositoryTag),
+	}
+}
+
+func hashPaths(raw []string) []string {
+	paths := make([]string, 0, len(raw))
+	for _, path := range raw {
+		if path = hashField(path); path != "" {
+			paths = append(paths, path)
+		}
+	}
+	sort.Strings(paths)
+
+	return slices.Compact(paths)
 }
 
 func hashField(value string) string {

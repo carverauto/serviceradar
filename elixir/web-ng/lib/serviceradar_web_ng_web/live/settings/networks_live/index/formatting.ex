@@ -1,8 +1,12 @@
 defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting do
   @moduledoc false
 
+  alias Ash.Error.Changes.InvalidAttribute
+  alias Ash.Error.Invalid
+
   @mapper_run_message_limit 240
   @mapper_run_fallback_message "Unable to queue the discovery job. Verify that an online mapper-capable agent is available in the selected partition, then try again."
+  @mapper_save_fallback_message "Check the job settings and your permissions, then try again."
   @no_online_mapper_message "No online mapper-capable agent is available for this discovery job. Connect one in the selected partition or assign an online mapper agent, then try again."
   @assigned_mapper_offline_message "The assigned mapper agent is offline. Reconnect it or assign an online mapper agent, then try again."
 
@@ -28,6 +32,31 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting do
       message -> bounded_mapper_run_message(message)
     end
   end
+
+  @doc """
+  Explains a failed discovery job save. Only messages written for the job's own
+  settings are shown, because other errors can carry submitted credentials.
+  """
+  def format_mapper_save_error(reason) when is_binary(reason), do: bounded_mapper_message(reason)
+
+  def format_mapper_save_error(reason) do
+    case mapper_setting_message(reason) do
+      nil -> @mapper_save_fallback_message
+      message -> bounded_mapper_message(message)
+    end
+  end
+
+  defp mapper_setting_message(%Invalid{errors: errors}) when is_list(errors) do
+    Enum.find_value(errors, &mapper_setting_message/1)
+  end
+
+  defp mapper_setting_message(%InvalidAttribute{field: :name}), do: "Choose a unique name for this job."
+
+  defp mapper_setting_message(%InvalidAttribute{field: field, message: message})
+       when field in [:options, :interval, :timeout, :concurrency, :retries, :agent_id, :snmp_credential_secret_id] and
+              is_binary(message), do: message
+
+  defp mapper_setting_message(_reason), do: nil
 
   def format_ports([]), do: "—"
   def format_ports(nil), do: "—"
@@ -62,7 +91,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting do
 
   defp port_using_mode?(_modes), do: true
 
-  defp invalid_changes_message(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
+  defp invalid_changes_message(%Invalid{errors: errors}) when is_list(errors) do
     Enum.find_value(errors, &invalid_changes_message/1)
   end
 
@@ -76,15 +105,16 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting do
 
   defp bounded_mapper_run_message(message) do
     case String.trim(message) do
-      "" ->
-        @mapper_run_fallback_message
+      "" -> @mapper_run_fallback_message
+      message -> bounded_mapper_message(message)
+    end
+  end
 
-      message ->
-        if String.length(message) > @mapper_run_message_limit do
-          String.slice(message, 0, @mapper_run_message_limit - 1) <> "…"
-        else
-          message
-        end
+  defp bounded_mapper_message(message) do
+    if String.length(message) > @mapper_run_message_limit do
+      String.slice(message, 0, @mapper_run_message_limit - 1) <> "…"
+    else
+      message
     end
   end
 end

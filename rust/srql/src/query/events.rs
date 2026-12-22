@@ -19,6 +19,22 @@ use crate::{
 use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 
+pub(super) fn event_ids(filter: &crate::parser::Filter) -> Result<Vec<uuid::Uuid>> {
+    let values = filter.value.as_list()?;
+    if !(1..=20).contains(&values.len()) {
+        return Err(ServiceError::InvalidRequest(
+            "event ID set requires 1 to 20 UUIDs".into(),
+        ));
+    }
+    values
+        .iter()
+        .map(|value| {
+            uuid::Uuid::parse_str(value)
+                .map_err(|_| ServiceError::InvalidRequest("event ID must be a valid UUID".into()))
+        })
+        .collect()
+}
+
 pub(super) async fn execute(
     conn: &mut AsyncPgConnection,
     plan: &QueryPlan,
@@ -155,7 +171,15 @@ fn has_count_stats(plan: &QueryPlan) -> Result<bool> {
 
 fn ensure_entity(plan: &QueryPlan) -> Result<()> {
     match plan.entity {
-        Entity::Events | Entity::SecurityFindings | Entity::ScanActivity | Entity::DnsActivity => {
+        Entity::Events => Ok(()),
+        Entity::SecurityFindings | Entity::ScanActivity | Entity::DnsActivity => {
+            if plan.filters.iter().any(|filter| {
+                filter.field == "id" && matches!(filter.op, crate::parser::FilterOp::In)
+            }) {
+                return Err(ServiceError::InvalidRequest(
+                    "id lists are only supported for events".into(),
+                ));
+            }
             Ok(())
         }
         _ => Err(ServiceError::InvalidRequest(

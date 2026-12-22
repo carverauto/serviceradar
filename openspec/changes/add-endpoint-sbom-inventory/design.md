@@ -45,7 +45,7 @@ The collector gates work on source-database modification time. Before parsing, i
 
 The local cache stores:
 - Latest normalized package manifest.
-- Deterministic `package_set_hash` computed from sorted normalized package identity fields.
+- Deterministic `package_set_hash` computed from sorted normalized package identity fields, including, for every package with an origin evidence version, that version and the origin evidence fields of `add-vulnerability-data-download` (D14), also when every field is empty, under a bumped hash algorithm version.
 - Raw `artifact_hash` and optional local artifact path.
 - Source summaries, package counts, and last-seen source-database mtimes.
 - Scan status, timestamps, collector version, and redaction policy.
@@ -61,7 +61,7 @@ The first Linux implementation covers:
 
 ## Deterministic Hashing
 `package_set_hash` is the load-bearing scale mechanism, so its inputs are pinned, not left to the implementer:
-- It is SHA-256 over a newline-joined, lexicographically-sorted encoding of the normalized package identity fields ingestion already dedups on: `package_manager`, `name`, `version`, `architecture`, and canonical PURL. Agent and server share the same canonicalization contract; until the shared helper is available on both sides, server-side canonicalization is authoritative and can return a corrected hash/reconcile directive.
+- It is SHA-256 over a newline-joined, lexicographically-sorted encoding of the normalized package identity fields ingestion already dedups on: `package_manager`, `name`, `version`, `architecture`, canonical PURL and, when an origin evidence version is present, that version and the origin evidence fields (`add-vulnerability-data-download` D14). Agent and server share the same canonicalization contract; until the shared helper is available on both sides, server-side canonicalization is authoritative and can return a corrected hash/reconcile directive.
 - Volatile CycloneDX metadata (BOM `serialNumber`, BOM timestamp, JSON key ordering) and fields prone to drift (CPE enrichment) are explicitly excluded so that re-running the collector on an unchanged host yields the same hash.
 - The hash is prefixed with a 1-byte algorithm version so that any future change to canonicalization is detectable and does not silently make every host report "changed" at once. A version bump is rolled out behind the reconcile-floor cadence rather than all at once.
 - `artifact_hash` is a separate SHA-256 over canonicalized CycloneDX component payload bytes with scan-specific provenance fields excluded. It is used for content-addressed object storage and cross-host dedup; scan ID, agent ID, device UID, timestamps, and upload provenance live in scan/artifact metadata rows.
@@ -91,7 +91,7 @@ Fleet rollups:
 - Exact current counts are served from maintained current-count tables updated from server-computed package diffs, not from ad hoc `GROUP BY` scans over current package rows.
 - TimescaleDB continuous aggregates serve counts-over-time and trend questions from changed-scan/package-event history.
 - Operator-defined standing-question result counts can feed their own aggregates once the standing-query evaluator lands.
-- Current membership and cohort resolution ("which devices run coordinate X") are served by bounded GIN-indexed current-state `SELECT`s (the roaring inverted index is deferred — see Fleet Membership And The Deferred Inverted Index).
+- Current membership and cohort resolution ("which devices run coordinate X") are served by bounded GIN-indexed current-state `SELECT`s (see Fleet Membership And The Deferred Inverted Index; the roaring inverted index is now built by `add-vulnerability-data-download` D15).
 
 Object storage (datasvc):
 - The raw SBOM component payload is stored through datasvc only when content changes or a guarded force-refresh occurs. Objects are content-addressed by `artifact_hash` so identical component payloads across a homogeneous/golden-image fleet are stored once and referenced by many scans. Per-scan provenance stays outside the content-addressed bytes.
@@ -149,6 +149,8 @@ Reads: `risk_score` via `EmbeddedSrql(entity: devices)`; the bounded `device.pkg
 The Dgraph topology graph is network-scale (devices + interfaces + topology edges) and is frozen/unfrozen per causal reasoning tick. Endpoint inventory touches it in exactly one way: at hash-gated ingest, when a device's risk summary changes, a single upsert of ≤5 bounded `device.pkg_*` scalars (`pkg_worst_severity`, `pkg_critical_count`, `pkg_kev_count`, `pkg_has_unpatched_rce`, `pkg_risk_summary_at`) on the EXISTING `Device` node — the established property-only-update-on-existing-node precedent. No new node types, no `Package` node, no `HAS_PACKAGE`/`AFFECTED_BY` edges. Per-package edges would be ~150M at 100k hosts × ~1,500 packages and would wreck the graph and the freeze/unfreeze cycle. The summary is conditional on advisory scoring (set `none`/`unknown` when absent, never stale) and marked topology-structure-invariant so the causal hydrator's unfreeze excludes it. Package membership lives only in the relational current-state tables + the GIN index.
 
 ## Fleet Membership And The Deferred Inverted Index
+
+Update: the inverted index is no longer deferred. `add-vulnerability-data-download` (design D15) builds it now, keyed on package ordinals, as the consumer that answers which hosts a vulnerability affects. The rest of this section still describes its constraints.
 Structural fleet membership and cohort resolution ("which devices run coordinate X", "resolve this cohort") are served by the GIN-indexed `SELECT` over `endpoint_inventory_packages` (canonical PURL + GIN `cpes`) and TimescaleDB continuous aggregates — never a topology-graph traversal. This is adequate at 100k hosts and degrades gracefully toward 1M.
 
 A roaring-bitmap inverted index is the eventual accelerator for interactive multi-predicate drill-down ("nginx AND log4j AND NOT patched") and instant offline-inclusive counts, but no automation consumer and the causal engine need it, so the NIF is deferred until an interactive cohort/drill-down consumer ships. The one irreversible piece is built now: a `uid → u32` ordinal dictionary (`platform.device_fleet_ordinals`, keyed on `ocsf_devices.uid`, never reused, tombstoned/reassigned on merge), because dense, stable, merge-safe ordinals are what serialized bitmaps require and cannot be retrofitted under load. The dictionary is NOT a persisted bitmap table. When the index is built, it is in-memory and rebuildable from current state, keyed on the dictionary ordinal, reusing the `god_view_nif` roaring pattern. Note god_view's bitmap key is an ephemeral per-snapshot list index with no FK — disjoint from this persisted ordinal — so any "which affected hosts also run package X" is a uid translation (`query_and_resolve_to_uids(coordinate) → Vec<device_uid>`) off the render hot path, never a direct cross-space bitmap AND.

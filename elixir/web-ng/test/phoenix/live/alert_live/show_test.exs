@@ -418,6 +418,9 @@ defmodule ServiceRadarWebNGWeb.AlertLive.ShowTest do
       assert html =~ "Anomaly · ifHCInOctets · host01.example.com"
       refute html =~ ">Anomaly Finding<"
       assert html =~ "ifIndex 4"
+      chart = render_async(lv, 5000)
+      assert chart =~ "alert-anomaly-metric-0"
+      assert chart =~ "Alert triggered"
 
       # Alerts.triggered_at is timestamp(0) without time zone. SRQL can hand the
       # LiveView an offset-less ISO string; user_time will not hook that shape,
@@ -561,6 +564,20 @@ defmodule ServiceRadarWebNGWeb.AlertLive.ShowTest do
     def query(query) when is_binary(query), do: query(query, %{})
 
     @impl true
+    def query("in:snmp_metrics " <> query, %{scope: %{user: %{}}}) do
+      if query =~ "if_index:4" and query =~ "ifHCInOctets" and query =~ "agg:rate" do
+        {:ok,
+         %{
+           "results" => [
+             %{"timestamp" => "2026-09-04T22:02:00Z", "value" => 17},
+             %{"timestamp" => "2026-09-04T22:03:00Z", "value" => 25}
+           ]
+         }}
+      else
+        {:error, :unexpected_series}
+      end
+    end
+
     def query(query, _opts) when is_binary(query) do
       if Application.get_env(:serviceradar_web_ng, :alert_stub_empty, false) do
         {:ok, %{"results" => [], "pagination" => %{}, "error" => nil}}

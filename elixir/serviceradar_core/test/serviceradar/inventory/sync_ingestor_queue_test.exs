@@ -94,9 +94,11 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
     :ok
   end
 
+  # The coalesce window is far longer than the test, so both chunks always land
+  # inside it; the batch flushes once it holds queue_max_chunks chunks.
   test "coalesces bursts and preserves arrival order" do
-    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 50)
-    Application.put_env(:serviceradar_core, :sync_ingestor_queue_max_chunks, 10)
+    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 60_000)
+    Application.put_env(:serviceradar_core, :sync_ingestor_queue_max_chunks, 2)
 
     update1 = %{"device_id" => "dev-1", "ip" => "10.0.0.1"}
     update2 = %{"device_id" => "dev-2", "ip" => "10.0.0.2"}
@@ -111,19 +113,37 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
   test "processes batches sequentially" do
     Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 10)
     Application.put_env(:serviceradar_core, :sync_ingestor_queue_max_chunks, 10)
-    Application.put_env(:serviceradar_core, :sync_ingestor_test_delay_ms, 200)
+
+    # The first batch stays in flight until the test releases it, so the
+    # second batch cannot start early however slow the runner is.
+    test_pid = self()
+    release = make_ref()
+
+    Application.put_env(:serviceradar_core, :sync_ingestor_test_result_fn, fn
+      [%{"device_id" => "dev-a"}] ->
+        send(test_pid, {:holding_batch, self()})
+
+        receive do
+          ^release -> :ok
+        end
+
+      _updates ->
+        :ok
+    end)
 
     assert :ok = SyncIngestorQueue.enqueue(Jason.encode!([%{"device_id" => "dev-a"}]))
 
     # Let the first batch become inflight before adding the second.
-    assert_receive {:ingest_started, _updates}, 2_000
+    assert_receive {:ingest_started, [%{"device_id" => "dev-a"}]}, 2_000
+    assert_receive {:holding_batch, worker}, 2_000
 
     assert :ok = SyncIngestorQueue.enqueue(Jason.encode!([%{"device_id" => "dev-b"}]))
 
     # Second batch should wait until first finishes
     refute_receive {:ingest_started, _updates}, 150
+    send(worker, release)
     assert_receive :ingest_finished, 2_000
-    assert_receive {:ingest_started, _updates}, 2_000
+    assert_receive {:ingest_started, [%{"device_id" => "dev-b"}]}, 2_000
   end
 
   test "a batch takes at most queue_max_chunks chunks" do

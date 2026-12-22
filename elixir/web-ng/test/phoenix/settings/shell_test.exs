@@ -302,7 +302,7 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellTest do
     for {moved, unmoved} <- [
           credential_rules: :sweep_profiles,
           threat_intel: :sweep_profiles,
-          vulnerability_feeds: :sweep_profiles,
+          vulnerability_service: :sweep_profiles,
           desktop_targets: :sweep_profiles,
           field_survey: :sweep_profiles,
           mail: :rules,

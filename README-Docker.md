@@ -111,8 +111,8 @@ Optional profiles:
 # Every StarRocks command below needs STARROCKS_ROOT_PASSWORD in .env first;
 # see "StarRocks root password".
 
-# Warehouse only, no flow collector. Logs and events stay on CNPG until named
-# in STARROCKS_CUTOVER_DATASETS; nothing is written to both.
+# Warehouse only, no flow collector. All telemetry, logs and events included,
+# is stored in and read from the warehouse; nothing is written to both stores.
 STARROCKS_ENABLED=true docker compose --profile starrocks up -d
 
 # Warehouse + NetFlow/sFlow collector. NetFlow requires the warehouse.
@@ -125,7 +125,7 @@ only in StarRocks and never on CNPG. Without `STARROCKS_ENABLED=true`,
 EventWriter acknowledges flow batches without storing them and logs once that
 StarRocks is required. For warehouse read defaults, delivery guarantees and
 upgrade limitations, see
-[NetFlow: Flow cutover and delivery](docs/docs/netflow.md#flow-cutover-and-delivery).
+[NetFlow: Flow storage and delivery](docs/docs/netflow.md#flow-storage-and-delivery).
 
 There is no separate schema container: core creates and upgrades the
 warehouse schema itself at startup, sizing replication to the single backend

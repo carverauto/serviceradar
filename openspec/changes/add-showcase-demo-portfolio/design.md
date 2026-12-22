@@ -239,10 +239,11 @@ chips work offline instead of only logging the query.
   and types; the harness supplies a mock stream so dashboards run offline.
   Discovery through a camera-source SRQL entity. CSP gains exactly the media
   sources the player needs (`blob:` and `mediastream:` for `media-src`), not a
-  wildcard. Concurrency is bounded per renderer (default 9 tiles).
-- **Proving the video API first.** Before the drone demo depends on it, a small
-  test dashboard under `demo/` plays two or more UniFi Protect streams from the
-  `demo` namespace at the same time through the new API.
+  wildcard. For concurrency limits, see
+  [Camera sessions per dashboard are bounded](specs/dashboard-sdk/spec.md#requirement-camera-sessions-per-dashboard-are-bounded).
+- **Proving the video API first.** The drone demo depends on the
+  [reference dashboard validation](../add-camera-walls-and-dashboard-catalog/tasks.md#6-dashboard-sdk-phase-6-serviceradar-sdk-dashboard-and-jscli)
+  in task 6.5.
 - **Frame refresh.** `data_frames[].refresh_interval_ms`, clamped to the
   existing 1-60 s bounds, replaces the hardcoded 15 s.
 - **Plan views.** An SDK helper for a deck.gl `OrthographicView` canvas with the

@@ -9,8 +9,8 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.TrafficSparklines do
   @doc """
   The throughput sparkline's buckets from the warehouse.
 
-  Flows are warehouse-only: cut over, the sparkline reads the warehouse; not cut
-  over, `Readers` returns `{:error, :starrocks_required}` and the sparkline
+  Flows are warehouse-only: with StarRocks the sparkline reads the warehouse;
+  without it `Readers` returns `{:error, :starrocks_required}` and the sparkline
   renders empty rather than reading CNPG rows. It lives outside the `__using__`
   block so that block stays a list of loaders.
   """

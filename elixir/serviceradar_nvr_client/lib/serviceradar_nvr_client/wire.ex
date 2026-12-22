@@ -27,14 +27,22 @@ defmodule ServiceRadarNVRClient.Wire do
            "clock_epoch" => epoch
          } = header
        ) do
+    {expected_size, utc_mapping} =
+      case Map.fetch(header, "utc_mapping") do
+        {:ok, %{} = mapping} -> {6, mapping}
+        :error -> {5, "unknown"}
+        _ -> {:invalid, nil}
+      end
+
     clock = %{
       "clock_epoch" => epoch,
       "timebase" => 90_000,
       "dts_source" => "pts_no_reordering",
-      "utc_mapping" => "unknown"
+      "utc_mapping" => utc_mapping
     }
 
-    with true <- map_size(header) == 5 and uuid?(storage) and uuid?(generation),
+    with true <- is_integer(expected_size) and map_size(header) == expected_size,
+         true <- uuid?(storage) and uuid?(generation),
          true <- is_map(identity) and not Map.has_key?(identity, "clock"),
          true <- Descriptor.valid_identity?(Map.put(identity, "clock", clock)),
          {:ok, json} <- CanonicalJSON.encode(header),

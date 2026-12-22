@@ -21,7 +21,7 @@ global:
   # chart appVersion, which is almost always what you want -- the chart and the
   # application it deploys are released together, so `--version` alone selects
   # matching images. If you set it, use v<chart-version>: any other tag drifts
-  # from the core.migrations.expectedVersion and templates this chart ships.
+  # from the templates this chart ships.
   # For immutable references, pin image.digests.* instead.
   imageTag: ""
   # The ServiceRadar RELEASE this deployment corresponds to, as a `v<semver>`
@@ -344,6 +344,45 @@ nats:
     requireHybridKex: true
     tls:
       extraDnsNames: []
+  # Native NATS MQTT 3.1.1 listener (opt-in; requires JetStream and
+  # nats.certificateAuthorization.enabled, whose callout authenticates clients).
+  # Cameras and edge devices publish JSON events over TLS (default port 8883)
+  # onto mqtt/events/<vendor>/<site>/<device>/<topic> -> NATS subject
+  # mqtt.events.<vendor>.<site>.<device>.<topic>.
+  # Plaintext MQTT is refused unless tls.enabled=false AND
+  # tls.allowInsecurePlaintext=true (explicit lab-only escape hatch).
+  mqtt:
+    enabled: false
+    port: 8883
+    # Per-client MQTT payload cap enforced by NATS auth callout (64 KiB default).
+    maxPayload: 65536
+    tls:
+      enabled: true
+      # Explicit lab-only opt-in required when tls.enabled is false.
+      allowInsecurePlaintext: false
+      # Client certificate policy on the MQTT listener:
+      #   false - username/password over TLS backed by CNPG credentials (default)
+      #   true  - require verified mTLS client certificates (high-assurance mode)
+      verify: false
+      # Optional certificate path overrides inside the NATS pod (defaults to the
+      # runtime NATS certificate under /etc/serviceradar/certs).
+      certFile: ""
+      keyFile: ""
+      caFile: ""
+      # Extra DNS SANs to add to the runtime NATS server certificate.
+      extraDnsNames: []
+    # JetStream storage budget hooks (counted only when nats.mqtt.enabled=true).
+    stream:
+      maxBytes: 256Mi
+      replicas: 1
+    qos1:
+      enabled: false
+      maxBytes: 256Mi
+      replicas: 3
+    # Optional NetworkPolicy ingress rules when networkPolicy.enabled=true.
+    networkPolicy:
+      allowedCIDRs: []
+      allowedNamespaces: []
   # NATS certificate authorization: with it on, the broker admits a client
   # only when core has recorded its certificate, and edge leaf servers can
   # connect (see leafnodes above). Core adopts the chart's own client
@@ -574,11 +613,10 @@ core:
   strategy: {}
   # Graceful shutdown for the core-elx pod, which runs every core Oban queue.
   # On SIGTERM Oban stops fetching and waits obanShutdownGracePeriodSeconds for
-  # executing jobs; one still running then is killed and left `executing` for a
-  # rescuer (a unique worker such as the trace-summary refresh is blocked until
-  # it is found). The pod must outlive that wait with room for the rest of the
-  # release to stop, so the chart refuses a terminationGracePeriodSeconds less
-  # than 15s above it.
+  # executing jobs; one still running then is killed and returned to `available`
+  # by ServiceRadar.Jobs.ServerHeartbeat when Oban stops. The pod must outlive
+  # that wait with room for the hand-back and the rest of the release to stop,
+  # so the chart refuses a terminationGracePeriodSeconds less than 15s above it.
   obanShutdownGracePeriodSeconds: 60
   terminationGracePeriodSeconds: 90
   # KV watch/reload is no longer supported for service configuration.
@@ -635,28 +673,6 @@ core:
     existingSecret: ""
     usernameKey: "smtp-username"
     passwordKey: "smtp-password"
-  # Core-owned advisory vulnerability feed ingestion (CISA KEV, VulnCheck KEV,
-  # VulnCheck nist-nvd2, NVD CVE 2.0, Ubuntu OSV + OpenVEX). Feeds are AshOban-scheduled in core,
-  # disk-staged on a scratch volume, and bulk-loaded into CNPG — no agent involvement.
-  # See openspec/changes/refactor-advisory-feeds-into-core.
-  advisoryFeeds:
-    # Master switch: mounts the staging volume and enables the feed scheduler.
-    # Off by default; on in demo (see values-demo.yaml).
-    enabled: false
-    # Sub-gate for the large nist-nvd2 (full NVD CPE) load; KEV enrichment runs
-    # independently when this is false.
-    nistNvd2Enabled: false
-    # Staging is scratch: each run downloads, bulk-loads into CNPG, then prunes
-    # its own run dir (ServiceRadar.Inventory.AdvisoryFeeds.Staging). Default to a
-    # per-replica emptyDir so replicas never share a node-pinned ReadWriteOnce
-    # PVC. Set emptyDir: false only for a single-replica core or an RWX claim.
-    emptyDir: true
-    stagingDir: "/var/lib/serviceradar/advisory-feeds"
-    size: "5Gi"
-    accessModes:
-      - ReadWriteOnce
-    storageClassName: ""
-    existingClaim: ""
   # Automated MTR is ON by default (issue #4542).
   #
   # `enabled` is NOT a master switch: it is the value the three stage flags fall
@@ -948,7 +964,7 @@ core:
   #   SERVICERADAR_GEO_TAG_DERIVATION_ENABLED: "false"
   #   SERVICERADAR_PREFIX_TAGS_LOADER_ENABLED: "true"
   # FQDN-allowlist CONNECT proxy (Smokescreen). Finch uses this for every
-  # outbound HTTPS fetch (advisory feeds, GeoLite, OTX, …). Pair it with a
+  # outbound HTTPS fetch (GeoLite, OTX, …). Pair it with a
   # default-deny egress NetworkPolicy that admits only that Service:
   #   SERVICERADAR_EGRESS_PROXY: "http://smokescreen.egress.svc.cluster.local:4750"
   # The proxy ACL must admit every host ServiceRadar fetches from. Hosts the
@@ -958,12 +974,10 @@ core:
   #   release-assets.githubusercontent.com, objects.githubusercontent.com,
   #   github-releases.githubusercontent.com (GitHub release assets), and
   #   registry.carverauto.dev (plugin OCI artifacts)
-  # Advisory-feed and threat-intel fetches additionally need their feed hosts
-  # (for example api.vulncheck.com and its archive host serve.vulncheck.com,
-  # otx.alienvault.com; see networkPolicy.egress.advisoryFeedsFQDNs) and
-  # Geo/ASN datasets their download hosts. Smokescreen refuses a host that is
-  # not on its ACL with HTTP 407, which is a denial, not a request for proxy
-  # credentials.
+  # The vulnerability service (Settings > Security), threat-intel fetches (for
+  # example otx.alienvault.com) and Geo/ASN datasets additionally need their
+  # hosts. Smokescreen refuses a host that is not on its ACL with HTTP 407,
+  # which is a denial, not a request for proxy credentials.
   extraEnv: {}
   # Extra environment variables sourced from Kubernetes secrets/configmaps.
   # OpenBao providers can also use Kubernetes auth with the pod service account
@@ -1062,22 +1076,14 @@ core:
     imagePullPolicy: ""
     podAnnotations: {}
     markerPath: /var/lib/serviceradar/migrations/complete
-    # Newest migration timestamp this chart revision ships, used by the
-    # `wait-migrations` init container to prove the schema is CURRENT rather
-    # than merely present. Kept in sync with
-    # elixir/serviceradar_core/priv/repo/migrations by
-    # //helm/serviceradar:migrations_expected_version_test -- do not hand-edit;
-    # the gate will tell you the value to use.
+    # Leave empty. The `wait-migrations` init container then requires every
+    # migration shipped with this release, listed in the tools image, so a new
+    # migration needs no chart change.
     #
-    # New migration files take a current UTC timestamp
-    # (`date -u +%Y%m%d%H%M%S`). Taking the next number after the newest file
-    # on the branch collides once another pull request merges. The collision
-    # check and the recovery steps are in docs/agent-runbooks.md under
-    # "Ecto migration versions".
-    #
-    # Set to "" to fall back to the old existence-only check (for operators
-    # running the chart against a deliberately pinned schema).
-    expectedVersion: "20261213093522"
+    # A 14-digit version replaces that with "this version or newer is applied",
+    # for running the chart against a deliberately pinned schema. "0" accepts
+    # any migrated database.
+    expectedVersion: ""
   # Stale device reaper settings - controls cleanup of IP-only "ghost" devices
   reaper:
     # How often to run the reaper job
@@ -1414,6 +1420,9 @@ cnpg:
   host: ""
   port: 5432
   database: serviceradar
+  # Optional NOLOGIN group restricted to the database above. See the chart
+  # README for provisioning and rollback order. No roles are created here.
+  # databaseRestrictedGroup: ""
   username: serviceradar
   password: ""
   # Schema for application data. The app user's search_path is set to this schema.
@@ -1548,6 +1557,9 @@ webNg:
     enabled: false
     # Require a matching provider. Test receipts are never displayed as secured.
     profile: production
+    # Opt-in NATS grant for on-demand evidence bundle exports
+    # (integrity.rpc.evidence.bundle.v1). Requires recordingEvidence.enabled.
+    exportEnabled: false
   # Optional Deployment update strategy override (e.g. RollingUpdate with
   # rollingUpdate: {maxSurge: 0, maxUnavailable: 1} on tightly-packed clusters
   # with hard hostname topologySpread).
@@ -1651,6 +1663,15 @@ webNg:
     # listing an id here auto-approves its imports, which is a policy choice
     # to make deliberately, not a default to inherit.
     autoApproveAddonIds: []
+    # Additional trusted native add-on catalog sources (OCI index artifacts,
+    # GitHub repositories, or HTTPS index URLs). Every artifact still undergoes
+    # Cosign + Rekor verification and agent-release Ed25519 verification.
+    extraSources: []
+    # Optional Kubernetes Secret supplying SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_JSON
+    # when extra catalog sources carry credentials or are managed out of band.
+    extraSourcesSecret: ""
+    extraSourcesSecretKey: "sources.json"
+    extraSourcesFile: ""
   host: ""
   # Canonical externally reachable HTTPS origin for web-ng (for example,
   # https://serviceradar.example.com). A trailing root slash is accepted and
@@ -1754,6 +1775,18 @@ webNg:
       # Never supply token bytes in values or extraEnv.
       existingSecretName: serviceradar-control-plane-media-access
       tokenSecretKey: token
+    # Authenticates the storage plan a hosted control plane applies at runtime.
+    # The plan itself (space, retention) is never a chart value.
+    entitlements:
+      enabled: false
+      # Must equal media.deploymentRef when both are enabled.
+      deploymentRef: ""
+      # Quote the canonical decimal generation (1..9223372036854775807).
+      # Increment it when rotating the token so existing pods restart.
+      generation: ""
+      # Must not be the Secret key used for another purpose.
+      existingSecretName: serviceradar-control-plane-entitlement-access
+      tokenSecretKey: token
     mediaWorker:
       enabled: false
       # Installed deployment identity, not a caller-supplied tenant selector.
@@ -1765,6 +1798,24 @@ webNg:
       # Never supply token bytes in values or extraEnv.
       existingSecret: ""
       secretKey: "media-worker-token"
+    integrity:
+      enabled: false
+      # Installed deployment identity, not a caller-supplied tenant selector.
+      deploymentRef: ""
+      # Quote the canonical decimal generation (1..9223372036854775807).
+      # Increment it when rotating the integrity read-grant token so existing pods restart.
+      generation: ""
+      # Infrastructure custody supplies a distinct integrity-purpose read-grant token here.
+      # Never supply token bytes in values or extraEnv.
+      existingSecret: ""
+      secretKey: "integrity-token"
+      # Clients admitted to the control-plane port when networkPolicy.enabled.
+      # A client must match both selectors.
+      ingress:
+        # Empty selects pods labeled app: serviceradar-integrity-connector.
+        podSelector: {}
+        # Empty selects the release namespace only.
+        namespaceSelector: {}
   # Storage-workload-only HTTPS listener. Its Service is private and separate
   # from account/media administration and every public web route.
   archiveStorage:
@@ -2959,28 +3010,6 @@ networkPolicy:
     # in-cluster secret providers such as OpenBao/Vault.
     allowedNamespaces: []
     allowedCIDRs: []
-    # Core advisory feed ingestion needs egress to the following external
-    # endpoints (refactor-advisory-feeds-into-core). The base NetworkPolicy here
-    # is CIDR-only; when core.advisoryFeeds.enabled is true and a default-deny
-    # egress policy is in place, allow these FQDNs via your FQDN-aware egress
-    # layer (Cilium/Calico DNS policy) or pin their resolved CIDRs above:
-    #   - www.cisa.gov                 (CISA KEV JSON)
-    #   - api.vulncheck.com            (VulnCheck backup index, Bearer)
-    #   - serve.vulncheck.com          (VulnCheck presigned archive download,
-    #                                   vulncheck-kev and nist-nvd2)
-    #   - *.amazonaws.com              (VulnCheck's former presigned S3 host)
-    #   - services.nvd.nist.gov        (NVD CVE 2.0 API fallback)
-    #   - security-metadata.canonical.com (Ubuntu OSV + OpenVEX tar.xz)
-    # VulnCheck chooses the archive host in each backup-index response, so it
-    # can move without a ServiceRadar change; a feed error naming a host shows
-    # which one to admit.
-    advisoryFeedsFQDNs:
-      - www.cisa.gov
-      - api.vulncheck.com
-      - serve.vulncheck.com
-      - "*.amazonaws.com"
-      - services.nvd.nist.gov
-      - security-metadata.canonical.com
   calicoLogDenied:
     enabled: false
     selector: "app.kubernetes.io/part-of == 'serviceradar'"
@@ -3257,11 +3286,12 @@ sweep:
       maxBatch: 64
 
 # Optional telemetry warehouse for flows, scalar metrics, logs and events.
-# Disabled, metrics, logs and events are written to and read from CNPG.
-# NetFlow requires it: flows are written only to the warehouse, and
-# flowCollector.enabled refuses to render without it. Each dataset is written
-# only to the store it is read from: nothing is shadowed into CNPG.
-# For flow routing and delivery, see docs/docs/netflow.md#flow-cutover-and-delivery.
+# `enabled` is the only switch. Enabled, every telemetry dataset, logs and
+# events included, is written to and read from the warehouse only; disabled,
+# from CNPG only. Nothing is written to both. NetFlow requires it: flows are
+# written only to the warehouse, and flowCollector.enabled refuses to render
+# without it. The former cutoverDatasets list is ignored; delete it.
+# For flow routing and delivery, see docs/docs/netflow.md#flow-storage-and-delivery.
 # k8s/starrocks/README.md is the supported StarRocks operator install, with
 # shared-nothing (values-cluster.yaml) and shared-data (values-cluster-shared-data.yaml) profiles.
 analytics:
@@ -3382,14 +3412,6 @@ analytics:
       maxBytes: 33554432
       maxAgeMs: 10000
       maxInFlight: 4
-    # Logs and events listed here are written to and read from the warehouse
-    # only; unlisted, they are written to and read from CNPG only. Metrics,
-    # MTR, OTel and BMP follow `enabled` and ignore this list. A blank
-    # cutoverDatasets on an enabled warehouse cuts flows over by default (hard
-    # cutover); naming datasets replaces the default, so an explicit list
-    # without flows refuses flow reads again. Current alert state is never
-    # listed here.
-    cutoverDatasets: []
     # JDBC catalog onto CNPG current-state tables for attribution/enrichment
     # joins. Default chart stays off; values-demo.yaml enables it.
     catalog:
@@ -3447,8 +3469,12 @@ cameraRecordingEvents:
   # Only set after removing the paused stream and its reservation from NATS.
   decommissioned: false
   # 3Mi on tenant-2g, 32Mi on medium, 64Mi elsewhere. Reserved until decommissioned.
+  # The oldest events are discarded at this size even before maxAge.
   maxBytes: null
   replicas: 1
+  # How long the stream keeps an event: whole seconds, or days with a d suffix
+  # ("45d"), from 120 to 9223372036 seconds. null keeps Core's default of 30 days.
+  maxAge: null
 
 nvr:
   enabled: false

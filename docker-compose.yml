@@ -436,7 +436,8 @@ services:
       - OBAN_QUEUE_EDGE=${OBAN_QUEUE_EDGE:-1}
       - OBAN_QUEUE_INTEGRATIONS=${OBAN_QUEUE_INTEGRATIONS:-1}
       - OBAN_QUEUE_NATS_ACCOUNTS=${OBAN_QUEUE_NATS_ACCOUNTS:-1}
-      - OBAN_QUEUE_MAINTENANCE=${OBAN_QUEUE_MAINTENANCE:-1}
+      # Two, so one long maintenance job does not hold up the short periodic ones.
+      - OBAN_QUEUE_MAINTENANCE=${OBAN_QUEUE_MAINTENANCE:-2}
       - OBAN_QUEUE_MONITORING=${OBAN_QUEUE_MONITORING:-1}
       - TRACE_SUMMARIES_REFRESH_CRON=${TRACE_SUMMARIES_REFRESH_CRON:-*/15 * * * *}
       - TRACE_SUMMARIES_CLEANUP_BATCH_SIZE=${TRACE_SUMMARIES_CLEANUP_BATCH_SIZE:-5000}
@@ -501,16 +502,6 @@ services:
       - PLUGIN_TARGET_POLICY_SCHEDULER_ENABLED=${PLUGIN_TARGET_POLICY_SCHEDULER_ENABLED:-true}
       - TOPOLOGY_STATE_SCHEDULER_ENABLED=${TOPOLOGY_STATE_SCHEDULER_ENABLED:-true}
       - DEVICE_ENRICHMENT_RULES_DIR=/var/lib/serviceradar/rules/device-enrichment
-      # Core-owned advisory vulnerability feed ingestion (disk-staged on a named
-      # volume). Off by default in the single-node Compose stack; set
-      # SERVICERADAR_ADVISORY_FEEDS_ENABLED=true to run CISA/VulnCheck KEV
-      # enrichment. The VulnCheck token is a credential rule, not an
-      # environment variable -- see docs/docs/credentials.md. nist-nvd2 stays
-      # sub-gated.
-      - SERVICERADAR_ADVISORY_FEEDS_ENABLED=${SERVICERADAR_ADVISORY_FEEDS_ENABLED:-false}
-      - ADVISORY_FEED_SCHEDULER_ENABLED=${SERVICERADAR_ADVISORY_FEEDS_ENABLED:-false}
-      - SERVICERADAR_ADVISORY_NIST_NVD2_ENABLED=${SERVICERADAR_ADVISORY_NIST_NVD2_ENABLED:-false}
-      - SERVICERADAR_ADVISORY_STAGING_DIR=/var/lib/serviceradar/advisory-feeds
       - PLUGIN_STORAGE_PUBLIC_URL=${PLUGIN_STORAGE_PUBLIC_URL:-http://web-ng:4000}
       - PLUGIN_STORAGE_SIGNING_SECRET_FILE=/etc/serviceradar/admin/plugin-storage-signing-secret
       - PLUGIN_STORAGE_DOWNLOAD_TTL_SECONDS=${PLUGIN_STORAGE_DOWNLOAD_TTL_SECONDS:-86400}
@@ -558,7 +549,6 @@ services:
       - SERVICERADAR_STARROCKS_STREAM_LOAD_MAX_IN_FLIGHT=${STARROCKS_STREAM_LOAD_MAX_IN_FLIGHT:-4}
       - SERVICERADAR_STARROCKS_ROLLUP_STALE_AFTER_SECONDS=${STARROCKS_ROLLUP_STALE_AFTER_SECONDS:-7200}
       - SERVICERADAR_STARROCKS_ROLLUP_CACHE_TTL_SECONDS=${STARROCKS_ROLLUP_CACHE_TTL_SECONDS:-60}
-      - SERVICERADAR_STARROCKS_CUTOVER_DATASETS=${STARROCKS_CUTOVER_DATASETS:-}
       - SERVICERADAR_STARROCKS_CATALOG_ENABLED=${STARROCKS_CATALOG_ENABLED:-false}
       # Frontend root password (the same value the starrocks service sets).
       - SERVICERADAR_STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}
@@ -578,7 +568,6 @@ services:
       - cnpg-credentials:/etc/serviceradar/cnpg:ro
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
       - migrations-data:/var/lib/serviceradar/migrations
-      - serviceradar-advisory-feeds:/var/lib/serviceradar/advisory-feeds
       - ${DEVICE_ENRICHMENT_RULES_DIR_HOST:-./docker/compose/rules/device-enrichment}:/var/lib/serviceradar/rules/device-enrichment:ro
     depends_on:
       config-updater:
@@ -606,7 +595,7 @@ services:
       start_period: 300s
     # Outlives Oban's shutdown wait (OBAN_SHUTDOWN_GRACE_PERIOD_MS, 60s by
     # default) so jobs still running at `docker compose down`/recreate finish
-    # instead of being killed and left `executing`. Compose's default is 10s.
+    # or get handed back by ServerHeartbeat. Compose's default is 10s.
     stop_grace_period: 90s
     networks:
       - serviceradar-net
@@ -1098,6 +1087,8 @@ services:
   web-ng:
     image: ghcr.io/carverauto/serviceradar-web-ng:${APP_TAG:-latest}
     container_name: serviceradar-web-ng-mtls
+    # Above the shutdown grace of web-ng's background jobs (10 s) plus their hand-back.
+    stop_grace_period: 30s
     env_file:
       # JetStream sizing profile (small, medium or large); see docker/compose/profiles.
       - ./docker/compose/profiles/${SERVICERADAR_NATS_PROFILE:-small}.env
@@ -1170,7 +1161,6 @@ services:
       - SERVICERADAR_STARROCKS_STREAM_LOAD_MAX_IN_FLIGHT=${STARROCKS_STREAM_LOAD_MAX_IN_FLIGHT:-4}
       - SERVICERADAR_STARROCKS_ROLLUP_STALE_AFTER_SECONDS=${STARROCKS_ROLLUP_STALE_AFTER_SECONDS:-7200}
       - SERVICERADAR_STARROCKS_ROLLUP_CACHE_TTL_SECONDS=${STARROCKS_ROLLUP_CACHE_TTL_SECONDS:-60}
-      - SERVICERADAR_STARROCKS_CUTOVER_DATASETS=${STARROCKS_CUTOVER_DATASETS:-}
       - SERVICERADAR_STARROCKS_CATALOG_ENABLED=${STARROCKS_CATALOG_ENABLED:-false}
       # Frontend root password (the same value the starrocks service sets).
       - SERVICERADAR_STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}
@@ -1318,8 +1308,6 @@ volumes:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_admin-creds"
   migrations-data:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_migrations-data"
-  serviceradar-advisory-feeds:
-    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_advisory-feeds"
   plugin-packages:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_plugin-packages"
   logs:

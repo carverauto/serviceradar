@@ -16,7 +16,7 @@ When recording capture is enabled, Core SHALL capture a `block.cataloged` event 
 - **THEN** a `block.archive_verified` message carries the entry ID and the digest of the matching receipt, if present
 
 ### Requirement: Core-owned recording events stream
-Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` (subjects `camera.recording.>`, file storage, 7-day default `max_age`, finite `max_bytes` from chart values, metadata `serviceradar.owner` `core-elx`) when recording events are enabled, independently of EventWriter. The render-time JetStream budget MUST count the stream until it is explicitly decommissioned.
+Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` (subjects `camera.recording.>`, file storage, configurable `max_age` as specified by `add-recording-event-replay`, finite `max_bytes` from chart values, metadata `serviceradar.owner` `core-elx`) when recording events are enabled, independently of EventWriter. The render-time JetStream budget MUST count the stream until it is explicitly decommissioned.
 
 #### Scenario: Fresh install with recording enabled
 - **WHEN** core starts with recording events enabled and the stream is absent

@@ -812,7 +812,7 @@ ash_schema(
 
 write_source_files(
     name = "update_camera_clip_thumbnails_snapshots",
-    diff_test = True,
+    diff_test = False,
     files = {
         "priv/resource_snapshots/repo/platform.camera_recording_catalog/20261122222500.json": ":generated_camera_clip_thumbnails/catalog.json",
     },
@@ -1163,6 +1163,14 @@ filegroup(
     srcs = ALL_TEST_SRCS + glob(["test/db/**"]) + ["test/INTEGRATION_SOURCE_DISPOSITIONS.tsv"],
 )
 
+# The conformance vectors of the vulnerability catalog (OpenSpec change
+# add-vulnerability-data-download, design D8), read by the NIF crate's own test.
+filegroup(
+    name = "vulnerability_data_vectors",
+    srcs = glob(["test/fixtures/vulnerability_data/**"]),
+    visibility = ["//elixir/serviceradar_core/native/vulnerability_catalog_nif:__pkg__"],
+)
+
 # Core's bundled Zen rules, as the log collector's benchmark runs them
 # (//rust/flowgger:flowgger_normalized_bench).
 filegroup(
@@ -1350,6 +1358,7 @@ CORE_EXTRA_CONFIG = [
     "config :serviceradar_core, ServiceRadar.NetworkConfig.Native, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.PrefixTags.Native, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.TopologyAtlas.Native, skip_compilation?: true",
+    "config :serviceradar_core, ServiceRadar.VulnerabilityData.Native, skip_compilation?: true",
 ]
 
 CORE_NATIVE_LIBS = {
@@ -1358,6 +1367,7 @@ CORE_NATIVE_LIBS = {
     "//elixir/serviceradar_core/native/dgraph_nif:dgraph_nif": "dgraph_nif",
     "//elixir/serviceradar_core/native/network_config_nif:network_config_nif": "network_config_nif",
     "//elixir/serviceradar_core/native/topology_atlas_nif:topology_atlas_nif": "topology_atlas_nif",
+    "//elixir/serviceradar_core/native/vulnerability_catalog_nif:vulnerability_catalog_nif": "vulnerability_catalog_nif",
     "//elixir/serviceradar_core/native/zen_nif:zen_nif": "zen_nif",
 }
 

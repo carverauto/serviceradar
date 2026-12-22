@@ -101,6 +101,11 @@ func prepareReleaseArtifacts(ctx *publishContext) error {
 		return err
 	}
 	ctx.packages = append(ctx.packages, providerAssets...)
+	docsBundle, err := prepareDocsBundleArtifact(ctx)
+	if err != nil {
+		return err
+	}
+	ctx.packages = append(ctx.packages, docsBundle)
 	for _, platform := range []struct{ arch, runfile string }{
 		{defaultAgentRuntimeArch, defaultAgentRuntimeRunfile},
 		{linuxARM64, arm64AgentRuntimeRunfile},

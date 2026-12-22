@@ -276,11 +276,14 @@ each tunable by env:
   alive. `SERVICERADAR_ANOMALY_SILENCE_TRIPWIRE_ENABLED` (default `true`),
   `SERVICERADAR_ANOMALY_SILENCE_TRIPWIRE_CRON` (default `7 * * * *`).
 - **Seasonal baseline freshness**: the edge-baseline producer records a
-  heartbeat health event on every successful delivery run; the tripwire fires
-  when no heartbeat landed within
-  `SERVICERADAR_SEASONAL_BASELINE_FRESHNESS_HOURS` (default `26`). `SERVICERADAR_SEASONAL_BASELINE_TRIPWIRE_ENABLED` (default
-  `true`), `SERVICERADAR_SEASONAL_BASELINE_TRIPWIRE_CRON` (default
-  `37 * * * *`).
+  `seasonal-baseline-producer` heartbeat health event on every delivery run;
+  the tripwire fires when no `healthy` heartbeat landed within
+  `SERVICERADAR_SEASONAL_BASELINE_FRESHNESS_HOURS` (default `26`). Runs with
+  failed sources (`unhealthy`) or zero covered assignments (`degraded`) do not
+  satisfy freshness (see
+  [Seasonal Baselines](./anomaly-engine.md#seasonal-baselines)).
+  `SERVICERADAR_SEASONAL_BASELINE_TRIPWIRE_ENABLED` (default `true`),
+  `SERVICERADAR_SEASONAL_BASELINE_TRIPWIRE_CRON` (default `37 * * * *`).
 
 Each tripwire that runs records a `core` health event. A skipped alert-path
 run records nothing. The seeded

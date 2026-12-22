@@ -65,7 +65,7 @@ Serves the structured catalog as JSON:
 }
 ```
 
-Response headers: `ETag: "<sha256>"`, `Cache-Control: private, max-age=300, must-revalidate`. The hook fetches on first navbar mount, stores the parsed catalog on `window.__srqlCatalog` keyed by ETag, and only re-fetches when a `srql:catalog-stale` LiveView push event fires (future-proofing) or the ETag changes on a conditional GET at next mount.
+Response headers (`ETag` and `Cache-Control`) are specified in `docs/docs/api-reference.md` under Discover the SRQL catalog. The hook fetches on first navbar mount, stores the parsed catalog on `window.__srqlCatalog` keyed by ETag, and only re-fetches when a `srql:catalog-stale` LiveView push event fires (future-proofing) or the ETag changes on a conditional GET at next mount.
 
 **Why:** The component currently serializes the full completion-token list into a `data-completions` attribute on every render. With per-slot completions, that JSON quadruples and ships on every page. An endpoint with ETag is cheaper on every page after the first, and gives the catalog a single canonical wire shape for any other consumer (the React JDM editor already needs it).
 

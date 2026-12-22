@@ -408,8 +408,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeclarativeCheckLive.Index do
             <p class="text-sm font-medium text-sr-ink">No declarative checks found</p>
             <p class="mx-auto max-w-md text-xs text-sr-muted">
               Create a new check from a starter pipeline template or import a canonical
-              <code>schema_version: 1</code>
-              check JSON document.
+              <code>schema_version: 1</code> check JSON document.
             </p>
           </div>
 

@@ -15,7 +15,7 @@ Two config-path details make this easy to get wrong:
   - Scan diagnostics show the effective skip list actually used.
 - Non-Goals:
   - Fixing cadence vs hourly timer vs `server_reconcile_floor` (separate defect; skip dirs do not depend on it).
-  - Switching default `scan_roots` away from `/` or defaulting `paths_to_extract` to package-db paths.
+  - Switching default `scan_roots` away from `/`.
   - Glob / basename skips (`**/.git`, all directories named `cache`). ScaLibr has `SkipDirGlob`; leave it unexposed unless a later change needs it.
   - Letting operators remove built-in safety skips.
 
@@ -30,8 +30,8 @@ Two config-path details make this easy to get wrong:
   Host-specific data mounts (for example a cache disk under `/mnt/...`) stay operator-configured. `/mnt` itself is not built-in.
 - Decision: Skip matching follows ScaLibr: paths are absolute, must live under a scan root, are stripped to scan-root-relative keys, and skipping a directory skips its descendants. Unknown or out-of-root paths are ignored and recorded on diagnostics; they do not fail the scan.
 - Decision: Scanner activity metadata `dirs_to_skip` SHALL be the **effective** union (built-in + operator, de-duplicated), not only the operator list.
+- Decision (added later): with an empty `paths_to_extract`, the scanner derives the paths to visit from the enabled readers instead of walking the scan root. The OS package readers accept only a few fixed database paths, so they find the same packages without visiting the rest of the host. Skip lists alone were not enough: a host with millions of files on a data mount still ran into the scan timeout, and the walker crashes when a container runtime removes a directory while it is being read. A reader that needs a broader tree makes the scanner walk the root again, with the skip lists above. `max_file_size` does not apply to the package databases, because an RPM database can exceed it.
 - Alternatives considered:
-  - Default `paths_to_extract` to package-db paths. Fastest walk, but would miss a later plugin that needs a broader tree and is a larger behavior change than requested.
   - Skip all of `/mnt` by default. Too broad; operators do keep software on data mounts.
   - Additive JSON merge for array fields. Would help this add-on and surprise every other array field. Binary-side union is local and explicit.
 

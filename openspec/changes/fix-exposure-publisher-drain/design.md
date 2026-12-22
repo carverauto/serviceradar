@@ -13,10 +13,14 @@ and settle work do not.
 
 ### D1 — Finalize drained generations inline in the publisher pass
 
-After `track_generation`, the pass waits for the drain (status `finalizing`
-with empty receipts backlog, bounded by the existing completion budget), then
-calls `Finalizer.step` directly and maps the result:
+After `track_generation`, the publisher calls `Finalizer.step_with_progress/1`
+only when the generation is `finalizing`, receipts match the manifest, and
+no pending work or repairs remain.
 
+- `:advanced` means the cursor moved forward without queuing repairs. The
+  publisher can check again 500 ms after the previous check started. The
+  same interval applies between the last check of one scope and the first
+  check of the next scope in the same pass.
 - `:ok` completes the scope immediately (today's complete path) when the
   generation is now `complete`; an `:ok` that only discharged repairs leaves
   it `finalizing`, so the pass keeps waiting with the remaining budget.
@@ -31,6 +35,10 @@ calls `Finalizer.step` directly and maps the result:
 - Any other error (warehouse scan failure, custody conflict, step race)
   waits with the remaining budget and never fails the scope directly; the
   maintenance tick still converges it.
+
+Blocked work keeps the five-second polling interval. If the remaining
+completion budget is at most the next interval, the publisher releases
+the scope and exits quietly.
 
 Preserved guarantees: serial order (one generation at a time), fencing
 (unchanged engine), at-least-once (complete only after generation

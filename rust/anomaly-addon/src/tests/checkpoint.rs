@@ -98,3 +98,59 @@ fn write_checkpoint_creates_a_missing_parent_directory() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn live_reconfiguration_does_not_resurrect_a_cleared_spike() {
+    use crate::AnomalyAddon;
+    use crate::engine::AnomalyTransition;
+    use addon_sdk::Addon;
+
+    let path = std::env::temp_dir().join(format!("live-spike-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let config = serde_json::json!({
+        "checkpoint_path": path,
+        "checkpoint_max_age_secs": u64::MAX,
+        "window_size": 10,
+        "min_samples": 5,
+        "confirm_slots": 1,
+        "n_sigma": 3.0
+    })
+    .to_string();
+    let addon = AnomalyAddon::new();
+    assert!(addon.configure(config.as_bytes()).await.unwrap().accepted);
+    let sample = |instance: &AnomalyAddon, second: u64, value| {
+        instance
+            .engine
+            .lock()
+            .unwrap()
+            .evaluate_transition(
+                "synthetic",
+                value,
+                second * 1_000_000_000,
+                SeriesProfile::default(),
+            )
+            .unwrap()
+            .transition
+    };
+    for second in 1..=10 {
+        assert_eq!(sample(&addon, second, 50.0), AnomalyTransition::None);
+    }
+    assert_eq!(sample(&addon, 11, 900.0), AnomalyTransition::Open);
+    write_checkpoint(&addon.engine, &path);
+    assert_eq!(sample(&addon, 12, 50.0), AnomalyTransition::Clear);
+
+    // A new process must still recover the saved open episode.
+    let restarted = AnomalyAddon::new();
+    assert!(
+        restarted
+            .configure(config.as_bytes())
+            .await
+            .unwrap()
+            .accepted
+    );
+    assert_eq!(sample(&restarted, 12, 50.0), AnomalyTransition::Clear);
+
+    assert!(addon.configure(config.as_bytes()).await.unwrap().accepted);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(sample(&addon, 13, 50.0), AnomalyTransition::None);
+}

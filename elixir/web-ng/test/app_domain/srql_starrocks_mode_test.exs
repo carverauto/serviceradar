@@ -23,10 +23,10 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
     %{prev: prev}
   end
 
-  # NetFlow has no CNPG serving path: an installation that has not cut flows
-  # over is told so, instead of being handed CNPG rows that answer the same
+  # NetFlow has no CNPG serving path: an installation without the warehouse is
+  # told so, instead of being handed CNPG rows that answer the same
   # question over a different retention window.
-  test "authorized flow queries refuse to serve while cutover_datasets is empty" do
+  test "authorized flow queries refuse to serve without the warehouse" do
     result =
       try do
         SRQL.query(@flows_query, %{scope: @scope})
@@ -42,7 +42,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
              SRQL.query(@flows_query, %{scope: %{permissions: MapSet.new()}})
   end
 
-  test "datasets that are not cut over and are not flows still read CNPG" do
+  test "logs read CNPG without the warehouse" do
     scope = %{permissions: MapSet.new(["observability.logs.view"])}
 
     result =
@@ -55,7 +55,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
     assert match?({:rescued, %RuntimeError{message: "could not lookup Ecto repo" <> _}}, result)
   end
 
-  test "authorized flow queries execute compiled StarRocks SQL when cutover_datasets lists flows",
+  test "authorized flow queries execute compiled StarRocks SQL when the warehouse is enabled",
        %{prev: prev} do
     parent = self()
 
@@ -71,7 +71,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:flows])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -92,7 +92,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
     end
   end
 
-  test "authorized last_1h map stats select StarRocks when flows are in cutover_datasets",
+  test "authorized last_1h map stats select StarRocks when the warehouse is enabled",
        %{prev: prev} do
     parent = self()
 
@@ -110,7 +110,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:flows])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -128,9 +128,9 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
   end
 
   # Backend routing is a server-side decision. A caller-supplied mode used to
-  # short-circuit it, which both read a cut-over dataset from CNPG and skipped
+  # short-circuit it, which both read a warehouse dataset from CNPG and skipped
   # the rollup-freshness gate.
-  test "a request-supplied mode cannot reach StarRocks for a dataset that is not cut over",
+  test "a request-supplied mode cannot reach StarRocks while the warehouse is off",
        %{prev: prev} do
     mysql = fn sql -> flunk("request mode must not route to StarRocks: #{sql}") end
 
@@ -144,7 +144,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
              {:error, :starrocks_required}
   end
 
-  test "a request-supplied mode cannot pull a cut-over dataset back to CNPG", %{prev: prev} do
+  test "a request-supplied mode cannot pull a warehouse dataset back to CNPG", %{prev: prev} do
     parent = self()
 
     mysql = fn sql ->
@@ -156,7 +156,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:flows])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -183,7 +183,6 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       StarRocks,
       prev
       |> Keyword.put(:enabled, true)
-      |> Keyword.put(:cutover_datasets, [])
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -211,7 +210,6 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       StarRocks,
       prev
       |> Keyword.put(:enabled, true)
-      |> Keyword.put(:cutover_datasets, [])
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -253,7 +251,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:flows])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -275,7 +273,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:flows])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -307,7 +305,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:flows])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:catalog_enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
@@ -322,7 +320,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
     refute body =~ "network_credential_secrets"
   end
 
-  test "authorized log and event queries execute StarRocks SQL when those datasets are cut over",
+  test "authorized log and event queries execute StarRocks SQL when the warehouse is enabled",
        %{prev: prev} do
     parent = self()
     logs_scope = %{permissions: MapSet.new(["observability.logs.view"])}
@@ -337,7 +335,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:logs, :events])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -366,7 +364,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
   # CNPG returns an event's jsonb documents as maps; the warehouse stores them
   # as JSON text. The event pages index into them, so the row has to arrive in
   # CNPG's shape whichever backend answered.
-  test "a cut-over event row carries its documents as maps, and a log row is left alone",
+  test "a warehouse event row carries its documents as maps, and a log row is left alone",
        %{prev: prev} do
     events_scope = %{permissions: MapSet.new(["observability.events.view"])}
     logs_scope = %{permissions: MapSet.new(["observability.logs.view"])}
@@ -386,7 +384,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:logs, :events])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, mysql)
     )
 
@@ -418,7 +416,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      prev |> Keyword.put(:cutover_datasets, [:flows]) |> Keyword.put(:mysql, mysql)
+      prev |> Keyword.put(:enabled, true) |> Keyword.put(:mysql, mysql)
     )
 
     assert {:ok, %{"results" => [%{"unique_talkers" => 2}]}} =
@@ -433,7 +431,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:flows])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, flows_probes(1_800))
     )
 
@@ -454,7 +452,7 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
       :serviceradar_core,
       StarRocks,
       prev
-      |> Keyword.put(:cutover_datasets, [:flows])
+      |> Keyword.put(:enabled, true)
       |> Keyword.put(:mysql, flows_probes(14_400))
     )
 
@@ -508,12 +506,12 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
     end
   end
 
-  test "dashboard map follows the flows cutover without an explicit srql_module",
+  test "dashboard map reads the warehouse without an explicit srql_module",
        %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     prev_srql = Application.get_env(:serviceradar_web_ng, :srql_module)
@@ -657,7 +655,6 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
         StarRocks,
         prev
         |> Keyword.put(:enabled, true)
-        |> Keyword.put(:cutover_datasets, [])
         |> Keyword.put(:mysql, mysql)
       )
 

@@ -37,7 +37,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.WarehouseQueryInventoryTest do
   alias ServiceRadarWebNGWeb.DeviceLive.IndexData.Telemetry
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics
-  alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.Flows.AttributedLive
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
   alias ServiceRadarWebNGWeb.LogLive.NetflowPanelQueries
@@ -45,6 +44,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.WarehouseQueryInventoryTest do
   alias ServiceRadarWebNGWeb.LogLive.NetflowSummary
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.Config, as: VisualizeConfig
   alias ServiceRadarWebNGWeb.NetflowVisualize.Query, as: NFQuery
+  alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.ObservabilityHealthLive.Index, as: ObservabilityHealth
   alias ServiceRadarWebNGWeb.SRQL.WarehouseQueryInventoryTest
   alias ServiceRadarWebNGWeb.Stats.Query, as: StatsQuery

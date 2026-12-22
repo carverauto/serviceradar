@@ -56,6 +56,9 @@ until an operator selects it:
   its transparency-log receipt from ServiceRadar's Rekor log, which ServiceRadar verifies offline at import
   and records on the package as `transparency_receipt` (`verified`, or
   `absent_allowlisted` for an add-on published before receipts were introduced).
+  Agents on macOS and Windows refuse a pushed add-on without a signed artifact, and
+  an `agent-sidecar` add-on that declares CPU, memory or task limits, because they
+  cannot apply those limits. The add-on status gives the reason.
 - **Out-of-process by default.** The `agent-sidecar` model runs add-ons as
   [HashiCorp `go-plugin`](https://github.com/hashicorp/go-plugin) subprocesses
   (gRPC over a Unix-domain socket with AutoMTLS). The base agent never imports an
@@ -77,6 +80,12 @@ obtain and run it:
   runtime-push rail, staged and activated by the agent.
 - `os-package` - a deb/rpm that depends on `serviceradar-agent` and is dormant until
   selected.
+
+These are the manifest spellings. Agent assignments, including the `delivery` field
+in an agent's local `addons.local.json`, use `compiled_in`, `pushed_artifact` and
+`os_package` (omitting `delivery` defaults to `pushed_artifact`, so a local
+`binary_path` override on macOS or Windows needs `"delivery": "os_package"`).
+Agents on macOS and Windows refuse any other value.
 
 **Supervision** - how the capability runs on the host:
 
@@ -111,8 +120,8 @@ agent release page. The base agent release catalog only rolls the `serviceradar-
 runtime. Add-on packages have their own package state, approval, version, artifact
 digest, and target assignment lifecycle.
 
-When first-party native add-on sync is enabled, ServiceRadar imports signed release
-indexes using the shared [background catalog sync policy](./wasm-plugins.md#sync).
+When first-party native add-on sync is enabled, ServiceRadar checks the primary
+release index using the shared [background catalog sync policy](./wasm-plugins.md#sync).
 Verified first-party packages covered by deployment trust policy are approved
 automatically. Helm is not an add-on catalog
 allowlist, and importing or approving a package does not immediately change any
@@ -141,6 +150,41 @@ This boundary is deliberate:
   approved package.
 - **Rollout** delivers a candidate to canaries and bounded batches, then promotes
   the authoritative assignment only after fresh candidate-version health evidence.
+
+### Additional trusted catalogs
+
+Configure only publishers you trust. ServiceRadar treats their verified packages
+as first-party imports under the approval rules above. Each scheduled sync checks
+these catalogs even when the primary release is already current. It selects the
+newest import-ready release from each source independently, without filling gaps
+from older releases. Check web-ng logs by source name for discovery and import
+failures. A reported discovery error leaves the other sources running and does
+not trigger a separate retry.
+
+Set `webNg.nativeAddonImport.extraSources` in Helm to a list of sources. For
+credentials, set `extraSourcesSecret` in the same section to an existing Secret
+containing the JSON array under `extraSourcesSecretKey` (default `sources.json`).
+The Secret takes precedence over the inline list. Both supply web-ng's
+`SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_JSON`. To append another array from
+a file already mounted in web-ng, set `extraSourcesFile`
+(`SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_FILE`).
+
+Give each source a unique `name` and an explicit `type`. All entries sharing a
+name are ignored. Choose the matching location field below.
+
+| Type | Location | Index |
+| --- | --- | --- |
+| `github` | `repo_url`, such as `https://github.com/example/addons` | Recent release assets named `serviceradar-native-addon-index.json` unless overridden by `index_asset_name` |
+| `https` | `index_url` | Public HTTPS JSON index. Each redirect is validated and the bearer token is sent only to the original host. |
+| `oci` | `oci_ref`, such as `registry.example.com/addons/index:latest` | Cosign-verified index manifest with an `application/vnd.serviceradar.native-addon.index.v1+json` layer |
+
+GitHub and HTTPS sources accept a `token`, an environment variable name in
+`token_env`, or a mounted `token_file`. For a different OCI registry, set
+`oci_registry` to its host on the source. Supply Docker credentials with
+`registry_docker_config_json`, `registry_docker_config_env` (variable name), or
+`registry_docker_config_file`. Override the inherited Cosign key with
+`cosign_public_key` or `cosign_public_key_file`. These overrides leave Rekor
+receipt checks and agent-release Ed25519 artifact verification in place.
 
 ### Kubernetes agent boundary
 
@@ -496,6 +540,15 @@ versions. The expected release path is:
    and promote newer approved packages. Approval alone never rewrites the stable
    package selection.
 
+For per-platform signing, `build/native_addons/publish_addon.sh` uses the
+[artifact signature tool](https://github.com/carverauto/serviceradar/blob/staging/build/native_addons/addon_artifact_signature_tool.go).
+To use OpenBao Transit, set `SERVICERADAR_AGENT_RELEASE_TRANSIT_KEY` to the
+Ed25519 key name and supply `BAO_ADDR` and `BAO_TOKEN` to the publisher.
+Before publishing, unset `SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY` for the
+tool's `public-key` lookup and compare the result with the release key trusted
+by deployed agents. Leave the Transit key unset to continue signing with
+`SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY`.
+
 Every change to an add-on payload, config schema, manifest requirements, systemd unit,
 or runtime behavior must bump that add-on's manifest version. The release build has a
 native add-on version-bump gate so new binaries do not silently publish under an old
@@ -539,7 +592,7 @@ and gRPC serving over the UDS - proven by the `rust-sample` reference add-on; th
 documented contract in `proto/agent/addon/v1/` remains the source of truth for Rust
 interop.
 
-Native add-ons that produce advisory feeds, scan diagnostics, or other scheduled
+Native add-ons that produce scan diagnostics or other scheduled
 datasets should declare package-owned `producer_schedules` in `addon.yaml` instead
 of requiring core code changes. The Go SDK exposes `ProducerScheduleContract`,
 `NewProducerScheduleContract`, and the `CapabilityProducerScheduleV1` constants so
@@ -808,3 +861,26 @@ Manual host intervention should be reserved for break-glass recovery when the ag
 control stream is offline or systemd cannot start the service. If manual recovery is
 required, record the active version path before changing it so the control-plane
 assignment can be corrected afterward.
+
+### Set policy across a native add-on
+
+The hosted control plane can use `/v1/addons/:addon_id/update-policy` on the
+cluster-only runtime listener (default port `4001`). Send the account token in
+`X-ServiceRadar-Control-Plane-Authorization: Bearer <token>` for both requests.
+
+- `GET` returns each assignment and profile with its policy and pin status,
+  plus the count of active automatic rollouts in `data.active_auto_rollouts`.
+- `PUT` applies the policy to all existing assignments and profiles for that
+  add-on, including disabled ones. Send `Content-Type: application/json` and
+  exactly one field, as in `{"update_policy":"manual_pin"}`. The response
+  reports how many assignments and profiles changed and how many rollouts
+  were canceled.
+
+`manual_pin` sets `explicit_version_pin` to true and leaves each package
+selection in place. After the pins commit, the control plane cancels active
+automatic rollouts, including paused rollouts and those rolling back. Manual
+rollouts are unaffected. If `PUT` returns `503`, use `GET` to check the pins
+and retry the same request if automatic rollouts remain.
+
+Use `{"update_policy":"track_latest_approved"}` to clear explicit pins and
+resume tracking. The coordinator evaluates eligible sources on its next pass.

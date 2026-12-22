@@ -136,9 +136,9 @@ Audit messages are JSON with these fields:
 Audit messages are at most 32 KiB.
 
 ### D7. Streams
-Both streams are core-owned, using file storage, limits retention, `max_age` of 7 days, a finite
+Both streams are core-owned, using file storage, limits retention, a finite
 `max_bytes` from chart values counted in the render-time budget, a 2-minute duplicate window, and
-metadata `serviceradar.owner = core-elx`.
+metadata `serviceradar.owner = core-elx`. Each stream requirement defines its own `max_age`.
 - `CAMERA_RECORDING_EVENTS` carries `camera.recording.>`.
 - `AUDIT_CHANGE_EVENTS` carries `audit.changes.v1.>`, `audit.scope.v1` and
   `audit.capture.v1.status`.
@@ -155,7 +155,8 @@ permissions planned for audit and evidence export.
   - subscribe to `integrity.rpc.evidence.>`;
   - publish `_INBOX.>`.
 
-  It gets no other core subjects. Narrowing the broad `$JS.API.>` grant on the existing
+  The only additional core subject is the conditional replay grant in
+  `add-recording-event-replay`. Narrowing the broad `$JS.API.>` grant on the existing
   `serviceradar-vantage` identity is tracked separately.
 
 ### D9. Provider export action in web-ng
@@ -167,7 +168,7 @@ permissions planned for audit and evidence export.
 ### D10. Optional block receipt status in web-ng
 
 The capability request also accepts the versioned lookup `integrity.evidence.coverage.v1`.
-Only this lookup is needed for the recording UI. Grant web-ng publish on the exact
+The receipt badge needs only this lookup. Grant web-ng publish on the exact
 capabilities subject and subscribe on `integrity.replies.coverage.v1.*`. Give the
 recording reader the inverse routes. The last token is 18 random bytes encoded as
 unpadded base64url. Reserve these routes from wildcard clients. The broader export

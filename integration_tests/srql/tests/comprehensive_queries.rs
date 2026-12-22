@@ -15,6 +15,28 @@ struct TestCase<'a> {
 async fn comprehensive_queries_match_fixtures() {
     let test_cases = vec![
         TestCase {
+            query: "in:anomaly_episodes device_uid:sample-counter detector:drift status:open peak_severity_id:4 time:last_1h",
+            expected_count: 1,
+            validator: Some(Box::new(|body| {
+                let episode = &body["results"][0];
+                assert_eq!(episode["episode_uid"], "step-example");
+                assert_eq!(episode["severity_id"], 1);
+                assert!(episode.get("last_payload").is_none());
+            })),
+        },
+        TestCase {
+            // Exact lookup includes old evidence, with a stable tie-break for simultaneous observations.
+            query: "in:anomaly_transitions episode_uid:step-example",
+            expected_count: 2,
+            validator: Some(Box::new(|body| {
+                let rows = &body["results"];
+                assert_eq!(rows[0]["transition"], "update");
+                assert_eq!(rows[1]["score"], 3.25);
+                assert!(rows[1].get("evidence").is_none());
+                assert!(rows[1].get("internal").is_none());
+            })),
+        },
+        TestCase {
             query: "in:cpu device_id:sysmon-compat.example.com core_id:0 usage_percent:>70 time:last_10m",
             expected_count: 1,
             validator: Some(Box::new(|body| {
@@ -262,27 +284,6 @@ async fn comprehensive_queries_match_fixtures() {
             })),
         },
         TestCase {
-            query: "in:cves cve:CVE-2026-0001",
-            expected_count: 1,
-            validator: Some(Box::new(|body| {
-                let result = &body["results"][0];
-                assert_eq!(result["cve_id"], "CVE-2026-0001");
-                assert_eq!(result["kev"], true);
-                assert_eq!(result["cvss_score"], 9.8);
-                assert!(result.get("raw").is_none());
-                assert!(result.get("affected_coordinates").is_none());
-            })),
-        },
-        TestCase {
-            query: "in:advisory_coordinates cve:CVE-2026-0001 coordinate_type:cpe",
-            expected_count: 2,
-            validator: Some(Box::new(|body| {
-                assert_eq!(body["results"][0]["cve_id"], "CVE-2026-0001");
-                assert_eq!(body["results"][0]["cpe_vendor"], "nginx");
-                assert_eq!(body["results"][0]["cpe_product"], "nginx");
-            })),
-        },
-        TestCase {
             query: "in:cve_matches cve:CVE-2026-0001",
             expected_count: 2,
             validator: Some(Box::new(|body| {
@@ -376,48 +377,6 @@ async fn comprehensive_queries_match_fixtures() {
                 assert_eq!(result["device_uid"], "device-gamma");
                 assert_eq!(result["disposition"], "unknown");
                 assert_eq!(result["actionable"], false);
-            })),
-        },
-        TestCase {
-            query: r#"in:endpoint_vulnerability_assessments cpe:"%nginx:1.24.0%""#,
-            expected_count: 1,
-            validator: Some(Box::new(|body| {
-                assert_eq!(body["results"][0]["device_uid"], "device-alpha");
-            })),
-        },
-        TestCase {
-            // The candidate has two children: a CPE/openssl row and a PURL/curl row.
-            // Predicates must never be satisfied by different child rows.
-            query: "in:endpoint_vulnerability_assessments coordinate_type:cpe coordinate_value:%curl%",
-            expected_count: 0,
-            validator: None,
-        },
-        TestCase {
-            query: "in:endpoint_vulnerability_assessments coordinate_type:cpe coordinate_value:%openssl%",
-            expected_count: 1,
-            validator: Some(Box::new(|body| {
-                assert_eq!(body["results"][0]["device_uid"], "device-gamma");
-            })),
-        },
-        TestCase {
-            // device-alpha is backed by a raw match; device-gamma only reaches this
-            // advisory through its authoritative package assertion.
-            query: "in:endpoint_vulnerability_assessments advisory_ref:bbbbbbbb-1111-4111-8111-111111111111",
-            expected_count: 2,
-            validator: None,
-        },
-        TestCase {
-            // A package assertion can satisfy advisory_ref by itself, but it cannot
-            // make raw-coordinate predicates true for that advisory.
-            query: "in:endpoint_vulnerability_assessments advisory_ref:bbbbbbbb-1111-4111-8111-111111111111 coordinate_type:cpe coordinate_value:%openssl%",
-            expected_count: 0,
-            validator: None,
-        },
-        TestCase {
-            query: "in:endpoint_vulnerability_assessments !advisory_ref:bbbbbbbb-1111-4111-8111-111111111111",
-            expected_count: 1,
-            validator: Some(Box::new(|body| {
-                assert_eq!(body["results"][0]["device_uid"], "device-beta");
             })),
         },
         TestCase {

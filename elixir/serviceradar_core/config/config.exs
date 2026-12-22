@@ -53,6 +53,9 @@ config :serviceradar_core, Oban,
     edge: 10,
     integrations: 5,
     nats_accounts: 3,
+    exposure_preparation: 1,
+    exposure_publication: 1,
+    exposure_reconciliation: 1,
     maintenance: 2,
     alert_recovery: 1,
     topology_world: 1,
@@ -65,21 +68,19 @@ config :serviceradar_core, Oban,
   ],
   plugins: [
     Oban.Plugins.Pruner,
-    {Oban.Plugins.Lifeline, rescue_after: to_timeout(hour: 4)},
+    # ServiceRadar.Jobs.TimeLimit.rescue_after/0, which cannot be called here.
+    {Oban.Plugins.Lifeline, rescue_after: to_timeout(hour: 7)},
     {Oban.Plugins.Cron,
      crontab: [
        {System.get_env("TRACE_SUMMARIES_REFRESH_CRON") || "*/2 * * * *",
         ServiceRadar.Jobs.RefreshTraceSummariesWorker, queue: :maintenance},
        {"*/5 * * * *", ServiceRadar.Jobs.RootSpanRatioWorker, queue: :maintenance},
-       {"*/15 * * * *", ServiceRadar.Jobs.ReapStalePeriodicJobsWorker, queue: :maintenance},
        {"17 * * * *", ServiceRadar.Jobs.PruneStaleAgentsWorker, queue: :maintenance},
        {"* * * * *", ServiceRadar.Inventory.ExposureDeviceRefreshWorker, queue: :maintenance},
        {"* * * * *", ServiceRadar.EventWriter.ExposureSnapshotMaintenanceWorker,
         queue: :maintenance},
-       {"17 * * * *", ServiceRadar.Inventory.ExposurePublicationPrepareWorker,
-        queue: :maintenance},
-       {"7 4 * * *", ServiceRadar.Inventory.ExposureDimensionRefreshWorker, queue: :maintenance},
-       {"37 4 * * *", ServiceRadar.Inventory.ExposureReconciliationWorker, queue: :maintenance},
+       {"17 * * * *", ServiceRadar.Inventory.ExposurePublicationPrepareWorker, []},
+       {"37 4 * * *", ServiceRadar.Inventory.ExposureReconciliationWorker, []},
        {"17 5 * * *", ServiceRadar.EventWriter.ExposureTerminalCompactionWorker,
         queue: :maintenance},
        {"17 3 * * *", ServiceRadar.Observability.DataRetentionWorker, queue: :maintenance},
@@ -91,6 +92,7 @@ config :serviceradar_core, Oban,
        {"*/10 * * * *", ServiceRadar.Edge.RemoteAccessRecordingReaperWorker, queue: :maintenance},
        {"*/5 * * * *", ServiceRadar.Edge.RemoteAccessSessionReaperWorker, queue: :maintenance},
        {"*/2 * * * *", ServiceRadar.Camera.RelaySessionReaperWorker, queue: :maintenance},
+       {"27 * * * *", ServiceRadar.Camera.SnapshotPruneWorker, queue: :maintenance},
        {"*/5 * * * *", ServiceRadar.SweepJobs.ExecutionReaperWorker, queue: :maintenance},
        {"*/5 * * * *", ServiceRadar.Observability.PluginServiceStateReconcileWorker,
         queue: :maintenance},
@@ -119,16 +121,11 @@ config :serviceradar_core, Oban,
 
 config :serviceradar_core, ServiceRadar.Analytics.StarRocks,
   enabled: false,
-  catalog_enabled: false,
-  cutover_datasets: []
+  catalog_enabled: false
 
 # Edge agent certificate expiry alerting (see AgentCertExpiryMonitor)
 config :serviceradar_core, ServiceRadar.Infrastructure.AgentCertExpiryMonitor,
   reschedule_seconds: 900
-
-# Advisory-feed staging reaper. Oban :kill skips FeedWorker after-cleanup.
-config :serviceradar_core, ServiceRadar.Inventory.AdvisoryFeeds.StagingCleanupWorker,
-  reschedule_seconds: 60
 
 # Agent-to-device link repair (periodic; see AgentLinkRepairWorker)
 config :serviceradar_core, ServiceRadar.Inventory.AgentLinkRepairWorker,
@@ -155,9 +152,6 @@ config :serviceradar_core, ServiceRadar.Inventory.DeviceIdentifierGcWorker,
 # is hourly; this pass re-scores KEV/CVSS/CWE without waiting for a rematch.
 config :serviceradar_core, ServiceRadar.Inventory.DeviceRiskAssessmentWorker,
   reschedule_seconds: 900
-
-# ng_job_schedules staleness alerting (see ScheduleHealthWorker)
-config :serviceradar_core, ServiceRadar.Jobs.ScheduleHealthWorker, reschedule_seconds: 900
 
 # Mailer configuration
 config :serviceradar_core, ServiceRadar.Mailer, adapter: Swoosh.Adapters.Local
@@ -398,6 +392,7 @@ if System.get_env("SERVICERADAR_SKIP_NIF_COMPILATION") == "1" do
   config :serviceradar_core, ServiceRadar.Observability.Zen.Native, skip_compilation?: true
   config :serviceradar_core, ServiceRadar.PrefixTags.Native, skip_compilation?: true
   config :serviceradar_core, ServiceRadar.TopologyAtlas.Native, skip_compilation?: true
+  config :serviceradar_core, ServiceRadar.VulnerabilityData.Native, skip_compilation?: true
 
   config :serviceradar_srql, ServiceRadarSRQL.Native, skip_compilation?: true
 end

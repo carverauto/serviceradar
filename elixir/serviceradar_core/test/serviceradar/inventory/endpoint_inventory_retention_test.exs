@@ -177,6 +177,116 @@ defmodule ServiceRadar.Inventory.EndpointInventoryRetentionTest do
     assert package_exists?("paged-d-1-#{unique}")
   end
 
+  test "deletes vulnerability assessments resolved before the retention period" do
+    device_uid = "sr:vulnerability-retention-#{System.unique_integer([:positive])}"
+
+    _old = insert_assessment!(device_uid, "resolved", -45)
+    recent = insert_assessment!(device_uid, "resolved", -5)
+    active = insert_assessment!(device_uid, "active", nil)
+    unpublished = insert_assessment!(device_uid, "resolved", -45, queued: true)
+
+    assert {:ok, _deleted} =
+             EndpointInventoryRetention.prune_resolved_vulnerabilities(retention_days: 30)
+
+    assert remaining("endpoint_vulnerability_assessments", device_uid) ==
+             Enum.sort([recent, active, unpublished])
+  end
+
+  test "deletes resolved vulnerability assessments in batches up to the run cap" do
+    device_uid = "sr:vulnerability-retention-cap-#{System.unique_integer([:positive])}"
+
+    Repo.delete_all(
+      from(a in "endpoint_vulnerability_assessments", where: a.status == "resolved"),
+      prefix: "platform"
+    )
+
+    for _ <- 1..5, do: insert_assessment!(device_uid, "resolved", -45)
+
+    opts = [retention_days: 30, batch_size: 2, max_rows: 3]
+
+    assert {:ok, 3} = EndpointInventoryRetention.prune_resolved_vulnerabilities(opts)
+    assert {:ok, 2} = EndpointInventoryRetention.prune_resolved_vulnerabilities(opts)
+    assert remaining("endpoint_vulnerability_assessments", device_uid) == []
+  end
+
+  # Writing an assessment queues its finding; unless `queued:` is set, the
+  # finding counts as sent.
+  defp insert_assessment!(device_uid, status, resolved_days, attrs \\ []) do
+    {queued?, attrs} = Keyword.pop(attrs, :queued, false)
+    id = Ecto.UUID.bingenerate()
+    seen_at = DateTime.shift(DateTime.utc_now(), day: -60)
+
+    Repo.insert_all(
+      "endpoint_vulnerability_assessments",
+      [
+        Map.merge(
+          %{
+            id: id,
+            device_uid: device_uid,
+            package_identity_key: "retention:#{Ecto.UUID.load!(id)}",
+            source_scope: "host",
+            endpoint_package_ref: insert_catalog_package!(id),
+            cve_id: "CVE-2099-0001",
+            status: status,
+            assessment: "candidate",
+            disposition: "unknown",
+            applicability_reason: "fixture",
+            freshness: "fresh",
+            metadata: %{},
+            first_seen_at: seen_at,
+            last_seen_at: seen_at,
+            resolved_at: resolved_at(resolved_days),
+            inserted_at: seen_at,
+            updated_at: seen_at
+          },
+          Map.new(attrs)
+        )
+      ],
+      prefix: "platform"
+    )
+
+    if !queued? do
+      Repo.query!(
+        "DELETE FROM platform.endpoint_vulnerability_finding_sync_queue WHERE assessment_id = $1",
+        [id]
+      )
+    end
+
+    id
+  end
+
+  defp insert_catalog_package!(id) do
+    now = DateTime.utc_now()
+
+    Repo.insert_all(
+      "endpoint_packages",
+      [
+        %{
+          id: id,
+          coordinate_key: "retention:#{Ecto.UUID.load!(id)}",
+          package_manager: "dpkg",
+          name: "fixture",
+          source_scope: "host",
+          metadata: %{},
+          inserted_at: now,
+          updated_at: now
+        }
+      ],
+      prefix: "platform"
+    )
+
+    id
+  end
+
+  defp resolved_at(nil), do: nil
+  defp resolved_at(days), do: DateTime.shift(DateTime.utc_now(), day: days)
+
+  defp remaining(table, device_uid) do
+    from(row in table, where: row.device_uid == ^device_uid, select: row.id)
+    |> Repo.all(prefix: "platform")
+    |> Enum.sort()
+  end
+
   defp insert_scan!(agent_id, scan_id, current?, age_days) do
     timestamp = DateTime.shift(DateTime.utc_now(), day: age_days)
 

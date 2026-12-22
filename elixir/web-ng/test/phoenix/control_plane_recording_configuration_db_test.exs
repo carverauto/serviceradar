@@ -5,6 +5,8 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRecordingConfigurationDBTest do
   import Plug.Test
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.ArchiveBinding
+  alias ServiceRadar.Camera.ArchiveDestinations
   alias ServiceRadar.Camera.IngestOwnership
   alias ServiceRadar.Camera.NVRArchiveReceipt
   alias ServiceRadar.Camera.RecordingArchiveSettings
@@ -357,6 +359,97 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRecordingConfigurationDBTest do
     refute status_conn.resp_body =~ secret_marker_v4
   end
 
+  test "the control plane activates delivered storage and never undoes the customer's choice",
+       %{installation: installation} do
+    Application.put_env(:serviceradar_core, :hosted_runtime_contract_version, "1")
+    system = SystemActor.system(:cp_archive_activation_test)
+    reference = Ecto.UUID.generate()
+    first = register_destination(reference, 1)
+    second = register_destination(reference, 2)
+    unrelated = register_destination(Ecto.UUID.generate(), 1)
+
+    {:ok, operator} =
+      ArchiveDestinations.register_operator(
+        %{
+          name: "activation-#{System.unique_integer([:positive])}",
+          endpoint: "https://objects.example.com",
+          region: "example-1",
+          bucket: "operator-bucket",
+          namespace: "recordings/v1"
+        },
+        actor: system
+      )
+
+    refused = fn binding, code, status ->
+      before = destination_request(:get, installation).resp_body
+      conn = destination_request(:put, installation, binding.id)
+      assert {conn.status, decode(conn)} == {code, %{"status" => status}}
+      assert destination_request(:get, installation).resp_body == before
+    end
+
+    # Nothing is switched on until the keys and the plan are there.
+    for role <- ["writer", "reader"], do: deliver_credential(installation, role)
+    refused.(first, 409, "archive_credentials_missing")
+    deliver_credential(installation, "retention")
+    refused.(first, 409, "storage_plan_missing")
+
+    without_recordings =
+      installation.deployment_ref
+      |> valid_entitlement_document(1)
+      |> put_in(["consumers", "recordings", "enabled"], false)
+      |> Jason.encode!()
+
+    assert storage_request(:put, "/v1/storage/entitlement", installation, without_recordings).status == 200
+    refused.(first, 409, "storage_plan_missing")
+
+    plan = Jason.encode!(valid_entitlement_document(installation.deployment_ref, 2))
+    assert storage_request(:put, "/v1/storage/entitlement", installation, plan).status == 200
+
+    refused.(operator, 409, "archive_destination_operator_managed")
+    refused.(%{id: Ecto.UUID.generate()}, 404, "archive_destination_not_found")
+
+    assert %{"binding_id" => id, "generation" => 1, "archive_enabled" => true} =
+             decode(destination_request(:put, installation, first.id))
+
+    assert id == first.id
+
+    # The customer turns upload off. Repeating the call and moving to another
+    # bucket both leave it off.
+    {:ok, _settings} = RecordingArchiveSettings.save_settings(%{archive_enabled: false}, actor: system)
+
+    for binding <- [first, second, first] do
+      assert %{"binding_id" => id, "archive_enabled" => false} =
+               decode(destination_request(:put, installation, binding.id))
+
+      assert id == binding.id
+      assert %{"binding_id" => ^id} = decode(destination_request(:get, installation))
+    end
+
+    refused.(unrelated, 409, "archive_destination_reference_mismatch")
+
+    # An operator's own destination stays active.
+    {:ok, _settings} =
+      RecordingArchiveSettings.save_settings(%{active_archive_binding_id: operator.id}, actor: system)
+
+    refused.(first, 409, "archive_destination_operator_managed")
+  end
+
+  test "destination activation accepts only its own credential and document", %{installation: installation} do
+    body = Jason.encode!(%{schema_version: 1, binding_id: Ecto.UUID.generate()})
+
+    assert media_request(:put, "/v1/media/archive-destination", installation, body, @entitlement_token).status == 401
+
+    for invalid <- [
+          %{schema_version: 1},
+          %{schema_version: 2, binding_id: Ecto.UUID.generate()},
+          %{schema_version: 1, binding_id: "not-a-binding"},
+          %{schema_version: 1, binding_id: Ecto.UUID.generate(), archive_enabled: true}
+        ] do
+      conn = media_request(:put, "/v1/media/archive-destination", installation, Jason.encode!(invalid))
+      assert {conn.status, decode(conn)} == {400, %{"status" => "invalid_archive_activation"}}
+    end
+  end
+
   @tag :tmp_dir
   test "held-object manifest HTTP pages held archive objects deterministically",
        %{installation: installation, tmp_dir: directory} do
@@ -365,7 +458,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRecordingConfigurationDBTest do
     storage_id = Ecto.UUID.generate()
 
     {:ok, binding} =
-      ServiceRadar.Camera.ArchiveDestinations.register_operator(
+      ArchiveDestinations.register_operator(
         %{
           name: "manifest-test-#{System.unique_integer([:positive])}",
           endpoint: "https://objects.example.com",
@@ -654,14 +747,44 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneRecordingConfigurationDBTest do
     |> ControlPlaneRuntimeRouter.call([])
   end
 
-  defp archive_cred_request(method, role, installation, body \\ "", token \\ @token) do
+  defp archive_cred_request(method, role, installation, body \\ "", token \\ @token),
+    do: media_request(method, "/v1/media/archive-credentials/#{role}", installation, body, token)
+
+  defp destination_request(method, installation, binding_id \\ nil) do
+    body = if binding_id, do: Jason.encode!(%{schema_version: 1, binding_id: binding_id}), else: ""
+    media_request(method, "/v1/media/archive-destination", installation, body)
+  end
+
+  defp media_request(method, path, installation, body, token \\ @token) do
     method
-    |> conn("/v1/media/archive-credentials/#{role}", body)
+    |> conn(path, body)
     |> put_req_header("content-type", "application/json")
     |> put_req_header(@header, "Bearer " <> token)
     |> put_req_header(@deployment_header, installation.deployment_ref)
     |> put_req_header(@generation_header, installation.generation)
     |> ControlPlaneRuntimeRouter.call([])
+  end
+
+  defp deliver_credential(installation, role) do
+    document = %{
+      "schema_version" => 1,
+      "deployment_ref" => installation.deployment_ref,
+      "credential_generation" => 1,
+      "access_key_id" => String.duplicate("SYNTHACCESS", 2),
+      "secret_access_key" => String.duplicate("synthetic-#{role}-", 3)
+    }
+
+    assert archive_cred_request(:put, role, installation, Jason.encode!(document)).status == 200
+  end
+
+  defp register_destination(reference, generation) do
+    {:ok, binding} =
+      reference
+      |> Fixtures.archive_destination()
+      |> Map.merge(%{"generation" => generation, "bucket" => "example-#{generation}-#{reference}"})
+      |> ArchiveBinding.register(actor: SystemActor.system(:cp_archive_activation_test))
+
+    binding
   end
 
   defp request(method, installation, body \\ "", token \\ @token) do

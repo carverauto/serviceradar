@@ -3,10 +3,96 @@ defmodule ServiceRadar.EventWriter.ExposureRecoveryTest do
 
   alias ServiceRadar.EventWriter.ExposureRecovery
   alias ServiceRadar.EventWriter.ExposureSnapshotEnvelope, as: Snapshot
+  alias ServiceRadar.Inventory.ExposureSnapshotFinalizer, as: Finalizer
+  alias ServiceRadar.Inventory.ExposureSnapshotWorker
+  alias ServiceRadar.Inventory.ExposureTransitionRelay
   alias ServiceRadar.TestSupport.ExposureBroker
 
   @moduletag :db_free
   @moduletag :tmp_dir
+
+  test "only a committed forward scan without repairs signals more immediate work" do
+    cursor = [7, 12, 4]
+    next = [7, 13, 1]
+    current = %{"status" => "finalizing", "cursor" => cursor, "repairs" => [], "pending" => %{}}
+
+    assert {:ok, %{"cursor" => ^next, "status" => "finalizing"} = advanced, :advanced} =
+             Finalizer.advance_cursor(current, cursor, next, [])
+
+    repairs = [%{"id" => 23}]
+
+    assert {:ok, %{"repairs" => ^repairs, "cursor" => ^next} = blocked,
+            {:error, :exposure_snapshot_finalization_pending}} =
+             Finalizer.advance_cursor(current, cursor, next, repairs)
+
+    for {state, start, finish} <- [
+          {advanced, cursor, next},
+          {current, cursor, cursor},
+          {current, cursor, [6, 99, 8]},
+          {blocked, next, [8, 1, 1]},
+          {%{current | "status" => "aborted"}, cursor, next},
+          {%{current | "pending" => %{"device-1" => %{}}}, cursor, next}
+        ] do
+      assert {:error, :exposure_snapshot_finalizer_changed} =
+               Finalizer.advance_cursor(state, start, finish, [])
+    end
+  end
+
+  test "mixed source pages pack full receipts without changing lane order or losing the tail" do
+    rows =
+      for i <- 1..12_345 do
+        [i, %{"device_uid" => "fixture-#{rem(i, 23)}", "seq" => i}]
+      end
+
+    {pages, buffers} =
+      rows
+      |> Enum.chunk_every(500)
+      |> Enum.map_reduce(%{}, &ExposureSnapshotWorker.pack_facts/2)
+
+    full = Enum.concat(pages)
+    assert Enum.all?(full, fn {_, records} -> length(records) == 500 end)
+    assert length(full) >= 9
+    tail = ExposureSnapshotWorker.flush_facts(buffers)
+    assert tail != []
+    assert Enum.all?(tail, fn {_, records} -> length(records) in 1..499 end)
+
+    expected =
+      Enum.group_by(
+        rows,
+        fn [_, record] ->
+          bucket =
+            record["device_uid"]
+            |> ExposureTransitionRelay.subject()
+            |> String.split(".")
+            |> List.last()
+
+          "device-#{bucket}"
+        end,
+        &List.last/1
+      )
+
+    assert map_size(expected) > 1
+    actual = Enum.group_by(full ++ tail, &elem(&1, 0), &elem(&1, 1))
+    assert Map.new(actual, fn {lane, parts} -> {lane, Enum.concat(parts)} end) == expected
+  end
+
+  test "fact buffers flush at the byte boundary and defer oversize rejection to the wire encoder" do
+    generation = %{"id" => 1, "scope" => nil, "snapshot" => "10:20:12"}
+    payload = %{"device_uid" => "fixture", "value" => String.duplicate("x", 280_000)}
+    other = Map.put(payload, "seq", 2)
+    assert {[], partial} = ExposureSnapshotWorker.pack_facts([[1, payload]], %{})
+    assert {[{lane, [^payload]}], rest} = ExposureSnapshotWorker.pack_facts([[2, other]], partial)
+    assert [{^lane, [^other]}] = ExposureSnapshotWorker.flush_facts(rest)
+    huge = Map.put(payload, "value", String.duplicate("a", 525_000))
+
+    assert {[{^lane, [^other]}, {^lane, [^huge]}], empty} =
+             ExposureSnapshotWorker.pack_facts([[3, huge]], rest)
+
+    assert ExposureSnapshotWorker.flush_facts(empty) == []
+
+    assert {:error, :exposure_snapshot_record_too_large} =
+             Snapshot.split(generation, lane, Snapshot.empty_receipt(), "facts", [huge])
+  end
 
   test "snapshot envelopes bind their contents and order, and retain one immutable page", ctx do
     generation = %{"id" => 1, "scope" => nil, "snapshot" => "10:20:12"}

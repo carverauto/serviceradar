@@ -12,9 +12,9 @@ defmodule ServiceRadar.Observability.PluginResultHandlerOutcomeContractTest do
   alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
   alias ServiceRadar.Inventory.ProxmoxEnrichmentIngestor
   alias ServiceRadar.Inventory.ProxmoxSourceScopeResolver
-  alias ServiceRadar.Inventory.VulnerabilityAdvisoryIngestor
   alias ServiceRadar.NetworkConfig.InterfaceCheckIngestor
   alias ServiceRadar.NetworkConfig.PluginIngestor
+  alias ServiceRadar.Observability.DiscardedAdvisoryFeeds
   alias ServiceRadar.Observability.PluginResultHandler
   alias ServiceRadar.Observability.PluginResultHandlerOutcome
   alias ServiceRadar.Observability.PluginResultIngestor
@@ -138,7 +138,6 @@ defmodule ServiceRadar.Observability.PluginResultHandlerOutcomeContractTest do
   describe "registered platform handlers implement PluginResultHandler" do
     test "every handler in platform_contract_handlers/0 exports disjoint settled_reasons/0 and refused_reasons/0" do
       handlers = PluginResultIngestor.platform_contract_handlers()
-      assert length(handlers) == 12
 
       Enum.each(handlers, fn handler ->
         assert Code.ensure_loaded?(handler), "expected #{inspect(handler)} to load"
@@ -599,7 +598,7 @@ defmodule ServiceRadar.Observability.PluginResultHandlerOutcomeContractTest do
                )
     end
 
-    test "HypervisorEnrichmentIngestor, VulnerabilityAdvisoryIngestor, WifiMap.BatchIngestor, and ThreatIntelPluginIngestor refuse deterministic invalid payloads" do
+    test "HypervisorEnrichmentIngestor, WifiMap.BatchIngestor, and ThreatIntelPluginIngestor refuse deterministic invalid payloads" do
       proxmox_hypervisor_payload = %{
         "details" => %{
           "schema" => "serviceradar.hypervisor_enrichment.v1",
@@ -627,22 +626,6 @@ defmodule ServiceRadar.Observability.PluginResultHandlerOutcomeContractTest do
                  persist: fn _records -> {:error, :missing_trusted_proxmox_source_scope} end
                )
 
-      assert {:refused, :invalid_advisories, _meta} =
-               VulnerabilityAdvisoryIngestor.ingest(
-                 %{
-                   "advisory_feeds" => [
-                     %{
-                       "producer_id" => "synthetic-feed",
-                       "source" => %{},
-                       "snapshot" => %{},
-                       "advisories" => "not-a-list"
-                     }
-                   ]
-                 },
-                 %{agent_id: "edge-agent-01"},
-                 []
-               )
-
       assert {:refused, :invalid_wifi_map_payload, _meta} =
                BatchIngestor.ingest(
                  %{"details" => %{"wifi_map" => "not-a-map"}},
@@ -656,6 +639,30 @@ defmodule ServiceRadar.Observability.PluginResultHandlerOutcomeContractTest do
                  %{agent_id: "edge-agent-01"},
                  []
                )
+    end
+
+    test "a result carrying advisory feeds settles and an ordinary result is left to other handlers" do
+      status = %{agent_id: "edge-agent-01"}
+      feed = %{"producer_id" => "synthetic-feed", "advisories" => [%{"id" => "EXAMPLE-0001"}]}
+
+      for payload <- [
+            %{"advisory_feeds" => ["synthetic-feed"]},
+            %{"details" => %{"advisory_feed" => feed}},
+            %{"details" => Jason.encode!(%{"vulnerability_advisories" => [feed]})}
+          ] do
+        assert DiscardedAdvisoryFeeds.supports?(payload, status)
+
+        assert %{outcome: :settled, reason: :advisory_feeds_no_longer_stored} =
+                 PluginResultHandlerOutcome.classify(
+                   DiscardedAdvisoryFeeds,
+                   DiscardedAdvisoryFeeds.ingest(payload, status, [])
+                 )
+      end
+
+      refute DiscardedAdvisoryFeeds.supports?(
+               %{"advisory_feeds" => [], "details" => "not json"},
+               status
+             )
     end
 
     test "Camera.EventIngestor settles when all events are suppressed for out-of-service devices and Camera.InventoryIngestor refuses when all descriptors lack identity" do

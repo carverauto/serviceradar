@@ -301,7 +301,8 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
     key in ["sort", "order"]
   end
 
-  defp srql_tokens(query) do
+  @doc false
+  def srql_tokens(query) do
     query
     |> split_srql_tokens([], [], nil, 0, false)
     |> Enum.reverse()

@@ -9,6 +9,7 @@ defmodule ServiceRadar.Dashboards.Checks.ActorCanEditDashboardInstanceTarget do
   use Ash.Policy.SimpleCheck
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Dashboards.Checks.FolderGrant
   alias ServiceRadar.Dashboards.Checks.SubjectGrant
   alias ServiceRadar.Dashboards.DashboardInstance
 
@@ -44,8 +45,16 @@ defmodule ServiceRadar.Dashboards.Checks.ActorCanEditDashboardInstanceTarget do
 
   defp can_edit?(actor_id, instance) do
     (instance.owner_id && to_string(instance.owner_id) == actor_id) ||
-      Enum.any?(instance.access_grants || [], fn grant ->
-        grant.access in [:edit, "edit"] and SubjectGrant.matches_actor?(grant, actor_id)
-      end)
+      (instance.visibility != :private and
+         Enum.any?(instance.access_grants || [], fn grant ->
+           grant.access in [:edit, "edit"] and SubjectGrant.matches_actor?(grant, actor_id)
+         end)) ||
+      folder_edit?(actor_id, instance)
   end
+
+  defp folder_edit?(actor_id, %{visibility: :shared, folder_id: folder_id})
+       when not is_nil(folder_id),
+       do: FolderGrant.granted?(actor_id, folder_id, :edit)
+
+  defp folder_edit?(_actor_id, _instance), do: false
 end

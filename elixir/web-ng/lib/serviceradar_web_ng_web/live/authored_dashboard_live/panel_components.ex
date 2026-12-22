@@ -570,10 +570,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
   defp default_renderer(_field), do: "text"
 
   defp table_columns(panel, fields) do
-    configured =
-      panel
-      |> Map.get(:display_config, %{})
-      |> Map.get("table_columns", [])
+    configured = Map.get(Map.get(panel, :display_config) || %{}, "table_columns") || []
 
     columns =
       configured

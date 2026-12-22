@@ -70,9 +70,14 @@ class ConsumerEntryTest(unittest.TestCase):
                 covers(pattern, "camera.recording.blocks.v1")
                 for pattern in collector["subscribe"]["deny"]
             ))
+            core = chart_subject("serviceradar-core")
+            replay = "camera.rpc.recording.replay.v1"
             for subject, user in users.items():
                 self.assertEqual(subject == identity, may(user, "subscribe", inbox), subject)
                 self.assertFalse(may(user, "subscribe", "camera.recording.blocks.v1"), subject)
+                # Only core answers replay requests, and only the reader sends them.
+                self.assertEqual(subject == core, may(user, "subscribe", replay), subject)
+                self.assertEqual(subject == identity, may(user, "publish", replay), subject)
             for verb in ("INFO", "MSG.GET"):
                 self.assertTrue(may_publish(reader, f"$JS.API.STREAM.{verb}.CAMERA_RECORDING_EVENTS"))
                 self.assertEqual(enrolled, may_publish(reader, f"$JS.API.STREAM.{verb}.VANTAGE_STREAM_METADATA"))
@@ -225,9 +230,10 @@ class ConsumerEntryValidationTest(unittest.TestCase):
             ([{"identity": "example-consumer", "addons": [1]}], "not an add-on ID"),
             ([{"identity": "a" * 65, "addons": ["ref-addon"]}], "identity"),
             ([{"identity": "example-consumer", "addons": ["a" * 129]}], "not an add-on ID"),
-            # Inboxes core's EventWriter and the media worker receive on.
+            # Inboxes core's EventWriter, the media worker and evidence exports receive on.
             ([{"identity": "serviceradar", "addons": ["ref-addon"]}], "inbox"),
             ([{"identity": "media-worker", "addons": ["ref-addon"]}], "inbox"),
+            ([{"identity": "integrity-export", "addons": ["ref-addon"]}], "inbox"),
         ):
             with self.subTest(consumers=consumers):
                 self.assert_refused(consumers, message)

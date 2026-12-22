@@ -45,6 +45,7 @@ defmodule ServiceRadarWebNG.Application do
       |> maybe_add_grpc_supervisor()
       |> maybe_add_first_party_plugin_sync_scheduler()
       |> maybe_add_native_addon_sync_scheduler()
+      |> Kernel.++(ServiceRadarWebNG.Jobs.CronScheduler.children())
       |> maybe_add_first_party_dashboard_seeder()
       |> maybe_add_system_report_seeder()
       |> Kernel.++([

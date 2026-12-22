@@ -403,6 +403,34 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
 
     assert Page.sanitize_query("in:devices metadata.proxmox_candidate:true include_inactive:true") ==
              "in:devices metadata.proxmox_candidate:true include_inactive:true"
+
+    # `id` and `status` are filters on other static entities. A device query must
+    # still lose them; the provider-entity bypass does not apply here.
+    assert Page.sanitize_query("in:devices id:example-9 status:open") == "in:devices"
+    assert Page.sanitize_query(~s(IN:devices id:example-9)) == "IN:devices"
+    assert Page.sanitize_query(~s(in:"devices" id:example-9)) == ~s(in:"devices")
+  end
+
+  test "sanitize_query keeps every predicate on optional provider entities" do
+    for query <- [
+          "in:recommendations confidence:>=0.8 limit:10",
+          "in:recommendations case_id:example-42 id:example-9 history:true revision:2",
+          "in:cases status:open",
+          "in:cases device_uid:sr:example-device source_id:example-src include_inactive:true",
+          ~s(IN:recommendations confidence:>=0.8 limit:10),
+          ~s(in:"recommendations" case_id:example-42 id:example-9),
+          ~s(In:Cases status:open)
+        ] do
+      assert Page.sanitize_query(query) == query
+
+      socket =
+        %Socket{}
+        |> Page.init("devices", default_limit: 20)
+        |> Page.handle_event("srql_submit", %{"q" => query}, fallback_path: "/devices")
+
+      {_path, params} = redirected_query(socket)
+      assert params["q"] == query
+    end
   end
 
   test "every catalog route is handled by the router" do

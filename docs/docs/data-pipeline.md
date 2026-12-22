@@ -7,7 +7,7 @@ title: Data Pipeline
 ServiceRadar uses two primary data paths:
 
 - Agent ingestion (durable edge records and ephemeral status summaries) via mTLS gRPC to `agent-gateway`
-- Bulk telemetry ingestion via NATS JetStream. EventWriter persists logs and the other CNPG telemetry datasets. NetFlow is stored only in StarRocks; see [NetFlow](./netflow.md#flow-cutover-and-delivery).
+- Bulk telemetry ingestion via NATS JetStream. EventWriter persists logs, events and the other telemetry datasets in CNPG, or in StarRocks when it is enabled. NetFlow is stored only in StarRocks; see [NetFlow](./netflow.md#flow-storage-and-delivery).
 
 This page is intentionally high-level. It focuses on the mental model and the moving parts you will see when debugging.
 
@@ -29,20 +29,22 @@ flowchart LR
 
   CNPG["CNPG\n(Postgres + Timescale + AGE)"]
 
-  Warehouse["StarRocks\n(flows)"]
+  Warehouse["StarRocks\n(flows; all telemetry when enabled)"]
 
   Syslog -->|"logs.syslog"| NATS
   Trapd -->|"logs.snmp"| NATS
   Netflow -->|"flows.raw.>"| NATS
 
-  NATS -->|"logs.{syslog,snmp,otel}"| Core --> CNPG
-  NATS -->|"flows.raw.>"| Core --> Warehouse
+  NATS -->|"logs.{syslog,snmp,otel}"| Core
+  NATS -->|"flows.raw.>"| Core
+  Core -->|"logs (when StarRocks off)"| CNPG
+  Core -->|"flows; logs (when StarRocks on)"| Warehouse
 ```
 
 `serviceradar_core` is the bulk-ingestion writer for these streams. It runs the
 Zen decision rules in-process for log normalization and persists log records
-into CNPG. Flow batches are Stream Loaded to StarRocks and are not written to
-CNPG; see [NetFlow](./netflow.md#flow-cutover-and-delivery). EventWriter's logs
+into CNPG, or into StarRocks instead when it is enabled. Flow batches are Stream
+Loaded to StarRocks and are not written to CNPG; see [NetFlow](./netflow.md#flow-storage-and-delivery). EventWriter's logs
 consumer promotes logs that match an event rule into
 OCSF events as it stores them; there is no separate promotion consumer, so each
 log is promoted once, under an id derived from the JetStream message.
@@ -90,6 +92,28 @@ record onto `otel.traces.raw`, `logs.otel`, `otel.metrics.raw`, and
 `FlowAttributionEventBatch` and `OtlpRelayFrame`. The publish rules are
 `ServiceRadar.Edge.Projectors.FlowAttribution` and
 `ServiceRadar.Edge.Projectors.OtlpRelay`.
+
+### AXIS camera events
+
+With [native MQTT enabled](./helm-configuration.md#native-nats-mqtt), JetStream
+captures `mqtt.events.>` in `MQTT_EVENTS`. The stream discards the oldest
+messages at its size limit and expires messages after 24 hours.
+
+Publish AXIS events to `mqtt/events/axis/<site>/<camera_id>/<topic>`.
+Camera clients can publish only under their assigned vendor and site and
+cannot subscribe. NATS maps the MQTT topic to the JetStream subject
+`mqtt.events.axis.<site>.<camera_id>.<topic>`.
+
+Each JSON object needs a nonblank `topic` and objects for both
+`message.source` and `message.data`. If the payload lacks a usable `timestamp`,
+EventWriter uses the JetStream publication time. It drops malformed envelopes,
+subjects for other vendors, and events with neither timestamp.
+
+Look for OCSF Event Log Activity records with `log_provider=axis-camera` and
+`log_name=mqtt_events`. To resolve `device.uid`, EventWriter tries the
+AXIS hardware serial, MAC address, camera integration ID and active inventory
+IP address in that order. It skips ambiguous matches. If no match resolves,
+the event keeps `axis:<serial>` or, when the serial is absent, `axis:<camera_id>`.
 
 ### Native add-on record relay
 
@@ -168,11 +192,14 @@ native add-on. The routing rules are
 `ServiceRadar.Edge.Projectors.TelemetryBatch`.
 
 Wasm plugin results use the `serviceradar.plugin_results.batch` contract.
-Drained results are grouped by their host-stamped provenance. Core rebuilds
-each result's payload and status and ingests it through
+The agent groups check results by host-stamped provenance. Core rebuilds
+the payload and status for each `submit_result` call and ingests it through
 `ServiceRadar.Observability.PluginResultIngestor`, so per-assignment service
-identity and the registered platform handlers apply. The projection rules are
-`ServiceRadar.Edge.Projectors.WasmPluginResult`.
+identity and the registered platform handlers apply. On the same contract,
+`ServiceRadar.Edge.Projectors.WasmPluginResult` routes
+[streamed camera inventory](./wasm-plugins.md#streaming-inventory-descriptor-batches-emit_inventory_batch)
+directly to `ServiceRadar.Camera.InventoryIngestor` after applying
+`ServiceRadar.Camera.StreamAddressReduction`.
 
 Mapper discovery (devices, interfaces, topology), netprobe discovery, and
 integration sync pages use the `serviceradar.mapper.devices.batch`,
@@ -289,12 +316,12 @@ The BMP table and retention contract is in `k8s/starrocks/README.md`. CNPG
 remains the system of record for inventory,
 configuration, credentials and current alert state. Each telemetry dataset is
 written only to the store it is read from, never to both: with the warehouse
-enabled, scalar metrics, MTR, OTel metrics and traces and BMP routing events
-are stored there only, and logs and event history are stored there only once
-named in `analytics.starrocks.cutoverDatasets` (CNPG only until then). Flows are
-stored only in StarRocks and are never written to CNPG. Without the warehouse
+enabled (`analytics.starrocks.enabled`, the only switch), scalar metrics, MTR,
+OTel metrics and traces, BMP routing events, logs and event history are stored
+there only; without it, in CNPG only. Flows are stored only in StarRocks and are
+never written to CNPG. Without the warehouse
 they are not stored, and `in:flows` and the NetFlow dashboard are refused. See
-[NetFlow](./netflow.md#flow-cutover-and-delivery) and
+[NetFlow](./netflow.md#flow-storage-and-delivery) and
 [Helm Deployment and Configuration](./helm-configuration.md) for the chart
 values and where the warehouse install is documented.
 

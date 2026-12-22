@@ -1,10 +1,11 @@
 defmodule ServiceRadar.Analytics.StarRocks.LogEventConsumers do
   @moduledoc """
-  StarRocks history reads for remaining log and event consumers.
+  StarRocks history reads for the log and event consumers that do not go through
+  SRQL.
 
-  Current alert state, anomaly episodes, addon heartbeats, and Timescale CAGG
-  refresh stay on CNPG. These helpers only run when `Readers.mode_for/1` is
-  `starrocks` for `:logs` or `:events`.
+  Current alert state, anomaly episodes and addon heartbeats stay on CNPG. These
+  helpers run only when `Readers.mode_for/1` is `starrocks` for `:logs` or
+  `:events`.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env

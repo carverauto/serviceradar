@@ -19,21 +19,77 @@ React dashboard package with bespoke rendering code.
 
 ## Finding dashboards
 
-Open **Dashboards** from the sidebar. The dashboard library shows dashboards you
-own, dashboards shared with you, and dashboards available through your groups.
+Open **Dashboards** from the sidebar. Browse one folder at a time and use the
+breadcrumbs to go back. If someone shares a dashboard with you and you cannot
+see its folder, look under **All dashboards** at the root.
 
 From the library you can:
 
-- search dashboards with SRQL-style filters such as `in:dashboards`;
+- search across folders, authored dashboards and dashboard packages, or filter
+  with SRQL such as `in:dashboards type:package status:active`. Results are
+  paged and show only the parts of each path you can see.
 - open a dashboard by its generated seven-digit ID or optional slug;
 - mark dashboards as favorites;
-- set a personal default dashboard when more than one dashboard is available (this sets your sign-in homepage; see [Default Homepage After Sign-In](./auth-configuration.md#default-homepage-after-sign-in));
+- choose **Set as default** on a dashboard to make it your
+  [sign-in homepage](./auth-configuration.md#default-homepage-after-sign-in);
 - import a report from a first-party release, a GitHub repository, or an uploaded
   definition file (requires create and edit dashboard permissions).
 
 Dashboard slugs must start with a letter and may contain lowercase letters,
 numbers, and dashes. Pure seven-digit slugs are rejected because those route
 segments are reserved for generated dashboard IDs.
+
+## Organizing the catalog
+
+Choose **New folder** at the root or inside another folder. Use **Move to
+folder** on a folder, authored dashboard or package instance. You need edit
+access to the item and the destination folder. Existing dashboard links keep
+working after a move. Use **Move up** and **Move down** to reorder sibling
+folders. Before deleting a folder, move out all children, including archived
+dashboards.
+
+### Folder variables and templates
+
+Under **Edit folder**, enter one `name=value` per line in **Variables**.
+For example, set `site=west` on a parent and `site=annex` on a child.
+An authored dashboard in the child uses `annex` by default. A viewer's choice
+wins over the nearest visible folder value. A valid folder value overrides
+the dashboard default and joins any restricted list of options. If the
+nearest value is invalid for an integer, number or boolean variable, the
+dashboard uses its own default without checking more distant folders.
+
+A name defined only on a folder becomes a string variable. Panel queries
+refer to a variable as `$site` or `${site}`. A value with surrounding spaces
+or a line break is shown as a quoted JSON string, such as `note="  two\nlines"`.
+
+To reuse an authored dashboard, open **Folder template** in its editor.
+Select a descendant folder and choose **Preview** before choosing **Make
+folder template**. The preview lists each panel query, including trend
+queries, as it runs there with its row count. Changing a panel discards the
+preview. Open the dashboard under **Folder templates** in a
+descendant to use that folder's variables. Edits apply everywhere because
+each folder opens the same dashboard. Package instances do not use folder
+variables or templates.
+
+### Transferring a folder tree
+
+Open a folder and choose **Export** to download JSON. The export follows
+visible folders and includes folder variables, template flags and the draft
+or active authored dashboards you can open that have panels. It skips package
+instances and access grants. An export is limited to 8 MiB, the most an
+import accepts; for a larger folder the export is refused, so export its
+subfolders separately.
+
+At the destination folder or root, choose **Import**, select the JSON file
+(up to 8 MiB) and choose **Import here**. New folders keep the visibility
+recorded in the file. **New dashboards are shared**, even if they were
+private when exported. Check the destination's [folder grants](#sharing-and-access)
+first.
+Import matches folders by slug under each parent and dashboards by slug
+across the catalog. It keeps existing matches, even empty dashboards, and
+adds missing items under matching folders. A failed import leaves the
+destination unchanged, so you can fix the file and retry it. Look for newly
+imported dashboards under **Reports** in their folders.
 
 ## Creating a dashboard
 
@@ -125,13 +181,49 @@ intentional layout choice.
 
 ## Sharing and access
 
+Open a folder's **Access** panel to grant a user or group view or edit access.
+Folder grants apply to the folder and descend through non-private folders.
+They add to direct grants on shared authored dashboards and shared package
+instances. A private folder blocks inheritance, and grants on that folder
+have no effect.
+
+Only the owner and users with the corresponding `view_all` permission can
+open a private authored dashboard or package instance. Neither direct nor
+inherited grants give access while the dashboard is private. Review existing
+grants before switching back: direct grants apply again under Shared or
+Public, and grants inherited from a folder apply again only under Shared.
+
+Revoking a grant takes effect on the next request. Other grants still apply.
+
 Dashboard access is permission-aware:
 
-- owners and users with edit permission can change dashboard settings;
-- dashboards can be shared with individual users or reusable user groups;
-- users only see dashboards they own or have access to;
-- administrators can manage broader dashboard and user-group access according to
-  RBAC policy.
+| Visibility | Who can open it |
+| --- | --- |
+| Private | The owner, and users with `analytics.dashboards.view_all`. |
+| Shared | The same people, plus the users and groups it is shared with. |
+| Public | Everyone with analytics access. |
+
+The owner can edit a private dashboard and its panels. Other users need both
+`analytics.dashboards.view_all` and `analytics.dashboards.edit`. Anyone who
+can open a private dashboard also needs `analytics.dashboards.delete` to
+archive or delete it, including the owner.
+
+Owners and editors with `analytics.dashboards.share` can change visibility under
+**Settings > Sharing**. Granting a user or group access to a private dashboard
+changes it to Shared. Removing the last grant leaves it Shared.
+
+Selecting Private warns you if the dashboard has grants. Saving keeps those
+grants but suspends both view and edit access through them. Sharing again
+reactivates **all** retained grants, even if you add just one new recipient.
+
+Scheduled emails continue while a dashboard is private. Remove any schedule
+whose recipients should no longer receive the report.
+
+Earlier versions let the people a private dashboard was shared with keep opening
+it. The upgrade changes those dashboards to Shared, so nobody loses access.
+Private dashboards without grants stay private. After conversion, users with
+a view grant and `analytics.reports.schedule` can schedule reports without
+edit access.
 
 Use groups for reusable access boundaries. Groups are not dashboard-specific;
 other ServiceRadar features can use the same user groups over time.
@@ -159,6 +251,10 @@ shows up in Settings -> Audit -> History.
 
 Report delivery is asynchronous. A scheduled dashboard report should not block
 interactive dashboard viewing or editing.
+
+A report that could not be sent at its time, for example during an outage, is sent
+once when ServiceRadar runs again. If more than six hours have passed, it is left out
+and the next report follows at the next regular time.
 
 ## Operational notes
 

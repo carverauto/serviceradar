@@ -31,6 +31,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.BoomboxSidecarWorker do
 
   def close(pid) when is_pid(pid) do
     GenServer.call(pid, :close, 15_000)
+  catch
+    :exit, {:noproc, _} -> :ok
+    :exit, {:normal, _} -> :ok
+    :exit, {:shutdown, _} -> :ok
   end
 
   @impl true

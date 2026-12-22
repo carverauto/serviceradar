@@ -129,11 +129,14 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
 
   Returns `{:ok, value}` if found and not expired, `:miss` otherwise.
   Used for caching OIDC discovery metadata, JWKS, etc.
+
+  Options:
+  - `:now` - Monotonic millisecond the expiry is judged at (default: now)
   """
-  def get_cached(key) do
+  def get_cached(key, opts \\ []) do
     case :ets.lookup(@table, {:cache, key}) do
       [{{:cache, ^key}, value, expires_at}] ->
-        if System.monotonic_time(:millisecond) < expires_at do
+        if monotonic_now(opts) < expires_at do
           {:ok, value}
         else
           :ets.delete(@table, {:cache, key})
@@ -150,13 +153,16 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
 
   Options:
   - `:ttl` - Time-to-live in milliseconds (default: 60 seconds)
+  - `:now` - Monotonic millisecond the TTL starts at (default: now)
   """
   def put_cached(key, value, opts \\ []) do
     ttl = Keyword.get(opts, :ttl, @default_ttl_ms)
-    expires_at = System.monotonic_time(:millisecond) + ttl
+    expires_at = monotonic_now(opts) + ttl
     :ets.insert(@table, {{:cache, key}, value, expires_at})
     :ok
   end
+
+  defp monotonic_now(opts), do: Keyword.get_lazy(opts, :now, fn -> System.monotonic_time(:millisecond) end)
 
   @doc """
   Removes a cached value by key.

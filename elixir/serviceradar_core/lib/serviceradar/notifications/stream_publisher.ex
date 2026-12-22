@@ -26,11 +26,9 @@ defmodule ServiceRadar.Notifications.StreamPublisher do
   ## Self-healing stream creation
 
   `publish/3` treats "nothing responded on the subject" as "the stream may not
-  exist yet", calls `ensure_stream/1`, and retries once. In practice that arrives
-  as `{:error, :timeout}` rather than `{:error, :no_responders}`, because Gnat
-  only reports the latter when the connection opted into `no_responders: true`
-  and ServiceRadar's does not - which is also why `request/3` bounds the wait
-  instead of inheriting Gnat's 60 second default.
+  exist yet", calls `ensure_stream/1`, and retries once. The shared connection
+  reports that at once as `{:error, :no_responders}`
+  (`ServiceRadar.NATS.Supervisor.shared_settings/1`). A timeout is treated the same.
 
   Stream creation is idempotent and safe to race across nodes. It is deliberately
   not a boot-time-only step: core can start before the broker is reachable, and a
@@ -413,8 +411,8 @@ defmodule ServiceRadar.Notifications.StreamPublisher do
   end
 
   # "No responders" is JetStream saying nothing is listening on the subject,
-  # which for a stream-captured subject means the stream is missing. A timeout is
-  # the same condition on a Gnat build that surfaces it that way.
+  # which for a stream-captured subject means the stream is missing. A timeout can
+  # be the same condition behind a connection or leaf node that does not report it.
   #
   # Only those two reasons are worth a create-and-retry. Retrying a connection
   # error would call `ensure_stream/1` over the same dead connection and report
@@ -430,13 +428,9 @@ defmodule ServiceRadar.Notifications.StreamPublisher do
   defp missing_stream?(_reason), do: false
 
   # Deliberately NOT `Gnat.Jetstream.API.Util.request/3`: it passes no options,
-  # so it inherits Gnat's 60_000 ms default receive timeout. Gnat's
-  # `no_responders` behaviour is off unless the connection opted in, and
-  # ServiceRadar's does not, so "no stream captures this subject" does not fail
-  # fast - it blocks for a full minute and then reports `:timeout`. A dispatcher
-  # publishing from an Oban worker would stall the queue for a minute per
-  # delivery, and the retry would stall it again. Bounding the wait here is what
-  # turns a missing stream into a prompt retryable failure.
+  # so it inherits Gnat's 60_000 ms default receive timeout. A dispatcher
+  # publishing from an Oban worker would stall its queue for a minute per delivery
+  # while the broker does not answer, and the retry would stall it again.
   defp request(opts, subject, payload) do
     case Keyword.get(opts, :request) do
       fun when is_function(fun, 2) ->

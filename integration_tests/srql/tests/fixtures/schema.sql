@@ -4,10 +4,6 @@
 DROP TABLE IF EXISTS device_agent_availability;
 DROP TABLE IF EXISTS endpoint_vulnerability_device_evaluations;
 DROP TABLE IF EXISTS endpoint_vulnerability_assessments;
-DROP TABLE IF EXISTS endpoint_vulnerability_matches;
-DROP TABLE IF EXISTS advisory_package_assertions;
-DROP TABLE IF EXISTS advisory_coordinates;
-DROP TABLE IF EXISTS vulnerability_advisories;
 DROP TABLE IF EXISTS endpoint_inventory_packages;
 DROP TABLE IF EXISTS endpoint_packages;
 DROP TABLE IF EXISTS endpoint_inventory_scans;
@@ -181,119 +177,6 @@ CREATE TABLE endpoint_inventory_packages (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE vulnerability_advisories (
-    id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    snapshot_ref            UUID,
-    provider                TEXT        NOT NULL,
-    feed_key                TEXT        NOT NULL,
-    source_object_id        TEXT        NOT NULL,
-    advisory_id             TEXT        NOT NULL,
-    cve_id                  TEXT,
-    title                   TEXT,
-    description             TEXT,
-    severity                TEXT,
-    cvss_score              DOUBLE PRECISION,
-    cvss_vector             TEXT,
-    published_at            TIMESTAMPTZ,
-    modified_at             TIMESTAMPTZ,
-    kev                     BOOLEAN     NOT NULL DEFAULT FALSE,
-    exploit_available       BOOLEAN     NOT NULL DEFAULT FALSE,
-    affected_coordinates    JSONB[]     NOT NULL DEFAULT '{}',
-    "references"            TEXT[]      NOT NULL DEFAULT '{}',
-    metadata                JSONB       NOT NULL DEFAULT '{}',
-    inserted_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    raw                     JSONB       NOT NULL DEFAULT '{}',
-    generation              BIGINT      NOT NULL DEFAULT 0,
-    current                 BOOLEAN     NOT NULL DEFAULT TRUE
-);
-
-CREATE TABLE advisory_coordinates (
-    id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    advisory_ref            UUID        NOT NULL REFERENCES vulnerability_advisories(id) ON DELETE CASCADE,
-    provider                TEXT        NOT NULL,
-    feed_key                TEXT        NOT NULL,
-    generation              BIGINT      NOT NULL DEFAULT 0,
-    coordinate_type         TEXT        NOT NULL,
-    value                   TEXT        NOT NULL,
-    cpe_part                TEXT,
-    cpe_vendor              TEXT,
-    cpe_product             TEXT,
-    cpe_version             TEXT,
-    version_start           TEXT,
-    version_start_inclusive BOOLEAN,
-    version_end             TEXT,
-    version_end_inclusive   BOOLEAN,
-    metadata                JSONB       NOT NULL DEFAULT '{}',
-    inserted_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE advisory_package_assertions (
-    id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    assertion_key           TEXT        NOT NULL UNIQUE,
-    advisory_ref            UUID        NOT NULL REFERENCES vulnerability_advisories(id) ON DELETE CASCADE,
-    provider                TEXT        NOT NULL,
-    feed_key                TEXT        NOT NULL,
-    generation              BIGINT      NOT NULL,
-    cve_id                  TEXT        NOT NULL,
-    authority               TEXT        NOT NULL,
-    source_kind             TEXT        NOT NULL,
-    source_timestamp        TIMESTAMPTZ,
-    package_type            TEXT,
-    namespace               TEXT,
-    release                 TEXT,
-    product_scope           TEXT,
-    source_package          TEXT,
-    binary_package          TEXT,
-    architecture            TEXT,
-    version_scheme          TEXT,
-    disposition             TEXT        NOT NULL,
-    introduced_version      TEXT,
-    fixed_version           TEXT,
-    affected_versions       TEXT[]      NOT NULL DEFAULT '{}',
-    package_purl            TEXT,
-    justification           TEXT,
-    status_text             TEXT,
-    action_text             TEXT,
-    validation              JSONB       NOT NULL DEFAULT '{}',
-    raw                     JSONB       NOT NULL DEFAULT '{}',
-    metadata                JSONB       NOT NULL DEFAULT '{}',
-    inserted_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE endpoint_vulnerability_matches (
-    id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    device_uid              TEXT        NOT NULL,
-    agent_id                TEXT,
-    scan_ref                UUID,
-    inventory_package_ref   UUID,
-    endpoint_package_ref    UUID        NOT NULL REFERENCES endpoint_packages(id) ON DELETE SET NULL,
-    advisory_ref            UUID        NOT NULL REFERENCES vulnerability_advisories(id) ON DELETE CASCADE,
-    provider                TEXT        NOT NULL,
-    feed_key                TEXT        NOT NULL,
-    advisory_id             TEXT        NOT NULL,
-    cve_id                  TEXT,
-    coordinate_type         TEXT        NOT NULL,
-    coordinate_value        TEXT        NOT NULL,
-    version_evidence        JSONB       NOT NULL DEFAULT '{}',
-    confidence              TEXT        NOT NULL DEFAULT 'medium',
-    status                  TEXT        NOT NULL DEFAULT 'active',
-    severity                TEXT,
-    cvss_score              DOUBLE PRECISION,
-    fixed_version           TEXT,
-    kev                     BOOLEAN     NOT NULL DEFAULT FALSE,
-    exploit_available       BOOLEAN     NOT NULL DEFAULT FALSE,
-    evidence                JSONB       NOT NULL DEFAULT '{}',
-    first_seen_at           TIMESTAMPTZ NOT NULL,
-    last_seen_at            TIMESTAMPTZ NOT NULL,
-    resolved_at             TIMESTAMPTZ,
-    metadata                JSONB       NOT NULL DEFAULT '{}',
-    inserted_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
 CREATE TABLE endpoint_vulnerability_device_evaluations (
     device_uid              TEXT        PRIMARY KEY,
     evaluated_at            TIMESTAMPTZ NOT NULL
@@ -342,8 +225,6 @@ CREATE TABLE endpoint_vulnerability_assessments (
     cvss_vector             TEXT,
     kev                     BOOLEAN     NOT NULL DEFAULT FALSE,
     exploit_available       BOOLEAN     NOT NULL DEFAULT FALSE,
-    supporting_match_ids    UUID[]      NOT NULL DEFAULT '{}',
-    supporting_assertion_ids UUID[]     NOT NULL DEFAULT '{}',
     evidence                JSONB       NOT NULL DEFAULT '{}',
     transition_reason       TEXT,
     metadata                JSONB       NOT NULL DEFAULT '{}',
@@ -1199,3 +1080,23 @@ CREATE TABLE identity_deduplication_tasks (
 
 CREATE OR REPLACE VIEW platform.identity_deduplication_tasks AS
     SELECT * FROM public.identity_deduplication_tasks;
+
+DROP TABLE IF EXISTS public.anomaly_episodes CASCADE;
+CREATE TABLE public.anomaly_episodes (
+    episode_uid TEXT PRIMARY KEY, finding_uid TEXT, device_uid TEXT,
+    detector TEXT, metric_name TEXT, metric_class TEXT, if_index BIGINT,
+    status TEXT, severity_id BIGINT, peak_severity_id BIGINT,
+    opened_at TIMESTAMP, last_seen_at TIMESTAMP, cleared_at TIMESTAMP,
+    effect_size FLOAT8, peak_score FLOAT8, clear_reason TEXT,
+    occurrence_count BIGINT, reopen_count BIGINT, producer_version TEXT,
+    last_transition TEXT, last_payload JSONB
+);
+CREATE OR REPLACE VIEW platform.anomaly_episodes AS SELECT * FROM public.anomaly_episodes;
+
+DROP TABLE IF EXISTS public.anomaly_transitions CASCADE;
+CREATE TABLE public.anomaly_transitions (
+    id BIGINT PRIMARY KEY, episode_uid TEXT, device_uid TEXT, detector TEXT,
+    metric_name TEXT, if_index BIGINT, observed_at TIMESTAMP,
+    transition TEXT, reason TEXT, evidence JSONB, producer_uid TEXT
+);
+CREATE OR REPLACE VIEW platform.anomaly_transitions AS SELECT * FROM public.anomaly_transitions;

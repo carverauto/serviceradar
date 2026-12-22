@@ -1,12 +1,12 @@
 defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
   @moduledoc """
-  Projects `serviceradar.plugin_results.batch` edge records into
-  `ServiceRadar.Observability.PluginResultIngestor`.
+  Projects `serviceradar.plugin_results.batch` edge records under the four-way
+  outcome contract (`applied`, `settled`, `refused`, `retryable`).
 
-  Each typed result item is turned back into the `serviceradar.plugin_result.v1`
-  payload map and gateway status, and ingested via
-  `PluginResultIngestor.ingest_durable/3` under the four-way outcome contract
-  (`applied`, `settled`, `refused`, `retryable`).
+  A `plugin-inventory-batch` item's status describes transport success.
+  Passing it through as check health would mark discovered cameras available.
+  Other items retain the `serviceradar.plugin_result.v1` payload and gateway
+  status contract of `ServiceRadar.Observability.PluginResultIngestor.ingest_durable/3`.
 
   Before projecting, the record's standing grant is re-checked
   (`OutputGrants.check_current/5`); a grant that is not current refuses the
@@ -24,9 +24,12 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
   @behaviour ServiceRadar.Edge.Projector
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.InventoryIngestor
+  alias ServiceRadar.Camera.StreamAddressReduction
   alias ServiceRadar.Edge.Compression
   alias ServiceRadar.Edge.OutputGrants
   alias Serviceradar.Edge.V1.EdgeRecordV1
+  alias Serviceradar.Edge.V1.PluginContractPayloadV1
   alias Serviceradar.Edge.V1.WasmPluginResultBatchV1
   alias Serviceradar.Edge.V1.WasmPluginResultItemV1
   alias ServiceRadar.Edge.WireDecode
@@ -36,6 +39,13 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
   alias ServiceRadar.Observability.PluginResultIngestor
 
   require Logger
+
+  @inventory_batch_service_type "plugin-inventory-batch"
+  @camera_descriptor_schema "serviceradar.camera_descriptor.v1"
+  @descriptor_routing_keys ~w(
+    assigned_agent_id assignedAgentId agent_id agentId
+    assigned_gateway_id assignedGatewayId gateway_id gatewayId
+  )
 
   @doc """
   Decodes and validates the batch of a plugin-results record: no source
@@ -115,7 +125,9 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
         &PluginIngestor.discard_artifacts/2
       )
 
-    Enum.each(batch.results, fn item ->
+    batch.results
+    |> Enum.reject(&inventory_batch_item?/1)
+    |> Enum.each(fn item ->
       payload = result_payload(item)
       status = %{agent_id: agent_id, plugin_provenance: provenance}
 
@@ -143,12 +155,27 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
       |> Keyword.get(:ingestor_opts, [])
       |> Keyword.put(:defer_artifact_cleanup, true)
 
+    inventory_ingestor_opts = Keyword.get(opts, :inventory_ingestor_opts, [])
+
     batch.results
     |> Enum.reduce_while({:initial, nil}, fn item, {acc_state, acc_reason} ->
-      payload = result_payload(item)
-      status = result_status(item, provenance, agent_id, partition, capabilities)
+      outcome =
+        if inventory_batch_item?(item) do
+          ingest_inventory_batch_item(
+            item,
+            provenance,
+            agent_id,
+            partition,
+            capabilities,
+            inventory_ingestor_opts
+          )
+        else
+          payload = result_payload(item)
+          status = result_status(item, provenance, agent_id, partition, capabilities)
+          PluginResultIngestor.ingest_durable(payload, status, ingestor_opts)
+        end
 
-      case PluginResultIngestor.ingest_durable(payload, status, ingestor_opts) do
+      case outcome do
         :ok ->
           {:cont, if(acc_state == :refused, do: {acc_state, acc_reason}, else: {:applied, nil})}
 
@@ -176,6 +203,76 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
       {:error, _} = error -> error
     end
   end
+
+  defp inventory_batch_item?(%WasmPluginResultItemV1{
+         service_type: @inventory_batch_service_type
+       }), do: true
+
+  defp inventory_batch_item?(_item), do: false
+
+  defp ingest_inventory_batch_item(
+         %WasmPluginResultItemV1{} = item,
+         provenance,
+         agent_id,
+         partition,
+         capabilities,
+         inventory_ingestor_opts
+       ) do
+    with {:ok, descriptors} <- decode_inventory_camera_descriptors(item.camera_descriptors) do
+      payload =
+        %{
+          "camera_descriptors" => descriptors,
+          "labels" => item.labels || %{}
+        }
+        |> put_present("observed_at", observed_at_iso(item))
+        |> StreamAddressReduction.reduce()
+
+      status =
+        item
+        |> result_status(provenance, agent_id, partition, capabilities)
+        |> Map.put(:available, nil)
+        |> StreamAddressReduction.reduce()
+
+      item_inventory_outcome(InventoryIngestor.ingest(payload, status, inventory_ingestor_opts))
+    end
+  end
+
+  defp decode_inventory_camera_descriptors(entries) when is_list(entries) and entries != [] do
+    entries
+    |> Enum.reduce_while({:ok, []}, fn
+      %PluginContractPayloadV1{
+        schema: @camera_descriptor_schema,
+        schema_version: 1,
+        payload_json: json
+      },
+      {:ok, acc}
+      when is_binary(json) ->
+        case Jason.decode(json) do
+          {:ok, descriptor} when is_map(descriptor) ->
+            {:cont, {:ok, [Map.drop(descriptor, @descriptor_routing_keys) | acc]}}
+
+          _ ->
+            {:halt, {:refused, :invalid_camera_inventory_payload}}
+        end
+
+      _invalid, _acc ->
+        {:halt, {:refused, :invalid_camera_inventory_payload}}
+    end)
+    |> case do
+      {:ok, descriptors} -> {:ok, Enum.reverse(descriptors)}
+      {:refused, _reason} = refused -> refused
+    end
+  end
+
+  defp decode_inventory_camera_descriptors(_entries),
+    do: {:refused, :invalid_camera_inventory_payload}
+
+  defp item_inventory_outcome(:ok), do: :ok
+  defp item_inventory_outcome({:settled, reason, _meta}), do: {:settled, reason}
+  defp item_inventory_outcome({:settled, reason}), do: {:settled, reason}
+  defp item_inventory_outcome({:refused, reason, _meta}), do: {:refused, reason}
+  defp item_inventory_outcome({:refused, reason}), do: {:refused, reason}
+  defp item_inventory_outcome({:error, reason}), do: {:error, reason}
 
   # The status the gateway status push carried for one result, minus the
   # connecting gateway's id. `plugin_provenance` is the host stamp the
@@ -349,7 +446,8 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
           "display" => Enum.map(item.display || [], &display_payload/1),
           "events" => Enum.map(item.events || [], &decode_json(&1.payload_json)),
           "device_discovery" => Enum.map(item.device_discovery || [], &discovery_payload/1),
-          "advisory_feeds" => Enum.map(item.advisory_feeds || [], &advisory_payload/1)
+          # Named, not decoded: `DiscardedAdvisoryFeeds` only has to see that they were sent.
+          "advisory_feeds" => Enum.map(item.advisory_feeds || [], & &1.producer_id)
         },
         "run_overrides_acknowledged",
         item.run_overrides_acknowledged
@@ -434,20 +532,6 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
       end
 
     Map.reject(case_result, fn {_key, value} -> value in [nil, ""] end)
-  end
-
-  defp advisory_payload(batch) do
-    Map.reject(
-      %{
-        "schema_version" => batch.schema_version,
-        "producer_id" => batch.producer_id,
-        "source" => decode_json(batch.source_json),
-        "snapshot" => decode_json(batch.snapshot_json),
-        "advisories" => Enum.map(batch.advisories_json || [], &decode_json/1),
-        "metadata" => decode_json(batch.metadata_json)
-      },
-      fn {_key, value} -> is_nil(value) end
-    )
   end
 
   defp status_label(:PLUGIN_RESULT_STATUS_OK), do: "OK"

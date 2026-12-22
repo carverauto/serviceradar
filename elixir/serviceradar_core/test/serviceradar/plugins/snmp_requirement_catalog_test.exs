@@ -63,7 +63,7 @@ defmodule ServiceRadar.Plugins.SNMPRequirementCatalogTest do
     end
 
     # The agent rejects duplicate OID *names* within a target while
-    # load_template_oids dedupes by OID *string* only, so an unqualified name
+    # compile_oids compares definitions by OID only, so an unqualified name
     # colliding with an operator's template would reject the whole agent config.
     test "materialized OID names are namespaced by package", %{actor: actor} do
       package = package_with([requirement()])

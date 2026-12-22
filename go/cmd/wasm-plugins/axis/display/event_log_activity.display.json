@@ -24,7 +24,10 @@
       "fields": [
         { "label": "Time", "path": "time", "format": "timestamp" },
         { "label": "Topic", "path": "unmapped.axis_ws_payload.params.notification.topic" },
-        { "label": "Source", "path": "unmapped.axis_ws_payload.params.notification.source" }
+        { "label": "Source", "path": "unmapped.axis_ws_payload.params.notification.source" },
+        { "label": "MQTT Topic", "path": "unmapped.notification.topic" },
+        { "label": "MQTT Source", "path": "unmapped.notification.source" },
+        { "label": "MQTT Subject", "path": "metadata.mqtt_subject" }
       ]
     },
     {
@@ -37,7 +40,7 @@
     {
       "type": "json_section",
       "title": "AXIS payload",
-      "paths": ["unmapped.axis_ws_payload"]
+      "paths": ["unmapped.axis_ws_payload", "unmapped.axis_mqtt_payload"]
     }
   ]
 }

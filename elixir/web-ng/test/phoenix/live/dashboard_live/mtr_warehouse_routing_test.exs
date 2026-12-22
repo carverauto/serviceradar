@@ -27,7 +27,6 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.MtrWarehouseRoutingTest do
       StarRocks,
       prev
       |> Keyword.put(:enabled, enabled?)
-      |> Keyword.put(:cutover_datasets, [])
       |> Keyword.put(:mysql, mysql)
     )
   end

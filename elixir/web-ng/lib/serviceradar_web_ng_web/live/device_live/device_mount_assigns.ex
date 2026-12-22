@@ -4,9 +4,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
   import Phoenix.Component, only: [assign: 3, to_form: 2]
 
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData
-  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData
-  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.MtrRuntime
+  alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
 
   def assign_defaults(socket, opts) when is_list(opts) do
     socket
@@ -35,30 +34,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:merged_availability, nil)
     |> assign(:composite_verdicts, [])
     |> assign(:healthcheck_summary, nil)
-    |> assign(:endpoint_inventory_scan, nil)
-    |> assign(:endpoint_inventory_scans, [])
-    |> assign(:endpoint_inventory_packages, [])
-    |> assign(:endpoint_inventory_package_total, 0)
-    |> assign(:endpoint_inventory_package_page, 1)
-    |> assign(:endpoint_inventory_package_page_size, EndpointInventoryData.default_page_size())
-    |> assign(:endpoint_inventory_stored_package_count, 0)
-    |> assign(:endpoint_inventory_artifacts, [])
-    |> assign(:endpoint_inventory_vulnerability_assessments, EndpointInventoryData.empty_assessment_pages())
-    |> assign(:endpoint_inventory_cpe_catalog_current, true)
-    |> assign(:show_endpoint_inventory_package_modal, false)
-    |> assign(:endpoint_inventory_selected_package, nil)
-    |> assign(:endpoint_inventory_selected_package_assessment_details, %{
-      assessments: [],
-      supporting_matches: [],
-      supporting_matches_total: 0,
-      supporting_matches_truncated?: false
-    })
-    |> assign(:show_endpoint_inventory_match_modal, false)
-    |> assign(:endpoint_inventory_selected_match_group, nil)
-    |> assign(:endpoint_inventory_error, nil)
-    |> assign(:has_software_inventory, false)
-    |> assign(:endpoint_inventory_loading, false)
-    |> assign(:endpoint_inventory_request_ref, nil)
     |> assign(:bumblebee_postures, [])
     |> assign(:bumblebee_findings, [])
     |> assign(:bumblebee_error, nil)
@@ -106,6 +81,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:northbound_device_history_error, nil)
     |> assign(:northbound_launch_notice, nil)
     |> assign(:show_interfaces_bulk_edit, false)
+    |> assign(:interfaces_bulk_edit_sources, %{})
     |> assign(:interfaces_bulk_edit_form, to_form(%{"action" => "favorite"}, as: :bulk))
     |> assign(:interface_metrics, nil)
     |> assign(:interface_metrics_loading, false)
@@ -184,7 +160,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:alerts_loading, false)
     |> assign(:alerts_error, nil)
     |> assign(:alerts_request_ref, nil)
-    |> EndpointInventoryRuntime.assign_defaults()
+    |> SoftwareRuntime.assign_defaults()
   end
 
   defp default_srql do
