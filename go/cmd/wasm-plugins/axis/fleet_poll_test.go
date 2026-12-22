@@ -982,3 +982,103 @@ func TestAxisFleetRuleBindingsMissingRuleFailsOnlyAffectedTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestAxisFleetSummaryReportsEffectiveRuleBindingSettings(t *testing.T) {
+	bindings := func(secondScheme string) map[string]any {
+		return map[string]any{
+			"rule-one": map[string]any{
+				"username": "user-one", "password": "synth-secret-one",
+				"scheme": "http", "event_mode": "disabled", "discover_streams": false,
+			},
+			"rule-two": map[string]any{
+				"username": "user-two", "password": "synth-secret-two",
+				"scheme": secondScheme, "event_mode": "disabled", "discover_streams": false,
+			},
+		}
+	}
+
+	cases := []struct {
+		name         string
+		secondScheme string
+		wantScheme   string
+	}{
+		{name: "uniform", secondScheme: "http", wantScheme: "http"},
+		{name: "mixed", secondScheme: "https", wantScheme: axisFleetSettingMixed},
+	}
+
+	for _, tc := range cases {
+		for _, mode := range []string{"batch", "legacy"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				fleet := &fleetMockHandler{
+					cameras: map[string]fleetMockCamera{
+						"192.0.2.10":    {serial: "02005E220010", mac: "02:00:5E:22:00:10", model: "P3999-TEST", fullName: "AXIS P3999-TEST One"},
+						"198.51.100.12": {serial: "02005E220012", mac: "02:00:5E:22:00:12", model: "M2999-TEST", fullName: "AXIS M2999-TEST Two"},
+					},
+				}
+				if mode == "batch" {
+					installNativeHostABI(t, &nativeHostABIHooks{
+						httpRequestBatch:   batchHTTPHandlerFromSingle(fleet.handle, nil),
+						emitInventoryBatch: func(_ []byte) int32 { return hostErrCodeOK },
+					})
+				} else {
+					installNativeHostABI(t, &nativeHostABIHooks{
+						getTargetPage:      func(_, _ []byte) int32 { return hostErrCodeDenied },
+						httpRequestBatch:   func(_, _ []byte) int32 { return hostErrCodeDenied },
+						emitInventoryBatch: func(_ []byte) int32 { return hostErrCodeDenied },
+					})
+				}
+
+				rawCfg, err := json.Marshal(map[string]any{
+					"schema":   sdk.PluginInputsSchemaV1,
+					"template": map[string]any{"rule_bindings": bindings(tc.secondScheme)},
+					"inputs": []map[string]any{{
+						"entity": "devices",
+						"items": []map[string]any{
+							{"uid": "sr:cam-1", "ip": "192.0.2.10", "mac": "02:00:5E:22:00:10", "credential_rule_id": "rule-one"},
+							{"uid": "sr:cam-2", "ip": "198.51.100.12", "mac": "02:00:5E:22:00:12", "credential_rule_id": "rule-two"},
+						},
+					}},
+				})
+				if err != nil {
+					t.Fatalf("marshal config: %v", err)
+				}
+
+				capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+					ConfigJSON:  rawCfg,
+					HTTPHandler: fleet.handle,
+				}, func() error {
+					run_check()
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("RunLocalHost: %v", err)
+				}
+
+				var result struct {
+					Details string            `json:"details"`
+					Labels  map[string]string `json:"labels"`
+				}
+				if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+					t.Fatalf("decode result: %v", err)
+				}
+				if result.Labels["camera_scheme"] != tc.wantScheme {
+					t.Fatalf("camera_scheme label = %q, want %q", result.Labels["camera_scheme"], tc.wantScheme)
+				}
+
+				var details ResultDetails
+				if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+					t.Fatalf("decode details: %v", err)
+				}
+				if details.Metadata["event_mode"] != axisEventModeDisabled {
+					t.Fatalf("event_mode metadata = %v, want %q", details.Metadata["event_mode"], axisEventModeDisabled)
+				}
+				if details.Metadata["discover_streams"] != false {
+					t.Fatalf("discover_streams metadata = %v, want false", details.Metadata["discover_streams"])
+				}
+				if mode == "batch" && result.Labels["event_mode"] != axisEventModeDisabled {
+					t.Fatalf("event_mode label = %q, want %q", result.Labels["event_mode"], axisEventModeDisabled)
+				}
+			})
+		}
+	}
+}

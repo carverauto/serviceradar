@@ -413,7 +413,8 @@ func (c axisDeadlineContext) Err() error {
 func stream_camera() {
 	cfg, err := loadStreamConfig()
 	if err != nil {
-		sdk.Log.Warn("failed to load stream config: " + err.Error())
+		sdk.Log.Error("stream_camera configuration error: " + err.Error())
+		return
 	}
 
 	cfg.Host = strings.TrimSpace(cfg.Host)

@@ -16,6 +16,12 @@ The `axis-camera` and `axis-camera-stream` plugins SHALL support consolidated mu
 - **WHEN** the agent invokes camera source resolution for a specific `vendor_camera_id`
 - **THEN** `selectAxisTarget` applies that target's `rule_bindings[credential_rule_id]` overlay before querying VAPIX and returns an RTSP URL authenticated with that camera's rule credentials
 
+#### Scenario: stream_camera resolves the relay camera inside a consolidated assignment
+- **GIVEN** a consolidated `axis-camera-stream` assignment whose targets are delivered inline or through `get_target_page`
+- **WHEN** `stream_camera` starts with a relay source URL naming one of those cameras
+- **THEN** the stream uses that camera's `rule_bindings[credential_rule_id]` credentials
+- **AND** when no target or binding matches the relay host, `stream_camera` stops without contacting any camera
+
 #### Scenario: Missing rule binding fails only the affected target
 - **GIVEN** a consolidated `axis-camera` assignment where one target references an unknown `credential_rule_id` and two targets reference valid entries in `template.rule_bindings`
 - **WHEN** `run_check` executes

@@ -21,6 +21,12 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetraction do
       reports it and `retract_orphaned_assignments/2` retracts the ones an
       operator selects, with the reason `orphaned_owner_cleanup`.
 
+  An assignment consolidating several credential rules
+  (`network-credential-plugin:<plugin id>:<purpose>`) is owned by every rule
+  in its `template.rule_bindings`. It is retracted as a whole when any of those
+  rules no longer admits it; the next reconcile rebuilds it from the rules that
+  remain.
+
   Coverage of a credential rule is its edge scope: the agent itself, the
   agent's gateway, or the assignment's authenticated partition. Coverage of a
   target policy is the set of agents its input definitions resolve to; that
@@ -45,6 +51,7 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetraction do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Plugins.AssignmentOwner
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.PluginTargetPolicy
@@ -170,7 +177,10 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetraction do
       with {:ok, candidates} <- read_enabled_policy_assignments(selection, nil),
            {:ok, rows} <- lock_owners_then_assignments(candidates),
            {:ok, orphans} <- orphans_among(rows, nil),
-           orphan_rows = Enum.map(orphans, fn {row, _ref, _owner, _state} -> row end),
+           orphan_rows =
+             orphans
+             |> Enum.map(fn {row, _ref, _owner, _state} -> row end)
+             |> Enum.uniq_by(& &1.id),
            {:ok, notifications} <-
              retract_rows(orphan_rows, :orphaned_owner_cleanup, actor_label(actor), actor) do
         {length(orphan_rows), notifications}
@@ -198,21 +208,31 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetraction do
   and that write. A `policy_id` that names neither a credential rule nor a
   target policy is not this module's to judge and is admitted.
   """
-  @spec admit_enabled_assignment(String.t() | nil, String.t(), String.t() | nil) ::
+  @spec admit_enabled_assignment(String.t() | nil, String.t(), String.t() | nil, map()) ::
           :ok | {:error, {:assignment_owner_not_current, owner_state()}} | {:error, term()}
-  def admit_enabled_assignment(policy_id, agent_uid, partition_id) do
-    case OwnerReference.parse(policy_id) do
-      {:ok, ref} ->
-        row = %{agent_uid: agent_uid, partition_id: partition_id}
+  def admit_enabled_assignment(policy_id, agent_uid, partition_id, params \\ %{}) do
+    row = %{
+      policy_id: policy_id,
+      agent_uid: agent_uid,
+      partition_id: partition_id,
+      params: params
+    }
 
-        case orphans_among([{row, ref}], "FOR SHARE") do
-          {:ok, []} -> :ok
-          {:ok, [{_row, _ref, _owner, state}]} -> {:error, {:assignment_owner_not_current, state}}
-          {:error, reason} -> {:error, reason}
-        end
-
-      {:error, _not_an_owner} ->
+    case owned_rows([row]) do
+      [] ->
         :ok
+
+      owned ->
+        case orphans_among(owned, "FOR SHARE") do
+          {:ok, []} ->
+            :ok
+
+          {:ok, [{_row, _ref, _owner, state} | _]} ->
+            {:error, {:assignment_owner_not_current, state}}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
     end
   end
 
@@ -257,10 +277,13 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetraction do
   defp filter_owner(query, :credential_rule, rule_id) do
     base = @rule_policy_prefix <> rule_id
     purposes = base <> ":%"
+    consolidated = AssignmentOwner.consolidated_policy_prefix() <> "%"
 
     Ash.Query.filter(
       query,
-      policy_id == ^base or fragment("? LIKE ?", policy_id, ^purposes)
+      policy_id == ^base or fragment("? LIKE ?", policy_id, ^purposes) or
+        (fragment("? LIKE ?", policy_id, ^consolidated) and
+           fragment("jsonb_exists(? -> 'template' -> 'rule_bindings', ?)", params, ^rule_id))
     )
   end
 
@@ -348,9 +371,15 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetraction do
       row ->
         case OwnerReference.parse(row.policy_id) do
           {:ok, ref} -> [{row, ref}]
-          {:error, _not_an_owner} -> []
+          {:error, _not_an_owner} -> binding_owner_refs(row)
         end
     end)
+  end
+
+  defp binding_owner_refs(row) do
+    row.policy_id
+    |> AssignmentOwner.binding_rule_ids(Map.get(row, :params))
+    |> Enum.map(&{row, %{kind: :credential_rule, id: &1, purpose: nil}})
   end
 
   defp owned_by(owned, kind) do
@@ -361,6 +390,7 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetraction do
     owned
     |> Enum.filter(fn {_row, ref} -> ref.kind == kind end)
     |> Enum.map(fn {_row, ref} -> ref.id end)
+    |> Enum.filter(&match?({:ok, _id}, Ecto.UUID.cast(&1)))
     |> Enum.uniq()
   end
 

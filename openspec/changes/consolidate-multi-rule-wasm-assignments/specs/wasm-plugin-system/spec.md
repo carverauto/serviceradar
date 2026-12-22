@@ -18,14 +18,25 @@ The control plane SHALL consolidate multiple `network_credential_rules` matching
 - **THEN** `sr:dev:1` appears once in the consolidated target list tagged with rule A's `credential_rule_id`
 - **AND** when two distinct rules with equal priority match `sr:dev:1`, `sr:dev:1` is excluded from the consolidated target list with a conflict skip rather than receiving an arbitrary credential
 
-#### Scenario: Shard pruning excludes unreferenced rule bindings
-- **GIVEN** a consolidated policy split into two shards where shard 1 contains only targets matched by rule A and shard 2 contains only targets matched by rule B
-- **WHEN** the assignments are materialized
-- **THEN** shard 1's `template.rule_bindings` contains only rule A and shard 2's `template.rule_bindings` contains only rule B
+#### Scenario: One consolidated assignment carries every target and only referenced bindings
+- **GIVEN** a consolidated policy whose winning rules on an agent number more than 256
+- **WHEN** the assignment is materialized
+- **THEN** exactly one enabled assignment carries every winning target and the `template.rule_bindings` entry of each rule those targets reference
 - **AND** rules matching zero targets on an agent are omitted from `template.rule_bindings`
 
+#### Scenario: Resolved targets that all drop out retract the consolidated assignment
+- **GIVEN** an enabled consolidated assignment on an agent
+- **WHEN** the rules' target queries resolve rows but none of them remain for that agent after ownership, sharding or equal-priority conflict filtering
+- **THEN** the consolidated assignment is retracted rather than held
+- **AND** when the target queries resolve no rows at all, the assignment and any legacy per-rule rows are held unchanged
+
+#### Scenario: Rule lifecycle retracts the consolidated assignment
+- **GIVEN** an enabled consolidated assignment whose `template.rule_bindings` contains rules A and B
+- **WHEN** rule A is disabled, deleted, or narrowed so it no longer covers the agent
+- **THEN** the consolidated assignment is retracted and the next reconcile rebuilds it from rule B alone
+
 #### Scenario: Non-opted-in plugins and legacy compatible packages keep per-rule assignments
-- **GIVEN** a plugin package whose consumer does not declare `consolidate_rules: true` (including an older compatible package selected for a legacy agent in a mixed fleet)
+- **GIVEN** a selected plugin package whose consumer does not declare `consolidate_rules: true` and that does not list the purpose under `integrations.consolidated_rule_purposes` (including an older compatible package selected for a legacy agent in a mixed fleet, and a package that only declares `get_target_page`)
 - **WHEN** `PluginAssignmentMaterializer` reconciles multiple credential rules for that agent
 - **THEN** the control plane preserves legacy per-rule assignments (`network-credential-rule:<rule_id>:<purpose>`) without breaking backward compatibility
 

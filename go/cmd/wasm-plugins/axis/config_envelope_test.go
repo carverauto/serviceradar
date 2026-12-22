@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -267,12 +269,7 @@ func TestResolveTargetConfigRuleBindingsAndOverrides(t *testing.T) {
 			"entity": "devices",
 			"items": [
 				{"uid": "sr:cam-1", "ip": "192.0.2.10", "credential_rule_id": "rule-alpha"},
-				{
-					"uid": "sr:cam-2",
-					"ip": "198.51.100.20",
-					"credential_rule_id": "rule-beta",
-					"metadata": {"http_port": 8081, "rtsp_port": 9554, "scheme": "https"}
-				},
+				{"uid": "sr:cam-2", "ip": "198.51.100.20", "credential_rule_id": "rule-beta"},
 				{"uid": "sr:cam-3", "ip": "192.0.2.30", "credential_rule_id": "rule-missing"}
 			]
 		}]
@@ -307,8 +304,8 @@ func TestResolveTargetConfigRuleBindingsAndOverrides(t *testing.T) {
 	if cam2.Host != "198.51.100.20" || cam2.Username != "user-beta" || cam2.Password != "synth-pass-beta" {
 		t.Fatalf("cam2 credentials/host = %+v", cam2)
 	}
-	if cam2.Scheme != "https" || cam2.HTTPPort != 8081 || cam2.RTSPPort != 9554 || cam2.Timeout != "9000ms" || cam2.InsecureSkipVerify {
-		t.Fatalf("cam2 target metadata overrides = scheme:%q http:%d rtsp:%d timeout:%q skip:%v", cam2.Scheme, cam2.HTTPPort, cam2.RTSPPort, cam2.Timeout, cam2.InsecureSkipVerify)
+	if cam2.Scheme != "http" || cam2.HTTPPort != 8080 || cam2.RTSPPort != 554 || cam2.Timeout != "9000ms" || cam2.InsecureSkipVerify {
+		t.Fatalf("cam2 rule transport settings = scheme:%q http:%d rtsp:%d timeout:%q skip:%v", cam2.Scheme, cam2.HTTPPort, cam2.RTSPPort, cam2.Timeout, cam2.InsecureSkipVerify)
 	}
 	if cam2.CredentialRuleID != "rule-beta" {
 		t.Fatalf("cam2 credential_rule_id = %q, want rule-beta", cam2.CredentialRuleID)
@@ -376,5 +373,76 @@ func TestDecodeStreamConfigSelectsMatchingRuleBindingByRelayHost(t *testing.T) {
 	}
 	if stream.Host != "198.51.100.11" || stream.Username != "user-b" || stream.Password != "synth-pass-b" || stream.RTSPPort != 8554 {
 		t.Fatalf("stream config = host:%q user:%q rtsp:%d, want rule-b target", stream.Host, stream.Username, stream.RTSPPort)
+	}
+}
+
+func consolidatedStreamEnvelope(t *testing.T, items []any, delivery string, relayURL string) []byte {
+	t.Helper()
+	input := map[string]any{"name": "targets", "entity": "devices", "items": items}
+	if delivery != "" {
+		input["delivery"] = delivery
+		input["item_count"] = 3
+	}
+	raw, err := json.Marshal(map[string]any{
+		"schema": "serviceradar.plugin_inputs.v1",
+		"template": map[string]any{
+			"rule_bindings": map[string]any{
+				"rule-a": map[string]any{"username": "user-a", "password": "synth-pass-a"},
+				"rule-b": map[string]any{"username": "user-b", "password": "synth-pass-b"},
+			},
+		},
+		"inputs": []any{input},
+		"relay":  map[string]any{"source_url": relayURL},
+	})
+	if err != nil {
+		t.Fatalf("marshal stream envelope: %v", err)
+	}
+	return raw
+}
+
+func TestDecodeStreamConfigResolvesPagedConsolidatedTargetByRelayHost(t *testing.T) {
+	installNativeHostABI(t, &nativeHostABIHooks{
+		getTargetPage: paginatedTargetPageHandler([]map[string]any{
+			{"uid": "sr:cam-a", "ip": "192.0.2.10", "credential_rule_id": "rule-a"},
+			{"uid": "sr:cam-b", "ip": "198.51.100.11", "credential_rule_id": "rule-b"},
+			{"uid": "sr:cam-c", "ip": "198.51.100.12", "credential_rule_id": "rule-a"},
+		}),
+	})
+
+	raw := consolidatedStreamEnvelope(t, []any{}, "paginated", "rtsp://198.51.100.11:554/axis-media/media.amp")
+
+	stream, err := decodeStreamConfig(raw)
+	if err != nil {
+		t.Fatalf("decodeStreamConfig error: %v", err)
+	}
+	if stream.Host != "198.51.100.11" || stream.Username != "user-b" || stream.Password != "synth-pass-b" {
+		t.Fatalf("stream config = host:%q user:%q, want the paged rule-b camera", stream.Host, stream.Username)
+	}
+}
+
+func TestDecodeStreamConfigRejectsUnmatchedConsolidatedRelayHost(t *testing.T) {
+	installNativeHostABI(t, &nativeHostABIHooks{
+		getTargetPage: paginatedTargetPageHandler([]map[string]any{
+			{"uid": "sr:cam-a", "ip": "192.0.2.10", "credential_rule_id": "rule-a"},
+		}),
+	})
+
+	cases := map[string][]byte{
+		"inline": consolidatedStreamEnvelope(t, []any{
+			map[string]any{"uid": "sr:cam-a", "ip": "192.0.2.10", "credential_rule_id": "rule-a"},
+		}, "", "rtsp://203.0.113.99:554/axis-media/media.amp"),
+		"paged": consolidatedStreamEnvelope(t, []any{}, "paginated", "rtsp://203.0.113.99:554/axis-media/media.amp"),
+	}
+
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			stream, err := decodeStreamConfig(raw)
+			if !errors.Is(err, errStreamTargetNotFound) {
+				t.Fatalf("decodeStreamConfig error = %v, want errStreamTargetNotFound", err)
+			}
+			if stream.Host != "" || stream.Username != "" || stream.Password != "" {
+				t.Fatalf("unmatched relay must not yield a camera or credentials, got host:%q user:%q", stream.Host, stream.Username)
+			}
+		})
 	}
 }

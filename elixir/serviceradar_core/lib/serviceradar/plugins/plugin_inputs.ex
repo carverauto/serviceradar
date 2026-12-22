@@ -258,7 +258,6 @@ defmodule ServiceRadar.Plugins.PluginInputs do
       )
 
     hard_limit = Keyword.get(opts, :hard_limit_bytes, default_hard_limit)
-    max_rules = Keyword.get(opts, :max_rules_per_assignment, 256)
 
     normalized_items =
       items
@@ -274,7 +273,6 @@ defmodule ServiceRadar.Plugins.PluginInputs do
              chunk_size,
              hard_limit,
              max_items,
-             max_rules,
              single_chunk?,
              paginated_targets?
            ),
@@ -358,7 +356,6 @@ defmodule ServiceRadar.Plugins.PluginInputs do
          _chunk_size,
          hard_limit,
          max_items,
-         _max_rules,
          true,
          paginated_targets?
        ) do
@@ -372,41 +369,15 @@ defmodule ServiceRadar.Plugins.PluginInputs do
          chunk_size,
          hard_limit,
          max_items,
-         max_rules,
          _single_chunk?,
          paginated_targets?
        ) do
     items
     |> Enum.chunk_every(chunk_size)
-    |> Enum.flat_map(&chunk_by_max_rules(&1, max_rules))
     |> then(
       &enforce_size_chunks(base_payload, input, &1, hard_limit, max_items, paginated_targets?)
     )
   end
-
-  defp chunk_by_max_rules(items, max_rules)
-       when is_integer(max_rules) and max_rules > 0 and length(items) > 1 do
-    {chunks, current, _seen} =
-      Enum.reduce(items, {[], [], MapSet.new()}, fn item, {acc, cur, seen} ->
-        rule_id = Map.get(item, "credential_rule_id")
-
-        cond do
-          is_nil(rule_id) or rule_id == "" or MapSet.member?(seen, rule_id) ->
-            {acc, [item | cur], seen}
-
-          MapSet.size(seen) >= max_rules and cur != [] ->
-            {[Enum.reverse(cur) | acc], [item], MapSet.new([rule_id])}
-
-          true ->
-            {acc, [item | cur], MapSet.put(seen, rule_id)}
-        end
-      end)
-
-    chunks = if current == [], do: chunks, else: [Enum.reverse(current) | chunks]
-    Enum.reverse(chunks)
-  end
-
-  defp chunk_by_max_rules(items, _max_rules), do: [items]
 
   defp prune_rule_bindings_for_chunk(payload_base, chunk) do
     case get_in(payload_base, ["template", "rule_bindings"]) do

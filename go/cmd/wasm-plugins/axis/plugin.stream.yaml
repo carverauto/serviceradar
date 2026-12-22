@@ -38,3 +38,6 @@ resources:
   requested_memory_mb: 64
   requested_cpu_ms: 2000
   max_open_connections: 1
+integrations:
+  consolidated_rule_purposes:
+    - camera_stream

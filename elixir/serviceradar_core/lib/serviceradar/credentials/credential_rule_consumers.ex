@@ -7,9 +7,13 @@ defmodule ServiceRadar.Credentials.CredentialRuleConsumers do
   `policy_id: "network-credential-rule:<rule id>[:<purpose>]"`, so a rule's
   current consumers (agents, plugins, purposes, last materialization time) can
   be answered from the `plugin_assignments` table alone — no new state.
+  An assignment consolidating several rules
+  (`network-credential-plugin:<plugin id>:<purpose>`) is attributed to every
+  rule in its `template.rule_bindings`.
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Plugins.AssignmentOwner
   alias ServiceRadar.Plugins.PluginAssignment
 
   require Ash.Query
@@ -48,10 +52,16 @@ defmodule ServiceRadar.Credentials.CredentialRuleConsumers do
     actor = Keyword.get(opts, :actor, SystemActor.system(:credential_rule_consumers))
     prefix = @policy_prefix <> rule_id
     pattern = prefix <> "%"
+    consolidated = AssignmentOwner.consolidated_policy_prefix() <> "%"
 
     PluginAssignment
     |> Ash.Query.for_read(:read)
-    |> Ash.Query.filter(source == :policy and like(policy_id, ^pattern))
+    |> Ash.Query.filter(
+      source == :policy and
+        (like(policy_id, ^pattern) or
+           (like(policy_id, ^consolidated) and
+              fragment("jsonb_exists(? -> 'template' -> 'rule_bindings', ?)", params, ^rule_id)))
+    )
     |> Ash.Query.load(:plugin_package)
     |> Ash.read(actor: actor)
     |> case do
@@ -90,14 +100,22 @@ defmodule ServiceRadar.Credentials.CredentialRuleConsumers do
   end
 
   defp purpose_from_policy_id(prefix, policy_id) when is_binary(policy_id) do
+    if AssignmentOwner.consolidated?(policy_id) do
+      policy_id |> String.split(":") |> List.last()
+    else
+      rule_purpose_from_policy_id(prefix, policy_id)
+    end
+  end
+
+  defp purpose_from_policy_id(_prefix, _policy_id), do: nil
+
+  defp rule_purpose_from_policy_id(prefix, policy_id) do
     case String.replace_prefix(policy_id, prefix, "") do
       "" -> "inventory_enrichment"
       ":" <> purpose -> purpose
       _other -> nil
     end
   end
-
-  defp purpose_from_policy_id(_prefix, _policy_id), do: nil
 
   defp uniq_strings(values) do
     values

@@ -1374,6 +1374,72 @@ func (p *hostTargetPager) Next() (targetPageSlice, bool, error) {
 	return p.fetchNextRawPage()
 }
 
+// axisFleetSettingMixed reports a fleet setting whose cameras do not agree.
+const axisFleetSettingMixed = "mixed"
+
+// fleetSettings records the effective settings each polled camera used, so the
+// fleet summary describes the cameras rather than the assignment template.
+type fleetSettings struct {
+	schemes         map[string]struct{}
+	eventModes      map[string]struct{}
+	collectEvents   map[string]struct{}
+	discoverStreams map[string]struct{}
+}
+
+func newFleetSettings() *fleetSettings {
+	return &fleetSettings{
+		schemes:         map[string]struct{}{},
+		eventModes:      map[string]struct{}{},
+		collectEvents:   map[string]struct{}{},
+		discoverStreams: map[string]struct{}{},
+	}
+}
+
+func (f *fleetSettings) observe(cfg Config) {
+	if scheme, err := cfg.NormalizedScheme(); err == nil {
+		f.schemes[scheme] = struct{}{}
+	}
+	f.eventModes[effectiveEventMode(cfg)] = struct{}{}
+	f.collectEvents[strconv.FormatBool(cfg.CollectEvents)] = struct{}{}
+	f.discoverStreams[strconv.FormatBool(cfg.DiscoverStreams)] = struct{}{}
+}
+
+// apply writes event_mode, collect_events and discover_streams to the fleet
+// metadata and returns the camera_scheme and event_mode labels. A setting the
+// cameras disagree on is "mixed"; with no camera observed, the template value
+// is reported.
+func (f *fleetSettings) apply(meta map[string]interface{}, baseCfg Config, baseScheme string) (string, string) {
+	scheme := fleetSettingValue(f.schemes, baseScheme)
+	eventMode := fleetSettingValue(f.eventModes, effectiveEventMode(baseCfg))
+	meta["event_mode"] = eventMode
+	meta["collect_events"] = fleetSettingFlag(f.collectEvents, baseCfg.CollectEvents)
+	meta["discover_streams"] = fleetSettingFlag(f.discoverStreams, baseCfg.DiscoverStreams)
+	return scheme, eventMode
+}
+
+func fleetSettingValue(values map[string]struct{}, fallback string) string {
+	switch len(values) {
+	case 0:
+		return fallback
+	case 1:
+		for value := range values {
+			return value
+		}
+	}
+	return axisFleetSettingMixed
+}
+
+func fleetSettingFlag(values map[string]struct{}, fallback bool) interface{} {
+	switch len(values) {
+	case 0:
+		return fallback
+	case 1:
+		_, enabled := values["true"]
+		return enabled
+	}
+	return axisFleetSettingMixed
+}
+
 // runMultiCameraSweep executes a multi-camera sweep page by page using
 // http_request_batch and emit_inventory_batch, falling back cleanly to the
 // legacy sequential runner when http_request_batch is unsupported.
@@ -1389,8 +1455,9 @@ func runMultiCameraSweep(
 		return sdk.Unknown("configuration error: " + err.Error()), nil
 	}
 
-	eventMode := effectiveEventMode(baseCfg)
+	baseEventMode := effectiveEventMode(baseCfg)
 	executor := newBatchHTTPExecutor(baseCfg)
+	settings := newFleetSettings()
 
 	fleetDetails := ResultDetails{
 		StreamAuthMode: normalizeStreamAuthMode(
@@ -1399,12 +1466,9 @@ func runMultiCameraSweep(
 		),
 		CredentialRefID: strings.TrimSpace(baseCfg.PasswordSecretRef),
 		Metadata: map[string]interface{}{
-			"plugin":           "axis-camera",
-			"multi_camera":     true,
-			"discover_streams": baseCfg.DiscoverStreams,
-			"collect_events":   baseCfg.CollectEvents,
-			"event_mode":       eventMode,
-			"auth_configured":  baseCfg.Username != "" || baseCfg.Password != "",
+			"plugin":          "axis-camera",
+			"multi_camera":    true,
+			"auth_configured": baseCfg.Username != "" || baseCfg.Password != "",
 		},
 	}
 
@@ -1417,7 +1481,7 @@ func runMultiCameraSweep(
 		pageCount             int
 		inventory             fleetInventory
 		anyAuthConfigured     = baseCfg.Username != "" || baseCfg.Password != ""
-		anyMQTTPush           = eventMode == axisEventModeMQTTPush
+		anyMQTTPush           bool
 		mqttActiveCount       int
 		mqttConnectedCount    int
 		mqttDisconnectedCount int
@@ -1458,7 +1522,7 @@ func runMultiCameraSweep(
 		}
 		pageCount++
 
-		cameras, batchErr := executor.pollPage(ctx, page.Targets, eventMode)
+		cameras, batchErr := executor.pollPage(ctx, page.Targets, baseEventMode)
 		if batchErr != nil {
 			if errors.Is(batchErr, errHostABIUnsupported) && pageCount == 1 {
 				// Host does not grant http_request_batch: drain remaining targets and
@@ -1484,6 +1548,9 @@ func runMultiCameraSweep(
 
 		for _, cam := range cameras {
 			totalCameras++
+			if cam.clientErr == "" {
+				settings.observe(cam.cfg)
+			}
 			if cam.clientErr != "" {
 				failedCount++
 				noteFailure(cam.target.Host, cam.clientErr, cam.cfg)
@@ -1595,6 +1662,7 @@ func runMultiCameraSweep(
 		noteWarning("inventory", axisEmbeddedInventoryTruncated, baseCfg)
 	}
 
+	scheme, eventMode := settings.apply(fleetDetails.Metadata, baseCfg, scheme)
 	fleetDetails.Metadata["auth_configured"] = anyAuthConfigured
 	fleetDetails.Metadata["camera_count"] = totalCameras
 	fleetDetails.Metadata["cameras_ok"] = okCount
@@ -1675,7 +1743,7 @@ func runMultiCameraCheckLegacy(
 	sdk.HTTP.MaxResponseBytes = 512 * 1024
 	defer func() { sdk.HTTP.MaxResponseBytes = previousLimit }()
 
-	eventMode := effectiveEventMode(baseCfg)
+	settings := newFleetSettings()
 	fleetDetails := ResultDetails{
 		Streams:           make([]StreamInfo, 0, len(targets)),
 		CameraDescriptors: make([]CameraDescriptor, 0, len(targets)),
@@ -1688,9 +1756,6 @@ func runMultiCameraCheckLegacy(
 			"plugin":                 "axis-camera",
 			"multi_camera":           true,
 			"camera_count":           len(targets),
-			"discover_streams":       baseCfg.DiscoverStreams,
-			"collect_events":         baseCfg.CollectEvents,
-			"event_mode":             eventMode,
 			"auth_configured":        baseCfg.Username != "" || baseCfg.Password != "",
 			"batch_http_used":        false,
 			"paginated_targets_used": usedTargetPages,
@@ -1736,6 +1801,7 @@ func runMultiCameraCheckLegacy(
 			noteWarning(target.Host, resolveErr.Error(), baseCfg)
 			continue
 		}
+		settings.observe(targetCfg)
 		if targetCfg.Username != "" || targetCfg.Password != "" {
 			anyAuthConfigured = true
 		}
@@ -1781,6 +1847,7 @@ func runMultiCameraCheckLegacy(
 	}
 	flushPending()
 
+	scheme, _ = settings.apply(fleetDetails.Metadata, baseCfg, scheme)
 	fleetDetails.Metadata["auth_configured"] = anyAuthConfigured
 	if inventory.streamed(&fleetDetails) {
 		fleetDetails.Streams = nil
