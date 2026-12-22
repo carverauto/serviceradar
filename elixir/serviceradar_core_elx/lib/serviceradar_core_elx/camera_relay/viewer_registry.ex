@@ -3,13 +3,11 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   Tracks active browser viewers for each relay session and fans Membrane output
   only to registered viewers.
 
-  Membership changes (join/leave/idle close) go through this process. The
-  per-chunk hot path does not: viewers are mirrored into a protected ETS table, so
-  `broadcast_chunk/2` fans out from the calling pipeline sink and
-  `viewer_count/1` is a table read. Previously every camera's every chunk was a
-  cast into this one mailbox (unbounded, no drop policy), and the session
-  tracker's per-chunk `viewer_count` call queued behind them; under load that
-  call timed out and crashed the tracker, dropping every relay session.
+  Membership changes go through this process, which must stay quick because
+  viewers of every camera join through it: closing an idle relay runs in a task.
+  The per-chunk path never enters it. Viewers are mirrored into a protected ETS
+  table, so fan-out runs in the calling pipeline sink and `viewer_count/1` is a
+  table read.
   """
 
   use GenServer
@@ -22,42 +20,55 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
 
   @default_idle_close_ms 5_000
   @viewers_table :camera_relay_viewers
+  @task_supervisor ServiceRadarCoreElx.CameraRelay.ViewerRegistry.TaskSupervisor
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
-  @doc "Fans one media chunk to the session's viewers, from the calling process."
+  @doc "Fans one media chunk to the session's websocket viewers, from the calling process."
   def broadcast_chunk(relay_session_id, payload) when is_binary(relay_session_id) and is_map(payload) do
     relay_session_id
-    |> viewers()
-    |> Enum.each(fn viewer_id ->
-      :ok =
-        RelayPubSub.broadcast_viewer_chunk(
-          relay_session_id,
-          viewer_id,
-          viewer_chunk(relay_session_id, viewer_id, payload)
-        )
-    end)
+    |> media_viewers()
+    |> Enum.each(&send_chunk(relay_session_id, &1, payload))
+  end
+
+  @doc """
+  The viewers that take media from this fan-out, as `{viewer_id, node}`. A
+  WebRTC viewer counts as a viewer but gets its media from its own sink.
+  """
+  def media_viewers(relay_session_id) do
+    for {viewer_id, {:websocket, node}} <- viewers(relay_session_id), do: {viewer_id, node}
+  end
+
+  @doc "Sends one media chunk to one of `media_viewers/1`."
+  def send_chunk(relay_session_id, {viewer_id, node}, payload) do
+    :ok =
+      RelayPubSub.send_viewer_chunk(
+        node,
+        relay_session_id,
+        viewer_id,
+        viewer_chunk(relay_session_id, viewer_id, payload)
+      )
   end
 
   @doc "Current viewer count for a relay session; a table read, never a call."
   def viewer_count(relay_session_id) when is_binary(relay_session_id) do
-    relay_session_id |> viewers() |> MapSet.size()
+    relay_session_id |> viewers() |> map_size()
   end
 
   @doc "Current viewer identities for independent lease renewal; reads ETS."
-  def viewer_ids(relay_session_id), do: relay_session_id |> viewers() |> MapSet.to_list()
+  def viewer_ids(relay_session_id), do: relay_session_id |> viewers() |> Map.keys()
 
   defp viewers(relay_session_id) do
     case :ets.lookup(@viewers_table, relay_session_id) do
       [{^relay_session_id, viewers}] -> viewers
-      [] -> MapSet.new()
+      [] -> %{}
     end
   rescue
     # The table is owned by this process; before it starts (or while it
     # restarts) there are no viewers to fan out to.
-    ArgumentError -> MapSet.new()
+    ArgumentError -> %{}
   end
 
   defp viewer_chunk(relay_session_id, viewer_id, payload) do
@@ -85,6 +96,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
      %{
        viewers: %{},
        close_timers: %{},
+       closing: %{},
        idle_close_ms:
          Keyword.get(
            opts,
@@ -113,11 +125,11 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   end
 
   @impl true
-  def handle_info({:camera_relay_viewer_join, %{relay_session_id: relay_session_id, viewer_id: viewer_id}}, state) do
+  def handle_info({:camera_relay_viewer_join, %{relay_session_id: relay_session_id, viewer_id: viewer_id} = join}, state) do
     updated =
       state
       |> cancel_close_timer(relay_session_id)
-      |> update_viewers(relay_session_id, &MapSet.put(&1, viewer_id))
+      |> update_viewers(relay_session_id, &Map.put(&1, viewer_id, media_path(join)))
 
     :ok =
       session_tracker(state).sync_viewer_count(
@@ -129,7 +141,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   end
 
   def handle_info({:camera_relay_viewer_leave, %{relay_session_id: relay_session_id, viewer_id: viewer_id}}, state) do
-    updated = update_viewers(state, relay_session_id, &MapSet.delete(&1, viewer_id))
+    updated = update_viewers(state, relay_session_id, &Map.delete(&1, viewer_id))
 
     :ok =
       session_tracker(state).sync_viewer_count(
@@ -146,20 +158,40 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
 
     if viewer_count_from_state(state, relay_session_id) == 0 and
          owns_relay_session?(state, relay_session_id) do
-      case close_relay_session(state, relay_session_id) do
-        :retained -> {:noreply, maybe_schedule_idle_close(state, relay_session_id)}
-        _ -> {:noreply, state}
-      end
+      # The close reaches the database and the agent. Run beside this process:
+      # viewers of every other camera join through it.
+      task = Task.Supervisor.async_nolink(@task_supervisor, fn -> close_relay_session(state, relay_session_id) end)
+      {:noreply, put_in(state, [:closing, task.ref], relay_session_id)}
     else
       {:noreply, state}
     end
   end
 
+  def handle_info({ref, result}, %{closing: closing} = state) when is_map_key(closing, ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, idle_close_finished(state, ref, result)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{closing: closing} = state) when is_map_key(closing, ref) do
+    {:noreply, idle_close_finished(state, ref, :retained)}
+  end
+
+  defp idle_close_finished(state, ref, result) do
+    {relay_session_id, closing} = Map.pop!(state.closing, ref)
+    state = %{state | closing: closing}
+    if result == :retained, do: maybe_schedule_idle_close(state, relay_session_id), else: state
+  end
+
   defp viewers_for(state, relay_session_id) do
     state
     |> Map.get(:viewers, %{})
-    |> Map.get(relay_session_id, MapSet.new())
+    |> Map.get(relay_session_id, %{})
   end
+
+  # The join names the node that holds the viewer, so its media goes to that
+  # node only instead of to the whole cluster.
+  defp media_path(%{transport: "membrane_webrtc"}), do: :webrtc
+  defp media_path(join), do: {:websocket, Map.get(join, :node)}
 
   defp update_viewers(state, relay_session_id, updater) do
     updated_set =
@@ -168,7 +200,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
       |> updater.()
 
     viewers =
-      if MapSet.size(updated_set) == 0 do
+      if map_size(updated_set) == 0 do
         true = :ets.delete(@viewers_table, relay_session_id)
         Map.delete(state.viewers, relay_session_id)
       else
@@ -182,7 +214,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   defp viewer_count_from_state(state, relay_session_id) do
     state
     |> viewers_for(relay_session_id)
-    |> MapSet.size()
+    |> map_size()
   end
 
   defp maybe_schedule_idle_close(state, relay_session_id) do
