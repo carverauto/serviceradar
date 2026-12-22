@@ -237,7 +237,7 @@ defmodule ServiceRadarWebNG.Homepage do
       {:ok, {_type, _target}} when is_nil(group_id) ->
         true
 
-      {:ok, {_type, %{visibility: :private}}} ->
+      {:ok, {:authored, %{visibility: :private}}} ->
         true
 
       {:ok, {:authored, dashboard}} ->

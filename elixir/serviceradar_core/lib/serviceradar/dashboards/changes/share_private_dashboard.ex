@@ -7,8 +7,8 @@ defmodule ServiceRadar.Dashboards.Changes.SharePrivateDashboard do
   serializes the grant with an owner switching visibility. The visibility change
   runs as the granting actor, so the actor's own authority and history apply.
 
-  The returned grant carries `:visibility_changed?` metadata. Group grants go
-  through `ServiceRadarWebNG.Dashboards.GroupAccess`, which does the same.
+  Group grants go through `ServiceRadarWebNG.Dashboards.GroupAccess`, which
+  does the same.
   """
 
   use Ash.Resource.Change
@@ -20,12 +20,7 @@ defmodule ServiceRadar.Dashboards.Changes.SharePrivateDashboard do
 
   @impl true
   def change(changeset, _opts, _context) do
-    changeset
-    |> Ash.Changeset.before_action(&share_target/1)
-    |> Ash.Changeset.after_action(fn changeset, grant ->
-      changed? = changeset.context[:dashboard_visibility_changed?] == true
-      {:ok, Ash.Resource.put_metadata(grant, :visibility_changed?, changed?)}
-    end)
+    Ash.Changeset.before_action(changeset, &share_target/1)
   end
 
   defp share_target(changeset) do
@@ -57,8 +52,7 @@ defmodule ServiceRadar.Dashboards.Changes.SharePrivateDashboard do
     )
     |> case do
       {:ok, _dashboard, notifications} ->
-        {Ash.Changeset.put_context(changeset, :dashboard_visibility_changed?, true),
-         %{notifications: notifications}}
+        {changeset, %{notifications: notifications}}
 
       {:error, error} ->
         Ash.Changeset.add_error(changeset, error)

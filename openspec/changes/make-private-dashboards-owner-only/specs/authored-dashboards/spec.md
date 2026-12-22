@@ -35,13 +35,12 @@ The system SHALL let only the owner, and holders of `analytics.dashboards.view_a
 
 ### Requirement: Adding a grant to a private authored dashboard shares it
 
-The system SHALL change a private authored dashboard to shared in the same transaction that adds a user or group access grant to it, whichever interface adds the grant. The audit event for the grant SHALL record that the visibility changed. Revoking a grant SHALL NOT change visibility.
+The system SHALL change a private authored dashboard to shared in the same transaction that adds a user or group access grant to it, whichever interface adds the grant. Revoking a grant SHALL NOT change visibility.
 
 #### Scenario: A grant shares the dashboard
 - **GIVEN** a private authored dashboard
 - **WHEN** an authorized user grants a user or a group access to it
 - **THEN** the grant and the shared visibility SHALL commit together
-- **AND** the audit event SHALL record the visibility change
 
 #### Scenario: A failed grant leaves the dashboard private
 - **GIVEN** a private authored dashboard

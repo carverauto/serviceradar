@@ -69,6 +69,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.WorkbenchComponents do
   attr :editing_panel_id, :string, default: nil
   attr :access_grants, :list, default: []
   attr :selected_visibility, :atom, default: nil
+  attr :grants_unknown?, :boolean, default: false
   attr :user_grant_form, :any, required: true
   attr :group_grant_form, :any, required: true
   attr :users, :list, default: []
@@ -156,6 +157,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.WorkbenchComponents do
           dashboard={@dashboard}
           access_grants={@access_grants}
           visibility={@selected_visibility || @dashboard.visibility}
+          grants_unknown?={@grants_unknown?}
           user_grant_form={@user_grant_form}
           group_grant_form={@group_grant_form}
           users={@users}

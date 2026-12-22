@@ -15,8 +15,16 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.VisibilityControls do
 
   def options, do: @options
 
-  @doc "Records the visibility selected in the form, so its effect can be explained before saving."
-  def select(socket, params), do: assign(socket, :selected_visibility, parse(params["visibility"]))
+  @doc """
+  Records the visibility selected in the form, so its effect can be explained
+  before saving. Choosing Private rereads the grants it would withdraw.
+  """
+  def select(socket, params) do
+    visibility = parse(params["visibility"])
+    socket = assign(socket, :selected_visibility, visibility)
+
+    if visibility == :private, do: reload_grants(socket), else: socket
+  end
 
   def save(socket, params) do
     dashboard = socket.assigns.dashboard
@@ -42,11 +50,18 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.VisibilityControls do
       else: put_flash(socket, :info, message)
   end
 
+  defp reload_grants(socket) do
+    grants = Dashboards.list_authored_access_grants(socket.assigns.current_scope, socket.assigns.dashboard.id)
+    socket |> assign(:access_grants, grants) |> assign(:grants_unknown?, false)
+  rescue
+    _error -> assign(socket, :grants_unknown?, true)
+  end
+
   # Someone who could change the dashboard only through a grant has no access to
   # it once it is private.
   defp refresh(socket) do
     dashboard = socket.assigns.dashboard
-    socket = assign(socket, :selected_visibility, nil)
+    socket = socket |> assign(:selected_visibility, nil) |> assign(:grants_unknown?, false)
 
     case Dashboards.get_authored_dashboard(socket.assigns.current_scope, dashboard.id, load: []) do
       {:ok, %{visibility: visibility}} -> assign(socket, :dashboard, %{dashboard | visibility: visibility})

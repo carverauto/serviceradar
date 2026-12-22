@@ -30,6 +30,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
       |> assign(:dashboard, nil)
       |> assign(:access_grants, [])
       |> assign(:selected_visibility, nil)
+      |> assign(:grants_unknown?, false)
       |> assign(:user_groups, [])
       |> assign(:users, [])
       |> assign(:panel_results, %{})
@@ -809,6 +810,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
           editing_panel_id={@editing_panel_id}
           access_grants={@access_grants}
           selected_visibility={@selected_visibility}
+          grants_unknown?={@grants_unknown?}
           user_grant_form={@user_grant_form}
           group_grant_form={@group_grant_form}
           users={@users}

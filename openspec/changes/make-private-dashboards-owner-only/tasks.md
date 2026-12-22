@@ -7,7 +7,7 @@
 
 ## 2. Grant writers
 
-- [ ] 2.1 Share a private authored dashboard in the transaction that adds a user grant, and audit it.
+- [ ] 2.1 Share a private authored dashboard in the transaction that adds a user grant.
 - [ ] 2.2 Share a private authored dashboard in the transaction that adds a group grant, from the policy editor and from the dashboard.
 
 ## 3. Upgrade

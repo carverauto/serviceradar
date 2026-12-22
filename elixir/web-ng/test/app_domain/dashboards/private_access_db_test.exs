@@ -11,7 +11,6 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.GroupAccess
-  alias ServiceRadarWebNG.Dashboards.UserAccess
   alias ServiceRadarWebNG.Homepage
 
   @moduletag :web_ng_shared_fixture_db
@@ -130,30 +129,19 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
     end
   end
 
-  test "a user grant shares a private dashboard in the same transaction and reports it", %{owner: owner} do
+  test "a user grant shares a private dashboard in the same transaction", %{owner: owner} do
     dashboard = dashboard!(owner, :private)
     viewer = scope!(["analytics.view"])
-    parent = self()
-    audit = fn event -> send(parent, {:audit, event}) end
 
     # The grant fails on its foreign key after the dashboard was shared.
     assert {:error, _reason} =
-             UserAccess.grant(owner, grant_attrs(dashboard, Ecto.UUID.generate()), audit_writer: audit)
+             Dashboards.grant_authored_dashboard_to_user(owner, grant_attrs(dashboard, Ecto.UUID.generate()))
 
     assert stored(dashboard).visibility == :private
-    refute_received {:audit, _event}
 
-    assert {:ok, _grant} = UserAccess.grant(owner, grant_attrs(dashboard, viewer.user.id), audit_writer: audit)
+    assert {:ok, _grant} = grant_user(owner, dashboard, viewer, :view)
     assert stored(dashboard).visibility == :shared
     assert readable?(viewer, dashboard)
-    assert_received {:audit, event}
-    assert event[:resource_id] == dashboard.id
-    assert event[:actor].id == owner.user.id
-    assert event[:details].visibility_changed
-
-    assert {:ok, _grant} = UserAccess.grant(owner, grant_attrs(dashboard, viewer.user.id), audit_writer: audit)
-    assert_received {:audit, event}
-    refute event[:details].visibility_changed
   end
 
   test "group grants from either editor share a private dashboard, and revoking leaves it shared", %{group: group} do

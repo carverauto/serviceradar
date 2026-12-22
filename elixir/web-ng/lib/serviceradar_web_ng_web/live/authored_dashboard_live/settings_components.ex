@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
   attr :show_pickers?, :boolean, default: true
   # The visibility chosen in the form; nil on pages that render their own form.
   attr :visibility, :atom, default: nil
+  attr :grants_unknown?, :boolean, default: false
 
   def sharing_settings(assigns) do
     ~H"""
@@ -33,7 +34,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         :if={@visibility}
         dashboard={@dashboard}
         selected={@visibility}
-        shared?={@access_grants != []}
+        shared?={@grants_unknown? or @access_grants != []}
       />
 
       <div class="grid grid-cols-1 gap-6 p-3 lg:grid-cols-[1fr_360px]">

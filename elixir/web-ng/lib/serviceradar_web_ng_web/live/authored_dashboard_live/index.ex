@@ -4,12 +4,12 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Index do
 
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.VisibilityControls
   alias ServiceRadarWebNGWeb.SRQL.Builder, as: SRQLBuilder
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   @current_path "/analytics"
   @default_query ~s|in:services time:last_1h sort:timestamp:desc limit:25|
-  @visibility_options [{"Private", "private"}, {"Shared", "shared"}, {"Public", "public"}]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -30,7 +30,6 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Index do
       |> assign(:selected_visuals, [:table])
       |> assign(:visual_options, Dashboards.authored_visual_options())
       |> assign_dashboard_builder(default_dashboard_params()["srql_query"])
-      |> assign(:visibility_options, @visibility_options)
       |> assign(:can_manage?, can_manage?(scope))
       |> assign(:can_manage_groups?, can_manage_groups?(scope))
       |> assign(:can_view_share_principals?, can_view_share_principals?(scope))
@@ -365,7 +364,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Index do
                 field={@dashboard_form[:visibility]}
                 type="select"
                 label="Visibility"
-                options={@visibility_options}
+                options={VisibilityControls.options()}
               />
 
               <div class="flex flex-wrap items-center gap-2">
