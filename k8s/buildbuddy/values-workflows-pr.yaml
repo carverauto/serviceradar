@@ -12,8 +12,8 @@
 # 64 vCPUs of the node and the scheduler sees almost nothing. Kubernetes therefore packed these
 # executors next to the RBE executors (32-CPU limit), StarRocks and the srql-fixture primary, and
 # Core Integration lanes stalled for seconds on the busiest nodes. The rules below:
-#   - required: one executor per node (the release's original rule; the hostPath caches would
-#     collide otherwise);
+#   - required: one executor per node (the release's original rule; two executors would
+#     share one hostPath Bazel repo cache otherwise);
 #   - required: not on k8s-cp3-worker3. Its executor failed 8 of its 11 Core Integration runs
 #     (the other three: 2/7, 4/9, 3/9). That VM has the most KSM-merged memory and memory-stall
 #     time on its Proxmox host. Drop this term once that host's memory overcommit is fixed;
@@ -22,8 +22,8 @@
 #     six worker nodes one-per-node. Existing pods' preferred anti-affinity is scored for new
 #     pods too, so KEDA's RBE scale-ups also lean away from these executors.
 # Changing any of this changes the pod template, which rolls all five executors. Each drains
-# its running task first (max_shutdown_duration below), and a moved executor starts with a cold
-# hostPath cache on its new node.
+# its running task first (max_shutdown_duration below), and every new executor starts with a
+# cold /cache.
 affinity:
   nodeAffinity:
     requiredDuringSchedulingIgnoredDuringExecution:
@@ -74,7 +74,7 @@ config:
     enable_oci: true
     image_pull_timeout: 15m
     local_cache_directory: /cache
-    local_cache_size_bytes: 100000000000
+    local_cache_size_bytes: 40000000000
     oci:
       dns: 10.43.0.10
       mounts:
@@ -87,7 +87,7 @@ config:
     root_directory: /cache/remotebuilds/
     runner_pool:
       max_runner_count: 1
-      max_runner_disk_size_bytes: 100000000000
+      max_runner_disk_size_bytes: 60000000000 # with the 40 GB filecache, leaves ~28.8 GB of the 120Gi emptyDir
       max_runner_memory_usage_bytes: -1
     startup_warmup_max_wait_secs: 300
     task_allowed_private_ips:
@@ -147,10 +147,11 @@ extraVolumeMounts:
     name: dockerhub-auth
     readOnly: true
 extraVolumes:
-  - hostPath:
-      path: /mnt/buildbuddy/cache-workflows-pr
-      type: DirectoryOrCreate
-    name: cache-volume
+  # Per-pod bounded emptyDir instead of a hostPath (/mnt/buildbuddy/cache-workflows-pr);
+  # see ./values-workflows.yaml.
+  - name: cache-volume
+    emptyDir:
+      sizeLimit: 120Gi
   - hostPath:
       path: /mnt/buildbuddy/bazel-caches-workflows-pr
       type: DirectoryOrCreate
@@ -170,10 +171,10 @@ replicas: 5
 resources:
   limits:
     cpu: "12"
-    ephemeral-storage: 50Gi
+    ephemeral-storage: 140Gi
     memory: 40Gi
   requests:
     cpu: "8"
-    ephemeral-storage: 45Gi
+    ephemeral-storage: 130Gi
     memory: 32Gi
 terminationGracePeriodSeconds: 3600
