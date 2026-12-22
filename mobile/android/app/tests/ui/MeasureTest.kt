@@ -25,9 +25,9 @@ class MeasureTest {
         memory("$name before")
         val start = SystemClock.uptimeMillis()
         phone.tap(name)
-        while (phone.findMap()?.label?.contains(rows) != true) SystemClock.sleep(20)
+        until(start) { phone.findMap()?.label?.contains(rows) == true }
         println("MEASURE $name rows here after ${SystemClock.uptimeMillis() - start} ms")
-        while (phone.findMap()?.let { phone.shows(MapColor.CRITICAL, it) } != true) SystemClock.sleep(20)
+        until(start) { phone.findMap()?.let { phone.shows(MapColor.CRITICAL, it) } == true }
         println("MEASURE $name drawn after ${SystemClock.uptimeMillis() - start} ms")
         memory("$name drawn")
         phone.screenshot("measure-${name.replace(' ', '-')}")
@@ -40,6 +40,13 @@ class MeasureTest {
         phone.see("Favorites")
         SystemClock.sleep(3000)
         memory("$name closed")
+    }
+
+    private fun until(start: Long, isTrue: () -> Boolean) {
+        while (!isTrue()) {
+            check(SystemClock.uptimeMillis() < start + 90_000) { "too slow" }
+            SystemClock.sleep(20)
+        }
     }
 
     private fun memory(moment: String) {
