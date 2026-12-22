@@ -37,7 +37,10 @@ defmodule ServiceRadarWebNG.OAuth.Client do
     absolute_seconds: nil,
     # Absolute limit when the IdP issued no refresh token to re-check. nil means
     # such a sign-in gets no refresh token at all.
-    unverifiable_sso_seconds: nil
+    unverifiable_sso_seconds: nil,
+    # How a sign-in from a session a gateway proxy established is stored. :oidc
+    # makes it an SSO sign-in the provider cannot re-check.
+    gateway_auth_method: :password
   ]
 
   @type t :: %__MODULE__{}
@@ -67,7 +70,8 @@ defmodule ServiceRadarWebNG.OAuth.Client do
        refresh_retry_seconds: 60,
        idle_seconds: 30 * @day,
        absolute_seconds: 90 * @day,
-       unverifiable_sso_seconds: @day
+       unverifiable_sso_seconds: @day,
+       gateway_auth_method: :oidc
      }}
   end
 
@@ -112,5 +116,5 @@ defmodule ServiceRadarWebNG.OAuth.Client do
   defp split_scope(%__MODULE__{lenient_scope_syntax?: true}, requested),
     do: String.split(requested, ~r/[\s,]+/, trim: true)
 
-  defp split_scope(%__MODULE__{}, requested), do: String.split(requested)
+  defp split_scope(%__MODULE__{}, requested), do: String.split(requested, " ", trim: true)
 end

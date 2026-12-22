@@ -64,6 +64,8 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   @spec open(User.t(), Client.t(), map(), map()) ::
           {:ok, McpOAuthGrant.t()} | {:refused, :already_completed} | {:error, term()}
   def open(user, %Client{per_installation?: true} = client, request, idp) do
+    idp = for_client(idp, client)
+
     attrs =
       user
       |> new_attrs(client, request, idp)
@@ -78,13 +80,21 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   end
 
   def open(user, %Client{} = client, request, idp) do
-    with {:ok, idp} <- claim_idp_token(idp) do
+    with {:ok, idp} <- idp |> for_client(client) |> claim_idp_token() do
       case lock_active(user, client) do
         {:ok, %McpOAuthGrant{} = grant} -> with {:ok, rebound} <- rebind(grant, idp), do: end_refresh(client, rebound)
         _ -> user |> new_attrs(client, request, idp) |> McpOAuthGrant.create(actor: @actor)
       end
     end
   end
+
+  defp for_client(%{auth_method: :gateway} = idp, %Client{gateway_auth_method: :oidc}),
+    do: Map.merge(idp, %{auth_method: :oidc, idp_refresh_token: nil})
+
+  defp for_client(%{auth_method: :gateway} = idp, %Client{gateway_auth_method: method}),
+    do: %{idp | auth_method: method}
+
+  defp for_client(idp, _client), do: idp
 
   defp lock_active(user, client) do
     with {:ok, %McpOAuthGrant{} = grant} <- McpOAuthGrant.active_for(user.id, client.id, actor: @actor),

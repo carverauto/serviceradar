@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
   alias ServiceRadarWebNG.OAuth.IdP
   alias ServiceRadarWebNG.OAuth.RedirectURI
   alias ServiceRadarWebNG.OAuth.Server
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.FeatureFlags
 
   @impl true
@@ -26,7 +27,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
       is_nil(user) ->
         {:ok, redirect(socket, to: ~p"/users/log-in?return_to=/oauth/consent")}
 
-      client && not Server.permitted?(user, client) ->
+      client && not permitted?(socket.assigns.current_scope, client) ->
         {:ok,
          socket
          |> put_flash(:error, "You don't have permission to authorize this client.")
@@ -156,6 +157,9 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
   # Without a request the page only explains how to start, for MCP users.
   defp available?(nil), do: FeatureFlags.mcp_enabled?()
   defp available?(%Client{} = client), do: Client.enabled?(client)
+
+  defp permitted?(_scope, %Client{permission: nil}), do: true
+  defp permitted?(scope, %Client{permission: permission}), do: RBAC.can?(scope, permission)
 
   defp title(%Client{id: "serviceradar-mobile"}), do: "Sign in to the app"
   defp title(_client), do: "Authorize MCP"

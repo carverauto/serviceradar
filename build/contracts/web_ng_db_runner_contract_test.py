@@ -275,6 +275,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/oauth_backchannel_logout_audit_route_db_test.exs",
     "test/phoenix/oauth_consent_completed_request_db_test.exs",
     "test/phoenix/oauth_consent_disconnected_db_test.exs",
+    "test/phoenix/oauth_gateway_session_limits_db_test.exs",
     "test/phoenix/oauth_idp_lease_release_db_test.exs",
     "test/phoenix/oauth_idp_token_claim_db_test.exs",
     "test/phoenix/oauth_idp_unanswered_db_test.exs",

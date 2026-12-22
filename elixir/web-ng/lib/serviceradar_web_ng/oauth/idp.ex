@@ -73,8 +73,15 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
   defp claims(%Scope{identity_claims: claims}) when is_map(claims), do: claims
   defp claims(_scope), do: %{}
 
+  # GatewayAuth marks the sessions it establishes. One it established before it
+  # did has identity claims but no marker; a password session stores no claims.
   defp from_claims(claims, refresh) do
-    method = claims["service_radar_auth_method"] || claims[:service_radar_auth_method] || "password"
+    method =
+      case claims["service_radar_auth_method"] || claims[:service_radar_auth_method] do
+        nil when map_size(claims) > 0 -> "gateway"
+        nil -> "password"
+        method -> method
+      end
 
     %{
       auth_method: auth_method(method),
@@ -88,6 +95,7 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
   defp auth_method(:oidc), do: :oidc
   defp auth_method("password"), do: :password
   defp auth_method(:password), do: :password
+  defp auth_method("gateway"), do: :gateway
   defp auth_method(_), do: nil
 
   defp blank_to_nil(value) when is_binary(value) and value != "", do: value
