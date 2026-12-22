@@ -48,7 +48,10 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
       tokens = "/oauth/token" |> token_post(code_params(code(url), phone)) |> json_response(200)
       assert tokens["scope"] == "mobile"
       assert is_binary(tokens["refresh_token"])
-      refute rejected?(tokens["access_token"])
+
+      # The query controller answered, so the token passed every plug before it.
+      query = tokens["access_token"] |> bearer() |> post("/api/query", %{}) |> json_response(400)
+      assert query["error"] =~ "query"
     end
 
     test "denying returns the error to the app", %{user: user} do
@@ -137,6 +140,35 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
     end
   end
 
+  describe "an account change" do
+    test "ends the user's app sign-ins, and nobody else's", %{user: user} do
+      other = viewer_user_fixture()
+      {other_grant, _} = sign_in(other, installation())
+
+      for {action, attrs} <- [
+            {:change_password,
+             %{
+               current_password: "test_password_123!",
+               password: "test_password_456!",
+               password_confirmation: "test_password_456!"
+             }},
+            {:admin_set_password, %{password: "test_password_789!"}},
+            {:deactivate, %{}}
+          ] do
+        {grant, tokens} = sign_in(user, installation())
+        refute rejected?(tokens.access_token)
+
+        user |> Ash.Changeset.for_update(action, attrs, actor: system_actor()) |> Ash.update!()
+
+        assert reload(grant).revoked_at, "expected #{action} to end the grant"
+        assert refresh(tokens.refresh_token) == {:error, :invalid_grant}
+        assert rejected?(tokens.access_token)
+      end
+
+      refute reload(other_grant).revoked_at
+    end
+  end
+
   describe "SSO" do
     test "an IdP session ending elsewhere revokes the grant while MCP is off", %{user: user} do
       Application.put_env(:serviceradar_web_ng, :mcp_logout_token_verifier, fn _ ->
@@ -164,6 +196,36 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
       {grant, tokens} = sign_in(user, installation(), sso(idp_refresh_token: "synthetic"))
       assert refresh(tokens.refresh_token) == {:error, :invalid_grant}
       assert reload(grant).revoked_at
+    end
+
+    test "a retry that overlaps its first attempt never sends a single-use IdP token twice", %{user: user} do
+      {grant, tokens} = sign_in(user, installation(), sso(idp_refresh_token: "idp-0"))
+      parent = self()
+
+      Application.put_env(:serviceradar_web_ng, :mcp_idp_session_checker, fn grant ->
+        send(parent, {:idp_asked, self(), grant.idp_refresh_token})
+        receive do: ({:idp_answers, answer} -> answer)
+      end)
+
+      attempts = for _ <- 1..2, do: Task.async(fn -> refresh(tokens.refresh_token) end)
+
+      assert_receive {:idp_asked, first, "idp-0"}, 5_000
+      # The other attempt waits instead of asking.
+      refute_receive {:idp_asked, _, _}, 600
+      send(first, {:idp_answers, {:ok, "idp-1"}})
+
+      # It may ask once the first has stored the new IdP token, but only with that one.
+      receive do
+        {:idp_asked, second, token} ->
+          assert token == "idp-1"
+          send(second, {:idp_answers, {:ok, "idp-2"}})
+      after
+        1_000 -> :ok
+      end
+
+      assert [{:ok, _}, {:ok, _}] = Task.await_many(attempts, 10_000)
+      refute reload(grant).revoked_at
+      assert usable_refresh_tokens(grant) == 1
     end
   end
 

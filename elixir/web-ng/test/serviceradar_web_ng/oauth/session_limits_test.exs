@@ -36,7 +36,7 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimitsTest do
     assert SessionLimits.refresh_expires_at(mobile, grant, days(1)) == :expired
   end
 
-  test "MCP refuses to refresh SSO that cannot be re-checked", %{mcp: mcp} do
+  test "MCP allows no refresh token for SSO that cannot be re-checked", %{mcp: mcp} do
     assert SessionLimits.refresh_expires_at(mcp, grant(auth_method: :oidc), @start) == :not_refreshable
   end
 

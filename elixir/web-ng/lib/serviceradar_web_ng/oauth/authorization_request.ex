@@ -102,7 +102,8 @@ defmodule ServiceRadarWebNG.OAuth.AuthorizationRequest do
   defp device_name(value) when is_binary(value) do
     name = String.trim(value)
 
-    if name != "" and String.printable?(name) and String.length(name) <= @max_device_name_length do
+    # Code points, not graphemes: one grapheme can hold any number of combining marks.
+    if name != "" and String.printable?(name) and length(String.codepoints(name)) <= @max_device_name_length do
       {:ok, name}
     else
       {:invalid, "device_name must be 1 to #{@max_device_name_length} printable characters"}

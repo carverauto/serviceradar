@@ -33,6 +33,7 @@ defmodule ServiceRadar.Identity.User do
   alias ServiceRadar.Identity.Changes.NormalizeTimezonePreference
   alias ServiceRadar.Identity.Changes.RecordRoleChange
   alias ServiceRadar.Identity.Changes.RequirePrivilegeBoundary
+  alias ServiceRadar.Identity.Changes.RevokeOAuthGrants
   alias ServiceRadar.Identity.Changes.SetHomepage
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Identity.PasswordHash
@@ -317,6 +318,7 @@ defmodule ServiceRadar.Identity.User do
                 no_password_message: "you don't have a password set"}
 
       change {HashPassword, force?: true}
+      change RevokeOAuthGrants
     end
 
     update :admin_set_password do
@@ -330,6 +332,7 @@ defmodule ServiceRadar.Identity.User do
       end
 
       change {HashPassword, force?: true}
+      change RevokeOAuthGrants
     end
 
     update :set_local_login do
@@ -359,6 +362,7 @@ defmodule ServiceRadar.Identity.User do
       require_atomic? false
       change DisallowLastAdminLockout
       change set_attribute(:status, :inactive)
+      change RevokeOAuthGrants
     end
 
     update :reactivate do

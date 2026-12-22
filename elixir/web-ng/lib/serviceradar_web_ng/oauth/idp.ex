@@ -1,29 +1,52 @@
 defmodule ServiceRadarWebNG.OAuth.IdP do
-  @moduledoc false
+  @moduledoc """
+  The identity-provider side of the browser session a user authorizes from.
+
+  The IdP refresh token of a web login may be single use, so it goes to one
+  authorization only: `hand_over/1` moves it from the login to the pending
+  request. A later authorization finds none and needs a new IdP login.
+  """
+
+  import Plug.Conn, only: [delete_session: 2, get_session: 2, put_session: 3]
 
   alias ServiceRadarWebNG.Accounts.Scope
 
+  @login_key "mcp_idp_refresh"
+  @request_key "oauth_request_idp_refresh"
+
+  @doc "Stores the IdP refresh token of a new login, or forgets the last one."
+  @spec put_login_token(Plug.Conn.t(), term()) :: Plug.Conn.t()
+  def put_login_token(conn, token) do
+    conn = conn |> delete_session(@login_key) |> delete_session(@request_key)
+
+    cond do
+      not is_binary(token) or token == "" -> conn
+      # This login was started by an authorization request that is waiting for it.
+      get_session(conn, "mcp_oauth_request") -> put_session(conn, @request_key, token)
+      true -> put_session(conn, @login_key, token)
+    end
+  end
+
+  @doc "Gives the login's IdP refresh token, if it is still there, to the pending request."
+  @spec hand_over(Plug.Conn.t()) :: Plug.Conn.t()
+  def hand_over(conn) do
+    token = get_session(conn, @login_key)
+    conn = conn |> delete_session(@login_key) |> delete_session(@request_key)
+    if token, do: put_session(conn, @request_key, token), else: conn
+  end
+
   @spec from_conn(Plug.Conn.t()) :: map()
   def from_conn(%Plug.Conn{} = conn) do
-    claims =
-      case conn.assigns[:current_scope] do
-        %Scope{identity_claims: claims} when is_map(claims) -> claims
-        _ -> %{}
-      end
-
-    from_claims(claims, Plug.Conn.get_session(conn, "mcp_idp_refresh"))
+    from_claims(claims(conn.assigns[:current_scope]), get_session(conn, @request_key))
   end
 
   @spec from_session(map(), Scope.t() | nil) :: map()
   def from_session(session, scope) when is_map(session) do
-    claims =
-      case scope do
-        %Scope{identity_claims: claims} when is_map(claims) -> claims
-        _ -> %{}
-      end
-
-    from_claims(claims, session["mcp_idp_refresh"])
+    from_claims(claims(scope), session[@request_key])
   end
+
+  defp claims(%Scope{identity_claims: claims}) when is_map(claims), do: claims
+  defp claims(_scope), do: %{}
 
   defp from_claims(claims, refresh) do
     method = claims["service_radar_auth_method"] || claims[:service_radar_auth_method] || "password"

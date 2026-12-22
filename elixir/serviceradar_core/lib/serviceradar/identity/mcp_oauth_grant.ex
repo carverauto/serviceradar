@@ -49,6 +49,8 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
     define :by_idp_sid, action: :by_idp_sid, args: [:idp_iss, :idp_sid]
     define :revoke
     define :bind_idp
+    define :lease_idp_check, args: [:idp_check_until]
+    define :release_idp_check
   end
 
   actions do
@@ -118,6 +120,15 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
 
     update :bind_idp do
       accept [:auth_method, :idp_iss, :idp_sid, :idp_refresh_token]
+      change set_attribute(:idp_check_until, nil)
+    end
+
+    update :lease_idp_check do
+      accept [:idp_check_until]
+    end
+
+    update :release_idp_check do
+      change set_attribute(:idp_check_until, nil)
     end
   end
 
@@ -126,7 +137,16 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
 
     system_bypass()
 
-    policy action([:create, :touch, :by_id, :active_installation, :by_idp_sid, :read]) do
+    policy action([
+             :create,
+             :touch,
+             :by_id,
+             :active_installation,
+             :by_idp_sid,
+             :read,
+             :lease_idp_check,
+             :release_idp_check
+           ]) do
       authorize_if actor_attribute_equals(:role, :system)
     end
 
@@ -173,6 +193,10 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
       sensitive? true
       public? false
     end
+
+    # Set while one refresh asks the IdP about this session. IdP refresh tokens
+    # are often single use, so two refreshes must not send the same one.
+    attribute :idp_check_until, :utc_datetime_usec, public?: false
 
     attribute :revoked_at, :utc_datetime_usec, public?: true
 

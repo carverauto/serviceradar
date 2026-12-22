@@ -1,0 +1,91 @@
+defmodule ServiceRadarWebNGWeb.OAuthAuthorizeControllerTest do
+  use ExUnit.Case, async: false
+
+  import Phoenix.ConnTest
+  import Plug.Conn
+
+  alias ServiceRadar.Identity.User
+  alias ServiceRadar.Security.RateLimiter
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.OAuth.IdP
+  alias ServiceRadarWebNGWeb.Auth.ConfigCache
+  alias ServiceRadarWebNGWeb.MobileOAuthHelpers
+  alias ServiceRadarWebNGWeb.OAuthAuthorizeController
+
+  @moduletag :db_free
+
+  @sso %{"service_radar_auth_method" => "oidc", "iss" => "https://idp.example.com", "sid" => "sid-1"}
+
+  setup do
+    {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+    ensure_started(ServiceRadar.PubSub, {Phoenix.PubSub, name: ServiceRadar.PubSub})
+    ensure_started(ConfigCache, {ConfigCache, ttl_ms: 60_000})
+    ensure_started(RateLimiter, RateLimiter)
+    RateLimiter.clear(:oauth_authorize, "127.0.0.1")
+
+    put_settings(%{is_enabled: true, mode: :active_sso, provider_type: :oidc})
+    on_exit(fn -> if :ets.whereis(ConfigCache) != :undefined, do: :ets.delete(ConfigCache, :auth_settings) end)
+  end
+
+  test "an SSO login gives its IdP token to one authorization, and the next one logs in again" do
+    first = authorize(login("idp-token-1"), @sso)
+    assert redirected_to(first) == "/oauth/consent"
+    assert idp_token(first) == "idp-token-1"
+
+    second = authorize(get_session(first), @sso)
+    assert redirected_to(second) == "/auth/oidc"
+    assert get_session(second, :user_return_to) == "/oauth/consent"
+    assert idp_token(second) == nil
+
+    # The login it starts returns to consent with a token of its own.
+    after_login = second |> get_session() |> conn_with() |> IdP.put_login_token("idp-token-2")
+    assert idp_token(after_login) == "idp-token-2"
+  end
+
+  test "an IdP that issues no refresh token does not loop" do
+    second = authorize(login(nil), @sso)
+    assert redirected_to(second) == "/auth/oidc"
+
+    after_login = second |> get_session() |> conn_with() |> IdP.put_login_token(nil)
+    assert get_session(after_login, :user_return_to) == "/oauth/consent"
+    assert idp_token(after_login) == nil
+  end
+
+  test "a new login forgets the previous login's token" do
+    session = "idp-token-1" |> login() |> conn_with() |> IdP.put_login_token(nil) |> get_session()
+    assert session |> conn_with() |> IdP.hand_over() |> idp_token() == nil
+  end
+
+  test "a local login goes straight to consent" do
+    assert %{} |> authorize(%{}) |> redirected_to() == "/oauth/consent"
+  end
+
+  test "an old SSO session goes to consent when SSO has been turned off" do
+    put_settings(%{is_enabled: false, mode: :password_only, provider_type: nil})
+    assert %{} |> authorize(@sso) |> redirected_to() == "/oauth/consent"
+  end
+
+  defp authorize(session, claims) do
+    user = %User{id: "3f0c2a44-7f0e-4e0b-8a53-0d1f5b6c7a81", email: "user@example.com", role: :viewer, status: :active}
+
+    session
+    |> conn_with()
+    |> assign(:current_scope, %Scope{user: user, identity_claims: claims})
+    |> OAuthAuthorizeController.new(MobileOAuthHelpers.installation().params)
+  end
+
+  defp login(token), do: %{} |> conn_with() |> IdP.put_login_token(token) |> get_session()
+
+  defp conn_with(session), do: init_test_session(build_conn(), session)
+
+  # What the consent page reads.
+  defp idp_token(conn), do: IdP.from_session(get_session(conn), nil).idp_refresh_token
+
+  defp ensure_started(name, child), do: if(is_nil(Process.whereis(name)), do: start_supervised!(child))
+
+  defp put_settings(settings) do
+    expires_at = System.monotonic_time(:millisecond) + to_timeout(minute: 5)
+    :ets.insert(ConfigCache, {:auth_settings, settings, expires_at})
+    :ok
+  end
+end

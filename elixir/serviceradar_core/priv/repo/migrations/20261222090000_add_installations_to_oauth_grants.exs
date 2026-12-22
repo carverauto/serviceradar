@@ -14,6 +14,7 @@ defmodule ServiceRadar.Repo.Migrations.AddInstallationsToOauthGrants do
       add(:installation_id, :uuid)
       add(:device_name, :text)
       add(:last_used_at, :utc_datetime_usec)
+      add(:idp_check_until, :utc_datetime_usec)
     end
 
     drop(
@@ -78,6 +79,7 @@ defmodule ServiceRadar.Repo.Migrations.AddInstallationsToOauthGrants do
       remove(:installation_id)
       remove(:device_name)
       remove(:last_used_at)
+      remove(:idp_check_until)
     end
 
     create(

@@ -28,6 +28,10 @@ defmodule ServiceRadarWebNG.OAuth.Server do
 
   @actor SystemActor.system(:oauth_token)
 
+  # How long a refresh waits for another one that is asking the identity provider.
+  @idp_wait_ms 250
+  @idp_waits 20
+
   @type token_error ::
           :invalid_client | :invalid_grant | :invalid_request | :client_disabled | :temporarily_unavailable
 
@@ -120,7 +124,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, code} <- McpOAuthCode.get_by_code_hash(OAuth.sha256_hex(plaintext), actor: @actor) do
       if usable?(grant) and code_matches?(code, client, params) do
         with {:ok, _} <- McpOAuthCode.consume(code, actor: @actor) do
-          issue(client, grant, Ecto.UUID.generate(), fn _new -> :ok end)
+          issue(client, grant, Ecto.UUID.generate())
         end
       else
         {:refused, :invalid_grant}
@@ -179,21 +183,24 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     end
   end
 
-  defp issue(client, grant, family_id, after_insert) do
+  # `spend` retires the refresh token being exchanged. Only a code exchange has
+  # none, and only it may answer with an access token alone: a refresh token that
+  # still works after use would escape rotation and reuse detection.
+  defp issue(client, grant, family_id, spend \\ nil) do
     now = DateTime.utc_now()
 
     case SessionLimits.refresh_expires_at(client, grant, now) do
       {:ok, expires_at} ->
         with {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
-             :ok <- after_insert.(new),
+             :ok <- if(spend, do: spend.(new), else: :ok),
              {:ok, response} <- access_response(grant) do
           {:issued, grant, Map.put(response, :refresh_token, plaintext)}
         end
 
-      :not_refreshable ->
+      :not_refreshable when is_nil(spend) ->
         with {:ok, response} <- access_response(grant), do: {:issued, grant, response}
 
-      :expired ->
+      _not_refreshable_or_expired ->
         {:refused, :invalid_grant}
     end
   end
@@ -298,8 +305,46 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   defp ensure_idp_session(%McpOAuthRefreshToken{revoked_at: revoked_at}, _grant) when not is_nil(revoked_at), do: :ok
   defp ensure_idp_session(_token, %McpOAuthGrant{auth_method: :password}), do: :ok
 
-  defp ensure_idp_session(_token, grant) do
-    if SessionLimits.verifiable?(grant), do: check_idp_session(grant), else: :ok
+  defp ensure_idp_session(token, grant) do
+    if SessionLimits.verifiable?(grant), do: lease_idp_session(token, grant.id, @idp_waits), else: :ok
+  end
+
+  # Many providers accept a refresh token once, and refuse the whole session when
+  # it comes back. A retry that overlaps its first attempt therefore waits, then
+  # finds the token spent or the new IdP token stored.
+  defp lease_idp_session(token, grant_id, waits) do
+    case Grants.lease_idp_check(grant_id) do
+      {:ok, {:leased, grant}} ->
+        check_leased(token, grant)
+
+      {:ok, :busy} when waits > 0 ->
+        Process.sleep(@idp_wait_ms)
+        lease_idp_session(token, grant_id, waits - 1)
+
+      {:ok, :busy} ->
+        {:error, :temporarily_unavailable}
+
+      {:ok, :ended} ->
+        {:error, :invalid_grant}
+
+      {:error, reason} ->
+        unavailable(reason)
+    end
+  end
+
+  defp check_leased(token, grant) do
+    case McpOAuthRefreshToken.get_by_id(token.id, actor: @actor) do
+      {:ok, %McpOAuthRefreshToken{revoked_at: nil}} -> check_idp_session(grant)
+      {:ok, _spent} -> release_idp_check(grant)
+      {:error, reason} -> unavailable(reason)
+    end
+  end
+
+  defp release_idp_check(grant) do
+    case McpOAuthGrant.release_idp_check(grant, actor: @actor) do
+      {:ok, _} -> :ok
+      {:error, reason} -> unavailable(reason)
+    end
   end
 
   defp check_idp_session(grant) do
@@ -311,7 +356,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
         end
 
       {:ok, _} ->
-        :ok
+        release_idp_check(grant)
 
       _ ->
         Audit.idp_refresh_denied(
