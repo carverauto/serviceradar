@@ -381,8 +381,9 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   end
 
   # The stored IdP token and any check leased on it belong to the session the
-  # grant was bound to. A new session, or a password login, replaces both; the
-  # same session without a new token keeps them.
+  # grant was bound to. A new token, a login naming another session, or a
+  # password login replaces both; a login that names no other session and brings
+  # no token keeps them.
   defp rebind(grant, idp) do
     attrs = binding(grant, idp)
     token = Map.get(idp, :idp_refresh_token)
@@ -399,15 +400,16 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     end
   end
 
-  # A field present in `idp`, even as nil, replaces the grant's value; an
-  # omitted field keeps it. `IdP.from_conn/1` names every field.
+  # An issuer or session ID the new login lacks, nil or omitted, keeps the
+  # grant's earlier value, as MCP did before: ending that binding would sign out
+  # MCP clients that still work.
   defp binding(grant, idp) do
     case Map.get(idp, :auth_method) || grant.auth_method do
       :oidc ->
         %{
           auth_method: :oidc,
-          idp_iss: Map.get(idp, :idp_iss, grant.idp_iss),
-          idp_sid: Map.get(idp, :idp_sid, grant.idp_sid)
+          idp_iss: Map.get(idp, :idp_iss) || grant.idp_iss,
+          idp_sid: Map.get(idp, :idp_sid) || grant.idp_sid
         }
 
       method ->

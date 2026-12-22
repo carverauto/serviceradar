@@ -20,29 +20,32 @@ defmodule ServiceRadarWebNGWeb.OAuthRebindFullBindingDbTest do
     %{user: admin_user_fixture()}
   end
 
-  # A browser login names every field (`IdP.from_conn/1`), so a claim it lacks
-  # is a new value of nil, not a field to keep.
-  test "a new login without a session ID unbinds the old one", %{user: user} do
+  # A login without a session ID cannot say it ended the earlier one, so the
+  # grant stays bound to it, and its logout still ends the grant.
+  test "a new login with a token but no session ID keeps the earlier session ID", %{user: user} do
     grant = authorize(user, login("sid-a", "synthetic-full-a"))
 
     authorize(user, login(nil, "synthetic-full-b"))
 
     moved = reload(grant)
-    assert moved.idp_sid == nil
+    assert moved.idp_sid == "sid-a"
     assert moved.idp_refresh_token == "synthetic-full-b"
 
     assert Server.revoke_by_idp_sid(@iss, "sid-a") == :ok
-    refute reload(grant).revoked_at
+    assert reload(grant).revoked_at
   end
 
-  test "a new login without a session ID or token drops the old token and lease", %{user: user} do
+  test "a new login without a session ID or token keeps the session, token and lease", %{user: user} do
     grant = authorize(user, login("sid-a", "synthetic-full-c"))
     assert {:ok, {:leased, _}} = Grants.lease_idp_check(grant.id)
+    held = reload(grant).idp_check_until
 
     authorize(user, login(nil, nil))
 
     moved = reload(grant)
-    assert {moved.idp_sid, moved.idp_refresh_token, moved.idp_check_until} == {nil, nil, nil}
+    assert {moved.idp_sid, moved.idp_refresh_token} == {"sid-a", "synthetic-full-c"}
+    assert moved.idp_check_until == held
+    refute is_nil(held)
   end
 
   defp login(sid, token), do: %{auth_method: :oidc, idp_iss: @iss, idp_sid: sid, idp_refresh_token: token}
