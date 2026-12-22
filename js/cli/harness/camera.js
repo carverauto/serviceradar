@@ -68,13 +68,14 @@ export function createHarnessCameraApi({
   // The server refuses a relay open after the request is made, so a refused
   // handle reports `requesting` and then `failed` with the reason. A missing
   // camera is unreachable; its failure carries no refusal code.
+  const liveRoom = () => (budget === null ? DEFAULT_MAX_CAMERA_SESSIONS : budget - heldElsewhere) - handles.size
   const refusalFor = (cameraSourceId) => {
     const camera = byId.get(cameraSourceId)
     if (camera?.lifecycle_state === "retired") {
       return {reason: CAMERA_API_ERRORS.CAMERA_RETIRED, message: `camera ${cameraSourceId} is retired`}
     }
     if (camera?.lifecycle_state === "missing") return {message: `camera ${cameraSourceId} is missing`}
-    if (budget !== null && handles.size + heldElsewhere >= budget) {
+    if (budget !== null && liveRoom() <= 0) {
       return {reason: CAMERA_API_ERRORS.LIVE_BUDGET_EXHAUSTED, message: `live budget of ${budget} sessions is in use`}
     }
     return null
@@ -89,7 +90,7 @@ export function createHarnessCameraApi({
     }
 
     const refusal = refusalFor(cameraSourceId)
-    if (!refusal && budget === null && handles.size >= DEFAULT_MAX_CAMERA_SESSIONS) {
+    if (!refusal && budget === null && liveRoom() <= 0) {
       throw cameraSetError(CAMERA_API_ERRORS.SESSION_LIMIT, `a dashboard may hold at most ${DEFAULT_MAX_CAMERA_SESSIONS} camera sessions`)
     }
 
@@ -186,7 +187,7 @@ export function createHarnessCameraApi({
     findCamera: (id) => byId.get(id) || null,
     resolveSet,
     openLive: (camera) => open(camera),
-    liveRoom: () => (budget === null ? DEFAULT_MAX_CAMERA_SESSIONS : budget - heldElsewhere) - handles.size,
+    liveRoom,
     now,
   })
 

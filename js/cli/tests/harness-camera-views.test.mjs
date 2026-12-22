@@ -60,6 +60,9 @@ test("playback plays a valid range, rejects others, and close releases the eleme
     {start: 2025, end: range.end},
     {start: "2026-01-05T10:00:00", end: range.end},
     {start: range.start, end: "2026-01-05T10:15:00"},
+    {start: "2026-02-30T10:00:00Z", end: "2026-03-03T10:00:00Z"},
+    {start: "2026-02-28T10:00:00Z", end: "2026-02-29T10:00:00Z"},
+    {start: "2026-04-31T10:00:00Z", end: "2026-05-01T10:00:00Z"},
   ]) {
     assert.throws(
       () => camera.playback(fakeElement(), "harness-cam-001", bad),
@@ -67,6 +70,10 @@ test("playback plays a valid range, rejects others, and close releases the eleme
       JSON.stringify(bad)
     )
   }
+
+  const leapDay = watch(camera.playback(fakeElement(), "harness-cam-001", {start: "2028-02-29T10:00:00Z", end: "2028-03-01T10:00:00Z"}))
+  await settle()
+  assert.equal(leapDay.at(-1).state, "playing")
 
   handle.close()
   assert.equal(events.at(-1).state, "closed")

@@ -37,7 +37,10 @@ function retiredRefusal(id) {
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/
 
 function timestamp(value) {
-  return typeof value === "string" && ISO_TIMESTAMP.test(value) ? Date.parse(value) : NaN
+  if (typeof value !== "string" || !ISO_TIMESTAMP.test(value)) return NaN
+  const [year, month, day] = value.slice(0, 10).split("-").map(Number)
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? Date.parse(value) : NaN
 }
 
 function playbackRange(range) {
