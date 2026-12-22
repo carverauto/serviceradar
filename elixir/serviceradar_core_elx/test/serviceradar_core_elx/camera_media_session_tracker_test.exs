@@ -5,6 +5,7 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
   alias ServiceRadarCoreElx.CameraMediaSessionTracker
   alias ServiceRadarCoreElx.CameraRelay.PipelineManager
   alias ServiceRadarCoreElx.CameraRelay.ViewerRegistry
+  alias ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManager
   alias ServiceRadarCoreElx.TestSupport.CameraMediaSessions
 
   defmodule RelaySessionLifecycleStub do
@@ -62,6 +63,20 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
     # The shape of a viewer-count call that timed out behind a busy mailbox.
     def viewer_count(_relay_session_id),
       do: exit({:timeout, {GenServer, :call, [:viewer_registry, :viewer_count, 5_000]}})
+  end
+
+  # Stands in for the relay pipeline's WebRTC sink: answers a viewer with an offer.
+  defmodule OfferingPipelineManagerStub do
+    @moduledoc false
+    alias Membrane.WebRTC.Signaling
+
+    def add_webrtc_viewer(_relay_session_id, _viewer_session_id, signaling, _opts) do
+      :ok = Signaling.register_peer(signaling, message_format: :json_data, pid: self())
+      offer = %{"type" => "sdp_offer", "data" => %{"type" => "offer", "sdp" => "v=0\r\nstub-offer"}}
+      :ok = Signaling.signal(signaling, offer)
+    end
+
+    def remove_webrtc_viewer(_relay_session_id, _viewer_session_id), do: :ok
   end
 
   defmodule AcceptingPipelineManagerStub do
@@ -477,6 +492,34 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
     assert %{relay_session_id: ^gated, last_sequence: 1} = CameraMediaSessionTracker.fetch_session(gated)
 
     release_writers(writer)
+  end
+
+  test "a viewer of another relay gets its offer while a relay's database write is stalled" do
+    gated = unique_relay_session_id()
+    CameraMediaSessions.put(camera_relay_session_lifecycle_opts: [test_pid: self(), gate: gated])
+    {^gated, gated_ingest} = open_relay(gated)
+    {other, _other_ingest} = open_relay()
+
+    assert {:ok, _session} = CameraMediaSessionTracker.heartbeat(gated, gated_ingest)
+    assert_receive {:write_blocked, writer}
+
+    server = :"camera_media_tracker_signaling_#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server,
+       session_tracker: CameraMediaSessionTracker,
+       pipeline_manager: OfferingPipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    viewer = Task.async(fn -> WebRTCSignalingManager.create_session(other, server: server) end)
+
+    assert {:ok, {:ok, %{offer_sdp: "v=0\r\nstub-offer", viewer_session_id: viewer_session_id}}} =
+             Task.yield(viewer, 1_000) || Task.shutdown(viewer)
+
+    release_writers(writer)
+    assert {:ok, _closed} = WebRTCSignalingManager.close_session(other, viewer_session_id, server: server)
   end
 
   test "renewals asked for while one is running collapse into a single further renewal" do

@@ -831,7 +831,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         socket
         |> assign(:layout_count, count)
         |> assign(:stream_quality, quality)
-        |> assign(:camera_tiles, opening_camera_tiles(existing, count))
+        |> assign(:camera_tiles, LayoutOpening.keep(existing, count))
         |> assign(:relay_notice, nil)
 
       if socket.assigns.camera_layout_open_in_flight? do
@@ -884,16 +884,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   defp camera_workspace_path(camera_source_id, true), do: ~p"/cameras/#{camera_source_id}/recordings?mode=timeline"
   defp camera_workspace_path(camera_source_id, false), do: ~p"/cameras/#{camera_source_id}"
 
-  # Viewports that already show a session keep it while the new layout opens.
-  defp opening_camera_tiles(tiles, count) do
-    open = tiles |> Enum.filter(& &1.session) |> Enum.take(count)
-
-    open ++
-      for idx <- (length(open) + 1)..count//1 do
-        %{label: "Camera #{idx}", detail: "Opening relay session", session: nil, error: "Opening camera relay"}
-      end
-  end
-
   defp removed_source(hit) do
     %{
       retired_at: Map.get(hit, :camera_retired_at),
@@ -908,8 +898,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       {:ok, tiles} ->
         socket
         |> assign(:camera_tiles, tiles)
-        |> schedule_refreshes([tile])
-        |> subscribe_camera_tiles([tile])
+        |> schedule_refreshes(tiles)
+        |> subscribe_camera_tiles(tiles)
 
       :ignore ->
         socket

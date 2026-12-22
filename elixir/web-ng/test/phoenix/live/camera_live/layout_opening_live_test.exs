@@ -61,8 +61,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     view |> element("#camera-multiview-quality-high") |> render_click()
     old_b = answer_open("camera-b")
 
-    new_a = answer_open("camera-a")
-    new_b = answer_open("camera-b")
+    # The replacement opens only once the superseded layout has finished.
+    new_a_opener = await_open("camera-a")
+    new_b_opener = await_open("camera-b")
+    refute has_element?(view, player(old_a))
+    refute has_element?(view, player(old_b))
+    assert slots(view) == [nil, nil, nil, nil]
+
+    new_a = answer(new_a_opener)
+    new_b = answer(new_b_opener)
     render_async(view)
 
     assert has_element?(view, player(new_a))
@@ -89,6 +96,51 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     assert has_element?(view, player(waiting_session))
     assert has_element?(view, player(shown_session))
     assert slots(view) == [nil, waiting_session, shown_session, nil]
+  end
+
+  test "a layout change keeps each camera on the page once, in the slot it had", %{conn: conn} do
+    put_cameras(["camera-a", "camera-b"])
+    {:ok, view, _html} = live(conn, ~p"/cameras")
+
+    shown = answer_open("camera-b")
+    assert eventually(fn -> slots(view) == [nil, shown, nil, nil] end)
+
+    view |> element("#camera-multiview-layout-8") |> render_click()
+    assert slots(view) == [nil, shown, nil, nil, nil, nil, nil, nil]
+    answer_open("camera-a")
+
+    answer_open("camera-b", session: shown)
+    refute eventually(fn -> not shown_once?(view, "camera-b", shown) end, 8)
+
+    new_a = answer_open("camera-a")
+    render_async(view)
+
+    assert slots(view) == [new_a, shown, nil, nil, nil, nil, nil, nil]
+    assert shown_once?(view, "camera-b", shown)
+  end
+
+  test "a shown session refreshed to a new one survives the finished layout", %{conn: conn} do
+    put_cameras(["camera-a", "camera-b"])
+    {:ok, view, _html} = live(conn, ~p"/cameras")
+
+    first = answer_open("camera-a")
+    assert eventually(fn -> has_element?(view, player(first)) end)
+
+    replacement = Ecto.UUID.generate()
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn id, _opts ->
+      id = if id == first, do: replacement, else: id
+      {:ok, %RelaySession{id: id, status: :active, media_ingest_id: "ingest-invented"}}
+    end)
+
+    send(view.pid, {:camera_relay_state, %{relay_session_id: first}})
+    assert eventually(fn -> has_element?(view, player(replacement)) end)
+
+    second = answer_open("camera-b")
+    render_async(view)
+
+    assert slots(view) == [replacement, second, nil, nil]
+    refute has_element?(view, player(first))
   end
 
   test "a relay session kept across layout changes has a single fallback refresh", %{conn: conn} do
@@ -132,11 +184,26 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
   end
 
   # Answers the oldest waiting open of `source_id`; other cameras keep waiting.
-  defp answer_open(source_id, opts \\ []) do
-    session = Keyword.get_lazy(opts, :session, &Ecto.UUID.generate/0)
+  defp answer_open(source_id, opts \\ []), do: source_id |> await_open() |> answer(opts)
+
+  defp await_open(source_id) do
     assert_receive {:open_requested, ^source_id, opener}, 5_000
+    opener
+  end
+
+  defp answer(opener, opts \\ []) do
+    session = Keyword.get_lazy(opts, :session, &Ecto.UUID.generate/0)
     send(opener, {:answer, {:ok, %RelaySession{id: session, status: :opening}}})
     session
+  end
+
+  defp shown_once?(view, source_id, session_id) do
+    html = view |> render() |> LazyHTML.from_fragment()
+
+    Enum.count(slots(view), &(&1 == session_id)) == 1 and
+      Enum.all?([player(session_id), "#camera-multiview-tile-link-#{source_id}"], fn selector ->
+        html |> LazyHTML.query(selector) |> Enum.count() == 1
+      end)
   end
 
   defp player(session_id), do: "#camera-multiview-relay-#{session_id}"
