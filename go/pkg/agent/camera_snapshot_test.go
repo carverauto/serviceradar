@@ -135,11 +135,12 @@ func TestCameraSnapshotRunCarriesTheAssignmentParamsAndRequest(t *testing.T) {
 	t.Parallel()
 
 	assignment := &pluginAssignment{AssignmentID: "assignment-example", ParamsJSON: []byte(`{"api_key":"invented-key"}`)}
+	result := snapshotDocument(t, map[string]string{"failure_class": "source_not_found"})
 	var config map[string]any
 	_, class := newCameraSnapshotGate().capture(t.Context(), assignment, "camera-vendor-1",
 		func(_ context.Context, _ *pluginAssignment, configJSON []byte) ([]byte, error) {
 			require.NoError(t, json.Unmarshal(configJSON, &config))
-			return snapshotDocument(t, map[string]string{"failure_class": "source_not_found"}), nil
+			return result, nil
 		})
 
 	require.Equal(t, "source_not_found", class)
@@ -203,13 +204,14 @@ func TestCameraSnapshotConcurrencyAndDeadline(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{}, maxConcurrentCameraSnapshots)
 	done := make(chan string, maxConcurrentCameraSnapshots)
+	result := snapshotDocument(t, map[string]string{"failure_class": "connect_failed"})
 	for range maxConcurrentCameraSnapshots {
 		go func() {
 			_, class := gate.capture(t.Context(), assignment, "camera-vendor-1",
 				func(context.Context, *pluginAssignment, []byte) ([]byte, error) {
 					started <- struct{}{}
 					<-release
-					return snapshotDocument(t, map[string]string{"failure_class": "connect_failed"}), nil
+					return result, nil
 				})
 			done <- class
 		}()
