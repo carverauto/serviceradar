@@ -623,7 +623,7 @@ Start with 500-2,000 cameras per discovery-only agent or 100-250 per recording
 agent and adjust for site capacity. The edge agent handles continuous
 RTSP/H.264/H.265 recording through `camera_relay_rtsp`.
 
-Before deploying `axis-camera` 0.2.0, check the
+Before deploying `axis-camera` 0.2.x, check the
 [host requirements and fallback behavior](https://github.com/carverauto/serviceradar/blob/staging/go/cmd/wasm-plugins/axis/README.md#config).
 Grant `get_target_page`, `http_request_batch` and `emit_inventory_batch` for
 paginated discovery, concurrent polling and streamed inventory.
@@ -632,7 +632,10 @@ Choose `event_mode` for the assignment:
 
 - `pull_websocket` is the default mode. Set `collect_events: true` to enable
   collection when cameras cannot connect to a broker. With the default
-  `collect_events: false`, the plugin skips WebSocket connections.
+  `collect_events: false`, the plugin skips WebSocket connections. When enabled,
+  authentication, connection setup, configuration and reads share each camera's
+  event window. The plugin reserves part of the polling budget for PTZ discovery,
+  so it may skip event collection if earlier requests use up that window.
 - `mqtt_push` skips WebSocket polling. Cameras publish directly to a hub or
   site leaf broker. Configure the [native NATS MQTT listener](./helm-configuration.md#native-nats-mqtt)
   and use a publish-only credential scoped to the site's
