@@ -134,10 +134,12 @@ contain no third-party analytics. Crash reports use the stores' own reporting.
 
 - Android Bazel rules are immature: see the stated fallback in D6.
 - A nested module means a second lock file to update.
-- A new personal Google Play account must run a 12-tester, 14-day closed test
-  before production. An organization account is recommended.
+- Google Play requires a 12-tester, 14-day closed test only for personal accounts
+  created after 13 November 2023. The owner's store accounts are older, so it
+  does not apply.
 
-## Open Questions
+## Owner decisions (2026-12-21)
 
-- Application ID `com.serviceradar.mobile` on both stores. It cannot change
-  after the first upload, so the owner must confirm it before task 5.1.
+- The application ID is `com.serviceradar.mobile` on both stores. It cannot
+  change after the first upload.
+- The existing Apple and Google Play accounts are used.

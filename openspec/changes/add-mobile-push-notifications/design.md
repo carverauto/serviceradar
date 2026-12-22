@@ -83,8 +83,13 @@ operate for self-hosted users.
 - Delivery by Apple and Google is best effort. The UI must not present push as
   guaranteed paging.
 
+## Owner decisions (2026-12-21)
+
+- ServiceRadar operates the relay.
+- Push is off on self-hosted installations until an administrator enables it.
+
 ## Open Questions
 
-- The relay's hostname and the team that operates it.
-- Whether push is on by default for self-hosted installations. This proposal
-  assumes off until an administrator enables it.
+- Relay hostname. `push.serviceradar.cloud` is the working name. Installations
+  read it from a setting, but operators will put it in firewall rules, so it
+  should be final before the first release.

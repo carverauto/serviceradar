@@ -36,5 +36,5 @@ test and release path the later changes rely on:
   `.no-mistakes.yaml` gates for Swift and Kotlin formatting.
 - Depends on: `add-mobile-oauth-and-api` section 1 for real sign-in. The app
   shell and the build work can start before it.
-- Needs from the owner: Apple Developer and Google Play organization accounts,
-  app records, and signing credentials as protected CI secrets.
+- Needs from the owner: app records in the existing Apple Developer and Google
+  Play accounts, and signing credentials as protected CI secrets.

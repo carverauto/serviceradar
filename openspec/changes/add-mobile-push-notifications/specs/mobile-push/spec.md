@@ -66,6 +66,11 @@ The app SHALL open the alert on the installation that sent it and SHALL offer ac
 
 ### Requirement: Push is optional
 An administrator SHALL be able to enable or disable mobile push and set the relay address, stored in the database, and the system MUST NOT contact the relay while push is disabled.
+Push SHALL be disabled by default on self-hosted installations.
+
+#### Scenario: New self-hosted installation
+- **WHEN** a self-hosted installation is set up and no administrator has enabled push
+- **THEN** push is off and the relay is not contacted
 
 #### Scenario: Air-gapped installation
 - **GIVEN** push is disabled

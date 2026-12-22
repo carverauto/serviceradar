@@ -25,7 +25,7 @@
 - [ ] 4.4 Dependency pinning, licence notices and Dependabot coverage.
 
 ## 5. Release
-- [ ] 5.1 Owner confirms the application ID; app records created in both stores.
+- [ ] 5.1 App records for `com.serviceradar.mobile` created in both stores.
 - [ ] 5.2 Signing credentials in a protected environment.
 - [ ] 5.3 `mobile-v*` workflow; first build on TestFlight and the Play internal track.
 - [ ] 5.4 Install both store builds on physical devices and sign in to a self-hosted and a cloud installation.
