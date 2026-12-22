@@ -48,6 +48,22 @@ public struct InstallationAddress: Hashable, Sendable {
         return URL(string: origin + path)
     }
 
+    func url(path: String, query: [String: String]) -> URL? {
+        guard let page = url(path: path) else { return nil }
+        guard !query.isEmpty else { return page }
+        return URL(string: page.absoluteString + "?" + FormEncoding.encode(pairs: query.sorted { $0.key < $1.key }))
+    }
+
+    /// The address of a page to open in the browser, or nil when the text is not a path with
+    /// at most a query. The text comes from the server and cannot name another host.
+    public func pageURL(_ reference: String) -> URL? {
+        let parts = reference.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let path = parts.first, let page = url(path: String(path)) else { return nil }
+        guard parts.count == 2 else { return page }
+        guard parts[1].utf8.allSatisfy({ Self.pathBytes.contains($0) || "%?".utf8.contains($0) }) else { return nil }
+        return URL(string: page.absoluteString + "?" + parts[1])
+    }
+
     private static let pathBytes = Set(
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/".utf8)
 }

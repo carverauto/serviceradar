@@ -1,0 +1,4 @@
+{"panel_id": "b1000000-0000-4000-8000-000000000001", "type": "stat", "generated_at": "2027-01-02T03:04:05.250000Z",
+ "data": {"kind": "value", "value": 12.5, "text": "12.5 ms", "unit": "ms", "label": "Latency", "severity": "warning",
+  "trend": [["2027-01-02T03:00:00Z", 10], ["2027-01-02T03:01:00.500000Z", null], ["not a time", 1], ["2027-01-02T03:02:00Z"]]},
+ "error": null}

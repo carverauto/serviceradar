@@ -10,6 +10,9 @@ public enum APIError: Error, Equatable {
     case sessionEnded
     case forbidden
     case notFound
+    /// The server cannot do what was asked, such as run a query with a mistake. The reason is
+    /// a text for the user or a code such as `starrocks_required`.
+    case rejected(reason: String?)
     /// The device refused to read or write the stored tokens, for example while locked.
     case storageUnavailable
     /// The calling task was cancelled. Not a failure, so there is nothing to show.

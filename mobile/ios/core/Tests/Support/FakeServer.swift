@@ -137,7 +137,8 @@ actor FakeServer: HTTPTransport {
 
     func send(_ request: HTTPRequest, from sender: Int) async throws(TransportError) -> HTTPResponse {
         guard sender == app else { throw .offline }
-        let form = (try? formFields(String(decoding: request.body ?? Data(), as: UTF8.self))) ?? [:]
+        let isOAuth = request.url.path.hasPrefix("/oauth/")
+        let form = isOAuth ? (try? formFields(String(decoding: request.body ?? Data(), as: UTF8.self))) ?? [:] : [:]
         let kind = kind(of: request, form)
         let refreshed = kind == .refresh ? refreshTokens[form["refresh_token", default: ""]]?.grant : nil
         if kind == .refresh { startRefresh(refreshed) }

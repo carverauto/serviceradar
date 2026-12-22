@@ -27,8 +27,8 @@ public struct Bootstrap: Equatable, Sendable {
 
         guard let body = try? decoder.decode(Body.self, from: document) else { throw .unexpected(status: nil) }
         user = body.user
-        permissions = Set(body.permissions.compactMap(\.value))
-        features = body.features.compactMap(\.value)
+        permissions = Set(body.permissions)
+        features = body.features
         homeDashboard = body.homeDashboard
     }
 
@@ -38,17 +38,8 @@ public struct Bootstrap: Equatable, Sendable {
 
     private struct Body: Decodable {
         let user: JSONValue
-        let permissions: [Entry<String>]
-        let features: [Entry<Feature>]
+        @LenientList var permissions: [String]
+        @LenientList var features: [Feature]
         let homeDashboard: JSONValue?
-    }
-
-    /// A list entry, nil when it is malformed. One bad entry must not cost the user the app.
-    private struct Entry<Value: Decodable>: Decodable {
-        let value: Value?
-
-        init(from decoder: any Decoder) {
-            value = try? Value(from: decoder)
-        }
     }
 }

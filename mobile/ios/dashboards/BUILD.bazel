@@ -1,0 +1,55 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+COPTS = [
+    "-swift-version",
+    "6",
+    "-warnings-as-errors",
+]
+
+filegroup(
+    name = "sources",
+    srcs = glob(["Sources/**/*.swift"]),
+    visibility = ["//ios/dashboards/fuzz:__pkg__"],
+)
+
+# Platform-free, as the core is.
+swift_library(
+    name = "ServiceRadarDashboards",
+    srcs = [":sources"],
+    copts = COPTS,
+    module_name = "ServiceRadarDashboards",
+    visibility = ["//visibility:public"],
+    deps = ["//ios/core:ServiceRadarCore"],
+)
+
+# The start of a file's name says which document it is. The tests decode all of them.
+EXAMPLES = glob(["Tests/Examples/*.json"])
+
+filegroup(
+    name = "examples",
+    testonly = True,
+    srcs = EXAMPLES,
+)
+
+exports_files(
+    EXAMPLES,
+    visibility = ["//ios/dashboards/fuzz:__pkg__"],
+)
+
+swift_test(
+    name = "dashboards_test",
+    size = "small",
+    srcs = glob(["Tests/**/*.swift"]) + [
+        "//ios/core:test_support",
+        "//ios/testing:SwiftTestingMain.swift",
+    ],
+    copts = COPTS,
+    data = [":examples"],
+    discover_tests = False,
+    env = {"EXAMPLES": "$(rootpaths :examples)"},
+    deps = [
+        ":ServiceRadarDashboards",
+        "//ios/core:ServiceRadarCore",
+        "@swift_property_based//:PropertyBased",
+    ],
+)

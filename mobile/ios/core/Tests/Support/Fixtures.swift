@@ -26,6 +26,14 @@ func oauthEndpoints() throws -> OAuthEndpoints {
     return endpoints
 }
 
+/// A client whose session is signed in and needs no refresh.
+func signedInClient(_ transport: some HTTPTransport, store: MemoryStore = MemoryStore()) throws -> APIClient {
+    let clock = TestClock()
+    try store.save(TokenPair(accessToken: "access-1", refreshToken: "refresh-1", expiresAt: clock.now + 3600))
+    let session = Session(endpoints: try oauthEndpoints(), transport: transport, store: store, now: { clock.now })
+    return APIClient(address: host01, transport: transport, session: session)
+}
+
 func formFields(_ text: String) throws -> [String: String] {
     let parts = try #require(URLComponents(string: "?" + text)?.queryItems)
     return Dictionary(parts.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first + " (repeated)" })

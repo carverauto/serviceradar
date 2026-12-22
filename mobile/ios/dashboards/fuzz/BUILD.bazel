@@ -1,0 +1,58 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+FUZZ_COPTS = [
+    "-sanitize=fuzzer",
+    "-swift-version",
+    "6",
+]
+
+# With coverage instrumentation, as the core's fuzz library.
+swift_library(
+    name = "ServiceRadarDashboards",
+    testonly = True,
+    srcs = ["//ios/dashboards:sources"],
+    copts = FUZZ_COPTS,
+    module_name = "ServiceRadarDashboards",
+    deps = ["//ios/core/fuzz:ServiceRadarCore"],
+)
+
+# Valid documents, so mutations start past the JSON parser.
+SEEDS = [
+    "//ios/dashboards:Tests/Examples/%s.json" % name
+    for name in [
+        "dashboard",
+        "dashboards_folder",
+        "dashboards_root",
+        "dashboards_search",
+        "panel_availability",
+        "panel_categories",
+        "panel_error",
+        "panel_gauge",
+        "panel_pivot",
+        "panel_series",
+        "panel_status_list",
+        "panel_table",
+        "panel_value",
+        "srql",
+    ]
+]
+
+swift_test(
+    name = "documents_fuzz_test",
+    size = "small",
+    srcs = ["DocumentsFuzz.swift"],
+    args = [
+        "-runs=100000",
+        "-max_len=2048",
+        "-seed=1",
+        "-seed_inputs=" + ",".join(["$(rootpath %s)" % seed for seed in SEEDS]),
+    ],
+    copts = FUZZ_COPTS + ["-parse-as-library"],
+    data = SEEDS,
+    discover_tests = False,
+    linkopts = ["-fsanitize=fuzzer"],
+    deps = [
+        ":ServiceRadarDashboards",
+        "//ios/core/fuzz:ServiceRadarCore",
+    ],
+)

@@ -1,0 +1,5 @@
+{"panel_id": "b1000000-0000-4000-8000-000000000001", "type": "status_list", "generated_at": "2027-01-02T03:04:05Z",
+ "data": {"kind": "status_list", "truncated": false,
+  "items": [{"label": "host01", "status": "unknown", "status_text": "No data", "detail": "192.0.2.10"},
+            {"label": "host02", "status": null, "status_text": "Up", "detail": null}]},
+ "error": null}

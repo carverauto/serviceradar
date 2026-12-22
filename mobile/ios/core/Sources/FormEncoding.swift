@@ -7,7 +7,9 @@ enum FormEncoding {
 
     /// Everything outside the unreserved set is escaped. `URLComponents` leaves "+"
     /// alone, which servers read as a space.
-    static func encode(_ fields: KeyValuePairs<String, String>) -> String {
+    static func encode(_ fields: KeyValuePairs<String, String>) -> String { encode(pairs: fields) }
+
+    static func encode(pairs fields: some Sequence<(key: String, value: String)>) -> String {
         fields.map { "\(escape($0.key))=\(escape($0.value))" }.joined(separator: "&")
     }
 

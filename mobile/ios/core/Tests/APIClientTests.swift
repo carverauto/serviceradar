@@ -3,13 +3,8 @@ import ServiceRadarCore
 import Testing
 
 @Suite struct APIClientTests {
-    /// A client whose session is signed in and needs no refresh.
     private func client(_ transport: StubTransport, store: MemoryStore = MemoryStore()) throws -> APIClient {
-        let clock = TestClock()
-        try store.save(
-            TokenPair(accessToken: "access-1", refreshToken: "refresh-1", expiresAt: clock.now + 3600))
-        let session = Session(endpoints: try oauthEndpoints(), transport: transport, store: store, now: { clock.now })
-        return APIClient(address: host01, transport: transport, session: session)
+        try signedInClient(transport, store: store)
     }
 
     @Test func readsBootstrapAndKeepsWhatItDoesNotKnow() async throws {
@@ -59,6 +54,11 @@ import Testing
         (StubTransport(failing: .offline), APIError.offline),
         (StubTransport(failing: .untrustedCertificate), .untrustedCertificate),
         (StubTransport(failing: .failed), .unexpected(status: nil)),
+        (
+            StubTransport(400, body: Data(#"{"error":"starrocks_required"}"#.utf8)),
+            .rejected(reason: "starrocks_required")
+        ),
+        (StubTransport(400, body: Data("<html>".utf8)), .rejected(reason: nil)),
         (StubTransport(403), .forbidden),
         (StubTransport(404), .notFound),
         (StubTransport(429, headers: ["retry-after": "12"]), .serverUnavailable(retryAfter: 12)),
@@ -78,6 +78,27 @@ import Testing
         let client = try client(transport)
         await #expect(throws: error) { try await client.bootstrap() }
         #expect(await transport.requests.count == 1)
+    }
+
+    @Test func aQueryKeepsItsText() async throws {
+        let transport = StubTransport(200)
+        _ = try await client(transport).get("/api/devices", query: ["q": "Gate 12 & \u{E9}+1#", "page": "2"])
+        let url = "https://host01.example.com/api/devices?page=2&q=Gate%2012%20%26%20%C3%A9%2B1%23"
+        #expect(await transport.requests.map(\.url.absoluteString) == [url])
+    }
+
+    @Test func aPostIsSentAgainWithANewToken() async throws {
+        let app = try await SignedInFixture()
+        let transport = RecordingTransport(server: app.server)
+        let client = APIClient(address: host01, transport: transport, session: app.session)
+        await app.server.rejectAccessTokens()
+        _ = try await client.post("/api/query", json: ["query": "in:devices"])
+
+        let posts = await transport.requests.filter { $0.url.path == "/api/query" }
+        #expect(posts.map(\.method) == [.post, .post])
+        #expect(posts.map(\.body) == Array(repeating: Data(#"{"query":"in:devices"}"#.utf8), count: 2))
+        #expect(posts.map(\.headers["Content-Type"]) == ["application/json", "application/json"])
+        #expect(posts.map(\.headers["Authorization"]) == ["Bearer access-1", "Bearer access-2"])
     }
 
     @Test func retriesOnceWhenANewTokenIsRefusedToo() async throws {
@@ -102,6 +123,19 @@ import Testing
                 #expect(!text.contains("access-1") && !text.contains("refresh-1") && !text.contains("private-body"))
             }
         }
+    }
+}
+
+/// Notes what is sent to a server.
+private actor RecordingTransport: HTTPTransport {
+    private(set) var requests: [HTTPRequest] = []
+    private let server: FakeServer
+
+    init(server: FakeServer) { self.server = server }
+
+    func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
+        requests.append(request)
+        return try await server.send(request)
     }
 }
 
