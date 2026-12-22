@@ -2484,6 +2484,28 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       obj_text = doc |> LazyHTML.query("#what-if-object-retention") |> LazyHTML.text() |> normalize_ws()
       assert obj_text =~ "capacity binds"
+
+      raised =
+        assign(
+          previewed,
+          :recording_deps,
+          Map.merge(previewed.assigns.recording_deps, %{
+            fetch_nvr_member_statuses: fn _runtime -> %{storage_id => %{max_sessions: 32}} end,
+            save_storage_settings: fn _scope, _sid, _params -> {:ok, %{storage_id: storage_id, revision: 2}} end
+          })
+        )
+
+      {:noreply, saved} =
+        RecordingLive.handle_event(
+          "save_storage_settings",
+          %{"storage_settings" => %{"storage_id" => storage_id}},
+          raised
+        )
+
+      assert saved.assigns.policy_form["camera_source_id"] == cand_cam_id
+      saved_doc = saved |> render_mounted() |> LazyHTML.from_fragment()
+      assert saved_doc |> LazyHTML.query("#what-if-member-sessions") |> LazyHTML.text() =~ "17 / 32 sessions"
+      assert saved_doc |> LazyHTML.query("#policy-warning-sessions_exceed_limit") |> Enum.count() == 0
     end
 
     test "save_policy creates and updates CameraRecordingPolicy revisions and surfaces field validation errors" do

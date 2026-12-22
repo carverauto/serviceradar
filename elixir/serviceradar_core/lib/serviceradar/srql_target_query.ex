@@ -23,7 +23,7 @@ defmodule ServiceRadar.SRQLTargetQuery do
       do nothing without one.)
 
   `sort:` is allowed: it does not change which records match, and a paged
-  reader appends its own unique tie-break after it. `time:` is a filter and is
+  reader adds its own unique key to the order. `time:` is a filter and is
   allowed.
 
   A query stored before this rule keeps working: readers still read it whole,
@@ -54,8 +54,11 @@ defmodule ServiceRadar.SRQLTargetQuery do
   def validate(query, opts \\ []) when is_binary(query) do
     normalized = SRQLQuery.ensure_target(query, Keyword.get(opts, :default_target, :devices))
 
-    with :ok <- check_entity(normalized, Keyword.get(opts, :entity)),
+    entity = Keyword.get(opts, :entity)
+
+    with :ok <- check_entity(normalized, entity),
          {:ok, ast} <- parse(normalized),
+         :ok <- check_parsed_entity(ast, entity),
          :ok <- refuse_result_controls(ast) do
       {:ok, normalized}
     end
@@ -67,14 +70,27 @@ defmodule ServiceRadar.SRQLTargetQuery do
     expected = to_string(entity)
 
     case SRQLAst.entity(query) do
-      ^expected ->
-        :ok
-
-      actual ->
-        {:error,
-         "must target #{expected} (in:#{expected}), not #{actual}. " <>
-           "Add filters after in:#{expected} to narrow the set."}
+      ^expected -> :ok
+      actual -> {:error, entity_error(expected, actual)}
     end
+  end
+
+  # The parser takes the last `in:` token, so a query that names its entity
+  # first can still target another one.
+  defp check_parsed_entity(_ast, nil), do: :ok
+
+  defp check_parsed_entity(%{"entity" => actual}, entity) do
+    expected = to_string(entity)
+
+    case SRQLAst.parse("in:#{expected}") do
+      {:ok, %{"entity" => ^actual}} -> :ok
+      _other -> {:error, entity_error(expected, actual)}
+    end
+  end
+
+  defp entity_error(expected, actual) do
+    "must target #{expected} (in:#{expected}), not #{actual}. " <>
+      "Add filters after in:#{expected} to narrow the set."
   end
 
   defp parse(query) do

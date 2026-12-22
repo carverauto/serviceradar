@@ -1356,11 +1356,28 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
           do: {member, limit}
 
     socket
-    |> assign(:session_limits_by_member, session_limits_by_member)
+    |> assign_session_limits(session_limits_by_member)
     |> assign(:storage_settings_rows, storage_settings_rows)
     |> assign(:health_summary, health_summary)
     |> assign(:storage_rows, storage_rows)
     |> assign(:storage_settings_form, next_st_form)
+  end
+
+  defp assign_session_limits(socket, limits) do
+    if limits == socket.assigns.session_limits_by_member do
+      socket
+    else
+      socket = assign(socket, :session_limits_by_member, limits)
+
+      what_if =
+        deps(socket).what_if_policy_preview.(
+          socket.assigns.current_scope,
+          socket.assigns.policy_form,
+          policy_preview_opts(socket, socket.assigns.policy_profiles)
+        )
+
+      assign(socket, :policy_what_if, what_if)
+    end
   end
 
   defp safe_live_statuses(%{} = statuses), do: statuses

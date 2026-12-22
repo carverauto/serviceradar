@@ -6,6 +6,9 @@ defmodule ServiceRadar.Camera.Changes.SetRecordingRuleFields do
   what it leaves out. Fields that do not apply are cleared: all recording fields
   of a rule that does not record, the stream name unless a named stream is
   chosen, and the number of days unless retention is limited.
+
+  Invalid values are refused even when the field would be cleared; that is
+  ordinary input validation. Valid values that do not apply are cleared.
   """
 
   use Ash.Resource.Change

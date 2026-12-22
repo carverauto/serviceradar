@@ -19,7 +19,7 @@ defmodule ServiceRadar.Plugins.SRQLInputResolverTest do
 
     assert query == "in:devices vendor:AXIS"
     assert rows == [@row]
-    assert PagedSRQLRunner.queries() == ["in:devices vendor:AXIS sort:uid:asc"]
+    assert PagedSRQLRunner.queries() == ["in:devices sort:uid:asc vendor:AXIS"]
   end
 
   # SRQL answers a request that names no limit with 100 rows, so a resolver
@@ -38,8 +38,9 @@ defmodule ServiceRadar.Plugins.SRQLInputResolverTest do
   # Each page is its own offset query. Without a unique order, agents with
   # equal last_seen values can move between pages and be skipped. The device
   # default order is unique but unindexable, so every page of a fleet-wide walk
-  # sorted every device row in full.
-  test "agent and device selections are paged in uid order after any operator sort" do
+  # sorted every device row in full. The key leads, so it is the order even
+  # beside an operator sort.
+  test "agent and device selections are paged in uid order before any operator sort" do
     runner = PagedSRQLRunner.serving([%{"uid" => "uid-1"}])
 
     for {entity, query} <- [
@@ -54,10 +55,34 @@ defmodule ServiceRadar.Plugins.SRQLInputResolverTest do
 
     assert PagedSRQLRunner.queries() == [
              "in:agents sort:uid:asc",
-             "in:agents sort:last_seen:desc sort:uid:asc",
+             "in:agents sort:uid:asc sort:last_seen:desc",
              "in:devices sort:uid:asc",
-             "in:devices sort:hostname:asc sort:uid:asc"
+             "in:devices sort:uid:asc sort:hostname:asc"
            ]
+  end
+
+  # SRQL reads an unclosed quote or bracket to the end of the query, so a key
+  # order placed after the filters would become part of the filter value.
+  test "the key order precedes the filters, so an unclosed quote or bracket cannot absorb it" do
+    for {entity, query, paged, opts} <- [
+          {"devices", "in:devices hostname:O'Brien", "in:devices sort:uid:asc hostname:O'Brien",
+           []},
+          {"agents", "in:agents uid:[agent-1", "in:agents sort:uid:asc uid:[agent-1", []},
+          {"cameras", "in:cameras name:O'Brien", "in:cameras sort:id:asc name:O'Brien",
+           [camera_selection: true]},
+          {"cameras", "in:cameras device_uid:(dev-a", "in:cameras sort:id:asc device_uid:(dev-a",
+           [camera_selection: true]}
+        ] do
+      input = %{name: "targets", entity: entity, query: query}
+      opts = [runner: PagedSRQLRunner.serving([%{"uid" => "uid-1", "payload" => %{}}])] ++ opts
+
+      assert {:ok, [_resolved]} = SRQLInputResolver.resolve([input], opts)
+      assert PagedSRQLRunner.queries() == [paged]
+
+      opts = Keyword.put(opts, :runner, PagedSRQLRunner.serving([%{"payload" => %{}}]))
+      assert {:ok, 1} = SRQLInputResolver.reduce_pages(input, 0, &{:cont, &2 + length(&1)}, opts)
+      assert PagedSRQLRunner.queries() == [paged]
+    end
   end
 
   test "a camera selection is read whole in id order and returns the camera documents" do
@@ -65,9 +90,23 @@ defmodule ServiceRadar.Plugins.SRQLInputResolverTest do
     runner = PagedSRQLRunner.serving(Enum.map(cameras, &%{"payload" => &1}))
     defs = [%{name: "rule", entity: "cameras", query: "in:cameras vendor:axis"}]
 
-    assert {:ok, [%{rows: ^cameras}]} = SRQLInputResolver.resolve(defs, runner: runner)
+    assert {:ok, [%{rows: ^cameras}]} =
+             SRQLInputResolver.resolve(defs, runner: runner, camera_selection: true)
 
-    assert Enum.uniq(PagedSRQLRunner.queries()) == ["in:cameras vendor:axis sort:id:asc"]
+    assert Enum.uniq(PagedSRQLRunner.queries()) == ["in:cameras sort:id:asc vendor:axis"]
+  end
+
+  test "a plugin input cannot select cameras" do
+    input = %{name: "cams", entity: "cameras", query: "in:cameras vendor:axis"}
+    runner = PagedSRQLRunner.serving([%{"payload" => %{"id" => "camera-1"}}])
+
+    assert SRQLInputResolver.resolve([input], runner: runner) ==
+             {:error, ["unsupported input entity: cameras"]}
+
+    assert SRQLInputResolver.reduce_pages(input, [], &{:cont, &1 ++ &2}, runner: runner) ==
+             {:error, ["unsupported input entity: cameras"]}
+
+    assert PagedSRQLRunner.queries() == []
   end
 
   test "resolve rewrites query when declared entity mismatches input entity" do

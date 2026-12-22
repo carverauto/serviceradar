@@ -51,7 +51,7 @@ defmodule ServiceRadar.Plugins.ProducerScheduleTargetItemsTest do
              )
 
     assert PagedSRQLRunner.queries() == [
-             "in:devices switch_port_attachment.switch_hostname:% sort:uid:asc"
+             "in:devices sort:uid:asc switch_port_attachment.switch_hostname:%"
            ]
 
     assert targets["entity"] == "devices"

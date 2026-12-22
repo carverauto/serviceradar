@@ -40,5 +40,8 @@ defmodule ServiceRadar.Camera.RecordingRuleQueryTest do
 
     assert {:error, message} = RecordingRuleQuery.validate("in:devices vendor:axis")
     assert message =~ "must target cameras"
+
+    assert {:error, message} = RecordingRuleQuery.validate("in:cameras vendor:axis in:devices")
+    assert message =~ "must target cameras (in:cameras), not devices"
   end
 end
