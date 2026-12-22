@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.AccessControls
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.VisibilityControls
 
   attr :dashboard, :any, required: true
   attr :access_grants, :list, default: []
@@ -12,6 +13,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
   attr :user_groups, :list, default: []
   attr :can_view_groups?, :boolean, default: false
   attr :show_pickers?, :boolean, default: true
+  # The visibility chosen in the form; nil on pages that render their own form.
+  attr :visibility, :atom, default: nil
+  attr :grants_unknown?, :boolean, default: false
 
   def sharing_settings(assigns) do
     ~H"""
@@ -25,6 +29,14 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         </div>
         <.ui_badge size="sm" variant="outline">{length(@access_grants)} grants</.ui_badge>
       </div>
+
+      <.visibility_form
+        :if={@visibility}
+        dashboard={@dashboard}
+        selected={@visibility}
+        shared?={@access_grants != []}
+        grants_unknown?={@grants_unknown?}
+      />
 
       <div class="grid grid-cols-1 gap-6 p-3 lg:grid-cols-[1fr_360px]">
         <div class="space-y-3">
@@ -112,6 +124,68 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         </div>
       </div>
     </section>
+    """
+  end
+
+  attr :dashboard, :any, required: true
+  attr :selected, :atom, required: true
+  attr :shared?, :boolean, required: true
+  attr :grants_unknown?, :boolean, required: true
+
+  defp visibility_form(assigns) do
+    assigns =
+      assign(assigns, :form, to_form(%{"visibility" => to_string(assigns.selected)}, as: :dashboard))
+
+    ~H"""
+    <.form
+      id="dashboard-visibility-form"
+      for={@form}
+      phx-change="validate_visibility"
+      phx-submit="update_visibility"
+      class="space-y-3 border-b border-sr-line p-3"
+    >
+      <.input
+        field={@form[:visibility]}
+        type="select"
+        label="Visibility"
+        options={VisibilityControls.options()}
+      />
+      <p class="text-xs text-sr-muted">
+        Private is open only to the owner and administrators who can view all dashboards. Shared adds
+        the people and groups below. Public adds everyone with analytics access.
+      </p>
+      <p
+        :if={@selected == :private and not @shared? and not @grants_unknown?}
+        class="text-xs text-sr-muted"
+      >
+        Adding a person or group changes a private dashboard to Shared.
+      </p>
+      <p
+        :if={
+          @selected == :private and
+            (@grants_unknown? or (@shared? and @dashboard.visibility != :private))
+        }
+        id="dashboard-private-warning"
+        class="text-xs text-amber-700"
+        role="status"
+      >
+        The people and groups this dashboard is shared with will lose access until you share it
+        again. Their grants are kept.
+      </p>
+      <p
+        :if={
+          @selected == :private and not @grants_unknown? and @shared? and
+            @dashboard.visibility == :private
+        }
+        id="dashboard-private-notice"
+        class="text-xs text-amber-700"
+        role="status"
+      >
+        The people and groups below have no access while this dashboard is private. Their grants
+        apply again when it is shared. Adding a person or group also changes it to Shared.
+      </p>
+      <.ui_button type="submit" size="sm" variant="neutral">Save visibility</.ui_button>
+    </.form>
     """
   end
 

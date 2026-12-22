@@ -4,6 +4,9 @@ defmodule ServiceRadar.Dashboards.Checks.SubjectGrant do
 
   Filter-check expressions and the in-memory matcher for create/update SimpleChecks
   all live here so authored and package paths cannot drift.
+
+  Grants on a private authored dashboard confer nothing. They are kept, and
+  apply again once the dashboard is shared.
   """
 
   import Ash.Expr
@@ -12,26 +15,28 @@ defmodule ServiceRadar.Dashboards.Checks.SubjectGrant do
     expr(
       owner_id == ^actor_id or
         visibility == :public or
-        exists(
-          access_grants,
-          access in [:view, :edit] and
-            ((subject_type == :user and subject_user_id == ^actor_id) or
-               (subject_type == :group and
-                  exists(subject_group.memberships, user_id == ^actor_id)))
-        )
+        (visibility != :private and
+           exists(
+             access_grants,
+             access in [:view, :edit] and
+               ((subject_type == :user and subject_user_id == ^actor_id) or
+                  (subject_type == :group and
+                     exists(subject_group.memberships, user_id == ^actor_id)))
+           ))
     )
   end
 
   def authored_edit(actor_id) do
     expr(
       owner_id == ^actor_id or
-        exists(
-          access_grants,
-          access == :edit and
-            ((subject_type == :user and subject_user_id == ^actor_id) or
-               (subject_type == :group and
-                  exists(subject_group.memberships, user_id == ^actor_id)))
-        )
+        (visibility != :private and
+           exists(
+             access_grants,
+             access == :edit and
+               ((subject_type == :user and subject_user_id == ^actor_id) or
+                  (subject_type == :group and
+                     exists(subject_group.memberships, user_id == ^actor_id)))
+           ))
     )
   end
 
@@ -39,26 +44,28 @@ defmodule ServiceRadar.Dashboards.Checks.SubjectGrant do
     expr(
       dashboard.owner_id == ^actor_id or
         dashboard.visibility == :public or
-        exists(
-          dashboard.access_grants,
-          access in [:view, :edit] and
-            ((subject_type == :user and subject_user_id == ^actor_id) or
-               (subject_type == :group and
-                  exists(subject_group.memberships, user_id == ^actor_id)))
-        )
+        (dashboard.visibility != :private and
+           exists(
+             dashboard.access_grants,
+             access in [:view, :edit] and
+               ((subject_type == :user and subject_user_id == ^actor_id) or
+                  (subject_type == :group and
+                     exists(subject_group.memberships, user_id == ^actor_id)))
+           ))
     )
   end
 
   def parent_dashboard_edit(actor_id) do
     expr(
       dashboard.owner_id == ^actor_id or
-        exists(
-          dashboard.access_grants,
-          access == :edit and
-            ((subject_type == :user and subject_user_id == ^actor_id) or
-               (subject_type == :group and
-                  exists(subject_group.memberships, user_id == ^actor_id)))
-        )
+        (dashboard.visibility != :private and
+           exists(
+             dashboard.access_grants,
+             access == :edit and
+               ((subject_type == :user and subject_user_id == ^actor_id) or
+                  (subject_type == :group and
+                     exists(subject_group.memberships, user_id == ^actor_id)))
+           ))
     )
   end
 

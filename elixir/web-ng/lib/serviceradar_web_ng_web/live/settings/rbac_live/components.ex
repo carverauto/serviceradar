@@ -265,6 +265,18 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive.Components do
             <p :if={not row.public? and is_nil(row.access)} class="mt-1 text-xs text-sr-muted">
               No explicit group grant
             </p>
+            <p
+              :if={@source == :authored and row.private? and row.access}
+              class="mt-1 text-xs text-amber-700"
+            >
+              Private: this grant gives no access until the dashboard is shared
+            </p>
+            <p
+              :if={@source == :authored and row.private? and is_nil(row.access)}
+              class="mt-1 text-xs text-sr-muted"
+            >
+              Private: granting view also makes the dashboard shared
+            </p>
           </div>
 
           <button

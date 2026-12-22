@@ -261,12 +261,17 @@ This surface is not an exclusive access list:
   by the view control.
 - Source-wide `view_all` permissions can grant access independently of the
   selected group's explicit grant.
-- Granting group view to a private packaged dashboard also changes its visibility
-  to shared. Removing that grant does not automatically make it private again.
+- Granting group view to a private dashboard also changes its visibility to
+  shared. Removing that grant does not automatically make it private again.
+- The editor flags inactive grants on private authored dashboards. Before
+  adding another group, review which grants will reactivate under
+  [Sharing and access](./self-authored-dashboards.md#sharing-and-access).
 
 Changing an authored dashboard audience requires `settings.rbac.manage`,
 `analytics.dashboards.share`, and authority over that target as its owner,
-through an explicit `edit` grant, or through `analytics.dashboards.edit`.
+through an explicit `edit` grant on a dashboard that is not private, or through
+`analytics.dashboards.edit`. The last option lets a policy editor share a
+private dashboard with a group even without permission to open it.
 Changing a packaged dashboard audience similarly requires
 `dashboards.packages.share` and target authority as owner, through an explicit
 `edit` grant, or through `dashboards.packages.view_all`.

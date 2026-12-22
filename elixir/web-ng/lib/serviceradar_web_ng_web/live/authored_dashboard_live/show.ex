@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.ReportSchedules
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.VisibilityControls
 
   @impl true
   def mount(_params, _session, socket) do
@@ -28,6 +29,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
       |> assign(:route_param, nil)
       |> assign(:dashboard, nil)
       |> assign(:access_grants, [])
+      |> assign(:selected_visibility, nil)
+      |> assign(:grants_unknown?, false)
       |> assign(:user_groups, [])
       |> assign(:users, [])
       |> assign(:panel_results, %{})
@@ -589,6 +592,14 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
     end
   end
 
+  def handle_event("validate_visibility", %{"dashboard" => params}, socket) do
+    {:noreply, VisibilityControls.select(socket, params)}
+  end
+
+  def handle_event("update_visibility", %{"dashboard" => params}, socket) do
+    {:noreply, VisibilityControls.save(socket, params)}
+  end
+
   def handle_event("validate_group_grant", %{"grant" => params}, socket) do
     {:noreply,
      socket
@@ -607,7 +618,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
            ) do
       {:noreply,
        socket
-       |> put_flash(:info, "User access updated")
+       |> VisibilityControls.granted("User access updated")
        |> assign(:user_grant_params, AccessControls.default_user_grant_params())
        |> reload_access_controls()}
     else
@@ -631,7 +642,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
            ) do
       {:noreply,
        socket
-       |> put_flash(:info, "Group access updated")
+       |> VisibilityControls.granted("Group access updated")
        |> assign(:group_grant_params, AccessControls.default_group_grant_params())
        |> reload_access_controls()}
     else
@@ -798,6 +809,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
           panel_results={@panel_results}
           editing_panel_id={@editing_panel_id}
           access_grants={@access_grants}
+          selected_visibility={@selected_visibility}
+          grants_unknown?={@grants_unknown?}
           user_grant_form={@user_grant_form}
           group_grant_form={@group_grant_form}
           users={@users}

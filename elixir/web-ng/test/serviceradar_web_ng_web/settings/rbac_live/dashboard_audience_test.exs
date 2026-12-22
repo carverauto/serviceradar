@@ -195,7 +195,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive.DashboardAudienceTest do
     assert map_size(next.authored.expected) <= 50
 
     assert Enum.all?(rows, fn row ->
-             row |> Map.keys() |> Enum.sort() == [:access, :id, :name, :public?, :row_token]
+             row |> Map.keys() |> Enum.sort() == [:access, :id, :name, :private?, :public?, :row_token]
            end)
   end
 
@@ -306,6 +306,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive.DashboardAudienceTest do
              row_token: "authored-public",
              name: "Synthetic public authored",
              public?: true,
+             private?: false,
              access: nil
            }},
           {"authored-edit-dom",
@@ -314,7 +315,17 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive.DashboardAudienceTest do
              row_token: "authored-edit",
              name: "Synthetic edit authored",
              public?: false,
+             private?: false,
              access: :edit
+           }},
+          {"authored-private-dom",
+           %{
+             id: "authored-private",
+             row_token: "authored-private",
+             name: "Synthetic private authored",
+             public?: false,
+             private?: true,
+             access: :view
            }}
         ],
         package_rows: [
@@ -324,6 +335,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive.DashboardAudienceTest do
              row_token: "package-public",
              name: "Synthetic public package",
              public?: true,
+             private?: false,
              access: nil
            }}
         ]
@@ -334,6 +346,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive.DashboardAudienceTest do
     assert LazyHTML.text(page) =~ "Public to users with analytics access"
     assert LazyHTML.text(page) =~ "Public to authenticated users"
     assert LazyHTML.text(page) =~ "Edit access includes view and cannot be removed here"
+    assert LazyHTML.text(page) =~ "Private: this grant gives no access until the dashboard is shared"
 
     assert page
            |> LazyHTML.query("button[data-row-token='authored-public'][disabled]")
@@ -372,6 +385,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive.DashboardAudienceTest do
              row_token: "opaque-row-token",
              name: "Synthetic authored dashboard",
              public?: false,
+             private?: false,
              access: :view
            }}
         ],
