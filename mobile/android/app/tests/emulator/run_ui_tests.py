@@ -1,0 +1,92 @@
+"""Runs the UI tests on the one Android device that adb sees.
+
+The device must be an emulator that allows `adb root` and has Chrome, such as one with a
+google_apis image. The screenshots end up in the outputs of the test.
+"""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import installation
+
+OUTPUTS = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"])
+PICTURES = "/data/local/tmp/ui_tests"
+AUTHORITIES = "/data/misc/user/0/cacerts-added"
+RUNNER = "com.serviceradar.mobile.uitests/.UiTests"
+
+
+def adb(*arguments: str) -> str:
+    done = subprocess.run(["adb", *arguments], capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"adb {' '.join(arguments)}: {done.stdout}{done.stderr}")
+    return done.stdout
+
+
+def trust(authority: Path, scratch: Path) -> None:
+    """Installs it where the settings of the phone would put it."""
+    name = subprocess.run(
+        ["openssl", "x509", "-in", authority, "-noout", "-subject_hash_old"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    # Android finds an authority by the name of its file.
+    file = shutil.copy(authority, scratch / f"{name}.0")
+    adb("shell", f"mkdir -p {AUTHORITIES}")
+    adb("push", str(file), f"{AUTHORITIES}/")
+    adb("shell", f"chown -R system:system {AUTHORITIES} && chmod 755 {AUTHORITIES} && chmod 644 {AUTHORITIES}/*")
+    adb("shell", f"restorecon -R {AUTHORITIES}")
+
+
+class UiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        directory = Path(scratch.name) / "installation"
+        installation.make_certificates(directory)
+        server, port = installation.start(directory, OUTPUTS / "stub_server.log")
+        cls.addClassCleanup(server.stdout.close)
+        cls.addClassCleanup(server.wait)
+        cls.addClassCleanup(server.terminate)
+
+        adb("root")
+        adb("wait-for-device")
+        adb("reverse", f"tcp:{port}", f"tcp:{port}")
+        trust(installation.authority(directory), Path(scratch.name))
+        # Without its welcome, which asks for an account. Only a debugged Chrome reads the file.
+        options = "chrome --disable-fre --no-default-browser-check --no-first-run"
+        adb("shell", f"echo '{options}' > /data/local/tmp/chrome-command-line")
+        adb("shell", "chmod 644 /data/local/tmp/chrome-command-line")
+        adb("shell", "am set-debug-app --persistent com.android.chrome")
+        for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+            adb("shell", f"settings put global {scale} 0")
+
+        adb("shell", f"rm -rf {PICTURES} && mkdir -p {PICTURES} && chmod 777 {PICTURES}")
+        for apk in ("APP", "TESTS"):
+            adb("install", "-r", os.environ[apk])
+        cls.addClassCleanup(cls.collect)
+
+    @classmethod
+    def collect(cls):
+        adb("pull", f"{PICTURES}/.", str(OUTPUTS))
+        (OUTPUTS / "logcat.txt").write_text(adb("logcat", "-d", "-v", "threadtime"))
+
+    def run_on_device(self, *options: str) -> None:
+        report = adb("shell", "am", "instrument", "-w", "-r", *options, RUNNER)
+        print(report, flush=True)
+        # RESULT_OK. A crash of the app ends the report with another code or none.
+        self.assertIn("INSTRUMENTATION_CODE: -1", report)
+
+    def test_every_screen(self):
+        self.run_on_device()
+
+    def test_the_session_outlives_the_app(self):
+        self.run_on_device("-e", "test", "RestartTest#signsIn")
+        # Android ends the app before it runs tests in it.
+        self.run_on_device("-e", "test", "RestartTest#isStillSignedIn")
+
+
+if __name__ == "__main__":
+    unittest.main()

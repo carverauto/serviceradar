@@ -1,7 +1,8 @@
-load("@rules_android//android:rules.bzl", "android_application")
+load("@rules_android//android:rules.bzl", "android_application", "android_binary")
 load("@rules_java//java:java_test.bzl", "java_test")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 kt_compiler_plugin(
     name = "compose_compiler",
@@ -69,4 +70,58 @@ java_test(
     main_class = "com.android.tools.build.bundletool.BundleToolMain",
     use_testrunner = False,
     runtime_deps = ["@bundletool//jar"],
+)
+
+# The store takes only the bundle above, and an emulator only a signed app. This is the same one
+# with the public debug key.
+android_binary(
+    name = "EmulatorApp",
+    testonly = True,
+    manifest = "AndroidManifest.xml",
+    manifest_values = {
+        "applicationId": "com.serviceradar.mobile",
+        "versionCode": "1",
+        "versionName": "0.1.0",
+    },
+    deps = [":app_lib"],
+)
+
+kt_android_library(
+    name = "ui_test_lib",
+    testonly = True,
+    srcs = glob(["tests/ui/*.kt"]),
+    custom_package = "com.serviceradar.mobile.uitests",
+    manifest = "tests/AndroidManifest.xml",
+    deps = ["@mobile_maven//:junit_junit"],
+)
+
+android_binary(
+    name = "UiTests",
+    testonly = True,
+    instruments = ":EmulatorApp",
+    manifest = "tests/AndroidManifest.xml",
+    manifest_values = {"applicationId": "com.serviceradar.mobile.uitests"},
+    deps = [":ui_test_lib"],
+)
+
+# Needs an emulator, so it is manual and run by the Android workflow.
+py_test(
+    name = "ui_test",
+    size = "enormous",
+    srcs = ["tests/emulator/run_ui_tests.py"],
+    data = [
+        ":EmulatorApp.apk",
+        ":UiTests.apk",
+    ],
+    env = {
+        "APP": "$(rootpath :EmulatorApp.apk)",
+        "TESTS": "$(rootpath :UiTests.apk)",
+    },
+    main = "tests/emulator/run_ui_tests.py",
+    tags = [
+        "exclusive",
+        "local",
+        "manual",
+    ],
+    deps = ["//stubserver:installation"],
 )
