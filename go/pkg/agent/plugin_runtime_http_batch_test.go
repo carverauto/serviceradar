@@ -145,12 +145,10 @@ func TestHostHTTPRequestBatchRunsConcurrentlyWithBoundedWorkers(t *testing.T) {
 		}
 	}
 
-	start := time.Now()
 	code, resp := callPluginHostHTTPBatch(t, exec, mod, pluginHTTPBatchTestRequest{
 		Requests:       reqs,
 		MaxConcurrency: 4,
 	})
-	elapsed := time.Since(start)
 
 	require.Positive(t, code)
 	require.NotNil(t, resp)
@@ -165,11 +163,10 @@ func TestHostHTTPRequestBatchRunsConcurrentlyWithBoundedWorkers(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("ok:/cam/%d", i), string(body))
 	}
 
-	// 12 requests x 40ms with max_concurrency=4 should run in ~120ms (<450ms),
-	// well below 480ms sequential, and peak in-flight must never exceed 4.
+	// Peak in-flight shows overlap directly. Elapsed time does not: a loaded
+	// runner can take longer than a sequential run on an idle one.
 	assert.LessOrEqual(t, maxInFlight.Load(), int32(4))
 	assert.GreaterOrEqual(t, maxInFlight.Load(), int32(2))
-	assert.Less(t, elapsed, 450*time.Millisecond)
 }
 
 func TestHostHTTPRequestBatchIsolatesAllowlistAndTimeoutFailures(t *testing.T) {
