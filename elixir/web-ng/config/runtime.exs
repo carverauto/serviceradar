@@ -181,6 +181,14 @@ config :serviceradar_web_ng,
        |> Kernel.in(["1", "true", "yes", "on"])
 
 config :serviceradar_web_ng,
+       :recording_evidence_export_enabled,
+       "SERVICERADAR_RECORDING_EVIDENCE_EXPORT_ENABLED"
+       |> System.get_env("false")
+       |> String.trim()
+       |> String.downcase()
+       |> Kernel.in(["1", "true", "yes", "on"])
+
+config :serviceradar_web_ng,
        :recording_evidence_profile,
        System.get_env("SERVICERADAR_RECORDING_EVIDENCE_PROFILE", "production")
 
