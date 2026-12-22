@@ -77,6 +77,29 @@ func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState, cutoff 
 	}
 }
 
+// unspentPTZReserve is the part of the PTZ reserve that the PTZ passes of
+// earlier pages have not used, which event collection still leaves alone.
+func (b *batchHTTPExecutor) unspentPTZReserve() time.Duration {
+	return max(axisFleetRunBudget/axisPTZReserveShare-b.ptzSpent, 0)
+}
+
+// collectPagePTZ runs a page's PTZ pass. The last page may use all the time
+// left. A page followed by another may use a quarter of the unspent reserve,
+// and the time it takes moves the later pages' event deadline by as much.
+func (b *batchHTTPExecutor) collectPagePTZ(cameras []*fleetCameraState, hasMore bool) {
+	if !hasMore {
+		b.collectPTZBatch(cameras, b.budget)
+		return
+	}
+	started := time.Now()
+	cutoff := axisFleetBudget{deadline: started.Add(b.unspentPTZReserve() / 4)}
+	if b.budget.deadline.Before(cutoff.deadline) {
+		cutoff = b.budget
+	}
+	b.collectPTZBatch(cameras, cutoff)
+	b.ptzSpent += time.Since(started)
+}
+
 func axisPTZFromEndpoint(res EndpointResult) *CameraPTZ {
 	if res.Error != "" || res.Status != http.StatusOK {
 		return nil

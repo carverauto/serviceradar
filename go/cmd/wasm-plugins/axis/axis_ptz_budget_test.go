@@ -39,11 +39,20 @@ func (quietAxisEventWebSocket) Close() error { return nil }
 
 const axisTalkativeHost = "192.0.2.80"
 
-// axisQuietFleetRun polls ten quiet cameras and, last, one with an event, with
-// events on, batchSize cameras to a page when it is above zero. It returns the
-// run's details, the hosts that were asked for PTZ, the hosts whose events
-// arrived and how long the run took.
-func axisQuietFleetRun(t *testing.T, batched bool, batchSize int) (ResultDetails, map[string]bool, []string, time.Duration) {
+// axisQuietFleet is a fleet of quiet cameras followed by one with an event.
+// Zero batchSize and concurrency keep the plugin defaults; slowPTZHost, when
+// set, never answers its PTZ request.
+type axisQuietFleet struct {
+	quiet       int
+	batchSize   int
+	concurrency int
+	slowPTZHost string
+}
+
+// axisQuietFleetRun polls the fleet with events on. It returns the run's
+// details, the hosts that were asked for PTZ, the hosts whose events arrived
+// and how long the run took.
+func axisQuietFleetRun(t *testing.T, batched bool, shape axisQuietFleet) (ResultDetails, map[string]bool, []string, time.Duration) {
 	t.Helper()
 	origDial := axisEventWebSocketConnect
 	t.Cleanup(func() { axisEventWebSocketConnect = origDial })
@@ -59,7 +68,7 @@ func axisQuietFleetRun(t *testing.T, batched bool, batchSize int) (ResultDetails
 
 	fleet := &fleetMockHandler{cameras: map[string]fleetMockCamera{}}
 	var targets []map[string]any
-	for i := 70; i <= 80; i++ {
+	for i := 80 - shape.quiet; i <= 80; i++ {
 		host := fmt.Sprintf("192.0.2.%d", i)
 		fleet.cameras[host] = fleetMockCamera{
 			serial: fmt.Sprintf("INVENTED00%d", i),
@@ -80,6 +89,10 @@ func axisQuietFleetRun(t *testing.T, batched bool, batchSize int) (ResultDetails
 			mu.Lock()
 			asked[parsed.Hostname()] = req.TimeoutMS > 0
 			mu.Unlock()
+			if parsed.Hostname() == shape.slowPTZHost {
+				time.Sleep(time.Duration(req.TimeoutMS) * time.Millisecond)
+				return nil, errors.New("invented: request timed out")
+			}
 			return &sdk.HTTPResponse{Status: http.StatusOK, Body: []byte("root.Properties.PTZ.PTZ=no\n")}, nil
 		}
 		return fleet.handle(ctx, req)
@@ -92,8 +105,11 @@ func axisQuietFleetRun(t *testing.T, batched bool, batchSize int) (ResultDetails
 
 	env := multiCameraEnvelope(targets, false)
 	env["template"].(map[string]any)["collect_events"] = true
-	if batchSize > 0 {
-		env["template"].(map[string]any)["batch_size"] = batchSize
+	if shape.batchSize > 0 {
+		env["template"].(map[string]any)["batch_size"] = shape.batchSize
+	}
+	if shape.concurrency > 0 {
+		env["template"].(map[string]any)["http_batch_concurrency"] = shape.concurrency
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {
@@ -144,7 +160,7 @@ func axisQuietFleetRun(t *testing.T, batched bool, batchSize int) (ResultDetails
 func TestAxisPTZQuietEventCamerasStillReportPTZ(t *testing.T) {
 	for _, batched := range []bool{true, false} {
 		t.Run(fmt.Sprintf("batched=%v", batched), func(t *testing.T) {
-			details, asked, eventHosts, elapsed := axisQuietFleetRun(t, batched, 0)
+			details, asked, eventHosts, elapsed := axisQuietFleetRun(t, batched, axisQuietFleet{quiet: 10})
 
 			if len(asked) != 11 {
 				t.Fatalf("ptz asked of %d cameras (%v), want all 11", len(asked), asked)
@@ -175,13 +191,32 @@ func TestAxisPTZQuietEventCamerasStillReportPTZ(t *testing.T) {
 // A page of quiet cameras shares the event time with the cameras on the pages
 // after it, so the camera alone on the second page still has its events read.
 func TestAxisFleetQuietFirstPageLeavesTheNextPageEventTime(t *testing.T) {
-	details, asked, eventHosts, elapsed := axisQuietFleetRun(t, true, 10)
+	details, asked, eventHosts, elapsed := axisQuietFleetRun(t, true, axisQuietFleet{quiet: 10, batchSize: 10})
 
 	if strings.Join(eventHosts, ",") != axisTalkativeHost {
 		t.Fatalf("events from %v, want the one from %s on page two", eventHosts, axisTalkativeHost)
 	}
 	if len(asked) != 11 || len(details.CameraDescriptors) != 11 {
 		t.Fatalf("ptz asked of %d and descriptors for %d cameras, want 11 each", len(asked), len(details.CameraDescriptors))
+	}
+	if limit := axisFleetRunBudget + 500*time.Millisecond; elapsed > limit {
+		t.Fatalf("run took %v, want within %v", elapsed, limit)
+	}
+}
+
+// A page followed by another takes its PTZ time from the PTZ reserve, so a
+// slow PTZ answer on a full page of quiet cameras still leaves the camera on
+// the last page its share of the event time.
+func TestAxisFleetSlowPTZOnQuietPageLeavesTheNextPageEventTime(t *testing.T) {
+	details, _, eventHosts, elapsed := axisQuietFleetRun(t, true, axisQuietFleet{
+		quiet: 32, batchSize: 32, concurrency: 32, slowPTZHost: "192.0.2.48",
+	})
+
+	if strings.Join(eventHosts, ",") != axisTalkativeHost {
+		t.Fatalf("events from %v, want the one from %s on page two", eventHosts, axisTalkativeHost)
+	}
+	if len(details.CameraDescriptors) != 33 {
+		t.Fatalf("descriptors = %d, want 33", len(details.CameraDescriptors))
 	}
 	if limit := axisFleetRunBudget + 500*time.Millisecond; elapsed > limit {
 		t.Fatalf("run took %v, want within %v", elapsed, limit)

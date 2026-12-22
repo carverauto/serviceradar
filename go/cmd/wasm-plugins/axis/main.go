@@ -376,14 +376,6 @@ func (b axisFleetBudget) before(ctx context.Context) axisFleetBudget {
 	return b
 }
 
-// fraction is the budget cut to 1/n of the time now left in it.
-func (b axisFleetBudget) fraction(n int) axisFleetBudget {
-	if left := time.Until(b.deadline); left > 0 && n > 1 {
-		b.deadline = time.Now().Add(left / time.Duration(n))
-	}
-	return b
-}
-
 // withhold is the budget ending d earlier.
 func (b axisFleetBudget) withhold(d time.Duration) axisFleetBudget {
 	b.deadline = b.deadline.Add(-d)

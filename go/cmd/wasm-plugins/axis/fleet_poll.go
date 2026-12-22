@@ -180,6 +180,7 @@ type batchHTTPExecutor struct {
 	batchUnsupported bool
 	usedBatchHTTP    bool
 	budget           axisFleetBudget
+	ptzSpent         time.Duration
 }
 
 func newBatchHTTPExecutor(cfg Config) *batchHTTPExecutor {
@@ -433,7 +434,7 @@ func (b *batchHTTPExecutor) pollPage(
 		if b.baseCfg.CollectEvents && ctx.Err() == nil {
 			scheme, _ := b.baseCfg.NormalizedScheme()
 			wsPath := axisEventsWSPath(b.baseCfg.EventSources)
-			eventBudget := b.budget.withhold(axisFleetRunBudget / axisPTZReserveShare)
+			eventBudget := b.budget.withhold(b.unspentPTZReserve())
 			for i, cam := range cameras {
 				if cam.client == nil || len(cam.deviceInfo) == 0 {
 					continue
@@ -1452,11 +1453,7 @@ func runMultiCameraSweep(
 			}
 			return sdk.Unknown("batch http error: " + sanitizeAxisSecretText(batchErr.Error(), baseCfg.Password, baseCfg.MQTTPassword)), nil
 		}
-		ptzCutoff := executor.budget
-		if page.HasMore {
-			ptzCutoff = ptzCutoff.fraction(4)
-		}
-		executor.collectPTZBatch(cameras, ptzCutoff)
+		executor.collectPagePTZ(cameras, page.HasMore)
 
 		pageDescriptors := make([]CameraDescriptor, 0, len(cameras))
 		var pageStreams []StreamInfo
