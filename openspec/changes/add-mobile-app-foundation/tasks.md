@@ -1,9 +1,9 @@
 ## 1. Build proof (gates everything else)
-- [ ] 1.1 `mobile/` nested module; root Bazel ignores it; root CI unaffected.
-- [ ] 1.2 Minimal SwiftUI IPA built by Bazel on a macOS runner.
-- [ ] 1.3 Minimal Compose app bundle built by Bazel on Linux executors; `bundletool validate` passes. Record the outcome against the D6 fallback.
-- [ ] 1.4 Swift core library and one test on Linux executors.
-- [ ] 1.5 One property test and one fuzz target per platform, each shown to fail on a planted bug.
+- [x] 1.1 `mobile/` nested module; root Bazel ignores it; root CI unaffected.
+- [x] 1.2 Minimal SwiftUI IPA built by Bazel on a macOS runner.
+- [x] 1.3 Minimal Compose app bundle built by Bazel on Linux executors; `bundletool validate` passes. Record the outcome against the D6 fallback.
+- [x] 1.4 Swift core library and one test on Linux executors.
+- [x] 1.5 One property test and one fuzz target per platform, each shown to fail on a planted bug.
 
 ## 2. Shared
 - [ ] 2.1 Design tokens and generators for Swift and Kotlin.

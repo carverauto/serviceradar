@@ -78,6 +78,14 @@ fallback is stated now: if it cannot produce a signed, Play-accepted app bundle,
 Gradle packages the bundle from the same sources, and Bazel keeps the libraries
 and tests. Other fallbacks need a new decision.
 
+Outcome (2026-12-22): Bazel builds both. The Compose bundle builds on the Linux
+executors and passes `bundletool validate`; the SwiftUI app builds for the simulator
+on a macOS runner. Not yet proven: a signed bundle accepted by Play and a signed
+device IPA, which need the release credentials (section 5). The Gradle fallback
+stays until Play accepts one. Compose library versions are pinned by hand in
+`mobile/MODULE.bazel`, because neither Maven resolver handles Compose's Android
+variants unaided.
+
 ### D7. Tests
 
 | Kind | iOS | Android | Runs on |
