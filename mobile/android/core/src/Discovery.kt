@@ -41,11 +41,7 @@ class OAuthEndpoints(
 )
 
 /** The document at [PATH], which tells the app that a host is ServiceRadar and how to sign in. */
-class Discovery private constructor(
-    val apiLevel: Int,
-    val signIn: SignInStatus,
-    val oauth: OAuthEndpoints,
-) {
+class Discovery private constructor(val apiLevel: Int, val signIn: SignInStatus, val oauth: OAuthEndpoints) {
     companion object {
         val PATH: ServerPath = checkNotNull(ServerPath.parse("/.well-known/serviceradar/mobile"))
 
@@ -63,12 +59,11 @@ class Discovery private constructor(
             )
         }
 
-        private fun signInStatus(signIn: JsonObject): SignInStatus =
-            when {
-                signIn.boolean("available") ?: refuse() -> SignInStatus.AVAILABLE
-                signIn.string("reason") == "passive_proxy" -> SignInStatus.PASSIVE_PROXY
-                else -> SignInStatus.UNAVAILABLE
-            }
+        private fun signInStatus(signIn: JsonObject): SignInStatus = when {
+            signIn.boolean("available") ?: refuse() -> SignInStatus.AVAILABLE
+            signIn.string("reason") == "passive_proxy" -> SignInStatus.PASSIVE_PROXY
+            else -> SignInStatus.UNAVAILABLE
+        }
 
         private fun endpoints(oauth: JsonObject): OAuthEndpoints {
             // The phone hands only this address to the app. Any other would send the code elsewhere.
@@ -82,11 +77,9 @@ class Discovery private constructor(
             )
         }
 
-        private fun JsonObject.text(name: String): String =
-            string(name)?.takeIf { it.isNotEmpty() } ?: refuse()
+        private fun JsonObject.text(name: String): String = string(name)?.takeIf { it.isNotEmpty() } ?: refuse()
 
-        private fun JsonObject.path(name: String): ServerPath =
-            string(name)?.let(ServerPath::parse) ?: refuse()
+        private fun JsonObject.path(name: String): ServerPath = string(name)?.let(ServerPath::parse) ?: refuse()
 
         private fun refuse(): Nothing =
             throw IncompatibleInstallationException(IncompatibleInstallationException.Problem.NOT_SERVICERADAR)

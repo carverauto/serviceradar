@@ -168,16 +168,15 @@ class Session(
 
     private suspend fun revoke(last: Tokens) = oauth.revoke(last.refreshToken ?: last.accessToken)
 
-    private suspend fun storedTokens(): Tokens? =
-        mutex.withLock {
-            try {
-                saveUnsaved()
-            } catch (e: ApiException.StorageUnavailable) {
-                // The access token of the pair before may still work.
-                if (tokens == null) throw e
-            }
-            load()
+    private suspend fun storedTokens(): Tokens? = mutex.withLock {
+        try {
+            saveUnsaved()
+        } catch (e: ApiException.StorageUnavailable) {
+            // The access token of the pair before may still work.
+            if (tokens == null) throw e
         }
+        load()
+    }
 
     private suspend fun load(): Tokens? {
         if (!loaded) {
@@ -212,25 +211,22 @@ class Session(
     }
 
     /** Runs [block] to its end, also when the caller goes away. */
-    private suspend fun inScope(block: suspend () -> Unit) =
-        scope.async { catching(block) }.await().getOrThrow()
+    private suspend fun inScope(block: suspend () -> Unit) = scope.async { catching(block) }.await().getOrThrow()
 
-    private suspend fun <T> storage(block: suspend () -> T): T =
-        try {
-            block()
-        } catch (e: Exception) {
-            currentCoroutineContext().ensureActive()
-            throw ApiException.StorageUnavailable(e)
-        }
+    private suspend fun <T> storage(block: suspend () -> T): T = try {
+        block()
+    } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
+        throw ApiException.StorageUnavailable(e)
+    }
 
     /** Catches every failure except the cancellation of the calling coroutine. */
-    private suspend fun <T> catching(block: suspend () -> T): Result<T> =
-        try {
-            Result.success(block())
-        } catch (e: Exception) {
-            currentCoroutineContext().ensureActive()
-            Result.failure(e as? ApiException ?: ApiException.Unexpected(null, e))
-        }
+    private suspend fun <T> catching(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
+        Result.failure(e as? ApiException ?: ApiException.Unexpected(null, e))
+    }
 
     private companion object {
         const val UNAUTHORIZED = 401

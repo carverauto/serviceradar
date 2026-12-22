@@ -13,8 +13,7 @@ class HttpRequest(
 
 class HttpResponse(val status: Int, private val headers: Map<String, String>, val body: ByteArray) {
     /** Header names are case-insensitive. */
-    fun header(name: String): String? =
-        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+    fun header(name: String): String? = headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 }
 
 /** The body is longer than [HttpRequest.maxResponseBytes]. */

@@ -19,10 +19,9 @@ object CallbackFuzz {
         check(codeOrNull(attempt, rebuilt) == code) { "code changed: $callback" }
     }
 
-    private fun codeOrNull(attempt: SignInAttempt, callback: String): String? =
-        try {
-            attempt.codeFrom(callback)
-        } catch (_: SignInException) {
-            null
-        }
+    private fun codeOrNull(attempt: SignInAttempt, callback: String): String? = try {
+        attempt.codeFrom(callback)
+    } catch (_: SignInException) {
+        null
+    }
 }

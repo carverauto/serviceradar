@@ -108,7 +108,7 @@ actor FakeServer: HTTPTransport {
     func isHolding(_ kind: Kind) -> Bool { held[kind] != nil }
     func resume(_ kind: Kind) {
         paused.remove(kind)
-        held.removeValue(forKey: kind)?.forEach { $0.resume() }
+        for request in held.removeValue(forKey: kind) ?? [] { request.resume() }
     }
 
     func slowDownNetwork() { tick = 0 }
@@ -116,7 +116,7 @@ actor FakeServer: HTTPTransport {
         tick? += 1
         let waiting = travelling
         travelling = []
-        waiting.forEach { $0.resume() }
+        for request in waiting { request.resume() }
     }
 
     /// The app process starts again. Connections of the one before are cut, and what it

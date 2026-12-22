@@ -58,9 +58,8 @@ class ApiClient(private val address: InstallationAddress, private val transport:
     }
 
     /** Other TLS failures count as offline: Android also reports a broken connection as one. */
-    private fun refusesCertificate(failure: IOException): Boolean =
-        generateSequence<Throwable>(failure) { it.cause }
-            .any { it is CertificateException || it is SSLPeerUnverifiedException }
+    private fun refusesCertificate(failure: IOException): Boolean = generateSequence<Throwable>(failure) { it.cause }
+        .any { it is CertificateException || it is SSLPeerUnverifiedException }
 
     private companion object {
         const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024

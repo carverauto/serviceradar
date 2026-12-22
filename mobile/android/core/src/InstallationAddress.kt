@@ -58,12 +58,11 @@ value class InstallationAddress private constructor(val origin: String) {
             return url.replaceRange(host.range, ascii)
         }
 
-        private fun parseUri(text: String): URI =
-            try {
-                URI(text)
-            } catch (_: URISyntaxException) {
-                refuse(Problem.INVALID)
-            }
+        private fun parseUri(text: String): URI = try {
+            URI(text)
+        } catch (_: URISyntaxException) {
+            refuse(Problem.INVALID)
+        }
 
         private fun refuse(problem: Problem): Nothing = throw ParseException(problem)
     }

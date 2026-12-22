@@ -14,11 +14,9 @@ class SignInAttemptTest {
     private val attempt = SignInAttempt("state 1+&=", "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
     private val installationId = UUID.fromString("00000000-0000-4000-8000-000000000001")
 
-    private fun url(deviceName: String) =
-        attempt.authorizationUrl(INSTALLATION, ENDPOINTS, installationId, deviceName)
+    private fun url(deviceName: String) = attempt.authorizationUrl(INSTALLATION, ENDPOINTS, installationId, deviceName)
 
-    private fun deviceNameSent(name: String) =
-        URLDecoder.decode(url(name).substringAfter("device_name="), "UTF-8")
+    private fun deviceNameSent(name: String) = URLDecoder.decode(url(name).substringAfter("device_name="), "UTF-8")
 
     @Test
     fun buildsTheAuthorizationUrl() {

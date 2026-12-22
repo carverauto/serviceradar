@@ -172,10 +172,12 @@ class FakeServer(private val clock: Clock) : HttpTransport {
                 grant.previous = grant.current
                 grant.rotatedAt = now
             }
+
             token != grant.previous -> {
                 violations += "$token was replaced more than one step back"
                 grant.alive = false
             }
+
             else -> {
                 if (grant.delivered == grant.current) violations += "$token used after its successor arrived"
                 if (now > grant.rotatedAt.plus(RETRY_WINDOW)) grant.alive = false else retriesAccepted++
@@ -185,12 +187,11 @@ class FakeServer(private val clock: Clock) : HttpTransport {
         return if (grant.alive) tokenResponse(grant) else INVALID_GRANT
     }
 
-    private fun refusal(grantType: String?, form: Map<String, String>): HttpResponse? =
-        when {
-            form["client_id"] != ENDPOINTS.clientId -> json(401, """{"error":"invalid_client"}""")
-            form["grant_type"] != grantType -> json(400, """{"error":"unsupported_grant_type"}""")
-            else -> null
-        }
+    private fun refusal(grantType: String?, form: Map<String, String>): HttpResponse? = when {
+        form["client_id"] != ENDPOINTS.clientId -> json(401, """{"error":"invalid_client"}""")
+        form["grant_type"] != grantType -> json(400, """{"error":"unsupported_grant_type"}""")
+        else -> null
+    }
 
     private fun revoke(form: Map<String, String>): HttpResponse {
         refusal(null, form)?.let { return it }
@@ -215,12 +216,11 @@ class FakeServer(private val clock: Clock) : HttpTransport {
         return "access-$issued"
     }
 
-    private fun tokenResponse(grant: Grant): HttpResponse =
-        json(
-            200,
-            """{"access_token":"${issueTokens(grant)}","token_type":"Bearer",""" +
-                """"expires_in":${ACCESS_LIFETIME.seconds},"refresh_token":"${grant.current}","scope":"mobile"}""",
-        )
+    private fun tokenResponse(grant: Grant): HttpResponse = json(
+        200,
+        """{"access_token":"${issueTokens(grant)}","token_type":"Bearer",""" +
+            """"expires_in":${ACCESS_LIFETIME.seconds},"refresh_token":"${grant.current}","scope":"mobile"}""",
+    )
 
     companion object {
         const val ORIGIN = "https://host01.example.com"

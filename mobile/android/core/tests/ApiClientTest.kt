@@ -15,11 +15,10 @@ import org.junit.Test
 class ApiClientTest {
     private val sent = mutableListOf<HttpRequest>()
 
-    private fun client(answer: () -> HttpResponse) =
-        ApiClient(INSTALLATION) { request ->
-            sent += request
-            answer()
-        }
+    private fun client(answer: () -> HttpResponse) = ApiClient(INSTALLATION) { request ->
+        sent += request
+        answer()
+    }
 
     private fun reply(status: Int, headers: Map<String, String> = emptyMap(), body: String = "") =
         HttpResponse(status, headers, body.toByteArray())

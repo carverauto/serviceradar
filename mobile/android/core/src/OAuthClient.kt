@@ -9,16 +9,15 @@ class OAuthClient(
     private val clock: Clock = Clock.systemUTC(),
 ) {
     /** @throws ApiException.SessionEnded when the code is no longer valid. */
-    suspend fun exchange(code: String, codeVerifier: String): Tokens =
-        requestTokens(
-            mapOf(
-                "grant_type" to "authorization_code",
-                "code" to code,
-                "redirect_uri" to SignInAttempt.REDIRECT_URI,
-                "client_id" to endpoints.clientId,
-                "code_verifier" to codeVerifier,
-            ),
-        )
+    suspend fun exchange(code: String, codeVerifier: String): Tokens = requestTokens(
+        mapOf(
+            "grant_type" to "authorization_code",
+            "code" to code,
+            "redirect_uri" to SignInAttempt.REDIRECT_URI,
+            "client_id" to endpoints.clientId,
+            "code_verifier" to codeVerifier,
+        ),
+    )
 
     /**
      * The result keeps [refreshToken] when the server sends no new one (RFC 6749, section 6).

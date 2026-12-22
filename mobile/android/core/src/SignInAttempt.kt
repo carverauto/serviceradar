@@ -100,11 +100,9 @@ class SignInAttempt(val state: String, val codeVerifier: String) {
         fun start(random: Random = SecureRandom()): SignInAttempt =
             SignInAttempt(state = secret(random), codeVerifier = secret(random))
 
-        private fun secret(random: Random): String =
-            base64Url(ByteArray(SECRET_BYTES).also(random::nextBytes))
+        private fun secret(random: Random): String = base64Url(ByteArray(SECRET_BYTES).also(random::nextBytes))
 
-        private fun base64Url(bytes: ByteArray): String =
-            Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        private fun base64Url(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
         private fun percentEncode(text: String): String = formEncode(text).replace("+", "%20")
 
@@ -127,10 +125,12 @@ class SignInAttempt(val state: String, val codeVerifier: String) {
             while (next < text.length) {
                 when (val char = text[next++]) {
                     '+' -> bytes.write(' '.code)
+
                     '%' -> {
                         val high = hexDigit(text, next++)
                         bytes.write(high * HEX + hexDigit(text, next++))
                     }
+
                     else -> bytes.write(char.code)
                 }
             }

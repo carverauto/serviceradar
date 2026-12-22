@@ -173,11 +173,14 @@ class SessionPropertyTest {
                 when (e) {
                     // The session has the tokens and stores them later.
                     is ApiException.StorageUnavailable -> assertTrue(store.hasFailed)
+
                     is ApiException.SessionEnded -> {
                         assertTrue("refused", handovers > handover || !server.hasLiveGrant)
                         return
                     }
+
                     is ApiException.Offline, is ApiException.ServerUnavailable -> return
+
                     else -> throw e
                 }
             }
@@ -213,13 +216,17 @@ class SessionPropertyTest {
                         assertTrue("ended for no reason", server.saidSessionEnded || mayBeSignedOut || changedHands)
                         if (server.saidSessionEnded) count("ended by server")
                     }
+
                     is ApiException.StorageUnavailable -> {
                         assertTrue(store.hasFailed)
                         count("tokens not stored")
                     }
+
                     is ApiException.Offline, is ApiException.ServerUnavailable -> Unit
+
                     // Both access tokens stopped working while the request was on its way.
                     is ApiException.Unexpected -> assertEquals(401, e.status)
+
                     else -> throw e
                 }
                 e
