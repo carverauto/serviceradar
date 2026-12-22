@@ -146,7 +146,7 @@ access does not grant hold placement, export, or `/settings/recording` access.
 
 ### Recording holds
 
-Placing or releasing an investigation or export hold on recorded camera footage
+Placing or releasing an investigation or export hold from the camera Timeline
 requires fleet-wide `devices.cameras.recordings.hold` together with
 `devices.cameras.recordings.view` for that camera, fleet-wide or through a grant. Holds keep at least
 one verified copy of every covered block until explicitly released: when a
@@ -165,9 +165,10 @@ per-block hold-pin status on `?tab=cameras`.
 
 Opening `/settings/recording` requires at least one of
 `settings.recording.view`, `settings.recording.manage`, or
-`settings.recording.operate` (listing camera sources and relay-eligible stream
-profiles on `?tab=cameras` and `?tab=policy` additionally requires
-`devices.cameras.view`, fleet-wide or by device group).
+`settings.recording.operate`. Each permission gives access to the recording
+catalog for every camera and can only be assigned fleet-wide. Camera source
+and relay-eligible stream profile lists on `?tab=cameras` and `?tab=policy`
+are limited to cameras covered by [live camera access](#live-camera-video).
 
 Selecting or changing the writer, optional reader, or optional retention delete
 `s3_compatible` archive credential on `/settings/recording?tab=archive`

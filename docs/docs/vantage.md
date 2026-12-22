@@ -171,14 +171,10 @@ your network boundary.
 
 ## Governance, Legal Holds, and RBAC
 
-Video access and evidence preservation are enforced consistently across the web
-console, timeline playback, and APIs:
-
-| Permission | Scope |
-| --- | --- |
-| `devices.cameras.view` | View camera inventory status and watch live camera streams. |
-| `devices.cameras.recordings.view` | Browse recorded timelines, search clips, and play historical footage. |
-| `devices.cameras.recordings.hold` | Place and release immutable legal holds on recorded intervals. |
+Use [device group grants](./rbac-and-roles.md#managing-device-groups-and-grants)
+to scope live video and recorded playback independently. See
+[Recording holds](./rbac-and-roles.md#recording-holds) for the additional
+permissions needed to preserve footage.
 
 - **Immutable Legal Holds (`RecordingHold`):** Pin matching camera time ranges
   across both local NVR storage and S3 archives. Held footage is protected from
@@ -187,9 +183,6 @@ console, timeline playback, and APIs:
 - **Complete Access Audit Trail (`RecordingAccessAudit`):** Every historical
   playback request is recorded with operator identity, camera, and timestamp
   metadata to support compliance and chain-of-custody reviews.
-
-See [Roles & Permissions](./rbac-and-roles.md) for configuring custom RBAC roles
-and camera scopes.
 
 ## Deployment and Extensibility
 

@@ -936,8 +936,9 @@ in:public_endpoints ip:198.51.100.10
 
 Camera inventory includes each camera's owning device, availability and
 relay-eligible stream profiles. Requires `devices.cameras.view`, fleet-wide or
-through a [device group grant](./rbac-and-roles.md#managing-device-groups-and-grants);
-with only grants, rows, counts, stats and pages cover just the granted cameras. A retired camera can still match
+through a [device group grant](./rbac-and-roles.md#managing-device-groups-and-grants).
+SRQL rejects queries without a camera scope. It applies the caller's scope
+before counting, grouping or paginating results. A retired camera can still match
 `viewable:true` if it has such a profile, but it cannot open a live relay.
 `source_url`, per-profile `source_url_override`, and `metadata` are never
 returned. RTSP URLs often embed credentials, and the relay opens the upstream
