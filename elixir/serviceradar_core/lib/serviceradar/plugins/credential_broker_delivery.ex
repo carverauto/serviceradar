@@ -3,24 +3,16 @@ defmodule ServiceRadar.Plugins.CredentialBrokerDelivery do
   Delivery-time materialization of credential-broker grants embedded in plugin
   assignment params.
 
-  Policy materialization (`ServiceRadar.Credentials.PluginAssignmentMaterializer`)
-  bakes a short-TTL broker grant payload into the assignment `params_template`.
-  Scheduled (non-action) WASM plugin executions on the agent never call the
-  control-plane broker, so the stored grant payload goes stale and the plugin
-  sees only an unresolved `*_secret_ref`. This module runs at agent config
-  generation ("push") time and guarantees:
+  Policy materialization stores grant scope. At config delivery, callers
+  that need an issued grant can reuse a valid one or request a fresh grant
+  with the same scope. The caller passes the grant to
+  `ServiceRadar.Credentials.SecretBroker.resolve_with_grant/2` for audited
+  secret resolution.
 
-    * the delivered `credential_broker` payload is never expired — a stale or
-      missing/unloadable grant is re-minted through the broker grant resource
-      with the same scope (refresh-on-expiry);
-    * the freshly validated grant is returned so the caller can resolve the
-      referenced secret through `ServiceRadar.Credentials.SecretBroker`
-      (`resolve_with_grant/2`), which both unlocks external-reference secrets
-      and writes a `credential_secret_resolution_audits` row per resolution.
-
-  The module never raises into config generation: any failure leaves the
-  params untouched and returns `nil` for the grant so the caller falls back to
-  the historical (grant-less) resolution path.
+  `refresh_embedded_grant/2` returns unchanged params and a nil grant on
+  refresh failure. For consolidated assignments, use `refresh_rule_binding_grants/2`
+  and match grants by rule ID so a failed binding cannot borrow another
+  rule's authority.
   """
 
   alias ServiceRadar.Actors.SystemActor
