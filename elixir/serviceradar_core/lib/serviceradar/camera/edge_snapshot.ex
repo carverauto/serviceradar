@@ -8,15 +8,22 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
   assignment that discovered the camera. The command names that assignment and
   the vendor's camera id. It carries no address and no credential.
 
+  The claim is taken before `request/2` returns; the command is sent from a task
+  under `ServiceRadar.Reload.TaskSupervisor`, so the caller never waits for the
+  agent. A refused dispatch is recorded on the row and reported by the next
+  request.
+
   The rate limit is the claim, so it holds across every viewer and replica:
 
     * one request a minute while no answer has come back;
     * one request per `ServiceRadar.Camera.Poster.fresh_seconds/0` after a still
-      or a reported failure.
+      or a reported failure, except `start_deadline_exceeded`: the agent was too
+      busy to ask the camera, so it is tried again after the original minute.
 
   The image comes back in the command result. `split_result/1` removes it before
   the result is persisted or broadcast, because operators can read command rows,
-  and `handle_command_result/3` stores it if the claim is still that request's.
+  and `handle_command_result/3` stores it. Every write of a result names the
+  request in its `WHERE`, so the result of a superseded request changes nothing.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -25,6 +32,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
 
+  require Ash.Expr
   require Logger
 
   @command_type "camera.capture_snapshot"
@@ -32,6 +40,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
   @claim_seconds 60
   @settled_seconds 5 * 60
   @ttl_seconds 45
+  @task_supervisor ServiceRadar.Reload.TaskSupervisor
 
   # The agent was too busy to run the request, so the camera was never asked.
   @retry_soon ~w(start_deadline_exceeded)
@@ -44,8 +53,8 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
   Requests a still for `source` unless one was requested recently.
 
   Returns why the camera has no newer still yet: `"pending"`, or the class of
-  the last failure. Options: `:now`, and `:dispatch`, which stands in for
-  `AgentCommandBus.dispatch/4`.
+  the last failure. It does not wait for the dispatch. Options: `:now`, and
+  `:dispatch`, which stands in for `AgentCommandBus.dispatch/4`.
   """
   @spec request(Source.t(), keyword()) :: String.t()
   def request(source, opts \\ [])
@@ -91,6 +100,17 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
   defp dispatch(source, row, opts) do
     dispatch = Keyword.get(opts, :dispatch, &AgentCommandBus.dispatch/4)
 
+    case Task.Supervisor.start_child(@task_supervisor, fn ->
+           send_command(dispatch, source, row)
+         end) do
+      {:ok, _pid} -> :ok
+      {:error, error} -> log_failure("dispatch", source.id, error)
+    end
+
+    reason(row)
+  end
+
+  defp send_command(dispatch, source, row) do
     payload = %{
       plugin_assignment_id: source.discovery_assignment_id,
       vendor_camera_id: source.vendor_camera_id
@@ -101,15 +121,11 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
            required_capability: @capability,
            context: %{camera_source_id: source.id, request_id: row.request_id}
          ) do
-      {:ok, _command_id} -> reason(row)
-      {:error, error} -> refuse(row, dispatch_failure_class(error))
+      {:ok, _command_id} -> :ok
+      # The claim stands, so an offline agent is tried again after a minute.
+      {:error, error} ->
+        fail(row, row.request_id, %{failure_class: dispatch_failure_class(error)})
     end
-  end
-
-  # The claim stands, so an offline agent is tried again after a minute.
-  defp refuse(row, failure_class) do
-    fail(row, failure_class, row.next_request_at)
-    failure_class
   end
 
   defp dispatch_failure_class({:agent_offline, _agent_id}), do: "agent_offline"
@@ -154,35 +170,35 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
 
   @doc "Caches the outcome of a persisted `camera.capture_snapshot` result."
   @spec handle_command_result(map(), binary() | nil, DateTime.t()) :: :ok
-  def handle_command_result(data, image, received_at \\ DateTime.utc_now())
-
   def handle_command_result(%{command_type: @command_type} = data, image, received_at) do
     with {:ok, %AgentCommand{context: context}} <-
            AgentCommand.get_by_id(data.command_id, actor: actor()),
          %{"camera_source_id" => source_id, "request_id" => request_id} <- context,
-         {:ok, %Snapshot{request_id: ^request_id} = row} <-
-           Ash.get(Snapshot, source_id, actor: actor()) do
-      settle(row, data, image, received_at)
+         {:ok, %Snapshot{} = row} <- Ash.get(Snapshot, source_id, actor: actor()) do
+      settle(row, request_id, data, image, received_at)
     else
-      # A later request holds the claim, or the camera is gone.
-      _superseded -> :ok
+      # The camera is gone.
+      _missing -> :ok
     end
   end
 
   def handle_command_result(_data, _image, _received_at), do: :ok
 
-  defp settle(row, data, nil, received_at) do
+  defp settle(row, request_id, data, nil, received_at) do
     failure_class = data.payload["failure_class"]
 
-    next =
+    params =
       if failure_class in @retry_soon,
-        do: row.next_request_at,
-        else: DateTime.shift(received_at, second: @settled_seconds)
+        do: %{failure_class: failure_class},
+        else: %{
+          failure_class: failure_class,
+          next_request_at: DateTime.shift(received_at, second: @settled_seconds)
+        }
 
-    fail(row, failure_class, next)
+    fail(row, request_id, params)
   end
 
-  defp settle(row, _data, image, received_at) do
+  defp settle(row, request_id, _data, image, received_at) do
     row
     |> Ash.Changeset.for_update(
       :store,
@@ -193,27 +209,33 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
       },
       actor: actor()
     )
+    |> for_request(request_id)
     |> Ash.update()
     |> settled(row)
   end
 
-  defp fail(row, failure_class, next_request_at) do
+  defp fail(row, request_id, params) do
     row
-    |> Ash.Changeset.for_update(
-      :fail,
-      %{failure_class: failure_class, next_request_at: next_request_at},
-      actor: actor()
-    )
+    |> Ash.Changeset.for_update(:fail, params, actor: actor())
+    |> for_request(request_id)
     |> Ash.update()
     |> settled(row)
   end
+
+  defp for_request(changeset, request_id),
+    do: Ash.Changeset.filter(changeset, Ash.Expr.expr(request_id == ^request_id))
 
   defp settled({:ok, _row}, _claimed), do: :ok
 
   defp settled({:error, error}, claimed) do
-    log_failure("store", claimed.camera_source_id, error)
+    # A later request holds the claim.
+    unless superseded?(error), do: log_failure("store", claimed.camera_source_id, error)
     :ok
   end
+
+  defp superseded?(%Ash.Error.Changes.StaleRecord{}), do: true
+  defp superseded?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &superseded?/1)
+  defp superseded?(_error), do: false
 
   # The error is named by class only: an Ash error can quote the image.
   defp log_failure(step, source_id, error) do

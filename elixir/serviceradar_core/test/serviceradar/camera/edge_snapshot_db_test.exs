@@ -40,7 +40,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
 
   test "many viewers cause one command, which names the camera and no secret", %{source: source} do
     assert {:none, "pending"} = poster(source, @now)
-    assert_received {:dispatched, agent_id, "camera.capture_snapshot", payload, opts}
+    assert_receive {:dispatched, agent_id, "camera.capture_snapshot", payload, opts}
     assert agent_id == source.assigned_agent_id
     assert opts[:required_capability] == "camera_snapshot"
 
@@ -53,7 +53,28 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
     refute_received {:dispatched, _, _, _, _}
 
     poster(source, DateTime.shift(@now, minute: 1))
-    assert_received {:dispatched, _, _, _, _}
+    assert_receive {:dispatched, _, _, _, _}
+  end
+
+  test "the still is returned while the agent has not yet taken the command", %{source: source} do
+    source |> request!() |> deliver!(true, %{"image_base64" => Base.encode64(@jpeg)})
+    test_pid = self()
+
+    blocked = fn _agent_id, _type, _payload, _opts ->
+      send(test_pid, {:dispatching, self()})
+
+      receive do
+        :release -> {:ok, Ecto.UUID.generate()}
+      end
+    end
+
+    later = DateTime.shift(DateTime.utc_now(), minute: 6)
+    assert {:ok, %{image: @jpeg}} = Poster.fetch(source, now: later, dispatch: blocked)
+
+    assert_receive {:dispatching, task}
+    ref = Process.monitor(task)
+    send(task, :release)
+    assert_receive {:DOWN, ^ref, :process, ^task, :normal}
   end
 
   test "a still is cached, and the command row and its broadcast hold no image", %{source: source} do
@@ -70,7 +91,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
 
     # Older than the freshness window: still shown while a newer one is fetched.
     assert {:ok, %{image: @jpeg}} = poster(source, DateTime.shift(DateTime.utc_now(), minute: 6))
-    assert_received {:dispatched, _, _, _, _}
+    assert_receive {:dispatched, _, _, _, _}
   end
 
   test "a failure keeps its class, never the agent's text, and is not retried at once", %{
@@ -99,22 +120,38 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
              })
   end
 
-  test "the answer to a superseded request is dropped", %{source: source} do
+  test "the answer to a superseded request changes nothing", %{source: source} do
     stale = request!(source)
     poster(source, DateTime.shift(@now, minute: 1))
+    assert_receive {:dispatched, _, _, _, _}
 
     deliver!(stale, true, %{"image_base64" => Base.encode64(@jpeg)})
     assert {:none, "pending"} = poster(source, DateTime.shift(@now, second: 61))
+
+    deliver!(stale, false, %{"failure_class" => "authentication_failed"})
+    assert {:none, "pending"} = poster(source, DateTime.shift(@now, second: 62))
+    refute_received {:dispatched, _, _, _, _}
   end
 
-  test "an offline agent is reported and asked again after a minute", %{source: source} do
-    offline = fn agent_id, _type, _payload, _opts -> {:error, {:agent_offline, agent_id}} end
-    assert {:none, "agent_offline"} = Poster.fetch(source, now: @now, dispatch: offline)
+  test "an offline agent is reported by the next request and asked again after a minute", %{
+    source: source
+  } do
+    test_pid = self()
+
+    offline = fn agent_id, _type, _payload, _opts ->
+      send(test_pid, {:dispatching, self()})
+      {:error, {:agent_offline, agent_id}}
+    end
+
+    assert {:none, "pending"} = Poster.fetch(source, now: @now, dispatch: offline)
+    assert_receive {:dispatching, task}
+    ref = Process.monitor(task)
+    assert_receive {:DOWN, ^ref, :process, ^task, _reason}
 
     assert {:none, "agent_offline"} = poster(source, DateTime.shift(@now, second: 59))
     refute_received {:dispatched, _, _, _, _}
     poster(source, DateTime.shift(@now, minute: 1))
-    assert_received {:dispatched, _, _, _, _}
+    assert_receive {:dispatched, _, _, _, _}
   end
 
   test "a camera that is missing, or that no plugin can reach, is never asked", %{source: source} do
@@ -138,6 +175,21 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
     assert {:none, "pending"} = poster(source, now)
   end
 
+  test "pruning an old still keeps a running claim", %{source: source} do
+    source |> request!() |> deliver!(true, %{"image_base64" => Base.encode64(@jpeg)})
+    claimed_at = DateTime.shift(DateTime.utc_now(), hour: 25)
+
+    assert {:none, "pending"} = poster(source, claimed_at)
+    assert_receive {:dispatched, _, _, _, opts}
+    assert :ok = SnapshotPruneWorker.prune(DateTime.shift(claimed_at, second: 1))
+
+    assert {:none, "pending"} = poster(source, DateTime.shift(claimed_at, second: 2))
+    refute_received {:dispatched, _, _, _, _}
+
+    deliver!(command_for(source, opts), true, %{"image_base64" => Base.encode64(@jpeg)})
+    assert {:ok, %{image: @jpeg}} = poster(source, DateTime.utc_now())
+  end
+
   defp poster(source, now), do: Poster.fetch(source, now: now, dispatch: dispatch_to(self()))
 
   defp dispatch_to(test_pid) do
@@ -150,16 +202,22 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
   # Requests a still and writes the command row the command bus would have.
   defp request!(source) do
     assert {:none, "pending"} = poster(source, @now)
-    assert_received {:dispatched, agent_id, type, payload, opts}
+    assert_receive {:dispatched, _agent_id, _type, _payload, opts}
+    command_for(source, opts)
+  end
 
+  defp command_for(source, opts) do
     AgentCommand
     |> Ash.Changeset.for_create(
       :create,
       %{
-        command_type: type,
-        agent_id: agent_id,
+        command_type: "camera.capture_snapshot",
+        agent_id: source.assigned_agent_id,
         partition_id: "default",
-        payload: payload,
+        payload: %{
+          plugin_assignment_id: source.discovery_assignment_id,
+          vendor_camera_id: source.vendor_camera_id
+        },
         context: opts[:context],
         ttl_seconds: opts[:ttl_seconds]
       },
@@ -179,7 +237,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
       secure_execution_result_coordinator: fn _data -> :ok end,
       result_coordination_dispatcher: fn _work -> :ok end,
       result_consumers: [],
-      camera_snapshot_consumer: &EdgeSnapshot.handle_command_result/2
+      camera_snapshot_consumer: &EdgeSnapshot.handle_command_result/3
     }
 
     result = %{

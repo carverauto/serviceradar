@@ -14,9 +14,20 @@ import (
 // The first bytes of a JPEG around invented text.
 const fakeAxisStill = "\xFF\xD8\xFF\xE0invented-still\xFF\xD9"
 
+// The VAPIX image request (AXIS VAPIX "JPEG/MJPG" API, jpg/image.cgi) at the
+// wall tile size, and at the 4:3 size asked for when the sensor refuses 16:9.
+const (
+	wantAxisStill    = "GET /axis-cgi/jpg/image.cgi?compression=40&resolution=640x360"
+	wantAxisStill4x3 = "GET /axis-cgi/jpg/image.cgi?compression=40&resolution=640x480"
+)
+
 func TestAxisSnapshot(t *testing.T) {
 	fleet := multiCameraEnvelope([]map[string]any{
 		{"uid": "sr:cam-21", "ip": "192.0.2.21", "mac": "02:00:5E:10:00:21"},
+		{"uid": "sr:cam-22", "ip": "192.0.2.22", "mac": "02:00:5E:10:00:22"},
+	}, false)
+	// Camera 21 left the fleet; inventory has not yet marked it missing.
+	shrunk := multiCameraEnvelope([]map[string]any{
 		{"uid": "sr:cam-22", "ip": "192.0.2.22", "mac": "02:00:5E:10:00:22"},
 	}, false)
 
@@ -27,45 +38,46 @@ func TestAxisSnapshot(t *testing.T) {
 		routes       map[string]fakeAxisRoute
 		wantClass    string
 		wantRequests []string
+		wantHost     string
 	}{
 		{
 			name:         "one camera answers at the wall tile size",
-			routes:       map[string]fakeAxisRoute{"GET " + axisSnapshotPath: {status: http.StatusOK, body: fakeAxisStill}},
-			wantRequests: []string{"GET " + axisSnapshotPath},
+			routes:       map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}},
+			wantRequests: []string{wantAxisStill},
 		},
 		{
 			name: "a 4:3 camera is asked again for a size it offers",
 			routes: map[string]fakeAxisRoute{
-				"GET " + axisSnapshotPath:         {status: http.StatusBadRequest},
-				"GET " + axisSnapshotFallbackPath: {status: http.StatusOK, body: fakeAxisStill},
+				wantAxisStill:    {status: http.StatusBadRequest},
+				wantAxisStill4x3: {status: http.StatusOK, body: fakeAxisStill},
 			},
-			wantRequests: []string{"GET " + axisSnapshotPath, "GET " + axisSnapshotFallbackPath},
+			wantRequests: []string{wantAxisStill, wantAxisStill4x3},
 		},
 		{
 			name:         "refused credentials",
-			routes:       map[string]fakeAxisRoute{"GET " + axisSnapshotPath: {status: http.StatusForbidden}},
+			routes:       map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusForbidden}},
 			wantClass:    sdk.CameraSourceFailureAuthentication,
-			wantRequests: []string{"GET " + axisSnapshotPath},
+			wantRequests: []string{wantAxisStill},
 		},
 		{
 			name:         "transport timeout",
-			routes:       map[string]fakeAxisRoute{"GET " + axisSnapshotPath: {err: context.DeadlineExceeded}},
+			routes:       map[string]fakeAxisRoute{wantAxisStill: {err: context.DeadlineExceeded}},
 			wantClass:    sdk.CameraSourceFailureConnectTimeout,
-			wantRequests: []string{"GET " + axisSnapshotPath},
+			wantRequests: []string{wantAxisStill},
 		},
 		{
 			name:         "a page instead of an image",
-			routes:       map[string]fakeAxisRoute{"GET " + axisSnapshotPath: {status: http.StatusOK, body: "<html></html>"}},
+			routes:       map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: "<html></html>"}},
 			wantClass:    cameraSnapshotFailureNotJPEG,
-			wantRequests: []string{"GET " + axisSnapshotPath},
+			wantRequests: []string{wantAxisStill},
 		},
 		{
 			name: "an image over the limit",
 			routes: map[string]fakeAxisRoute{
-				"GET " + axisSnapshotPath: {status: http.StatusOK, body: fakeAxisStill + strings.Repeat("x", maxCameraSnapshotBytes)},
+				wantAxisStill: {status: http.StatusOK, body: fakeAxisStill + strings.Repeat("x", maxCameraSnapshotBytes)},
 			},
 			wantClass:    cameraSnapshotFailureTooLarge,
-			wantRequests: []string{"GET " + axisSnapshotPath},
+			wantRequests: []string{wantAxisStill},
 		},
 		{
 			name:      "a request without a camera contacts nothing",
@@ -76,8 +88,16 @@ func TestAxisSnapshot(t *testing.T) {
 			name:         "a fleet asks only the named camera",
 			config:       fleet,
 			cameraID:     "02005E100022",
-			routes:       map[string]fakeAxisRoute{"GET " + axisSnapshotPath: {status: http.StatusOK, body: fakeAxisStill}},
-			wantRequests: []string{"GET " + axisSnapshotPath},
+			routes:       map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}},
+			wantRequests: []string{wantAxisStill},
+			wantHost:     "192.0.2.22",
+		},
+		{
+			name:      "a one-camera fleet does not answer for a camera it no longer holds",
+			config:    shrunk,
+			cameraID:  "02005E100021",
+			routes:    map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}},
+			wantClass: sdk.CameraSourceFailureNotFound,
 		},
 	}
 
@@ -130,7 +150,7 @@ func TestAxisSnapshot(t *testing.T) {
 			if got, want := strings.Join(camera.requests, ","), strings.Join(tc.wantRequests, ","); got != want {
 				t.Fatalf("requests = %q, want %q", got, want)
 			}
-			if tc.config != nil && !strings.Contains(hosts[0], "192.0.2.22") {
+			if tc.wantHost != "" && !strings.Contains(hosts[0], tc.wantHost) {
 				t.Fatalf("asked %q, not the named camera", hosts[0])
 			}
 			if len(capture.TelemetryJSON) != 0 {

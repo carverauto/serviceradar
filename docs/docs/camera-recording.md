@@ -751,13 +751,16 @@ max-age=300`. Playlist, init, and fragment endpoints forbid HTTP `Range` headers
 | `GET /api/cameras/:camera_source_id/timeline/thumbnails/:kind/:id.jpg` | Serves a bounded JPEG clip thumbnail (`<= 64 KiB`, `Content-Type: image/jpeg`, `Cache-Control: private, max-age=300`) for a playable non-quarantined `block` (`RecordingCatalogEntry`) scoped to `:camera_source_id` (`:id` accepts `<uuid>` or `<uuid>.jpg`). Returns `400 invalid_request` on invalid kind/UUID and `404 thumbnail_not_found` when absent, cross-camera, quarantined, or purged on terminal retention deletion. |
 
 A client shows a camera that is not playing live with
-`GET /api/cameras/:camera_source_id/snapshot`, which needs only the live-video
-permission `devices.cameras.view`. A viewer who also holds
-`devices.cameras.recordings.view` gets the newer of the newest playable clip
-thumbnail and the camera's cached still; other viewers get the cached still.
-Neither is shown once it is 24 hours old. When the image is more than 5 minutes
-old, ServiceRadar asks the camera's agent for a new still and serves the older
-one meanwhile. A camera that is not recorded and cannot return a still has no
+`GET /api/cameras/:camera_source_id/snapshot`. It needs what opening the camera
+live needs: the permission `devices.cameras.view` and read access to that
+camera. A clip thumbnail is used only for a viewer who also holds
+`devices.cameras.recordings.view`, because live view does not grant recordings.
+For that viewer, a playable clip thumbnail under 5 minutes old is served at
+once; otherwise the response is the newer of the newest clip thumbnail and the
+camera's cached still. Other viewers get the cached still. Neither is shown
+once it is 24 hours old. When the image is more than 5 minutes old,
+ServiceRadar asks the camera's agent for a new still in the background and
+serves the older one meanwhile, without waiting for the agent. A camera that is not recorded and cannot return a still has no
 image. A `200` is a JPEG with `Cache-Control: private, no-store`, `X-Camera-Captured-At` (when the image was taken) and
 `X-Camera-Image-Source` (`recording` or `cache`). A camera with no still answers
 `404 snapshot_not_available` with its availability status, a `reason` and
@@ -767,13 +770,14 @@ The agent runs the plugin assignment that discovered the camera, with that
 assignment's stored credential, and the plugin reads one image of at most 256
 KiB from the UniFi Protect snapshot API or VAPIX `jpg/image.cgi`. A camera is
 asked at most once a minute, and at most once every 5 minutes after it answers
-or fails, however many viewers there are. Reasons a client may show include:
+or fails, however many viewers there are. An agent too busy to ask the camera
+in time is tried again after the minute. Reasons a client may show include:
 
 | Reason | Meaning |
 | --- | --- |
 | `pending` | The camera is being asked. Ask again shortly. |
 | `camera_missing` | The vendor system no longer reports the camera. |
-| `agent_offline` | The camera's agent is not connected. |
+| `agent_offline` | The camera's agent was not connected when it was last asked. |
 | `agent_upgrade_required` | The agent is too old to fetch a still. |
 | `snapshot_unsupported` | No plugin assignment can fetch one, or the plugin is too old (needs AXIS camera 0.1.7 or UniFi Protect camera 0.1.6). |
 | `api_key_required` | The UniFi Protect assignment signs in with a username and password. Give it an API key. |

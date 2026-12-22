@@ -72,7 +72,7 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
       persisted_result_broadcaster:
         Keyword.get(opts, :persisted_result_broadcaster, &PubSub.broadcast_persisted_result/1),
       camera_snapshot_consumer:
-        Keyword.get(opts, :camera_snapshot_consumer, &EdgeSnapshot.handle_command_result/2),
+        Keyword.get(opts, :camera_snapshot_consumer, &EdgeSnapshot.handle_command_result/3),
       result_consumers:
         Keyword.get(opts, :result_consumers, [
           &safe_maybe_ingest_mtr_result/1,
@@ -124,9 +124,9 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
   end
 
   defp camera_snapshot_consumer(consumer) do
-    fn data, image ->
+    fn data, image, received_at ->
       ConsumerWorker.enqueue(@camera_snapshot_lane, fn ->
-        safe_call_result_consumer(&consumer.(&1, image), data)
+        safe_call_result_consumer(&consumer.(&1, image, received_at), data)
       end)
     end
   end
@@ -180,6 +180,8 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
   end
 
   def handle_info({:command_result, data}, state) do
+    received_at = DateTime.utc_now()
+
     # A camera still leaves the result here: a command row and its broadcast are
     # readable by operators who may not view the camera.
     {data, camera_image} = EdgeSnapshot.split_result(data)
@@ -210,7 +212,7 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
       Enum.each(Map.get(state, :result_consumers, []), &safe_call_result_consumer(&1, safe_data))
 
       if safe_data[:command_type] == EdgeSnapshot.command_type(),
-        do: state.camera_snapshot_consumer.(safe_data, camera_image)
+        do: state.camera_snapshot_consumer.(safe_data, camera_image, received_at)
     end
 
     {:noreply, state}

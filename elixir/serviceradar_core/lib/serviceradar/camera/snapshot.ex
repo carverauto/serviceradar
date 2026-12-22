@@ -75,6 +75,12 @@ defmodule ServiceRadar.Camera.Snapshot do
       description "Record why the claimed request returned no still. The cached image stays."
       accept [:failure_class, :next_request_at]
     end
+
+    update :expire do
+      description "Drop a still too old to show, keeping the claim and its cooldown."
+      change set_attribute(:image, nil)
+      change set_attribute(:captured_at, nil)
+    end
   end
 
   policies do

@@ -146,6 +146,12 @@ func TestCameraSnapshotAsksAnUnsupportingPluginOnceUntilItChanges(t *testing.T) 
 	}
 	require.Equal(t, 1, runs)
 
+	// Another assignment running the same module is not asked either.
+	sibling := &pluginAssignment{AssignmentID: "assignment-other", ContentHash: "hash-old"}
+	_, class := gate.capture(t.Context(), sibling, "camera-vendor-2", run)
+	require.Equal(t, "snapshot_unsupported", class)
+	require.Equal(t, 1, runs)
+
 	updated := &pluginAssignment{AssignmentID: "assignment-example", ContentHash: "hash-new"}
 	_, _ = gate.capture(t.Context(), updated, "camera-vendor-1", run)
 	require.Equal(t, 2, runs)

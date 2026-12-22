@@ -72,12 +72,9 @@ func resolveAxisCameraSource(ctx context.Context, raw []byte, request sdk.Camera
 		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
 	}
 
-	if len(batch.Targets) > 1 {
-		var failure *axisSourceFailure
-		ctx, cfg, failure = locateAxisFleetTarget(ctx, cfg, batch, request.VendorCameraID)
-		if failure != nil {
-			return "", failure
-		}
+	ctx, cfg, failure := selectAxisTarget(ctx, cfg, batch, request.VendorCameraID)
+	if failure != nil {
+		return "", failure
 	}
 	return resolveAxisSourceFromTarget(ctx, cfg, request.VendorProfileID)
 }
@@ -145,8 +142,24 @@ func resolveAxisSourceFromTarget(ctx context.Context, cfg Config, profileID stri
 	return resolveAxisSourceFromCamera(ctx, client, cfg, profileID)
 }
 
+// selectAxisTarget returns the context and config to contact the camera a
+// vendor camera id names. A fleet envelope is always matched by identity, even
+// with one target, because inventory may not yet have marked a removed camera
+// missing; a standalone host is the camera itself.
+func selectAxisTarget(
+	ctx context.Context,
+	cfg Config,
+	batch axisTargetBatch,
+	vendorCameraID string,
+) (context.Context, Config, *axisSourceFailure) {
+	if !batch.fleet {
+		return ctx, cfg, nil
+	}
+	return locateAxisFleetTarget(ctx, cfg, batch, vendorCameraID)
+}
+
 // locateAxisFleetTarget finds the camera a vendor camera id names inside a
-// multi-camera assignment by direct identifier lookup, and returns the context
+// fleet assignment by direct identifier lookup, and returns the context
 // and config to contact it with. Only targets the assignment carries no MAC for
 // are probed for their device identity, within the fleet run budget.
 func locateAxisFleetTarget(

@@ -111,12 +111,9 @@ func fetchAxisSnapshot(ctx context.Context, raw []byte, cameraID string) ([]byte
 	if err != nil || len(batch.Targets) == 0 {
 		return nil, sdk.CameraSourceFailureConnectFailed
 	}
-	if len(batch.Targets) > 1 {
-		var failure *axisSourceFailure
-		ctx, cfg, failure = locateAxisFleetTarget(ctx, cfg, batch, cameraID)
-		if failure != nil {
-			return nil, failure.class
-		}
+	ctx, cfg, failure := selectAxisTarget(ctx, cfg, batch, cameraID)
+	if failure != nil {
+		return nil, failure.class
 	}
 	client, err := newAxisHTTPClient(cfg, cameraSnapshotTimeout)
 	if err != nil {
