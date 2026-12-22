@@ -7,7 +7,7 @@ godebug multipathtcp=0
 
 require (
 	github.com/atotto/clipboard v0.1.4
-	github.com/bazelbuild/rules_go v0.65.0
+	github.com/bazelbuild/rules_go v0.66.0
 	github.com/bluenviron/gortsplib/v5 v5.7.1
 	github.com/bluenviron/mediacommon/v2 v2.10.1
 	github.com/charmbracelet/bubbles v1.0.1
