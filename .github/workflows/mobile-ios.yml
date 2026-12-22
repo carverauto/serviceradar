@@ -38,7 +38,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
@@ -60,7 +60,8 @@ jobs:
         run: |
           set -euo pipefail
           bazelisk test --config=ios_simulator --experimental_convenience_symlinks=normal \
-            --nozip_undeclared_test_outputs //ios/app:phone_ui_tests //ios/app:tablet_ui_tests
+            --nozip_undeclared_test_outputs \
+            //ios/app:phone_ui_tests //ios/app:dark_ui_tests //ios/app:tablet_ui_tests
 
       - name: Keep the screenshots
         if: ${{ !cancelled() }}

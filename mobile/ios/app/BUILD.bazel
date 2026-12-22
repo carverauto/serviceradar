@@ -99,31 +99,25 @@ py_binary(
 
 # These need Xcode, and port 8443 for the stub server. The macOS workflow runs them, one after the
 # other. The screenshots are in the outputs of the test.
-ios_ui_test(
-    name = "phone_ui_tests",
-    size = "enormous",
-    minimum_os_version = "18.0",
-    runner = ":phone_simulator",
-    tags = [
-        "exclusive",
-        "manual",
-        "no-sandbox",
-    ],
-    test_host = ":SimulatorApp",
-    deps = [":ui_test_lib"],
-)
-
-ios_ui_test(
-    name = "tablet_ui_tests",
-    size = "large",
-    minimum_os_version = "18.0",
-    runner = ":tablet_simulator",
-    tags = [
-        "exclusive",
-        "manual",
-        "no-sandbox",
-    ],
-    test_filter = "LooksTests/testLight",
-    test_host = ":SimulatorApp",
-    deps = [":ui_test_lib"],
-)
+[
+    ios_ui_test(
+        name = name,
+        size = size,
+        minimum_os_version = "18.0",
+        runner = runner,
+        tags = [
+            "exclusive",
+            "manual",
+            "no-sandbox",
+        ],
+        test_filter = test_filter,
+        test_host = ":SimulatorApp",
+        deps = [":ui_test_lib"],
+    )
+    for name, size, runner, test_filter in [
+        ("phone_ui_tests", "enormous", ":phone_simulator", "-LooksTests/testDark"),
+        # open_installation.py makes the simulator dark for the target with this name.
+        ("dark_ui_tests", "large", ":phone_simulator", "LooksTests/testDark"),
+        ("tablet_ui_tests", "large", ":tablet_simulator", "LooksTests/testLight"),
+    ]
+]

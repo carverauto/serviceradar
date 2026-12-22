@@ -18,7 +18,6 @@ import XCTest
         self.look = look
         test.continueAfterFailure = false
         try StubServer.reset()
-        XCUIDevice.shared.appearance = look == .dark ? .dark : .light
         if look == .largestText {
             app.launchArguments = [
                 "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
@@ -165,6 +164,18 @@ import XCTest
     }
 
     // MARK: Pictures
+
+    /// Of the whole screen on average.
+    var isDark: Bool {
+        let context = CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard let context, let image = XCUIScreen.main.screenshot().image.cgImage else { return false }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard let red = context.data?.load(as: UInt8.self) else { return false }
+        return red < 128
+    }
 
     /// Saves what is on the screen. The names are the same on Android.
     func screenshot(_ name: String) {

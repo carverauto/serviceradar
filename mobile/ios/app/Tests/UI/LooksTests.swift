@@ -4,6 +4,7 @@ import XCTest
 final class LooksTests: XCTestCase {
     @MainActor func testLight() throws { try tour(.light) }
 
+    /// Has a target of its own, which makes the simulator dark.
     @MainActor func testDark() throws { try tour(.dark) }
 
     @MainActor func testLargestText() throws { try tour(.largestText) }
@@ -11,6 +12,7 @@ final class LooksTests: XCTestCase {
     @MainActor private func tour(_ look: Phone.Look) throws {
         let phone = try Phone(self, look)
         phone.see(phone.app.buttons["Connect"])
+        XCTAssertEqual(look == .dark, phone.isDark)
         phone.screenshot("connect")
         phone.connect(to: StubServer.deadAddress)
         phone.see(textWith: "localhost:9 cannot be reached.")
