@@ -29,8 +29,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ClockMapping do
         },
         opts
       )
-      when is_integer(pts) and pts in 0..@max_ticks and is_integer(admitted_at_us) and
-             is_integer(camera_utc_usec) and is_integer(uncertainty_usec) and uncertainty_usec >= 0 do
+      when is_integer(pts) and pts in 0..@max_ticks and is_integer(admitted_at_us) and is_integer(camera_utc_usec) and
+             is_integer(uncertainty_usec) and uncertainty_usec >= 0 do
     max_skew_us = Keyword.get(opts, :max_skew_us, @default_max_skew_us)
     max_uncertainty_us = Keyword.get(opts, :max_uncertainty_us, @default_max_uncertainty_us)
 

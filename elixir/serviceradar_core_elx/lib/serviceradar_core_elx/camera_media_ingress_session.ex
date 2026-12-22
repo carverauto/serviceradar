@@ -218,17 +218,19 @@ defmodule ServiceRadarCoreElx.CameraMediaIngressSession do
 
   defp call_tracker_record_chunk(state, session, chunk) do
     attrs =
-      %{
-        sequence: chunk.sequence,
-        payload: chunk.payload || <<>>,
-        pts: chunk.pts,
-        dts: chunk.dts,
-        keyframe: chunk.keyframe,
-        codec: chunk.codec,
-        payload_format: chunk.payload_format,
-        track_id: chunk.track_id
-      }
-      |> maybe_put_camera_utc(chunk)
+      maybe_put_camera_utc(
+        %{
+          sequence: chunk.sequence,
+          payload: chunk.payload || <<>>,
+          pts: chunk.pts,
+          dts: chunk.dts,
+          keyframe: chunk.keyframe,
+          codec: chunk.codec,
+          payload_format: chunk.payload_format,
+          track_id: chunk.track_id
+        },
+        chunk
+      )
 
     state.tracker.record_chunk(chunk.relay_session_id, chunk.media_ingest_id, attrs)
   catch

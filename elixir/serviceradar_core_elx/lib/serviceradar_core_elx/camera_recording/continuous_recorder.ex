@@ -1666,39 +1666,43 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
         )
 
       true ->
-        pts_delta = block.first_pts - state.anchor_pts
+        continue_or_reanchor_block(state, block, time_basis, observed_utc_us, time_uncertainty_us)
+    end
+  end
 
-        if pts_delta < 0 do
-          reanchor_block(state, block, time_basis, observed_utc_us, time_uncertainty_us, false)
-        else
-          estimated_utc_us = state.anchor_utc_us + ticks_to_us(pts_delta)
-          drift_us = abs(observed_utc_us - estimated_utc_us)
+  defp continue_or_reanchor_block(state, block, time_basis, observed_utc_us, time_uncertainty_us) do
+    pts_delta = block.first_pts - state.anchor_pts
 
-          if drift_us > state.drift_threshold_us do
-            reanchor_block(
-              state,
-              block,
-              time_basis,
-              observed_utc_us,
-              time_uncertainty_us,
-              block.contiguous_with_previous
-            )
-          else
-            attrs =
-              build_time_attrs(
-                time_basis,
-                time_uncertainty_us,
-                block,
-                estimated_utc_us,
-                state.run_id,
-                state.anchor_id,
-                false,
-                block.contiguous_with_previous
-              )
+    cond do
+      pts_delta < 0 ->
+        reanchor_block(state, block, time_basis, observed_utc_us, time_uncertainty_us, false)
 
-            {attrs, state}
-          end
-        end
+      abs(observed_utc_us - (state.anchor_utc_us + ticks_to_us(pts_delta))) > state.drift_threshold_us ->
+        reanchor_block(
+          state,
+          block,
+          time_basis,
+          observed_utc_us,
+          time_uncertainty_us,
+          block.contiguous_with_previous
+        )
+
+      true ->
+        estimated_utc_us = state.anchor_utc_us + ticks_to_us(pts_delta)
+
+        attrs =
+          build_time_attrs(
+            time_basis,
+            time_uncertainty_us,
+            block,
+            estimated_utc_us,
+            state.run_id,
+            state.anchor_id,
+            false,
+            block.contiguous_with_previous
+          )
+
+        {attrs, state}
     end
   end
 
@@ -1729,14 +1733,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
   end
 
   defp block_time_observation(%{
-         record: %{
-           clock: %{
-             "utc_mapping" => %{
-               "origin_utc_usec" => origin_utc_us,
-               "uncertainty_usec" => uncertainty_us
-             }
-           }
-         }
+         record: %{clock: %{"utc_mapping" => %{"origin_utc_usec" => origin_utc_us, "uncertainty_usec" => uncertainty_us}}}
        })
        when is_integer(origin_utc_us) and is_integer(uncertainty_us) and uncertainty_us >= 0 do
     {:camera_reported, origin_utc_us, uncertainty_us}

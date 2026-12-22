@@ -90,14 +90,12 @@ defmodule ServiceRadarNVR.IngestStream do
     {:ok, "unknown", :unknown}
   end
 
-  defp parse_header_utc_mapping(%{
-         "utc_mapping" =>
-           %{
-             "origin_media_ticks" => media,
-             "origin_utc_usec" => utc,
-             "uncertainty_usec" => uncertainty
-           } = mapping
-       } = header)
+  defp parse_header_utc_mapping(
+         %{
+           "utc_mapping" =>
+             %{"origin_media_ticks" => media, "origin_utc_usec" => utc, "uncertainty_usec" => uncertainty} = mapping
+         } = header
+       )
        when map_size(header) == 6 and map_size(mapping) == 3 do
     {:ok, mapping, %{origin_media_ticks: media, origin_utc_usec: utc, uncertainty_usec: uncertainty}}
   end

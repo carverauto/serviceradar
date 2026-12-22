@@ -467,18 +467,20 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTracker do
 
   defp do_record_pipeline_chunk(state, relay_session_id, media_ingest_id, attrs, updated, payload) do
     chunk =
-      %{
-        media_ingest_id: media_ingest_id,
-        sequence: updated.last_sequence,
-        pts: Map.get(attrs, :pts),
-        dts: Map.get(attrs, :dts),
-        codec: optional_string(attrs, :codec),
-        payload_format: optional_string(attrs, :payload_format),
-        track_id: optional_string(attrs, :track_id),
-        keyframe: Map.get(attrs, :keyframe, false) == true,
-        payload: payload
-      }
-      |> maybe_put_camera_utc(attrs)
+      maybe_put_camera_utc(
+        %{
+          media_ingest_id: media_ingest_id,
+          sequence: updated.last_sequence,
+          pts: Map.get(attrs, :pts),
+          dts: Map.get(attrs, :dts),
+          codec: optional_string(attrs, :codec),
+          payload_format: optional_string(attrs, :payload_format),
+          track_id: optional_string(attrs, :track_id),
+          keyframe: Map.get(attrs, :keyframe, false) == true,
+          payload: payload
+        },
+        attrs
+      )
 
     case pipeline_manager(state).record_chunk(relay_session_id, chunk) do
       :ok ->
