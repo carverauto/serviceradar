@@ -56,16 +56,55 @@ tests:
       cnpg.backup.enabled: false
     asserts:
       - hasDocuments: {count: 0}
-  - it: does not isolate the CNPG pods when the release egress policies do not select them
+  - it: renders nothing without any network policy
+    set:
+      networkPolicy.enabled: false
+      networkPolicy.calicoLogDenied.enabled: false
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: refuses to guess when the release selector may not cover the CNPG pods
     set:
       networkPolicy.podSelectorMatchAll: false
     asserts:
-      - hasDocuments: {count: 0}
-  - it: does not isolate the CNPG pods when they run outside the release namespace
+      - failedTemplate: {errorPattern: egressAlreadyRestricted}
+  - it: refuses to guess when the CNPG pods run outside the release namespace
     set:
       cnpg.namespace: database
     asserts:
+      - failedTemplate: {errorPattern: egressAlreadyRestricted}
+  - it: refuses to guess when only the Calico policy is enabled
+    set:
+      networkPolicy.enabled: false
+    asserts:
+      - failedTemplate: {errorPattern: egressAlreadyRestricted}
+  - it: does not ask about restrictions when there are no ranges
+    set:
+      networkPolicy.podSelectorMatchAll: false
+      cnpg.backup.egressCIDRs: []
+    asserts:
       - hasDocuments: {count: 0}
+  - it: adds both allows when a Calico selector alone restricts the CNPG pods
+    set:
+      networkPolicy.podSelectorMatchAll: false
+      networkPolicy.calicoLogDenied.selector: all()
+      cnpg.backup.egressAlreadyRestricted: true
+    asserts:
+      - hasDocuments: {count: 2}
+  - it: follows the CNPG pods to their own namespace
+    set:
+      cnpg.namespace: database
+      cnpg.backup.egressAlreadyRestricted: true
+    asserts:
+      - hasDocuments: {count: 2}
+      - equal: {path: metadata.namespace, value: database}
+  - it: adds only the Kubernetes allow for a policy from outside the chart
+    set:
+      networkPolicy.enabled: false
+      networkPolicy.calicoLogDenied.enabled: false
+      cnpg.backup.egressAlreadyRestricted: true
+    asserts:
+      - hasDocuments: {count: 1}
+      - isKind: {of: NetworkPolicy}
   - it: rejects an IPv4 catch-all range
     set:
       cnpg.backup.egressCIDRs: ["0.0.0.0/0"]

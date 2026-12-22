@@ -1451,6 +1451,7 @@ cnpg:
     # README.md (Key Values) for policy prerequisites and range restrictions.
     egressCIDRs: []
     egressPort: 443
+    egressAlreadyRestricted: false
     barmanObjectStore:
       destinationPath: ""
       endpointURL: ""
