@@ -2,7 +2,7 @@
 
 ## Why
 
-An authored dashboard marked Private can still be opened, and edited, by every user and group that holds a grant on it. The label says one thing and the access rule does another. Packaged dashboards already ignore grants while private.
+Previously, a view grant let recipients open a private authored dashboard and an edit grant also let them change it. Private packaged dashboards already ignore grants when checking who can open them. Package edit checks are unchanged.
 
 ## What Changes
 
@@ -10,7 +10,7 @@ An authored dashboard marked Private can still be opened, and edited, by every u
 - Adding a user or group grant to a private authored dashboard also makes it shared, in the same transaction.
 - The dashboard's Sharing settings gain a visibility control. Choosing Private on a dashboard with grants says that the people and groups lose access until it is shared again.
 - The policy editor says when a group's grant has no effect because the dashboard is private.
-- The homepage audience warning treats a private dashboard as not visible to a group, even one with a grant.
+- The homepage audience warning treats a private authored dashboard as not visible to a group, even one with a grant.
 - A migration changes every private authored dashboard that has a grant to shared, so nobody loses access on upgrade.
 
 ## Impact

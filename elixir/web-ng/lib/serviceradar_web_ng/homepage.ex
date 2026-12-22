@@ -225,7 +225,8 @@ defmodule ServiceRadarWebNG.Homepage do
   @doc """
   True when a dashboard homepage set for an audience (a group, or everyone
   when `group_id` is nil) is not visible to that whole audience: the
-  dashboard is not public and, for a group, private or not granted to it (D4).
+  dashboard is not public and, for a group, lacks a group grant or is a
+  private authored dashboard. Packages retain the group grant check (D4).
   Members who cannot open it fall through at sign-in, so this only warns.
   """
   @spec audience_gap?(term(), Homepage.t() | nil, String.t() | nil) :: boolean()

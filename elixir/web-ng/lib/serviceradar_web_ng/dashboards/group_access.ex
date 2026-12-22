@@ -6,7 +6,7 @@ defmodule ServiceRadarWebNG.Dashboards.GroupAccess do
   transaction, and locks one `(source, target, group)` key before it rereads
   canonical target and grant state.
 
-  A grant on a private target confers nothing, so adding one also makes the
+  A group grant cannot open a private target, so adding one also makes the
   target shared in the same transaction. Revoking never changes visibility.
   """
 
