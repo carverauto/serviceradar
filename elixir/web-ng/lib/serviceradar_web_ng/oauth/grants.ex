@@ -330,13 +330,15 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     end
   end
 
+  # A field present in `idp`, even as nil, replaces the grant's value; an
+  # omitted field keeps it. `IdP.from_conn/1` names every field.
   defp binding(grant, idp) do
     case Map.get(idp, :auth_method) || grant.auth_method do
       :oidc ->
         %{
           auth_method: :oidc,
-          idp_iss: Map.get(idp, :idp_iss) || grant.idp_iss,
-          idp_sid: Map.get(idp, :idp_sid) || grant.idp_sid
+          idp_iss: Map.get(idp, :idp_iss, grant.idp_iss),
+          idp_sid: Map.get(idp, :idp_sid, grant.idp_sid)
         }
 
       method ->

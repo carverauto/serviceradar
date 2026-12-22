@@ -205,45 +205,59 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   # none, and only it may answer with an access token alone: a refresh token that
   # still works after use would escape rotation and reuse detection.
   defp issue(client, grant, family_id, spend \\ nil) do
-    now = DateTime.utc_now()
-    ttl = SessionLimits.access_ttl_seconds(client, grant, now)
+    deadline = SessionLimits.absolute_deadline(client, grant)
 
-    case SessionLimits.refresh_expires_at(client, grant, now) do
+    case SessionLimits.refresh_expires_at(client, grant, DateTime.utc_now()) do
       {:ok, expires_at} ->
         with {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
              :ok <- if(spend, do: spend.(new), else: :ok),
-             {:ok, response} <- access_response(grant, ttl) do
+             {:ok, response} <- access_response(grant, deadline) do
           {:issued, grant, Map.put(response, :refresh_token, plaintext)}
         end
 
       :not_refreshable when is_nil(spend) ->
-        with {:ok, response} <- access_response(grant, ttl), do: {:issued, grant, response}
+        with {:ok, response} <- access_response(grant, deadline), do: {:issued, grant, response}
 
       _not_refreshable_or_expired ->
         {:refused, :invalid_grant}
     end
   end
 
-  defp access_response(grant, ttl) do
+  # The expiry is fixed when the token is signed, after the writes before it,
+  # so the time they take cannot carry it past the deadline. Running out of
+  # time there rolls the whole issuance back.
+  defp access_response(grant, deadline) do
     with {:ok, _} <- McpOAuthGrant.touch(grant, actor: @actor),
          {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor),
-         {:ok, access, _claims} <- mint_access(user, grant, ttl) do
+         {:ok, expiry, expires_in} <- access_expiry(deadline),
+         {:ok, access, _claims} <- mint_access(user, grant, expiry) do
       {:ok,
        %{
          access_token: access,
          token_type: "Bearer",
-         expires_in: ttl,
+         expires_in: expires_in,
          scope: grant.scope
        }}
     end
   end
 
+  defp access_expiry(deadline) do
+    case SessionLimits.access_expiry(deadline, DateTime.utc_now()) do
+      {:ok, _expiry, _expires_in} = ok -> ok
+      :expired -> {:error, :session_expired}
+    end
+  end
+
   # `grant_id` lets `Auth.Guardian` reject the token as soon as the grant is revoked.
-  defp mint_access(user, grant, ttl) do
+  defp mint_access(user, grant, expiry) do
     Guardian.create_api_token(user,
       scopes: String.split(grant.scope),
-      claims: %{"client_id" => grant.client_id, "scope" => grant.scope, "grant_id" => grant.id},
-      ttl: {ttl, :second}
+      claims: %{
+        "client_id" => grant.client_id,
+        "scope" => grant.scope,
+        "grant_id" => grant.id,
+        "exp" => expiry
+      }
     )
   end
 
@@ -387,8 +401,8 @@ defmodule ServiceRadarWebNG.OAuth.Server do
         fetch_grant(token.grant_id)
 
       {:error, :invalid_grant} ->
-        case Guardian.verify_token(plaintext, token_type: "api") do
-          {:ok, _user, %{"grant_id" => id}} -> fetch_grant(id)
+        case Guardian.decode_and_verify(plaintext, %{}, token_type: "api") do
+          {:ok, %{"grant_id" => id}} -> fetch_grant(id)
           {:error, :grant_unavailable} -> {:error, :temporarily_unavailable}
           _unknown -> {:error, :invalid_grant}
         end
@@ -431,7 +445,8 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   defp not_found?(_error), do: false
 
   # MCP clients may omit client_id on refresh; the token names its client.
-  defp refresh_client(token, client_id) when client_id in [nil, token.client_id], do: fetch_client(token.client_id)
+  defp refresh_client(%McpOAuthRefreshToken{client_id: id}, id), do: fetch_client(id)
+  defp refresh_client(%McpOAuthRefreshToken{client_id: "serviceradar-mcp" = id}, nil), do: fetch_client(id)
   defp refresh_client(_token, _client_id), do: {:error, :invalid_grant}
 
   defp fetch_client(id) do

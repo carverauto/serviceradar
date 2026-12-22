@@ -28,7 +28,8 @@ defmodule ServiceRadarWebNGWeb.OAuthAccessDeadlineDbTest do
 
     assert refreshed.expires_in <= 60
     {:ok, claims} = Guardian.decode_and_verify(refreshed.access_token)
-    assert claims["exp"] <= DateTime.to_unix(deadline) + 1
+    assert claims["exp"] <= DateTime.to_unix(deadline)
+    assert claims["exp"] - refreshed.expires_in >= claims["iat"]
 
     [usable] =
       grant.id
