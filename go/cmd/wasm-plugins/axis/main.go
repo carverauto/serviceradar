@@ -385,6 +385,14 @@ type axisDeadlineContext struct {
 	deadline time.Time
 }
 
+func axisSnapshotContext(parent context.Context) context.Context {
+	deadline := time.Now().Add(cameraSnapshotTimeout)
+	if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
+		return parent
+	}
+	return axisDeadlineContext{Context: parent, deadline: deadline}
+}
+
 func (c axisDeadlineContext) Deadline() (time.Time, bool) {
 	return c.deadline, true
 }

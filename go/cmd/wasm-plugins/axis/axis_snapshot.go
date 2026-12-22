@@ -115,8 +115,7 @@ func fetchAxisSnapshot(ctx context.Context, raw []byte, cameraID string) ([]byte
 	if err != nil {
 		return nil, sdk.CameraSourceFailureConnectFailed
 	}
-	ctx, cancel := context.WithTimeout(ctx, cameraSnapshotTimeout)
-	defer cancel()
+	ctx = axisSnapshotContext(ctx)
 	if failure := checkAxisCameraIdentity(ctx, client, cfg, cameraID); failure != nil {
 		return nil, failure.class
 	}

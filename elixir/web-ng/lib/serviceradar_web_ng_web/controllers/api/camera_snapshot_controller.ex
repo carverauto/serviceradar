@@ -24,6 +24,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
+  plug(:put_json_format)
+
   @view_permission "devices.cameras.view"
   @recordings_permission "devices.cameras.recordings.view"
 
@@ -83,6 +85,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
   defp respond({:error, _reason}, conn, _source) do
     conn |> put_status(:service_unavailable) |> json(%{error: "snapshot_unavailable"})
   end
+
+  defp put_json_format(conn, _opts), do: put_format(conn, "json")
 
   defp authorize(%Scope{user: user} = scope) when not is_nil(user) do
     if RBAC.can?(scope, @view_permission), do: :ok, else: {:error, :forbidden}
