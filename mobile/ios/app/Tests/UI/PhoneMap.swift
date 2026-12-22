@@ -12,8 +12,11 @@ extension Phone {
         openTab("Dashboards")
         scroll(to: element(dashboard)).tap()
         let map = see(labelled("Map. "))
-        // With large text it starts under the tab bar.
-        for _ in 0..<10 where map.frame.midY > 0.6 * app.frame.height { swipe(from: 0.7, to: 0.4) }
+        // With large text it starts under the tab bar. A slow simulator scrolls further than the finger moves.
+        for _ in 0..<20 {
+            let middle = map.frame.midY / app.frame.height
+            if middle > 0.6 { swipe(from: 0.6, to: 0.45) } else if middle < 0.3 { swipe(from: 0.45, to: 0.6) }
+        }
         waitUntil("the map is drawn") { shows(color, inMiddleOf: map) }
         return map
     }
