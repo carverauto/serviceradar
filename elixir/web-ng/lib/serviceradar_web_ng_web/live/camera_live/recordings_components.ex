@@ -40,6 +40,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :timeline_anchored_latest?, :boolean, default: true
   attr :timeline_coverage, :map, default: nil
   attr :recording_evidence, :map, default: nil
+  attr :evidence_export_available?, :boolean, default: false
+  attr :evidence_export_in_progress_hold_id, :string, default: nil
+  attr :evidence_export_results, :map, default: %{}
   attr :archive_playback_available, :boolean, default: false
   attr :timeline_playlist_path, :string, default: nil
   attr :timeline_play_from_us, :integer, default: nil
@@ -239,6 +242,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         timeline_anchored_latest?={@timeline_anchored_latest?}
         timeline_coverage={@timeline_coverage}
         recording_evidence={@recording_evidence}
+        evidence_export_available?={@evidence_export_available?}
+        evidence_export_in_progress_hold_id={@evidence_export_in_progress_hold_id}
+        evidence_export_results={@evidence_export_results}
         archive_playback_available={@archive_playback_available}
         timeline_playlist_path={@timeline_playlist_path}
         timeline_play_from_us={@timeline_play_from_us}
@@ -455,6 +461,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :timeline_anchored_latest?, :boolean, default: true
   attr :timeline_coverage, :map, default: nil
   attr :recording_evidence, :map, default: nil
+  attr :evidence_export_available?, :boolean, default: false
+  attr :evidence_export_in_progress_hold_id, :string, default: nil
+  attr :evidence_export_results, :map, default: %{}
   attr :archive_playback_available, :boolean, default: false
   attr :timeline_playlist_path, :string, default: nil
   attr :timeline_play_from_us, :integer, default: nil
@@ -2521,6 +2530,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   <p :if={hold.state == :released && hold.release_reason} class="text-sr-muted">
                     Released: {hold.release_reason}
                   </p>
+
+                  <Evidence.hold_export_action
+                    hold={hold}
+                    can_manage_holds={@can_manage_holds}
+                    export_available?={@evidence_export_available?}
+                    exporting?={@evidence_export_in_progress_hold_id == hold.id}
+                    export_result={Map.get(@evidence_export_results, hold.id)}
+                  />
 
                   <form
                     :if={@can_manage_holds && hold.state == :accepted}
