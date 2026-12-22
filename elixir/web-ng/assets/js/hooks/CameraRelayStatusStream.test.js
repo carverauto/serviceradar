@@ -698,13 +698,14 @@ describe("CameraRelayStatusStream", () => {
     })
 
     it("uncovers the still when the early-media socket closes before WebRTC plays", async () => {
-      const {receive, statusSocket, decoders, playing} = await mountWithEarlyMedia()
+      const {receive, statusSocket, decoders, playing, failed} = await mountWithEarlyMedia()
       receive(1, true)
       decoders[0].outputAll()
       expect(playing()).toBe(true)
 
       statusSocket.emit("close")
       expect(playing()).toBe(false)
+      expect(failed()).toBe(false)
     })
 
     it("lays the decode error over the still until a new decoder draws a picture", async () => {
@@ -731,16 +732,30 @@ describe("CameraRelayStatusStream", () => {
       expect(announced).toEqual([])
     })
 
-    it("ignores a picture the fallback websocket decodes after it closed", async () => {
-      const {peer, sockets, decoders, announced} = await mountWithEarlyMedia()
+    it("marks the player failed when the fallback websocket closes before its first picture", async () => {
+      const {peer, sockets, decoders, announced, failed} = await mountWithEarlyMedia()
       peer.iceConnectionState = "failed"
       peer.dispatchEvent(new Event("iceconnectionstatechange"))
+      expect(failed()).toBe(false)
 
       const websocket = sockets[1]
       websocket.emit("message", {data: encodeFrame({sequence: 1, keyframe: true, pts: 0})})
       websocket.emit("close")
       decoders.at(-1).outputAll()
-      expect(announced).toEqual([])
+      expect(announced).toEqual([false])
+      expect(failed()).toBe(true)
+    })
+
+    it("marks the player failed when the promoted early-media socket closes before its first picture", async () => {
+      const {receive, peer, statusSocket, sockets, announced, failed} = await mountWithEarlyMedia()
+      receive(1, true)
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+      expect(sockets).toHaveLength(1)
+
+      statusSocket.emit("close")
+      expect(announced).toEqual([false])
+      expect(failed()).toBe(true)
     })
 
     it("lays the failure over the still and ignores a picture decoded after the relay failed", async () => {

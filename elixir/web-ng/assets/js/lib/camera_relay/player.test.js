@@ -13,8 +13,14 @@ import {
 } from "./player"
 import {encodeFrame, fakeVideoDecoder} from "./test_media"
 
+const muxers = vi.hoisted(() => [])
+
 vi.mock("jmuxer", () => ({
   default: class {
+    constructor(options) {
+      this.options = options
+      muxers.push(this)
+    }
     feed() {}
     destroy() {}
   },
@@ -215,10 +221,29 @@ describe("CameraRelayMsePlayer", () => {
   function mountPlayer() {
     const video = new EventTarget()
     const onFirstFrame = vi.fn()
-    const player = new CameraRelayMsePlayer({video, onFirstFrame})
+    const onPictureLost = vi.fn()
+    const player = new CameraRelayMsePlayer({video, onFirstFrame, onPictureLost})
     const feed = (sequence, keyframe = false) => player.consume(encodeFrame({sequence, keyframe, pts: sequence * 33_000_000}))
-    return {player, video, feed, onFirstFrame}
+    return {player, video, feed, onFirstFrame, onPictureLost}
   }
+
+  it("reports the picture lost once on a mux or media error, and found again when the video plays", () => {
+    const {video, feed, onFirstFrame, onPictureLost} = mountPlayer()
+    feed(1, true)
+    const muxer = muxers.at(-1)
+    muxer.options.onError(new Error("invented mux failure"))
+    expect(onPictureLost).not.toHaveBeenCalled()
+
+    video.dispatchEvent(new Event("playing"))
+    muxer.options.onError(new Error("invented mux failure"))
+    muxer.options.onUnsupportedCodec()
+    expect(onPictureLost).toHaveBeenCalledTimes(1)
+
+    video.dispatchEvent(new Event("playing"))
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
+    video.dispatchEvent(new Event("error"))
+    expect(onPictureLost).toHaveBeenCalledTimes(2)
+  })
 
   it("reports its first picture when the video element plays, not when media is fed", () => {
     const {video, feed, onFirstFrame} = mountPlayer()

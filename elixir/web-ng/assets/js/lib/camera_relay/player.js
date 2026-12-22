@@ -440,14 +440,19 @@ export class CameraRelayCanvasPlayer {
 }
 
 export class CameraRelayMsePlayer {
-  constructor({video, setStatus, onFirstFrame}) {
+  // onFirstFrame runs when the video element first plays, and again when it
+  // plays after a mux, codec or media error lost the picture (onPictureLost).
+  constructor({video, setStatus, onFirstFrame, onPictureLost}) {
     this.video = video
     this.setStatus = typeof setStatus === "function" ? setStatus : () => {}
     this.onFirstFrame = typeof onFirstFrame === "function" ? onFirstFrame : () => {}
+    this.onPictureLost = typeof onPictureLost === "function" ? onPictureLost : () => {}
+    this.pictured = false
     this.muxer = null
     this.lastTimestampUs = null
     this.fedFrameCount = 0
     this.playingHandler = null
+    this.errorHandler = null
   }
 
   close() {
@@ -462,15 +467,27 @@ export class CameraRelayMsePlayer {
 
   watchPlayback() {
     this.playingHandler = () => {
-      this.stopWatchingPlayback()
+      if (this.pictured) return
+      this.pictured = true
       this.onFirstFrame()
     }
+    this.errorHandler = () => this.losePicture("MSE video element error")
     this.video.addEventListener("playing", this.playingHandler)
+    this.video.addEventListener("error", this.errorHandler)
   }
 
   stopWatchingPlayback() {
     if (this.playingHandler) this.video.removeEventListener("playing", this.playingHandler)
+    if (this.errorHandler) this.video.removeEventListener("error", this.errorHandler)
     this.playingHandler = null
+    this.errorHandler = null
+  }
+
+  losePicture(status) {
+    this.setStatus(status)
+    if (!this.pictured) return
+    this.pictured = false
+    this.onPictureLost()
   }
 
   consume(data) {
@@ -543,8 +560,8 @@ export class CameraRelayMsePlayer {
       flushingTime: 0,
       clearBuffer: true,
       fps: 30,
-      onError: (error) => this.setStatus(`MSE mux error: ${error?.message || error}`),
-      onUnsupportedCodec: () => this.setStatus("Browser MSE H264 playback is unsupported"),
+      onError: (error) => this.losePicture(`MSE mux error: ${error?.message || error}`),
+      onUnsupportedCodec: () => this.losePicture("Browser MSE H264 playback is unsupported"),
     })
 
     this.setStatus("Muxing H264 relay stream for MSE playback")

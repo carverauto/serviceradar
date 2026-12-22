@@ -258,6 +258,14 @@ export class CameraRelayViewer {
     if (this.pictureSource === source) this.losePicture(true)
   }
 
+  // The viewer's last media source closed: nothing will take over, so the
+  // player is failed whether or not it had shown a picture.
+  endStream(source) {
+    if (this.destroyedFlag) return
+    if (this.pictureSource === source) this.pictureSource = null
+    this.onPlayingChange(false, true)
+  }
+
   start() {
     this.startedAt = performance.now()
     this.report("compatibility-status", compatibilityStatus(this.transportSelection, this.playbackMetadata))
@@ -357,7 +365,7 @@ export class CameraRelayViewer {
         this.setState(CAMERA_VIEWER_STATES.FAILED, {reason: "stream_unavailable"})
       } else {
         this.report("transport-status", "Browser stream closed")
-        this.loseSource(socket)
+        this.endStream(socket)
       }
     })
 
@@ -510,9 +518,11 @@ export class CameraRelayViewer {
 
     this.statusSocket.addEventListener("close", () => {
       this.stopSocketKeepalive("statusSocket")
-      if (this.statusSocket === statusSocket) this.statusSocket = null
+      const current = this.statusSocket === statusSocket
+      if (current) this.statusSocket = null
       if (this.player) this.report("transport-status", "Browser stream closed")
-      this.loseSource(statusSocket)
+      if (current && this.player) this.endStream(statusSocket)
+      else if (this.pictureSource === statusSocket) this.losePicture()
     })
   }
 
@@ -1125,6 +1135,7 @@ export class CameraRelayViewer {
           video: this.getVideo(),
           setStatus: (value) => this.report("player-status", value),
           onFirstFrame,
+          onPictureLost: () => this.loseSource(this.socket),
         })
 
       default:
