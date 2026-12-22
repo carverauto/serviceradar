@@ -13,6 +13,7 @@ enum class Feature(val id: String) {
     DASHBOARD_PANELS("dashboards.panels"),
     DASHBOARD_VARIABLES("dashboards.variables"),
     PACKAGE_DASHBOARD_LINK("dashboards.package_link"),
+    DASHBOARD_MAP("dashboards.map"),
     APP_LOCK("app.lock"),
     DEVICE_LIST("devices.list"),
     DEVICE_DETAIL("devices.detail"),

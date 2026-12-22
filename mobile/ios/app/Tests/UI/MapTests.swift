@@ -38,7 +38,9 @@ final class MapTests: XCTestCase {
         phone.waitUntil("the map is drawn again") { phone.shows(.critical, inMiddleOf: map) }
 
         let page = phone.app.buttons["Open full dashboard"]
-        for _ in 0..<10 where !page.isHittable { phone.swipe(from: 0.4, to: 0.6) }
+        // Under the title bar it counts as hittable, but the bar takes the tap.
+        let bar = phone.app.navigationBars.firstMatch
+        for _ in 0..<10 where page.frame.minY < bar.frame.maxY { phone.swipe(from: 0.4, to: 0.6) }
         phone.tap("Open full dashboard")
         phone.seeInBrowser("/dashboards/site-map")
     }

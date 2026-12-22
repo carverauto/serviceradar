@@ -32,6 +32,8 @@ class MapTest {
         phone.goBack()
         phone.seeNoLonger("Open device")
         phone.goBack()
+        // A swipe on a list that is closing would keep it open.
+        phone.see("Show as list")
 
         phone.scrollTo("This app cannot show the map layer \"Coverage\"")
     }
