@@ -39,6 +39,9 @@ jobs:
   ui-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    env:
+      # avdmanager and the emulator have different defaults.
+      ANDROID_AVD_HOME: /home/runner/.android/avd
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
@@ -54,11 +57,13 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Only for the processor of the emulator, which takes a third of the time.
       - name: Build the app and its tests
         working-directory: mobile
         run: |
           set -euo pipefail
-          bazelisk build //android/app:EmulatorApp.apk //android/app:UiTests.apk
+          bazelisk build --android_platforms=@@//platforms:android_x86_64 \
+            //android/app:EmulatorApp.apk //android/app:UiTests.apk
 
       # google_apis images have Chrome and allow adb root. The runner image has accepted the
       # licence of the SDK, so sdkmanager has nothing to ask.
@@ -68,6 +73,7 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           image='system-images;android-35;google_apis;x86_64'
           sdkmanager --install emulator platform-tools "$image" < /dev/null > /dev/null
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd --name ui --package "$image" --device pixel_6
           nohup emulator -avd ui -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim \
             -no-snapshot -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
@@ -85,8 +91,8 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          bazelisk test --test_env=PATH --experimental_convenience_symlinks=normal \
-            --nozip_undeclared_test_outputs //android/app:ui_test
+          bazelisk test --android_platforms=@@//platforms:android_x86_64 --test_env=PATH \
+            --experimental_convenience_symlinks=normal --nozip_undeclared_test_outputs //android/app:ui_test
 
       - name: Keep the screenshots
         if: ${{ !cancelled() }}
