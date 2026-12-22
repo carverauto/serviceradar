@@ -62,7 +62,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
 
   defp continue(conn, user, client, request) do
     cond do
-      idp_token_spent?(conn) and OIDCStrategy.enabled?() ->
+      not has_idp_token?(conn) and IdP.token_taken?(conn) and OIDCStrategy.enabled?() ->
         log_in_then_consent(conn, ~p"/auth/oidc")
 
       client.remember_consent? and Grants.active?(user, client.id) ->
@@ -76,7 +76,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
   # An earlier authorization from this SSO login took its IdP refresh token. A new
   # IdP login, silent while the IdP session lives, supplies one of its own. It
   # returns to consent and not here, so an IdP that issues none cannot loop.
-  defp idp_token_spent?(conn), do: match?(%{auth_method: :oidc, idp_refresh_token: nil}, IdP.from_conn(conn))
+  defp has_idp_token?(conn), do: is_binary(IdP.from_conn(conn).idp_refresh_token)
 
   defp log_in_then_consent(conn, path) do
     conn

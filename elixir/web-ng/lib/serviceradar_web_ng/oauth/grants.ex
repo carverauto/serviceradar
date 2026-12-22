@@ -38,12 +38,13 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   Records the user's consent to `request`, a validated authorization request.
 
   Runs inside a transaction the caller owns, so a failure after this rolls the
-  replacement of an installation's earlier grant back. A request whose code the
-  client has already exchanged is refused with `{:refused, :already_completed}`:
-  the browser keeps a finished request, and approving it again would replace a
-  sign-in the app is using with one it never gets. For a per-installation client
-  that check holds the installation's lock, so an exchange cannot finish between
-  the check and the replacement.
+  replacement of an installation's earlier grant back. For a per-installation
+  client, a request whose code the client has already exchanged is refused with
+  `{:refused, :already_completed}`: the browser keeps a finished request, and
+  approving it again would replace a sign-in the app is using with one it never
+  gets. That check holds the installation's lock, so an exchange cannot finish
+  between the check and the replacement. A shared grant replaces no sign-in, so
+  an MCP client may authorize again with a challenge it has used before.
 
   The IdP refresh token of the login goes to this grant only if no other grant
   has taken it. Otherwise the grant gets none.
@@ -65,8 +66,7 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   end
 
   def open(user, %Client{} = client, request, idp) do
-    with :ok <- ensure_not_completed(user, client, request),
-         {:ok, idp} <- claim_idp_token(idp) do
+    with {:ok, idp} <- claim_idp_token(idp) do
       case lock_active(user, client) do
         {:ok, %McpOAuthGrant{} = grant} -> with {:ok, rebound} <- rebind(grant, idp), do: end_refresh(client, rebound)
         _ -> user |> new_attrs(client, request, idp) |> McpOAuthGrant.create(actor: @actor)

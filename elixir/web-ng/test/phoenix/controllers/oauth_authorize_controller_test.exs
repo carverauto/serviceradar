@@ -42,13 +42,15 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeControllerTest do
     assert idp_token(after_login) == "idp-token-2"
   end
 
-  test "an IdP that issues no refresh token does not loop" do
-    second = authorize(login(nil), @sso)
+  test "a login that answers the return to the IdP without a token does not loop" do
+    first = authorize(login("idp-token-1"), @sso)
+    second = authorize(get_session(first), @sso)
     assert redirected_to(second) == "/auth/oidc"
 
     after_login = second |> get_session() |> conn_with() |> IdP.put_login_token(nil)
     assert get_session(after_login, :user_return_to) == "/oauth/consent"
     assert idp_token(after_login) == nil
+    assert after_login |> get_session() |> authorize(@sso) |> redirected_to() == "/oauth/consent"
   end
 
   test "a new login forgets the previous login's token" do

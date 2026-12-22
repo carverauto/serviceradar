@@ -28,6 +28,8 @@ defmodule ServiceRadarWebNG.OAuth.Client do
     # :loopback, or {:exact, uri}
     redirect: :loopback,
     remember_consent?: false,
+    # Accepts scopes separated by commas, or sent as a list, besides RFC 6749's spaces.
+    lenient_scope_syntax?: false,
     per_installation?: false,
     # How long the immediately preceding refresh token is accepted again.
     refresh_retry_seconds: 0,
@@ -49,6 +51,7 @@ defmodule ServiceRadarWebNG.OAuth.Client do
        required_scope: "mcp",
        permission: Constants.mcp_manage_permission(),
        remember_consent?: true,
+       lenient_scope_syntax?: true,
        idle_seconds: Application.get_env(:serviceradar_web_ng, :mcp_refresh_ttl_seconds, 8 * 3600)
      }}
   end
@@ -88,8 +91,8 @@ defmodule ServiceRadarWebNG.OAuth.Client do
   @spec normalize_scope(t(), term()) :: {:ok, String.t()} | {:error, :invalid_scope}
   def normalize_scope(%__MODULE__{scopes: scopes}, nil), do: {:ok, Enum.join(scopes, " ")}
 
-  def normalize_scope(%__MODULE__{scopes: scopes}, requested) when is_binary(requested) do
-    requested = String.split(requested, ~r/[\s,]+/, trim: true)
+  def normalize_scope(%__MODULE__{scopes: scopes} = client, requested) when is_binary(requested) do
+    requested = split_scope(client, requested)
 
     cond do
       requested == [] -> {:ok, Enum.join(scopes, " ")}
@@ -98,11 +101,16 @@ defmodule ServiceRadarWebNG.OAuth.Client do
     end
   end
 
-  def normalize_scope(%__MODULE__{id: "serviceradar-mcp"} = client, requested) when is_list(requested) do
+  def normalize_scope(%__MODULE__{lenient_scope_syntax?: true} = client, requested) when is_list(requested) do
     if Enum.all?(requested, &is_binary/1),
       do: normalize_scope(client, Enum.join(requested, " ")),
       else: {:error, :invalid_scope}
   end
 
   def normalize_scope(%__MODULE__{}, _requested), do: {:error, :invalid_scope}
+
+  defp split_scope(%__MODULE__{lenient_scope_syntax?: true}, requested),
+    do: String.split(requested, ~r/[\s,]+/, trim: true)
+
+  defp split_scope(%__MODULE__{}, requested), do: String.split(requested)
 end

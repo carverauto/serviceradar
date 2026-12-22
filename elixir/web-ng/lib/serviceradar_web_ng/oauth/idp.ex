@@ -4,7 +4,8 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
 
   The IdP refresh token of a web login may be single use, so it goes to one
   authorization only: `hand_over/1` moves it from the login to the pending
-  request. A later authorization finds none and needs a new IdP login. Two
+  request. A later authorization from that login finds it taken and needs a new
+  IdP login; a login whose provider issued none goes straight on. Two
   requests that read the cookie at the same time both find it, so
   `ServiceRadarWebNG.OAuth.Grants.open/4` also claims it on the server, and only
   one grant gets it.
@@ -16,18 +17,20 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
 
   @login_key "oauth_login_idp_refresh"
   @request_key "oauth_request_idp_refresh"
-  # Earlier releases left the login's token here after giving it to a grant.
+  # Set once the login's token has gone to a request, until the next login.
+  @taken_key "oauth_login_idp_refresh_taken"
+  # Earlier releases left the login's token here, and may have given it to a grant.
   @legacy_key "mcp_idp_refresh"
 
   @doc "Stores the IdP refresh token of a new login, or forgets the last one."
   @spec put_login_token(Plug.Conn.t(), term()) :: Plug.Conn.t()
   def put_login_token(conn, token) do
-    conn = forget_tokens(conn)
+    conn = conn |> forget_tokens() |> delete_session(@taken_key)
 
     cond do
       not is_binary(token) or token == "" -> conn
       # This login was started by an authorization request that is waiting for it.
-      get_session(conn, "mcp_oauth_request") -> put_session(conn, @request_key, token)
+      get_session(conn, "mcp_oauth_request") -> give(conn, token)
       true -> put_session(conn, @login_key, token)
     end
   end
@@ -36,9 +39,20 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
   @spec hand_over(Plug.Conn.t()) :: Plug.Conn.t()
   def hand_over(conn) do
     token = get_session(conn, @login_key)
+    conn = if get_session(conn, @legacy_key), do: put_session(conn, @taken_key, true), else: conn
     conn = forget_tokens(conn)
-    if token, do: put_session(conn, @request_key, token), else: conn
+    if token, do: give(conn, token), else: conn
   end
+
+  @doc """
+  Whether this login had an IdP refresh token that an authorization has taken.
+
+  A request that was abandoned keeps it taken: its grant may hold the token.
+  """
+  @spec token_taken?(Plug.Conn.t()) :: boolean()
+  def token_taken?(conn), do: get_session(conn, @taken_key) == true
+
+  defp give(conn, token), do: conn |> put_session(@request_key, token) |> put_session(@taken_key, true)
 
   @doc "Forgets the pending request once its code has been issued."
   @spec close_request(Plug.Conn.t()) :: Plug.Conn.t()
