@@ -112,6 +112,19 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
              Dashboards.update_authored_dashboard(ctx.member_scope, dashboard, %{title: "Renamed"})
   end
 
+  test "editing a child folder does not allow filing its dashboard in the hidden parent", ctx do
+    :ok = Folders.revoke(ctx.owner_scope, ctx.grant.id)
+    {:ok, _} = Folders.grant(ctx.owner_scope, ctx.site.id, :user, ctx.member.id, :edit)
+    shared = authored_in!(ctx.owner_scope, ctx.site, "Child wall #{ctx.tag}", :shared)
+
+    assert {:error, :not_found} = Catalog.level(ctx.member_scope, ctx.west.id)
+    assert {:ok, _} = Dashboards.update_authored_dashboard(ctx.member_scope, shared, %{title: "Renamed"})
+
+    assert {:error, %Ash.Error.Forbidden{}} = Folders.move(ctx.member_scope, :authored, shared.id, ctx.west.id)
+    assert {:ok, stored} = Dashboards.get_authored_dashboard(ctx.owner_scope, shared.id)
+    assert stored.folder_id == ctx.site.id
+  end
+
   test "a private folder stops inheritance below it", ctx do
     {:ok, hidden} = Folders.create(ctx.owner_scope, ctx.west.id, %{"name" => "Hidden", "visibility" => "private"})
     {:ok, below} = Folders.create(ctx.owner_scope, hidden.id, %{"name" => "Below"})

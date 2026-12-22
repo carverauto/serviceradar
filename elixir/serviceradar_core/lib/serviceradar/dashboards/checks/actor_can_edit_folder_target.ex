@@ -61,15 +61,7 @@ defmodule ServiceRadar.Dashboards.Checks.ActorCanEditFolderTarget do
   defp owns_or_edit_granted?(_actor, _folder_id), do: false
 
   defp target_folder_id(changeset, field) do
-    cond do
-      changeset.action_type == :create ->
-        Ash.Changeset.get_attribute(changeset, field)
-
-      Ash.Changeset.changing_attribute?(changeset, field) ->
-        Ash.Changeset.get_attribute(changeset, field)
-
-      true ->
-        nil
-    end
+    # Ash moves accepted attributes into atomics when upgrading an update.
+    Keyword.get(changeset.atomics, field, Map.get(changeset.attributes, field))
   end
 end
