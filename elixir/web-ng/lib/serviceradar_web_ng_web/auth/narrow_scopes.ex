@@ -124,7 +124,9 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"GET", ~r{^/api/mobile/v1/dashboards/package/[^/]+$}},
       {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/data$}},
       {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/layers/[^/]+/data$}},
-      {"POST", ~r{^/api/query$}}
+      {"POST", ~r{^/api/mobile/v1/alerts/[^/]+/(acknowledge|snooze|unsnooze|resolve)$}},
+      {"POST", ~r{^/api/query$}},
+      {"GET", ~r{^/api/srql/catalog$}}
     ],
     # Short-lived bearer tokens minted over the private control-plane runtime
     # listener for declarative Terraform settings restore after cluster rebuild.

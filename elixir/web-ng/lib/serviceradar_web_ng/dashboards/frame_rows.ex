@@ -7,6 +7,8 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRows do
   """
 
   alias ServiceRadarWebNG.Dashboards.FrameRunner
+  alias ServiceRadarWebNG.SRQL.EntityAccess
+  alias ServiceRadarWebNG.SRQL.Provider
 
   @error_codes %{
     "forbidden" => :forbidden,
@@ -26,8 +28,11 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRows do
   @spec load(map(), term(), keyword()) :: {:ok, t()} | {:error, error()}
   def load(frame, scope, opts \\ []) do
     limit = frame["limit"] || FrameRunner.default_limit()
-    # One row more than the limit shows whether rows are missing.
-    frame = Map.merge(frame, %{"encoding" => "json_rows", "limit" => limit + 1})
+    provider? = frame["query"] |> EntityAccess.extract_entity() |> Provider.entity?()
+    # One row more than the limit shows whether rows are missing. A provider refuses more
+    # than 100 rows, but its next cursor says the same.
+    asked = if provider?, do: limit, else: limit + 1
+    frame = Map.merge(frame, %{"encoding" => "json_rows", "limit" => asked})
 
     case FrameRunner.run([frame], scope, opts) do
       [%{"status" => "error", "error_code" => code}] ->
@@ -38,10 +43,12 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRows do
         {:error, :query_failed}
 
       [%{"results" => rows} = result] ->
+        more? = provider? and is_binary(result["pagination"]["next_cursor"])
+
         {:ok,
          %{
            rows: Enum.take(rows, limit),
-           truncated: length(rows) > limit or result["truncated"] == true,
+           truncated: more? or length(rows) > limit or result["truncated"] == true,
            viz: result["viz"]
          }}
     end

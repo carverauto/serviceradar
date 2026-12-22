@@ -1,0 +1,56 @@
+{
+  "error": null,
+  "pagination": {
+    "limit": 1200,
+    "next_cursor": null,
+    "prev_cursor": null
+  },
+  "results": [
+    {
+      "metric_name": "ifHCInOctets",
+      "series": "ifHCInOctets",
+      "timestamp": "2026-06-12T11:45:00.000000Z",
+      "value": 125000.5
+    },
+    {
+      "metric_name": "ifHCOutOctets",
+      "series": "ifHCOutOctets",
+      "timestamp": "2026-06-12T11:45:00.000000Z",
+      "value": null
+    }
+  ],
+  "schema": {
+    "columns": [
+      "timestamp",
+      "series",
+      "value"
+    ]
+  },
+  "viz": {
+    "columns": [
+      {
+        "name": "timestamp",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "series",
+        "semantic": "series",
+        "type": "text"
+      },
+      {
+        "name": "value",
+        "semantic": "value",
+        "type": "float"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "timeseries",
+        "series": "series",
+        "x": "timestamp",
+        "y": "value"
+      }
+    ]
+  }
+}

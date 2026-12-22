@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileJSON do
 
   use ServiceRadarWebNGWeb, :verified_routes
 
+  alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Homepage
   alias ServiceRadarWebNG.OAuth.Client
 
@@ -64,11 +65,23 @@ defmodule ServiceRadarWebNGWeb.Api.MobileJSON do
   end
 
   defp dashboard({:authored, dashboard} = target) do
-    %{type: "authored", id: dashboard.id, title: dashboard.title, path: Homepage.dashboard_path(target)}
+    %{
+      type: "authored",
+      id: dashboard.id,
+      title: dashboard.title,
+      native: false,
+      path: Homepage.dashboard_path(target)
+    }
   end
 
   # A package dashboard is addressed by its route slug everywhere in the web.
   defp dashboard({:package, instance} = target) do
-    %{type: "package", id: instance.route_slug, title: instance.name, path: Homepage.dashboard_path(target)}
+    %{
+      type: "package",
+      id: instance.route_slug,
+      title: instance.name,
+      native: not is_nil(Dashboards.mobile_view(instance.dashboard_package)),
+      path: Homepage.dashboard_path(target)
+    }
   end
 end

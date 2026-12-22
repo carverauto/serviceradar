@@ -52,7 +52,10 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
           {"panel_status_list.json", "MobileDashboardPanel"},
           {"panel_table.json", "MobileDashboardPanel"},
           {"panel_pivot.json", "MobileDashboardPanel"},
-          {"panel_error.json", "MobileDashboardPanel"}
+          {"panel_error.json", "MobileDashboardPanel"},
+          {"alert_acknowledged.json", "MobileAlertChange"},
+          {"alert_already_acknowledged.json", "MobileAlertChange"},
+          {"alert_snoozed.json", "MobileAlertChange"}
         ] do
       document = name |> MobileContract.document() |> Jason.encode!() |> Jason.decode!()
       schema = Map.fetch!(MobileSpec.schemas(), schema)

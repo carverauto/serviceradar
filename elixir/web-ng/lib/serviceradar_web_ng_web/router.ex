@@ -848,6 +848,10 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/dashboards/package/:slug", MobileDashboardController, :show_package)
     post("/dashboards/package/:slug/panels/:panel_id/data", MobileDashboardController, :package_panel_data)
     post("/dashboards/package/:slug/panels/:panel_id/layers/:layer_id/data", MobileDashboardController, :layer_data)
+    post("/alerts/:id/acknowledge", MobileAlertController, :acknowledge)
+    post("/alerts/:id/snooze", MobileAlertController, :snooze)
+    post("/alerts/:id/unsnooze", MobileAlertController, :unsnooze)
+    post("/alerts/:id/resolve", MobileAlertController, :resolve)
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do

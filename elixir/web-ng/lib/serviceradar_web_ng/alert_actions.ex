@@ -35,6 +35,11 @@ defmodule ServiceRadarWebNG.AlertActions do
   Durations and action names arrive as strings from the browser. They are
   mapped through the explicit whitelists below. Nothing here calls
   `String.to_atom/1` or `String.to_existing_atom/1`.
+
+  ## Where an action came from
+
+  The audit row says `:ui` unless the caller passes `source: :api`, as the mobile
+  apps' endpoints do.
   """
 
   use Boundary,
@@ -383,7 +388,7 @@ defmodule ServiceRadarWebNG.AlertActions do
                |> Ash.Changeset.for_update(action, alert_params(action, scope, note, snooze_until), scope: scope)
                |> Ash.update(scope: scope),
              {:ok, _acknowledgement} <-
-               record_acknowledgement(scope, action, updated, note, snooze_until, now),
+               record_acknowledgement(scope, action, updated, note, snooze_until, now, Keyword.get(opts, :source, :ui)),
              :ok <- ensure_resolution_routed(action, updated, opts) do
           updated
         end
@@ -439,9 +444,9 @@ defmodule ServiceRadarWebNG.AlertActions do
   # `:unsnooze` is a correction of an operator's own deferral rather than an
   # inbound action on the incident, and the acknowledgement enum has no member
   # for it, so it is not audited as one.
-  defp record_acknowledgement(_scope, :unsnooze, _alert, _note, _snooze_until, _now), do: {:ok, nil}
+  defp record_acknowledgement(_scope, :unsnooze, _alert, _note, _snooze_until, _now, _source), do: {:ok, nil}
 
-  defp record_acknowledgement(scope, action, alert, note, snooze_until, now) do
+  defp record_acknowledgement(scope, action, alert, note, snooze_until, now, source) do
     NotificationAcknowledgement
     |> Ash.Changeset.for_create(
       :record,
@@ -452,7 +457,7 @@ defmodule ServiceRadarWebNG.AlertActions do
         actor_user_id: actor_id(scope),
         note: note,
         snooze_until: snooze_until,
-        source: :ui,
+        source: source,
         received_at: now
       },
       scope: scope

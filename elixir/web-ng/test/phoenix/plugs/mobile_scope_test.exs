@@ -17,7 +17,12 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
     {"GET", "/api/mobile/v1/dashboards/package/terminal-map"},
     {"POST", "/api/mobile/v1/dashboards/package/terminal-map/panels/00000000-0000-4000-8000-000000000002/data"},
     {"POST", "/api/mobile/v1/dashboards/package/terminal-map/panels/site01/layers/sites/data"},
-    {"POST", "/api/query"}
+    {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/acknowledge"},
+    {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/snooze"},
+    {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/unsnooze"},
+    {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/resolve"},
+    {"POST", "/api/query"},
+    {"GET", "/api/srql/catalog"}
   ]
 
   test "every allowlisted route is requested here and exists in the router" do
@@ -55,6 +60,11 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
           {"POST", "/api/mobile/v1/dashboards/authored/site01/panels"},
           {"GET", "/api/mobile/v1/dashboards/package/terminal-map/renderer"},
           {"POST", "/api/mobile/v1/dashboards/package/terminal-map/panels/1/layers/data"},
+          {"POST", "/api/mobile/v1/alerts/site01/suppress"},
+          {"POST", "/api/mobile/v1/alerts/site01/resolve/extra"},
+          {"PATCH", "/api/v2/alerts/site01/acknowledge"},
+          {"POST", "/api/srql/catalog"},
+          {"GET", "/api/srql/catalog/devices"},
           {"POST", "/api/v1/dashboard-packages"},
           {"POST", "/api/v2/rules"}
         ] do

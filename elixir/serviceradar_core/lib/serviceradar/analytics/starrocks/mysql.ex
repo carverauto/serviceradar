@@ -28,8 +28,9 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   including when the client timeout is `:infinity`.
 
   The caller's `:timeout` bounds the whole time its statement holds the
-  connection. The statements `after_connect` sends are bounded by the pool's
-  default timeout.
+  connection. A statement that reaches it is `{:error, :deadline}`; a
+  connection lost before that is `{:error, :connect_failed}`. The statements
+  `after_connect` sends are bounded by the pool's default timeout.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env
@@ -64,6 +65,8 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
         {:error, :starrocks_mysql_not_started}
 
       _pid ->
+        started = System.monotonic_time(:millisecond)
+
         case MyXQL.query(conn, limit_statement(sql, timeout), [],
                query_type: :text,
                timeout: timeout
@@ -71,8 +74,12 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
           {:ok, result} ->
             {:ok, to_postgrex(result)}
 
+          # The pool closes the connection of a statement that ran out of time, which
+          # the driver reports like any other lost connection.
           {:error, %DBConnection.ConnectionError{}} ->
-            {:error, :connect_failed}
+            if System.monotonic_time(:millisecond) - started >= timeout,
+              do: {:error, :deadline},
+              else: {:error, :connect_failed}
 
           {:error, %MyXQL.Error{} = error} ->
             {:error, {:starrocks_mysql, Exception.message(error)}}

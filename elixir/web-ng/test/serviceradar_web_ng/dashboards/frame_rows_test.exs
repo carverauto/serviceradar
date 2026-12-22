@@ -9,7 +9,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRowsTest do
   # The test passes its answer as the scope: a function of the query options.
   defmodule FakeSRQL do
     @moduledoc false
-    def query("in:wifi_sites", %{scope: answer} = opts), do: answer.(opts)
+    def query("in:" <> _entity, %{scope: answer} = opts), do: answer.(opts)
 
     # What the real Arrow path returns for this entity: one column of objects.
     def query_arrow("in:wifi_sites", _opts), do: Native.encode_arrow_json(["result"], ~s([{"result": {}}]))
@@ -30,6 +30,22 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRowsTest do
     many = List.duplicate(%{"site_code" => "SITE01"}, 501)
     assert {:ok, %{rows: rows, truncated: true}} = load.(Map.delete(@frame, "limit"), many)
     assert length(rows) == 500
+  end
+
+  # A provider refuses a query for more than 100 rows, so the frame may not ask for 101.
+  test "a provider's frame with the largest limit is asked for as it is" do
+    frame = Map.merge(@frame, %{"query" => "in:cases", "limit" => 100})
+
+    page = fn next_cursor ->
+      fn %{limit: limit} when limit <= 100 ->
+        rows = List.duplicate(%{"title" => "Case"}, limit)
+        {:ok, %{"results" => rows, "pagination" => %{"next_cursor" => next_cursor}}}
+      end
+    end
+
+    assert {:ok, %{rows: rows, truncated: false}} = load(frame, page.(nil))
+    assert length(rows) == 100
+    assert {:ok, %{rows: ^rows, truncated: true}} = load(frame, page.("page-2"))
   end
 
   test "rows from an interrupted walk are reported as truncated" do

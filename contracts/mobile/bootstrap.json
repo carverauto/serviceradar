@@ -34,6 +34,7 @@
   ],
   "home_dashboard": {
     "id": "00000000-0000-4000-8000-000000000002",
+    "native": false,
     "path": "/dashboard/site01-overview",
     "title": "SITE01 overview",
     "type": "authored"

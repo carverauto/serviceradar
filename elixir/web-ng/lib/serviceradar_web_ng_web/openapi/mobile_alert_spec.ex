@@ -1,0 +1,92 @@
+defmodule ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec do
+  @moduledoc "OpenAPI 3.0 definitions of the mobile apps' alert actions. See `MobileSpec`."
+
+  import ServiceRadarWebNGWeb.OpenAPI.MobileSchemas
+
+  alias OpenApiSpex.Operation
+  alias OpenApiSpex.PathItem
+  alias OpenApiSpex.Schema
+  alias ServiceRadarWebNG.AlertActions
+
+  @spec paths(String.t()) :: map()
+  def paths(tag) do
+    %{
+      "/api/mobile/v1/alerts/{id}/acknowledge" => %PathItem{
+        post: operation(tag, "acknowledgeMobileAlert", "Acknowledge an alert")
+      },
+      "/api/mobile/v1/alerts/{id}/snooze" => %PathItem{
+        post: %{
+          operation(tag, "snoozeMobileAlert", "Send no notifications for an alert for some time")
+          | requestBody: body("MobileAlertSnoozeRequest")
+        }
+      },
+      "/api/mobile/v1/alerts/{id}/unsnooze" => %PathItem{
+        post: operation(tag, "unsnoozeMobileAlert", "End the snooze of an alert")
+      },
+      "/api/mobile/v1/alerts/{id}/resolve" => %PathItem{
+        post: operation(tag, "resolveMobileAlert", "Resolve an alert")
+      }
+    }
+  end
+
+  @spec schemas() :: %{String.t() => Schema.t()}
+  def schemas do
+    %{
+      "MobileAlertSnoozeRequest" => object(%{duration: one_of(Enum.map(AlertActions.snooze_options(), & &1.value))}),
+      "MobileAlertChange" =>
+        object(%{
+          applied: %Schema{
+            type: :boolean,
+            description: "False when the state of the alert no longer allows the action. The alert is then as it is now."
+          },
+          alert: alert()
+        })
+    }
+  end
+
+  defp operation(tag, id, summary) do
+    %Operation{
+      operationId: id,
+      summary: summary,
+      tags: [tag],
+      parameters: [path_parameter(:id, "The alert's id")],
+      responses:
+        Map.merge(signed_in_errors(), %{
+          200 => json_response("The alert after the action", "MobileAlertChange"),
+          400 => json_response("A parameter is not valid", "MobileError"),
+          403 =>
+            json_response("The user may not change alerts, or the token's scope does not allow this route", "MobileError"),
+          404 => json_response("It does not exist, or the user may not see it", "MobileError"),
+          503 => json_response("The alert was not changed. Try again.", "MobileError")
+        })
+    }
+  end
+
+  defp alert do
+    object(%{
+      id: uuid(),
+      title: string(),
+      description: nullable(string()),
+      severity: string("New values may appear"),
+      status: string("New values may appear"),
+      source_type: nullable(string()),
+      device_uid: nullable(string()),
+      agent_uid: nullable(string()),
+      metric_name: nullable(string()),
+      metric_value: nullable(number()),
+      threshold_value: nullable(number()),
+      comparison: nullable(string()),
+      triggered_at: instant(),
+      acknowledged_at: instant(),
+      acknowledged_by: nullable(string()),
+      resolved_at: instant(),
+      resolved_by: nullable(string()),
+      resolution_note: nullable(string()),
+      escalated_at: instant(),
+      escalation_reason: nullable(string()),
+      snooze_until: instant()
+    })
+  end
+
+  defp instant, do: nullable(%Schema{type: :string, format: :"date-time"})
+end

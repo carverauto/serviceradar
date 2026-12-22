@@ -50,6 +50,7 @@ rust_library(
 # //rust/... — see integration_tests/srql/BUILD.bazel.
 rust_test(
     name = "srql_lib_test",
+    compile_data = ["//contracts/mobile:queries.json"],
     crate = ":srql_lib",
     env = {"HEGEL_DEFAULT_PROFILE": "ci"},
     deps = all_crate_deps(

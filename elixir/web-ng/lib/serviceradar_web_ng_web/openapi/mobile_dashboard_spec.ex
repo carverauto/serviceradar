@@ -8,7 +8,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
   alias OpenApiSpex.Operation
   alias OpenApiSpex.Parameter
   alias OpenApiSpex.PathItem
-  alias OpenApiSpex.RequestBody
   alias OpenApiSpex.Response
   alias OpenApiSpex.Schema
   alias ServiceRadarWebNG.Dashboards.QueryTokens
@@ -192,14 +191,6 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
   end
 
   defp page_parameter, do: query(:page, %Schema{type: :integer, minimum: 0}, "From 0")
-
-  defp path_parameter(name, description) do
-    %Parameter{name: name, in: :path, required: true, schema: string(), description: description}
-  end
-
-  defp body(schema) do
-    %RequestBody{required: true, content: %{"application/json" => %MediaType{schema: reference(schema)}}}
-  end
 
   defp folder, do: object(%{id: uuid(), title: string()})
   defp folder_entry, do: object(%{id: uuid(), title: string(), path: array(folder())})

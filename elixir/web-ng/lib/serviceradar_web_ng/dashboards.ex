@@ -5,7 +5,12 @@ defmodule ServiceRadarWebNG.Dashboards do
 
   use Boundary,
     top_level?: true,
-    deps: [ServiceRadarWebNG, ServiceRadarWebNG.Plugins],
+    deps: [
+      ServiceRadarWebNG,
+      ServiceRadarWebNG.Plugins,
+      ServiceRadarWebNG.SRQL,
+      ServiceRadarWebNG.SRQL.EntityAccess
+    ],
     exports: :all
 
   alias ServiceRadarWebNG.Dashboards.Authored

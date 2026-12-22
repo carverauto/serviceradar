@@ -120,6 +120,11 @@ If the query is invalid, the API responds with `400 Bad Request` and an
 { "error": "missing required field: query" }
 ```
 
+A query that runs longer than the server allows is also a `400`; its message asks
+for a shorter time range. If the database cannot be reached or fails, the API
+responds with `503 Service Unavailable`, a `Retry-After` header and the `error`
+code `temporarily_unavailable`. The cause is in the server's log.
+
 For pagination across large result sets, pass the `next_cursor` value from a
 response back as the `cursor` field (with `direction: "next"`) on the
 following request.

@@ -5,6 +5,12 @@ defmodule ServiceRadar.Dashboards.MobileView.Checks do
   """
 
   @where_field ~r/\A[a-z][a-z0-9_.]{0,63}\z/
+  # The words the SRQL parser (rust/srql/src/parser.rs) reads as part of the query itself. As a
+  # filter they would change the frame's entity, size, order or time instead.
+  @control_words ~w(
+    agg bounded bucket context downsample in limit mode order other rollup_stats series sort stats
+    time timeframe value_field window
+  )
   @max_where 8
 
   @doc "Runs `check` on each item with the item's path, such as `mobile_view.panels[2]`."
@@ -108,9 +114,11 @@ defmodule ServiceRadar.Dashboards.MobileView.Checks do
   defp filter({field, value}, path, variables) do
     path = "#{path}.#{field}"
 
-    if field =~ @where_field,
-      do: filter_value(value, path, variables),
-      else: ["#{path} is not a valid SRQL field name"]
+    cond do
+      field in @control_words -> ["#{path} is an SRQL control word, not a field"]
+      field =~ @where_field -> filter_value(value, path, variables)
+      true -> ["#{path} is not a valid SRQL field name"]
+    end
   end
 
   defp filter_value("$" <> name, path, variables) do
