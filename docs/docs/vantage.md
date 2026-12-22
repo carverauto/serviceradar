@@ -93,8 +93,11 @@ On `/cameras`, choose **Remove camera** on an open tile to remove the
 camera from live views while keeping its device in inventory. To see when
 and why a camera was removed or to select **Restore**, open **Settings >
 Recording & Storage** and choose **Removed cameras and their recordings**
-(`/cameras/removed`). Viewing the list requires `devices.view`. Removing
-or restoring a camera requires `devices.delete`.
+(`/cameras/removed`). The list includes cameras covered by your
+[live](./rbac-and-roles.md#live-camera-video) or
+[playback](./rbac-and-roles.md#recording-metadata-and-footage) access.
+Only cameras with playback access show a recordings link. Removing or
+restoring a camera requires `devices.delete`.
 If the device is still deleted, restore it first. The **Still reported by
 vendor** badge means the vendor reported the camera again after removal
 and the camera remains removed.

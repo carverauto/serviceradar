@@ -88,7 +88,7 @@ configured (see
 
 ### Live camera video
 
-Seeing a camera needs `devices.cameras.view`, either fleet-wide from the role
+Listing a camera in live inventory requires `devices.cameras.view`, either fleet-wide from the role
 profile or through a
 [device group grant](#managing-device-groups-and-grants) on a group the camera's device is in.
 It covers listing and counting cameras, opening a camera relay, the WebRTC and
@@ -103,12 +103,13 @@ cameras, and `devices.cameras.view` does not need `devices.view`. When this
 permission was introduced, custom profiles that already granted `devices.view`
 were given it, so upgrading did not change who can watch cameras.
 
-A change to a grant or to a device's groups applies to the next request. A
-websocket stream that is already open re-checks access about once a second and
-closes. Live tiles on a page re-check when they refresh, within about 15
-seconds, and drop the camera. A WebRTC connection that is already established
-has no per-frame check: it ends when the page drops the tile or the viewer
-leaves.
+A change to a grant or to a device's groups applies to the next request.
+Open websocket streams check access about once a second and close if the
+viewer loses access. Live pages check about every 15 seconds. On the Cameras
+page, losing live access empties that camera's slot and leaves the other
+viewports in place. The server checks WebRTC access on connection and
+reconnection. An established stream ends when the page drops the tile or
+the viewer leaves.
 
 The entity-to-permission mapping and scope authorization contract are owned by
 `ServiceRadarWebNG.SRQL.EntityAccess` in
@@ -133,8 +134,11 @@ profiles (see [Camera Recording & NVR](./camera-recording.md)):
 
 ### Recording metadata and footage
 
-Opening a camera's Recordings page, listing historical camera recordings,
-inspecting timeline coverage or metadata, requesting a timeline or archive
+The recording catalog includes timeline coverage, clip lists and holds.
+You can read it for cameras you have playback access to, or for the entire
+fleet with any [recording settings permission](#camera-recording-and-storage-settings).
+
+Opening a camera's Recordings page, requesting a timeline or archive
 playlist, fetching clip thumbnails, searching clips, or reading recorded footage
 requires `devices.cameras.recordings.view`, fleet-wide or through a
 [device group grant](#managing-device-groups-and-grants) that covers the camera. Live-video
@@ -165,9 +169,8 @@ per-block hold-pin status on `?tab=cameras`.
 
 Opening `/settings/recording` requires at least one of
 `settings.recording.view`, `settings.recording.manage`, or
-`settings.recording.operate`. Each permission gives access to the recording
-catalog for every camera and can only be assigned fleet-wide. Camera source
-and relay-eligible stream profile lists on `?tab=cameras` and `?tab=policy`
+`settings.recording.operate`. These permissions can only be assigned fleet-wide.
+Camera source and relay-eligible stream profile lists on `?tab=cameras` and `?tab=policy`
 are limited to cameras covered by [live camera access](#live-camera-video).
 
 Selecting or changing the writer, optional reader, or optional retention delete
@@ -345,9 +348,9 @@ to update several devices at once, only covered devices are updated. The
 `devices.cameras.view` shows the cameras whose device is in a covered group and
 their live video. `devices.cameras.recordings.view` opens those cameras'
 recordings, timelines, thumbnails, clips and clip search. Each is separate, and
-neither needs any fleet-wide permission: a user with only a camera grant can open
-the Cameras page and sees only their cameras. SRQL `in:cameras` queries return,
-count and page over the same cameras.
+neither needs any fleet-wide permission. The Cameras page and SRQL
+`in:cameras` queries use [live camera access](#live-camera-video) for
+inventory, counts and pagination.
 
 A grant never confers deleting, restoring or bulk-deleting devices, and never
 confers changing group membership. Those stay fleet-wide permissions.

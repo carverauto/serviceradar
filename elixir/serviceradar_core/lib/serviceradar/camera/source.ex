@@ -18,7 +18,7 @@ defmodule ServiceRadar.Camera.Source do
   `add_camera_source_lifecycle` migration). `ServiceRadar.Camera.Lifecycle` is
   the operator-facing API.
 
-  Every camera reader lists sources through `:viewable`, which leaves retired
+  Live inventory lists sources through `:viewable`, which leaves retired
   sources out and keeps missing ones. Retired sources are never deleted: the
   retained `(vendor, vendor_camera_id)` row is what keeps ingest from recreating
   a removed camera, and its recordings stay reachable until retention ends.
