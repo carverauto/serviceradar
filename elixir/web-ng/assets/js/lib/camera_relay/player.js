@@ -8,7 +8,12 @@ const ANNEXB_START_CODE_3 = [0x00, 0x00, 0x01]
 const ANNEXB_START_CODE_4 = [0x00, 0x00, 0x00, 0x01]
 const H264_SPS_NAL_TYPE = 7
 const DEFAULT_FRAME_DURATION_US = 33_333
-const MAX_DECODE_QUEUE_SIZE = 12
+// The relay opens with everything since the last keyframe, up to 150 frames, so
+// the queue has to hold a full replay. Beyond that the decoder is too slow for
+// the stream, and it skips to the next keyframe rather than decode across a gap.
+const MAX_DECODE_QUEUE_SIZE = 180
+// The replay has been worked through once no more than this is still queued.
+const LIVE_DECODE_QUEUE_SIZE = 2
 
 export const CAMERA_RELAY_WEBCODECS_TRANSPORT = "websocket_h264_annexb_webcodecs"
 export const CAMERA_RELAY_MSE_TRANSPORT = "websocket_h264_annexb_jmuxer_mse"
@@ -278,9 +283,13 @@ export function selectRelayPlaybackTransport(metadata = {}, capabilities = detec
 }
 
 export class CameraRelayCanvasPlayer {
-  constructor({canvas, setStatus}) {
+  // onFirstFrame runs once, when the first picture is on the canvas.
+  constructor({canvas, setStatus, onFirstFrame}) {
     this.canvas = canvas
     this.setStatus = typeof setStatus === "function" ? setStatus : () => {}
+    this.onFirstFrame = typeof onFirstFrame === "function" ? onFirstFrame : () => {}
+    this.skippingToKeyframe = false
+    this.catchingUp = true
     this.decoder = null
     this.context = null
     this.codec = null
@@ -322,7 +331,13 @@ export class CameraRelayCanvasPlayer {
       return {decoded: false, reason: "decoder_not_ready"}
     }
 
-    if (this.decoder.decodeQueueSize > MAX_DECODE_QUEUE_SIZE && !frame.keyframe) {
+    if (frame.keyframe) {
+      this.skippingToKeyframe = false
+    } else if (this.decoder.decodeQueueSize > MAX_DECODE_QUEUE_SIZE) {
+      this.skippingToKeyframe = true
+    }
+
+    if (this.skippingToKeyframe) {
       this.droppedFrameCount += 1
       this.setStatus(`Dropping delayed video frames (${this.droppedFrameCount})`)
       return {decoded: false, reason: "decoder_backpressure"}
@@ -349,24 +364,28 @@ export class CameraRelayCanvasPlayer {
   }
 
   ensureDecoder(frame) {
-    const codec = codecStringFromAnnexB(frame.payload)
+    const codec = frame.keyframe ? codecStringFromAnnexB(frame.payload) : null
 
     if (!this.decoder) {
-      if (!frame.keyframe || !codec) {
+      if (!codec) {
         this.setStatus("Waiting for H264 keyframe and SPS")
         return false
       }
 
       this.context = this.canvas?.getContext("2d", {alpha: false, desynchronized: true})
       this.codec = codec
-      this.decoder = new VideoDecoder({
+      const decoder = new VideoDecoder({
         output: (videoFrame) => this.render(videoFrame),
-        error: (error) => this.setStatus(`Video decode error: ${error.message}`),
+        // An error closes the decoder for good; the next keyframe starts a new one.
+        error: (error) => {
+          if (this.decoder === decoder) this.decoder = null
+          this.setStatus(`Video decode error: ${error.message}`)
+        },
       })
+      this.decoder = decoder
       this.decoder.configure({
         codec,
         optimizeForLatency: true,
-        hardwareAcceleration: "prefer-hardware",
       })
       this.setStatus(`Decoding ${codec} video`)
       return true
@@ -389,6 +408,12 @@ export class CameraRelayCanvasPlayer {
         return
       }
 
+      // Replayed frames are decoded for the ones after them, not to be watched.
+      if (this.catchingUp && this.decodedFrameCount > 0) {
+        if (this.decoder?.decodeQueueSize > LIVE_DECODE_QUEUE_SIZE) return
+        this.catchingUp = false
+      }
+
       if (this.canvas.width !== videoFrame.codedWidth || this.canvas.height !== videoFrame.codedHeight) {
         this.canvas.width = videoFrame.codedWidth
         this.canvas.height = videoFrame.codedHeight
@@ -397,6 +422,7 @@ export class CameraRelayCanvasPlayer {
       this.context.drawImage(videoFrame, 0, 0, this.canvas.width, this.canvas.height)
       this.decodedFrameCount += 1
       this.setStatus(`Rendering live video (${this.decodedFrameCount} frames)`)
+      if (this.decodedFrameCount === 1) this.onFirstFrame()
     } finally {
       videoFrame.close()
     }
@@ -404,20 +430,37 @@ export class CameraRelayCanvasPlayer {
 }
 
 export class CameraRelayMsePlayer {
-  constructor({video, setStatus}) {
+  constructor({video, setStatus, onFirstFrame}) {
     this.video = video
     this.setStatus = typeof setStatus === "function" ? setStatus : () => {}
+    this.onFirstFrame = typeof onFirstFrame === "function" ? onFirstFrame : () => {}
     this.muxer = null
     this.lastTimestampUs = null
     this.fedFrameCount = 0
+    this.playingHandler = null
   }
 
   close() {
+    this.stopWatchingPlayback()
+
     if (this.muxer && typeof this.muxer.destroy === "function") {
       this.muxer.destroy()
     }
 
     this.muxer = null
+  }
+
+  watchPlayback() {
+    this.playingHandler = () => {
+      this.stopWatchingPlayback()
+      this.onFirstFrame()
+    }
+    this.video.addEventListener("playing", this.playingHandler)
+  }
+
+  stopWatchingPlayback() {
+    if (this.playingHandler) this.video.removeEventListener("playing", this.playingHandler)
+    this.playingHandler = null
   }
 
   consume(data) {
@@ -481,6 +524,7 @@ export class CameraRelayMsePlayer {
     this.video.autoplay = true
     this.video.muted = true
     this.video.playsInline = true
+    this.watchPlayback()
 
     this.muxer = new JMuxer({
       node: this.video,

@@ -167,6 +167,18 @@ defmodule ServiceRadar.Telemetry do
   end
 
   @doc """
+  Emits one stage of a viewer start, timed from the moment the viewer asked.
+  """
+  @spec emit_camera_viewer_start(atom(), non_neg_integer(), map()) :: :ok
+  def emit_camera_viewer_start(stage, elapsed_ms, metadata) when is_atom(stage) do
+    emit(
+      @prefix ++ [:camera_relay, :viewer, :start],
+      %{elapsed_ms: elapsed_ms},
+      enrich_metadata(Map.put(metadata, :stage, stage))
+    )
+  end
+
+  @doc """
   Emits a camera relay analysis branch or sample event.
   """
   @spec emit_camera_relay_analysis_event(atom(), map(), map()) :: :ok
@@ -1323,6 +1335,11 @@ defmodule ServiceRadar.Telemetry do
         measurement: :viewer_count,
         tags: [:relay_boundary, :relay_session_id],
         description: "Latest viewer count for a camera relay session"
+      ),
+      distribution("serviceradar.camera_relay.viewer.start.elapsed_ms",
+        tags: [:stage, :transport],
+        description: "Time from a viewer's request to each stage of its start",
+        reporter_options: [buckets: [50, 100, 250, 500, 750, 1_000, 2_000, 5_000, 10_000]]
       ),
       counter("serviceradar.camera_relay.analysis.branch_opened.count",
         tags: [:relay_boundary],

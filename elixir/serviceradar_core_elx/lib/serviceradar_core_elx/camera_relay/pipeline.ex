@@ -65,6 +65,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
     {[notify_child: {@source, {:media_chunk, chunk}}], offer_recording(state, chunk)}
   end
 
+  def handle_info(:websocket_viewer_joined, _ctx, state) do
+    {[notify_child: {:browser_pubsub_sink, :viewer_joined}], state}
+  end
+
   def handle_info(:end_of_stream, _ctx, state) do
     if state.recorder, do: Inbox.finish(state.recorder.inbox)
     {[notify_child: {@source, :end_of_stream}], state}
@@ -252,7 +256,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
   # RTCP PLI or the camera's next IDR keyframe.
   @impl true
   def handle_child_notification(:connected, {:webrtc_sink, viewer_session_id}, _ctx, state) do
-    if Map.has_key?(state.viewers, viewer_session_id) do
+    if member = Map.get(state.viewers, viewer_session_id) do
+      if is_pid(member.notify), do: send(member.notify, {:camera_relay_webrtc_connected, viewer_session_id})
       {[notify_child: {@webrtc_tee, {:replay_keyframe, Pad.ref(:push_output, viewer_session_id)}}], state}
     else
       {[], state}
