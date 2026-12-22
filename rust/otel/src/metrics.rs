@@ -222,15 +222,15 @@ pub fn record_span_metrics(
     }
 
     // Record gRPC-specific metrics if gRPC attributes are present
-    if let Some(grpc_method) = span_attributes.get("rpc.method") {
-        let grpc_service = span_attributes.get("rpc.service").map_or("unknown", |v| *v);
-        let status_code = span_attributes
-            .get("rpc.grpc.status_code")
-            .map_or("unknown", |v| *v);
-
+    if let Some(call) = crate::span_rpc::grpc_call(span_attributes) {
         let labels = bounded_labels(
             &GRPC_LABELS,
-            [service_name, grpc_service, grpc_method, status_code],
+            [
+                service_name,
+                call.service,
+                call.method,
+                call.status.unwrap_or("unknown"),
+            ],
         );
         GRPC_REQUEST_DURATION_HISTOGRAM
             .with_label_values(&labels)
@@ -390,7 +390,7 @@ mod tests {
         );
         assert_eq!(
             GRPC_REQUEST_DURATION_HISTOGRAM
-                .with_label_values(&["metrics-control", "Health", "Check", "0"])
+                .with_label_values(&["metrics-control", "Health", "Check", "OK"])
                 .get_sample_sum(),
             0.25
         );

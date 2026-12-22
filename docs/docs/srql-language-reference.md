@@ -1391,7 +1391,7 @@ in:timeseries_metric_disk_hourly metric_name:"disk.used_percent" device_id:"sr:h
 | `http_status_code` | | HTTP status code |
 | `grpc_service` | | gRPC service name |
 | `grpc_method` | | gRPC method name |
-| `grpc_status_code` | | gRPC status code |
+| `grpc_status_code` | | gRPC status name, such as `OK` or `UNAVAILABLE` |
 | `is_slow` | | Slow-request flag (`true`/`false`) |
 
 Sortable fields: `timestamp`, `service_name` / `service`, `metric_type` / `type`,

@@ -12,6 +12,7 @@ pub mod output;
 pub mod rum;
 pub mod server;
 pub mod setup;
+mod span_rpc;
 pub mod tls;
 
 pub mod rum_proto {
@@ -321,7 +322,21 @@ impl ServiceRadarCollector {
                     let span_id = hex::encode(&span.span_id);
 
                     // Extract additional context from span attributes
-                    let mut span_attrs = std::collections::HashMap::new();
+                    // Integers matter too: earlier conventions send status codes that way.
+                    let integer_attrs: Vec<(&str, String)> = span
+                        .attributes
+                        .iter()
+                        .filter_map(|attr| match attr.value.as_ref()?.value.as_ref()? {
+                            opentelemetry::proto::common::v1::any_value::Value::IntValue(value) => {
+                                Some((attr.key.as_str(), value.to_string()))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let mut span_attrs: std::collections::HashMap<&str, &str> = integer_attrs
+                        .iter()
+                        .map(|(key, value)| (*key, value.as_str()))
+                        .collect();
                     for attr in &span.attributes {
                         let Some(value) = &attr.value else {
                             continue;
@@ -401,15 +416,12 @@ impl ServiceRadarCollector {
                     }
 
                     // Add gRPC-specific metric if available
-                    if let Some(grpc_method) = span_attrs.get("rpc.method") {
-                        let grpc_service = span_attrs.get("rpc.service").map_or("unknown", |v| *v);
+                    if let Some(call) = span_rpc::grpc_call(&span_attrs) {
                         let mut grpc_metric = base_metric.clone();
                         grpc_metric.metric_type = "grpc".to_string();
-                        grpc_metric.grpc_service = Some(grpc_service.to_string());
-                        grpc_metric.grpc_method = Some(grpc_method.to_string());
-                        grpc_metric.grpc_status_code = span_attrs
-                            .get("rpc.grpc.status_code")
-                            .map(|s| s.to_string());
+                        grpc_metric.grpc_service = Some(call.service.to_string());
+                        grpc_metric.grpc_method = Some(call.method.to_string());
+                        grpc_metric.grpc_status_code = call.status.map(|s| s.to_string());
                         performance_metrics.push(grpc_metric);
                     }
 
