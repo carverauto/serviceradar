@@ -771,10 +771,15 @@ A `200` response contains a JPEG with `Cache-Control: private, no-store`.
 - `cache` uses the time core processed the agent result. The camera clock is
   not used.
 
-With no eligible image, the endpoint returns `404 snapshot_not_available`
-with `availability_status`, a `reason` and a `Retry-After` header. A removed
-camera returns `409 camera_retired`. A live relay alone cannot supply a still.
-An unrecorded camera needs a plugin that can retrieve one.
+Errors return JSON. An unknown camera returns `404`, while a removed camera
+returns `409 camera_retired`. For a known camera with no eligible image, look
+for `404` with `error` set to `snapshot_not_available`. The body includes
+`availability_status` and a `reason`. Follow `Retry-After` before polling again
+(5 seconds for `pending`, 60 seconds for other reasons). Each poll counts
+toward the [snapshot request budget](./api-reference.md#rate-limits).
+
+A live relay alone cannot supply a still. An unrecorded camera needs a plugin
+that can retrieve one.
 
 Replicas share one cached still per camera in CNPG. An hourly job removes
 expired images. No Helm setting is required.
