@@ -45,7 +45,7 @@ defmodule ServiceRadarWebNGWeb.OAuthRebindFullBindingDbTest do
     moved = reload(grant)
     assert {moved.idp_sid, moved.idp_refresh_token} == {"sid-a", "synthetic-full-c"}
     assert moved.idp_check_until == held
-    refute is_nil(held)
+    assert held
   end
 
   defp login(sid, token), do: %{auth_method: :oidc, idp_iss: @iss, idp_sid: sid, idp_refresh_token: token}

@@ -48,7 +48,7 @@ defmodule ServiceRadarWebNGWeb.OAuthRefreshExpiryDbTest do
 
   defp expire(plaintext) do
     hash = OAuth.sha256_hex(plaintext)
-    past = DateTime.add(DateTime.utc_now(), -60, :second)
+    past = DateTime.shift(DateTime.utc_now(), minute: -1)
 
     ServiceRadar.Repo.update_all(
       from(t in {"mcp_oauth_refresh_tokens", ServiceRadar.Identity.McpOAuthRefreshToken},

@@ -15,7 +15,7 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimitsAccessExpiryTest do
   end
 
   test "a deadline beyond the hour does not shorten the token" do
-    assert SessionLimits.access_expiry(DateTime.add(@now, 2 * @hour), @now) == {:ok, @now_unix + @hour, @hour}
+    assert SessionLimits.access_expiry(DateTime.shift(@now, second: 2 * @hour), @now) == {:ok, @now_unix + @hour, @hour}
   end
 
   test "a nearer deadline caps the signed expiry, rounding the remainder down" do
@@ -27,14 +27,14 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimitsAccessExpiryTest do
   test "the issue time is rounded up, so a token never reaches past the deadline" do
     now = DateTime.add(@now, 400, :millisecond)
 
-    assert SessionLimits.access_expiry(DateTime.add(@now, 2, :second), now) == {:ok, @now_unix + 2, 1}
+    assert SessionLimits.access_expiry(DateTime.shift(@now, second: 2), now) == {:ok, @now_unix + 2, 1}
     assert SessionLimits.access_expiry(DateTime.add(@now, 1_300, :millisecond), now) == :expired
   end
 
   test "nothing is issued once no whole second is left" do
-    assert SessionLimits.access_expiry(DateTime.add(@now, 1, :second), @now) == {:ok, @now_unix + 1, 1}
+    assert SessionLimits.access_expiry(DateTime.shift(@now, second: 1), @now) == {:ok, @now_unix + 1, 1}
     assert SessionLimits.access_expiry(DateTime.add(@now, 999, :millisecond), @now) == :expired
     assert SessionLimits.access_expiry(@now, @now) == :expired
-    assert SessionLimits.access_expiry(DateTime.add(@now, -5, :second), @now) == :expired
+    assert SessionLimits.access_expiry(DateTime.shift(@now, second: -5), @now) == :expired
   end
 end

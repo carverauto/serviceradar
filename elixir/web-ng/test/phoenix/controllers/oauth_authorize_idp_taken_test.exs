@@ -42,7 +42,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeIdpTakenTest do
   end
 
   test "a new login, with or without a token, clears the record of a taken one" do
-    taken = authorize(login("idp-token-1"), @sso) |> get_session()
+    taken = "idp-token-1" |> login() |> authorize(@sso) |> get_session()
 
     refute taken |> conn_with() |> IdP.put_login_token(nil) |> IdP.token_taken?()
 

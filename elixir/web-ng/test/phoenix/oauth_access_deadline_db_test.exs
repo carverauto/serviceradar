@@ -21,8 +21,8 @@ defmodule ServiceRadarWebNGWeb.OAuthAccessDeadlineDbTest do
   # that outlives the sign-in.
   test "an access token issued near the absolute limit ends with the sign-in", %{user: user} do
     {grant, tokens} = sign_in(user, installation())
-    deadline = DateTime.add(DateTime.utc_now(), 60, :second)
-    age(grant, DateTime.add(deadline, -@absolute_seconds, :second))
+    deadline = DateTime.shift(DateTime.utc_now(), minute: 1)
+    age(grant, DateTime.shift(deadline, second: -@absolute_seconds))
 
     assert {:ok, refreshed} = refresh(tokens.refresh_token)
 
@@ -36,7 +36,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAccessDeadlineDbTest do
       |> ServiceRadar.Identity.McpOAuthRefreshToken.list_by_grant!(actor: system_actor())
       |> Enum.filter(&is_nil(&1.revoked_at))
 
-    refute DateTime.after?(usable.expires_at, DateTime.add(deadline, 1, :second))
+    refute DateTime.after?(usable.expires_at, DateTime.shift(deadline, second: 1))
   end
 
   test "an access token far from the absolute limit keeps the usual hour", %{user: user} do

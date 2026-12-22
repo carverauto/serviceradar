@@ -109,8 +109,7 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   defp for_client(%{auth_method: :gateway} = idp, %Client{gateway_auth_method: :oidc}),
     do: Map.merge(idp, %{auth_method: :oidc, idp_refresh_token: nil})
 
-  defp for_client(%{auth_method: :gateway} = idp, %Client{gateway_auth_method: method}),
-    do: %{idp | auth_method: method}
+  defp for_client(%{auth_method: :gateway} = idp, %Client{gateway_auth_method: method}), do: %{idp | auth_method: method}
 
   defp for_client(idp, _client), do: idp
 

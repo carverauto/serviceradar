@@ -42,7 +42,7 @@ defmodule ServiceRadarWebNGWeb.OAuthIdpTokenClaimDbTest do
   end
 
   defp expires_within?(grant, seconds) do
-    limit = DateTime.add(grant.inserted_at, seconds + 5, :second)
+    limit = DateTime.shift(grant.inserted_at, second: seconds + 5)
 
     grant.id
     |> ServiceRadar.Identity.McpOAuthRefreshToken.list_by_grant!(actor: system_actor())

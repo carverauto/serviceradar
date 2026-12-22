@@ -25,8 +25,8 @@ defmodule ServiceRadar.Identity.OAuthIdpTokenClaimCleanupDbTest do
     expired = digest()
     live = digest()
 
-    {:ok, _} = OAuthIdpTokenClaim.claim(expired, DateTime.add(now, -60, :second), actor: actor)
-    {:ok, _} = OAuthIdpTokenClaim.claim(live, DateTime.add(now, 3600, :second), actor: actor)
+    {:ok, _} = OAuthIdpTokenClaim.claim(expired, DateTime.shift(now, minute: -1), actor: actor)
+    {:ok, _} = OAuthIdpTokenClaim.claim(live, DateTime.shift(now, hour: 1), actor: actor)
 
     assert :ok = CliAuthCleanupWorker.perform(%Oban.Job{args: %{}})
 
@@ -41,14 +41,15 @@ defmodule ServiceRadar.Identity.OAuthIdpTokenClaimCleanupDbTest do
     held = digest()
     lapsed = digest()
 
-    {:ok, _} = OAuthIdpTokenClaim.claim(held, DateTime.add(now, 3600, :second), actor: actor)
-    {:ok, _} = OAuthIdpTokenClaim.claim(lapsed, DateTime.add(now, -60, :second), actor: actor)
+    {:ok, _} = OAuthIdpTokenClaim.claim(held, DateTime.shift(now, hour: 1), actor: actor)
+    {:ok, _} = OAuthIdpTokenClaim.claim(lapsed, DateTime.shift(now, minute: -1), actor: actor)
 
-    {:ok, again} = OAuthIdpTokenClaim.claim(held, DateTime.add(now, 7200, :second), actor: actor)
+    {:ok, again} = OAuthIdpTokenClaim.claim(held, DateTime.shift(now, hour: 2), actor: actor)
     assert Ash.Resource.get_metadata(again, :upsert_skipped) == true
 
     {:ok, retaken} =
-      OAuthIdpTokenClaim.claim(lapsed, DateTime.add(now, 3600, :second), actor: actor)
+      OAuthIdpTokenClaim.claim(lapsed, DateTime.shift(now, hour: 1), actor: actor)
+
     refute Ash.Resource.get_metadata(retaken, :upsert_skipped) == true
 
     for id <- [held, lapsed] do

@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAccessLastSecondDbTest do
     user = viewer_user_fixture()
     {grant, tokens} = sign_in(user, installation())
     deadline = DateTime.add(DateTime.utc_now(), 600, :millisecond)
-    age(grant, DateTime.add(deadline, -@absolute_seconds, :second))
+    age(grant, DateTime.shift(deadline, second: -@absolute_seconds))
 
     assert refresh(tokens.refresh_token) == {:error, :invalid_grant}
     refute reload(grant).revoked_at
