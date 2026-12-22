@@ -7,7 +7,7 @@ use runfiles::Runfiles;
 use serde_json::Value;
 use serviceradar_integration_db as db;
 use srql::{
-    config::AppConfig,
+    config::{AppConfig, CameraScope},
     db::PgRustlsConnect,
     error::ServiceError,
     query::{QueryEngine, QueryRequest},
@@ -110,6 +110,7 @@ fn test_config(database_url: String, tls_config: &FixtureTlsConfig) -> AppConfig
         request_timeout: Duration::from_secs(30),
         db_statement_timeout: Duration::from_secs(30),
         trace_summary_read: None,
+        camera_scope: Some(CameraScope::All),
     }
 }
 

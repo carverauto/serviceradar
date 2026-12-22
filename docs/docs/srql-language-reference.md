@@ -196,9 +196,11 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
 - A `devices` or `agents` query sorted by `uid` alone (`sort:uid:asc` or
   `sort:uid:desc`; repeating the same `sort:uid` token changes nothing), and
   with no `stats:`, `rollup_stats:`, or `bucket:`, is paged by key instead of
-  by row offset. Each page after the first reads only the rows after the
-  previous page's last `uid`, so a deep page costs the same as the first, and
-  the cursor-offset cap does not apply. These cursors only go forward:
+  by row offset. The same holds for a `cameras` query sorted by `id` alone
+  (`sort:id:asc` or `sort:id:desc`). Without an explicit sort, `in:cameras`
+  still orders by display name and then ID, using offset cursors.
+  With key-based paging, each new page starts after the previous page's
+  last key. The cursor-offset cap does not apply. Key cursors only go forward:
   `prev_cursor` is null, and `direction: "prev"` is rejected. A cursor issued
   for one order is rejected by a query with a different order or entity. An
   offset cursor for the same query is still read at that offset; when that
@@ -509,8 +511,13 @@ cursor-offset cap does not apply. An operator-supplied sort stays first and
 that read keeps offset cursors, including the cap. `time:` is a filter and is
 allowed.
 
-A target query saved before this rule keeps working and is still read whole;
-the rule applies when the query is next edited.
+The restrictions on result controls apply when you save or edit a query.
+Readers still read the whole selection for older queries.
+
+Plugin inputs support `agents`, `devices` and `interfaces`. The query must
+select the entity declared by the input. ServiceRadar checks this when you
+save a new or changed input query in a plugin target policy and when it
+resolves the input, including previously saved inputs.
 
 ## Queryable entities
 
@@ -971,7 +978,7 @@ default exclusion. Missing cameras stay listed with `availability_status`
 | `include_retired` | | Control token: `true` also returns retired cameras |
 
 Each row also carries `missing_since`, `retired_at`, `retired_reason` and
-`lifecycle_state`, and can be sorted by `missing_since` or `retired_at`.
+`lifecycle_state`, and can be sorted by `id`, `missing_since` or `retired_at`.
 
 `stats:"count() as <alias> [by <field>, ...]"` counts the same cameras, grouped by
 `vendor`, `device_uid`, `availability_status`, `lifecycle_state`,

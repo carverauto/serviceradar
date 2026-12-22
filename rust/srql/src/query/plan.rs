@@ -91,6 +91,7 @@ fn keyset_for(entity: &Entity, order: &[OrderClause], aggregated: bool) -> Optio
     let entity_name = match entity {
         Entity::Devices => "devices",
         Entity::Agents => "agents",
+        Entity::CameraSources => "camera_sources",
         _ => return None,
     };
     let (_, column) = KEYSET_KEYS

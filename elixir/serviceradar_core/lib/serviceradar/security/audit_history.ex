@@ -77,6 +77,7 @@ defmodule ServiceRadar.Security.AuditHistory do
     ServiceRadar.Camera.RecordingArchiveSettings,
     ServiceRadar.Camera.RecordingHold,
     ServiceRadar.Camera.CameraRecordingPolicy,
+    ServiceRadar.Camera.CameraRecordingRule,
     ServiceRadar.Camera.NVRStorageSettings,
     ServiceRadar.Storage.StorageEntitlement
   ]

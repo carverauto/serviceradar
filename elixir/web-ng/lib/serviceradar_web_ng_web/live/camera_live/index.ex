@@ -57,7 +57,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:relay_notice, nil)
       |> assign(:recording_camera_ids, MapSet.new())
       |> assign(:can_remove_cameras?, CameraRemoval.can_manage?(scope))
-      |> assign(:can_semantic_search?, connected?(socket) and CameraSemanticSearch.can_search?(scope))
+      |> assign(:can_semantic_search?, can_semantic_search?(socket, scope))
       |> assign(:semantic_search_form, to_form(default_search_params(), as: :search))
       |> assign(:semantic_search_input, nil)
       |> assign(:semantic_search_executed?, false)
@@ -830,6 +830,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   defp user_timezone(%{user: %{timezone: tz}}) when is_binary(tz) and tz != "", do: tz
   defp user_timezone(_scope), do: "Etc/UTC"
+
+  defp can_semantic_search?(socket, scope) do
+    if connected?(socket),
+      do: CameraSemanticSearch.can_search?(scope),
+      else: CameraSemanticSearch.can_search_fleet?(scope)
+  end
 
   defp refresh_camera_tile(socket, relay_session_id) do
     case Enum.find(socket.assigns.camera_tiles, &(CameraMultiview.session_id(&1) == relay_session_id)) do

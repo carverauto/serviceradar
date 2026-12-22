@@ -10,10 +10,12 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
   """
 
   alias Ash.Error.Forbidden
+  alias ServiceRadar.Camera.Access
   alias ServiceRadar.Camera.RecordingAccessAudit
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.Thumbnail
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.Vantage.Client, as: VantageClient
   alias ServiceRadarWebNGWeb.CameraAccess
 
@@ -32,6 +34,13 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
   @doc "Whether to offer search: the caller may view some camera's recordings."
   @spec can_search?(Scope.t() | map() | nil) :: boolean()
   def can_search?(scope), do: CameraAccess.can_view_recordings?(scope)
+
+  @doc """
+  `can_search?/1` for a page's first render, which must not query the database:
+  true only when the permissions already in the scope cover every camera.
+  """
+  @spec can_search_fleet?(Scope.t() | map() | nil) :: boolean()
+  def can_search_fleet?(scope), do: RBAC.can?(scope, Access.recordings_permission())
 
   @spec authorize(Scope.t() | nil) :: {:ok, Scope.t()} | {:error, :unauthorized | :forbidden}
   def authorize(%Scope{user: user} = scope) when not is_nil(user) do

@@ -743,6 +743,12 @@ when syslog senders omit their time zone. Docker Compose uses the equivalent
 `input.rfc3164_timezone` setting in `docker/compose/flowgger.docker.toml`.
 Both default to UTC. Messages with an explicit zone retain that zone.
 
+The collector applies the configured zone's daylight saving rules to both
+RFC3164 and ClearPass standard timestamps. It preserves ClearPass milliseconds.
+When clocks move back, a repeated local time means the first occurrence.
+When clocks move forward, `auto` mode keeps the entire raw line and uses
+the receive time if the timestamp falls in the skipped interval.
+
 A syslog record is stored under the sender's timestamp, with the receive time
 as its observed timestamp. When the sender's clock looks wrong, the record is
 stored under the receive time instead: an RFC3164 timestamp more than one hour

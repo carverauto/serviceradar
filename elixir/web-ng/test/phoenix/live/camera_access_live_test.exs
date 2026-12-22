@@ -10,13 +10,23 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
   import Phoenix.LiveViewTest
 
   import ServiceRadar.Test.CameraAccessFixtures,
-    only: [assign!: 3, camera!: 1, camera!: 2, grant!: 3, group!: 0, group!: 1, revoke!: 2, system: 0, user!: 1]
+    only: [
+      assign!: 3,
+      camera!: 1,
+      camera!: 2,
+      camera!: 3,
+      grant!: 3,
+      group!: 0,
+      group!: 1,
+      revoke!: 2,
+      system: 0,
+      user!: 1
+    ]
 
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RBAC.Cache
-  alias ServiceRadar.Inventory.Device
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraFleetSummary
   alias ServiceRadarWebNG.SRQL
@@ -365,10 +375,10 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
     assert {:error, :forbidden} = SRQL.query("in:cameras", %{scope: scope})
     assert {:error, :forbidden} = SRQL.query("in:cameras", %{})
 
-    second = camera!([ctx.gate])
+    device = %{region: "invented-west", model: "INV-1", tags: %{"Gate" => "B12"}}
+    second = camera!([ctx.gate], %{}, device)
+    camera!([], %{}, device)
     grant = grant!(ctx.member, ctx.region, [@view])
-    update_device!(ctx.granted, %{region: "invented-west", model: "INV-1", tags: %{"Gate" => "B12"}})
-    update_device!(ctx.other, %{region: "invented-west", model: "INV-1", tags: %{"Gate" => "B12"}})
     granted = Enum.sort([ctx.granted.id, second.id])
 
     assert ids("in:cameras", scope) == granted
@@ -382,7 +392,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
     assert Enum.sort([first["id"], last["id"]]) == granted
 
     for filter <- ["tags.Gate:B12", "region:invented-west", "model:INV-1"] do
-      assert ids("in:cameras #{filter}", scope) == [ctx.granted.id], filter
+      assert ids("in:cameras #{filter}", scope) == [second.id], filter
     end
 
     assert ids("in:cameras group:#{ctx.region.name}", scope) == granted
@@ -411,11 +421,6 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
   end
 
   defp ids(query, scope), do: query |> rows(scope) |> Enum.map(& &1["id"]) |> Enum.sort()
-
-  defp update_device!(camera, attrs) do
-    {:ok, device} = Device.get_by_uid(camera.device_uid, false, actor: system())
-    device |> Ash.Changeset.for_update(:update, attrs, actor: system()) |> Ash.update!()
-  end
 
   defp total_cameras(html) do
     [_, total] = Regex.run(~r/Total Cameras\s*<\/span>\s*<strong>([^<]*)<\/strong>/s, html)

@@ -584,15 +584,22 @@ defmodule ServiceRadarWebNG.SRQL do
 
   defp mint_keyset_cursor(%{"entity" => entity, "column" => column, "direction" => direction}, columns, last_row)
        when is_list(last_row) do
-    with index when is_integer(index) <- Enum.find_index(columns, &(&1 == column)),
-         key when is_binary(key) and key != "" <- Enum.at(last_row, index) do
-      Native.keyset_cursor(entity, column, direction, key)
-    else
+    case keyset_key(columns, last_row, column) do
+      key when is_binary(key) and key != "" -> Native.keyset_cursor(entity, column, direction, key)
       _ -> {:error, {:keyset_key_missing, column}}
     end
   end
 
   defp mint_keyset_cursor(_keyset, _columns, _last_row), do: {:error, :invalid_srql_keyset}
+
+  # An entity that returns each row as one JSON document has the key inside it.
+  defp keyset_key(columns, row, column) do
+    case columns |> Enum.zip(row) |> Map.new() do
+      %{^column => key} -> key
+      %{"payload" => %{^column => key}} -> key
+      _ -> nil
+    end
+  end
 
   defp normalize_row_aliases(row) when is_map(row) do
     row

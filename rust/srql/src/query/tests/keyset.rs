@@ -15,23 +15,38 @@ fn keyset_cursor(entity: &str, direction: KeysetDirection, key: &str) -> String 
 }
 
 fn translate(query: &str, cursor: Option<String>) -> crate::error::Result<TranslateResponse> {
-    translate_request(&test_config(), request(query, 50, cursor))
+    let config = AppConfig {
+        camera_scope: Some(crate::config::CameraScope::All),
+        ..test_config()
+    };
+    translate_request(&config, request(query, 50, cursor))
 }
 
 #[test]
-fn uid_alone_orders_are_keyset_paged_without_offset() {
-    for (query, entity, direction) in [
-        ("in:devices sort:uid:asc", "devices", "asc"),
-        ("in:devices sort:uid:asc sort:uid:asc", "devices", "asc"),
-        ("in:devices sort:device_id:desc", "devices", "desc"),
-        ("in:agents sort:uid:asc", "agents", "asc"),
-        ("in:devices window_scan:true sort:uid:asc", "devices", "asc"),
+fn unique_key_orders_are_keyset_paged_without_offset() {
+    for (query, entity, column, direction) in [
+        ("in:devices sort:uid:asc", "devices", "uid", "asc"),
+        (
+            "in:devices sort:uid:asc sort:uid:asc",
+            "devices",
+            "uid",
+            "asc",
+        ),
+        ("in:devices sort:device_id:desc", "devices", "uid", "desc"),
+        ("in:agents sort:uid:asc", "agents", "uid", "asc"),
+        ("in:cameras sort:id:asc", "camera_sources", "id", "asc"),
+        (
+            "in:devices window_scan:true sort:uid:asc",
+            "devices",
+            "uid",
+            "asc",
+        ),
     ] {
         let response = translate(query, None).expect("translate");
         let keyset = response.pagination.keyset.as_ref().expect(query);
         assert_eq!(
             (keyset.entity.as_str(), keyset.column.as_str()),
-            (entity, "uid")
+            (entity, column)
         );
         assert_eq!(keyset.direction, direction, "{query}");
         assert_eq!(response.pagination.next_cursor, None, "{query}");
@@ -54,6 +69,8 @@ fn other_orders_keep_offset_cursors() {
         "in:devices sort:uid:asc sort:uid:desc",
         "in:agents",
         "in:interfaces sort:uid:asc",
+        "in:cameras",
+        "in:cameras sort:display_name:asc sort:id:asc",
         "in:devices sort:uid:asc stats:\"count() as total\"",
     ] {
         let response = translate(query, None).expect("translate");

@@ -336,15 +336,25 @@ defmodule ServiceRadar.Observability.SRQLRunner do
          last_row
        )
        when is_list(last_row) do
-    with index when is_integer(index) <- Enum.find_index(columns, &(&1 == column)),
-         key when is_binary(key) and key != "" <- Enum.at(last_row, index) do
-      ServiceRadarSRQL.Native.keyset_cursor(entity, column, direction, key)
-    else
-      _ -> {:error, {:keyset_key_missing, column}}
+    case keyset_key(columns, last_row, column) do
+      key when is_binary(key) and key != "" ->
+        ServiceRadarSRQL.Native.keyset_cursor(entity, column, direction, key)
+
+      _ ->
+        {:error, {:keyset_key_missing, column}}
     end
   end
 
   defp mint_keyset_cursor(_keyset, _columns, _last_row), do: {:error, :invalid_srql_keyset}
+
+  # An entity that returns each row as one JSON document has the key inside it.
+  defp keyset_key(columns, row, column) do
+    case columns |> Enum.zip(row) |> Map.new() do
+      %{^column => key} -> key
+      %{"payload" => %{^column => key}} -> key
+      _ -> nil
+    end
+  end
 
   defp text_param_decoder(opts) do
     Keyword.get(opts, :text_param_decoder, &default_text_param_decoder/1)

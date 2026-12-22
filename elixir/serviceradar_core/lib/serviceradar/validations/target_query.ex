@@ -8,8 +8,10 @@ defmodule ServiceRadar.Validations.TargetQuery do
     * `:attribute` -- the attribute holding the queries (required).
     * `:default_target` -- the entity a query that names none targets
       (default `:devices`).
-    * `:entity` -- the only entity a query may target. Without it any entity
-      the parser accepts is allowed.
+    * `:entity` -- restricts the default validator to one entity. Plugin input
+      definitions and custom validators can impose their own restrictions.
+    * `:validator` -- a module whose `validate/1` checks a query in place of
+      `ServiceRadar.SRQLTargetQuery.validate/2`, for a feature with narrower rules.
     * `:required?` -- whether a blank query is an error (default `false`, where
       a blank query means "no target query").
     * `:shape` -- where the queries sit in the attribute value:
@@ -17,7 +19,8 @@ defmodule ServiceRadar.Validations.TargetQuery do
       * `{:map, keys}` -- the value is a map holding the query under the first
         of `keys` present;
       * `:input_definitions` -- the value is a list of plugin input
-        definitions, each holding a `query` for its own `entity`.
+        definitions, each holding a `query` for its own `entity`, checked
+        with `ServiceRadar.Plugins.SRQLInputResolver.check_plugin_input/2`.
 
   The queries are validated on create and when an update changes them. An
   update that leaves a query as stored, including one that changes other parts
@@ -28,6 +31,7 @@ defmodule ServiceRadar.Validations.TargetQuery do
   use Ash.Resource.Validation
 
   alias Ash.Changeset.OriginalDataNotAvailable
+  alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.Plugins.ValueUtils
   alias ServiceRadar.SRQLTargetQuery
   alias ServiceRadar.Validations.ProposedValue
@@ -119,15 +123,32 @@ defmodule ServiceRadar.Validations.TargetQuery do
 
   defp queries(_value, :input_definitions, _default_target), do: []
 
+  defp validate_query(query, default_target, opts) do
+    case Keyword.fetch(opts, :validator) do
+      {:ok, validator} ->
+        validator.validate(query)
+
+      :error ->
+        with :ok <- check_plugin_input(query, default_target, Keyword.get(opts, :shape)) do
+          SRQLTargetQuery.validate(query,
+            default_target: default_target,
+            entity: Keyword.get(opts, :entity)
+          )
+        end
+    end
+  end
+
+  defp check_plugin_input(query, entity, :input_definitions),
+    do: SRQLInputResolver.check_plugin_input(to_string(entity), query)
+
+  defp check_plugin_input(_query, _entity, _shape), do: :ok
+
   defp query_error({query, default_target}, opts) do
     attribute = Keyword.fetch!(opts, :attribute)
 
     cond do
       is_binary(query) and String.trim(query) != "" ->
-        case SRQLTargetQuery.validate(query,
-               default_target: default_target,
-               entity: Keyword.get(opts, :entity)
-             ) do
+        case validate_query(query, default_target, opts) do
           {:ok, _normalized} -> nil
           {:error, message} -> {:error, field: attribute, message: message}
         end

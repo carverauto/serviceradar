@@ -43,6 +43,10 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchUnitTest do
       assert CameraSemanticSearch.can_search?(full_scope)
       refute CameraSemanticSearch.can_search?(live_only_scope)
       refute CameraSemanticSearch.can_search?(nil)
+
+      assert CameraSemanticSearch.can_search_fleet?(full_scope)
+      refute CameraSemanticSearch.can_search_fleet?(live_only_scope)
+      refute CameraSemanticSearch.can_search_fleet?(nil)
     end
 
     test "validate_params/1 enforces query length, limit, object_class, color, and time window bounds" do

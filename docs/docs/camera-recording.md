@@ -282,8 +282,11 @@ and `archive_binding_id` they were recorded under.
 
 - **Camera source & relay-eligible stream profile:** Locked to one policy per
   `(camera_source_id, stream_profile_id)` pair. The form displays each profile's
-  codec hint, observed bitrate, estimated daily storage bytes, and estimated
-  daily block count (`unknown until recorded` when a profile has never streamed).
+  codec hint, bitrate, estimated daily storage bytes, and estimated daily block
+  count. Estimates use the observed bitrate when available, then the nominal
+  bitrate reported by the camera. For example, UniFi Protect's reported bitrate
+  can provide an estimate before the first recording. If neither rate is
+  available, the form shows `unknown until recorded`.
 - **Recording mode (`mode`):** `off` (default) or `continuous`. In the policies
   table, `continuous` policies show live recorder-claim status
   (`continuous: recording` when an active non-expired recorder claim exists, or
@@ -313,14 +316,14 @@ Projection (`C1a`)** panel live before saving:
   readback verification, compared against trailing measured provider throughput
   and archive goodput.
 - **Projected `blocks/day`** against the member's volume block cap (`max_blocks`).
-- **Active continuous sessions** on the target member against its session limit
-  (`max_sessions`). Helm sets `SERVICERADAR_NVR_MAX_SESSIONS` from
-  `nvr.maxSessions` (1 to 16 per replica, chart default 1).
+- **Projected continuous sessions** on the target member against the session limit
+  that member reports in its live status (`max_sessions`). If the limit is
+  unavailable, the panel shows `limit not reported` and gives no session warning. Helm sets
+  `SERVICERADAR_NVR_MAX_SESSIONS` from `nvr.maxSessions` (1 to 16 per replica, chart default 1).
 - **Object effective retention & `days_to_capacity`** across policies.
-- **Simulated nominal bitrate (`nominal_bitrate_kbps`, preview-only):** When a
-  stream profile has not been measured yet (`unknown until recorded`), entering a
-  nominal bitrate in `kbit/s` models local window, block rate, and archive
-  throughput impact before saving without persisting the simulated value.
+- **Simulated nominal bitrate (`nominal_bitrate_kbps`, preview-only):** Enter a
+  rate in `kbit/s` to model the local window, block rate, and archive throughput
+  even when the profile's bitrate is unknown. The simulated value is never saved.
 
 Non-blocking advisory warnings highlight if the projected low-water window drops
 below the window alert threshold, sessions exceed `max_sessions`, required

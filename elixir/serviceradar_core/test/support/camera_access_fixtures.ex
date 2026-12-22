@@ -33,14 +33,17 @@ defmodule ServiceRadar.Test.CameraAccessFixtures do
   end
 
   # A camera on its own device, in `groups`.
-  def camera!(groups, attrs \\ %{}) do
+  def camera!(groups, attrs \\ %{}, device_attrs \\ %{}) do
     n = unique()
 
     device =
       Device
       |> Ash.Changeset.for_create(
         :create,
-        %{uid: "sr:" <> Ecto.UUID.generate(), hostname: "camera-#{n}.example.com"},
+        Map.merge(
+          %{uid: "sr:" <> Ecto.UUID.generate(), hostname: "camera-#{n}.example.com"},
+          device_attrs
+        ),
         actor: system()
       )
       |> Ash.create!()
