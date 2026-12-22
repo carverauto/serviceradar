@@ -127,6 +127,19 @@ class Phone(private val look: Look = Look.LIGHT) {
         screen.run("input keyevent KEYCODE_BACK")
     }
 
+    /** Closes the sheet that has the [label]. Android can lose a key that comes just as a sheet opens. */
+    fun closeSheet(label: String) {
+        repeat(MAX_KEYS) {
+            goBack()
+            val end = SystemClock.uptimeMillis() + KEY_MS
+            while (SystemClock.uptimeMillis() < end) {
+                if (find(label) == null) return
+                SystemClock.sleep(PAUSE_MS)
+            }
+        }
+        seeNoLonger(label)
+    }
+
     fun leaveApp() {
         screen.run("input keyevent KEYCODE_HOME")
     }
@@ -260,6 +273,11 @@ class Phone(private val look: Look = Look.LIGHT) {
 
     private companion object {
         const val MAX_SWIPES = 40
+
+        const val MAX_KEYS = 3
+
+        /** Longer than a sheet takes to close. */
+        const val KEY_MS = 3_000L
 
         /** The last line is the size in use. */
         val SCREEN_SIZE = Regex("""(\d+)x(\d+)""")

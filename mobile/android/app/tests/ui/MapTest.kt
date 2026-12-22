@@ -29,10 +29,9 @@ class MapTest {
         phone.scrollTo("Status: up, Ap count: 360")
         phone.tap("Status: up, Ap count: 360")
         phone.see("Open device")
-        phone.goBack()
-        phone.seeNoLonger("Open device")
-        phone.goBack()
+        phone.closeSheet("Open device")
         // A swipe on a list that is closing would keep it open.
+        phone.closeSheet("Sites (8)")
         phone.see("Show as list")
 
         phone.scrollTo("This app cannot show the map layer \"Coverage\"")
