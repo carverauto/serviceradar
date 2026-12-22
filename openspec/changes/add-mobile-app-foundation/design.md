@@ -106,7 +106,7 @@ new inputs.
 UI tests run against a stub server that serves `contracts/mobile/`. One nightly
 flow signs in to a disposable real installation.
 
-Tests live beside the code in their own `Tests/` (Swift) or `src/test/`
+Tests live beside the code in their own `Tests/` (Swift) or `tests/`
 (Kotlin) directories and their own Bazel targets. No test, preview fixture or
 test double sits in a file that ships. Source and test files are kept near 500
 lines; when a file approaches that, split it by responsibility. A Bazel test
@@ -139,32 +139,44 @@ contain no third-party analytics. Crash reports use the stores' own reporting.
 
 ### D11. One feature list for both apps
 
-`mobile/features.json` is the contract between the two apps. Every user-visible feature
-has one entry with an ID, the spec requirement it implements, and a state per platform:
+`mobile/features.json` is the contract between the two apps. Every user-visible feature has one
+entry with an ID, the spec requirement it implements, its scenario files, its UI tests, and a state
+per platform:
 
-- `done`: the platform's tests run the feature's shared scenarios;
-- `planned`: not built yet, with an issue number;
-- `exception`: will differ on purpose. It needs a reason from a fixed list
-  (`missing_hardware`, `missing_os_feature`, `store_policy`, `owner_decision`), what the
-  user sees instead, a link to the product owner's approval, and a review date.
+- `done`: the shared scenarios pass for what the core decides, and a UI or screenshot test shows the
+  feature in the app. A feature without core behaviour needs only the UI test;
+- `planned`: not finished, with an issue number;
+- `exception`: differs on purpose. It needs a reason (`missing_hardware`, `missing_os_feature`,
+  `store_policy`, `owner_decision`), what the user sees instead, a link to the product owner's
+  approval in this repository, and a review date.
 
-Shared scenarios are data files under `contracts/mobile/scenarios/`: given this server
-answer and these actions, the app shows this. Both cores run the same files, so equal
-behaviour is tested and not only claimed.
+Shared scenarios are data files under `contracts/mobile/scenarios/`: given this server answer or
+transport failure (offline, refused certificate, cancelled) and these actions, the core reports
+this. Each core's runner reads `features.json`, runs every scenario of the features marked `done`
+on its platform, and fails on a missing file or an action it does not know.
 
-Three checks enforce it:
+What enforces it:
 
-1. A Bazel test fails when `done` has no scenario run on that platform, when a scenario runs
-   on only one platform without an exception, and when a review date has passed.
-2. A pull request that changes the shipped code of one app only must also change
-   `features.json`, or carry a `Mobile-Parity: ios-only <reason>` (or `android-only`) line in
-   a commit message. That covers fixes for one platform and refactoring.
-3. A release tag fails while any feature is `done` on one platform and `planned` on the other.
-   Work can land one platform at a time; it cannot ship that way.
+1. **Code declares its features.** Each app lists its screens and actions in one enum whose cases
+   are feature IDs, and navigation uses that enum, so a new screen cannot be reached without a
+   case. A Bazel test compares both enums with the list. An ID missing from the list fails and is
+   named. So does an ID in an app whose state there is not `done`, unless the case is marked
+   unreleased, which keeps it out of store builds. The test also checks that every entry is complete.
+2. **Pull requests.** A pull request that changes the shipped code of one app only must also change
+   `features.json`, or carry `Mobile-Parity: ios-only <reason>` (or `android-only`) in the commit
+   that does so. The line covers only its own commit. Shipped code is `mobile/ios/**` and
+   `mobile/android/**` without `Tests/`, `tests/` and `fuzz/`. If the merge base cannot be found, the
+   check fails. It runs in the BazelCI Mobile action, which becomes a required check.
+3. **Releases.** A release tag fails while a feature is `done` on one platform and `planned` on the
+   other, while an exception's review date has passed, or when an approval was not written by the
+   product owner. Dates are not checked in Bazel tests, where they would break unrelated work.
+
+A release needed while a feature is half finished, such as a security fix, keeps the feature marked
+unreleased, or uses an `owner_decision` exception with a near review date.
 
 What must match is what a user can do and what they are told. Layout, navigation gestures and
-system controls follow each platform. FieldSurvey capture starts as an exception: it uses
-LiDAR, ARKit and RoomPlan, and its Android version is a later project.
+system controls follow each platform. FieldSurvey (capture, review, import and upload) starts as an
+`owner_decision` exception: its Android version is a later project.
 
 ## Cost
 

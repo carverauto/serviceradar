@@ -56,7 +56,7 @@ The repository SHALL hold one list of user-visible features with their state on 
 An exception SHALL state its reason, what the user sees instead, who approved it and when it is reviewed.
 
 #### Scenario: Feature added to one app
-- **WHEN** a pull request adds a feature to the iOS app and neither adds it to Android nor lists it as planned or as an exception
+- **WHEN** a pull request adds a screen to the iOS app that the feature list does not contain
 - **THEN** a required check fails and names the feature
 
 #### Scenario: Release with a gap
@@ -67,10 +67,15 @@ An exception SHALL state its reason, what the user sees instead, who approved it
 #### Scenario: Missing hardware
 - **GIVEN** a feature that needs a depth sensor Android phones do not have
 - **WHEN** the product owner approves an exception for it
-- **THEN** the checks pass until the review date
+- **THEN** the checks pass, and a release after the review date is refused until the exception is renewed
 
 ### Requirement: Shared behaviour is tested with the same scenarios
-Both apps SHALL run the same scenario files for every feature that exists on both platforms.
+Both apps SHALL run the same scenario files for behaviour that their platform-free cores decide, and each app SHALL have a UI or screenshot test for every feature it offers.
+
+#### Scenario: Feature without a screen
+- **GIVEN** a feature whose scenarios pass in the Android core but which no Android screen offers
+- **WHEN** it is marked done on Android
+- **THEN** the feature list test fails
 
 #### Scenario: Behaviour drifts
 - **WHEN** a change makes one app answer a shared scenario differently from the expected result

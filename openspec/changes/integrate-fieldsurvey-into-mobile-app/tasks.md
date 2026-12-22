@@ -10,7 +10,8 @@
 - [ ] 2.3 App session for uploads; delete password storage and the password grant.
 - [ ] 2.4 Remove hard-coded device values and unused radio scanning with its permissions.
 - [ ] 2.5 Restyle to the app's design system; show the entry only on supported devices.
-- [ ] 2.6 Export from the standalone app and import into the new one.
+- [ ] 2.6 Feature list entries with the approved Android exception and its review date (see `add-mobile-app-foundation`, design D11).
+- [ ] 2.7 Export from the standalone app and import into the new one.
 
 ## 3. Tests
 - [ ] 3.1 Property tests: bundles and streams round-trip; interpolation stays within the range of its samples; interrupted uploads resume without loss or duplication.

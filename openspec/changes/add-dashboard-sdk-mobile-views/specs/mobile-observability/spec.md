@@ -16,8 +16,13 @@ The app MUST NOT run code from a dashboard package.
 - **AND** tapping a point shows its details and a link to the device in the app
 
 #### Scenario: Map without internet access
-- **WHEN** the phone reaches the installation but not the map tiles
-- **THEN** the points still appear and the app says that the background map is unavailable
+- **WHEN** the phone reaches the installation but not the internet
+- **THEN** points, labels and cluster counts appear over the app's own outline map
+
+#### Scenario: Configured tile source
+- **GIVEN** an administrator has set a tile source with its attribution
+- **WHEN** a map opens
+- **THEN** the phone loads tiles directly from that source and the attribution is visible
 
 #### Scenario: Package updated while open
 - **WHEN** the app asks for a panel that no longer exists after a package update

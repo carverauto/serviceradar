@@ -7,12 +7,21 @@ A mobile view MUST NOT contain code. A package without one MUST build, import an
 #### Scenario: Map from an existing frame
 - **GIVEN** a package with an Arrow frame of sites
 - **WHEN** the author adds a map panel that names the frame and its position fields
-- **THEN** the build succeeds without a second query for the same data
+- **THEN** the phone shows the same rows as the web version without a second query in the package
 
 #### Scenario: Exported dashboard
-- **GIVEN** a dashboard built in the web editor and exported as JSON
+- **GIVEN** a dashboard built in the web editor, exported as JSON and within the published limits
 - **WHEN** the author uses that file as the mobile view
 - **THEN** the package imports without editing the file
+
+#### Scenario: Filter
+- **GIVEN** a map layer whose frame is filtered by a region variable
+- **WHEN** the user picks a region
+- **THEN** only that region's points are shown and the web version is unaffected
+
+#### Scenario: New view under an old version number
+- **WHEN** the author adds a mobile view and publishes under a version that is already installed
+- **THEN** the server refuses and asks for a new version instead of reporting success
 
 #### Scenario: Older server
 - **WHEN** the author builds with `--no-mobile-view`
@@ -35,7 +44,7 @@ A map panel SHALL support point, label, line and arc layers, clusters with sums,
 - **THEN** each cluster shows how many points it holds and its sum, and splits when the user zooms in
 
 #### Scenario: Too many points
-- **WHEN** a frame returns more rows than a layer may hold
+- **WHEN** a frame's query matches more rows than the frame or the layer may hold
 - **THEN** the map says that not all points are shown
 
 ### Requirement: Authors can preview the mobile view
@@ -52,6 +61,10 @@ Clients MUST NOT be able to supply a query, and the server MUST NOT send an inst
 #### Scenario: Instance the user cannot open
 - **WHEN** a user requests the mobile view of a private instance they cannot open
 - **THEN** the answer is the same as for an instance that does not exist
+
+#### Scenario: Disabled package
+- **WHEN** a user requests the mobile view of a package that is disabled or revoked
+- **THEN** the answer is the same as for a package that does not exist
 
 #### Scenario: One frame not permitted
 - **WHEN** a viewer may not query one of the frames
