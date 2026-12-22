@@ -6,9 +6,9 @@ import Config
 alias Cluster.Strategy.DNSPoll
 alias Cluster.Strategy.Kubernetes.DNS
 alias Geolix.Adapter.MMDB2
+alias ServiceRadar.Audit.AuditEventRelay
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
-alias ServiceRadar.Audit.AuditEventRelay
 alias ServiceRadar.Camera.RecordingEventRelay
 alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.Edge.RemoteAccessSSHCACommandSigner
@@ -1285,6 +1285,21 @@ if config_env() == :prod do
         AddonRecordsStream.default_replicas()
       )
 
+  config :serviceradar_core, AuditEventRelay,
+    enabled: System.get_env("SERVICERADAR_AUDIT_EVENTS_ENABLED", "false") == "true",
+    sources: AuditEventRelay.sources_from_env(),
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_MAX_BYTES",
+        67_108_864
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_REPLICAS",
+        1
+      ),
+    max_age_seconds: AuditEventRelay.max_age_seconds_from_env!()
+
   config :serviceradar_core, ExposureDimensionRelay,
     max_bytes:
       StateBucketSizing.bytes_from_env!(
@@ -1321,21 +1336,6 @@ if config_env() == :prod do
     # Event retention: whole seconds, or days with a d suffix. Unset or blank
     # means 30 days; an invalid value fails boot naming the variable.
     max_age_seconds: RecordingEventRelay.max_age_seconds_from_env!()
-
-  config :serviceradar_core, AuditEventRelay,
-    enabled: System.get_env("SERVICERADAR_AUDIT_EVENTS_ENABLED", "false") == "true",
-    sources: AuditEventRelay.sources_from_env(),
-    max_bytes:
-      StateBucketSizing.bytes_from_env!(
-        "SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_MAX_BYTES",
-        67_108_864
-      ),
-    replicas:
-      StateBucketSizing.replicas_from_env!(
-        "SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_REPLICAS",
-        1
-      ),
-    max_age_seconds: AuditEventRelay.max_age_seconds_from_env!()
 
   # The NATS bucket collectors read Zen rule bundles from. Unset or blank means a
   # 1 MiB cap and one replica (the chart sets the datasvc bucket's replica count);

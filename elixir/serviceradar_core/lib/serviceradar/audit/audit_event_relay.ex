@@ -77,12 +77,18 @@ defmodule ServiceRadar.Audit.AuditEventRelay do
   Enqueues an `audit.retention_purged` summary row into `platform.audit_event_outbox`
   when audit change events are enabled.
   """
-  def record_retention_purge(source_table, purged_count, cutoff_timestamp, actor_id \\ "retention")
+  def record_retention_purge(
+        source_table,
+        purged_count,
+        cutoff_timestamp,
+        actor_id \\ "retention"
+      )
 
   def record_retention_purge(source_table, purged_count, cutoff_timestamp, actor_id)
       when is_binary(source_table) and is_integer(purged_count) and purged_count > 0 do
     if Process.whereis(Repo) do
-      payload = build_retention_purge_payload(source_table, purged_count, cutoff_timestamp, actor_id)
+      payload =
+        build_retention_purge_payload(source_table, purged_count, cutoff_timestamp, actor_id)
 
       sql = """
       INSERT INTO #{@table}(subject, payload)
@@ -122,12 +128,15 @@ defmodule ServiceRadar.Audit.AuditEventRelay do
 
   @doc false
   def build_scope_payload(enabled_sources, recording_events_enabled?) do
-    sources =
+    raw_sources =
       if recording_events_enabled? do
         ["camera.recording.blocks.v1" | enabled_sources]
       else
         enabled_sources
       end
+
+    sources =
+      raw_sources
       |> Enum.uniq()
       |> Enum.sort()
 

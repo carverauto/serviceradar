@@ -8,7 +8,13 @@ defmodule ServiceRadar.Audit.AuditEventRelayTest do
   test "build_scope_payload emits a sorted full snapshot with camera.recording.blocks.v1 when enabled" do
     doc = AuditEventRelay.build_scope_payload(["recording.policies", "recording.holds"], true)
     assert doc["schema_version"] == 1
-    assert doc["sources"] == ["camera.recording.blocks.v1", "recording.holds", "recording.policies"]
+
+    assert doc["sources"] == [
+             "camera.recording.blocks.v1",
+             "recording.holds",
+             "recording.policies"
+           ]
+
     assert is_binary(doc["generated_at"])
 
     doc_no_rec = AuditEventRelay.build_scope_payload(["recording.holds"], false)
@@ -68,7 +74,13 @@ defmodule ServiceRadar.Audit.AuditEventRelayTest do
 
     assert_received {:created, created}
     assert created["name"] == "AUDIT_CHANGE_EVENTS"
-    assert created["subjects"] == ["audit.changes.v1.>", "audit.scope.v1", "audit.capture.v1.status"]
+
+    assert created["subjects"] == [
+             "audit.changes.v1.>",
+             "audit.scope.v1",
+             "audit.capture.v1.status"
+           ]
+
     assert created["metadata"] == %{"serviceradar.owner" => "core-elx"}
 
     foreign_api = fn "$JS.API.STREAM.INFO.AUDIT_CHANGE_EVENTS", "" ->
