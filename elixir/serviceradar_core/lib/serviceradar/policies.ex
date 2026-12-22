@@ -190,6 +190,28 @@ defmodule ServiceRadar.Policies do
   end
 
   # ===========================================================================
+  # Device Group Grants
+  # ===========================================================================
+
+  @doc """
+  Authorize when the record belongs to a device group (or a descendant of one)
+  that the actor holds a device group grant for under `permission`.
+
+  Use it as a second `authorize_if` after the fleet-wide permission check, so
+  it only ever widens access:
+
+      policy action(:update) do
+        authorize_if {ActorHasPermission, permission: "devices.update"}
+        authorize_if granted_device_group("devices.update")
+      end
+  """
+  defmacro granted_device_group(permission) do
+    quote do
+      {ServiceRadar.Policies.Checks.GrantedDeviceGroup, permission: unquote(permission)}
+    end
+  end
+
+  # ===========================================================================
   # Partition-Aware Policies
   # ===========================================================================
 

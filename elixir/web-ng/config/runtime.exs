@@ -1251,6 +1251,20 @@ native_addon_import_overrides =
     System.get_env("SERVICERADAR_NATIVE_ADDON_AUTO_APPROVE_IDS"),
     to_csv_list
   )
+  |> maybe_put_env.(
+    :extra_sources,
+    System.get_env("SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_JSON"),
+    fn raw ->
+      case Jason.decode(raw) do
+        {:ok, list} when is_list(list) -> list
+        _ -> []
+      end
+    end
+  )
+  |> maybe_put_env_simple.(
+    :extra_sources_file,
+    System.get_env("SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_FILE")
+  )
 
 if native_addon_import_overrides != [] do
   config :serviceradar_web_ng,

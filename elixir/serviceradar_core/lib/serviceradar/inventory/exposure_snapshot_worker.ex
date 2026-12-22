@@ -51,27 +51,38 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotWorker do
     scope = args["device_ord"]
 
     DirectSession.run(fn session ->
-      case publish_scope(session, scope) do
-        {:ok, _generation_id} ->
-          :ok
+      try do
+        case publish_scope(session, scope) do
+          {:ok, _generation_id} ->
+            :ok
 
-        {:defer, :preparing} ->
-          %{} |> ExposurePublicationPrepareWorker.new() |> Oban.insert()
-          {:snooze, 30}
+          {:defer, :preparing} ->
+            %{} |> ExposurePublicationPrepareWorker.new() |> Oban.insert()
+            {:snooze, 30}
 
-        {:defer, :wait} ->
-          {:snooze, 5}
+          {:defer, :wait} ->
+            {:snooze, 5}
 
-        {:error, :exposure_snapshot_lock_held} ->
-          {:snooze, 5}
+          {:error, :exposure_snapshot_lock_held} ->
+            {:snooze, 5}
 
-        {:error, :invalid_exposure_snapshot_scope} ->
-          {:cancel, :invalid_exposure_snapshot_scope}
+          {:error, :invalid_exposure_snapshot_scope} ->
+            {:cancel, :invalid_exposure_snapshot_scope}
 
-        {:error, reason} ->
-          {:error, reason}
+          {:error, reason} ->
+            {:error, reason}
+        end
+      after
+        release_session_lock(session)
       end
     end)
+  end
+
+  defp release_session_lock(session) do
+    Postgrex.query(session, "SELECT pg_advisory_unlock_all()", [])
+    :ok
+  catch
+    :exit, _ -> :ok
   end
 
   @doc false

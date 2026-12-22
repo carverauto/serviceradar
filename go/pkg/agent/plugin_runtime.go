@@ -47,11 +47,14 @@ const (
 	pluginCapabilityCameraMediaStream  = "camera_media_stream"
 	pluginCapabilityProxmoxConsole     = "proxmox_console_stream"
 	pluginCapabilityEmitTelemetry      = "emit_telemetry"
+	pluginCapabilityEmitInventoryBatch = "emit_inventory_batch"
 	pluginCapabilityArtifactStaging    = "artifact-staging:v1"
 	pluginCapabilityActionResultIngest = "action-result-ingest:v1"
 	pluginCapabilityActionOnly         = "action-only:v1"
 	pluginCapabilityNotify             = "notify:v1"
 	pluginCapabilityGRPCRequest        = "grpc_request"
+	pluginCapabilityHTTPRequestBatch   = "http_request_batch"
+	pluginCapabilityGetTargetPage      = "get_target_page"
 )
 
 const (
@@ -141,12 +144,13 @@ type PluginManager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu             sync.RWMutex
-	runners        map[string]*pluginRunner
-	streams        map[string]*pluginAssignment
-	actions        map[string]*pluginAssignment
-	results        chan PluginResult
-	admitTelemetry func(PluginSignalTelemetry) error
+	mu                  sync.RWMutex
+	runners             map[string]*pluginRunner
+	streams             map[string]*pluginAssignment
+	actions             map[string]*pluginAssignment
+	results             chan PluginResult
+	admitTelemetry      func(PluginSignalTelemetry) error
+	admitInventoryBatch func(PluginSignalInventoryBatch) error
 
 	actionMu              sync.Mutex
 	activeActions         map[string]struct{}

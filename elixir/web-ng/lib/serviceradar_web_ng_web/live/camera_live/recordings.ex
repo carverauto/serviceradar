@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.Vantage.Client, as: VantageClient
   alias ServiceRadarWebNGWeb.CameraArchiveAccess
+  alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
@@ -1479,7 +1480,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     case authorize_timeline_view(socket) do
       {:ok, scope, source} ->
         profiles = deps(socket).list_relay_profiles.(scope, source.id)
-        defer_until_live_open? = RBAC.can?(scope, "devices.cameras.view")
+        # A retired camera opens no relay, so nothing defers the timeline load.
+        defer_until_live_open? =
+          RBAC.can?(scope, "devices.cameras.view") and not CameraLifecycleView.retired?(source)
 
         socket =
           socket
@@ -3427,7 +3430,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
     base_query =
       Source
-      |> Ash.Query.for_read(:read, %{})
+      |> Ash.Query.for_read(:viewable, %{})
       |> maybe_filter_cameras_search(search)
 
     with {:ok, total_count} <- Ash.count(base_query, scope: scope) do
@@ -3469,7 +3472,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", display_name, ^pattern) or
         fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", vendor, ^pattern) or
         fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", vendor_camera_id, ^pattern) or
-        fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", availability_status, ^pattern) or
+        fragment(
+          "(CASE WHEN ? IS NOT NULL THEN 'missing' ELSE coalesce(?, '') END) ILIKE ? ESCAPE '!'",
+          missing_since,
+          availability_status,
+          ^pattern
+        ) or
         fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", assigned_agent_id, ^pattern) or
         fragment("coalesce(?->>'site', '') ILIKE ? ESCAPE '!'", metadata, ^pattern)
     )
@@ -4011,33 +4019,44 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp start_live_stream(socket) do
     scope = socket.assigns.current_scope
     source_id = current_source_id(socket)
-    source_label = (socket.assigns.source && socket.assigns.source.display_name) || "Camera Feed"
+    source = socket.assigns.source
+    source_label = (source && source.display_name) || "Camera Feed"
 
-    if RBAC.can?(scope, "devices.cameras.view") do
-      profile_id = blank_to_nil(socket.assigns.timeline_profile_id)
-      open_fn = deps(socket).open_source_preview
-      create_webrtc_fn = deps(socket).create_webrtc_session
+    cond do
+      CameraLifecycleView.retired?(source) ->
+        # A stale live link to a removed camera: no relay is requested.
+        assign(socket, :live_tile, CameraLifecycleView.retired_tile(source))
 
-      socket
-      |> assign(:live_tile, %{
-        label: source_label,
-        detail: "Opening live camera relay...",
-        session: nil,
-        error: "Opening camera relay"
-      })
-      |> start_async(:camera_live_open, fn ->
-        tile = open_fn.(scope, source_id, quality: "high", stream_profile_id: profile_id)
-        preloaded_webrtc = maybe_preload_webrtc_session(tile, scope, create_webrtc_fn)
-        {tile, preloaded_webrtc}
-      end)
-    else
-      assign(socket, :live_tile, %{
-        label: source_label,
-        detail: "Live stream",
-        session: nil,
-        error: "Not authorized to view live camera streams"
-      })
+      RBAC.can?(scope, "devices.cameras.view") ->
+        open_live_stream(socket, scope, source_id, source_label)
+
+      true ->
+        assign(socket, :live_tile, %{
+          label: source_label,
+          detail: "Live stream",
+          session: nil,
+          error: "Not authorized to view live camera streams"
+        })
     end
+  end
+
+  defp open_live_stream(socket, scope, source_id, source_label) do
+    profile_id = blank_to_nil(socket.assigns.timeline_profile_id)
+    open_fn = deps(socket).open_source_preview
+    create_webrtc_fn = deps(socket).create_webrtc_session
+
+    socket
+    |> assign(:live_tile, %{
+      label: source_label,
+      detail: "Opening live camera relay...",
+      session: nil,
+      error: "Opening camera relay"
+    })
+    |> start_async(:camera_live_open, fn ->
+      tile = open_fn.(scope, source_id, quality: "high", stream_profile_id: profile_id)
+      preloaded_webrtc = maybe_preload_webrtc_session(tile, scope, create_webrtc_fn)
+      {tile, preloaded_webrtc}
+    end)
   end
 
   defp handle_camera_live_open_ok(socket, tile, preloaded_webrtc) do

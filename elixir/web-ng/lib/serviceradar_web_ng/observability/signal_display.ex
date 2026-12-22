@@ -105,6 +105,12 @@ defmodule ServiceRadarWebNG.Observability.SignalDisplay do
     "schema_id" => "com.carverauto.falco.runtime_event",
     "schema_version" => "1.0.0"
   }
+  @axis_mqtt_signal_schema_ref %{
+    "producer_id" => "axis-camera",
+    "producer_version" => "0.2.0",
+    "schema_id" => "com.carverauto.axis_camera.event_log",
+    "schema_version" => "1.0.0"
+  }
   @built_in_contracts %{
     {"powerdns", "0.1.0", "com.carverauto.powerdns.dns_activity", "1.0.0"} =>
       @powerdns_contract_path |> File.read!() |> Jason.decode!(),
@@ -117,6 +123,12 @@ defmodule ServiceRadarWebNG.Observability.SignalDisplay do
     {"axis-camera", "0.1.3", "com.carverauto.axis_camera.event_log", "1.0.0"} =>
       @axis_contract_path |> File.read!() |> Jason.decode!(),
     {"axis-camera", "0.1.4", "com.carverauto.axis_camera.event_log", "1.0.0"} =>
+      @axis_contract_path |> File.read!() |> Jason.decode!(),
+    {"axis-camera", "0.1.5", "com.carverauto.axis_camera.event_log", "1.0.0"} =>
+      @axis_contract_path |> File.read!() |> Jason.decode!(),
+    {"axis-camera", "0.1.6", "com.carverauto.axis_camera.event_log", "1.0.0"} =>
+      @axis_contract_path |> File.read!() |> Jason.decode!(),
+    {"axis-camera", "0.2.0", "com.carverauto.axis_camera.event_log", "1.0.0"} =>
       @axis_contract_path |> File.read!() |> Jason.decode!(),
     {"unifi-protect-camera", "0.1.0", "com.carverauto.unifi_protect.camera_event", "1.0.0"} =>
       @protect_contract_path |> File.read!() |> Jason.decode!(),
@@ -464,6 +476,9 @@ defmodule ServiceRadarWebNG.Observability.SignalDisplay do
       falco_runtime_event?(record, service_radar) ->
         @falco_signal_schema_ref
 
+      axis_mqtt_event?(record, service_radar) ->
+        @axis_mqtt_signal_schema_ref
+
       true ->
         nil
     end
@@ -508,6 +523,14 @@ defmodule ServiceRadarWebNG.Observability.SignalDisplay do
 
     (source_type == "falco" or log_provider == "falco" or String.starts_with?(log_name || "", "falco.")) and
       map_value(signal, "source") in [nil, "falco"]
+  end
+
+  defp axis_mqtt_event?(record, service_radar) do
+    source_type = map_value(service_radar, "source_type")
+    log_provider = map_value(record, "log_provider")
+    log_name = map_value(record, "log_name")
+
+    (source_type == "axis-camera" or log_provider == "axis-camera") and log_name == "mqtt_events"
   end
 
   defp map_value(map, key) when is_map(map) do

@@ -138,4 +138,24 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidenceTest do
     assert updated.assigns.recording_evidence == result
     assert is_nil(updated.assigns.recording_evidence_token)
   end
+
+  test "covered?/1 and clip_covered?/2 reflect confirmed receipts without false positives" do
+    secured = %Evidence{state: :secured, covered: 1, total: 1, entries: MapSet.new(["entry-1"])}
+    partial = %Evidence{state: :partial, covered: 1, total: 2, entries: MapSet.new(["entry-1"])}
+    trial = %Evidence{state: :test, profile: "test", covered: 1, total: 1, entries: MapSet.new(["entry-1"])}
+    empty = %Evidence{state: :none, covered: 0, total: 2, entries: MapSet.new()}
+
+    assert Evidence.covered?(secured)
+    assert Evidence.covered?(partial)
+    assert Evidence.covered?(trial)
+    refute Evidence.covered?(empty)
+    refute Evidence.covered?(%Evidence{state: :checking, covered: 0})
+    refute Evidence.covered?(nil)
+
+    assert Evidence.clip_covered?(secured, %{catalog_entry_id: "entry-1"})
+    assert Evidence.clip_covered?(trial, %{catalog_entry_id: "entry-1"})
+    refute Evidence.clip_covered?(secured, %{catalog_entry_id: "entry-2"})
+    refute Evidence.clip_covered?(secured, %{catalog_entry_id: nil})
+    refute Evidence.clip_covered?(nil, %{catalog_entry_id: "entry-1"})
+  end
 end

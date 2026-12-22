@@ -375,13 +375,11 @@ func newCameraRelayKeyframeGate(sps, pps []byte) *cameraRelayKeyframeGate {
 	return &cameraRelayKeyframeGate{sps: bytes.Clone(sps), pps: bytes.Clone(pps)}
 }
 
-// admit returns the access unit to emit, or false while the relay is still
-// waiting. The first admitted unit carries SPS and PPS ahead of its slices.
+// admit returns false until an IDR and both parameter sets are available.
+// Any IDR can start a recording block or a viewer's stream. If either set
+// is missing from an IDR, supply the cached pair. SDP can seed the cache,
+// and any access unit can update either set in-band.
 func (g *cameraRelayKeyframeGate) admit(au [][]byte) ([][]byte, bool) {
-	if g.acquired.Load() {
-		return au, true
-	}
-
 	var idr, inBandSPS, inBandPPS bool
 	for _, nalu := range au {
 		// Switch on the raw type byte: only three of the 32 NAL types matter here.
@@ -394,13 +392,16 @@ func (g *cameraRelayKeyframeGate) admit(au [][]byte) ([][]byte, bool) {
 			idr = true
 		}
 	}
-	if !idr || len(g.sps) == 0 || len(g.pps) == 0 {
-		g.droppedUnits.Add(1)
-		return nil, false
+
+	if !g.acquired.Load() {
+		if !idr || len(g.sps) == 0 || len(g.pps) == 0 {
+			g.droppedUnits.Add(1)
+			return nil, false
+		}
+		g.acquired.Store(true)
 	}
 
-	g.acquired.Store(true)
-	if inBandSPS && inBandPPS {
+	if !idr || (inBandSPS && inBandPPS) {
 		return au, true
 	}
 	return withCameraRelayParameterSets(au, g.sps, g.pps), true

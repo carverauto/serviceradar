@@ -82,8 +82,8 @@ config:
   - CPU: 16-32 cores (request-limit)
   - Memory: 16-32Gi (request-limit)
   - Ephemeral Storage: 130-140Gi (request-limit, covering the 120Gi `/cache` `emptyDir`)
-- **Cache path**: `/cache` (per-pod `emptyDir` with `sizeLimit: 120Gi`; `local_cache_size_bytes: 80GB` on `buildbuddy`, `40GB` + `60GB` `max_runner_disk_size_bytes` on `buildbuddy-workflows` / `buildbuddy-workflows-lig`)
-- **Bazel repo cache hostPath**: `/mnt/buildbuddy/bazel-caches` (`buildbuddy`), `/mnt/buildbuddy/bazel-caches-workflows` (`buildbuddy-workflows`), `/mnt/buildbuddy/bazel-caches-workflows-lig` (`buildbuddy-workflows-lig`)
+- **Cache path**: `/cache` (per-pod `emptyDir` with `sizeLimit: 120Gi`; `local_cache_size_bytes: 80GB` on `buildbuddy`, `40GB` + `60GB` `max_runner_disk_size_bytes` on `buildbuddy-workflows` / `buildbuddy-workflows-lig` / `buildbuddy-workflows-pr`)
+- **Bazel repo cache hostPath**: `/mnt/buildbuddy/bazel-caches` (`buildbuddy`), `/mnt/buildbuddy/bazel-caches-workflows` (`buildbuddy-workflows`), `/mnt/buildbuddy/bazel-caches-workflows-lig` (`buildbuddy-workflows-lig`), `/mnt/buildbuddy/bazel-caches-workflows-pr` (`buildbuddy-workflows-pr`)
 - **Remote builds dir**: `/cache/remotebuilds/`
 
 ### Node Affinity
@@ -204,12 +204,13 @@ If pods are being evicted due to resource pressure:
     | `buildbuddy` (`values.yaml`) | `120Gi` | `130Gi` / `140Gi` | `80 GB` | — | ~45 GiB for active action working dirs |
     | `buildbuddy-workflows` (`values-workflows.yaml`) | `120Gi` | `130Gi` / `140Gi` | `40 GB` | `60 GB` | ~28.8 GB for one in-flight runner disk cache (~22G) |
     | `buildbuddy-workflows-lig` (`values-workflows-lig.yaml`) | `120Gi` | `130Gi` / `140Gi` | `40 GB` | `60 GB` | ~28.8 GB for one in-flight runner disk cache (~22G) |
+    | `buildbuddy-workflows-pr` (`values-workflows-pr.yaml`) | `120Gi` | `130Gi` / `140Gi` | `40 GB` | `60 GB` | ~28.8 GB for one in-flight runner disk cache (~22G) |
 
 - **Bazel repo caches and cache proxy remain `hostPath`s**:
-  - `/mnt/buildbuddy/bazel-caches`, `/mnt/buildbuddy/bazel-caches-workflows`, and `/mnt/buildbuddy/bazel-caches-workflows-lig` hold stable per-node Bazel `--repository_cache` and `--repo_contents_cache` trees (16–27 GB, no per-instance UUID directories) that runners reuse across pod restarts.
+  - `/mnt/buildbuddy/bazel-caches`, `/mnt/buildbuddy/bazel-caches-workflows`, `/mnt/buildbuddy/bazel-caches-workflows-lig`, and `/mnt/buildbuddy/bazel-caches-workflows-pr` hold stable per-node Bazel `--repository_cache` and `--repo_contents_cache` trees (16–27 GB, no per-instance UUID directories) that runners reuse across pod restarts.
   - `/mnt/buildbuddy/cache-proxy` backs `bb-cache-proxy` (`values-cache-proxy.yaml`, 100 GB).
 - **Orphaned `hostPath` cleanup after migrating from pre-`emptyDir` releases**:
-  - Once all executor pods on a cluster run with `emptyDir` for `cache-volume` (verify via `kubectl -n buildbuddy get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.volumes[?(@.name=="cache-volume")]}{"\n"}{end}'`), remove `/mnt/buildbuddy/cache`, `/mnt/buildbuddy/cache-workflows`, and `/mnt/buildbuddy/cache-workflows-lig` on each worker node by exact absolute path (`farm01` cleaned up on 2026-10-08).
+  - Once all executor pods on a cluster run with `emptyDir` for `cache-volume` (verify via `kubectl -n buildbuddy get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.volumes[?(@.name=="cache-volume")]}{"\n"}{end}'`), remove `/mnt/buildbuddy/cache`, `/mnt/buildbuddy/cache-workflows`, `/mnt/buildbuddy/cache-workflows-lig`, and `/mnt/buildbuddy/cache-workflows-pr` on each worker node by exact absolute path (`farm01` cleaned up on 2026-10-08).
   - **Do NOT delete** `/mnt/buildbuddy/bazel-caches*` or `/mnt/buildbuddy/cache-proxy`.
 
 ### Connection Issues
@@ -369,11 +370,11 @@ executors), so never upgrade it with `values-workflows.yaml`. A further release 
 | cluster | release | values | pool | replicas | volumes | runs |
 |---|---|---|---|---|---|---|
 | carverauto | `buildbuddy-workflows-lig` | `values-workflows-lig.yaml` | `workflows-lig` | 1, unscaled | `/cache`: `emptyDir` (`120Gi`); `/mnt/buildbuddy/bazel-caches-workflows-lig` | LargeIngestionGate only |
-| carverauto | `buildbuddy-workflows-pr` | `values-workflows-pr.yaml` | `workflows-pr` | 4 (one per node, not on `k8s-cp3-worker3`, preferably away from RBE and StarRocks) | own `hostPath` caches | BazelCI, BazelCI Core Integration, BazelCI Web-NG DB |
+| carverauto | `buildbuddy-workflows-pr` | `values-workflows-pr.yaml` | `workflows-pr` | 4 (one per node, not on `k8s-cp3-worker3`, preferably away from RBE and StarRocks) | `/cache`: `emptyDir` (`120Gi`); `/mnt/buildbuddy/bazel-caches-workflows-pr` | BazelCI, BazelCI Core Integration, BazelCI Web-NG DB |
 
 Each `buildbuddy-workflows-pr` executor requests 32Gi/8 CPU with limits 40Gi/12 CPU and
 `max_runner_count: 1`, and otherwise uses the same oci, DNS, private-IP and Bazel-cache setup
-as `workflows`, with its own `hostPath` caches. `values-workflows-pr.yaml` holds its values
+as `workflows`, with its own `hostPath` Bazel repo cache. `values-workflows-pr.yaml` holds its values
 without the API key, and explains its placement rules: a workflow runner runs outside the
 executor pod's cgroup, so pod requests do not reflect the CPU a Core Integration run uses, and
 the scheduler cannot keep these executors off busy nodes on its own. Upgrade it the same way

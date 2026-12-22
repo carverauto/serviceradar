@@ -9,12 +9,12 @@ defmodule ServiceRadar.Credentials.PluginCredentialRuleReconcileWorkerTest do
     @moduledoc false
 
     def reconcile_all_for_agent("agent-fail", opts) do
-      send(opts[:test_pid], {:reconcile_all, "agent-fail"})
+      send(opts[:test_pid], {:reconcile_all, "agent-fail", opts[:connected_agents]})
       {:error, :boom}
     end
 
     def reconcile_all_for_agent(agent_uid, opts) do
-      send(opts[:test_pid], {:reconcile_all, agent_uid})
+      send(opts[:test_pid], {:reconcile_all, agent_uid, opts[:connected_agents]})
 
       {:ok,
        %{
@@ -48,9 +48,9 @@ defmodule ServiceRadar.Credentials.PluginCredentialRuleReconcileWorkerTest do
     assert log =~ "agent_uid=agent-fail"
     assert log =~ "reason=:boom"
 
-    assert_receive {:reconcile_all, "agent-a"}
-    assert_receive {:reconcile_all, "agent-b"}
-    assert_receive {:reconcile_all, "agent-fail"}
+    assert_receive {:reconcile_all, "agent-a", ^agents}
+    assert_receive {:reconcile_all, "agent-b", ^agents}
+    assert_receive {:reconcile_all, "agent-fail", ^agents}
 
     assert summary == %{
              agents: 2,

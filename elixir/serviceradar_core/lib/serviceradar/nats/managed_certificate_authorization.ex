@@ -50,6 +50,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.NATS.CertificateAuthorizationToken, as: Token
   alias ServiceRadar.NATS.ManagedCertificateConfiguration, as: Configuration
+  alias ServiceRadar.NATS.MqttClientAuthenticator
   alias ServiceRadar.NATS.StaticIdentityGrants
 
   require Logger
@@ -324,7 +325,13 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
     account = stored_account_name(state)
 
     if is_binary(account) and account == Configuration.deployment_account() do
-      decision(state.snapshot, request.fingerprint, callout_static(state, request))
+      case Map.get(request, :auth_method, :mtls) do
+        :mqtt_credentials ->
+          MqttClientAuthenticator.authorize(request)
+
+        :mtls ->
+          decision(state.snapshot, request.fingerprint, callout_static(state, request))
+      end
     else
       {:deny, "nats_account_mismatch"}
     end
@@ -441,11 +448,12 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
     end
   end
 
-  defp remember_session(state, request, {:allow, %{expires_at: expires_at}}) do
+  defp remember_session(state, %{fingerprint: fp} = request, {:allow, %{expires_at: expires_at}})
+       when is_binary(fp) and fp != "" do
     key = {request.server_id, request.connection_id}
 
     value = %{
-      fingerprint: request.fingerprint,
+      fingerprint: fp,
       expires_at: expires_at
     }
 

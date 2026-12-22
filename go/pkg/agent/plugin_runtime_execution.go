@@ -106,6 +106,9 @@ func (e *pluginExecution) instantiateHostModule(ctx context.Context, runtime waz
 		WithFunc(e.hostGetConfig).
 		Export("get_config")
 	builder.NewFunctionBuilder().
+		WithFunc(e.hostGetTargetPage).
+		Export("get_target_page")
+	builder.NewFunctionBuilder().
 		WithFunc(e.hostLog).
 		Export("log")
 	builder.NewFunctionBuilder().
@@ -114,6 +117,9 @@ func (e *pluginExecution) instantiateHostModule(ctx context.Context, runtime waz
 	builder.NewFunctionBuilder().
 		WithFunc(e.hostEmitTelemetry).
 		Export("emit_telemetry")
+	builder.NewFunctionBuilder().
+		WithFunc(e.hostEmitInventoryBatch).
+		Export("emit_inventory_batch")
 	builder.NewFunctionBuilder().
 		WithFunc(e.hostArtifactOpen).
 		Export("artifact_open")
@@ -156,6 +162,9 @@ func (e *pluginExecution) instantiateHostModule(ctx context.Context, runtime waz
 	builder.NewFunctionBuilder().
 		WithFunc(e.hostHTTPRequest).
 		Export("http_request")
+	builder.NewFunctionBuilder().
+		WithFunc(e.hostHTTPRequestBatch).
+		Export("http_request_batch")
 	builder.NewFunctionBuilder().
 		WithFunc(e.hostGRPCUnary).
 		Export("grpc_unary")
@@ -202,6 +211,9 @@ func (e *pluginExecution) hostGetConfig(_ context.Context, mod api.Module, ptr, 
 	}
 
 	if len(payload) > int(size) {
+		return pluginErrTooLarge
+	}
+	if e.hasCapability(pluginCapabilityGetTargetPage) && len(payload) > pluginMaxPayloadBytes {
 		return pluginErrTooLarge
 	}
 

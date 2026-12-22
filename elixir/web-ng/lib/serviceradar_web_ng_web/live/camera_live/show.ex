@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraRelayComponents
 
@@ -49,10 +50,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
             </div>
           </div>
           <.link
-            :if={
-              RBAC.can?(@current_scope, "devices.view") &&
-                RBAC.can?(@current_scope, "devices.cameras.recordings.view")
-            }
+            :if={can_view_recordings?(@current_scope)}
             navigate={~p"/cameras/#{@camera_source_id}/recordings"}
             class="sr-ops-button"
           >Recordings</.link>
@@ -71,7 +69,24 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
             session={@camera_tile.session}
             id_prefix="camera-detail-relay"
           />
-          <div :if={!@camera_tile || !@camera_tile.session} class="sr-camera-cell-empty">
+          <LifecycleComponents.removed_notice
+            :if={@camera_tile && @camera_tile[:retired]}
+            id="camera-detail-removed"
+            retired={@camera_tile.retired}
+            timezone={(@current_scope.user && @current_scope.user.timezone) || "Etc/UTC"}
+            recordings_path={
+              if(can_view_recordings?(@current_scope),
+                do: ~p"/cameras/#{@camera_source_id}/recordings?mode=timeline"
+              )
+            }
+            class="m-auto max-w-xl"
+          />
+          <div
+            :if={
+              (!@camera_tile || !@camera_tile.session) && !(@camera_tile && @camera_tile[:retired])
+            }
+            class="sr-camera-cell-empty"
+          >
             <.icon name="hero-video-camera-slash" class="size-10" />
             <span>{(@camera_tile && @camera_tile.error) || "No live relay available"}</span>
           </div>
@@ -182,6 +197,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
       _ ->
         :ok
     end
+  end
+
+  defp can_view_recordings?(scope) do
+    RBAC.can?(scope, "devices.view") and RBAC.can?(scope, "devices.cameras.recordings.view")
   end
 
   defp can_view_recording_settings?(scope) do

@@ -56,7 +56,8 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
             value={to_string(@camera_summary.offline)}
             icon="hero-video-camera-slash"
             tone="error"
-            provenance="Source: inventory (camera source availability status)"
+            detail={missing_detail(@camera_summary)}
+            provenance="Source: inventory (camera source availability status and vendor reporting)"
           />
           <.camera_status_row
             label="Recording"
@@ -146,6 +147,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
     </div>
     """
   end
+
+  # Missing cameras (no longer reported by their vendor) are offline, never available.
+  defp missing_detail(%{missing: missing}) when is_integer(missing) and missing > 0, do: "#{missing} missing"
+  defp missing_detail(_summary), do: nil
 
   defp camera_row_title(nil, nil), do: nil
 

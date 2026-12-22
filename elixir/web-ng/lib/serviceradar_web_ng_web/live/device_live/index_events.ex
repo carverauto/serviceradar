@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents do
 
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkAvailability
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkDelete
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkGroups
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkState
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkTags
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement
@@ -33,6 +34,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents do
     close_import_modal
     validate_csv
     set_import_partition
+    toggle_import_dry_run
     preview_csv
     import_csv
     dismiss_import_result
@@ -92,6 +94,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents do
   def handle_event(event, params, socket)
       when event in ~w(bulk_delete_devices confirm_bulk_delete bulk_delete_error_mode) do
     BulkDelete.handle_event(event, params, socket)
+  end
+
+  def handle_event(event, params, socket)
+      when event in ~w(open_bulk_groups_modal close_bulk_groups_modal apply_bulk_groups) do
+    BulkGroups.handle_event(event, params, socket)
   end
 
   def maybe_load_northbound_device_actions(socket) do

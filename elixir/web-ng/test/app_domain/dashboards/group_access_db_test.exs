@@ -129,6 +129,20 @@ defmodule ServiceRadarWebNG.Dashboards.GroupAccessDbTest do
     private = authored!(context.marker, context.actor.id, "Editable", :private)
     group_grant!(:authored, private.id, context.group.id, context.actor.id, :edit, context.system)
 
+    # The kept edit grant conferred nothing while the dashboard was private, so
+    # ensuring view shares the dashboard without touching the grant.
+    assert {:ok, %{changed?: false, visibility_changed?: true, target: %{visibility: :shared}}} =
+             GroupAccess.ensure_group_view(
+               context.scope,
+               {:policy_editor, :authored},
+               private.id,
+               context.group.id,
+               audit_writer: audit_to(self())
+             )
+
+    assert_receive {:audit, audit, false}
+    assert audit[:details].visibility_changed
+
     assert {:ok, %{changed?: false, visibility_changed?: false}} =
              GroupAccess.ensure_group_view(
                context.scope,
@@ -138,9 +152,9 @@ defmodule ServiceRadarWebNG.Dashboards.GroupAccessDbTest do
                audit_writer: audit_to(self())
              )
 
+    refute_receive {:audit, _audit, _transaction?}
     assert %{access: :edit} = grant!(:authored, private.id, context.group.id, context.system)
     assert count_group_grants(:authored, private.id, context.group.id) == 1
-    refute_receive {:audit, _audit, _transaction?}
   end
 
   test "local public authored and package targets permit edit and full revoke while central intent is no-write",

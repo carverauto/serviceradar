@@ -33,6 +33,36 @@ defmodule ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker do
     end
   end
 
+  @doc """
+  Enqueues an immediate credential-rule reconciliation run, pulling forward an
+  already-scheduled future run when one exists.
+
+  Uniqueness spans only `scheduled` jobs, so a run that is already executing
+  (and may have scanned agents before the caller's writes committed) does not
+  absorb the request: a pending successor is inserted alongside it.
+  """
+  @spec enqueue_immediate() :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue_immediate do
+    if ObanSupport.available?() do
+      %{}
+      |> new(
+        scheduled_at: DateTime.utc_now(),
+        unique: Keyword.put(SelfScheduling.successor_unique(), :period, :infinity),
+        replace: [scheduled: [:scheduled_at]]
+      )
+      |> ObanSupport.safe_insert()
+      |> case do
+        {:ok, %Oban.Job{conflict?: true, state: state}} when state != "scheduled" ->
+          {:error, {:unique_conflict, state}}
+
+        result ->
+          result
+      end
+    else
+      {:error, :oban_unavailable}
+    end
+  end
+
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
     actor = SystemActor.system(:plugin_credential_rule_reconcile_worker)
@@ -62,14 +92,28 @@ defmodule ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker do
   @spec reconcile_agents([map()], keyword()) :: map()
   def reconcile_agents(agents, opts \\ []) when is_list(agents) do
     materializer = Keyword.get(opts, :materializer, PluginAssignmentMaterializer)
+    candidate_selection_cache = :ets.new(:plugin_credential_candidate_selection, [:set, :private])
 
+    reconcile_opts =
+      opts
+      |> Keyword.put_new(:connected_agents, agents)
+      |> Keyword.put(:candidate_selection_cache, candidate_selection_cache)
+
+    try do
+      reconcile_each_agent(agents, materializer, reconcile_opts)
+    after
+      :ets.delete(candidate_selection_cache)
+    end
+  end
+
+  defp reconcile_each_agent(agents, materializer, reconcile_opts) do
     Enum.reduce(agents, empty_summary(), fn agent, acc ->
       case agent_uid(agent) do
         nil ->
           %{acc | skipped_agents: acc.skipped_agents + 1}
 
         uid ->
-          case materializer.reconcile_all_for_agent(uid, opts) do
+          case materializer.reconcile_all_for_agent(uid, reconcile_opts) do
             {:ok, summary} ->
               acc
               |> Map.update!(:agents, &(&1 + 1))

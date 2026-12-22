@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Edge.RemoteAccessDesktopTarget
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AccountsFixtures
@@ -51,7 +52,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
     {:ok, lv, html} = live(conn, ~p"/settings/networks/desktop-targets")
     assert html =~ target.name
 
-    ServiceRadar.Identity.RBAC.Cache.put(user.id, MapSet.new())
+    ServiceRadar.Identity.RBAC.Cache.put(user.id, %AuthorizationContext{permissions: MapSet.new()})
 
     lv
     |> element("button[phx-click='disable_target'][phx-value-id='#{target.id}']")
@@ -432,7 +433,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
       |> Ash.update!()
 
     RBAC.clear_process_cache()
-    RBAC.Cache.put(updated.id, MapSet.new(permissions))
+    RBAC.Cache.put(updated.id, %AuthorizationContext{permissions: MapSet.new(permissions)})
 
     updated
   end

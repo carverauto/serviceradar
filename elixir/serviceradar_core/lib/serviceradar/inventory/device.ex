@@ -38,6 +38,7 @@ defmodule ServiceRadar.Inventory.Device do
   alias ServiceRadar.Inventory.Changes.BumpIdentityRevision
   alias ServiceRadar.Inventory.Changes.ForgetIpProvenance
   alias ServiceRadar.Inventory.Changes.ReleaseContestedAddress
+  alias ServiceRadar.Inventory.DeviceGroupMembership
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.SourceFacts.Reports, as: SourceFactReports
@@ -59,6 +60,7 @@ defmodule ServiceRadar.Inventory.Device do
   @devices_view_check {ActorHasPermission, permission: "devices.view"}
   @devices_create_check {ActorHasPermission, permission: "devices.create"}
   @devices_update_check {ActorHasPermission, permission: "devices.update"}
+  @devices_groups_assign_check {ActorHasPermission, permission: "devices.groups.assign"}
   @devices_delete_check {ActorHasPermission, permission: "devices.delete"}
   @devices_bulk_delete_check {ActorHasPermission, permission: "devices.bulk_delete"}
   @devices_facts_write_check {ActorHasPermission, permission: "devices.facts.write"}
@@ -145,7 +147,6 @@ defmodule ServiceRadar.Inventory.Device do
     :availability_source_profile_id,
     :tags,
     :metadata,
-    :group_id,
     :last_seen_time
   ]
   # No name, hostname, type or type_id: an agent check-in's hostname and type are
@@ -169,7 +170,6 @@ defmodule ServiceRadar.Inventory.Device do
     :metadata
   ]
   @gateway_restore_fields @gateway_sync_fields ++ [:hostname, :name, :attribute_provenance]
-  @group_fields [:group_id]
   @availability_fields [:is_available]
   @availability_source_fields [:availability_source_agent_id, :availability_source_profile_id]
   # The grace pass releases the address in the same statement as the delete.
@@ -419,10 +419,24 @@ defmodule ServiceRadar.Inventory.Device do
       change BumpIdentityRevision
     end
 
-    update :assign_to_group do
-      description "Assign device to a group"
-      accept @group_fields
-      change set_attribute(:modified_time, &DateTime.utc_now/0)
+    action :assign_to_group, :map do
+      description """
+      Add devices to, and remove them from, device groups. Bulk: every listed device
+      gains every group in add_group_ids and loses every group in remove_group_ids.
+      Authorized only by the fleet-wide devices.groups.assign permission, never by a
+      device group grant, so a scoped writer cannot change which groups it covers.
+      Returns %{added: count, removed: count}.
+      """
+
+      argument :device_uids, {:array, :string} do
+        allow_nil? false
+        constraints min_length: 1
+      end
+
+      argument :add_group_ids, {:array, :uuid}, allow_nil?: false, default: []
+      argument :remove_group_ids, {:array, :uuid}, allow_nil?: false, default: []
+
+      run ServiceRadar.Inventory.DeviceGroups.Assignment
     end
 
     update :touch do
@@ -704,8 +718,26 @@ defmodule ServiceRadar.Inventory.Device do
     # Create devices: operators/admins (schema isolation via search_path)
     action_type_with_permission(:create, @devices_create_check)
 
-    # Update devices: operators/admins (schema isolation via search_path)
-    action_type_with_permission(:update, @devices_update_check)
+    # Every update-type action needs fleet-wide devices.update, except the ordinary
+    # :update, which carries its own policy below. :soft_delete, :restore and
+    # :gateway_restore are update-type actions too and stay fleet-wide only.
+    policy action_type(:update) do
+      authorize_if action(:update)
+      authorize_if @devices_update_check
+    end
+
+    # The ordinary :update is the one action a device group grant can authorize:
+    # fleet-wide devices.update first, then any of the device's groups (or an
+    # ancestor of one) granted devices.update. The scoped branch is a filter, so a
+    # bulk :update touches only granted rows.
+    policy action(:update) do
+      authorize_if @devices_update_check
+      authorize_if granted_device_group("devices.update")
+    end
+
+    # Membership is what scoped grants read, so changing it needs its own
+    # fleet-wide permission that no grant can confer.
+    action_with_permission(:assign_to_group, @devices_groups_assign_check)
 
     # Destroy devices: operators/admins (schema isolation via search_path)
     action_type_with_permission(:destroy, @devices_delete_check)
@@ -1120,12 +1152,6 @@ defmodule ServiceRadar.Inventory.Device do
       public? true
       description "Additional metadata, including protocol-specific passive_fingerprint evidence"
     end
-
-    # Group assignment
-    attribute :group_id, :uuid do
-      public? true
-      description "Device group this device belongs to"
-    end
   end
 
   relationships do
@@ -1193,13 +1219,18 @@ defmodule ServiceRadar.Inventory.Device do
       description "Profile that assigned the canonical availability source"
     end
 
-    belongs_to :group, ServiceRadar.Inventory.DeviceGroup do
-      source_attribute :group_id
-      destination_attribute :id
-      define_attribute? false
-      allow_nil? true
-      public? true
-      description "Device group this device belongs to"
+    has_many :group_memberships, DeviceGroupMembership do
+      source_attribute :uid
+      destination_attribute :device_uid
+      description "Memberships in device groups; read by scoped authorization"
+    end
+
+    many_to_many :device_groups, ServiceRadar.Inventory.DeviceGroup do
+      through DeviceGroupMembership
+      source_attribute :uid
+      source_attribute_on_join_resource :device_uid
+      destination_attribute_on_join_resource :device_group_id
+      description "Device groups this device belongs to (any number)"
     end
   end
 

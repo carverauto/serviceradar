@@ -20,6 +20,18 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
   - `environment` - Environment classification (prod, staging, dev)
   - `function` - Functional role (web servers, databases, etc.)
   - `custom` - User-defined grouping
+
+  ## Membership and access
+
+  Devices join groups through `ServiceRadar.Inventory.DeviceGroupMembership`;
+  a device can belong to any number of groups. A
+  `ServiceRadar.Identity.DeviceGroupGrant` on a group covers the group and
+  every descendant, so creating, moving or deleting a group changes what
+  cached grants cover and flushes the RBAC cache.
+
+  Managing the tree needs `settings.rbac.manage`, because the tree is part of
+  what grants mean; reading it needs `devices.view` or `settings.rbac.manage`. A group cannot be moved under itself or a descendant, and
+  cannot be deleted while it still has member devices or child groups.
   """
 
   use Ash.Resource,
@@ -28,6 +40,14 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
     authorizers: [Ash.Policy.Authorizer],
     extensions: [AshJsonApi.Resource]
 
+  alias ServiceRadar.Identity.Changes.InvalidateRbacCache
+  alias ServiceRadar.Inventory.Changes.SerializeDeviceGroupMove
+  alias ServiceRadar.Inventory.DeviceGroupMembership
+  alias ServiceRadar.Inventory.Validations.DeviceGroupDeletable
+  alias ServiceRadar.Policies.Checks.ActorHasPermission
+
+  @devices_view_check {ActorHasPermission, permission: "devices.view"}
+  @rbac_manage_check {ActorHasPermission, permission: "settings.rbac.manage"}
   @group_fields [:name, :desc, :type, :parent_id, :metadata]
 
   postgres do
@@ -57,7 +77,7 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
   end
 
   actions do
-    defaults [:read, :destroy]
+    defaults [:read]
 
     read :by_id do
       argument :id, :uuid, allow_nil?: false
@@ -75,20 +95,28 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
       filter expr(is_nil(parent_id))
     end
 
+    read :tree do
+      description "Every group, for rendering and choosing from the tree"
+      prepare build(sort: [name: :asc])
+    end
+
     create :create do
       accept @group_fields
+      change InvalidateRbacCache
     end
 
     update :update do
+      description "Rename, retype or move a group (parent_id)"
+      require_atomic? false
       accept @group_fields
+      change SerializeDeviceGroupMove
+      change InvalidateRbacCache
     end
 
-    update :increment_count do
-      change atomic_update(:device_count, expr(device_count + 1))
-    end
-
-    update :decrement_count do
-      change atomic_update(:device_count, expr(device_count - 1))
+    destroy :destroy do
+      primary? true
+      validate DeviceGroupDeletable
+      change InvalidateRbacCache
     end
   end
 
@@ -96,13 +124,13 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
     import ServiceRadar.Policies
 
     system_bypass()
-    read_viewer_plus()
-    operator_action(:create)
-    operator_action([:update, :increment_count, :decrement_count])
-    admin_action(:destroy)
-  end
 
-  changes do
+    policy action_type(:read) do
+      authorize_if @devices_view_check
+      authorize_if @rbac_manage_check
+    end
+
+    action_type_with_permission([:create, :update, :destroy], @rbac_manage_check)
   end
 
   attributes do
@@ -138,19 +166,21 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
       description "Additional metadata"
     end
 
-    attribute :device_count, :integer do
-      default 0
-      public? true
-      description "Number of devices in this group"
-    end
-
     create_timestamp :created_at
     update_timestamp :updated_at
   end
 
   relationships do
-    has_many :devices, ServiceRadar.Inventory.Device do
-      destination_attribute :group_id
+    has_many :memberships, DeviceGroupMembership do
+      destination_attribute :device_group_id
+      description "Memberships of devices in this group"
+    end
+
+    many_to_many :devices, ServiceRadar.Inventory.Device do
+      through DeviceGroupMembership
+      source_attribute_on_join_resource :device_group_id
+      destination_attribute :uid
+      destination_attribute_on_join_resource :device_uid
       public? true
       description "Devices in this group"
     end
@@ -197,7 +227,13 @@ defmodule ServiceRadar.Inventory.DeviceGroup do
 
     calculate :has_children, :boolean, expr(exists(children, true))
 
-    calculate :is_empty, :boolean, expr(device_count == 0)
+    calculate :is_empty, :boolean, expr(not exists(memberships, true))
+  end
+
+  aggregates do
+    count :member_count, :memberships do
+      description "Number of devices that are members of this group"
+    end
   end
 
   identities do

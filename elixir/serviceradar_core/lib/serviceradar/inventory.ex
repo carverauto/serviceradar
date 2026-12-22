@@ -57,6 +57,7 @@ defmodule ServiceRadar.Inventory do
     resource ServiceRadar.Inventory.DeviceSNMPCredential
     resource ServiceRadar.Inventory.VisibilityProfile
     resource ServiceRadar.Inventory.DeviceGroup
+    resource ServiceRadar.Inventory.DeviceGroupMembership
     resource ServiceRadar.Inventory.DeviceIdentifier
     resource ServiceRadar.Inventory.DeviceInterfaceMac
     resource ServiceRadar.Inventory.DeviceSourceObservation

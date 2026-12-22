@@ -92,6 +92,24 @@ extraVolumeMounts:
 #
 # Non-recursive on purpose: a `chown -R` would walk a multi-gigabyte cache on every pod start.
 extraInitContainers:
+  # Task containers sit on a 1500-MTU veth behind the pod's 1450-MTU eth0, so without this they
+  # advertise a full-size MSS. A reply that is too big for eth0 can be lost, which stalled GitHub
+  # fetches for 150 s before "Connection reset by peer". The rule lives in the pod's network
+  # namespace, which the executor container shares. `executor.clamp_mss_to_pmtu` is not enough:
+  # v2.290.0 accepts it but adds no rule for OCI task containers.
+  - name: clamp-tcp-mss
+    image: gcr.io/flame-public/buildbuddy-executor-enterprise:enterprise-v2.290.0
+    securityContext:
+      runAsUser: 0
+      privileged: true
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        rule="FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"
+        iptables -t mangle -C $rule 2>/dev/null || iptables -t mangle -A $rule
+        iptables -t mangle -S FORWARD
   - name: bazel-cache-perms
     # The executor's own image: already on the node under imagePullPolicy IfNotPresent, so this
     # costs no pull. Keep the tag in step with `image` above.
