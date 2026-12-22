@@ -26,6 +26,7 @@ defmodule ServiceRadar.Camera.SnapshotPruneWorker do
   @spec prune(DateTime.t()) :: :ok | {:error, term()}
   def prune(now) do
     cutoff = DateTime.shift(now, second: -Poster.max_age_seconds())
+
     opts = [
       actor: SystemActor.system(:camera_snapshot_prune),
       strategy: [:atomic, :stream],

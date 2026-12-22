@@ -121,7 +121,9 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
            required_capability: @capability,
            context: %{camera_source_id: source.id, request_id: row.request_id}
          ) do
-      {:ok, _command_id} -> :ok
+      {:ok, _command_id} ->
+        :ok
+
       # The claim stands, so an offline agent is tried again after a minute.
       {:error, error} ->
         fail(row, row.request_id, %{failure_class: dispatch_failure_class(error)})
@@ -229,7 +231,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
 
   defp settled({:error, error}, claimed) do
     # A later request holds the claim.
-    unless superseded?(error), do: log_failure("store", claimed.camera_source_id, error)
+    if !superseded?(error), do: log_failure("store", claimed.camera_source_id, error)
     :ok
   end
 
