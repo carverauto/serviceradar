@@ -166,6 +166,14 @@ cnpg:
   storageSize: 500Gi
   # Pin the WAL retention cap explicitly. (NEVER -1/unbounded — the 2026-06-17 outage.)
   maxSlotWalKeepSize: "250GB"
+  # 18.4.0-sr5 adds pg_textsearch (BM25 docs search). Demo runs it ahead of the chart
+  # default. Keep the image and the preload entry together: PostgreSQL does not start
+  # when it preloads a library the image lacks.
+  imageName: registry.carverauto.dev/serviceradar/serviceradar-cnpg:18.4.0-sr5@sha256:793324c6b3b08d742b46bcc4aa37a51027364c3d3230093848841ececd63af03
+  sharedPreloadLibraries:
+    - timescaledb
+    - pg_stat_statements
+    - pg_textsearch
   localDevAccess:
     enabled: true
     # Allow local web-ng testing from the workstation LANs used for demo
