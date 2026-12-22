@@ -451,6 +451,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(RateLimit, bucket: :api_default, subject: :ip)
   end
 
+  # Per user as well as per address: walls behind one office address must not
+  # starve each other. The per-camera limit on edge requests is separate.
+  pipeline :rate_limit_camera_snapshot do
+    plug(RateLimit, bucket: :camera_snapshot, subject: :ip_and_actor, response_mode: :json)
+  end
+
   pipeline :rate_limit_automation_callback do
     plug(RateLimit,
       bucket: :automation_callback_grant,
@@ -659,6 +665,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/cameras/:camera_source_id/timeline/blocks/:entry_id/init", CameraTimelineController, :init_object)
     get("/cameras/:camera_source_id/timeline/blocks/:entry_id/fragments/:index", CameraTimelineController, :fragment)
     get("/cameras/:camera_source_id/timeline/thumbnails/:kind/:id", CameraTimelineController, :thumbnail)
+  end
+
+  scope "/api", ServiceRadarWebNGWeb.Api do
+    pipe_through([:archive_media_api, :rate_limit_camera_snapshot])
+
+    get("/cameras/:camera_source_id/snapshot", CameraSnapshotController, :show)
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do

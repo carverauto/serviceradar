@@ -87,6 +87,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/controllers/api/camera_relay_stream_controller_test.exs",
     "test/phoenix/controllers/api/camera_relay_webrtc_controller_test.exs",
     "test/phoenix/controllers/api/camera_semantic_search_controller_db_test.exs",
+    "test/phoenix/controllers/api/camera_snapshot_controller_db_test.exs",
     "test/phoenix/controllers/api/camera_timeline_controller_db_test.exs",
     "test/phoenix/controllers/api/collector_controller_test.exs",
     "test/phoenix/controllers/api/configuration_authentication_db_test.exs",

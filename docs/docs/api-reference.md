@@ -41,7 +41,9 @@ signaling, file-transfer, host-key, recording, and desktop-target requests.
 Requests from the same client IP share the budget with other routes using
 `api_default`; changing endpoints or tokens does not create a separate
 allowance. Separately declared scopes such as `/api/admin` are not covered by
-this scope's limiter.
+this scope's limiter. [Camera snapshots](./camera-recording.md#camera-snapshots)
+use a separate `camera_snapshot` budget shared across cameras for each
+combination of client IP and authenticated user.
 
 Authentication runs first: requests rejected as unauthenticated return `401`
 without consuming this budget. Responses passing through the limiter include

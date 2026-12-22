@@ -27,6 +27,8 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
   # command cap. They are still constrained to a small gRPC-safe envelope and
   # pass through the schema-specific AWX sanitizer before broadcast.
   @max_awx_command_result_payload_bytes 3 * 1024 * 1024
+  # A camera still is at most 256 KiB, which is 342 KiB as base64.
+  @max_camera_snapshot_result_payload_bytes 384 * 1024
   @config_push_retry_initial_ms 100
   @config_push_retry_max_ms 5_000
   @sweep_lease_refresh_retry_initial_ms 500
@@ -1500,9 +1502,16 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     expected_type = Map.get(command_meta, :command_type) || Map.get(command_meta, "command_type")
 
     cap =
-      if AutomationResultSanitizer.protected_command?(expected_type),
-        do: @max_awx_command_result_payload_bytes,
-        else: @max_command_result_payload_bytes
+      cond do
+        AutomationResultSanitizer.protected_command?(expected_type) ->
+          @max_awx_command_result_payload_bytes
+
+        expected_type == "camera.capture_snapshot" ->
+          @max_camera_snapshot_result_payload_bytes
+
+        true ->
+          @max_command_result_payload_bytes
+      end
 
     if byte_size(result.payload_json || <<>>) > cap do
       %{

@@ -1281,6 +1281,45 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
                    1_000
   end
 
+  test "the largest camera still fits its result cap, and a larger payload is refused" do
+    ensure_pubsub!()
+    :ok = AgentCommandPubSub.subscribe_ingress()
+    pid = start_supervised!({ControlStreamSession, stream: nil})
+
+    for {image_bytes, success?} <- [{256 * 1024, true}, {300 * 1024, false}] do
+      command_id = Ecto.UUID.generate()
+
+      :sys.replace_state(pid, fn state ->
+        %{
+          state
+          | agent_id: "agent-owned",
+            partition_id: "partition-a",
+            commands: %{command_id => %{command_type: "camera.capture_snapshot"}}
+        }
+      end)
+
+      image = Base.encode64(:binary.copy(<<0>>, image_bytes))
+
+      ControlStreamSession.handle_message(pid, %Monitoring.ControlStreamRequest{
+        payload:
+          {:command_result,
+           %Monitoring.CommandResult{
+             command_id: command_id,
+             command_type: "camera.capture_snapshot",
+             success: true,
+             message: "done",
+             payload_json: Jason.encode!(%{"image_base64" => image}),
+             timestamp: 123
+           }}
+      })
+
+      assert_receive {:command_result, %{command_id: ^command_id, success: ^success?, payload: payload}},
+                     1_000
+
+      assert payload == if(success?, do: %{"image_base64" => image}, else: %{"error" => "payload_too_large"})
+    end
+  end
+
   test "bounded AWX catalog projections may exceed the generic result cap" do
     ensure_pubsub!()
 

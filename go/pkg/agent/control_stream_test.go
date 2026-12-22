@@ -642,6 +642,7 @@ func TestSendControlHello_IncludesRuntimeMetadata(t *testing.T) {
 		proxmoxConsolePolicyBindingCapabilityV1,
 		pluginCapabilityGRPCRequest,
 		cameraSourceResolutionCapability,
+		cameraSnapshotCapability,
 	} {
 		if !slices.Contains(hello.GetCapabilities(), capability) {
 			t.Fatalf("control stream hello capabilities missing %q: %#v", capability, hello.GetCapabilities())

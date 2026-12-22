@@ -2,7 +2,7 @@
 
 ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
-## Current Scope (v0.2.0)
+## Current Scope (v0.2.1)
 - [Fleet polling and streaming inventory](#config) with batched VAPIX requests
 - VAPIX prefers SHA-256 Digest over MD5 Digest (including batched 401 challenge/response retries per page). It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
@@ -133,6 +133,21 @@ inventory reports stream addresses unless the assignment config carries
 opens streams through the resolver. With it, every stream and profile reports
 `source_origin` (for example `rtsp://192.0.2.20`) and no media path,
 `source_url`, `source_url_override` or raw VAPIX response bodies.
+
+## Camera Snapshots
+
+For [camera snapshots](../../../../docs/docs/camera-recording.md#camera-snapshots),
+`run_check` handles the [agent snapshot request](../../../pkg/agent/camera_snapshot.go)
+without running inventory.
+
+The image is `GET /axis-cgi/jpg/image.cgi?compression=40&resolution=640x360`. A
+camera that answers HTTP 400 because it does not offer that size is asked once
+more for `640x480`. The account needs only viewer rights. In a fleet, the camera
+is matched as it is for stream source resolution. Before asking for the image,
+the plugin reads the basic device information of the camera at the selected
+address, unless the requested id is that address, and answers
+`source_not_found` when a different camera answers there, so a camera replaced
+since inventory ran never supplies a still for the one it replaced.
 
 ## Required Capabilities
 
