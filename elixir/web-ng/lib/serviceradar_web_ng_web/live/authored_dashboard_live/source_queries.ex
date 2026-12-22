@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
   """
 
   alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.Definition
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers
 
   @source_key "source_queries"
@@ -87,7 +88,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
     |> case do
       sources when is_list(sources) ->
         sources
-        |> Enum.filter(&stored_source?/1)
+        |> Enum.filter(&Definition.stored_source?/1)
         |> Enum.map(&source_from_storage/1)
 
       _not_sources ->
@@ -377,13 +378,6 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
       description: template["description"] || "Configured dashboard source query template."
     }
   end
-
-  defp stored_source?(source) when is_map(source) do
-    is_binary(source["id"]) and is_binary(source["name"]) and is_binary(source["srql_query"]) and
-      is_list(source["fields"]) and is_list(source["compatible_visuals"]) and is_list(source["outputs"])
-  end
-
-  defp stored_source?(_source), do: false
 
   defp source_from_storage(source) do
     %{

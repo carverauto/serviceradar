@@ -35,6 +35,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Attrs do
         |> put_if_present(:layout, fetch_map(attrs, [:layout, "layout"]))
         |> put_if_present(:variables, fetch_map(attrs, [:variables, "variables"]))
         |> put_if_present(:metadata, fetch_map(attrs, [:metadata, "metadata"]))
+        |> put_if_present(:folder_template, fetch_boolean(attrs, [:folder_template, "folder_template"]))
       end
 
       defp panel_attrs(attrs) do

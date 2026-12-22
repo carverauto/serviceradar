@@ -14,8 +14,10 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.AshContext
+  alias ServiceRadar.Dashboards.Calculations.ResolvedFolderVariables
   alias ServiceRadar.Dashboards.Changes.RequireGroupAccessBoundary
   alias ServiceRadar.Dashboards.Checks.ActorCanEditDashboard
+  alias ServiceRadar.Dashboards.Checks.ActorCanEditFolderTarget
   alias ServiceRadar.Dashboards.Preparations.PolicyEditorAudience
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
@@ -26,6 +28,7 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
   @delete_check {ActorHasPermission, permission: "analytics.dashboards.delete"}
   @rbac_manage_check {ActorHasPermission, permission: "settings.rbac.manage"}
   @share_check {ActorHasPermission, permission: "analytics.dashboards.share"}
+  @folder_target_check {ActorCanEditFolderTarget, field: :folder_id}
 
   @fields [
     :dashboard_ref,
@@ -43,7 +46,9 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
     :pack_version,
     :managed,
     :template_fingerprint,
-    :parameter_overrides
+    :parameter_overrides,
+    :folder_id,
+    :folder_template
   ]
 
   # Provenance is written once, at import, and never through :update: a builder
@@ -76,6 +81,7 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
 
     references do
       reference :owner, on_delete: :nilify
+      reference :folder, on_delete: :restrict
     end
   end
 
@@ -230,10 +236,14 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
       authorize_if ActorCanEditDashboard
     end
 
-    action_with_permission([:create, :import], @create_check)
+    policy action([:create, :import]) do
+      forbid_unless @folder_target_check
+      authorize_if @create_check
+    end
 
     # The edit permission alone does not reach a private dashboard.
     policy action([:update, :restore]) do
+      forbid_unless @folder_target_check
       authorize_if ActorCanEditDashboard
       forbid_unless @edit_check
       authorize_if @view_all_check
@@ -384,6 +394,19 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
       default %{}
     end
 
+    attribute :folder_id, :uuid do
+      public? true
+      description "Catalog folder; nil files the dashboard at the root."
+    end
+
+    attribute :folder_template, :boolean do
+      allow_nil? false
+      public? true
+      default false
+
+      description "Listed at every folder below its own and rendered there with that folder's variables."
+    end
+
     create_timestamp :inserted_at
     update_timestamp :updated_at
   end
@@ -394,6 +417,13 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
       public? true
       define_attribute? false
       source_attribute :owner_id
+    end
+
+    belongs_to :folder, ServiceRadar.Dashboards.Folder do
+      attribute_writable? true
+      public? true
+      define_attribute? false
+      source_attribute :folder_id
     end
 
     has_many :panels, ServiceRadar.Dashboards.DashboardPanel do
@@ -415,6 +445,17 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
 
   calculations do
     calculate :policy_editor_sort_key, :string, expr(fragment("lower(?)", title))
+
+    calculate :resolved_folder_variables, :map, ResolvedFolderVariables do
+      description """
+      Variable values inherited from the folder chain the actor may list,
+      nearer folders winning.
+      `at_folder_id` resolves a folder template at the folder it is opened in;
+      callers must check that folder is visible and below the template first.
+      """
+
+      argument :at_folder_id, :uuid, allow_nil?: true
+    end
   end
 
   identities do
