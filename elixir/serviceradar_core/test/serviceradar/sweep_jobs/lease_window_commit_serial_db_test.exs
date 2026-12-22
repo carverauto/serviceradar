@@ -145,9 +145,8 @@ defmodule ServiceRadar.SweepJobs.LeaseWindowCommitSerialDbTest do
     # availability side rows) go through the guarded fixture deleter; the
     # partition goes last because devices reference it.
     on_exit(fn ->
-      TestSupport.delete_device_fixtures!([device_uid], fn ->
-        delete_sweep_fixtures!(agent, partition, group.id)
-      end)
+      delete_sweep_fixtures!(agent, partition, group.id)
+      TestSupport.delete_device_fixtures!([device_uid])
 
       Repo.delete_all(
         from(p in "partitions",
@@ -260,12 +259,12 @@ defmodule ServiceRadar.SweepJobs.LeaseWindowCommitSerialDbTest do
   end
 
   # Deletes the sweep-domain rows the test committed, children before parents.
-  # Runs inside `delete_device_fixtures!/2`, before it purges the device: the
-  # group (with its cascading slots, assignments, executions and declared
-  # targets) must go before the device purge, and the agent row stays for the
-  # purge's constraint-driven plan. Evidence rows (keys, issuances, candidates)
-  # are content-addressed by target, not by group, but their key embeds this
-  # run's agent uid in `trust_namespace`, so they are still exactly
+  # Runs immediately before `delete_device_fixtures!/1` so the group (with its
+  # cascading slots, assignments, executions and declared targets) goes before
+  # the device purge without holding the 10s `ACCESS EXCLUSIVE` device-cleanup
+  # lock across 4,000+ issuance FK checks. Evidence rows (keys, issuances,
+  # candidates) are content-addressed by target, not by group, but their key
+  # embeds this run's agent uid in `trust_namespace`, so they are still exactly
   # identifiable. Keys precede issuances: `keys.selected_issuance_id`
   # references issuances with no cascading delete. Deliveries and group versions
   # carry no cascade and go explicitly.
@@ -298,12 +297,24 @@ defmodule ServiceRadar.SweepJobs.LeaseWindowCommitSerialDbTest do
       prefix: "platform"
     )
 
-    Repo.delete_all(
-      from(i in "edge_recovery_assignment_issuances",
-        where: fragment("?->'trust_namespace'->>1", i.mapping_key) == ^agent_uid
-      ),
-      prefix: "platform"
-    )
+    issuance_ids =
+      Repo.all(
+        from(i in "edge_recovery_assignment_issuances",
+          where: fragment("?->'trust_namespace'->>1", i.mapping_key) == ^agent_uid,
+          select: i.id
+        ),
+        prefix: "platform"
+      )
+
+    Enum.each(Enum.chunk_every(issuance_ids, 250), fn batch ->
+      Repo.delete_all(
+        from(i in "edge_recovery_assignment_issuances",
+          where: i.id in ^batch
+        ),
+        prefix: "platform",
+        timeout: 60_000
+      )
+    end)
 
     Repo.delete_all(
       from(d in "sweep_lease_deliveries",
