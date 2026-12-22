@@ -12,9 +12,12 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
   alias ServiceRadar.AgentCommands.PersistenceWorker
   alias ServiceRadar.Camera.EdgeSnapshot
   alias ServiceRadar.Camera.Poster
+  alias ServiceRadar.Camera.Snapshot
   alias ServiceRadar.Camera.SnapshotPruneWorker
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.TestSupport
+
+  require Ash.Query
 
   @moduletag :integration
 
@@ -124,18 +127,24 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
     assert {:none, "pending"} = poster(source, @now)
     assert_receive {:dispatched, _, _, _, stale_opts}
     poster(source, DateTime.shift(@now, minute: 1))
-    assert_receive {:dispatched, _, _, _, _}
+    assert_receive {:dispatched, _, _, _, current_opts}
+
+    current = snapshot!(source)
+    assert current.request_id == current_opts[:context].request_id
+    assert %{image: nil, captured_at: nil, failure_class: nil} = current
 
     source
     |> command_for(stale_opts)
     |> deliver!(true, %{"image_base64" => Base.encode64(@jpeg)})
 
+    assert snapshot!(source) == current
     assert {:none, "pending"} = poster(source, DateTime.shift(@now, second: 61))
 
     source
     |> command_for(stale_opts)
     |> deliver!(false, %{"failure_class" => "authentication_failed"})
 
+    assert snapshot!(source) == current
     assert {:none, "pending"} = poster(source, DateTime.shift(@now, second: 62))
     refute_received {:dispatched, _, _, _, _}
   end
@@ -176,9 +185,11 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
     now = DateTime.utc_now()
 
     assert :ok = SnapshotPruneWorker.prune(DateTime.shift(now, hour: 23))
+    assert %{image: @jpeg} = snapshot!(source)
     assert {:ok, %{image: @jpeg}} = poster(source, now)
 
     assert :ok = SnapshotPruneWorker.prune(DateTime.shift(now, hour: 25))
+    assert snapshot!(source) == nil
     assert {:none, "pending"} = poster(source, now)
   end
 
@@ -188,13 +199,30 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
 
     assert {:none, "pending"} = poster(source, claimed_at)
     assert_receive {:dispatched, _, _, _, opts}
+    claim = snapshot!(source)
+    assert claim.request_id == opts[:context].request_id
+    assert %{image: @jpeg} = claim
+
     assert :ok = SnapshotPruneWorker.prune(DateTime.shift(claimed_at, second: 1))
+
+    assert snapshot!(source) == %{claim | image: nil, captured_at: nil}
 
     assert {:none, "pending"} = poster(source, DateTime.shift(claimed_at, second: 2))
     refute_received {:dispatched, _, _, _, _}
 
     deliver!(command_for(source, opts), true, %{"image_base64" => Base.encode64(@jpeg)})
     assert {:ok, %{image: @jpeg}} = poster(source, DateTime.utc_now())
+  end
+
+  defp snapshot!(source) do
+    Snapshot
+    |> Ash.Query.filter(camera_source_id == ^source.id)
+    |> Ash.Query.select([:image, :captured_at, :request_id, :next_request_at, :failure_class])
+    |> Ash.read_one!(actor: system_actor())
+    |> case do
+      nil -> nil
+      row -> Map.take(row, [:image, :captured_at, :request_id, :next_request_at, :failure_class])
+    end
   end
 
   defp poster(source, now), do: Poster.fetch(source, now: now, dispatch: dispatch_to(self()))
