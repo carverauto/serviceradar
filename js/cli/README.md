@@ -168,6 +168,44 @@ Each view renders into an element and returns a handle with `onState` and
 - `snapshot(element, cameraId)` requires `camera.snapshot.view`. Its `ready`
   event reports `captured_at`, the last picture time for a missing camera.
 
+### Mobile view
+
+`mobile` in `dashboard.config.mjs` describes what the phone apps draw for the
+package. It is data, not code: the view object itself, or the path of a `.json`
+file (an exported dashboard works) or of a `.mjs` module with a default export.
+
+```js
+export default {
+  manifest: {/* ... with a data frame "sites" that declares its limit */},
+  mobile: "src/mobile-view.mjs",
+}
+```
+
+```js
+// src/mobile-view.mjs
+export default {
+  version: 1,
+  panels: [
+    {title: "Access points", visual_type: "stat", frame: "sites", data_binding: {value_field: "ap_count"}},
+    {title: "Sites", visual_type: "map", layers: [{
+      id: "sites", type: "scatterplot", frame: "sites", position: ["longitude", "latitude"],
+      fill_color_field: "status", fill_color_map: {up: "ok", down: "critical"},
+    }]},
+  ],
+}
+```
+
+`dashboard validate` and `dashboard build` check it against
+`schemas/mobile-view.schema.json` and check that the frames, fields and variables
+it names exist. `dashboard build` writes it to the manifest as `mobile_view`.
+Servers that do not know that key refuse the package; build for them with
+`--no-mobile-view`.
+
+`dashboard dev` shows the view at `/mobile` at phone size, in light and dark, drawn
+from the sample frames, and redraws it when the file changes. A view written
+directly in `dashboard.config.mjs` needs a restart. The page has no background map,
+and panels with their own `srql_query` have no sample rows.
+
 ### Offline use
 
 `npm run dev` loads Mapbox GL and deck.gl from the project's `node_modules`, so
@@ -503,7 +541,8 @@ js/cli/
 │   ├── auth/                        # auth/{credentials,login,status,logout,index}.ts
 │   ├── dashboard/                   # dashboard/{init,build,manifest,validate,
 │                                    #            dev,publish,import,list,status,
-│                                    #            resolve,css,css-plugin,index}.ts
+│                                    #            resolve,css,css-plugin,mobile-view,
+│                                    #            dev-mobile,index}.ts
 │   ├── devices/                     # device import and templates
 │   ├── edge/                        # agent, edge package/site/hub/install, collector, nats
 │   ├── notifications/               # notifications/ensure_k8s_alerts.ts
@@ -518,9 +557,11 @@ js/cli/
 │   ├── camera-views.js              # wall, playback and poster mocks
 │   ├── camera-draw.js               # canvas test pattern
 │   ├── runtime.js                   # offline action / event / refresh mocks
+│   ├── mobile*.js, mobile.css       # /mobile: the mobile view at phone size
 │   └── dev.css
 ├── schemas/
-│   └── dashboard-config.schema.json # ajv-validated dashboard config schema
+│   ├── dashboard-config.schema.json # ajv-validated dashboard config schema
+│   └── mobile-view.schema.json      # the `mobile` view inside it
 ├── templates/                       # scaffolder templates
 │   ├── react-map/
 │   ├── react-table/

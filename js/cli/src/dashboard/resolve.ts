@@ -219,6 +219,7 @@ export function devViteAliases(
     ...blueprintEntries,
     {find: /^mapbox-gl\/dist\/mapbox-gl\.css$/, replacement: cliResolve("mapbox-gl/dist/mapbox-gl.css")},
     {find: /^mapbox-gl$/, replacement: cliResolve("mapbox-gl")},
+    {find: /^@deck\.gl\/core$/, replacement: cliResolve("@deck.gl/core")},
     {find: /^@deck\.gl\/layers$/, replacement: cliResolve("@deck.gl/layers")},
     {find: /^@deck\.gl\/mapbox$/, replacement: cliResolve("@deck.gl/mapbox")},
   ]

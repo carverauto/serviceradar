@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "variables": {
+    "region": {"label": "Region", "type": "string", "options": ["AMERICAS", "EMEA", "APAC"], "default": ""}
+  },
+  "panels": [
+    {
+      "title": "Access points",
+      "visual_type": "stat",
+      "frame": "sites",
+      "where": {"region": "$region"},
+      "data_binding": {"value_field": "ap_count"}
+    },
+    {
+      "title": "Sites",
+      "visual_type": "map",
+      "layers": [
+        {
+          "id": "sites",
+          "type": "scatterplot",
+          "frame": "sites",
+          "where": {"region": "$region"},
+          "position": ["longitude", "latitude"],
+          "fill_color": "brand",
+          "radius_field": "ap_count",
+          "cluster": {"disable_at_zoom": 5, "aggregate_fields": ["ap_count"]},
+          "sheet": {"title_field": "name", "fields": ["site_code", "region", "ap_count"]}
+        },
+        {
+          "id": "names",
+          "type": "text",
+          "frame": "sites",
+          "where": {"region": "$region"},
+          "position": ["longitude", "latitude"],
+          "text_field": "site_code",
+          "min_zoom": 6
+        }
+      ]
+    },
+    {
+      "title": "All sites",
+      "visual_type": "table",
+      "frame": "sites",
+      "where": {"region": "$region"},
+      "display_config": {
+        "table_columns": [
+          {"field": "name", "label": "Site"},
+          {"field": "region", "label": "Region"},
+          {"field": "ap_count", "label": "Access points"}
+        ]
+      }
+    }
+  ]
+}

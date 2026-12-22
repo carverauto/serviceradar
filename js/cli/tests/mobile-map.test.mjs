@@ -1,0 +1,151 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+
+import {initialVariables} from "../harness/mobile-data.js"
+import {colourOf, mapLayers, pointRadius, prepareMap, sheetFor, startView} from "../harness/mobile-map.js"
+import {panelContent} from "../harness/mobile-panels.js"
+
+const SITES = [
+  {name: "SITE01", region: "east", longitude: "10.0", latitude: 50, status: "up", aps: 16, uid: "sr:1"},
+  {name: "SITE02", region: "east", longitude: 10.1, latitude: 50.1, status: "down", aps: "9", uid: null},
+  {name: "SITE03", region: "west", longitude: -100, latitude: 40, status: "new", aps: null, uid: "sr:3"},
+  {name: "SITE04", region: "west", longitude: null, latitude: 40, status: "up", aps: 4, uid: "sr:4"},
+]
+const POINTS = {
+  id: "sites",
+  type: "scatterplot",
+  frame: "sites",
+  position: ["longitude", "latitude"],
+  fill_color_field: "status",
+  fill_color_map: {up: "ok", down: {light: "#010203", dark: "#0a0b0c"}},
+}
+
+const context = (extra = {}) => ({frames: [{id: "sites", results: SITES}], variables: {}, manifest: {}, ...extra})
+const prepare = (layer, extra) => prepareMap({layers: [{...POINTS, ...layer}]}, context(extra))
+const names = ([{items}]) => items.map((item) => item.row.name)
+
+test("rows without a usable position are left out and counted", () => {
+  const prepared = prepare({})
+  assert.deepEqual(names(prepared), ["SITE01", "SITE02", "SITE03"])
+  assert.deepEqual(prepared[0].items[0].position, [10, 50])
+  assert.match(prepared[0].notes.join(), /1 rows are left out/)
+})
+
+test("where filters by a value or a variable; an empty variable filters nothing", () => {
+  assert.deepEqual(names(prepare({where: {region: "west"}})), ["SITE03"])
+  assert.deepEqual(names(prepare({where: {region: "$region"}}, {variables: {region: "east"}})), ["SITE01", "SITE02"])
+  assert.equal(names(prepare({where: {region: "$region"}}, {variables: {region: ""}})).length, 3)
+})
+
+test("a variable starts with its default, then its first option; an empty default means no filter", () => {
+  const start = (variable) => initialVariables({variables: {region: variable}}).region
+  assert.equal(start({options: ["east", "west"], default: "west"}), "west")
+  assert.equal(start({options: ["east", "west"]}), "east")
+  assert.equal(start({options: ["east", "west"], default: ""}), "")
+  assert.equal(start({options: "east"}), "east")
+  assert.equal(start(null), "")
+})
+
+test("a filter on a field the sample lacks does not empty the map", () => {
+  const prepared = prepare({where: {country: "XX"}})
+  assert.equal(names(prepared).length, 3)
+  assert.match(prepared[0].notes.join(), /no "country"/)
+})
+
+test("rows above the frame's limit are cut, and the map says so", () => {
+  const prepared = prepare({}, {manifest: {data_frames: [{id: "sites", limit: 2}]}})
+  assert.deepEqual(names(prepared), ["SITE01", "SITE02"])
+  assert.match(prepared[0].notes.join(), /Not all rows are shown/)
+})
+
+test("near points join into a cluster with sums until the map is zoomed in", () => {
+  const prepared = prepare({cluster: {aggregate_fields: ["aps"], disable_at_zoom: 9}})
+  const at = (zoom) => mapLayers(prepared, {zoom, theme: "light"})
+
+  const [points, labels] = at(2)
+  const [cluster, single] = points.props.data
+  assert.equal(cluster.count, 2)
+  assert.deepEqual(cluster.sums, {aps: 25})
+  assert.ok(cluster.position[0] > 10 && cluster.position[0] < 10.1)
+  assert.equal(single.row.name, "SITE03")
+  assert.equal(labels.props.getText(cluster), "2\n25")
+
+  assert.equal(at(8.9)[0].props.data.length, 3, "far enough apart at zoom 8")
+  assert.equal(at(9).length, 1, "no cluster labels once clusters are off")
+})
+
+test("a layer is drawn only between its zoom limits", () => {
+  const prepared = prepare({min_zoom: 3, max_zoom: 6})
+  const count = (zoom) => mapLayers(prepared, {zoom, theme: "light"}).length
+  assert.deepEqual([2.9, 3, 6, 6.1].map(count), [0, 1, 1, 0])
+})
+
+test("colour by value follows the theme and falls back for other values", () => {
+  const [light, dark] = ["light", "dark"].map((theme) => colourOf(POINTS, "fill_color", theme))
+  assert.deepEqual(light({status: "down"}), [1, 2, 3])
+  assert.deepEqual(dark({status: "down"}), [10, 11, 12])
+  const unknown = colourOf({fill_color: "unknown"}, "fill_color", "light")()
+  assert.deepEqual(light({status: "constructor"}), unknown)
+  const withDefault = colourOf({...POINTS, default_fill_color: "critical"}, "fill_color", "light")
+  assert.notDeepEqual(withDefault({status: "other"}), unknown)
+})
+
+test("radius by number: square root, scale and limits", () => {
+  const radius = (value, layer) => pointRadius({radius_field: "aps", ...layer}, {aps: value})
+  assert.equal(radius("100"), 10)
+  assert.equal(radius(100, {radius_scale: 2}), 20)
+  assert.equal(radius(12, {radius_sqrt: false}), 12)
+  assert.equal(radius(1e6), 24)
+  assert.equal(radius(-9), 5)
+  assert.equal(radius(null, {radius_min: 3}), 3)
+})
+
+test("lines and arcs need both ends and draw in one colour", () => {
+  const link = {a_lng: 1, a_lat: 2, b_lng: 3, b_lat: 4}
+  const layers = ["line", "arc"].map((type) => ({
+    id: type, type, frame: "links", source_position: ["a_lng", "a_lat"], target_position: ["b_lng", "b_lat"], color: "warning",
+  }))
+  const prepared = prepareMap({layers}, context({frames: [{id: "links", results: [link, {...link, b_lat: null}]}]}))
+  const [line, arc] = mapLayers(prepared, {zoom: 1, theme: "dark"})
+  for (const {props} of [line, arc]) {
+    assert.equal(props.data.length, 1)
+    assert.deepEqual([props.getSourcePosition(props.data[0]), props.getTargetPosition(props.data[0])], [[1, 2], [3, 4]])
+  }
+  assert.deepEqual(arc.props.getSourceColor(arc.props.data[0]), arc.props.getTargetColor(arc.props.data[0]))
+})
+
+test("the map starts with every point in view, or at the panel's own view", () => {
+  const size = {width: 340, height: 340}
+  const fitted = startView({}, prepare({}), size)
+  assert.ok(Math.abs(fitted.longitude - -44.95) < 0.01)
+  // 110.1 degrees over the 260 pixels between the margins.
+  assert.ok(Math.abs(fitted.zoom - Math.log2(260 / ((110.1 / 360) * 512))) < 0.001)
+  assert.ok(startView({}, prepare({where: {name: "SITE01"}}), size).zoom <= 10, "one point is not zoomed in fully")
+
+  const view = {longitude: 1, latitude: 2, zoom: 3}
+  assert.deepEqual(startView({fit: false, view}, prepare({}), size), view)
+  assert.ok(Number.isFinite(startView({}, prepare({where: {name: "none"}}), size).zoom), "a map without points")
+})
+
+test("a tap shows the sheet, a link only when the row has a target, and sums for a cluster", () => {
+  const layer = {...POINTS, sheet: {title_field: "name", fields: ["aps"], link: {type: "device", field: "uid"}}}
+  assert.deepEqual(sheetFor(layer, {row: SITES[0]}), {
+    title: "SITE01", fields: [{label: "Aps", text: "16"}], link: {type: "device", target: "sr:1"},
+  })
+  assert.equal(sheetFor(layer, {row: SITES[1]}).link, null)
+  assert.equal(sheetFor(POINTS, {row: SITES[0]}), null)
+  assert.deepEqual(sheetFor(POINTS, {count: 2, sums: {aps: 25}}).fields, [{label: "Aps", text: "25"}])
+})
+
+test("panels show the bound field, aggregated as in the web editor", () => {
+  const value = (visual_type, data_binding) =>
+    panelContent({visual_type, data_binding, display_config: {unit: "APs"}}, SITES).text
+  assert.equal(value("stat", {value_field: "aps"}), "29 APs")
+  assert.equal(value("stat", {value_field: "aps", aggregate: "max"}), "16 APs")
+  assert.equal(value("count", {value_field: "aps"}), "4 APs")
+
+  const list = panelContent({visual_type: "status_list", data_binding: {label_field: "name"}}, SITES)
+  assert.deepEqual(list.items[1], {label: "SITE02", text: "down"})
+  const table = panelContent({visual_type: "table", display_config: {table_columns: [{field: "name", label: "Site"}]}}, SITES)
+  assert.deepEqual([table.columns, table.rows[0]], [["Site"], ["SITE01"]])
+})

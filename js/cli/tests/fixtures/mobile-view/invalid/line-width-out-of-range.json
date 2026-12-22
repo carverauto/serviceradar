@@ -1,0 +1,87 @@
+{
+  "name": "line-width-out-of-range",
+  "error_path": "mobile_view.panels[0].layers[0].width",
+  "manifest": {
+    "schema_version": 1,
+    "id": "com.example.site-overview",
+    "name": "Site Overview",
+    "version": "1.0.0",
+    "vendor": "Example Corp",
+    "renderer": {
+      "kind": "browser_module",
+      "interface_version": "dashboard-browser-module-v1",
+      "artifact": "renderer.js",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "trust": "trusted"
+    },
+    "data_frames": [
+      {
+        "id": "sites",
+        "query": "in:wifi_sites",
+        "encoding": "arrow_ipc",
+        "limit": 2000,
+        "fields": [
+          "site_code",
+          "name",
+          "longitude",
+          "latitude",
+          "status",
+          "ap_count",
+          "down_count",
+          "device_uid"
+        ]
+      },
+      {
+        "id": "links",
+        "query": "in:site_links",
+        "encoding": "json_rows",
+        "limit": 500,
+        "fields": [
+          "link_id",
+          "a_longitude",
+          "a_latitude",
+          "b_longitude",
+          "b_latitude",
+          "state",
+          "alert_id",
+          "dashboard_slug"
+        ]
+      },
+      {
+        "id": "site_totals",
+        "query": "in:wifi_sites stats:\"sum(down_count) as down_count\"",
+        "encoding": "json_rows"
+      }
+    ],
+    "capabilities": [
+      "srql.execute",
+      "map.deck.render"
+    ],
+    "settings_schema": {},
+    "mobile_view": {
+      "version": 1,
+      "panels": [
+        {
+          "title": "Sites",
+          "visual_type": "map",
+          "layers": [
+            {
+              "id": "links",
+              "type": "line",
+              "frame": "links",
+              "source_position": [
+                "a_longitude",
+                "a_latitude"
+              ],
+              "target_position": [
+                "b_longitude",
+                "b_latitude"
+              ],
+              "width": 17
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
