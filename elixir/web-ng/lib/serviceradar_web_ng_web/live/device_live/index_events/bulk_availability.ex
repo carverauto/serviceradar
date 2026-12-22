@@ -30,9 +30,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkAvailability do
          socket
          |> assign(:show_bulk_availability_source_modal, false)
          |> assign(:availability_source_form, Helpers.availability_source_form())
-         |> assign(:selected_devices, MapSet.new())
-         |> assign(:select_all_matching, false)
-         |> assign(:total_matching_count, nil)
+         |> Selection.reset_selection()
          |> put_flash(:info, "#{label} for #{count} device(s)")
          |> push_patch(to: Helpers.device_list_path(query, socket.assigns.limit))}
 

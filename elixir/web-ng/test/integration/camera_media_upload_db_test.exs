@@ -353,7 +353,10 @@ defmodule ServiceRadarWebNG.CameraMediaUploadDBTest do
     assert %{num_rows: 1} =
              ServiceRadar.Repo.query!("UPDATE platform.ng_users SET role = 'viewer' WHERE id = $1", [page_user_uuid])
 
-    Cache.put(page_user_id, MapSet.new(["devices.view", "devices.cameras.recordings.view"]))
+    Cache.put(page_user_id, %ServiceRadar.Identity.RBAC.AuthorizationContext{
+      permissions: MapSet.new(["devices.view", "devices.cameras.recordings.view"])
+    })
+
     render_click(view, "select_recording", %{"id" => context.block.id})
     assert has_element?(view, "#camera-recordings-error", "permission")
     refute has_element?(view, "#camera-archive-player")

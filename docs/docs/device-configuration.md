@@ -58,8 +58,9 @@ on Devices.
 
 1. Download `cameras-template.csv` and replace the sample rows. Supply an
    `ip` or `hostname` for each camera. Use `|` between tags. A row's
-   `partition` overrides the partition selected in the dialog. Keep passwords
-   out of the CSV and manage them in [Credentials](./credentials.md).
+   `partition` overrides the partition selected in the dialog. To add cameras
+   to existing groups, include the optional [`device_groups` column](./rbac-and-roles.md#managing-device-groups-and-grants).
+   Keep passwords out of the CSV and manage them in [Credentials](./credentials.md).
 2. Upload one CSV file (up to 10 MB) and select **Preview**. Select **Dry run
    only** and then **Validate** to check rows without writing inventory.
    Review skipped rows and validation errors before selecting **Done**.
@@ -67,7 +68,9 @@ on Devices.
    **Dry run only** unchecked and select **Import**. More than 250 parsed
    rows run in the background. Keep the dialog open to follow progress.
 4. Check the created, updated, failed and skipped counts. Valid rows can
-   commit even if others fail. After the last chunk, the importer requests
+   commit even if others fail. Review group errors separately, since a camera
+   can import successfully without its requested memberships.
+   After the last chunk, the importer requests
    one credential rule reconciliation if any rows were written.
 
 With `settings.credentials.manage`, you can review active SRQL rule matches

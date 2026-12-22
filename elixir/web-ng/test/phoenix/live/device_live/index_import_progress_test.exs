@@ -67,6 +67,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexImportProgressTest do
       refute socket.assigns.importing
     end
 
+    test "a row imported without its device groups counts as imported, not failed" do
+      result =
+        {:ok,
+         %{
+           created: 1,
+           updated: 0,
+           failed: 0,
+           errors: [],
+           group_errors: ["Row 2: no such group: Nowhere"],
+           group_failed: 1
+         }}
+
+      {:noreply, socket} = Index.handle_async(:import_devices, {:ok, result}, importing_socket())
+
+      result = socket.assigns.import_result
+      assert result.created == 1
+      assert result.failed == 0
+      assert result.group_errors == ["Row 2: no such group: Nowhere"]
+    end
+
     test "rows skipped while reading the file are reported with their reasons" do
       skipped = ["Row 4 skipped: missing hostname and ip", "... and 2 more row(s) skipped"]
 
@@ -281,6 +301,30 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexImportProgressTest do
 
       assert socket.assigns.import_result.skipped_count == 14
       assert socket.assigns.import_result.summary =~ "1 valid device(s), 14 error(s)"
+    end
+
+    test "a dry run reports every device group failure, not only the messages kept" do
+      dry_summary = %{
+        dry_run: true,
+        valid: 3,
+        created: 0,
+        updated: 0,
+        failed: 0,
+        errors: [],
+        group_errors: ["Row 2: no such group: Nowhere", "... and 2 more error(s)"],
+        group_failed: 3
+      }
+
+      {:noreply, inline} = Index.handle_async(:import_devices, {:ok, {:ok, dry_summary}}, importing_socket())
+      assert inline.assigns.import_result.summary =~ "0 error(s), 3 device group error(s)."
+
+      {:noreply, background} =
+        Index.handle_info(
+          {:bulk_device_import_completed, "job-groups", dry_summary},
+          importing_socket(%{import_job_id: "job-groups"})
+        )
+
+      assert background.assigns.import_result.summary =~ "0 error(s), 3 device group error(s)."
     end
   end
 end

@@ -338,14 +338,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       Map.get(summary, :created, 0),
       Map.get(summary, :updated, 0),
       Map.get(summary, :errors, []),
-      %{
-        failed: Map.get(summary, :failed),
-        dry_run: Map.get(summary, :dry_run, false),
-        valid: Map.get(summary, :valid, 0),
-        reconcile_enqueued: Map.get(summary, :reconcile_enqueued, false),
-        chunks: Map.get(summary, :chunks, 1),
-        credential_preview: Map.get(summary, :credential_preview)
-      }
+      summary
     )
   end
 
@@ -358,8 +351,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       if dry_run? do
         valid = Map.get(meta, :valid, 0)
 
-        "Dry run complete: #{valid} valid device(s), #{failed + skipped_count} error(s). " <>
-          "No inventory rows were changed."
+        "Dry run complete: #{valid} valid device(s), #{failed + skipped_count} error(s)" <>
+          group_error_count(meta) <> ". No inventory rows were changed."
       else
         success_summary(created, updated)
       end
@@ -385,12 +378,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       dry_run: dry_run?,
       reconcile_enqueued: Map.get(meta, :reconcile_enqueued, false),
       chunks: Map.get(meta, :chunks, 1),
+      group_errors: Map.get(meta, :group_errors, []),
       summary: summary_text,
       # Verbatim from parse time: each already names its row and reason, and the
       # list already summarises any overflow beyond the reported cap.
       skipped: socket.assigns[:import_skipped] || [],
       skipped_count: skipped_count
     })
+  end
+
+  defp group_error_count(meta) do
+    case Map.get(meta, :group_failed, 0) do
+      0 -> ""
+      count -> ", #{count} device group error(s)"
+    end
   end
 
   defp success_summary(0, 0), do: nil

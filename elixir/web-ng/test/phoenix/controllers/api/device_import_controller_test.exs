@@ -80,6 +80,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
               "model" => "Camera Model A",
               "type" => "IOT",
               "zone" => "site-alpha",
+              "device_groups" => "North/Gate|West",
               "tags" => ["vendor=axis", "role=camera"],
               "metadata" => %{"building" => "north"}
             }
@@ -103,6 +104,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
       assert row.mac == "02:00:00:00:00:10"
       assert row.vendor_name == "Axis"
       assert row.zone == "site-alpha"
+      assert row.device_groups == "North/Gate|West"
       assert row.partition == "site-alpha"
       assert row.metadata["vendor"] == "axis"
       assert row.metadata["building"] == "north"
@@ -111,11 +113,13 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
     end
 
     test "supports dry_run without persisting or reconciling", %{conn: conn} do
+      missing = "missing-#{System.unique_integer([:positive])}"
+
       conn =
         post(conn, ~p"/api/admin/devices/import", %{
           "dry_run" => true,
           "devices" => [
-            %{"ip" => "192.0.2.20", "vendor_name" => "Axis"},
+            %{"ip" => "192.0.2.20", "vendor_name" => "Axis", "device_groups" => missing},
             %{"name" => "Missing Address"}
           ]
         })
@@ -127,6 +131,8 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceImportControllerTest do
       assert body["created"] == 0
       assert body["reconcile_enqueued"] == false
       assert length(body["errors"]) == 1
+      assert [error] = body["group_errors"]
+      assert error =~ "no such group: #{missing}"
 
       refute_receive {:bulk_import_called, _, _}
       refute_receive :reconcile_enqueued

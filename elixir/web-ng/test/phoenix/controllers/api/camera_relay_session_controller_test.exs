@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
     only: [admin_user_fixture: 0, viewer_user_fixture: 0]
 
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
@@ -586,7 +587,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       |> Ash.update!()
 
       RBAC.clear_process_cache()
-      RBAC.Cache.put(user.id, MapSet.new(permissions))
+      RBAC.Cache.put(user.id, %AuthorizationContext{permissions: MapSet.new(permissions)})
 
       for route <- [path, Path.dirname(path)] do
         revoked = build_conn() |> put_req_header("authorization", "Bearer " <> token) |> get(route)
@@ -636,7 +637,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       |> Ash.update!()
 
     RBAC.clear_process_cache()
-    RBAC.Cache.put(updated.id, MapSet.new(permissions))
+    RBAC.Cache.put(updated.id, %AuthorizationContext{permissions: MapSet.new(permissions)})
 
     updated
   end

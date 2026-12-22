@@ -255,8 +255,8 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
   await writeFile(
     csvPath,
     [
-      "ip,hostname,name,mac,vendor_name,zone,tags,building",
-      '192.0.2.30,cam-30,"North, Gate Camera",02:00:00:00:00:30,Axis,site-alpha,vendor=axis|role=camera,HQ',
+      "ip,hostname,name,mac,vendor_name,zone,tags,building,device_groups",
+      '192.0.2.30,cam-30,"North, Gate Camera",02:00:00:00:00:30,Axis,site-alpha,vendor=axis|role=camera,HQ,North/Gate|West',
     ].join("\n"),
   )
 
@@ -275,6 +275,7 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
           updated: 0,
           failed: 0,
           errors: [],
+          group_errors: ["Row 1: no such group: West"],
           reconcile_enqueued: false,
         }),
       )
@@ -292,6 +293,7 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
         "--dry-run",
       ])
       assert.equal(result.code, 0, result.stderr)
+      assert.match(result.stderr, /no such group: West/)
       assert.match(result.stdout, /Dry run.*total=1 valid=1 invalid=0/)
     },
   )
@@ -304,6 +306,7 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
   assert.equal(dev.mac, "02:00:00:00:00:30")
   assert.equal(dev.vendor_name, "Axis")
   assert.equal(dev.zone, "site-alpha")
+  assert.equal(dev.device_groups, "North/Gate|West")
   assert.deepEqual(dev.tags, ["vendor=axis", "role=camera"])
   assert.deepEqual(dev.metadata, {
     name: "North, Gate Camera",
@@ -312,6 +315,51 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
     zone: "site-alpha",
     building: "HQ",
   })
+})
+
+test("devices import prints at most 20 group errors and says how many were not shown", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sr-devices-csv-"))
+  const csvPath = join(dir, "cameras.csv")
+  await writeFile(csvPath, "ip,hostname,device_groups\n192.0.2.40,cam-40,West\n")
+  const rows = Array.from({length: 21}, (_, i) => `Row ${i + 1}: no such group: West`)
+  const cases = [
+    {groupErrors: rows, notShown: 1},
+    {groupErrors: [...rows.slice(0, 20), "... and 7 more error(s)"], notShown: 7},
+  ]
+
+  for (const {groupErrors, notShown} of cases) {
+    await withServer(
+      async (req, res) => {
+        await readJsonBody(req)
+        res.writeHead(200, {"content-type": "application/json"})
+        res.end(
+          JSON.stringify({
+            dry_run: true,
+            valid: 1,
+            invalid: 0,
+            created: 0,
+            updated: 0,
+            failed: 0,
+            errors: [],
+            group_errors: groupErrors,
+            reconcile_enqueued: false,
+          }),
+        )
+      },
+      async (instance) => {
+        const args = ["devices", "import", "--instance", instance, "--token", "test-token", "--file", csvPath]
+        const human = await runCli([...args, "--dry-run"])
+        assert.equal(human.code, 0, human.stderr)
+        assert.match(human.stderr, /Row 20: no such group/)
+        assert.doesNotMatch(human.stderr, /Row 21:/)
+        assert.match(human.stderr, new RegExp(`\\.\\.\\. and ${notShown} more error\\(s\\)`))
+
+        const json = await runCli([...args, "--dry-run", "--json"])
+        assert.equal(json.code, 0, json.stderr)
+        assert.deepEqual(JSON.parse(json.stdout).group_errors, groupErrors)
+      },
+    )
+  }
 })
 
 test("devices import aggregates matching_credential_rules across batches and prints human summary", async () => {

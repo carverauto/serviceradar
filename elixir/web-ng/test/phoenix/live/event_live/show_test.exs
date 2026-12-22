@@ -705,7 +705,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
       |> Ash.update!()
 
     RBAC.clear_process_cache()
-    RBAC.Cache.put(user.id, MapSet.new(permissions))
+    RBAC.Cache.put(user.id, %ServiceRadar.Identity.RBAC.AuthorizationContext{permissions: MapSet.new(permissions)})
     user
   end
 

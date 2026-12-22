@@ -583,6 +583,34 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       hidden_from_nav: false
     },
     %{
+      id: :device_groups,
+      category: :system,
+      parent_group: :sys_security,
+      subgroup: "Users & Access",
+      title: "Device Groups",
+      description: "Organize devices into groups and grant user groups scoped access to them.",
+      icon: "hero-rectangle-group",
+      route: "/settings/auth/device-groups",
+      live_view: ServiceRadarWebNGWeb.Settings.DeviceGroupsLive,
+      permission: "settings.rbac.manage",
+      order: 147,
+      has_own_stats: false,
+      feature_flag: nil,
+      capability: nil,
+      match_prefixes: nil,
+      keywords: [
+        "device groups",
+        "device group grants",
+        "scoped access",
+        "site",
+        "region",
+        "camera access",
+        "group tree"
+      ],
+      badge: nil,
+      hidden_from_nav: false
+    },
+    %{
       id: :cli_sessions,
       category: :system,
       parent_group: :sys_security,
