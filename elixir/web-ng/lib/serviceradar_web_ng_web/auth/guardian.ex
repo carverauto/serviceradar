@@ -449,7 +449,9 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
     Keyword.get(session_config(), :idle_timeout_seconds, @default_idle_timeout_seconds)
   end
 
-  defp session_absolute_timeout_seconds do
+  @doc "Absolute limit of a browser session in seconds."
+  @spec session_absolute_timeout_seconds() :: pos_integer()
+  def session_absolute_timeout_seconds do
     Keyword.get(session_config(), :absolute_timeout_seconds, @default_absolute_timeout_seconds)
   end
 

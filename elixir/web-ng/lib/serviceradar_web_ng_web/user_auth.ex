@@ -26,7 +26,6 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   require Logger
 
   @default_idle_timeout_seconds 60 * 60
-  @default_absolute_timeout_seconds 30 * 24 * 60 * 60
   @default_refresh_threshold_seconds 45 * 60
   @activity_touch_interval_seconds 60
   @session_started_key :session_started_at
@@ -105,7 +104,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   """
   def put_user_session(conn, user, params \\ %{}) do
     session_started_at = System.system_time(:second)
-    max_age_seconds = session_absolute_timeout_seconds()
+    max_age_seconds = Guardian.session_absolute_timeout_seconds()
 
     with {:ok, token, _claims} <- Guardian.create_access_token(user),
          {:ok, refresh_token, _refresh_claims} <- Guardian.create_refresh_token(user) do
@@ -208,7 +207,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
     {conn, last_active_at} = ensure_last_active_at(conn, claims, opts)
     now = System.system_time(:second)
     idle_timeout_seconds = session_idle_timeout_seconds()
-    absolute_timeout_seconds = session_absolute_timeout_seconds()
+    absolute_timeout_seconds = Guardian.session_absolute_timeout_seconds()
 
     cond do
       now - session_started_at >= absolute_timeout_seconds ->
@@ -409,10 +408,6 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
 
   defp session_idle_timeout_seconds do
     Keyword.get(session_config(), :idle_timeout_seconds, @default_idle_timeout_seconds)
-  end
-
-  defp session_absolute_timeout_seconds do
-    Keyword.get(session_config(), :absolute_timeout_seconds, @default_absolute_timeout_seconds)
   end
 
   defp session_refresh_threshold_seconds(idle_timeout_seconds) do
@@ -736,7 +731,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   defp live_session_within_timeouts?(session, started_claims, last_active_claims) do
     now = System.system_time(:second)
     idle_timeout_seconds = session_idle_timeout_seconds()
-    absolute_timeout_seconds = session_absolute_timeout_seconds()
+    absolute_timeout_seconds = Guardian.session_absolute_timeout_seconds()
 
     session_started_at =
       live_session_timestamp(

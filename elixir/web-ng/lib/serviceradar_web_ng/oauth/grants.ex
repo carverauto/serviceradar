@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   alias ServiceRadar.Identity.McpOAuthRefreshToken
   alias ServiceRadar.Identity.OAuthIdpTokenClaim
   alias ServiceRadar.Identity.User
+  alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Audit
   alias ServiceRadarWebNG.OAuth.Client
@@ -23,8 +24,6 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   # Longer than the identity provider request can take. It only matters when the
   # process holding the lease dies.
   @idp_check_seconds 60
-  # Default absolute limit of a browser session, see `ServiceRadarWebNGWeb.UserAuth`.
-  @login_session_seconds 30 * 24 * 60 * 60
   @idp_keys [:auth_method, :idp_iss, :idp_sid, :idp_refresh_token]
 
   @spec active?(User.t(), String.t()) :: boolean()
@@ -157,9 +156,10 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
 
   # A claim that is still live belongs to another grant, so this one goes on
   # without the token, under the client's limit for an SSO sign-in it cannot
-  # re-check.
+  # re-check. The claim expires with the browser session that holds the login
+  # token.
   defp claim_idp_token(%{idp_refresh_token: token} = attrs) when is_binary(token) and token != "" do
-    expires_at = DateTime.shift(DateTime.utc_now(), second: login_session_seconds())
+    expires_at = DateTime.shift(DateTime.utc_now(), second: Guardian.session_absolute_timeout_seconds())
 
     case OAuthIdpTokenClaim.claim(OAuth.sha256_hex(token), expires_at, actor: @actor) do
       {:ok, claim} ->
@@ -173,13 +173,6 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   end
 
   defp claim_idp_token(attrs), do: {:ok, attrs}
-
-  # The login token lives in the browser session, which ends by this limit.
-  defp login_session_seconds do
-    :serviceradar_web_ng
-    |> Application.get_env(:session, [])
-    |> Keyword.get(:absolute_timeout_seconds, @login_session_seconds)
-  end
 
   @doc "Reads a grant and holds its row lock until the surrounding transaction ends."
   @spec lock(Ash.UUID.t()) :: {:ok, McpOAuthGrant.t() | nil} | {:error, term()}
