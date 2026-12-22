@@ -52,14 +52,14 @@ dashboards.
 Under **Edit folder**, enter one `name=value` per line in **Variables**.
 For example, set `site=west` on a parent and `site=annex` on a child.
 An authored dashboard in the child uses `annex` by default. A viewer's choice
-wins over the nearest visible folder value, which overrides the dashboard
-default. A folder value joins any restricted list of options. If the
-nearest folder's value does not fit the type of the dashboard's integer,
-number or boolean variable, that dashboard ignores it and keeps its own
-default. A name defined
-only on a folder becomes a string variable. Panel queries refer to a variable
-as `$site` or `${site}`. A value with surrounding spaces or a line break is
-shown as a quoted JSON string, such as `note="  two\nlines"`.
+wins over the nearest visible folder value. A valid folder value overrides
+the dashboard default and joins any restricted list of options. If the
+nearest value is invalid for an integer, number or boolean variable, the
+dashboard uses its own default without checking more distant folders.
+
+A name defined only on a folder becomes a string variable. Panel queries
+refer to a variable as `$site` or `${site}`. A value with surrounding spaces
+or a line break is shown as a quoted JSON string, such as `note="  two\nlines"`.
 
 To reuse an authored dashboard, open **Folder template** in its editor.
 Select a descendant folder and choose **Preview** before choosing **Make

@@ -147,7 +147,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     }
   end
 
-  @doc "Authored dashboards filed directly in `folder_id` (nil: the root)."
+  @doc "Live authored dashboards shown at this level. For the root (nil), see `FolderGrant.at_root/2`."
   @spec authored_page(term(), String.t() | nil, non_neg_integer()) :: page()
   def authored_page(scope, folder_id, page) do
     AuthoredDashboard
@@ -158,7 +158,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     |> paged(page, scope)
   end
 
-  @doc "Enabled package instances filed directly in `folder_id` (nil: the root)."
+  @doc "Enabled package instances shown at this level. For the root (nil), see `FolderGrant.at_root/2`."
   @spec packages_page(term(), String.t() | nil, non_neg_integer()) :: page()
   def packages_page(scope, folder_id, page) do
     DashboardInstance
@@ -205,9 +205,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   @doc """
   Loads `dashboard`'s inherited folder variables and describes where it renders.
 
-  `requested_folder_id` (the `?folder=` of a template link) is honoured only for
-  a folder template, at a folder the viewer may list that lies at or below the
-  template's own folder; otherwise the dashboard renders at its own folder.
+  A template link's `?folder=` sets `template_at?` to true only when it names
+  a visible descendant of the template's own folder. Otherwise the dashboard
+  renders in its own folder with `template_at?` set to false.
   Returns `{:ok, {dashboard, context}}`, the dashboard with
   `resolved_folder_variables` loaded and a context `%{folder_id, path,
   template_at?}`, or `{:error, reason}` when a read fails, so a caller never
