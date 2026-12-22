@@ -40,7 +40,7 @@ class LooksTest {
         }
 
         phone.openTab("Dashboards")
-        phone.see("Network map")
+        phone.see("Favorites")
         phone.screenshot("dashboards")
         phone.tap("SITE01")
         phone.see("Closet A")

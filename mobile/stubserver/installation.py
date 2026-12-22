@@ -68,7 +68,7 @@ def make_certificates(directory: Path) -> None:
 def start(directory: Path, log: Path, port: int = PORT) -> tuple[subprocess.Popen, int]:
     """Returns the process and its port when it accepts connections. It runs until somebody stops it."""
     server = Path(__file__).with_name("stub_server.py")
-    options = ["--port", port, "--sign-in-page", "--certificate", "server.pem", "--key", "server.key"]
+    options = ["--port", port, "--sign-in-page", "--log-paths", "--certificate", "server.pem", "--key", "server.key"]
     with log.open("w") as errors:
         process = subprocess.Popen(
             [sys.executable, server.absolute(), *map(str, options)],

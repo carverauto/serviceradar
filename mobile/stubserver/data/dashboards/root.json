@@ -24,7 +24,7 @@
       "type": "package",
       "id": "network-map",
       "title": "Network map",
-      "description": "Opens in the browser",
+      "description": "Every site and its links",
       "favorite": false,
       "template": false,
       "folder_id": null,

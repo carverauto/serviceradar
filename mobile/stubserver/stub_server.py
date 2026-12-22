@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 import socket
 import ssl
+import sys
 import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
@@ -167,6 +168,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, body: bytes):
         url = urlsplit(self.path)
+        if self.server.logs_paths:
+            print(f"{time.strftime('%H:%M:%S')} {self.command} {url.path}", file=sys.stderr, flush=True)
         if url.path.startswith("/_stub/"):
             return self._send(self._control(url.path, body))
 
@@ -209,15 +212,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def log_message(self, *_):
-        """Request lines hold authorization codes, so nothing is logged."""
+        """Request lines hold authorization codes, so at most their paths are logged."""
 
 
 class StubServer(ThreadingHTTPServer):
     daemon_threads = True
+    # A phone opens several connections at once.
+    request_queue_size = 32
 
-    def __init__(self, port: int, installation: Installation, tls: ssl.SSLContext | None):
+    def __init__(self, port: int, installation: Installation, tls: ssl.SSLContext | None, logs_paths: bool):
         super().__init__(("127.0.0.1", port), Handler)
         self.installation = installation
+        self.logs_paths = logs_paths
         if tls:
             # The handshake is left to the thread of the request, so that no client can hold up the others.
             self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
@@ -228,6 +234,7 @@ def main():
     parser.add_argument("--data", type=Path, default=Path(__file__).parent / "data")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--sign-in-page", action="store_true")
+    parser.add_argument("--log-paths", action="store_true")
     parser.add_argument("--certificate", type=Path)
     parser.add_argument("--key", type=Path)
     options = parser.parse_args()
@@ -235,7 +242,7 @@ def main():
     if options.certificate:
         tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         tls.load_cert_chain(options.certificate, options.key)
-    server = StubServer(options.port, Installation(options.data, options.sign_in_page), tls)
+    server = StubServer(options.port, Installation(options.data, options.sign_in_page), tls, options.log_paths)
     print(server.server_port, flush=True)
     server.serve_forever()
 
