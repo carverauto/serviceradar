@@ -537,4 +537,98 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
     assert {:ok, ^state} =
              CameraRelayStreamHandler.handle_info({:EXIT, self(), :normal}, state)
   end
+
+  test "a browser playing over WebRTC stops this socket's media once and keeps its state updates" do
+    {relay_session_id, viewer_id, state} = open_active_stream()
+    :ok = RelayPubSub.subscribe_viewer_control()
+
+    assert {:ok, state} = CameraRelayStreamHandler.handle_in({"media:stop", [opcode: :text]}, state)
+    assert_receive {:camera_relay_viewer_leave, %{relay_session_id: ^relay_session_id, viewer_id: ^viewer_id}}
+
+    in_flight = %{relay_session_id: relay_session_id, viewer_id: viewer_id, payload: <<1, 2, 3>>}
+    assert {:ok, state} = CameraRelayStreamHandler.handle_info({:camera_relay_viewer_chunk, in_flight}, state)
+
+    assert {:push, {:text, _snapshot}, state} =
+             CameraRelayStreamHandler.handle_info(
+               {:camera_relay_state,
+                %{relay_session_id: relay_session_id, status: "closing", playback_state: "closing", viewer_count: 0}},
+               state
+             )
+
+    assert :ok = CameraRelayStreamHandler.terminate(:normal, state)
+    refute_received {:camera_relay_viewer_leave, %{viewer_id: ^viewer_id}}
+  end
+
+  test "records when the browser showed a picture, and logs a slow start once" do
+    {relay_session_id, _viewer_id, state} = open_active_stream()
+    handler_id = {__MODULE__, relay_session_id}
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:serviceradar, :camera_relay, :viewer, :start],
+        &__MODULE__.forward_picture/4,
+        {self(), relay_session_id}
+      )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        state = report_picture(state, "websocket_h264_annexb_webcodecs", 1_400)
+        state = report_picture(state, "websocket_h264_annexb_webcodecs", 9_000)
+        state = report_picture(state, "membrane_webrtc", 2_200)
+        # Not something this browser code sends.
+        state = report_picture(state, "invented", 5)
+        report_picture(state, "websocket_h264_annexb_jmuxer_mse", "soon")
+      end)
+
+    assert_received {:picture, "websocket_h264_annexb_webcodecs", 1_400}
+    assert_received {:picture, "membrane_webrtc", 2_200}
+    refute_received {:picture, _transport, _elapsed_ms}
+
+    assert [_before, line] = String.split(log, "Slow camera picture")
+    assert line =~ "transport=websocket_h264_annexb_webcodecs relay_session_id=#{relay_session_id}"
+    assert line =~ "picture_ms=1400"
+  end
+
+  def forward_picture(_event, %{elapsed_ms: elapsed_ms}, metadata, {test_pid, relay_session_id}) do
+    if metadata.relay_session_id == relay_session_id,
+      do: send(test_pid, {metadata.stage, metadata.transport, elapsed_ms})
+  end
+
+  defp report_picture(state, transport, elapsed_ms) do
+    message = Jason.encode!(%{type: "viewer_picture", transport: transport, elapsed_ms: elapsed_ms})
+    assert {:ok, state} = CameraRelayStreamHandler.handle_in({message, [opcode: :text]}, state)
+    state
+  end
+
+  defp open_active_stream do
+    relay_session_id = Ecto.UUID.generate()
+    viewer_id = Ecto.UUID.generate()
+
+    session = %{
+      id: relay_session_id,
+      camera_source_id: Ecto.UUID.generate(),
+      stream_profile_id: Ecto.UUID.generate(),
+      status: :active,
+      viewer_count: 1,
+      media_ingest_id: "core-media-1",
+      close_reason: nil,
+      failure_reason: nil,
+      lease_expires_at: DateTime.from_unix!(1_800_000_000),
+      updated_at: DateTime.from_unix!(1_800_000_000)
+    }
+
+    assert {:push, {:text, _payload}, state} =
+             CameraRelayStreamHandler.init(
+               relay_session_id: relay_session_id,
+               viewer_id: viewer_id,
+               scope: Scope.for_user(%{id: "viewer-1", email: "viewer@example.com", role: :viewer}),
+               fetcher: fn ^relay_session_id, _opts -> {:ok, session} end,
+               poll_interval_ms: 10_000
+             )
+
+    {relay_session_id, viewer_id, state}
+  end
 end
