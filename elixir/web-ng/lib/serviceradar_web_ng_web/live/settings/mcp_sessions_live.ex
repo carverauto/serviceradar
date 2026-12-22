@@ -165,11 +165,9 @@ defmodule ServiceRadarWebNGWeb.Settings.McpSessionsLive do
     user = socket.assigns.current_scope.user
 
     grants =
-      case McpOAuthGrant.list_by_user(user.id, actor: user) do
+      case McpOAuthGrant.list_by_user(user.id, actor: user, query: [filter: [client_id: @client_id]]) do
         {:ok, rows} ->
-          rows
-          |> Enum.filter(&(&1.client_id == @client_id))
-          |> Enum.sort_by(& &1.inserted_at, {:desc, DateTime})
+          Enum.sort_by(rows, & &1.inserted_at, {:desc, DateTime})
 
         _ ->
           []
