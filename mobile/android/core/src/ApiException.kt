@@ -19,6 +19,12 @@ sealed class ApiException(message: String, cause: Throwable? = null) : Exception
     /** The phone could not read or change the stored tokens, for example while it is locked. */
     class StorageUnavailable(cause: Exception) : ApiException("storage unavailable", cause)
 
+    /**
+     * The server understood the call but not what it asks for, such as a query with a mistake.
+     * [reason] is the server's text for the user, or a code such as "starrocks_required".
+     */
+    class Rejected(val reason: String?) : ApiException("rejected")
+
     class Forbidden : ApiException("forbidden")
 
     class NotFound : ApiException("not found")

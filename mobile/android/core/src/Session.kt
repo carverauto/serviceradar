@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
 
 /**
  * The signed-in session on one installation.
@@ -79,15 +80,12 @@ class Session(
      *
      * @throws ApiException.SessionEnded when the user must sign in again.
      */
-    suspend fun get(path: ServerPath): ByteArray {
-        val used = usableTokens()
-        return try {
-            api.get(path, used.accessToken)
-        } catch (e: ApiException.Unexpected) {
-            if (e.status != UNAUTHORIZED) throw e
-            api.get(path, refreshed(used).accessToken)
-        }
-    }
+    suspend fun get(path: ServerPath, query: Map<String, String> = emptyMap()): ByteArray =
+        authorized { token -> api.get(path, token, query) }
+
+    /** Sends [body] to [path], with the same rules as [get]. */
+    suspend fun post(path: ServerPath, body: JsonObject): ByteArray =
+        authorized { token -> api.postJson(path, token, body) }
 
     /**
      * Forgets the tokens, then asks the server to end the session. The server may be
@@ -107,6 +105,17 @@ class Session(
             }
         if (last != null) catching { revoke(last) }
         cleared.getOrThrow()
+    }
+
+    /** Sends a request again after a 401, which says that the server did not act on it. */
+    private suspend fun authorized(send: suspend (accessToken: String) -> ByteArray): ByteArray {
+        val used = usableTokens()
+        return try {
+            send(used.accessToken)
+        } catch (e: ApiException.Unexpected) {
+            if (e.status != UNAUTHORIZED) throw e
+            send(refreshed(used).accessToken)
+        }
     }
 
     private suspend fun usableTokens(): Tokens {

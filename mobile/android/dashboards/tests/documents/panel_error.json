@@ -1,0 +1,2 @@
+{"panel_id": "panel-1", "type": "line", "generated_at": "2026-05-04T10:20:30Z", "data": null,
+ "error": {"code": "starrocks_required", "message": "Flows need StarRocks."}}

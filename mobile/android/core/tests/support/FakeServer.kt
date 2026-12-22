@@ -101,9 +101,8 @@ class FakeServer(private val clock: Clock) : HttpTransport {
 
     override suspend fun send(request: HttpRequest): HttpResponse {
         val path = request.url.removePrefix(ORIGIN)
-        val form = if (request.method == HttpRequest.Method.POST) form(request) else emptyMap()
-        if (path == "/oauth/token") return tokenEndpoint(form)
-        return answer { if (path == "/oauth/revoke") revoke(form) else read(request) }
+        if (path == "/oauth/token") return tokenEndpoint(form(request))
+        return answer { if (path == "/oauth/revoke") revoke(form(request)) else read(request) }
     }
 
     private suspend fun tokenEndpoint(form: Map<String, String>): HttpResponse {

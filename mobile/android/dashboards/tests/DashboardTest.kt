@@ -1,0 +1,39 @@
+package com.serviceradar.mobile.dashboards
+
+import com.serviceradar.mobile.core.INSTALLATION
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class DashboardTest {
+    @Test
+    fun decodesTheDefinition() {
+        val dashboard = Dashboard.decode(Documents.read("dashboard"))
+        assertEquals("Folder overview", dashboard.title)
+        assertEquals("One page for each building", dashboard.description)
+        assertEquals(listOf("SITE01", "Building 1"), dashboard.folder?.path?.map { it.title })
+        assertEquals(
+            "https://host01.example.com/dashboard/${dashboard.id}?folder=${dashboard.folder?.id}",
+            dashboard.webPath?.on(INSTALLATION),
+        )
+
+        val (site, limit) = dashboard.variables
+        assertEquals(listOf("SITE01", "SITE02"), site.options)
+        assertEquals("SITE01", site.defaultValue)
+        assertEquals(VariableType.STRING, site.type)
+        assertEquals("Rows", limit.label)
+        assertEquals(VariableType.INTEGER, limit.type)
+
+        val traffic = dashboard.panels.first()
+        assertEquals("line", traffic.type)
+        assertEquals(PanelLayout(0, 4, 12, 6), traffic.layout)
+        assertEquals(60, traffic.refreshSeconds)
+    }
+
+    @Test
+    fun aNewerPanelTypeKeepsItsName() {
+        val cameras = Dashboard.decode(Documents.read("dashboard")).panels.last()
+        assertEquals("camera_grid", cameras.type)
+        assertNull(cameras.refreshSeconds)
+    }
+}

@@ -7,6 +7,8 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,6 +34,32 @@ class ApiClientTest {
         assertArrayEquals("{}".toByteArray(), body)
         assertEquals("https://host01.example.com/api/mobile/v1/bootstrap", sent.single().url)
         assertEquals("Bearer access-1", sent.single().headers["Authorization"])
+    }
+
+    @Test
+    fun aQueryKeepsItsText() = runTest {
+        client { reply(200) }.get(Bootstrap.PATH, "access-1", mapOf("q" to "B12 & é+1", "page" to "2"))
+        val url = "https://host01.example.com/api/mobile/v1/bootstrap?q=B12+%26+%C3%A9%2B1&page=2"
+        assertEquals(url, sent.single().url)
+    }
+
+    @Test
+    fun postsJsonWithTheToken() = runTest {
+        val body = buildJsonObject { put("query", "in:logs \"é\"") }
+        client { reply(200) }.postJson(Bootstrap.PATH, "access-1", body)
+        assertEquals(HttpRequest.Method.POST, sent.single().method)
+        assertEquals("application/json", sent.single().headers["Content-Type"])
+        assertEquals("Bearer access-1", sent.single().headers["Authorization"])
+        assertEquals("""{"query":"in:logs \"é\""}""", checkNotNull(sent.single().body).decodeToString())
+    }
+
+    @Test
+    fun aRejectionCarriesTheReason() = runTest {
+        val reasons =
+            listOf("""{"error":"unknown field"}""", """{"error":7}""", "<html>").map { body ->
+                (getFailure { reply(400, body = body) } as ApiException.Rejected).reason
+            }
+        assertEquals(listOf("unknown field", null, null), reasons)
     }
 
     @Test

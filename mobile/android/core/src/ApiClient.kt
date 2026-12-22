@@ -5,6 +5,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLPeerUnverifiedException
+import kotlinx.serialization.json.JsonObject
 
 /** Sends requests to one installation and turns failures into [ApiException]. */
 class ApiClient(private val address: InstallationAddress, private val transport: HttpTransport) {
@@ -22,25 +23,34 @@ class ApiClient(private val address: InstallationAddress, private val transport:
     }
 
     /** An answer of 401 is reported as [ApiException.Unexpected]; [Session] acts on it. */
-    suspend fun get(path: ServerPath, accessToken: String): ByteArray =
-        send(Method.GET, path, mapOf("Authorization" to "Bearer $accessToken"), null).bodyIfOk()
+    suspend fun get(path: ServerPath, accessToken: String, query: Map<String, String> = emptyMap()): ByteArray =
+        send(Method.GET, path, bearer(accessToken), null, query).bodyIfOk()
+
+    /** Reports an answer of 401 as [get] does. */
+    suspend fun postJson(path: ServerPath, accessToken: String, body: JsonObject): ByteArray {
+        val headers = bearer(accessToken) + ("Content-Type" to "application/json")
+        return send(Method.POST, path, headers, body.toString().toByteArray()).bodyIfOk()
+    }
 
     internal suspend fun postForm(path: ServerPath, fields: Map<String, String>): HttpResponse {
         val headers = mapOf("Content-Type" to "application/x-www-form-urlencoded")
-        val body = fields.entries.joinToString("&") { (name, value) -> "$name=${formEncode(value)}" }
-        return send(Method.POST, path, headers, body.toByteArray())
+        return send(Method.POST, path, headers, formEncode(fields).toByteArray())
     }
+
+    private fun bearer(accessToken: String) = mapOf("Authorization" to "Bearer $accessToken")
 
     private suspend fun send(
         method: Method,
         path: ServerPath,
         headers: Map<String, String>,
         body: ByteArray?,
+        query: Map<String, String> = emptyMap(),
     ): HttpResponse {
+        val url = path.on(address)
         val request =
             HttpRequest(
                 method,
-                path.on(address),
+                if (query.isEmpty()) url else "$url?${formEncode(query)}",
                 headers + ("Accept" to "application/json"),
                 body,
                 MAX_RESPONSE_BYTES,
@@ -67,6 +77,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
 }
 
 private const val OK = 200
+private const val BAD_REQUEST = 400
 private const val FORBIDDEN = 403
 private const val NOT_FOUND = 404
 private const val TOO_MANY_REQUESTS = 429
@@ -79,6 +90,7 @@ internal fun HttpResponse.bodyIfOk(): ByteArray {
     throwIfUnavailable()
     when (status) {
         OK -> return body
+        BAD_REQUEST -> throw ApiException.Rejected(parseObject(body)?.string("error"))
         FORBIDDEN -> throw ApiException.Forbidden()
         NOT_FOUND -> throw ApiException.NotFound()
         else -> throw ApiException.Unexpected(status)
@@ -91,6 +103,9 @@ private fun HttpResponse.throwIfUnavailable() {
         throw ApiException.ServerUnavailable(seconds?.coerceAtMost(MAX_RETRY_AFTER_SECONDS))
     }
 }
+
+private fun formEncode(fields: Map<String, String>): String =
+    fields.entries.joinToString("&") { (name, value) -> "$name=${formEncode(value)}" }
 
 /** Form encoding. The overload that takes a Charset needs Android API 33. */
 internal fun formEncode(text: String): String = URLEncoder.encode(text, "UTF-8")

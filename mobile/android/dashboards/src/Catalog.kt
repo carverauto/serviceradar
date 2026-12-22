@@ -1,0 +1,104 @@
+package com.serviceradar.mobile.dashboards
+
+import com.serviceradar.mobile.core.ApiException
+import com.serviceradar.mobile.core.int
+import com.serviceradar.mobile.core.string
+import kotlinx.serialization.json.JsonObject
+
+/** A folder in a path. */
+data class FolderLink(val id: String, val title: String) {
+    internal companion object {
+        fun decode(entry: JsonObject) = FolderLink(entry.id("id"), entry.text("title"))
+    }
+}
+
+/** A folder in a list. [path] starts at the root. */
+data class Folder(val id: String, val title: String, val path: List<FolderLink>) {
+    internal companion object {
+        fun decode(entry: JsonObject) =
+            Folder(entry.id("id"), entry.text("title"), entry.objects("path", FolderLink::decode))
+    }
+}
+
+enum class DashboardType {
+    AUTHORED,
+
+    /** Runs only in the browser. */
+    PACKAGE,
+}
+
+/** A dashboard in a list. */
+class DashboardEntry private constructor(
+    val type: DashboardType,
+    val id: String,
+    val title: String,
+    val description: String?,
+    val isFavorite: Boolean,
+    val isTemplate: Boolean,
+    /** Set on a template that is listed in a folder: open it at this folder. */
+    val folderId: String?,
+    val path: List<FolderLink>,
+    /** Null when this app cannot open the address safely. */
+    val webPath: WebPath?,
+) {
+    internal companion object {
+        fun decode(entry: JsonObject) = DashboardEntry(
+            type = enumOrNull(entry.text("type")) ?: malformed(),
+            id = entry.id("id"),
+            title = entry.text("title"),
+            description = entry.string("description"),
+            isFavorite = entry.flag("favorite"),
+            isTemplate = entry.flag("template"),
+            folderId = entry.string("folder_id"),
+            path = entry.objects("path", FolderLink::decode),
+            webPath = WebPath.parse(entry.text("web_path")),
+        )
+    }
+}
+
+/** One page of what a folder holds. */
+class FolderPage private constructor(
+    /** Null at the root. */
+    val folder: FolderLink?,
+    /** From the root to this folder. */
+    val breadcrumbs: List<FolderLink>,
+    val folders: List<Folder>,
+    val dashboards: List<DashboardEntry>,
+    val templates: List<DashboardEntry>,
+    /** Only at the root. */
+    val favorites: List<DashboardEntry>,
+    override val next: Int?,
+) : ResultPage<Int> {
+    companion object {
+        /** @throws ApiException.Unexpected when [body] is not a folder. */
+        fun decode(body: ByteArray): FolderPage = decodeDocument(body) { document ->
+            FolderPage(
+                folder = document.nestedOrNull("folder")?.let(FolderLink::decode),
+                breadcrumbs = document.objects("breadcrumbs", FolderLink::decode),
+                folders = document.objects("folders", Folder::decode),
+                dashboards = document.objects("dashboards", DashboardEntry::decode),
+                templates = document.objects("templates", DashboardEntry::decode),
+                favorites = document.objects("favorites", DashboardEntry::decode),
+                next = document.int("next_page"),
+            )
+        }
+    }
+}
+
+/** One page of the folders and dashboards that match a search. */
+class SearchPage private constructor(
+    val folders: List<Folder>,
+    val dashboards: List<DashboardEntry>,
+    override val next: Int?,
+) : ResultPage<Int> {
+    companion object {
+        /** @throws ApiException.Unexpected when [body] is not a search answer. */
+        fun decode(body: ByteArray): SearchPage = decodeDocument(body) { document ->
+            SearchPage(
+                folders = document.objects("folders", Folder::decode),
+                dashboards = document.objects("dashboards", DashboardEntry::decode),
+                next = document.int("next_page"),
+            )
+        }
+    }
+}

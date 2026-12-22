@@ -7,6 +7,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -82,6 +84,24 @@ class SessionTest {
         assertEquals(401, (failure as ApiException.Unexpected).status)
         assertEquals(listOf(Bootstrap.PATH.value, "/oauth/token", Bootstrap.PATH.value), paths)
         assertTrue(session.isSignedIn())
+    }
+
+    @Test
+    fun aPostIsSentAgainAfterARefresh() = runTest {
+        val bodies = mutableListOf<String>()
+        val clock = VirtualClock(testScheduler)
+        val server = FakeServer(clock)
+        val store = MemoryTokenStore(server.signIn())
+        val recording = HttpTransport { request ->
+            if (request.url.endsWith("/api/query")) bodies += checkNotNull(request.body).decodeToString()
+            server.send(request)
+        }
+        val session = session(recording, store, backgroundScope, clock)
+        server.dropAccessTokens()
+
+        session.post(checkNotNull(ServerPath.parse("/api/query")), buildJsonObject { put("query", "in:devices") })
+        assertEquals(List(2) { """{"query":"in:devices"}""" }, bodies)
+        assertEquals(1, server.refreshRequests)
     }
 
     @Test

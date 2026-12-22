@@ -1,0 +1,21 @@
+package com.serviceradar.mobile.dashboards
+
+import com.serviceradar.mobile.core.InstallationAddress
+import com.serviceradar.mobile.core.ServerPath
+
+/** A page of the web interface to open in the browser. It always stays on the installation. */
+class WebPath private constructor(private val path: ServerPath, private val query: String) {
+    fun on(address: InstallationAddress): String = path.on(address) + query
+
+    companion object {
+        /** Without "%", which the path cannot hold either. */
+        private val QUERY = Regex("""[A-Za-z0-9._~!$&'()*+,;=:@/?-]*""")
+
+        /** Returns null when [text] is not a plain path, with or without a query. */
+        fun parse(text: String): WebPath? {
+            val path = ServerPath.parse(text.substringBefore('?')) ?: return null
+            val query = text.substring(path.value.length)
+            return if (QUERY.matches(query)) WebPath(path, query) else null
+        }
+    }
+}
