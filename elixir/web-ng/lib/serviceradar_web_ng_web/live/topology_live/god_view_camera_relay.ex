@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
         socket
         |> assign(:selected_camera_context, context)
+        |> assign(:last_camera_relay_session, nil)
         |> assign(:camera_relay_viewer_state, viewer_state_from_error(:forbidden))
         |> put_flash(:error, "You are not authorized to start a camera relay")
 
@@ -60,6 +61,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
             socket
             |> assign(:selected_camera_context, context)
+            |> assign(:last_camera_relay_session, nil)
             |> assign(:camera_relay_viewer_state, viewer_state_from_error(reason))
             |> put_flash(:error, format_camera_relay_error(reason))
         end

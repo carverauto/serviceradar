@@ -238,7 +238,7 @@ see [Missing and removed cameras](./vantage.md#missing-and-removed-cameras).
 The **Cameras** tab inspects per-camera NVR block reservations and cataloged
 copy locations in keyset-paginated pages of 25 rows rendered via LiveView
 streams (listing camera sources and relay-eligible stream profiles additionally
-requires `devices.view`):
+requires `devices.cameras.view`, fleet-wide or by device group):
 
 - **Core Record (`RecordingBlock` & `RecordingCatalogEntry`):** Distinguishes
   sealed cataloged blocks from uncataloged `open_local` Core reservations and
@@ -920,7 +920,7 @@ Users with `devices.cameras.recordings.hold` (along with
 ## RBAC permissions summary
 
 All camera recording and settings permissions default to `admin` (except
-`devices.view`, which defaults to all built-in roles) and can be delegated
+`devices.cameras.view`, which defaults to all built-in roles) and can be delegated
 through custom role profiles (see [Roles & Permissions](./rbac-and-roles.md)):
 
 | Permission | Default roles | What it authorizes |

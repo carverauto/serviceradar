@@ -167,7 +167,7 @@ Opening `/settings/recording` requires at least one of
 `settings.recording.view`, `settings.recording.manage`, or
 `settings.recording.operate` (listing camera sources and relay-eligible stream
 profiles on `?tab=cameras` and `?tab=policy` additionally requires
-`devices.view`).
+`devices.cameras.view`, fleet-wide or by device group).
 
 Selecting or changing the writer, optional reader, or optional retention delete
 `s3_compatible` archive credential on `/settings/recording?tab=archive`

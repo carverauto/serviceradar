@@ -10,7 +10,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
   import Phoenix.LiveViewTest
 
   import ServiceRadar.Test.CameraAccessFixtures,
-    only: [assign!: 3, camera!: 1, grant!: 3, group!: 0, group!: 1, revoke!: 2, system: 0, user!: 1]
+    only: [assign!: 3, camera!: 1, camera!: 2, grant!: 3, group!: 0, group!: 1, revoke!: 2, system: 0, user!: 1]
 
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Identity.RBAC
@@ -156,21 +156,11 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       grant = grant!(ctx.member, ctx.region, [@view])
       failing = camera!([ctx.gate])
       failing_id = failing.id
-      put_env!(:god_view_enabled, true)
-      put_env!(:camera_relay_poll_interval_ms, 600_000)
+      enable_topology!()
 
       put_env!(:camera_relay_session_manager_open_result, fn
         ^failing_id, _profile_id, _opts -> {:error, "camera unreachable"}
         _source_id, _profile_id, _opts -> {:ok, %RelaySession{id: Ecto.UUID.generate(), status: :opening}}
-      end)
-
-      previous_gate = System.get_env("SERVICERADAR_MIGRATIONS_GATE")
-      System.put_env("SERVICERADAR_MIGRATIONS_GATE", "false")
-
-      on_exit(fn ->
-        if previous_gate,
-          do: System.put_env("SERVICERADAR_MIGRATIONS_GATE", previous_gate),
-          else: System.delete_env("SERVICERADAR_MIGRATIONS_GATE")
       end)
 
       {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/topology")
@@ -178,8 +168,8 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       render_hook(view, "god_view_open_camera_relay_cluster", %{
         "cluster_label" => "2 endpoints",
         "camera_tiles" => [
-          cluster_tile(ctx.granted, "Invented Lobby"),
-          cluster_tile(failing, "Invented Dock")
+          camera_params(ctx.granted, "Invented Lobby"),
+          camera_params(failing, "Invented Dock")
         ]
       })
 
@@ -194,6 +184,58 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       refute html =~ "Invented Lobby"
       refute html =~ "Invented Dock"
     end
+
+    test "takes a topology camera off once its grant is revoked, after an earlier camera's relay ended",
+         %{conn: conn} = ctx do
+      dock_group = group!()
+      dock = camera!([dock_group])
+      grant!(ctx.member, ctx.region, [@view])
+      dock_grant = grant!(ctx.member, dock_group, [@view])
+      enable_topology!()
+
+      session =
+        RelaySession.create_session!(
+          %{
+            camera_source_id: ctx.granted.id,
+            stream_profile_id: ctx.granted.profile.id,
+            agent_id: "agent-example",
+            gateway_id: "gateway-example"
+          },
+          actor: system()
+        )
+
+      put_env!(:camera_relay_session_manager_open_result, fn _, _, _ -> {:ok, session} end)
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/topology")
+      render_hook(view, "god_view_open_camera_relay", camera_params(ctx.granted, "Invented Lobby"))
+
+      RelaySession.fail_session!(session, %{failure_reason: "camera unreachable"}, actor: system())
+      send(view.pid, {:refresh_camera_relay_session, session.id})
+
+      put_env!(:camera_relay_session_manager_open_result, fn _, _, _ -> {:error, "camera unreachable"} end)
+      render_hook(view, "god_view_open_camera_relay", camera_params(dock, "Invented Dock"))
+      assert render(view) =~ "Invented Dock"
+
+      revoke!(ctx.member, dock_grant)
+      send(view.pid, :recheck_camera_access)
+      refute render(view) =~ "Invented Dock"
+    end
+
+    test "reloads dashboard counts when a grant for a camera off the panel is revoked", %{conn: conn} = ctx do
+      hidden_group = group!()
+      for _ <- 1..3, do: camera!([ctx.gate])
+      camera!([hidden_group], %{display_name: "zz-hidden-camera"})
+      grant!(ctx.member, ctx.region, [@view])
+      hidden_grant = grant!(ctx.member, hidden_group, [@view])
+      put_env!(:camera_relay_candidate_loader, fn _scope, _limit, _opts -> [] end)
+
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/dashboard")
+      assert total_cameras(render_async(view)) == "5"
+      refute render(view) =~ "zz-hidden-camera"
+
+      revoke!(ctx.member, hidden_grant)
+      send(view.pid, :recheck_camera_access)
+      assert total_cameras(render_async(view)) == "4"
+    end
   end
 
   test "a tile opens the recordings workspace only for a camera whose recordings the viewer may open",
@@ -201,7 +243,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
     recorded = group!()
     both = camera!([ctx.gate, recorded])
     grant!(ctx.member, ctx.region, [@view])
-    grant!(ctx.member, recorded, [@recordings])
+    recordings_grant = grant!(ctx.member, recorded, [@recordings])
 
     {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras")
     render_async(view)
@@ -212,6 +254,10 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
              view,
              "#camera-multiview-tile-link-#{both.id}[href='/cameras/#{both.id}/recordings?mode=timeline']"
            )
+
+    revoke!(ctx.member, recordings_grant)
+    send(view.pid, :recheck_camera_access)
+    assert has_element?(view, "#camera-multiview-tile-link-#{both.id}[href='/cameras/#{both.id}']")
   end
 
   test "a user with no camera access is refused on /cameras", %{conn: conn} = ctx do
@@ -219,6 +265,9 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
 
     assert render_async(view) =~ "You are not authorized to view camera streams."
     refute_received {:open_session, _source_id, _profile_id, _opts}
+
+    send(view.pid, :recheck_camera_access)
+    assert render(view) =~ "You are not authorized to view camera streams."
   end
 
   test "a camera outside the grant looks exactly like one that does not exist", %{conn: conn} = ctx do
@@ -310,7 +359,25 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
     device |> Ash.Changeset.for_update(:update, attrs, actor: system()) |> Ash.update!()
   end
 
-  defp cluster_tile(camera, label) do
+  defp total_cameras(html) do
+    [_, total] = Regex.run(~r/Total Cameras\s*<\/span>\s*<strong>([^<]*)<\/strong>/s, html)
+    total
+  end
+
+  defp enable_topology! do
+    put_env!(:god_view_enabled, true)
+    put_env!(:camera_relay_poll_interval_ms, 600_000)
+    previous_gate = System.get_env("SERVICERADAR_MIGRATIONS_GATE")
+    System.put_env("SERVICERADAR_MIGRATIONS_GATE", "false")
+
+    on_exit(fn ->
+      if previous_gate,
+        do: System.put_env("SERVICERADAR_MIGRATIONS_GATE", previous_gate),
+        else: System.delete_env("SERVICERADAR_MIGRATIONS_GATE")
+    end)
+  end
+
+  defp camera_params(camera, label) do
     %{
       "camera_source_id" => camera.id,
       "stream_profile_id" => camera.profile.id,

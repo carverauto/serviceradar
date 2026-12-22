@@ -47,6 +47,11 @@ defmodule ServiceRadarWebNGWeb.CameraAccess do
   def fetch_viewable_ids(scope, camera_source_ids),
     do: Access.fetch_allowed_ids(actor(scope), Access.view_permission(), camera_source_ids)
 
+  @doc "`recording_camera_ids/2`, with `{:error, _}` when the check could not run."
+  @spec fetch_recording_ids(term(), [String.t()]) :: {:ok, MapSet.t(String.t())} | {:error, term()}
+  def fetch_recording_ids(scope, camera_source_ids),
+    do: Access.fetch_allowed_ids(actor(scope), Access.recordings_permission(), camera_source_ids)
+
   @doc "Which of these cameras' recordings the caller may view, in one query."
   @spec recording_camera_ids(term(), [String.t()]) :: MapSet.t(String.t())
   def recording_camera_ids(scope, camera_source_ids),

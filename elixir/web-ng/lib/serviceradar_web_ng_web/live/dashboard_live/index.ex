@@ -45,7 +45,13 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
         socket
       end
 
-    if connected?(socket), do: CameraAccessRecheck.schedule()
+    socket =
+      if connected?(socket) do
+        CameraAccessRecheck.schedule()
+        assign(socket, :camera_view_scope, CameraAccessRecheck.view_scope(socket.assigns.current_scope))
+      else
+        assign(socket, :camera_view_scope, nil)
+      end
 
     {:ok, socket}
   end
@@ -445,32 +451,44 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   end
 
   defp recheck_camera_access(socket) do
+    scope = socket.assigns.current_scope
     ids = displayed_camera_ids(socket.assigns)
+    view_scope = CameraAccessRecheck.view_scope(scope)
+    scope_changed? = view_scope != socket.assigns.camera_view_scope
 
-    case CameraAccessRecheck.viewable(socket.assigns.current_scope, ids) do
-      {:ok, allowed} ->
-        if Enum.all?(ids, &MapSet.member?(allowed, &1)),
-          do: socket,
-          else: drop_lost_cameras(socket, allowed)
+    case CameraAccessRecheck.check(scope, ids) do
+      {:ok, %{viewable: viewable, recordings: recordings}} ->
+        lost? = not Enum.all?(ids, &MapSet.member?(viewable, &1))
+
+        socket
+        |> assign(:camera_recording_ids, recordings)
+        |> drop_lost_cameras(viewable, lost?)
+        |> reload_camera_summary(view_scope, lost? or scope_changed?)
 
       :error ->
-        socket
+        reload_camera_summary(socket, view_scope, scope_changed?)
     end
   end
 
-  defp drop_lost_cameras(socket, allowed) do
-    scope = socket.assigns.current_scope
+  defp drop_lost_cameras(socket, _viewable, false), do: socket
+
+  defp drop_lost_cameras(socket, viewable, true) do
     summary = socket.assigns.camera_summary
-
-    previews =
-      Enum.filter(socket.assigns.camera_preview_tiles, &MapSet.member?(allowed, &1.camera_source_id))
-
-    summary_tiles = Enum.filter(Map.get(summary, :tiles, []), &MapSet.member?(allowed, &1.id))
+    previews = Enum.reject(socket.assigns.camera_preview_tiles, &CameraAccessRecheck.lost?(&1, viewable))
+    summary_tiles = Enum.filter(Map.get(summary, :tiles, []), &MapSet.member?(viewable, &1.id))
 
     socket
     |> assign(:camera_preview_tiles, previews)
     |> put_sources(%{camera_summary: Map.put(summary, :tiles, summary_tiles)})
-    |> assign_camera_recording_ids()
+  end
+
+  defp reload_camera_summary(socket, _view_scope, false), do: socket
+
+  defp reload_camera_summary(socket, view_scope, true) do
+    scope = socket.assigns.current_scope
+
+    socket
+    |> assign(:camera_view_scope, view_scope)
     |> start_async(:camera_summary_load, fn -> Data.load_camera_summary(scope) end)
   end
 

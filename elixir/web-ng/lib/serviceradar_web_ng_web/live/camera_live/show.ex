@@ -124,9 +124,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
     CameraAccessRecheck.schedule()
     %{current_scope: scope, camera_source_id: camera_source_id} = socket.assigns
 
-    case CameraAccessRecheck.viewable(scope, [camera_source_id]) do
-      {:ok, allowed} ->
-        if MapSet.member?(allowed, camera_source_id),
+    case CameraAccessRecheck.check(scope, [camera_source_id]) do
+      {:ok, %{viewable: viewable, recordings: recordings}} ->
+        socket = assign(socket, :can_view_recordings?, MapSet.member?(recordings, camera_source_id))
+
+        if MapSet.member?(viewable, camera_source_id),
           do: {:noreply, socket},
           else: {:noreply, assign(socket, :camera_tile, CameraMultiview.unreadable_tile())}
 

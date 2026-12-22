@@ -821,17 +821,27 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   end
 
   defp recheck_camera_access(socket) do
-    case CameraAccessRecheck.retain_viewable(socket.assigns.current_scope, socket.assigns.camera_tiles) do
-      {:ok, tiles} ->
-        count = socket.assigns.layout_count
+    tiles = socket.assigns.camera_tiles
+    ids = Enum.map(tiles, &Map.get(&1, :camera_source_id))
 
-        socket
-        |> assign(:camera_tiles, pad_camera_tiles(tiles, count))
-        |> refresh_relay_notice(tiles, count)
+    case CameraAccessRecheck.check(socket.assigns.current_scope, ids) do
+      {:ok, %{viewable: viewable, recordings: recordings}} ->
+        socket = assign(socket, :recording_camera_ids, recordings)
+        kept = Enum.reject(tiles, &CameraAccessRecheck.lost?(&1, viewable))
+
+        if length(kept) == length(tiles), do: socket, else: drop_lost_tiles(socket, kept)
 
       :error ->
         socket
     end
+  end
+
+  defp drop_lost_tiles(socket, kept) do
+    count = socket.assigns.layout_count
+
+    socket
+    |> assign(:camera_tiles, pad_camera_tiles(kept, count))
+    |> refresh_relay_notice(kept, count)
   end
 
   defp subscribe_camera_tiles(socket, tiles) do
