@@ -54,7 +54,15 @@ into a nullable `camera_sources.ptz_capabilities` map. Null means not PTZ, or
 not yet reported.
 
 - AXIS reads `Properties.PTZ` and `PTZ.Support` in the `param.cgi` pass it
-  already makes. Digital-only PTZ is reported as not PTZ in this change.
+  already makes, as a second request: VAPIX does not document the answer to a
+  list in which one group does not exist, and a fixed camera must not lose its
+  identity fields over it. Digital-only PTZ is reported as not PTZ in this change.
+- A report with every ability false says "not PTZ" and clears the stored value. A
+  missing or malformed report leaves it, so one failed read does not turn a PTZ
+  camera into a fixed one.
+- A camera not yet reported on after the upgrade reads as not PTZ: its detection
+  zones stay editable, as today, until the next inventory run. Disabling zones for
+  null instead would take them from every fixed camera whose plugin never reports.
 - UniFi Protect reads the bootstrap feature flag when it can read the bootstrap,
   otherwise it falls back to "PTZ" in the vendor's model name. That guess stays
   in the plugin, where the vendor knowledge is.

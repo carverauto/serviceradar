@@ -32,6 +32,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Camera.InventoryIngestTally
   alias ServiceRadar.Camera.InventoryReconciliation
+  alias ServiceRadar.Camera.PtzCapabilities
   alias ServiceRadar.Camera.RetiredSourceObservation
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.StreamAddressReduction
@@ -378,7 +379,15 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
        }
        |> maybe_put(:assigned_gateway_id, assigned_gateway_id)
        |> maybe_put(:discovery_assignment_id, provenance_assignment_id(status))
+       |> put_ptz_capabilities(descriptor)
        |> Map.merge(source_state)}
+    end
+  end
+
+  defp put_ptz_capabilities(attrs, descriptor) do
+    case PtzCapabilities.parse(value(descriptor, ["ptz"])) do
+      {:ok, capabilities} -> Map.put(attrs, :ptz_capabilities, capabilities)
+      :error -> attrs
     end
   end
 

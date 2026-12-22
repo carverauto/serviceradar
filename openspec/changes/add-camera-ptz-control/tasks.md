@@ -2,11 +2,12 @@ Each phase is one PR of about 500 lines of code plus tests, through the
 no-mistakes gate. Load `test-audit` before writing tests. Fixtures are invented.
 
 ## 1. Capability
-- [ ] 1.1 AXIS: report `ptz` in the camera descriptor from `Properties.PTZ` and `PTZ.Support`; digital-only PTZ is not reported.
-- [ ] 1.2 UniFi Protect: report `ptz` with presets only, from the bootstrap flag, else the model name. Confirm the flag's exact name on a controller first.
-- [ ] 1.3 Migration and ingest: nullable `camera_sources.ptz_capabilities`, validated; an unknown or malformed value is dropped without failing the camera.
-- [ ] 1.4 Replace `Recordings.ptz_camera?/1` and its callers with the stored value.
-- [ ] 1.5 Tests: PTZ, fixed, zoom-only and malformed descriptors; detection zones stay disabled for a PTZ camera.
+- [x] 1.1 AXIS: report `ptz` in the camera descriptor from `Properties.PTZ` and `PTZ.Support`; digital-only PTZ is not reported.
+- [x] 1.2a UniFi Protect: report `ptz` with presets only, from the bootstrap flag `featureFlags.isPtz`, else the model name.
+- [ ] 1.2b **Open:** confirm `featureFlags.isPtz` on a controller with a PTZ camera. The name comes from the uiprotect source and its sample bootstrap, where one fixed device has it as `false`; no sample shows `true`, and Ubiquiti does not document it. The public API (v7.4.99) has no PTZ flag, so an API-key assignment depends on the model name in `type`.
+- [x] 1.3 Migration and ingest: nullable `camera_sources.ptz_capabilities`, validated; an unknown or malformed value is dropped without failing the camera.
+- [x] 1.4 Replace `Recordings.ptz_camera?/1` and its callers with the stored value.
+- [x] 1.5 Tests: PTZ, fixed, zoom-only and malformed descriptors; detection zones stay disabled for a PTZ camera.
 
 ## 2. AXIS control and the latency gate
 - [ ] 2.1 Request and result documents `serviceradar.camera_ptz_request.v1` and `serviceradar.camera_ptz.v1`, passed as a host-owned config key as snapshots do.

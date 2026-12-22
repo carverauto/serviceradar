@@ -109,7 +109,8 @@ defmodule ServiceRadar.Camera.Source do
         :last_event_at,
         :last_event_type,
         :last_event_message,
-        :metadata
+        :metadata,
+        :ptz_capabilities
       ]
     end
 
@@ -194,7 +195,8 @@ defmodule ServiceRadar.Camera.Source do
         :last_event_at,
         :last_event_type,
         :last_event_message,
-        :metadata
+        :metadata,
+        :ptz_capabilities
       ]
     end
   end
@@ -276,6 +278,11 @@ defmodule ServiceRadar.Camera.Source do
       allow_nil? false
       public? true
       default %{}
+    end
+
+    # See `ServiceRadar.Camera.PtzCapabilities`; only the inventory ingestor writes it.
+    attribute :ptz_capabilities, :map do
+      public? true
     end
 
     attribute :missing_since, :utc_datetime_usec do

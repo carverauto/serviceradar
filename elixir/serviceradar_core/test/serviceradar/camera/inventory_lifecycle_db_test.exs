@@ -174,6 +174,26 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
            ] = events(omitted)
   end
 
+  test "the PTZ capability is stored, survives a run without a usable report, and clears when reported fixed",
+       ctx do
+    camera = descriptor(camera!(ctx))
+    stored = %{"pan_tilt" => false, "zoom" => false, "presets" => true}
+
+    for {fields, hours, expected} <- [
+          {%{}, 0, nil},
+          {%{"ptz" => %{"presets" => true}}, 1, stored},
+          {%{}, 2, stored},
+          {%{"ptz" => "PTZ", "name" => "Renamed camera"}, 3, stored},
+          {%{"ptz" => %{"pan_tilt" => false, "zoom" => false, "presets" => false}}, 4, nil}
+        ] do
+      reported = Map.merge(camera, fields)
+      assert :ok = ingest(ctx, [reported], later(@t0, hours))
+
+      assert %Source{ptz_capabilities: ^expected, display_name: name} = source_for(camera)
+      assert name == reported["name"]
+    end
+  end
+
   defp camera!(ctx) do
     uid = "sr:camera-lifecycle-#{unique()}"
     create_device!(uid)

@@ -49,7 +49,7 @@ go_library(
 go_test(
     name = "inventory_complete_test",
     srcs = glob(["*.go"]),
-    args = ["-test.run=^Test(ProtectInventoryCompleteOnlyWhenSnapshotSucceeds)"],
+    args = ["-test.run=^Test(ProtectInventoryCompleteOnlyWhenSnapshotSucceeds|ProtectPTZ)"],
     importpath = "github.com/carverauto/serviceradar/contrib/plugins/go/unifi-protect",
     deps = [
         ":inventory_sdk",

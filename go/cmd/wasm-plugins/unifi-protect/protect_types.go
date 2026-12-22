@@ -51,6 +51,7 @@ type CameraDescriptor struct {
 	AvailabilityStatus string                 `json:"availability_status,omitempty"`
 	AvailabilityReason string                 `json:"availability_reason,omitempty"`
 	SourceURL          string                 `json:"source_url,omitempty"`
+	PTZ                *CameraPTZ             `json:"ptz,omitempty"`
 	StreamProfiles     []CameraStreamProfile  `json:"stream_profiles,omitempty"`
 	Identity           map[string]interface{} `json:"identity,omitempty"`
 	Metadata           map[string]interface{} `json:"metadata,omitempty"`
@@ -113,6 +114,7 @@ var protectEventDial = func(rawURL string, headers map[string]string, insecureSk
 
 type ProtectCamera struct {
 	ID              string           `json:"id"`
+	FeatureFlags    ProtectFlags     `json:"featureFlags"`
 	MAC             string           `json:"mac"`
 	Host            string           `json:"host"`
 	ConnectionHost  string           `json:"connectionHost"`

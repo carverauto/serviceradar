@@ -388,6 +388,10 @@ func (b *batchHTTPExecutor) pollPage(
 		return nil, err
 	}
 
+	if err := b.collectPTZBatch(cameras); err != nil {
+		return nil, err
+	}
+
 	// Phase 2: API discovery (JSON-RPC POST + legacy GET fallback on 400/404/405).
 	if err := b.collectAPIDiscoveryBatch(cameras); err != nil {
 		return nil, err

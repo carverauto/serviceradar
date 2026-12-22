@@ -99,6 +99,7 @@ func fetchProtectSnapshot(
 	if bootstrapResult.Error == "" {
 		if useIntegration {
 			integrationSnapshot.LastUpdateID = bootstrapSnapshot.LastUpdateID
+			copyProtectPTZFlags(integrationSnapshot.Cameras, bootstrapSnapshot.Cameras)
 			return integrationSnapshot, endpoints, ""
 		}
 

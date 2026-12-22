@@ -83,6 +83,7 @@ type CameraDescriptor struct {
 	StreamProfiles     []CameraStreamProfile  `json:"stream_profiles,omitempty"`
 	Metadata           map[string]interface{} `json:"metadata,omitempty"`
 	AvailabilityStatus string                 `json:"availability_status,omitempty"`
+	PTZ                *CameraPTZ             `json:"ptz,omitempty"`
 }
 
 type CameraStreamProfile struct {
@@ -109,6 +110,7 @@ type ResultDetails struct {
 	InventoryComplete bool                   `json:"inventory_complete,omitempty"`
 	Enrichment        map[string]any         `json:"device_enrichment,omitempty"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
+	PTZ               *CameraPTZ             `json:"-"`
 }
 
 type metricPoint struct {
@@ -212,6 +214,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	details.Endpoints = append(details.Endpoints, basicRes...)
 	if len(basicInfo) > 0 {
 		details.DeviceInfo = basicInfo
+		details.PTZ = collectAxisPTZ(ctx, client)
 	}
 
 	apis, apiRes := collectAPIDiscovery(ctx, client)
@@ -899,6 +902,7 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 			"camera_host": details.CameraHost,
 			"plugin_id":   "axis-camera",
 		},
+		PTZ: details.PTZ,
 	}
 
 	if descriptor.DisplayName == "" {
