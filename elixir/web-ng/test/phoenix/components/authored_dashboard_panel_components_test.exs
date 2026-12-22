@@ -121,6 +121,31 @@ defmodule ServiceRadarWebNGWeb.Components.AuthoredDashboardPanelComponentsTest d
     assert LazyHTML.attribute(time, "data-user-time-zone") == ["America/Chicago"]
   end
 
+  test "table renders every field when the stored column list or display config is null" do
+    for display_config <- [%{"table_columns" => nil}, nil] do
+      html =
+        render_component(&PanelComponents.render_visual/1, %{
+          panel: %{
+            id: "panel-null-columns",
+            visual_type: :table,
+            title: "Hosts",
+            data_binding: %{},
+            display_config: display_config,
+            visual_config: %{}
+          },
+          rows: [%{"hostname" => "host01.example.com", "ip" => "192.0.2.10"}],
+          fields: [%{name: "hostname", type: :string}, %{name: "ip", type: :string}],
+          timezone: "Etc/UTC"
+        })
+
+      headers = html |> LazyHTML.from_fragment() |> LazyHTML.query("th") |> Enum.map(&LazyHTML.text/1)
+
+      assert length(headers) == 2
+      assert html =~ "host01.example.com"
+      assert html =~ "192.0.2.10"
+    end
+  end
+
   test "table timestamp hook ids do not collide after DOM-safe normalization" do
     html =
       render_component(&PanelComponents.render_visual/1, %{

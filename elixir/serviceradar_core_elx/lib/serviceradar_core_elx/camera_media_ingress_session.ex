@@ -217,16 +217,22 @@ defmodule ServiceRadarCoreElx.CameraMediaIngressSession do
   end
 
   defp call_tracker_record_chunk(state, session, chunk) do
-    state.tracker.record_chunk(chunk.relay_session_id, chunk.media_ingest_id, %{
-      sequence: chunk.sequence,
-      payload: chunk.payload || <<>>,
-      pts: chunk.pts,
-      dts: chunk.dts,
-      keyframe: chunk.keyframe,
-      codec: chunk.codec,
-      payload_format: chunk.payload_format,
-      track_id: chunk.track_id
-    })
+    attrs =
+      maybe_put_camera_utc(
+        %{
+          sequence: chunk.sequence,
+          payload: chunk.payload || <<>>,
+          pts: chunk.pts,
+          dts: chunk.dts,
+          keyframe: chunk.keyframe,
+          codec: chunk.codec,
+          payload_format: chunk.payload_format,
+          track_id: chunk.track_id
+        },
+        chunk
+      )
+
+    state.tracker.record_chunk(chunk.relay_session_id, chunk.media_ingest_id, attrs)
   catch
     :exit, {:timeout, _} ->
       Logger.warning(
@@ -249,6 +255,16 @@ defmodule ServiceRadarCoreElx.CameraMediaIngressSession do
 
   defp validate_chunk_size(payload) when byte_size(payload) <= @max_chunk_bytes, do: :ok
   defp validate_chunk_size(_payload), do: {:error, :chunk_too_large}
+
+  defp maybe_put_camera_utc(attrs, %{has_camera_utc: true, camera_utc_usec: utc, camera_utc_uncertainty_usec: unc})
+       when is_integer(utc) and is_integer(unc) and unc >= 0 do
+    attrs
+    |> Map.put(:has_camera_utc, true)
+    |> Map.put(:camera_utc_usec, utc)
+    |> Map.put(:camera_utc_uncertainty_usec, unc)
+  end
+
+  defp maybe_put_camera_utc(attrs, _chunk), do: attrs
 
   defp verify_relay_session(session, relay_session_id, media_ingest_id) do
     cond do

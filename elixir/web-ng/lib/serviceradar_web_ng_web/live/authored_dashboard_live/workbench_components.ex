@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.WorkbenchComponents do
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.AccessControls
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.CanvasState
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
   attr :dashboard, :any, default: nil
@@ -151,6 +152,14 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.WorkbenchComponents do
             />
           </div>
         </section>
+
+        <.live_component
+          :if={AccessControls.can_manage?(@dashboard, access_assigns(assigns))}
+          module={FolderTemplateComponent}
+          id={"folder-template-#{@dashboard.id}"}
+          dashboard={@dashboard}
+          scope={@current_scope}
+        />
 
         <.sharing_settings
           :if={AccessControls.can_share_dashboard?(@dashboard, access_assigns(assigns))}

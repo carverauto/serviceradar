@@ -139,6 +139,76 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
     refute has_selector?(test_doc, "#camera-clip-card-rec-seg-1 [data-role='clip-integrity-lock']")
   end
 
+  test "holds drawer shows capability-gated evidence bundle export only for accepted holds with permission" do
+    accepted = %{
+      id: "hold-accepted",
+      state: :accepted,
+      kind: :export,
+      reason: "Incident #123",
+      start_us: @base_us,
+      end_us: @base_us + 60_000_000,
+      pinned_copy: :local,
+      archive_missing?: false,
+      unavailable_blocks: [],
+      release_reason: nil
+    }
+
+    released = %{accepted | id: "hold-released", state: :released, release_reason: "Closed"}
+
+    base =
+      base_assigns(%{
+        timeline_manage_drawer_open?: true,
+        timeline_holds: [accepted, released],
+        can_manage_holds: true
+      })
+
+    # Hidden when capability is false
+    disabled_doc = base |> Map.put(:evidence_export_available?, false) |> render_recordings_doc()
+    refute has_selector?(disabled_doc, "#export-timeline-hold-hold-accepted")
+    refute has_selector?(disabled_doc, "#export-timeline-hold-hold-released")
+
+    # Hidden when operator lacks hold permission
+    unauth_doc =
+      base
+      |> Map.merge(%{can_manage_holds: false, evidence_export_available?: true})
+      |> render_recordings_doc()
+
+    refute has_selector?(unauth_doc, "#export-timeline-hold-hold-accepted")
+
+    # Shown on accepted hold (never released hold), with download link and error rendering
+    bundle = %{
+      hold_id: "hold-accepted",
+      download_url: "https://storage.example.test/hold-accepted_evidence_bundle.zip",
+      filename: "hold-accepted_evidence_bundle.zip",
+      expires_at: "2026-12-22T01:00:00Z",
+      manifest_sha256: String.duplicate("a", 64),
+      missing_facility_attestation_blocks: ["block-1"]
+    }
+
+    enabled_doc =
+      base
+      |> Map.merge(%{
+        evidence_export_available?: true,
+        evidence_export_results: %{"hold-accepted" => {:ok, bundle}}
+      })
+      |> render_recordings_doc()
+
+    assert has_selector?(enabled_doc, "#export-timeline-hold-hold-accepted")
+    refute has_selector?(enabled_doc, "#export-timeline-hold-hold-released")
+    assert text_of(enabled_doc, "#timeline-hold-export-result-hold-accepted") =~ "hold-accepted_evidence_bundle.zip"
+    assert text_of(enabled_doc, "#timeline-hold-export-result-hold-accepted") =~ "1 block(s) lack facility attestations"
+
+    error_doc =
+      base
+      |> Map.merge(%{
+        evidence_export_available?: true,
+        evidence_export_results: %{"hold-accepted" => {:error, "Evidence export timed out"}}
+      })
+      |> render_recordings_doc()
+
+    assert text_of(error_doc, "#timeline-hold-export-error-hold-accepted") =~ "timed out"
+  end
+
   test "partial or unknown coverage never earns the full-coverage badge" do
     for {state, label} <- [
           checking: "Checking Integrity",

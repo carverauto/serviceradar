@@ -98,6 +98,19 @@ opens streams through the resolver. With it, every stream and profile reports
 `source_url_override`, `streams[].url`, `cameras[].channels`, alias metadata or
 raw controller response bodies.
 
+## Camera Snapshots
+
+For [camera snapshots](../../../../docs/docs/camera-recording.md#camera-snapshots),
+`run_check` handles the [agent snapshot request](../../../pkg/agent/camera_snapshot.go)
+without running inventory.
+
+The image is
+`GET /proxy/protect/integration/v1/cameras/{id}/snapshot?highQuality=false`. A
+controller without that API answers HTTP 404 and is asked for
+`/proxy/protect/api/cameras/{id}/snapshot` instead. Configure `api_key`: an
+assignment that signs in with a username and password answers `api_key_required`,
+because a sign-in for every still would reach the controller's login limit.
+
 ## Live Controller Smoke Test
 
 You can validate the plugin against a real Protect controller with the gated Go smoke test:

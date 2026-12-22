@@ -19,6 +19,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -269,5 +270,80 @@ func TestCameraRelayFeedsUnsplittableAccessUnitsAsGaps(t *testing.T) {
 		entry.GetRelaySessionId() != "relay-digest-2" || entry.GetCameraSourceId() != "camera-synthetic-2" ||
 		len(entry.GetDigest()) != 0 {
 		t.Fatalf("got %v, want a GAP of 1 for the relay's stream", entry)
+	}
+}
+
+func makeSyntheticAnnexBPayload(codec string, bodyBytes int) []byte {
+	var header []byte
+	if codec == mediaDigestCodecH265 {
+		// H.265 IDR_W_RADL (type 19): header = (19 << 1) = 0x26, temporal_id_plus1 = 0x01.
+		header = []byte{0x00, 0x00, 0x00, 0x01, 0x26, 0x01}
+	} else {
+		// H.264 IDR slice (type 5): header = 0x65.
+		header = []byte{0x00, 0x00, 0x00, 0x01, 0x65}
+	}
+	payload := make([]byte, len(header)+bodyBytes)
+	copy(payload, header)
+	for i := len(header); i < len(payload); i++ {
+		// Non-zero pattern avoids accidental Annex B start codes or trailing zero trimming.
+		payload[i] = byte((i % 251) + 1)
+	}
+	return payload
+}
+
+func makeSyntheticLengthPrefixedPayload(codec string, bodyBytes int) []byte {
+	annexB := makeSyntheticAnnexBPayload(codec, bodyBytes)
+	nal := annexB[4:]
+	payload := make([]byte, 4+len(nal))
+	binary.BigEndian.PutUint32(payload[:4], uint32(len(nal)))
+	copy(payload[4:], nal)
+	return payload
+}
+
+func BenchmarkMediaAccessUnitDigest(b *testing.B) {
+	cases := []struct {
+		name          string
+		codec         string
+		payloadFormat string
+		payload       []byte
+	}{
+		{"h264_annexb_4k", mediaDigestCodecH264, "annexb", makeSyntheticAnnexBPayload(mediaDigestCodecH264, 4*1024)},
+		{"h264_annexb_16k", mediaDigestCodecH264, "annexb", makeSyntheticAnnexBPayload(mediaDigestCodecH264, 16*1024)},
+		{"h264_annexb_64k", mediaDigestCodecH264, "annexb", makeSyntheticAnnexBPayload(mediaDigestCodecH264, 64*1024)},
+		{"h264_avcc_16k", mediaDigestCodecH264, "avcc", makeSyntheticLengthPrefixedPayload(mediaDigestCodecH264, 16*1024)},
+		{"h265_annexb_16k", mediaDigestCodecH265, "annexb", makeSyntheticAnnexBPayload(mediaDigestCodecH265, 16*1024)},
+		{"h265_hvcc_16k", mediaDigestCodecH265, "hvcc", makeSyntheticLengthPrefixedPayload(mediaDigestCodecH265, 16*1024)},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(tc.payload)))
+			for b.Loop() {
+				d, bd, ok, err := mediaAccessUnitDigest(tc.codec, tc.payloadFormat, tc.payload)
+				if err != nil || !ok || d == [32]byte{} || bd == [32]byte{} {
+					b.Fatalf("unexpected digest result: ok=%v err=%v", ok, err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkPublishAccessUnitDigest_Unsubscribed(b *testing.B) {
+	sink := &recordingDigestSink{subscribed: false}
+	manager := newCameraRelayManager(newFakeCameraRelayGateway(), createTestLogger())
+	manager.digests = sink
+	spec := cameraRelaySessionSpec{
+		RelaySessionID: "relay-bench-unsub", CameraSourceID: "camera-bench", StreamProfileID: "main",
+	}
+	chunk := buildMediaChunk(spec, &cameraRelayChunk{
+		Payload:       makeSyntheticAnnexBPayload(mediaDigestCodecH264, 16*1024),
+		PTS:           90_000,
+		Codec:         mediaDigestCodecH264,
+		PayloadFormat: "annexb",
+	})
+	b.ReportAllocs()
+	for b.Loop() {
+		manager.publishAccessUnitDigest(spec, chunk, 90_000)
 	}
 }

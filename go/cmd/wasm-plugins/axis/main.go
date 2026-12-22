@@ -151,7 +151,7 @@ func getEndpoint(ctx context.Context, client cameraHTTPGetter, path string) Endp
 //export run_check
 func run_check() {
 	raw, rawErr := loadRawConfigBytes()
-	if handleAxisSourceResolution(raw) {
+	if handleAxisSourceResolution(raw) || handleAxisSnapshot(raw) {
 		return
 	}
 
@@ -386,6 +386,14 @@ func (b axisFleetBudget) cameraWindow(parent context.Context, cfg Config, camera
 type axisDeadlineContext struct {
 	context.Context
 	deadline time.Time
+}
+
+func axisSnapshotContext(parent context.Context) context.Context {
+	deadline := time.Now().Add(cameraSnapshotTimeout)
+	if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
+		return parent
+	}
+	return axisDeadlineContext{Context: parent, deadline: deadline}
 }
 
 func (c axisDeadlineContext) Deadline() (time.Time, bool) {
