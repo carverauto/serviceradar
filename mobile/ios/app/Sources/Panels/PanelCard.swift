@@ -19,7 +19,7 @@ struct PanelCard: View {
             ForEach(view.notes, id: \.self) { note in
                 Text(note).font(TypeScale.caption).foregroundStyle(Palette.muted)
             }
-            if view.canRetry { Button("Try again") { retry() } }
+            if view.canRetry { Button("Try again") { retry() }.foregroundStyle(Palette.brand) }
         }
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -33,7 +33,7 @@ struct PanelCard: View {
         case .message(let text): Text(text).font(TypeScale.body).foregroundStyle(Palette.muted)
         case .unsupported(let text):
             Text(text).font(TypeScale.body).foregroundStyle(Palette.muted)
-            Button("Open in browser") { openInBrowser() }
+            Button("Open in browser") { openInBrowser() }.foregroundStyle(Palette.brand)
         case .figure(let figure): FigureView(figure: figure)
         case .chart(let chart): LineChartView(chart: chart)
         case .rows(let rows, let description): RowsView(rows: rows, description: description)

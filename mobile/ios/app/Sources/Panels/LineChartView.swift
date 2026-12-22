@@ -11,7 +11,8 @@ struct LineChartView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xsmall) {
-            if let unit = chart.unit { Text(unit) }
+            // Half of the first number of the axis is above the chart.
+            if let unit = chart.unit { Text(unit).padding(.bottom, Spacing.small) }
             ChartLines(chart: chart)
                 .chartYAxis {
                     AxisMarks(position: .leading, values: chart.ticks.map(\.y)) { value in

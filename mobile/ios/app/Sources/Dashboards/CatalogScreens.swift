@@ -39,7 +39,7 @@ struct FolderView: View {
 
     private func step(_ title: String, open: @escaping () -> Void) -> some View {
         HStack(spacing: Spacing.small) {
-            Button(title) { open() }
+            Button(title) { open() }.foregroundStyle(Palette.brand)
             Text("/").foregroundStyle(Palette.muted).accessibilityHidden(true)
         }
     }

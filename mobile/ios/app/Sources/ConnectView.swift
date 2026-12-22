@@ -51,6 +51,7 @@ struct ConnectView: View {
                             if isChecking { ProgressView() }
                         }
                     }
+                    .foregroundStyle(Palette.brand)
                     .disabled(isChecking || model.addressInput.isEmpty)
                     .listRowBackground(Palette.surface)
                 }

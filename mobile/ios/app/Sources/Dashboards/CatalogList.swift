@@ -59,7 +59,7 @@ struct CatalogList<Page: ResultPage, Header: View>: View {
     @ViewBuilder private func problem(_ text: String) -> some View {
         Text(text).font(TypeScale.body).foregroundStyle(Palette.muted)
         if view.canRetry {
-            Button("Try again") { Task { await list.retry() } }
+            Button("Try again") { Task { await list.retry() } }.foregroundStyle(Palette.brand)
         }
     }
 }
@@ -100,10 +100,14 @@ struct RowLabel: View {
     var detail: String?
     var note: String?
     var ending: String?
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         HStack(spacing: Spacing.medium) {
-            Image(systemName: symbol).foregroundStyle(Palette.brand).accessibilityHidden(true)
+            // The largest text needs the room.
+            if !textSize.isAccessibilitySize {
+                Image(systemName: symbol).foregroundStyle(Palette.brand).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: Spacing.xsmall) {
                 Text(title).font(TypeScale.body).foregroundStyle(Palette.ink)
                 if let detail { Text(detail).font(TypeScale.caption).foregroundStyle(Palette.muted) }
@@ -129,6 +133,7 @@ struct FavoriteButton: View {
         } label: {
             Image(systemName: isFavorite ? "star.fill" : "star")
         }
+        .foregroundStyle(Palette.brand)
         .accessibilityLabel(Text(verbatim: isFavorite ? "Remove favorite \(title)" : "Favorite \(title)"))
     }
 }

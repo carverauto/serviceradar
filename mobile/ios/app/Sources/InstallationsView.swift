@@ -20,6 +20,7 @@ struct InstallationsView: View {
                         model.addInstallation()
                         dismiss()
                     }
+                    .foregroundStyle(Palette.brand)
                     .listRowBackground(Palette.surface)
                 }
             }

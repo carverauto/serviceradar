@@ -32,7 +32,7 @@ struct DashboardView: View {
             MessageView(
                 symbol: "exclamationmark.triangle", title: screen.title, message: failure.message(for: name)
             ) {
-                Button("Try again") { screen.load() }
+                Button("Try again") { screen.load() }.foregroundStyle(Palette.brand)
             }
         } else {
             ProgressView()
