@@ -29,10 +29,9 @@
           "description": "Camera API mock: the synthetic camera estate and the viewer's live budget.",
           "additionalProperties": false,
           "properties": {
-            "cameras": {"type": "integer", "minimum": 0, "maximum": 1000, "description": "Size of the synthetic camera estate (default 60)."},
+            "cameras": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Size of the synthetic camera estate (default 60)."},
             "budget": {"type": ["integer", "null"], "minimum": 0, "description": "The viewer's live budget (default 16). null models a host without camera.budget()."},
-            "heldElsewhere": {"type": "integer", "minimum": 0, "description": "Live sessions the viewer holds in other tabs. Opens past budget - heldElsewhere are refused with live_budget_exhausted."},
-            "maxSessions": {"type": "integer", "minimum": 0, "description": "Per-renderer session cap (default: the budget, or nine without one)."}
+            "heldElsewhere": {"type": "integer", "minimum": 0, "description": "Live sessions the viewer holds in other tabs. Opens past budget - heldElsewhere are refused with live_budget_exhausted."}
           }
         }
       }

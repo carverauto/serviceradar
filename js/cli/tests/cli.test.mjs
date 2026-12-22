@@ -89,12 +89,31 @@ test("validate accepts the dev harness keys: fixtures, a fixtureResolver and cam
     renderer: {entry: "src/main.jsx"},
     fixtures: {steady: "fixtures/steady.json"},
     fixtureResolver: "fixtures/resolve.js",
-    harness: {camera: {cameras: 120, budget: 4, heldElsewhere: 2}},
+    harness: {camera: {cameras: 8000, budget: 4, heldElsewhere: 2}},
   }))
 
   const {stdout} = await execFileAsync(process.execPath, [cliPath.pathname, "validate"], {cwd: projectDir})
 
   assert.match(stdout, /Dashboard config validates\./)
+})
+
+test("validate rejects a camera mock session cap; the cap follows the budget", async () => {
+  const projectDir = await mkdtemp(join(tmpdir(), "sr-dashboard-validate-camera-cap-"))
+  await execFileAsync("mkdir", ["-p", join(projectDir, "src")])
+  await writeFile(join(projectDir, "src/main.jsx"), "export function mountDashboard() {}\n")
+  await writeFile(join(projectDir, "dashboard.config.json"), JSON.stringify({
+    manifest: {id: "com.example.dashboard", name: "Demo", version: "1.0.0"},
+    renderer: {entry: "src/main.jsx"},
+    harness: {camera: {budget: null, maxSessions: 20}},
+  }))
+
+  await assert.rejects(
+    () => execFileAsync(process.execPath, [cliPath.pathname, "validate"], {cwd: projectDir}),
+    (error) => {
+      assert.match(error.stderr, /unknown property "maxSessions"/)
+      return true
+    },
+  )
 })
 
 test("validate flags a missing manifest field", async () => {

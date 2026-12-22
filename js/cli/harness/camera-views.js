@@ -69,12 +69,14 @@ export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed
         },
         close() {
           if (closed) return
+          closed = true
           teardown.run()
           views.delete(view)
           onCall(`camera ${method} close ${id}`)
-          view.emit({state: "closed"})
-          closed = true
+          last = {state: "closed"}
+          const notify = [...listeners]
           listeners.clear()
+          for (const listener of notify) listener(last)
         },
       },
     }

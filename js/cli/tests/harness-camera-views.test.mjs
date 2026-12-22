@@ -101,3 +101,29 @@ test("an unknown wall fails and closeAll closes open views", async () => {
   assert.equal(wall.at(-1).state, "closed")
   assert.equal(camera.activeCount(), 0)
 })
+
+test("a listener that closes its view on the closed event hears it exactly once", async () => {
+  const camera = cameraApi()
+  const handles = [
+    camera.wall(fakeElement(), "all-cameras"),
+    camera.playback(fakeElement(), "harness-cam-001", range),
+    camera.snapshot(fakeElement(), "harness-cam-001"),
+  ]
+  await settle()
+
+  const closedEvents = handles.map((handle) => {
+    let count = 0
+    handle.onState((event) => {
+      if (event.state !== "closed") return
+      count += 1
+      handle.close()
+    })
+    return () => count
+  })
+
+  handles[0].close()
+  camera.closeAll()
+
+  assert.deepEqual(closedEvents.map((count) => count()), [1, 1, 1])
+  assert.equal(camera.activeCount(), 0)
+})

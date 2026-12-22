@@ -64,14 +64,19 @@ export function harnessCameraEstate(count = DEFAULT_HARNESS_CAMERA_COUNT, now = 
 }
 
 // The subset of `in:cameras` the harness evaluates: the entity prefix and
-// `group:<terminal>`. Other filters are not evaluated and match everything.
+// `group:<terminal>`. Any other filter is refused rather than ignored.
 function queryFilter(query) {
-  const tokens = String(query || "").trim().split(/\s+/)
-  if (tokens[0] !== "in:cameras") {
+  const [entity, ...filters] = String(query || "").trim().split(/\s+/)
+  if (entity !== "in:cameras") {
     throw cameraSetError("invalid_request", `camera sets resolve in:cameras queries, got "${query}"`)
   }
 
-  const groups = tokens.filter((token) => token.startsWith("group:")).map((token) => token.slice(6).toUpperCase())
+  const unsupported = filters.find((token) => !/^group:\S+$/.test(token))
+  if (unsupported) {
+    throw cameraSetError("invalid_request", `the harness camera mock supports only group:<terminal> filters, got "${unsupported}"`)
+  }
+
+  const groups = filters.map((token) => token.slice(6).toUpperCase())
   return (camera) => groups.every((group) => String(camera.group || "").toUpperCase() === group)
 }
 

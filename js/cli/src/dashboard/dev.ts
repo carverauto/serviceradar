@@ -170,8 +170,8 @@ async function devCommandHmr({projectDir, config, options}: DevContext): Promise
   if (options.open) await openBrowser(baseUrl)
 }
 
-function dashboardHarnessPlugin() {
-  const modules = new Set(["dev.js", "dev.css", "camera.js", "runtime.js"])
+export function dashboardHarnessPlugin() {
+  const modules = new Set(["dev.js", "dev.css", "runtime.js", "camera.js", "camera-draw.js", "camera-estate.js", "camera-views.js"])
   const harnessId = (id: string): string | null => {
     if (id.startsWith("/@harness/")) return id.slice("/@harness/".length)
     return null

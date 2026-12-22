@@ -129,8 +129,8 @@ Vite, so it can import project code.
 session and mocks the camera host API offline:
 
 - `resolveSet` pages a synthetic estate of airport cameras ("Terminal B Gate 12
-  Cam 3") by cursor. It evaluates `in:cameras` with an optional `group:A|B|C`,
-  and the walls `all-cameras` and `concourses` (panels `a`, `b`, `c`; a wall
+  Cam 3") by cursor. It evaluates `in:cameras` with an optional `group:A|B|C`
+  (any other filter fails with `invalid_request`), and the walls `all-cameras` and `concourses` (panels `a`, `b`, `c`; a wall
   without `panel_id` resolves its first panel). Every 11th camera is `missing`
   and every 17th retired: retired cameras are never listed, and opening one
   (for example `harness-cam-017`) fails with `camera_retired`.

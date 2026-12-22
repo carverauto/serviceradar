@@ -54,7 +54,7 @@ function nonNegativeInteger(value) {
 //                  `camera.budget()` (default 16)
 //   heldElsewhere  live sessions the viewer holds in other tabs; opens past
 //                  `budget - heldElsewhere` are refused with live_budget_exhausted
-//   maxSessions    per-renderer cap (default: the budget, or nine without one)
+// The per-renderer session cap is the live budget, or nine without one.
 export function createHarnessCameraApi({
   onCall = () => {},
   documentRef = globalThis.document,
@@ -62,12 +62,11 @@ export function createHarnessCameraApi({
   cameras = DEFAULT_HARNESS_CAMERA_COUNT,
   budget = DEFAULT_LIVE_BUDGET,
   heldElsewhere = 0,
-  maxSessions,
   now = () => new Date(),
 } = {}) {
   const liveBudget = budget === null ? null : nonNegativeInteger(budget) ?? DEFAULT_LIVE_BUDGET
   const held = nonNegativeInteger(heldElsewhere) ?? 0
-  const sessionCap = nonNegativeInteger(maxSessions) ?? liveBudget ?? DEFAULT_MAX_CAMERA_SESSIONS
+  const sessionCap = liveBudget ?? DEFAULT_MAX_CAMERA_SESSIONS
   const estate = harnessCameraEstate(nonNegativeInteger(cameras) ?? DEFAULT_HARNESS_CAMERA_COUNT, now())
   const byId = new Map(estate.map((camera) => [camera.camera_source_id, camera]))
   const handles = new Set()

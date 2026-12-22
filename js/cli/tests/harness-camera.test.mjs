@@ -81,31 +81,44 @@ test("opens past the budget left by other tabs are refused with live_budget_exha
   assert.equal(openAndWatch(camera, {...request, camera_source_id: "cam-3"}).handle.state, "playing")
 })
 
+// The synthetic estate (README): three cameras per gate across terminals A, B
+// and C, every 11th camera missing and every 17th retired. Of the default 60,
+// harness-cam-017, -034 and -051 are retired and never listed.
+const id = (n) => `harness-cam-${String(n).padStart(3, "0")}`
+const ids = (pages) => pages.flatMap((page) => page.cameras.map((entry) => entry.camera_source_id))
+
 test("camera sets page by cursor over every non-retired camera, missing ones flagged", async () => {
   const camera = createHarnessCameraApi({cameras: 60})
   const pages = await allPages(camera, {query: "in:cameras"}, 25)
-  const cameras = pages.flatMap((page) => page.cameras)
+  const listed = ids(pages)
+  const retired = [17, 34, 51].map(id)
+  const expected = Array.from({length: 60}, (_, index) => id(index + 1)).filter((entry) => !retired.includes(entry))
 
-  assert.ok(pages.length > 1)
-  assert.ok(pages.every((page) => page.cameras.length <= 25 && page.total_count === cameras.length))
-  assert.equal(new Set(cameras.map((entry) => entry.camera_source_id)).size, cameras.length)
-  assert.ok(cameras.length < 60, "retired cameras are never returned")
-  assert.ok(cameras.every((entry) => ["active", "missing"].includes(entry.lifecycle_state)))
-  assert.ok(cameras.some((entry) => entry.lifecycle_state === "missing" && entry.missing_since))
-  assert.ok(cameras.every((entry) => /^Terminal [ABC] Gate \d+ Cam [123]$/.test(entry.label)))
+  assert.equal(pages.length, 3)
+  assert.ok(pages.every((page) => page.cameras.length <= 25 && page.total_count === 57))
+  assert.deepEqual(listed, expected)
+  assert.deepEqual(
+    pages.flatMap((page) => page.cameras).filter((entry) => entry.lifecycle_state === "missing").map((entry) => entry.camera_source_id),
+    [11, 22, 33, 44, 55].map(id)
+  )
+  assert.ok(pages.flatMap((page) => page.cameras).every((entry) => entry.lifecycle_state !== "missing" || entry.missing_since))
 })
 
-test("camera sets resolve group queries and wall panels to the same cameras", async () => {
+test("camera sets resolve group queries and wall panels to that terminal's cameras", async () => {
   const camera = createHarnessCameraApi()
-  const ids = (pages) => pages.flatMap((page) => page.cameras.map((entry) => entry.camera_source_id))
-  const byQuery = await allPages(camera, {query: "in:cameras group:B"}, 9)
-  const byPanel = await allPages(camera, {wall_id: "concourses", panel_id: "b"}, 9)
+  const [firstB] = await allPages(camera, {query: "in:cameras group:B"}, 9)
+  const [panelB] = await allPages(camera, {wall_id: "concourses", panel_id: "b"}, 9)
+  const [firstPanel] = await allPages(camera, {wall_id: "concourses"}, 9)
 
-  assert.ok(byQuery.flatMap((page) => page.cameras).every((entry) => entry.label.startsWith("Terminal B ")))
-  assert.deepEqual(ids(byPanel), ids(byQuery))
+  const terminalB = [4, 5, 6, 13, 14, 15, 22, 23, 24].map(id)
+  assert.deepEqual(ids([firstB]), terminalB)
+  assert.deepEqual(ids([panelB]), terminalB)
+  assert.deepEqual(ids([firstPanel]), [1, 2, 3, 10, 11, 12, 19, 20, 21].map(id))
 
   for (const bad of [
     {query: "in:devices", page: {limit: 9, cursor: null}},
+    {query: "in:cameras lifecycle_state:missing", page: {limit: 9, cursor: null}},
+    {query: "in:cameras group:B label:Gate", page: {limit: 9, cursor: null}},
     {wall_id: "no-such-wall", page: {limit: 9, cursor: null}},
     {query: "in:cameras", wall_id: "concourses", page: {limit: 9, cursor: null}},
     {query: "in:cameras", page: {limit: 9, cursor: "not-a-cursor"}},
