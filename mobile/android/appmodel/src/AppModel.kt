@@ -32,18 +32,27 @@ import kotlinx.coroutines.launch
  *
  * All calls and [scope] use one thread. Only large answers are read on [decoding]. At most one
  * piece of [work] may change the screen, and the next one cancels it, so a late answer never
- * reaches the screen.
+ * reaches the screen. No piece starts and no request is sent while the app is locked: they wait, also
+ * with a browser answer.
  */
 class AppModel(
     transport: HttpTransport,
     private val storage: AppStorage,
     private val scope: CoroutineScope,
     private val deviceName: String,
+    val lock: AppLock,
     private val clock: Clock = Clock.systemUTC(),
     private val decoding: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val saved = SavedInstallations(storage.registry)
-    private val connections = Connections(transport, storage, scope, clock)
+
+    /** An answer that is on its way still arrives while the app is locked, because it may hold new tokens. */
+    private val lockedTransport =
+        HttpTransport { request ->
+            lock.awaitOpen()
+            transport.send(request)
+        }
+    private val connections = Connections(lockedTransport, storage, scope, clock)
     private val shown = MutableStateFlow<AppState>(AppState.Starting)
     private val beingRemoved = MutableStateFlow(emptySet<UUID>())
     private val stillSaved = MutableStateFlow<Installation?>(null)
@@ -238,6 +247,9 @@ class AppModel(
 
     fun browserMissing() = leaveBrowser(SignInNotice.NO_BROWSER)
 
+    /** The app is no longer on the screen, perhaps because the browser is. */
+    fun leftScreen() = lock.left(isSigningIn = isBrowserOpen)
+
     /** The browser opened the app with [callback], which may come from anywhere. */
     fun browserAnswered(callback: String) {
         if (isStarted) finishSignIn(callback) else earlyAnswer = callback
@@ -338,6 +350,7 @@ class AppModel(
         show(first)
         work = scope.launch {
             try {
+                lock.awaitOpen()
                 block()
             } catch (e: Exception) {
                 ensureActive()

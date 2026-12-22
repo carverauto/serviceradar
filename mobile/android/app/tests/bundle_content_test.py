@@ -1,4 +1,4 @@
-"""The app contains everything a map loads by name, and asks for what the map needs and nothing more."""
+"""The app contains everything a map loads by name, and asks for what it needs and nothing more."""
 
 import json
 import os
@@ -25,10 +25,10 @@ class BundleContentTest(unittest.TestCase):
         for engine in ("libmaplibre.so", "libmaplibre-opengl.so"):
             self.assertIn(f"base/lib/arm64-v8a/{engine}", self.sizes)
 
-    def test_the_app_asks_only_for_the_network(self):
+    def test_the_app_asks_only_for_the_network_and_the_app_lock(self):
         # Bazel leaves out what libraries ask for, and MapLibre crashes at the start without ACCESS_NETWORK_STATE.
         asked = set(re.findall(rb"uses-permission.*?android\.permission\.([A-Z_]+)", self.manifest, re.DOTALL))
-        self.assertEqual({b"INTERNET", b"ACCESS_NETWORK_STATE"}, asked)
+        self.assertEqual({b"INTERNET", b"ACCESS_NETWORK_STATE", b"USE_BIOMETRIC"}, asked)
 
 
 if __name__ == "__main__":

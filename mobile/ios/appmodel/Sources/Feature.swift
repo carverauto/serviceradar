@@ -11,7 +11,8 @@ public enum Feature: String, CaseIterable, Sendable {
     case dashboardPanels = "dashboards.panels"
     case dashboardVariables = "dashboards.variables"
     case packageDashboardLink = "dashboards.package_link"
+    case appLock = "app.lock"
 
     /// Unfinished features. A store build does not offer them.
-    public static let unreleased: Set<Feature> = []
+    public static let unreleased: Set<Feature> = [.appLock]
 }

@@ -12,33 +12,47 @@ import ServiceRadarDashboards
     let server = ScenarioServer()
     private let browser = ScenarioBrowser()
     private let storage = MemoryStorage()
+    private let user = PasscodeUser()
     private var app: AppModel
     private var folder: PagedList<FolderPage>?
     private var dashboard: OpenDashboard?
 
-    init() { app = Self.launch(storage, server, browser) }
+    init() {
+        app = Self.launch(storage, server, browser, user)
+        server.whileAnswering = { [unowned self] in user.leave(app, for: $0) }
+    }
 
     private static func launch(
-        _ storage: MemoryStorage, _ server: ScenarioServer, _ browser: ScenarioBrowser
+        _ storage: MemoryStorage, _ server: ScenarioServer, _ browser: ScenarioBrowser, _ user: PasscodeUser
     ) -> AppModel {
-        AppModel(
-            storage: storage, transport: server, browser: browser, digest: PlainDigest(), deviceName: "Test phone")
+        let app = AppModel(
+            storage: storage, transport: server, browser: browser, digest: PlainDigest(), deviceName: "Test phone",
+            lock: user.lock(storage))
+        app.lock.returned()
+        return app
     }
 
     func perform(_ action: String, _ parameters: [String: JSONValue]) async throws {
         switch action {
         case "start": app.start()
         case "restart":
-            app = Self.launch(storage, server, browser)
+            app = Self.launch(storage, server, browser, user)
             app.start()
         case "connect":
             app.addressInput = try text(parameters["address"])
             app.connect()
         case "sign_in":
             browser.answer = try text(parameters["browser"])
+            let away = try parameters["seconds"].map { try seconds($0) }
+            browser.whileOpen = { [user, app] in if let away { user.leave(app, for: away ?? 0) } }
             app.signIn()
         case "retry": app.retry()
         case "refresh": app.refresh()
+        case "lock_after":
+            let delay = try seconds(parameters["seconds"])
+            app.lock.change(to: try delay.map { try known(LockDelay(rawValue: $0)) })
+        case "leave": user.leave(app, for: try known(try seconds(parameters["seconds"])))
+        case "unlock": app.lock.unlock()
         case "open_folder":
             let (id, api) = (try text(parameters["folder"]), try dashboards())
             let list = PagedList<FolderPage>()
@@ -67,6 +81,7 @@ import ServiceRadarDashboards
         case "problem": problem.map(JSONValue.string) ?? .null
         case "notice": notice.map(JSONValue.string) ?? .null
         case "installations": .array(app.list.installations.map { .string($0.name) })
+        case "locked": .bool(app.lock.isLocked)
         case "signed_in": .bool(!storage.content.tokens.isEmpty)
         case "sent": .array(server.takeSent())
         case "pages":
@@ -76,6 +91,20 @@ import ServiceRadarDashboards
         case "panels": .object(try shown(dashboard).states.mapValues(describe))
         default: throw ScenarioError("unknown expectation \(key)")
         }
+    }
+
+    /// Nil for null.
+    private func seconds(_ value: JSONValue?) throws -> Int? {
+        switch value {
+        case .integer(let seconds): Int(seconds)
+        case .null: nil
+        default: throw ScenarioError("not a number of seconds: \(String(describing: value))")
+        }
+    }
+
+    private func known<Value>(_ value: Value?) throws -> Value {
+        guard let value else { throw ScenarioError("an unknown number of seconds") }
+        return value
     }
 
     private func shown<Model>(_ model: Model?) throws -> Model {
@@ -104,6 +133,8 @@ import ServiceRadarDashboards
     }
 
     private var isAtRest: Bool {
+        // The app waits for the user.
+        if app.lock.isLocked { return true }
         guard folder?.phase != .loadingFirst, folder?.phase != .loadingMore else { return false }
         guard dashboard?.states.values.contains(where: \.isLoading) != true else { return false }
         return switch app.state {

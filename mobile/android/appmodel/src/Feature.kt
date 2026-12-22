@@ -13,10 +13,11 @@ enum class Feature(val id: String) {
     DASHBOARD_PANELS("dashboards.panels"),
     DASHBOARD_VARIABLES("dashboards.variables"),
     PACKAGE_DASHBOARD_LINK("dashboards.package_link"),
+    APP_LOCK("app.lock"),
     ;
 
     companion object {
         /** Unfinished features. A store build does not offer them. */
-        val unreleased: Set<Feature> = emptySet()
+        val unreleased: Set<Feature> = setOf(APP_LOCK)
     }
 }

@@ -68,6 +68,7 @@ fun InstallationsScreen(registry: Registry, model: AppModel, onClose: () -> Unit
                     },
                 ) { Text(stringResource(R.string.add_installation)) }
             }
+            item { LockSetting(model.lock) }
         }
     }
 

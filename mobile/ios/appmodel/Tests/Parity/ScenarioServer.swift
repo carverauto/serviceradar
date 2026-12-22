@@ -6,6 +6,8 @@ import ServiceRadarCore
 @MainActor final class ScenarioServer: HTTPTransport {
     private var answers: [String: JSONValue] = [:]
     private var sent: [JSONValue] = []
+    /// The user leaves the app for so many seconds before an answer arrives.
+    var whileAnswering: @MainActor (Int) -> Void = { _ in }
     /// What the scenario did not foresee.
     private(set) var problems: [String] = []
 
@@ -23,6 +25,9 @@ import ServiceRadarCore
         guard let answer = answers[name] else {
             problems.append("no answer for \(name)")
             throw .failed
+        }
+        if case .object(let fields) = answer, case .integer(let seconds)? = fields["leave"] {
+            whileAnswering(Int(seconds))
         }
         let response: Result<HTTPResponse, TransportError>
         do { response = try Self.response(answer) } catch {
@@ -56,7 +61,7 @@ import ServiceRadarCore
         var status = 200
         if case .integer(let value) = fields["status"] { status = Int(value) }
         let body: Data
-        switch fields.keys.filter({ $0 != "status" }) {
+        switch fields.keys.filter({ $0 != "status" && $0 != "leave" }) {
         case ["failure"]:
             switch try text(fields["failure"]) {
             case "offline": return .failure(.offline)
@@ -92,12 +97,15 @@ import ServiceRadarCore
 @MainActor final class ScenarioBrowser: SignInBrowser {
     /// What the user does on the next page: `approve`, `refuse` or `close`.
     var answer = "close"
+    /// What happens before the user does it.
+    var whileOpen: @MainActor () -> Void = {}
     private var codes = 0
 
     func open(_ url: URL) async throws -> String? {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let state = items.first { $0.name == "state" }?.value ?? ""
         let callback = "com.serviceradar.mobile:/oauth/callback?state=\(state)"
+        whileOpen()
         switch answer {
         case "approve":
             codes += 1

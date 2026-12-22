@@ -33,6 +33,12 @@
     <string name="not_removed">The data of %1$s could not be deleted from this device. Try again.</string>
     <string name="ok">OK</string>
 
+    <string name="app_lock">App lock</string>
+    <string name="app_lock_hint">Asks for your face, fingerprint or device passcode when you come back. The app switcher does not show what is in the app.</string>
+    <string name="locked_title">ServiceRadar is locked</string>
+    <string name="locked_hint">Use your face, fingerprint or device passcode to go on.</string>
+    <string name="unlock">Unlock</string>
+
     <string name="account">Account</string>
     <string name="signed_in">Signed in</string>
     <string name="sign_out">Sign out</string>

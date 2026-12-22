@@ -23,6 +23,7 @@ struct InstallationsView: View {
                     .foregroundStyle(Palette.brand)
                     .listRowBackground(Palette.surface)
                 }
+                LockSetting(lock: model.lock)
             }
             .screenBackground()
             .navigationTitle("Installations")

@@ -3,7 +3,7 @@ import ServiceRadarAppModel
 import ServiceRadarCore
 import Synchronization
 
-final class MemoryStorage: InstallationStorage {
+final class MemoryStorage: InstallationStorage, LockStorage {
     struct Unavailable: Error {}
 
     /// What the device can refuse to read, write or delete.
@@ -14,6 +14,9 @@ final class MemoryStorage: InstallationStorage {
         var tokens: [UUID: TokenPair] = [:]
         var data: Set<UUID> = []
         var locked: Set<Part> = []
+        /// The setting of the app lock.
+        var lock: Data?
+        var isLockUnavailable = false
         /// The device can still delete them.
         var areTokensUnreadable = false
     }
@@ -29,6 +32,15 @@ final class MemoryStorage: InstallationStorage {
     func saveList(_ document: Data) throws { try use(.list) { $0.list = document } }
     func tokens(for id: UUID) -> any TokenStore { Tokens(storage: self, id: id) }
     func deleteData(for id: UUID) throws { try use(.data) { _ = $0.data.remove(id) } }
+
+    func loadLock() throws -> Data? {
+        if content.isLockUnavailable { throw Unavailable() }
+        return content.lock
+    }
+    func saveLock(_ document: Data?) throws {
+        if content.isLockUnavailable { throw Unavailable() }
+        change { $0.lock = document }
+    }
 
     func deleteAll() throws {
         try use(.tokens) { $0.tokens = [:] }
@@ -53,5 +65,32 @@ final class MemoryStorage: InstallationStorage {
         }
         func save(_ tokens: TokenPair) throws { try storage.use(.tokens) { $0.tokens[id] = tokens } }
         func clear() throws { try storage.use(.tokens) { $0.tokens[id] = nil } }
+    }
+}
+
+/// The device as its lock sees it: a clock, and a user who may know the passcode.
+@MainActor final class PasscodeUser: DeviceAuthentication {
+    var time = DeviceTime(boot: "boot-1", millis: 1_000_000)
+    var answer = AuthenticationAnswer.passed
+    /// What happens before the user answers.
+    var whileAsked: @MainActor () -> Void = {}
+    private(set) var questions: [LockQuestion] = []
+
+    func ask(_ question: LockQuestion) async -> AuthenticationAnswer {
+        questions.append(question)
+        whileAsked()
+        return answer
+    }
+
+    func lock(_ storage: MemoryStorage) -> AppLock {
+        AppLock(storage: storage, now: { self.time }, authentication: self)
+    }
+
+    /// The user does something else for some seconds.
+    func leave(_ app: AppModel, for seconds: Int) {
+        app.leftScreen()
+        time.millis += Int64(seconds) * 1_000
+        app.lock.returned()
+        app.refresh()
     }
 }

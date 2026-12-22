@@ -67,6 +67,23 @@
       }
     },
     {
+      "id": "app.lock",
+      "title": "Lock the app with the passcode of the device",
+      "requirement": "mobile-app: Credentials and cached data are protected",
+      "scenarios": [
+        "app_lock.json",
+        "app_lock_during_requests.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
       "id": "home.dashboard",
       "title": "See the home dashboard or the favourites",
       "requirement": "mobile-observability: The app browses the dashboard folder tree",

@@ -4,6 +4,8 @@ import ServiceRadarCore
 import ServiceRadarDashboards
 
 /// Decides what the app shows. Views read the properties and call the methods.
+///
+/// No work starts and no request is sent while the app is locked: they wait, also with an answer of the browser.
 @MainActor @Observable
 public final class AppModel {
     private struct Connection {
@@ -33,6 +35,7 @@ public final class AppModel {
     /// Why the entered text is not an address. Set when the user tries to connect.
     public private(set) var addressProblem: InstallationAddress.ParseError?
 
+    public let lock: AppLock
     @ObservationIgnored private let storage: any InstallationStorage
     @ObservationIgnored private let transport: any HTTPTransport
     @ObservationIgnored private let browser: any SignInBrowser
@@ -49,19 +52,26 @@ public final class AppModel {
 
     public init(
         storage: any InstallationStorage, transport: any HTTPTransport, browser: any SignInBrowser,
-        digest: any SHA256Digest, deviceName: String, now: @escaping @Sendable () -> Date = { Date() }
+        digest: any SHA256Digest, deviceName: String, lock: AppLock, now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.storage = storage
-        self.transport = transport
+        self.transport = LockedTransport(lock: lock, transport: transport)
         self.browser = browser
         self.digest = digest
         self.deviceName = deviceName
+        self.lock = lock
         self.now = now
     }
 
     /// Opens the installation used last. Only the first call after launch does something.
     public func start() {
-        if state == .starting { loadList() }
+        guard state == .starting else { return }
+        if lock.isOpen { return loadList() }
+        work?.cancel()
+        work = Task {
+            await lock.opened()
+            if !Task.isCancelled { loadList() }
+        }
     }
 
     public func retry() {
@@ -85,6 +95,12 @@ public final class AppModel {
             show(.failed(.storageUnavailable, during: .start))
         }
     }
+
+    /// The app is no longer on the screen.
+    public func leftScreen() { lock.left(isSigningIn: isBrowserOpen) }
+
+    /// The page of a sign-in is over the app.
+    @ObservationIgnored public private(set) var isBrowserOpen = false
 
     // MARK: Installations
 
@@ -181,6 +197,8 @@ public final class AppModel {
     private func run(_ next: AppState, _ steps: @escaping @MainActor () async -> AppState) {
         show(next)
         work = Task {
+            await lock.opened()
+            guard !Task.isCancelled else { return }
             let result = await steps()
             if !Task.isCancelled { state = result }
         }
@@ -282,9 +300,13 @@ public final class AppModel {
                 endpoints: connection.endpoints, installationID: installation.id, deviceName: deviceName,
                 digest: digest)
             let answer: String?
+            isBrowserOpen = true
             do { answer = try await browser.open(attempt.authorizationURL) } catch {
+                isBrowserOpen = false
                 return .signIn(installation, .noBrowser)
             }
+            isBrowserOpen = false
+            await lock.opened()
             guard let answer else { return .signIn(installation, nil) }
             let code = try attempt.authorizationCode(from: answer)
             guard !Task.isCancelled else { return state }

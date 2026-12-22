@@ -24,6 +24,9 @@ class ScenarioServer : HttpTransport {
     private val answers = mutableMapOf<String, JsonElement>()
     private val sent = mutableListOf<JsonElement>()
 
+    /** The user leaves the app for so many seconds before an answer arrives. */
+    var whileAnswering: (Int) -> Unit = {}
+
     /** What the scenario did not foresee. */
     val problems = mutableListOf<String>()
 
@@ -37,7 +40,9 @@ class ScenarioServer : HttpTransport {
         val name = "${request.method} ${url.path}"
         sent += describe(request, name, url.rawQuery)
         return try {
-            response(checkNotNull(answers[name]) { "no answer" }.jsonObject)
+            val answer = checkNotNull(answers[name]) { "no answer" }.jsonObject
+            answer["leave"]?.let { whileAnswering(it.jsonPrimitive.int) }
+            response(answer)
         } catch (e: RuntimeException) {
             problems += "$name: ${e.message}"
             throw IOException(e)
@@ -63,7 +68,7 @@ class ScenarioServer : HttpTransport {
 
     private fun response(answer: JsonObject): HttpResponse {
         val status = answer["status"]?.jsonPrimitive?.int ?: OK
-        val (kind, value) = (answer - "status").entries.single()
+        val (kind, value) = (answer - "status" - "leave").entries.single()
         val body =
             when (kind) {
                 "failure" -> throw failure(value.text)

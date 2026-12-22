@@ -15,6 +15,9 @@ class MemoryStorage : AppStorage {
     /** While this is set, the Keystore does not open the tokens. */
     var isLocked = false
 
+    /** While this is set, the setting of the app lock cannot be read. */
+    var isLockUnreadable = false
+
     private val documents = mutableMapOf<String, ByteArray>()
     val cached = mutableSetOf<UUID>()
 
@@ -24,6 +27,7 @@ class MemoryStorage : AppStorage {
 
     override val registry: Document = MemoryDocument("registry")
     override val pendingSignIn: Document = MemoryDocument("pending")
+    val lock: Document = MemoryDocument("lock")
 
     override fun tokens(id: UUID): Document = MemoryDocument("tokens/$id")
 
@@ -46,6 +50,7 @@ class MemoryStorage : AppStorage {
         override suspend fun read(): ByteArray? {
             delay(callMillis)
             if (isLocked && name.startsWith("tokens/")) throw IOException("locked")
+            if (isLockUnreadable && name == "lock") throw IOException("unreadable")
             return documents[name]
         }
 

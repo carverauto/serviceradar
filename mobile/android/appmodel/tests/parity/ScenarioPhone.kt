@@ -1,7 +1,9 @@
 package com.serviceradar.mobile.appmodel.parity
 
+import com.serviceradar.mobile.appmodel.AppLock
 import com.serviceradar.mobile.appmodel.AppState
 import com.serviceradar.mobile.appmodel.ConnectProblem
+import com.serviceradar.mobile.appmodel.LockDelay
 import com.serviceradar.mobile.appmodel.Phone
 import com.serviceradar.mobile.appmodel.displayName
 import com.serviceradar.mobile.core.SignInAttempt
@@ -20,6 +22,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /** The app on a phone, used and read in the words of the scenarios. */
 class ScenarioPhone(test: TestScope) {
@@ -29,6 +34,13 @@ class ScenarioPhone(test: TestScope) {
     private var codes = 0
     private var folder: PagedList<Int, FolderPage>? = null
     private var dashboard: OpenDashboard? = null
+
+    init {
+        server.whileAnswering = {
+            phone.app.leftScreen()
+            phone.comeBackAfter(it)
+        }
+    }
 
     suspend fun perform(action: String, parameters: JsonObject) {
         fun parameter(name: String) = parameters.getValue(name).text
@@ -42,11 +54,20 @@ class ScenarioPhone(test: TestScope) {
 
             "connect" -> phone.app.connect(parameter("address"))
 
-            "sign_in" -> signIn(parameter("browser"))
+            "sign_in" -> signIn(parameter("browser"), parameters["seconds"]?.jsonPrimitive?.int)
 
             "retry" -> phone.app.retry()
 
             "refresh" -> phone.app.refresh()
+
+            "lock_after" -> {
+                val seconds = parameters.getValue("seconds").jsonPrimitive.intOrNull
+                phone.app.lock.change(seconds?.let { LockDelay.entries.single { delay -> delay.seconds == it } })
+            }
+
+            "leave" -> phone.leaveFor(parameters.getValue("seconds").jsonPrimitive.int)
+
+            "unlock" -> phone.app.lock.unlock()
 
             "open_folder" -> {
                 val (id, api) = parameter("folder") to dashboards()
@@ -68,11 +89,15 @@ class ScenarioPhone(test: TestScope) {
         phone.settle()
     }
 
-    private fun signIn(answer: String) {
+    private fun signIn(answer: String, seconds: Int?) {
         phone.app.signIn()
         phone.settle()
         val state = phone.openBrowser().substringAfter("&state=").substringBefore("&")
         val callback = "${SignInAttempt.REDIRECT_URI}?state=$state"
+        if (seconds != null) {
+            check(answer == "approve") { "only an approved sign-in can take time" }
+            return phone.leaveFor(seconds, "$callback&code=code-${++codes}")
+        }
         when (answer) {
             "approve" -> phone.app.browserAnswered("$callback&code=code-${++codes}")
             "refuse" -> phone.app.browserAnswered("$callback&error=access_denied")
@@ -102,6 +127,8 @@ class ScenarioPhone(test: TestScope) {
         "notice" -> JsonPrimitive((phone.state as? AppState.SignIn)?.notice?.name?.lowercase())
 
         "installations" -> texts(phone.app.registry.value?.installations.orEmpty().map { it.displayName })
+
+        "locked" -> JsonPrimitive(phone.app.lock.state.value == AppLock.State.LOCKED)
 
         "signed_in" -> JsonPrimitive(phone.storage.texts.keys.any { it.startsWith("tokens/") })
 

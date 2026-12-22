@@ -30,8 +30,17 @@ class VirtualClock(private val scheduler: TestCoroutineScheduler) : Clock() {
 @OptIn(ExperimentalCoroutinesApi::class)
 class Phone(private val test: TestScope, private val internet: HttpTransport) {
     val storage = MemoryStorage()
+
+    /** What the clock says that the lock uses, and what the user does when the phone asks for the passcode. */
+    var time = DeviceTime("boot-1", 1_000_000)
+    var passcodeAnswer = DeviceAuthentication.Answer.PASSED
+    val passcodeQuestions = mutableListOf<LockQuestion>()
+
+    /** What happens before the user answers. */
+    var whileAsked: () -> Unit = {}
+
     private var process = newProcess()
-    var app = newApp()
+    var app = newApp().also { it.lock.returned() }
         private set
 
     val state: AppState
@@ -43,11 +52,32 @@ class Phone(private val test: TestScope, private val internet: HttpTransport) {
         return state
     }
 
-    /** Ends the app's process, with all it was doing, and starts a new one. */
-    suspend fun restart() {
+    /**
+     * Ends the app's process, with all it was doing, and starts a new one. The system can also do that
+     * before the user opens the app.
+     */
+    suspend fun restart(isOpened: Boolean = true) {
         process.coroutineContext.job.cancelAndJoin()
         process = newProcess()
         app = newApp()
+        if (isOpened) app.lock.returned()
+    }
+
+    /** The user does something else for some [seconds]. A browser gives its [answer] before the app is back. */
+    fun leaveFor(seconds: Int, answer: String? = null) {
+        app.leftScreen()
+        settle()
+        comeBackAfter(seconds, answer)
+        settle()
+    }
+
+    /** As [leaveFor], for an app that has just left the screen and is still busy. */
+    fun comeBackAfter(seconds: Int, answer: String? = null) {
+        time = time.copy(millis = time.millis + seconds * 1_000L)
+        answer?.let(app::browserAnswered)
+        app.lock.returned()
+        app.browserClosed()
+        app.refresh()
     }
 
     /** Takes the page the app wants to show, and opens the browser with it. */
@@ -70,6 +100,14 @@ class Phone(private val test: TestScope, private val internet: HttpTransport) {
     /** The context of the test reports a crash of the app, so that the test fails. */
     private fun newProcess() = CoroutineScope(test.coroutineContext + SupervisorJob())
 
-    private fun newApp() =
-        AppModel(internet, storage, process, "Phone", VirtualClock(test.testScheduler), Dispatchers.Unconfined)
+    private fun newApp(): AppModel {
+        val lock =
+            AppLock(storage.lock, process, { time }) {
+                passcodeQuestions += it
+                whileAsked()
+                passcodeAnswer
+            }
+        val clock = VirtualClock(test.testScheduler)
+        return AppModel(internet, storage, process, "Phone", lock, clock, Dispatchers.Unconfined)
+    }
 }

@@ -18,6 +18,8 @@ import Testing
     struct Missing: Error {}
 
     var answer = Answer.approve
+    /// What happens before the user does it.
+    var whileOpen: @MainActor () -> Void = {}
     private(set) var opened: [URL] = []
     private let network: FakeNetwork
 
@@ -25,6 +27,7 @@ import Testing
 
     func open(_ url: URL) async throws -> String? {
         opened.append(url)
+        whileOpen()
         let callback = "com.serviceradar.mobile:/oauth/callback"
         let state = parameter("state")
         switch answer {
@@ -60,22 +63,28 @@ import Testing
     let storage = MemoryStorage()
     let network = FakeNetwork()
     let browser: FakeBrowser
+    let user = PasscodeUser()
     private(set) var app: AppModel
 
     init() {
         browser = FakeBrowser(network: network)
-        app = Self.launch(clock, storage, network, browser)
+        app = Self.launch(clock, storage, network, browser, user)
+        app.lock.returned()
     }
 
-    /// Only for an app that has nothing under way.
-    func relaunch() { app = Self.launch(clock, storage, network, browser) }
+    /// Only for an app that has nothing under way. The system can also start it before the user opens it.
+    func relaunch(isOpened: Bool = true) {
+        app = Self.launch(clock, storage, network, browser, user)
+        if isOpened { app.lock.returned() }
+    }
 
     private static func launch(
-        _ clock: Clock, _ storage: MemoryStorage, _ network: FakeNetwork, _ browser: FakeBrowser
+        _ clock: Clock, _ storage: MemoryStorage, _ network: FakeNetwork, _ browser: FakeBrowser,
+        _ user: PasscodeUser
     ) -> AppModel {
         AppModel(
             storage: storage, transport: network, browser: browser, digest: PlainDigest(), deviceName: "Test phone",
-            now: { clock.now })
+            lock: user.lock(storage), now: { clock.now })
     }
 
     /// Adds an installation and signs in to it.
