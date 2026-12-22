@@ -37,14 +37,12 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   failure tile when none is left. `:on_tile` is called with `{slot, tile}` as
   each viewport opens, so a caller can show it before the rest are ready.
   Each open fails after `:open_timeout_ms` (30 s). Returns the tiles in slot order.
-
-  `:recording_access` is called once with the loaded candidates' camera ids,
-  alongside the opens, and returns the ids whose recordings the caller may view.
-  Every reported and returned tile then carries `:recordings_viewable?`.
+  `:on_candidates` is called once with the camera ids of every loaded
+  candidate, as the opens start.
   """
   def open_preview_tiles(scope, count, opts) when is_integer(count) and count > 0 and is_list(opts) do
     {on_tile, opts} = Keyword.pop(opts, :on_tile, fn _slot_tile -> :ok end)
-    {recording_access, opts} = Keyword.pop(opts, :recording_access)
+    {on_candidates, opts} = Keyword.pop(opts, :on_candidates, fn _ids -> :ok end)
     {timeout_ms, opts} = Keyword.pop(opts, :open_timeout_ms, @open_timeout_ms)
     quality = opts |> Keyword.get(:quality, "auto") |> normalize_quality()
     loader_opts = Keyword.merge(opts, quality: quality, layout_count: count)
@@ -54,8 +52,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     |> open_preview_candidates(count, %{
       scope: scope,
       on_tile: on_tile,
-      timeout_ms: timeout_ms,
-      recording_access: recording_access
+      on_candidates: on_candidates,
+      timeout_ms: timeout_ms
     })
   end
 
@@ -129,13 +127,12 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
       |> Enum.with_index()
       |> Map.new(fn {candidate, slot} -> start_open(candidate, slot, ctx) end)
 
-    ctx = Map.put(ctx, :recordings, start_recording_lookup(candidates, ctx))
-    {done, ctx} = collect_opens(running, rest, ctx, %{})
-    ctx = resolve_recordings(ctx)
+    ctx.on_candidates.(for %{camera_source_id: id} <- candidates, is_binary(id), do: id)
 
-    done
+    running
+    |> collect_opens(rest, ctx, %{})
     |> Enum.sort_by(fn {slot, _tile} -> slot end)
-    |> Enum.map(fn {_slot, tile} -> put_recording_access(tile, ctx) end)
+    |> Enum.map(fn {_slot, tile} -> tile end)
   end
 
   defp open_preview_candidates(_candidates, _count, _ctx), do: []
@@ -155,18 +152,18 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     kind, reason -> failed_tile(candidate, "#{kind}: #{inspect(reason)}")
   end
 
-  defp collect_opens(running, _rest, ctx, done) when map_size(running) == 0, do: {done, ctx}
+  defp collect_opens(running, _rest, _ctx, done) when map_size(running) == 0, do: done
 
   defp collect_opens(running, rest, ctx, done) do
     wait = running |> Map.values() |> Enum.map(& &1.deadline) |> Enum.min()
     wait = max(wait - System.monotonic_time(:millisecond), 0)
 
-    {running, rest, done, ctx} =
+    {running, rest, done} =
       receive do
         {ref, tile} when is_map_key(running, ref) ->
           Process.demonitor(ref, [:flush])
           {open, running} = Map.pop!(running, ref)
-          place(open.slot, tile, {running, rest, done, ctx})
+          place(open.slot, tile, {running, rest, done}, ctx)
       after
         wait -> expire_opens(running, rest, ctx, done)
       end
@@ -178,58 +175,32 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     now = System.monotonic_time(:millisecond)
     {expired, live} = Enum.split_with(running, fn {_ref, open} -> open.deadline <= now end)
 
-    Enum.reduce(expired, {Map.new(live), rest, done, ctx}, fn {_ref, open}, acc ->
+    Enum.reduce(expired, {Map.new(live), rest, done}, fn {_ref, open}, acc ->
       tile =
         case Task.shutdown(open.task, :brutal_kill) do
           {:ok, tile} -> tile
           _timed_out -> failed_tile(open.candidate, "Relay open timed out")
         end
 
-      place(open.slot, tile, acc)
+      place(open.slot, tile, acc, ctx)
     end)
   end
 
-  defp place(slot, tile, {running, rest, done, ctx}) do
+  defp place(slot, tile, {running, rest, done}, ctx) do
     cond do
       session_id(tile) ->
-        ctx = resolve_recordings(ctx)
-        tile = put_recording_access(tile, ctx)
         ctx.on_tile.({slot, tile})
-        {running, rest, Map.put(done, slot, tile), ctx}
+        {running, rest, Map.put(done, slot, tile)}
 
       rest == [] ->
-        {running, rest, Map.put(done, slot, tile), ctx}
+        {running, rest, Map.put(done, slot, tile)}
 
       true ->
         [next | rest] = rest
         {ref, open} = start_open(next, slot, ctx)
-        {Map.put(running, ref, open), rest, done, ctx}
+        {Map.put(running, ref, open), rest, done}
     end
   end
-
-  defp start_recording_lookup(_candidates, %{recording_access: nil}), do: nil
-
-  defp start_recording_lookup(candidates, %{recording_access: lookup}) do
-    ids = for %{camera_source_id: id} <- candidates, is_binary(id), do: id
-    Task.async(fn -> lookup.(ids) end)
-  end
-
-  defp resolve_recordings(%{recordings: %Task{} = task} = ctx) do
-    recordings =
-      case Task.yield(task, ctx.timeout_ms) || Task.shutdown(task, :brutal_kill) do
-        {:ok, %MapSet{} = ids} -> ids
-        _failed -> MapSet.new()
-      end
-
-    %{ctx | recordings: recordings}
-  end
-
-  defp resolve_recordings(ctx), do: ctx
-
-  defp put_recording_access(tile, %{recordings: %MapSet{} = ids}),
-    do: Map.put(tile, :recordings_viewable?, MapSet.member?(ids, Map.get(tile, :camera_source_id)))
-
-  defp put_recording_access(tile, _ctx), do: tile
 
   defp failed_tile(candidate, error), do: candidate |> Map.put(:session, nil) |> Map.put(:error, error)
 

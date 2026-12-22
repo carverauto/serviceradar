@@ -17,10 +17,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
 
   alias ServiceRadarWebNGWeb.CameraMultiview
 
-  @doc "A new request id and the callback that reports its viewports to `live_view`."
+  @doc """
+  A new request id, the callback that reports its viewports to `live_view`, and
+  the one that reports the camera ids it loaded.
+  """
   def start(live_view) do
     request = make_ref()
-    {request, fn {slot, tile} -> send(live_view, {:camera_layout_tile, request, slot, tile}) end}
+
+    {request, fn {slot, tile} -> send(live_view, {:camera_layout_tile, request, slot, tile}) end,
+     fn ids -> send(live_view, {:camera_layout_candidates, request, ids}) end}
   end
 
   @doc """

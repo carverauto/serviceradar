@@ -5,7 +5,6 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
   alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadarWebNGWeb.CameraLive.Index, as: CameraIndex
-  alias ServiceRadarWebNGWeb.CameraLive.LayoutOpening
   alias ServiceRadarWebNGWeb.CameraLive.Show, as: CameraShow
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.DashboardLive.Index, as: DashboardIndex
@@ -40,6 +39,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     end)
 
     relay_id = Ecto.UUID.generate()
+
     tile = %{
       camera_source_id: Ecto.UUID.generate(),
       label: "Camera",
@@ -117,28 +117,31 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     end
   end
 
-  test "a viewport shown before the layout finishes links by its own recording access",
+  test "a layout's recording lookup updates the links of its cameras only, and a superseded one is ignored",
        %{tile: tile, other: other} do
     request = make_ref()
+    kept_id = Ecto.UUID.generate()
 
     socket =
       socket(%{
-        camera_tiles: [LayoutOpening.opening_tile(0), LayoutOpening.opening_tile(1)],
-        camera_layout_request: request,
-        removed_camera_ids: MapSet.new(),
-        recording_camera_ids: MapSet.new([other.camera_source_id])
+        camera_tiles: [tile, other],
+        recording_access_request: request,
+        recording_camera_ids: MapSet.new([kept_id, other.camera_source_id])
       })
 
-    recorded = Map.put(tile, :recordings_viewable?, true)
+    ids = [tile.camera_source_id, other.camera_source_id]
+    allowed = MapSet.new([tile.camera_source_id])
 
-    assert {:noreply, socket} = CameraIndex.handle_info({:camera_layout_tile, request, 0, recorded}, socket)
-    assert [^recorded, %{session: nil}] = socket.assigns.camera_tiles
-    assert MapSet.member?(socket.assigns.recording_camera_ids, tile.camera_source_id)
+    assert {:noreply, updated} =
+             CameraIndex.handle_async(:camera_recording_access, {:ok, {request, ids, allowed}}, socket)
 
-    live_only = Map.put(other, :recordings_viewable?, false)
+    assert updated.assigns.recording_camera_ids == MapSet.new([kept_id, tile.camera_source_id])
 
-    assert {:noreply, socket} = CameraIndex.handle_info({:camera_layout_tile, request, 1, live_only}, socket)
-    assert socket.assigns.recording_camera_ids == MapSet.new([tile.camera_source_id])
+    assert {:noreply, ^socket} =
+             CameraIndex.handle_async(:camera_recording_access, {:ok, {make_ref(), ids, allowed}}, socket)
+
+    assert {:noreply, ^socket} =
+             CameraIndex.handle_async(:camera_recording_access, {:exit, :timeout}, socket)
   end
 
   test "dashboard previews refresh only the broadcasting tile when relay state changes",

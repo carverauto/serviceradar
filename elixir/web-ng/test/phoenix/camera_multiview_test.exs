@@ -269,7 +269,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert_received {:tile_opened, {0, %{camera_source_id: "slow-camera"}}}
     end
 
-    test "each viewport reports its recording access as it opens, from one lookup for the layout" do
+    test "reports the loaded camera ids once, before any viewport has to finish opening" do
       parent = self()
       put_candidates(["slow-camera", "offline-camera", "fast-camera", "spare-camera"])
 
@@ -292,34 +292,23 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
         end
       )
 
-      recording_access = fn ids ->
-        send(parent, {:recording_lookup, ids})
-        MapSet.new(["slow-camera", "spare-camera"])
-      end
-
       layout =
         Task.async(fn ->
           CameraMultiview.open_preview_tiles(nil, 3,
             on_tile: &send(parent, {:tile_opened, &1}),
-            recording_access: recording_access
+            on_candidates: &send(parent, {:candidates, &1})
           )
         end)
 
       assert_receive {:open_blocked, slow}
-      assert_receive {:tile_opened, {1, %{camera_source_id: "spare-camera", recordings_viewable?: true}}}
-      assert_receive {:tile_opened, {2, %{camera_source_id: "fast-camera", recordings_viewable?: false}}}
-      refute_received {:tile_opened, {0, _tile}}
+      assert_receive {:candidates, ["slow-camera", "offline-camera", "fast-camera", "spare-camera"]}
+      assert_receive {:tile_opened, {1, %{camera_source_id: "spare-camera"}}}
+      assert_receive {:tile_opened, {2, %{camera_source_id: "fast-camera"}}}
 
       send(slow, :go)
 
-      assert [
-               %{camera_source_id: "slow-camera", recordings_viewable?: true},
-               %{camera_source_id: "spare-camera", recordings_viewable?: true},
-               %{camera_source_id: "fast-camera", recordings_viewable?: false}
-             ] = Task.await(layout)
-
-      assert_received {:recording_lookup, ["slow-camera", "offline-camera", "fast-camera", "spare-camera"]}
-      refute_received {:recording_lookup, _ids}
+      assert ["slow-camera", "spare-camera", "fast-camera"] = layout |> Task.await() |> Enum.map(& &1.camera_source_id)
+      refute_received {:candidates, _ids}
     end
 
     test "a viewport whose camera fails is filled from the next unused camera, in its own slot" do
