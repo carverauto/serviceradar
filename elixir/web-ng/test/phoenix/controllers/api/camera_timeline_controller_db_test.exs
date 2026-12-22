@@ -539,7 +539,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineControllerDBTest do
     assert json_response(bad_id, 400) == %{"error" => "invalid_request"}
   end
 
-  test "a camera snapshot uses a fresh recording thumbnail only for a viewer who may view recordings",
+  test "a camera snapshot uses a recording thumbnail for a day, only for a viewer who may view recordings",
        %{live_only_conn: live_only_conn, actor: actor} do
     ctx = create_timeline_fixture(actor)
     jpeg = <<0xFF, 0xD8, 0xFF, 0xE0, "synthetic-block-thumbnail", 0xFF, 0xD9>>
@@ -574,8 +574,43 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineControllerDBTest do
     assert %{"error" => "snapshot_not_available"} =
              live_only_conn |> get_at.(soon) |> json_response(404)
 
+    # Nothing newer exists, so an hour later it is still the best image.
+    later = DateTime.shift(@base_dt, hour: 1)
+    response = get_at.(authed_conn(viewer), later)
+    assert response.status == 200
+    assert response.resp_body == jpeg
+
+    newer = <<0xFF, 0xD8, 0xFF, 0xE0, "synthetic-newer-still", 0xFF, 0xD9>>
+    store_snapshot!(ctx.source, newer, DateTime.shift(@base_dt, minute: 30), later, actor)
+    response = get_at.(authed_conn(viewer), later)
+    assert response.resp_body == newer
+    assert get_resp_header(response, "x-camera-image-source") == ["cache"]
+
     assert %{"error" => "snapshot_not_available"} =
-             viewer |> authed_conn() |> get_at.(DateTime.shift(@base_dt, hour: 1)) |> json_response(404)
+             viewer |> authed_conn() |> get_at.(DateTime.shift(@base_dt, day: 2)) |> json_response(404)
+  end
+
+  defp store_snapshot!(source, image, captured_at, now, actor) do
+    next = DateTime.shift(now, hour: 1)
+
+    ServiceRadar.Camera.Snapshot
+    |> Ash.Changeset.for_create(
+      :claim,
+      %{
+        camera_source_id: source.id,
+        request_id: Ecto.UUID.generate(),
+        requested_at: now,
+        next_request_at: next
+      },
+      actor: actor
+    )
+    |> Ash.create!()
+    |> Ash.Changeset.for_update(
+      :store,
+      %{image: image, captured_at: captured_at, next_request_at: next},
+      actor: actor
+    )
+    |> Ash.update!()
   end
 
   defp authed_conn(user), do: log_in_user(build_conn(), user)

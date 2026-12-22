@@ -753,11 +753,12 @@ max-age=300`. Playlist, init, and fragment endpoints forbid HTTP `Range` headers
 A client shows a camera that is not playing live with
 `GET /api/cameras/:camera_source_id/snapshot`, which needs only the live-video
 permission `devices.cameras.view`. A viewer who also holds
-`devices.cameras.recordings.view` gets the newest playable clip thumbnail when
-its block started within the last 5 minutes; otherwise the camera's cached still
-is served, up to 24 hours old. When neither is fresh, ServiceRadar asks the
-camera's agent for a new still and serves the older one meanwhile. A `200` is a JPEG with `Cache-Control: private,
-no-store`, `X-Camera-Captured-At` (when the image was taken) and
+`devices.cameras.recordings.view` gets the newer of the newest playable clip
+thumbnail and the camera's cached still; other viewers get the cached still.
+Neither is shown once it is 24 hours old. When the image is more than 5 minutes
+old, ServiceRadar asks the camera's agent for a new still and serves the older
+one meanwhile. A camera that is not recorded and cannot return a still has no
+image. A `200` is a JPEG with `Cache-Control: private, no-store`, `X-Camera-Captured-At` (when the image was taken) and
 `X-Camera-Image-Source` (`recording` or `cache`). A camera with no still answers
 `404 snapshot_not_available` with its availability status, a `reason` and
 `Retry-After`, and a removed camera answers `409 camera_retired`.

@@ -3,18 +3,19 @@ defmodule ServiceRadar.Camera.Poster do
   Picks the still image shown for a camera that is not playing live
   (OpenSpec `add-camera-walls-and-dashboard-catalog`, design D6).
 
-  Sources, in order:
+  The newer of two stills, each at most a day old:
 
-    1. the newest playable recording thumbnail whose block started inside the
-       freshness window, for a viewer who may view recordings;
-    2. the camera's cached edge snapshot, at most a day old.
+    * the newest playable recording thumbnail, for a viewer who may view
+      recordings;
+    * the camera's cached edge snapshot.
 
+  A thumbnail from the freshness window is served without reading the cache.
   When neither is fresh, a new still is requested from the edge
   (`ServiceRadar.Camera.EdgeSnapshot`). The caller does not wait for it: the
-  older cached still is served meanwhile, and the next request sees the new one.
+  older still is served meanwhile, and the next request sees the new one.
 
-  A relay session's latest keyframe is not a source: it is H.264, and nothing in
-  the deployment turns one into a JPEG on request.
+  A relay session's latest keyframe is not a source yet: it is H.264, and the
+  media worker that makes recording thumbnails takes only recorded blocks.
 
   The caller must already have authorized the viewer for `source`.
   """
@@ -36,7 +37,7 @@ defmodule ServiceRadar.Camera.Poster do
   @spec fresh_seconds() :: pos_integer()
   def fresh_seconds, do: @fresh_seconds
 
-  @doc "How old a cached still may be and still be shown, in seconds."
+  @doc "How old a still may be and still be shown, in seconds."
   @spec max_age_seconds() :: pos_integer()
   def max_age_seconds, do: @max_age_seconds
 
@@ -55,31 +56,44 @@ defmodule ServiceRadar.Camera.Poster do
   def fetch(%Source{} = source, opts) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
 
-    with :none <- recording_still(source, Keyword.get(opts, :recordings?, false), now) do
-      source |> cached_still(now) |> refresh(source, now, opts)
+    recording = recording_still(source, Keyword.get(opts, :recordings?, false), now)
+
+    if fresh?(recording, now) do
+      recording
+    else
+      recording |> newer(cached_still(source, now)) |> refresh(source, now, opts)
     end
+  end
+
+  defp newer({:error, _reason} = error, _still), do: error
+  defp newer(_still, {:error, _reason} = error), do: error
+  defp newer(still, :none), do: still
+  defp newer(:none, still), do: still
+
+  defp newer({:ok, a}, {:ok, b}) do
+    if DateTime.after?(a.captured_at, b.captured_at), do: {:ok, a}, else: {:ok, b}
   end
 
   defp refresh({:error, _reason} = error, _source, _now, _opts), do: error
 
-  defp refresh(cached, source, now, opts) do
-    if fresh?(cached, now) do
-      cached
+  defp refresh(still, source, now, opts) do
+    if fresh?(still, now) do
+      still
     else
       reason =
         EdgeSnapshot.request(source, opts |> Keyword.take([:dispatch]) |> Keyword.put(:now, now))
 
-      if cached == :none, do: {:none, reason}, else: cached
+      if still == :none, do: {:none, reason}, else: still
     end
   end
 
   defp fresh?({:ok, still}, now), do: DateTime.diff(now, still.captured_at) < @fresh_seconds
-  defp fresh?(:none, _now), do: false
+  defp fresh?(_none_or_error, _now), do: false
 
   defp recording_still(_source, false, _now), do: :none
 
   defp recording_still(source, true, now) do
-    case Thumbnail.latest_for_camera(source.id, DateTime.shift(now, second: -@fresh_seconds)) do
+    case Thumbnail.latest_for_camera(source.id, DateTime.shift(now, second: -@max_age_seconds)) do
       {:ok, still} -> {:ok, Map.put(still, :source, :recording)}
       {:error, :thumbnail_not_found} -> :none
       {:error, _reason} = error -> error
