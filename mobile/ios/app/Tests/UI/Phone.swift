@@ -9,7 +9,7 @@ import XCTest
     }
 
     let app = XCUIApplication()
-    private let look: Look
+    let look: Look
     /// The simulators of GitHub can be very slow.
     private static let patience: TimeInterval = 60
 

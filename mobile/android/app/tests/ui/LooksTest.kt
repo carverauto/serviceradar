@@ -46,6 +46,8 @@ class LooksTest {
         phone.see("Closet A")
         phone.screenshot("folder")
         phone.goBack()
+        phone.see("Favorites")
+        maps(phone)
 
         phone.tap("Search")
         phone.write("site")
@@ -64,6 +66,33 @@ class LooksTest {
         phone.openTab("Observe")
         phone.seePart("Flows need StarRocks")
         phone.screenshot("observe")
+    }
+
+    /** Starts and ends in the catalog. */
+    private fun maps(phone: Phone) {
+        phone.tapMiddle(phone.openMap("Site map", MapColor.CRITICAL))
+        phone.see("Open device in browser")
+        phone.screenshot("map-row")
+        phone.goBack()
+        phone.see("Open full dashboard")
+        phone.screenshot("map")
+        phone.scrollTo("Show as list")
+        phone.screenshot("map-below")
+        phone.tap("Show as list")
+        phone.see("Names (8)")
+        phone.screenshot("map-list")
+        phone.scrollTo("Status: up, Ap count: 360")
+        phone.screenshot("map-list-below")
+        phone.goBack()
+        phone.see("Show as list")
+        phone.enlargeMap(checkNotNull(phone.findMap()))
+        phone.screenshot("map-closer")
+        phone.goBack()
+
+        phone.openMap("Terminal map", MapColor.OK)
+        phone.screenshot("map-tiles")
+        phone.goBack()
+        phone.see("Favorites")
     }
 
     private companion object {

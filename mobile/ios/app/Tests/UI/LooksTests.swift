@@ -41,6 +41,7 @@ final class LooksTests: XCTestCase {
         phone.see(text: "Closet A")
         phone.screenshot("folder")
         phone.goBack()
+        maps(phone)
 
         phone.tap("Search")
         phone.write("site", in: phone.app.searchFields.firstMatch)
@@ -58,5 +59,30 @@ final class LooksTests: XCTestCase {
         phone.openTab("Observe")
         phone.see(textWith: "Flows need StarRocks")
         phone.screenshot("observe")
+    }
+
+    /// Starts and ends in the catalog.
+    @MainActor private func maps(_ phone: Phone) {
+        let map = phone.openMap("Site map", withPoint: .critical)
+        phone.screenshot("map")
+        map.tap()
+        phone.see(phone.app.buttons["Open device in browser"])
+        phone.screenshot("map-row")
+        phone.tap("OK")
+        phone.scroll(to: phone.app.buttons["Show as list"])
+        phone.screenshot("map-below")
+        phone.tap("Show as list")
+        phone.see(text: "Names (8)")
+        phone.screenshot("map-list")
+        phone.scroll(to: phone.labelled("SITE07, "))
+        phone.screenshot("map-list-below")
+        phone.tap("OK")
+        map.pinch(withScale: 6, velocity: 3)
+        phone.screenshot("map-closer")
+        phone.goBack()
+
+        _ = phone.openMap("Terminal map", withPoint: .ok)
+        phone.screenshot("map-tiles")
+        phone.goBack()
     }
 }

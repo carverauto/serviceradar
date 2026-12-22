@@ -52,6 +52,7 @@ class UiTests : Instrumentation() {
                 InstallationsTest::class.java,
                 CatalogTest::class.java,
                 DashboardTest::class.java,
+                MapTest::class.java,
             )
 
         private var chosen: String? = null
