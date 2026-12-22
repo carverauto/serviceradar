@@ -1,13 +1,10 @@
 import assert from "node:assert/strict"
-import {execFile} from "node:child_process"
 import {mkdir, mkdtemp, readFile, stat, writeFile} from "node:fs/promises"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
-import {promisify} from "node:util"
 import test from "node:test"
 
-const execFileAsync = promisify(execFile)
-const cliPath = new URL("../bin/serviceradar-cli.js", import.meta.url)
+import {cliPath, execFileAsync} from "./cli-exec.mjs"
 
 test("manifest command writes renderer digest from dashboard config", async () => {
   const projectDir = await mkdtemp(join(tmpdir(), "sr-dashboard-cli-"))

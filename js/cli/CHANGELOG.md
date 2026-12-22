@@ -1,5 +1,10 @@
 # `@carverauto/serviceradar-cli` Changelog
 
+## Unreleased
+
+- Preview camera sets, live budgets, walls, playback and snapshots offline
+  in `dashboard dev`. See the [camera mock guide](README.md#harness-camera-mock).
+
 ## 0.3.0
 
 - Solution Pack authoring and signing CLI: `serviceradar-cli pack <validate|build|keygen|sign|verify|index>`
