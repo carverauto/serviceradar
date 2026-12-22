@@ -148,28 +148,26 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidenceExport do
 
   defp parse_capabilities(_other), do: {:error, :invalid_capabilities_response}
 
-  defp validate_export_request(
-         %{
-           id: hold_id,
-           state: :accepted,
-           camera_source_id: camera_source_id,
-           start_us: start_us,
-           end_us: end_us
-         } = hold,
-         authorized_camera_source_ids,
-         actor_id
-       )
-       when is_binary(hold_id) and hold_id != "" and is_binary(camera_source_id) and
-              camera_source_id != "" and is_integer(start_us) and is_integer(end_us) and
-              end_us > start_us and is_list(authorized_camera_source_ids) and is_binary(actor_id) do
+  defp validate_export_request(%{state: :accepted} = hold, authorized_ids, actor_id)
+       when is_list(authorized_ids) and is_binary(actor_id) do
+    hold_id = Map.get(hold, :id)
+    camera_source_id = Map.get(hold, :camera_source_id)
+    start_us = Map.get(hold, :start_us)
+    end_us = Map.get(hold, :end_us)
     actor = String.trim(actor_id)
 
     authorized =
-      authorized_camera_source_ids
+      authorized_ids
       |> Enum.filter(&(is_binary(&1) and &1 != ""))
       |> Enum.uniq()
 
     cond do
+      not (is_binary(hold_id) and hold_id != "" and is_binary(camera_source_id) and camera_source_id != "") ->
+        {:error, :invalid_request}
+
+      not (is_integer(start_us) and is_integer(end_us) and end_us > start_us) ->
+        {:error, :invalid_request}
+
       actor == "" ->
         {:error, :invalid_actor}
 
