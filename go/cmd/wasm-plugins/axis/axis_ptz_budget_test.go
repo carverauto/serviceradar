@@ -16,14 +16,22 @@ import (
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
 )
 
+// axisHostDefaultWait is what the agent waits on a websocket call whose
+// timeout, in the whole milliseconds the host is given, is zero.
+const axisHostDefaultWait = 2 * time.Second
+
 // quietAxisEventWebSocket is a camera with nothing to say: every read waits out
-// its whole timeout.
+// its whole timeout, as the host counts it.
 type quietAxisEventWebSocket struct{}
 
 func (quietAxisEventWebSocket) Send([]byte, time.Duration) error { return nil }
 
 func (quietAxisEventWebSocket) Recv(_ []byte, timeout time.Duration) (int, error) {
-	time.Sleep(timeout)
+	wait := timeout.Truncate(time.Millisecond)
+	if wait <= 0 {
+		wait = axisHostDefaultWait
+	}
+	time.Sleep(wait)
 	return 0, errors.New("invented: read timed out")
 }
 

@@ -206,10 +206,15 @@ func (c *axisHTTPClient) BuildWebSocketAuthHeader(ctx context.Context, wsPath st
 	if header := c.cachedAuthHeader(http.MethodGet, wsURL); header != "" {
 		return header
 	}
+	timeout, ok := axisStepTimeout(ctx, c.Timeout())
+	if !ok {
+		return c.basicHeader
+	}
 	resp, err := c.base.DoContext(ctx, sdk.HTTPRequest{
 		Method:       http.MethodGet,
 		URL:          wsURL,
 		ResponseMode: sdk.ResponseModeEnvelope,
+		TimeoutMS:    int(timeout.Milliseconds()),
 	})
 	if err == nil && resp != nil {
 		if challenge, ok := parseDigestChallenge(resp.Header("WWW-Authenticate")); ok {

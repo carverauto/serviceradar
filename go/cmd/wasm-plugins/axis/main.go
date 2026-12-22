@@ -241,8 +241,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	switch eventMode {
 	case axisEventModePullWebSocket:
 		eventCtx := axisDeadlineContext{Context: ctx, deadline: eventCutoff.deadline}
-		eventTimeout, ok := eventCutoff.requestTimeout(client.Timeout(), 1)
-		if cfg.CollectEvents && ok && eventCtx.Err() == nil {
+		if cfg.CollectEvents && eventCtx.Err() == nil {
 			wsPath := axisEventsWSPath(cfg.EventSources)
 			authHeader := client.BuildWebSocketAuthHeader(eventCtx, wsPath)
 			events, eventRes :=
@@ -253,7 +252,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 					authHeader,
 					cfg.EventSources,
 					cfg.EventTopicFilters,
-					eventTimeout,
+					client.Timeout(),
 					cfg.InsecureSkipVerify,
 				)
 			details.Endpoints = append(details.Endpoints, eventRes)
@@ -426,6 +425,20 @@ func (b axisFleetBudget) cameraWindow(parent context.Context, cfg Config, camera
 	cfg.TimeoutMS = 0
 	cfg.Timeout = share.String()
 	return axisDeadlineContext{Context: parent, deadline: time.Now().Add(share)}, cfg, true
+}
+
+// axisStepTimeout is timeout cut to the whole milliseconds left before ctx's
+// deadline, since the host waits its own default for a zero timeout. ok is
+// false once no whole millisecond is left.
+func axisStepTimeout(ctx context.Context, timeout time.Duration) (time.Duration, bool) {
+	if ctx.Err() != nil {
+		return 0, false
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		return axisFleetBudget{deadline: deadline}.requestTimeout(timeout, 1)
+	}
+	timeout = timeout.Truncate(time.Millisecond)
+	return timeout, timeout > 0
 }
 
 // axisDeadlineContext reports its deadline through Err without the timer
@@ -707,7 +720,12 @@ func collectAxisEvents(
 	headers := axisEventHeaders(authHeader)
 
 	result := EndpointResult{Path: "/vapix/ws-data-stream"}
-	conn, err := axisEventWebSocketConnect(wsURL, headers, timeout, insecureSkipVerify)
+	connectTimeout, ok := axisStepTimeout(ctx, timeout)
+	if !ok {
+		result.Error = "websocket connect skipped: " + axisFleetBudgetExhausted
+		return nil, result
+	}
+	conn, err := axisEventWebSocketConnect(wsURL, headers, connectTimeout, insecureSkipVerify)
 	if err != nil {
 		result.Error = "websocket connect failed: " + err.Error()
 		return nil, result
@@ -725,19 +743,21 @@ func collectAxisEvents(
 	}
 
 	reqBytes, _ := json.Marshal(configReq)
-	if sendErr := conn.Send(reqBytes, timeout); sendErr != nil {
+	sendTimeout, ok := axisStepTimeout(ctx, timeout)
+	if !ok {
+		result.Error = "websocket configure skipped: " + axisFleetBudgetExhausted
+		return nil, result
+	}
+	if sendErr := conn.Send(reqBytes, sendTimeout); sendErr != nil {
 		result.Error = "websocket configure failed: " + sendErr.Error()
 		return nil, result
 	}
 
 	events := make([]sdk.OCSFEvent, 0, 4)
 	buf := make([]byte, 16384)
-	for i := 0; i < 8 && len(events) < 4 && ctx.Err() == nil; i++ {
-		read := 800 * time.Millisecond
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < read {
-			read = time.Until(deadline)
-		}
-		if read <= 0 {
+	for i := 0; i < 8 && len(events) < 4; i++ {
+		read, ok := axisStepTimeout(ctx, 800*time.Millisecond)
+		if !ok {
 			break
 		}
 		n, recvErr := conn.Recv(buf, read)
