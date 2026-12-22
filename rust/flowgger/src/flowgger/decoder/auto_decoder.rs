@@ -139,6 +139,26 @@ mod tests {
     }
 
     #[test]
+    fn clearpass_timestamps_follow_the_configured_zone_through_dst() {
+        let config =
+            Config::from_string("[input]\nrfc3164_timezone = \"America/New_York\"").unwrap();
+        let decoder = AutoDecoder::new(&config);
+
+        // Expected values are the UTC instants, so each case fixes the offset used.
+        for (local, unix) in [
+            ("2026-01-15 12:00:00,250", 1_768_496_400.25), // 17:00 UTC, standard time
+            ("2026-07-15 12:00:00,250", 1_784_131_200.25), // 16:00 UTC, daylight time
+            ("2026-11-01 01:30:00,250", 1_793_511_000.25), // repeated hour: first, 05:30 UTC
+        ] {
+            let line = format!("<135>{local} 192.0.2.34 CPPM_Alert 111 1 0 example");
+            let record = decoder.decode(&line).unwrap();
+
+            assert_eq!(record.hostname, "192.0.2.34", "{local}");
+            assert!((record.ts - unix).abs() < 1e-3, "{local}: {}", record.ts);
+        }
+    }
+
+    #[test]
     fn preserves_clearpass_alert_body() {
         let decoder = AutoDecoder::new(&config());
         let line = r#"<135>2020-01-01 00:00:01,000 192.0.2.34 CPPM_Alert 111 1 0 session_id=R00000002-00-000000a2,service_name=RADIUS,alert=EAP-TLS: fatal alert by server - unknown_ca\nTLS Handshake failed,timestamp=2026-07-15 14:23:41.27-05"#;
