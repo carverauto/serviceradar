@@ -49,6 +49,31 @@ defmodule ServiceRadarWebNGWeb.OAuthRememberedConsentRefusalDbTest do
     assert binding(grant).idp_refresh_token == "synthetic-remembered-b"
   end
 
+  test "a skipped consent page without an active grant is refused, and a click creates one", %{user: user} do
+    request = request(Pkce.challenge_s256(OAuth.random_token()))
+
+    {:ok, revoked, _url} =
+      Server.complete_authorization(
+        user,
+        request(Pkce.challenge_s256(OAuth.random_token())),
+        sso("sid-a", "synthetic-revoked-a")
+      )
+
+    assert :ok = Server.revoke_grant(revoked)
+    later_login = sso("sid-b", "synthetic-revoked-b")
+
+    assert Server.complete_authorization(user, request, later_login, consent: :remembered) ==
+             {:error, :consent_required}
+
+    assert {:ok, nil} = McpOAuthGrant.active_for(user.id, "serviceradar-mcp", actor: system_actor())
+    assert codes_for(user, request) == 0
+
+    assert {:ok, grant, _url} = Server.complete_authorization(user, request, later_login)
+    assert grant.id != revoked.id
+    assert binding(grant).idp_refresh_token == "synthetic-revoked-b"
+    assert codes_for(user, request) == 1
+  end
+
   defp exchange(code, verifier) do
     params = %{
       "grant_type" => "authorization_code",
