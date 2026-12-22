@@ -656,6 +656,7 @@ cameraRecordingEvents:
 nvr:
   enabled: true
   replicas: 2
+  maxSessions: 8
   maxSpoolBytes: 17179869184
   nodeSelector:
     kubernetes.io/arch: amd64

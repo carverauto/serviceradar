@@ -21,6 +21,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
   alias ServiceRadar.Camera.RelaySessionManager
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.StreamProfile
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Repo
@@ -326,11 +327,14 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
 
     Cache.put(
       hold_operator.id,
-      MapSet.new([
-        "devices.view",
-        "devices.cameras.recordings.view",
-        "devices.cameras.recordings.hold"
-      ])
+      %AuthorizationContext{
+        permissions:
+          MapSet.new([
+            "devices.view",
+            "devices.cameras.recordings.view",
+            "devices.cameras.recordings.hold"
+          ])
+      }
     )
 
     render_hook(op_lv, "place_timeline_hold", %{
@@ -1088,7 +1092,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
       |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: actor)
       |> Ash.update!()
 
-    Cache.put(user.id, MapSet.new(permissions))
+    Cache.put(user.id, %AuthorizationContext{permissions: MapSet.new(permissions)})
     on_exit(fn -> Cache.invalidate(user.id) end)
     {user, profile}
   end

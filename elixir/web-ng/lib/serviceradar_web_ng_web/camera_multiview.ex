@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadar.Camera.Source, as: CameraSource
+  alias ServiceRadarWebNGWeb.CameraLifecycleView
 
   @source_limit 96
   @quality_options ["auto", "low", "medium", "high"]
@@ -44,6 +45,10 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     profile_id = Keyword.get(opts, :stream_profile_id)
 
     case CameraSource.get_by_id(camera_source_id, load: [:stream_profiles], scope: scope) do
+      # A retired camera is never streamed; its page shows the removed state.
+      {:ok, %{retired_at: %DateTime{}} = source} ->
+        CameraLifecycleView.retired_tile(source)
+
       {:ok, source} ->
         source
         |> candidate_from_source(quality: quality, stream_profile_id: profile_id, layout_count: 1)
@@ -76,7 +81,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   defp load_relay_candidates_from_db(scope, limit, opts) do
     query =
       CameraSource
-      |> Ash.Query.for_read(:read)
+      |> Ash.Query.for_read(:viewable)
       |> Ash.Query.load(:stream_profiles)
       |> Ash.Query.sort(inserted_at: :asc)
       |> Ash.Query.limit(limit)
@@ -166,9 +171,12 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
   def format_error({:agent_offline, _agent_id}), do: "Assigned agent is offline"
   def format_error(:forbidden), do: "Not authorized for camera relay access"
+  def format_error(:camera_retired), do: CameraLifecycleView.relay_refused_message()
   def format_error(:invalid_uuid), do: "Invalid camera relay request"
   def format_error(reason) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason), do: inspect(reason)
+
+  defp open_tile(%{missing: %{}} = tile, _scope), do: tile
 
   defp open_tile(candidate, scope) do
     opts = maybe_put_insecure_skip_verify([scope: scope], candidate)
@@ -213,6 +221,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     profile = select_profile_for_quality(profiles, quality, layout_count, requested_profile_id)
 
     cond do
+      CameraLifecycleView.missing?(source) ->
+        CameraLifecycleView.missing_tile(source)
+
       is_nil(profile) ->
         nil
 

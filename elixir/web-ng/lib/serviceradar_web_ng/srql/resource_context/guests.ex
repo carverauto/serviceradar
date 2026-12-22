@@ -107,13 +107,24 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   end
 
   def context({:ok, p}, collected, checked, resolve) do
-    with %{"subject" => subject} = ctx <- resolve.(p.uid),
-         {:ok, oldest} <- oldest(p.observations, checked) do
-      subject = subject |> Map.put("kind", p.kind) |> runtime(p.guest)
-      observed = Enum.min_by([collected, ctx["identity_observed_at"], oldest], &parse/1, DateTime)
+    now = DateTime.utc_now()
 
-      Map.put(%{ctx | "subject" => subject, "basis" => p.basis, "identity_observed_at" => observed}, "resident_host", %{
-        "uid" => p.resident
+    with %{"subject" => subject, "identity_observed_at" => seen} = ctx <- resolve.(p.uid),
+         {:ok, host_at} <- oldest(p.hosts, checked, now),
+         {:ok, guest_at} <- oldest([p.guest], checked, now) do
+      observations = %{
+        "collection_target_last_seen_at" => collected,
+        "subject_last_seen_at" => seen,
+        "host_inventory_at" => host_at,
+        "guest_inventory_at" => guest_at
+      }
+
+      Map.merge(ctx, %{
+        "subject" => subject |> Map.put("kind", p.kind) |> runtime(p.guest, guest_at),
+        "basis" => p.basis,
+        "identity_observations" => observations,
+        "identity_observed_at" => Enum.min_by([collected, seen, guest_at, host_at], &parse/1, DateTime),
+        "resident_host" => %{"uid" => p.resident}
       })
     else
       %{} = gap -> gap
@@ -123,11 +134,11 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
 
   def context({status, reason}, _, _, _), do: %{"resolution" => Atom.to_string(status), "reason" => reason}
 
-  defp runtime(subject, %{"runtime_state" => state, "observed_at" => at}) when state in @runtimes do
-    Map.merge(subject, %{"runtime" => state, "runtime_observed_at" => SRQL.encode_result_value(parse(at))})
+  defp runtime(subject, %{"runtime_state" => state}, at) when state in @runtimes do
+    Map.merge(subject, %{"runtime" => state, "runtime_observed_at" => at})
   end
 
-  defp runtime(subject, _), do: subject
+  defp runtime(subject, _, _), do: subject
 
   defp read(_, _, [], _), do: {:ok, []}
 
@@ -256,7 +267,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
          kind: g["guest_type"],
          resident: resident["device_uid"],
          basis: if(resident["cluster_id"], do: "cluster_guest", else: "host_guest"),
-         observations: [g | group]
+         hosts: group
        }}
     end
   end
@@ -271,7 +282,7 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
   defp authoritative(row, checked) do
     with %{"identity_state" => "authoritative", "provider" => "proxmox"} <- row,
          true <- uuid?(row["id"]) and uuid?(row["integration_id"]) and uuid?(row["controller_id"]),
-         {:ok, _} <- oldest([row], checked) do
+         {:ok, _} <- oldest([row], checked, DateTime.utc_now()) do
       :ok
     else
       @stale -> @stale
@@ -279,9 +290,8 @@ defmodule ServiceRadarWebNG.SRQL.ResourceContext.Guests do
     end
   end
 
-  defp oldest(rows, checked) do
+  defp oldest(rows, checked, now) do
     times = Enum.map(rows, &parse(&1["observed_at"]))
-    now = DateTime.utc_now()
 
     if Enum.all?(times, &fresh?(&1, checked, now)) do
       {:ok, SRQL.encode_result_value(Enum.min(times, DateTime))}

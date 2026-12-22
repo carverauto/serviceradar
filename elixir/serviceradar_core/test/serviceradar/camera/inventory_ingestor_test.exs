@@ -190,7 +190,8 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
           "camera_host" => "10.0.0.50",
           "device_info" => %{
             "SerialNumber" => "axis-serial-1",
-            "ProductFullName" => "AXIS P1465-LE"
+            "ProdFullName" => "AXIS P1465-LE",
+            "root.Network.eth0.MACAddress" => "02:00:5E:10:00:50"
           },
           "streams" => [
             %{
@@ -215,6 +216,7 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     assert source_attrs.device_uid == "axis-serial-1"
     assert source_attrs.vendor == "axis"
     assert source_attrs.vendor_camera_id == "axis-serial-1"
+    assert source_attrs.display_name == "AXIS P1465-LE"
 
     assert_receive {:profile_upsert, profile_attrs}
     assert profile_attrs.profile_name == "main"
@@ -535,6 +537,53 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     assert profile_attrs.profile_name == "main"
   end
 
+  test "derives each camera's availability from its own descriptor status in a fleet result" do
+    parent = self()
+
+    source_upsert = fn attrs, _actor ->
+      send(parent, {:source_upsert, attrs})
+      {:ok, %{id: Ecto.UUID.generate()}}
+    end
+
+    descriptor = fn device_uid, camera_id, availability ->
+      %{
+        "device_uid" => device_uid,
+        "vendor" => "axis",
+        "camera_id" => camera_id,
+        "availability_status" => availability,
+        "stream_profiles" => [%{"profile_name" => "main", "codec_hint" => "h264"}]
+      }
+    end
+
+    payload = %{
+      "status" => "WARNING",
+      "summary" => "AXIS fleet: 1/2 cameras ok, 2 streams",
+      "camera_descriptors" => [
+        descriptor.("device-fleet-1", "cam-fleet-1", "available"),
+        descriptor.("device-fleet-2", "cam-fleet-2", "degraded")
+      ]
+    }
+
+    assert :ok =
+             InventoryIngestor.ingest(payload, %{gateway_id: "gateway-fleet-1"},
+               observed_at: ~U[2026-03-23 15:45:10Z],
+               source_upsert: source_upsert,
+               profile_upsert: fn attrs, _actor -> {:ok, attrs} end,
+               resolve_device_uid: &preserve_explicit_device_uid/3,
+               device_sync: fn _, _, _, _ -> :ok end
+             )
+
+    assert_receive {:source_upsert, first}
+    assert_receive {:source_upsert, second}
+
+    availability =
+      Map.new([first, second], fn attrs ->
+        {attrs.vendor_camera_id, attrs.availability_status}
+      end)
+
+    assert availability == %{"cam-fleet-1" => "available", "cam-fleet-2" => "degraded"}
+  end
+
   test "skips malformed camera descriptors without failing ingestion" do
     parent = self()
 
@@ -568,7 +617,9 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     refute_receive {:source_upsert, %{vendor_camera_id: nil}}
   end
 
-  test "failed identity lookup does not mint a device and fails ingestion" do
+  # A failing descriptor is reported by camera and does not stop the rest of the
+  # payload (add-camera-walls-and-dashboard-catalog, "One bad descriptor").
+  test "a failed identity lookup mints no device, names its camera and spares the others" do
     parent = self()
 
     source_upsert = fn attrs, _actor ->
@@ -576,13 +627,10 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
       {:ok, %{id: Ecto.UUID.generate()}}
     end
 
-    profile_upsert = fn attrs, _actor ->
-      send(parent, {:profile_upsert, attrs})
-      {:ok, attrs}
-    end
+    profile_upsert = fn attrs, _actor -> {:ok, attrs} end
 
     device_sync = fn descriptor, _status, _observed_at, _actor ->
-      send(parent, {:device_sync, descriptor})
+      send(parent, {:device_sync, descriptor["camera_id"]})
       :ok
     end
 
@@ -596,25 +644,93 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
             "mac" => "02:00:00:00:11:22",
             "ip" => "192.0.2.50"
           }
+        },
+        %{
+          "device_uid" => "device-healthy",
+          "vendor" => "synthetic-cam",
+          "camera_id" => "cam-healthy",
+          "name" => "cam02.example.com"
         }
       ]
     }
 
-    # Inject lookup error
-    failing_resolve = fn _descriptor, _status, _actor ->
-      {:error, {:identifier_lookup_failed, :db_timeout}}
+    resolve = fn
+      %{"camera_id" => "cam-lookup-fail"}, _status, _actor ->
+        {:error, {:identifier_lookup_failed, :db_timeout}}
+
+      _descriptor, _status, _actor ->
+        {:ok, nil}
     end
 
-    assert {:error, {:identifier_lookup_failed, :db_timeout}} =
+    assert {:error,
+            {:camera_inventory_sync_failed,
+             [
+               %{
+                 vendor: "synthetic-cam",
+                 vendor_camera_id: "cam-lookup-fail",
+                 reason: {:identifier_lookup_failed, :db_timeout}
+               }
+             ]}} =
              InventoryIngestor.ingest(payload, %{},
                source_upsert: source_upsert,
                profile_upsert: profile_upsert,
-               resolve_device_uid: failing_resolve,
+               resolve_device_uid: resolve,
                device_sync: device_sync
              )
 
-    refute_receive {:device_sync, _}
-    refute_receive {:source_upsert, _}
+    assert_receive {:device_sync, "cam-healthy"}
+    assert_receive {:source_upsert, %{vendor_camera_id: "cam-healthy"}}
+    refute_receive {:device_sync, "cam-lookup-fail"}
+    refute_receive {:source_upsert, %{vendor_camera_id: "cam-lookup-fail"}}
+  end
+
+  test "a refusal names every refused camera and the payload's other cameras still ingest" do
+    parent = self()
+
+    source_upsert = fn attrs, _actor ->
+      send(parent, {:source_upsert, attrs.vendor_camera_id})
+      {:ok, %{id: Ecto.UUID.generate()}}
+    end
+
+    device_sync = fn
+      %{"camera_id" => "cam-agent-" <> _}, _status, _observed_at, _actor ->
+        {:error, :agent_managed_source_device}
+
+      _descriptor, _status, _observed_at, _actor ->
+        :ok
+    end
+
+    payload = %{
+      "camera_descriptors" =>
+        for camera_id <- ["cam-agent-1", "cam-plain", "cam-agent-2"] do
+          %{
+            "device_uid" => "device-#{camera_id}",
+            "vendor" => "synthetic-cam",
+            "camera_id" => camera_id
+          }
+        end
+    }
+
+    assert {:refused, :agent_managed_source_device, %{refused_cameras: refused}} =
+             InventoryIngestor.ingest(payload, %{},
+               source_upsert: source_upsert,
+               profile_upsert: fn attrs, _actor -> {:ok, attrs} end,
+               resolve_device_uid: fn _descriptor, _status, _actor -> {:ok, nil} end,
+               device_sync: device_sync
+             )
+
+    assert refused ==
+             for(
+               camera_id <- ["cam-agent-1", "cam-agent-2"],
+               do: %{
+                 vendor: "synthetic-cam",
+                 vendor_camera_id: camera_id,
+                 reason: :agent_managed_source_device
+               }
+             )
+
+    assert_receive {:source_upsert, "cam-plain"}
+    refute_receive {:source_upsert, "cam-agent-" <> _}
   end
 
   test "profiles keep only an origin, and the discovering assignment comes from host provenance" do

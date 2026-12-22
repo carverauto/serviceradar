@@ -30,7 +30,7 @@ defmodule ServiceRadarWebNGWeb.SecurityDiagnosticsShowTest do
   test "event detail bounds direct event id lookup by time", %{conn: conn} do
     {:ok, _lv, _html} = live(conn, ~p"/events/falco-event-1")
 
-    assert_receive {:srql_query, ~s(in:events id:"falco-event-1" time:last_7d limit:1)}
+    assert_receive {:srql_query, ~s(in:events id:"falco-event-1" time:last_7d limit:1 context:resource)}
   end
 
   test "event detail renders Falco runtime diagnostics with partial attribution", %{conn: conn} do

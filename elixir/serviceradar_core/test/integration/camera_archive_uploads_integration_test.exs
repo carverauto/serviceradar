@@ -1693,11 +1693,7 @@ defmodule ServiceRadar.Camera.ArchiveUploadsIntegrationTest do
 
   test "authority expiry while waiting on the frozen block rolls back the first marker", ctx do
     bind(ctx)
-
-    {principal, context} =
-      install_init(ctx, "1", fn desired ->
-        put_in(desired, ["qualification_report", "expires_at_ms"], database_ms() + 2_000)
-      end)
+    {principal, context} = install_init(ctx)
 
     assert {:ok, dispatch} =
              ArchiveUploads.prepare_dispatch(ctx.lease, :init, :put_object, 30_000, ctx.opts)
@@ -1706,6 +1702,10 @@ defmodule ServiceRadar.Camera.ArchiveUploadsIntegrationTest do
     assert_receive {:block_holder, holder_pid}, 5_000
     assert_receive :block_locked, 5_000
 
+    # The authority's two-second lifetime starts once the setup above is done,
+    # so only the admission's own reads come before it is judged live.
+    expires_ms = expire_applied_authority_in(ctx.binding.id, 2_000)
+
     admission =
       database_client(:expiring_grant, fn ->
         ArchiveUploads.authorize(:init, ctx.lease, dispatch.id, principal, context, ctx.opts)
@@ -1713,7 +1713,7 @@ defmodule ServiceRadar.Camera.ArchiveUploadsIntegrationTest do
 
     assert_receive {:expiring_grant, admission_pid}, 5_000
     assert blocked_by?(admission_pid, holder_pid)
-    Process.sleep(2_100)
+    assert database_clock_reaches?(expires_ms)
     send(holder.pid, :release_block)
     assert {:ok, :released} = Task.await(holder, 5_000)
     assert {:error, :upload_dispatch_expired} = Task.await(admission, 5_000)
@@ -2864,6 +2864,38 @@ defmodule ServiceRadar.Camera.ArchiveUploadsIntegrationTest do
         "WHERE archive_binding_id = $1 AND state = 'pending'",
       [Ecto.UUID.dump!(id)]
     )
+  end
+
+  # Sets the applied authority to expire `lead_ms` after the database clock and
+  # returns that expiry in database milliseconds.
+  defp expire_applied_authority_in(id, lead_ms) do
+    %{rows: [[expires_ms]]} =
+      Repo.query!(
+        "UPDATE platform.camera_archive_init_authorities " <>
+          "SET expires_at = clock_timestamp() + ($2 * interval '1 millisecond') " <>
+          "WHERE archive_binding_id = $1 AND state = 'applied' " <>
+          "RETURNING ceil(extract(epoch FROM expires_at) * 1000)::bigint",
+        [Ecto.UUID.dump!(id), lead_ms]
+      )
+
+    expires_ms
+  end
+
+  # Polls the database clock until it is past `target_ms`, for at most a minute.
+  defp database_clock_reaches?(target_ms, attempts \\ 600) do
+    remaining = target_ms - database_ms()
+
+    cond do
+      remaining < 0 ->
+        true
+
+      attempts == 0 ->
+        false
+
+      true ->
+        Process.sleep(min(remaining + 1, 100))
+        database_clock_reaches?(target_ms, attempts - 1)
+    end
   end
 
   defp database_ms do

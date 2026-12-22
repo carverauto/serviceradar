@@ -426,6 +426,41 @@ all be on, matching templates/nats.yaml.
 {{- end -}}
 
 {{/*
+"true" when the chart NATS broker and its native MQTT 3.1.1 listener are both
+enabled. Opt-in (default false) so existing clusters and JetStream budgets are
+unaffected until explicitly enabled. MQTT clients authenticate through the
+NATS authorization callout, so nats.certificateAuthorization.enabled must be on.
+*/}}
+{{- define "serviceradar.natsMqttEnabled" -}}
+{{- $nats := default dict .Values.nats -}}
+{{- $natsEnabled := or (not (hasKey $nats "enabled")) $nats.enabled -}}
+{{- $mqtt := default dict (get $nats "mqtt") -}}
+{{- $mqttEnabled := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.enabled" "value" (get $mqtt "enabled") "default" false)) "true" -}}
+{{- $enabled := and $natsEnabled $mqttEnabled -}}
+{{- if and $enabled (ne (include "serviceradar.natsCertificateAuthorizationEnabled" .) "true") -}}
+{{- fail "nats.mqtt.enabled=true requires nats.certificateAuthorization.enabled=true: MQTT clients authenticate through the NATS authorization callout" -}}
+{{- end -}}
+{{- ternary "true" "false" $enabled -}}
+{{- end -}}
+
+{{/*
+Validated per-client MQTT max_payload ceiling in bytes (default 65536).
+*/}}
+{{- define "serviceradar.natsMqttMaxPayload" -}}
+{{- $mqtt := default dict (get (default dict .Values.nats) "mqtt") -}}
+{{- $raw := get $mqtt "maxPayload" -}}
+{{- if or (kindIs "invalid" $raw) (eq (toString $raw) "") -}}
+65536
+{{- else -}}
+{{- $bytes := int64 (include "serviceradar.natsSizeBytes" (dict "value" $raw "what" "nats.mqtt.maxPayload")) -}}
+{{- if le $bytes 0 -}}
+{{- fail "nats.mqtt.maxPayload must be a positive byte size" -}}
+{{- end -}}
+{{- printf "%d" $bytes -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Settings telling core what the chart rendered for the NATS hub so it can report
 hub readiness without inspecting the broker configuration.
 */}}
@@ -1810,6 +1845,26 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 ) -}}
 {{- end -}}
 
+{{- /* Native NATS MQTT ingress (opt-in): reserve MQTT_EVENTS when enabled, and
+     also reserve JetStream storage for NATS's internal $MQTT_* QoS 1 state
+     streams when qos1.enabled is true. Counted only when nats.mqtt.enabled=true
+     so profiles with tight headroom (medium, tenant-2g) stay unaffected when
+     MQTT is disabled. */ -}}
+{{- if eq (include "serviceradar.natsMqttEnabled" .) "true" -}}
+{{- $mqtt := default (dict) $nats.mqtt -}}
+{{- $mqttStream := default (dict) $mqtt.stream -}}
+{{- $mqttStreamMaxBytes := default "256Mi" $mqttStream.maxBytes -}}
+{{- $mqttStreamReplicas := default 1 $mqttStream.replicas -}}
+{{- $entries = append $entries (dict "id" "mqttEvents" "stream" "MQTT_EVENTS" "source" "nats.mqtt.stream.maxBytes" "value" $mqttStreamMaxBytes "replicaSource" "nats.mqtt.stream.replicas" "replicaValue" $mqttStreamReplicas "counted" true) -}}
+{{- $mqttQos1 := default (dict) $mqtt.qos1 -}}
+{{- $mqttQos1Enabled := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.qos1.enabled" "value" $mqttQos1.enabled "default" false)) "true" -}}
+{{- if $mqttQos1Enabled -}}
+{{- $mqttQos1MaxBytes := default "256Mi" $mqttQos1.maxBytes -}}
+{{- $mqttQos1Replicas := default 3 $mqttQos1.replicas -}}
+{{- $entries = append $entries (dict "id" "mqttQos1" "stream" "$MQTT_*" "source" "nats.mqtt.qos1.maxBytes" "value" $mqttQos1MaxBytes "replicaSource" "nats.mqtt.qos1.replicas" "replicaValue" $mqttQos1Replicas "counted" true) -}}
+{{- end -}}
+{{- end -}}
+
 {{- $events := .Values.cameraRecordingEvents -}}
 {{- $capture := eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
 {{- $removed := eq (include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.decommissioned" "value" $events.decommissioned "default" false)) "true" -}}
@@ -2152,9 +2207,12 @@ the leafnode listener by its public name. Renders a leading-comma list
 {{- $endpoints := default (dict) $hosted.publicEndpoints -}}
 {{- $leafnodes := default (dict) (default (dict) .Values.nats).leafnodes -}}
 {{- $leafTls := default (dict) $leafnodes.tls -}}
+{{- $mqtt := default (dict) (default (dict) .Values.nats).mqtt -}}
+{{- $mqttTls := default (dict) $mqtt.tls -}}
 {{- $names := list -}}
 {{- with $endpoints.natsLeafHost }}{{ $names = append $names . }}{{ end -}}
 {{- range (default (list) $leafTls.extraDnsNames) }}{{ $names = append $names . }}{{ end -}}
+{{- range (default (list) $mqttTls.extraDnsNames) }}{{ $names = append $names . }}{{ end -}}
 {{- range (uniq $names) }},DNS:{{ . }}{{ end -}}
 {{- end -}}
 

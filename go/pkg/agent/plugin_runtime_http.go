@@ -285,14 +285,81 @@ func (e *pluginExecution) hostHTTPRequest(ctx context.Context, mod api.Module, r
 		return pluginErrDenied
 	}
 
-	payload, reqURL, method, errCode := decodePluginHTTPRequest(mod, reqPtr, reqLen)
+	payload, errCode := decodePluginHTTPRequestPayload(mod, reqPtr, reqLen)
 	if errCode != 0 {
 		return errCode
 	}
 
+	responsePayload, rawBody, execErr := e.executePluginHTTPRequest(ctx, payload)
+	if execErr != 0 {
+		return execErr
+	}
+	defer clear(rawBody)
+
+	var responseBytes []byte
+	if strings.EqualFold(strings.TrimSpace(payload.ResponseMode), "status_body") {
+		responseBytes = []byte(strconv.Itoa(responsePayload.Status) + "\n")
+		responseBytes = append(responseBytes, rawBody...)
+	} else {
+		var err error
+		responseBytes, err = json.Marshal(responsePayload)
+		if err != nil {
+			return pluginErrInternal
+		}
+	}
+	if len(responseBytes) > int(respLen) {
+		return pluginErrTooLarge
+	}
+	if !writeMemory(mod, respPtr, responseBytes) {
+		return pluginErrInvalid
+	}
+
+	return int32(len(responseBytes))
+}
+
+func decodePluginHTTPRequestPayload(mod api.Module, reqPtr, reqLen uint32) (httpRequestPayload, int32) {
+	reqBytes, ok := readMemory(mod, reqPtr, reqLen)
+	if !ok {
+		return httpRequestPayload{}, pluginErrInvalid
+	}
+	if len(reqBytes) > pluginMaxPayloadBytes {
+		return httpRequestPayload{}, pluginErrTooLarge
+	}
+
+	var payload httpRequestPayload
+	if err := json.Unmarshal(reqBytes, &payload); err != nil {
+		return httpRequestPayload{}, pluginErrInvalid
+	}
+
+	return payload, 0
+}
+
+func validatePluginHTTPRequestPayload(payload httpRequestPayload) (*url.URL, string, int32) {
+	reqURL, err := url.Parse(strings.TrimSpace(payload.URL))
+	if err != nil || reqURL.Host == "" {
+		return nil, "", pluginErrInvalid
+	}
+
+	method := strings.ToUpper(strings.TrimSpace(payload.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+
+	return reqURL, method, 0
+}
+
+func (e *pluginExecution) executePluginHTTPRequest(
+	ctx context.Context,
+	payload httpRequestPayload,
+) (httpResponsePayload, []byte, int32) {
+	reqURL, method, errCode := validatePluginHTTPRequestPayload(payload)
+	if errCode != 0 {
+		return httpResponsePayload{}, nil, errCode
+	}
+
 	pluginBody, err := decodeBody(payload)
 	if err != nil {
-		return pluginErrInvalid
+		return httpResponsePayload{}, nil, pluginErrInvalid
 	}
 	defer clear(pluginBody)
 
@@ -304,7 +371,7 @@ func (e *pluginExecution) hostHTTPRequest(ctx context.Context, mod api.Module, r
 	)
 	if err != nil {
 		e.logPluginHostHTTPDenied(err, reqURL, method, pluginHTTPDeniedReasonCredentialPolicy)
-		return pluginErrDenied
+		return httpResponsePayload{}, nil, pluginErrDenied
 	}
 	if !pluginHTTPRequestDestinationAllowed(&e.assignment.Permissions, reqURL) &&
 		!pluginHostAuthorityDestinationAllowed(&e.assignment.Permissions, reqURL, proxmoxBinding) {
@@ -314,19 +381,19 @@ func (e *pluginExecution) hostHTTPRequest(ctx context.Context, mod api.Module, r
 			method,
 			pluginHTTPEgressDeniedReason(&e.assignment.Permissions, reqURL),
 		)
-		return pluginErrDenied
+		return httpResponsePayload{}, nil, pluginErrDenied
 	}
 
 	grant, err := e.credentialBrokerGrantForHTTP(method, reqURL, payload.CredentialInjection)
 	if err != nil {
 		e.logPluginHostHTTPDenied(err, reqURL, method, pluginHTTPDeniedReasonCredentialPolicy)
-		return pluginErrDenied
+		return httpResponsePayload{}, nil, pluginErrDenied
 	}
 
 	rewrittenBody, err := e.rewriteAWXCallbackCredentialBody(method, reqURL, pluginBody)
 	if err != nil {
 		e.logPluginHostHTTPDenied(err, reqURL, method, pluginHTTPDeniedReasonCredentialPolicy)
-		return pluginErrDenied
+		return httpResponsePayload{}, nil, pluginErrDenied
 	}
 	defer clear(rewrittenBody)
 	authorizedBody, authorizedContentType, err := e.authorizeCredentialBrokerHTTPRequestBody(
@@ -337,12 +404,12 @@ func (e *pluginExecution) hostHTTPRequest(ctx context.Context, mod api.Module, r
 	)
 	if err != nil {
 		e.logPluginHostHTTPDenied(err, reqURL, method, pluginHTTPDeniedReasonCredentialPolicy)
-		return pluginErrDenied
+		return httpResponsePayload{}, nil, pluginErrDenied
 	}
 	defer clear(authorizedBody)
 	if err := e.reserveCredentialBrokerMutation(grant, method); err != nil {
 		e.logPluginHostHTTPDenied(err, reqURL, method, pluginHTTPDeniedReasonCredentialPolicy)
-		return pluginErrDenied
+		return httpResponsePayload{}, nil, pluginErrDenied
 	}
 
 	timeout := pluginDefaultHTTPTimeout
@@ -362,7 +429,7 @@ func (e *pluginExecution) hostHTTPRequest(ctx context.Context, mod api.Module, r
 		timeout,
 	)
 	if errCode != 0 {
-		return errCode
+		return httpResponsePayload{}, nil, errCode
 	}
 
 	envelopeMode := strings.EqualFold(strings.TrimSpace(payload.ResponseMode), "envelope")
@@ -386,7 +453,7 @@ func (e *pluginExecution) hostHTTPRequest(ctx context.Context, mod api.Module, r
 	applyPluginHTTPRedirectPolicy(httpClient, hostCredentialBound, payload.FollowRedirects, envelopeMode, trace)
 	if proxmoxBinding != nil {
 		if err := e.ensureActiveProxmoxAssignment(reqCtx); err != nil {
-			return pluginErrDenied
+			return httpResponsePayload{}, nil, pluginErrDenied
 		}
 	}
 	if trace != nil {
@@ -399,10 +466,10 @@ func (e *pluginExecution) hostHTTPRequest(ctx context.Context, mod api.Module, r
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			e.logPluginHostHTTPFailure(err, reqURL, method, "timeout")
-			return pluginErrTimeout
+			return httpResponsePayload{}, nil, pluginErrTimeout
 		}
 		e.logPluginHostHTTPFailure(err, reqURL, method, "request_failed")
-		return pluginErrInternal
+		return httpResponsePayload{}, nil, pluginErrInternal
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -410,34 +477,7 @@ func (e *pluginExecution) hostHTTPRequest(ctx context.Context, mod api.Module, r
 	e.invalidateRejectedOAuth2Token(httpReq, grant, resp.StatusCode)
 	e.updatePluginHTTPConditionalETag(conditionalETagURL, resp)
 
-	return e.writePluginHTTPResponse(mod, resp, payload, method, respPtr, respLen, proxmoxBinding, reqURL, trace)
-}
-
-func decodePluginHTTPRequest(mod api.Module, reqPtr, reqLen uint32) (httpRequestPayload, *url.URL, string, int32) {
-	reqBytes, ok := readMemory(mod, reqPtr, reqLen)
-	if !ok {
-		return httpRequestPayload{}, nil, "", pluginErrInvalid
-	}
-	if len(reqBytes) > pluginMaxPayloadBytes {
-		return httpRequestPayload{}, nil, "", pluginErrTooLarge
-	}
-
-	var payload httpRequestPayload
-	if err := json.Unmarshal(reqBytes, &payload); err != nil {
-		return httpRequestPayload{}, nil, "", pluginErrInvalid
-	}
-
-	reqURL, err := url.Parse(strings.TrimSpace(payload.URL))
-	if err != nil || reqURL.Host == "" {
-		return httpRequestPayload{}, nil, "", pluginErrInvalid
-	}
-
-	method := strings.ToUpper(strings.TrimSpace(payload.Method))
-	if method == "" {
-		method = http.MethodGet
-	}
-
-	return payload, reqURL, method, 0
+	return e.buildPluginHTTPResponse(resp, payload, method, proxmoxBinding, reqURL, trace)
 }
 
 func (e *pluginExecution) buildPluginHTTPRequest(
@@ -573,26 +613,23 @@ func (e *pluginExecution) applyCredentialBrokerInjectionWithinBudget(
 	return e.applyCredentialBrokerInjection(exchangeCtx, req, grant, insecureSkipVerify)
 }
 
-func (e *pluginExecution) writePluginHTTPResponse(
-	mod api.Module,
+func (e *pluginExecution) buildPluginHTTPResponse(
 	resp *http.Response,
 	payload httpRequestPayload,
 	method string,
-	respPtr uint32,
-	respLen uint32,
 	proxmoxBinding *pluginHostAuthorityBinding,
 	reqURL *url.URL,
 	trace *pluginHTTPTrace,
-) int32 {
+) (httpResponsePayload, []byte, int32) {
 	bodyReadStart := time.Now()
 	limited := io.LimitReader(resp.Body, pluginMaxHTTPBodyBytes+1)
 	bodyBytes, err := io.ReadAll(limited)
 	if err != nil {
 		e.logPluginHostHTTPFailure(err, reqURL, method, "read_failed")
-		return pluginErrInternal
+		return httpResponsePayload{}, nil, pluginErrInternal
 	}
 	if int64(len(bodyBytes)) > pluginMaxHTTPBodyBytes {
-		return pluginErrTooLarge
+		return httpResponsePayload{}, nil, pluginErrTooLarge
 	}
 	if proxmoxBinding != nil && e.assignment.PluginID == proxmoxConsolePluginID {
 		protectedBody, protectErr := e.protectProxmoxConsoleProxyResponse(
@@ -603,25 +640,16 @@ func (e *pluginExecution) writePluginHTTPResponse(
 		)
 		if protectErr != nil {
 			clear(bodyBytes)
-			return pluginErrDenied
+			return httpResponsePayload{}, nil, pluginErrDenied
 		}
 		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 			clear(bodyBytes)
 			bodyBytes = protectedBody
 		}
 	}
-	defer clear(bodyBytes)
 
 	if strings.EqualFold(strings.TrimSpace(payload.ResponseMode), "status_body") {
-		responseBytes := []byte(strconv.Itoa(resp.StatusCode) + "\n")
-		responseBytes = append(responseBytes, bodyBytes...)
-		if len(responseBytes) > int(respLen) {
-			return pluginErrTooLarge
-		}
-		if !writeMemory(mod, respPtr, responseBytes) {
-			return pluginErrInvalid
-		}
-		return int32(len(responseBytes))
+		return httpResponsePayload{Status: resp.StatusCode}, bodyBytes, 0
 	}
 
 	responsePayload := httpResponsePayload{
@@ -638,19 +666,7 @@ func (e *pluginExecution) writePluginHTTPResponse(
 		responsePayload.TLS = buildPluginHTTPTLS(resp.TLS, time.Now().UTC())
 	}
 
-	responseBytes, err := json.Marshal(responsePayload)
-	if err != nil {
-		return pluginErrInternal
-	}
-	if len(responseBytes) > int(respLen) {
-		return pluginErrTooLarge
-	}
-
-	if !writeMemory(mod, respPtr, responseBytes) {
-		return pluginErrInvalid
-	}
-
-	return int32(len(responseBytes))
+	return responsePayload, bodyBytes, 0
 }
 
 func pluginHTTPRequestDestinationAllowed(permissions *pluginPermissions, reqURL *url.URL) bool {

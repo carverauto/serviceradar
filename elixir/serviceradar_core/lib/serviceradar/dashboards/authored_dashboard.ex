@@ -14,6 +14,7 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.AshContext
+  alias ServiceRadar.Dashboards.Changes.RequireGroupAccessBoundary
   alias ServiceRadar.Dashboards.Checks.ActorCanEditDashboard
   alias ServiceRadar.Dashboards.Preparations.PolicyEditorAudience
   alias ServiceRadar.Policies.Checks.ActorHasPermission
@@ -175,6 +176,20 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
       accept @fields -- [:owner_id]
     end
 
+    # Sharing a private dashboard as part of adding an access grant to it. The
+    # grant would otherwise confer nothing.
+    update :set_shared_for_policy_editor do
+      accept []
+      change set_attribute(:visibility, :shared)
+      validate RequireGroupAccessBoundary
+    end
+
+    update :set_shared_for_local_group_access do
+      accept []
+      change set_attribute(:visibility, :shared)
+      validate RequireGroupAccessBoundary
+    end
+
     update :archive do
       accept []
       change set_attribute(:status, :archived)
@@ -199,26 +214,39 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
       authorize_if ServiceRadar.Dashboards.Checks.ActorCanAccessDashboard
     end
 
-    policy action([:policy_editor_audience, :policy_editor_group_access_target]) do
+    policy action([
+             :policy_editor_audience,
+             :policy_editor_group_access_target,
+             :set_shared_for_policy_editor
+           ]) do
       forbid_unless @rbac_manage_check
       forbid_unless @share_check
       authorize_if @edit_check
       authorize_if ActorCanEditDashboard
     end
 
-    policy action(:local_group_access_target) do
+    policy action([:local_group_access_target, :set_shared_for_local_group_access]) do
       forbid_unless @share_check
       authorize_if ActorCanEditDashboard
     end
 
     action_with_permission([:create, :import], @create_check)
 
+    # The edit permission alone does not reach a private dashboard.
     policy action([:update, :restore]) do
-      authorize_if @edit_check
       authorize_if ActorCanEditDashboard
+      forbid_unless @edit_check
+      authorize_if @view_all_check
+      authorize_if expr(visibility != :private)
     end
 
-    action_with_permission([:archive, :destroy], @delete_check)
+    # On a private dashboard ActorCanEditDashboard matches only the owner.
+    policy action([:archive, :destroy]) do
+      forbid_unless @delete_check
+      authorize_if ActorCanEditDashboard
+      authorize_if @view_all_check
+      authorize_if expr(visibility != :private)
+    end
   end
 
   attributes do

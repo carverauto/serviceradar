@@ -16,6 +16,7 @@ defmodule ServiceRadar.Identity do
   - `ServiceRadar.Identity.AuthSettings` - Instance-level SSO configuration
   - `ServiceRadar.Identity.AuthorizationSettings` - Default role and role mapping configuration
   - `ServiceRadar.Identity.AdminSecretMarker` - Rotation fingerprints for the bootstrap admin secret
+  - `ServiceRadar.Identity.DeviceGroupGrant` - Scoped device permissions for a user group on a device group subtree
 
   ## Authentication
 
@@ -53,6 +54,7 @@ defmodule ServiceRadar.Identity do
     resource ServiceRadar.Identity.DeviceAliasState
     resource ServiceRadar.Identity.UserGroup
     resource ServiceRadar.Identity.UserGroupMembership
+    resource ServiceRadar.Identity.DeviceGroupGrant
     resource ServiceRadar.Identity.AuthSettings
     resource ServiceRadar.Identity.AuthorizationSettings
     resource ServiceRadar.Identity.AdminSecretMarker

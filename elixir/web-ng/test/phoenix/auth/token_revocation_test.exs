@@ -136,12 +136,32 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocationTest do
       GenServer.stop(pid, :normal)
       assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
 
-      Process.sleep(100)
-      restarted_pid = Process.whereis(TokenRevocation)
+      restarted_pid = await_restart(pid)
 
       assert is_pid(restarted_pid)
       refute restarted_pid == pid
       assert {:error, :revoked} = TokenRevocation.check_revoked(jti)
+    end
+  end
+
+  # Polls for up to five seconds until the supervisor registers a new process.
+  defp await_restart(old_pid) do
+    poll_restart(old_pid, System.monotonic_time(:millisecond) + 5_000)
+  end
+
+  defp poll_restart(old_pid, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    case Process.whereis(TokenRevocation) do
+      pid when is_pid(pid) and pid != old_pid ->
+        pid
+
+      _ when remaining > 0 ->
+        Process.sleep(min(10, remaining))
+        poll_restart(old_pid, deadline)
+
+      other ->
+        other
     end
   end
 

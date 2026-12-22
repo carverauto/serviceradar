@@ -208,6 +208,17 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
 
 ## Resource context
 
+Log, event and alert details request resource context automatically when
+you have `devices.view` and the deployment supports it. Without either,
+you can still open records you have permission to read. The context stays
+separate from copied or exported source data, rule drafts and stream queries.
+
+In **Current inventory**, **Checked** shows when ServiceRadar looked for a
+match. See **Later observations for this device** for historical probe
+changes, alerts and anomaly episodes within the displayed intervals. Check
+each list for partial results or conflicting reports. On event details,
+**Alerts originating from this event** can appear even without a device match.
+
 Add `context:resource` to a scoped Web-NG JSON row query for `logs`, `events`
 or `alerts`. Each page requires access to the source and `devices.view`.
 The page limit is capped at 20. Source fields, row order and cursors are
@@ -215,8 +226,21 @@ preserved at that limit. Aggregations, field selection, streaming and Arrow
 output are unsupported.
 
 ```srql
-in:events time:last_1h context:resource limit:10
+in:events context:resource time:last_1h sort:time:desc limit:10
 ```
+
+In the visual builder, choose **Resource context** under **Context**.
+Supported filter edits keep that selection. Switching to an incompatible
+source clears it. To edit a query like the one above in the builder, include
+one supported sort and an explicit limit. Use one value per filter field.
+If a filter edit would lose context, the builder keeps the previous draft.
+Use the text editor for queries the builder cannot preserve, including
+filters with leading or trailing spaces in the value.
+
+MCP clients can call `get_srql_catalog` with `entity` set to the source.
+If the entity advertises `resource_context`, include its `token` in the
+query passed to `execute_srql`. The catalog omits this option when the
+caller lacks either required permission.
 
 Each row includes a version 1 `resource_context`. Check `resolution` before
 using `subject.uid`. A `resolved` row identifies one device UID in
@@ -244,9 +268,27 @@ An offline host must have no assigned guests. If the guest lacks a device UID,
 SRQL returns `unresolved` with `reason: no_match` and retains the verified
 `collection_target`.
 
-Host membership and guest inventory observations must be at most five minutes
-old. `identity_observed_at` can be older because it reports the earliest of
-those observations and the last-seen times of the collector and guest devices.
+For resolved rows, the JSON API and MCP `execute_srql` report the earliest
+UTC timestamp used for the match in `resource_context.identity_observed_at`.
+The optional `resource_context.identity_observations` object shows the inputs.
+A direct match includes only `subject_last_seen_at`, the device's last contact.
+For a guest, that field records the guest device's last contact and the
+object also includes the following times.
+
+- `collection_target_last_seen_at` records the collector device's last contact.
+- `host_inventory_at` records the standalone host observation or the earliest
+  observation across the original host lookup and all verified cluster members,
+  even if the member list has a newer observation for the original host.
+- `guest_inventory_at` records the guest inventory observation even when
+  runtime is unknown.
+
+Host and guest inventory observations must be at most five minutes old.
+Older device contact times can make the summary older. Contact times are
+independent of `subject.observed_at`, which dates the availability change.
+
+Rows without a resolved subject omit the breakdown. Older servers also
+omit it on resolved rows. Treat missing times as unknown. Do not infer
+them from the summary or availability.
 
 `subject.available` comes only from the guest device. When inventory reports
 a known state, `subject.runtime` and `subject.runtime_observed_at` describe it
@@ -892,12 +934,19 @@ in:public_endpoints ip:198.51.100.10
 
 ### camera_sources
 
-Camera inventory for relay viewing: each camera's owning device, availability and
-the relay-eligible stream profiles a viewer can open through the dashboard camera
-API. `source_url`, per-profile `source_url_override`, and `metadata` are never
+Camera inventory includes each camera's owning device, availability and
+relay-eligible stream profiles. A retired camera can still match
+`viewable:true` if it has such a profile, but it cannot open a live relay.
+`source_url`, per-profile `source_url_override`, and `metadata` are never
 returned. RTSP URLs often embed credentials, and the relay opens the upstream
 stream on the agent, so a viewer never needs them. Filtering or sorting on those
 fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
+
+[Removed cameras](./vantage.md#missing-and-removed-cameras) are hidden by
+default. Use `include_retired:true` (or `include_deleted:true`) to include
+them. Filtering on `lifecycle_state` or `retired_reason` also disables the
+default exclusion. Missing cameras stay listed with `availability_status`
+`missing`, so `availability:available` never matches them.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
@@ -910,6 +959,12 @@ fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
 | `assigned_gateway_id` | `gateway_id` | Last known gateway on the relay path; a hint, since opening a relay resolves the agent's live gateway |
 | `last_event_type` | | Type of the camera's last event |
 | `viewable` | `relay_eligible`, `has_viewable_profile` | `true` for cameras with at least one relay-eligible profile |
+| `lifecycle_state` | | `active`, `missing` or `retired`; derived (retired wins over missing). Supports `!` and lists |
+| `retired_reason` | | `device_deleted`, `vendor_removed` or `operator_removed` |
+| `include_retired` | | Control token: `true` also returns retired cameras |
+
+Each row also carries `missing_since`, `retired_at`, `retired_reason` and
+`lifecycle_state`, and can be sorted by `missing_since` or `retired_at`.
 
 Each row carries `stream_profiles`: a list of `{id, profile_name, vendor_profile_id,
 codec_hint, container_hint, rtsp_transport, last_seen_at}` for relay-eligible
@@ -919,8 +974,10 @@ Examples:
 
 ```srql
 in:camera_sources viewable:true sort:display_name:asc
-in:camera_sources availability:available vendor:ubiquiti
+in:camera_sources lifecycle_state:active availability:available vendor:ubiquiti
 in:cameras device_uid:(dev-a,dev-b)
+in:cameras lifecycle_state:missing sort:missing_since:asc
+in:cameras include_retired:true retired_reason:operator_removed
 ```
 
 ### services

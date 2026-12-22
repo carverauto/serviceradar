@@ -25,6 +25,9 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Plugins.IntegrationCatalog
   alias ServiceRadar.Plugins.LatestApprovedPluginPackage
+  alias ServiceRadar.Plugins.PluginInputs
+  alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadar.Plugins.PluginTargetPolicyOps
   alias ServiceRadar.Plugins.PolicyAssignmentReconciler
   alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.Plugins.ValueUtils
@@ -494,22 +497,36 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
          reconciler,
          opts
        ) do
+    # A `target_cardinality: single` consumer syncs the rule's own endpoint,
+    # not the resolved targets, so chunking it would run one complete sync
+    # per chunk against the same base URL. The manifest declares that; the
+    # rule's chunk_size metadata must not be able to override it.
+    single_assignment? = CredentialIntegration.single_target_cardinality?(consumer)
+
     with :ok <- CredentialIntegration.validate_rule(profile, consumer, rule),
          {:ok, policy} <-
            policy_for_rule(consumer, rule, package, purpose, agent_id, actor, opts),
-         {:ok, input_defs} <- input_defs_for_rule(rule, purpose) do
-      # A `target_cardinality: single` consumer syncs the rule's own endpoint,
-      # not the resolved targets, so chunking it would run one complete sync
-      # per chunk against the same base URL. The manifest declares that; the
-      # rule's chunk_size metadata must not be able to override it.
-      single_assignment? = CredentialIntegration.single_target_cardinality?(consumer)
+         {:ok, input_defs} <- input_defs_for_rule(rule, purpose),
+         {:ok, sharding_opts} <-
+           agent_sharding_opts(profile, rule, agent_id, purpose, single_assignment?, actor, opts) do
+      paginated_targets? = package_supports_paginated_targets?(package)
 
       reconcile_opts =
         opts
         |> Keyword.put(:actor, actor)
         |> Keyword.put(:chunk_size, metadata_int(rule, "chunk_size", 100))
+        |> Keyword.put(
+          :paginated_chunk_size,
+          metadata_int(rule, "chunk_size", PluginInputs.paginated_default_chunk_size())
+        )
+        |> Keyword.put_new(
+          :paginated_agent?,
+          &PluginTargetPolicyOps.agent_supports_paginated_targets(&1, actor)
+        )
         |> Keyword.put(:single_assignment, single_assignment?)
-        |> Keyword.put(:target_agent_uid, agent_id)
+        |> Keyword.put(:paginated_targets, paginated_targets?)
+        |> Keyword.drop([:target_agent_uid, :eligible_agents, :restrict_agent_uid])
+        |> Keyword.merge(sharding_opts)
         # A policy id is shared by every agent covered by a credential rule.
         # This invocation is for one agent only, so stale-row retraction must
         # not disable assignments owned by another agent in the same rule.
@@ -518,6 +535,193 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
       reconciler.reconcile(policy, input_defs, reconcile_opts)
     end
   end
+
+  defp agent_sharding_opts(profile, rule, agent_id, purpose, single_assignment?, actor, opts) do
+    if single_assignment? or not is_nil(rule_scope_agent(rule)) do
+      {:ok, [target_agent_uid: agent_id]}
+    else
+      case rule_sharding_pool(profile, rule, agent_id, purpose, actor, opts) do
+        {:ok, [_only]} ->
+          {:ok, [target_agent_uid: agent_id]}
+
+        {:ok, pool} ->
+          {:ok, [eligible_agents: pool, restrict_agent_uid: agent_id]}
+
+        {:error, _reason} = error ->
+          error
+      end
+    end
+  end
+
+  # The sharding pool of a gateway- or partition-scoped rule: the agent being
+  # reconciled, which already selected this rule, plus every other connected
+  # agent for which this rule is the per-query winner. Scheduled reconciliation
+  # and single-agent recovery derive the same pool, and a lookup failure is
+  # returned rather than collapsing the pool to the current agent.
+  defp rule_sharding_pool(profile, rule, agent_id, purpose, actor, opts) do
+    with {:ok, candidates} <- candidate_agents(actor, opts) do
+      current = Enum.find(candidates, agent_id, &(candidate_agent_uid(&1) == agent_id))
+
+      candidates
+      |> Enum.reject(&(candidate_agent_uid(&1) in [nil, "", agent_id]))
+      |> Enum.uniq_by(&candidate_agent_uid/1)
+      |> Enum.reduce_while({:ok, [current]}, fn candidate, {:ok, acc} ->
+        case candidate_selects_rule?(profile, rule, purpose, candidate, actor, opts) do
+          {:ok, true} -> {:cont, {:ok, acc ++ [candidate]}}
+          {:ok, false} -> {:cont, {:ok, acc}}
+          {:error, _reason} = error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  defp candidate_agents(actor, opts) do
+    case Keyword.fetch(opts, :connected_agents) do
+      {:ok, agents} when is_list(agents) -> {:ok, agents}
+      _ -> load_connected_agents(actor)
+    end
+  end
+
+  defp load_connected_agents(actor) do
+    Agent
+    |> Ash.Query.for_read(:connected, %{}, actor: actor)
+    |> Ash.read(actor: actor)
+  end
+
+  # A candidate shares a rule's targets only while it has a live, bindable
+  # control session: the reconciler binds every assignment to that session's
+  # partition, so an agent without one could never receive its shard.
+  defp candidate_selects_rule?(profile, rule, purpose, candidate, actor, opts) do
+    uid = candidate_agent_uid(candidate)
+
+    with {:ok, partition_id} <- candidate_partition_id(uid, opts) do
+      scope = %{uid: uid, gateway_id: candidate_gateway_id(candidate), partition_id: partition_id}
+
+      if is_binary(partition_id) and rule_covers_scope?(rule, scope) do
+        with {:ok, selected_rule_ids} <-
+               candidate_selected_rule_ids(profile, purpose, scope, actor, opts) do
+          {:ok, value_string(rule, [:id, "id"]) in selected_rule_ids}
+        end
+      else
+        {:ok, false}
+      end
+    end
+  end
+
+  # A scheduled pass supplies `:candidate_selection_cache` so each candidate's
+  # live session partition, and its winning rules per provider and purpose,
+  # are resolved once for the whole pass; recovery resolves them independently.
+  defp candidate_selected_rule_ids(profile, purpose, scope, actor, opts) do
+    cached(opts, {CredentialIntegration.provider(profile), purpose, scope}, fn ->
+      resolve_candidate_selected_rule_ids(profile, purpose, scope, actor, opts)
+    end)
+  end
+
+  defp cached(opts, key, resolve) do
+    cache = Keyword.get(opts, :candidate_selection_cache)
+
+    case cache && :ets.lookup(cache, key) do
+      [{^key, value}] ->
+        {:ok, value}
+
+      _miss ->
+        with {:ok, value} <- resolve.() do
+          if cache, do: :ets.insert(cache, {key, value})
+          {:ok, value}
+        end
+    end
+  end
+
+  defp resolve_candidate_selected_rule_ids(profile, purpose, scope, actor, opts) do
+    with {:ok, candidate_rules} <- rules_for_agent_scope(profile, scope.uid, purpose, actor, opts) do
+      candidate_rules
+      |> Enum.filter(&rule_covers_scope?(&1, scope))
+      |> then(&selected_rules_for_agent(profile, &1, scope.uid, purpose))
+      |> case do
+        {:ok, selected} ->
+          {:ok, Enum.map(selected, &value_string(&1, [:id, "id"]))}
+
+        {:error, {:equal_priority_credential_rule_conflict, _query, _priority}} ->
+          {:ok, []}
+
+        {:error, _reason} = error ->
+          error
+      end
+    end
+  end
+
+  defp rule_covers_scope?(rule, scope) do
+    case {raw_rule_value(rule, [:scope_type, "scope_type"]),
+          value_string(rule, [:scope_value, "scope_value"])} do
+      {_scope_type, value} when not is_binary(value) or value == "" ->
+        false
+
+      {scope_type, value} when scope_type in [:agent, "agent"] ->
+        value == scope.uid
+
+      {scope_type, value} when scope_type in [:gateway, "gateway"] ->
+        value == scope.gateway_id
+
+      {scope_type, value} when scope_type in [:partition, "partition"] ->
+        value == scope.partition_id
+
+      _ ->
+        false
+    end
+  end
+
+  defp candidate_agent_uid(uid) when is_binary(uid), do: String.trim(uid)
+
+  defp candidate_agent_uid(agent) when is_map(agent) do
+    value_string(agent, [:uid, "uid", :agent_uid, "agent_uid", :agent_id, "agent_id"])
+  end
+
+  defp candidate_agent_uid(_), do: nil
+
+  defp candidate_gateway_id(agent) when is_map(agent) do
+    value_string(agent, [:gateway_id, "gateway_id"])
+  end
+
+  defp candidate_gateway_id(_), do: nil
+
+  defp candidate_partition_id(uid, opts) do
+    cached(opts, {:session_partition, uid}, fn ->
+      case Keyword.get(opts, :partition_resolver) do
+        resolver when is_function(resolver, 1) -> normalize_resolved_partition(resolver.(uid))
+        _ -> control_session_partition(uid)
+      end
+    end)
+  end
+
+  # Only live control-session evidence selects a partition, as in
+  # `agent_partition/2`. An agent that is offline or ambiguous is not in any
+  # partition; an unreadable registry is an error, not an empty partition.
+  defp control_session_partition(uid) do
+    case AgentCommandBus.resolve_control_session_evidence(uid) do
+      {:ok, %{agent_id: ^uid, partition_id: partition_id}}
+      when is_binary(partition_id) and partition_id != "" ->
+        {:ok, partition_id}
+
+      {:error, :registry_unavailable} = error ->
+        error
+
+      _offline_or_ambiguous ->
+        {:ok, nil}
+    end
+  end
+
+  defp normalize_resolved_partition({:ok, partition}) when is_binary(partition),
+    do: {:ok, partition}
+
+  defp normalize_resolved_partition({:ok, nil}), do: {:ok, nil}
+  defp normalize_resolved_partition({:error, _reason} = error), do: error
+  defp normalize_resolved_partition(_), do: {:ok, nil}
+
+  defp package_supports_paginated_targets?(package) when is_map(package) do
+    PluginInputs.paginated_targets_capability() in PluginPackage.effective_capabilities(package)
+  end
+
+  defp package_supports_paginated_targets?(_package), do: false
 
   defp maybe_skip_policy_rejection(consumer, reason, acc) do
     if CredentialIntegration.failure_mode(consumer) == "skip" and policy_rejection?(reason) do

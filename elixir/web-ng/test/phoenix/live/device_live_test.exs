@@ -3188,9 +3188,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       send(view.pid, {:device_updated, device_uid, %{}})
 
       # Past cooldown expiry the single deferred refresh fires and reloads.
-      Process.sleep(800)
-      render(view)
-      assert current_hostname(view) == "refresh-host-after"
+      assert eventually_hostname?(view, "refresh-host-after")
     end
 
     # Stored availability history is announced only as an invalidation hint.
@@ -4099,6 +4097,28 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
   defp restore_app_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
 
   defp refresh_assigns(view), do: :sys.get_state(view.pid).socket.assigns
+
+  # Polls the rendered page for up to ten seconds.
+  defp eventually_hostname?(view, hostname) do
+    poll_hostname(view, hostname, System.monotonic_time(:millisecond) + 10_000)
+  end
+
+  defp poll_hostname(view, hostname, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+    render(view)
+
+    cond do
+      current_hostname(view) == hostname ->
+        true
+
+      remaining <= 0 ->
+        false
+
+      true ->
+        Process.sleep(min(50, remaining))
+        poll_hostname(view, hostname, deadline)
+    end
+  end
 
   defp current_hostname(view) do
     refresh_assigns(view).results

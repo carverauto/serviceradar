@@ -33,10 +33,13 @@ defmodule ServiceRadarWebNG.Plugins.CosignVerifier do
   a reviewed web-ng release; there is no runtime override.
   """
 
+  alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
+
   @cosign_timeout "60s"
   @bundle_annotation "dev.sigstore.cosign/bundle"
   @log_id ~r/\A[0-9a-f]{64}\z/
   @digest ~r/\Asha256:[0-9a-f]{64}\z/
+
   # Sigstore trust overrides that must not leak in from the server's environment.
   @trust_overrides ~w(
     SIGSTORE_REKOR_PUBLIC_KEY
@@ -48,16 +51,20 @@ defmodule ServiceRadarWebNG.Plugins.CosignVerifier do
   @type artifact :: %{
           required(:ref) => String.t(),
           required(:digest) => String.t(),
-          required(:signature_manifest) => map()
+          required(:signature_manifest) => map(),
+          optional(:cosign_public_key) => String.t() | nil,
+          optional(:cosign_public_key_file) => String.t() | nil,
+          optional(:registry_docker_config_json) => String.t() | nil,
+          optional(:registry_docker_config_file) => String.t() | nil
         }
 
   @typedoc "Stored on the imported package as `transparency_receipt`."
   @type receipt :: %{required(String.t()) => String.t() | integer()}
 
   @spec verify(artifact()) :: {:ok, receipt()} | {:error, term()}
-  def verify(%{ref: ref, digest: digest, signature_manifest: signature_manifest})
+  def verify(%{ref: ref, digest: digest, signature_manifest: signature_manifest} = artifact)
       when is_binary(ref) and is_binary(digest) and is_map(signature_manifest) do
-    config = Application.get_env(:serviceradar_web_ng, :first_party_plugin_import, [])
+    config = effective_config(artifact)
     trust = Application.get_env(:serviceradar_web_ng, :first_party_transparency_log, [])
 
     with {:ok, mode} <- verification_mode(signature_manifest, digest, trust),
@@ -79,6 +86,26 @@ defmodule ServiceRadarWebNG.Plugins.CosignVerifier do
   end
 
   def verify(_artifact), do: {:error, :invalid_cosign_artifact}
+
+  defp effective_config(artifact) do
+    :serviceradar_web_ng
+    |> Application.get_env(:first_party_plugin_import, [])
+    |> with_source_cosign_key(artifact)
+    |> FirstPartyReleaseClient.with_source_registry_config(artifact)
+  end
+
+  defp with_source_cosign_key(config, artifact) do
+    key = FirstPartyReleaseClient.normalize_string(Map.get(artifact, :cosign_public_key))
+    file = FirstPartyReleaseClient.normalize_string(Map.get(artifact, :cosign_public_key_file))
+
+    if key || file do
+      config
+      |> Keyword.put(:cosign_public_key, key)
+      |> Keyword.put(:cosign_public_key_file, file)
+    else
+      config
+    end
+  end
 
   defp verification_mode(signature_manifest, digest, trust) do
     case receipt_log_id(signature_manifest) do

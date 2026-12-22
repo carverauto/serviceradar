@@ -2,9 +2,9 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   @moduledoc """
   Ingests camera discovery descriptors from plugin results into normalized inventory.
 
-  `ServiceRadar.Observability.PluginResultIngestor` hands this handler a plugin
-  result already reduced by `ServiceRadar.Camera.StreamAddressReduction`, so no
-  stream address reaches inventory. Inventory keeps only non-secret stream facts
+  Both check results and streamed batches must arrive already reduced by
+  `ServiceRadar.Camera.StreamAddressReduction` so no stream address reaches
+  inventory. Inventory keeps only non-secret stream facts
   (design D3 of `resolve-camera-stream-sources-at-edge`):
 
     * each profile's `source_origin`: the origin a plugin reports
@@ -15,6 +15,13 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       plugin's payload names. A result without provenance leaves the stored id
       as it is.
 
+  Camera lifecycle (OpenSpec `add-camera-walls-and-dashboard-catalog`, D2):
+  `ServiceRadar.Camera.RetiredSourceObservation` keeps a deleted or removed
+  camera retired while its vendor still reports it, and reactivates one the
+  vendor reports again; `ServiceRadar.Camera.InventoryReconciliation` marks
+  missing, then retires, the cameras a complete snapshot omits. A descriptor that
+  fails is reported by camera without stopping the rest of the payload
+  (`ServiceRadar.Camera.InventoryIngestTally`).
   """
 
   @behaviour ServiceRadar.Observability.PluginResultHandler
@@ -23,6 +30,9 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Ash.Page
+  alias ServiceRadar.Camera.InventoryIngestTally
+  alias ServiceRadar.Camera.InventoryReconciliation
+  alias ServiceRadar.Camera.RetiredSourceObservation
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.StreamAddressReduction
   alias ServiceRadar.Camera.StreamProfile
@@ -116,46 +126,16 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       {:refused, :invalid_camera_inventory_payload, status_metadata(status)}
     else
       context = build_ingest_context(payload, status, opts)
-      descriptors = context.descriptors
+      metadata = status_metadata(status)
 
-      descriptors
-      |> Enum.reduce_while({0, 0, nil}, fn descriptor, {applied_count, skipped_count, refused} ->
-        case ingest_descriptor(descriptor, context) do
-          {:applied, :ok} ->
-            {:cont, {applied_count + 1, skipped_count, refused}}
-
-          {:skipped_missing_identity, _reason} ->
-            {:cont, {applied_count, skipped_count + 1, refused}}
-
-          {:error, :agent_managed_source_device} ->
-            {:cont,
-             {applied_count, skipped_count,
-              refused || {:refused, :agent_managed_source_device, status_metadata(status)}}}
-
-          {:error, {:invalid_camera_update_target, _device, _attrs}} ->
-            {:cont,
-             {applied_count, skipped_count,
-              refused || {:refused, :invalid_camera_update_target, status_metadata(status)}}}
-
-          {:error, reason} ->
-            {:halt, {:error, reason}}
-        end
+      context.descriptors
+      |> Enum.reduce(InventoryIngestTally.new(), fn descriptor, tally ->
+        descriptor
+        |> ingest_descriptor(context)
+        |> then(&InventoryIngestTally.add(tally, &1, source_identity(descriptor)))
       end)
-      |> case do
-        {:error, reason} ->
-          {:error, reason}
-
-        {_applied_count, _skipped_count, {:refused, _, _} = refused} ->
-          refused
-
-        {0, skipped_count, nil}
-        when skipped_count > 0 and skipped_count == length(descriptors) ->
-          {:refused, :missing_camera_identity,
-           Map.put(status_metadata(status), :skipped_count, skipped_count)}
-
-        {_applied_count, _skipped_count, nil} ->
-          :ok
-      end
+      |> InventoryIngestTally.add_failures(reconcile_snapshot(context))
+      |> InventoryIngestTally.outcome(length(context.descriptors), metadata)
     end
   end
 
@@ -208,13 +188,10 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
              context.actor,
              context.resolve_device_uid
            ),
-         :ok <-
-           context.device_sync.(
-             descriptor,
-             context.status,
-             context.observed_at,
-             context.actor
-           ),
+         {:ok, lifecycle} <-
+           descriptor
+           |> context.device_sync.(context.status, context.observed_at, context.actor)
+           |> device_sync_lifecycle(),
          {:ok, source_attrs} <-
            normalize_source(
              descriptor,
@@ -226,6 +203,13 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
          profiles = normalize_profiles(descriptor, context.observed_at),
          {:ok, source_record} <- context.source_upsert.(source_attrs, context.actor),
          :ok <-
+           RetiredSourceObservation.settle(
+             lifecycle,
+             source_record,
+             context.observed_at,
+             context.actor
+           ),
+         :ok <-
            Enum.reduce_while(profiles, :ok, fn profile_attrs, :ok ->
              attrs = Map.put(profile_attrs, :camera_source_id, source_record.id)
 
@@ -236,6 +220,9 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
            end) do
       {:applied, :ok}
     else
+      {:observed_retired, _source_id} ->
+        {:applied, :ok}
+
       {:skip, reason} ->
         Logger.debug("Skipping camera descriptor during inventory ingest: #{reason}")
         {:skipped_missing_identity, reason}
@@ -253,11 +240,52 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       observed_at: Keyword.get(opts, :observed_at) || resolve_observed_at(payload, status),
       source_upsert: Keyword.get(opts, :source_upsert, &upsert_source/2),
       profile_upsert: Keyword.get(opts, :profile_upsert, &upsert_profile/2),
-      device_sync: Keyword.get(opts, :device_sync, &sync_device_inventory/4),
+      device_sync: Keyword.get(opts, :device_sync, &screened_device_sync/4),
       resolve_device_uid: Keyword.get(opts, :resolve_device_uid, &default_resolve_device_uid/3),
-      descriptors: extract_camera_descriptors(payload)
+      descriptors: extract_camera_descriptors(payload),
+      inventory_complete?: inventory_complete?(payload)
     }
   end
+
+  defp inventory_complete?(payload),
+    do: value(details_payload_or_self(payload), ["inventory_complete"]) == true
+
+  defp device_sync_lifecycle(:ok), do: {:ok, :live}
+  defp device_sync_lifecycle(:device_deleted), do: {:ok, :device_deleted}
+  defp device_sync_lifecycle(other), do: other
+
+  # A camera whose device is deleted, or that is retired as device_deleted or
+  # operator_removed, never reaches the device sync (RetiredSourceObservation).
+  defp screened_device_sync(descriptor, status, observed_at, actor) do
+    descriptor
+    |> source_identity()
+    |> RetiredSourceObservation.screen(descriptor_device_uid(descriptor), observed_at, actor)
+    |> case do
+      :live -> sync_device_inventory(descriptor, status, observed_at, actor)
+      other -> other
+    end
+  end
+
+  defp reconcile_snapshot(%{inventory_complete?: true} = context) do
+    case provenance_assignment_id(context.status) do
+      nil ->
+        []
+
+      assignment_id ->
+        reported = Enum.map(context.descriptors, &source_identity/1)
+        opts = [actor: context.actor, now: context.observed_at]
+
+        case InventoryReconciliation.reconcile(assignment_id, reported, opts) do
+          {:ok, failures} ->
+            failures
+
+          {:error, reason} ->
+            [%{vendor: nil, vendor_camera_id: nil, stage: :reconcile, reason: reason}]
+        end
+    end
+  end
+
+  defp reconcile_snapshot(_context), do: []
 
   @doc false
   # Profile metadata keeps only the allowlisted keys, so a new vendor key cannot
@@ -576,8 +604,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     end
   end
 
-  defp sync_device_inventory(_descriptor, _status, _observed_at, _actor), do: :ok
-
   defp build_device_inventory_attrs(descriptor, status, observed_at) do
     device_uid = descriptor_device_uid(descriptor)
 
@@ -585,32 +611,35 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       :skip
     else
       {:ok, device_uid,
-       %{
-         uid: device_uid,
-         type: "camera",
-         type_id: 7,
-         name:
-           first_present([
-             string_value(descriptor, ["display_name", "displayName", "name"]),
-             descriptor_vendor_camera_id(descriptor),
-             device_uid
-           ]),
-         hostname: descriptor_hostname(descriptor),
-         ip: descriptor_ip(descriptor),
-         mac: descriptor_mac(descriptor),
-         vendor_name: string_value(descriptor, ["vendor"]),
-         model: descriptor_model(descriptor),
-         discovery_sources: [@camera_discovery_source],
-         is_managed: true,
-         is_active: true,
-         is_available: descriptor_available?(descriptor, status),
-         last_seen_time: observed_at,
-         metadata:
-           %{}
-           |> maybe_put("camera_vendor_camera_id", descriptor_vendor_camera_id(descriptor))
-           |> maybe_put("camera_host", descriptor_hostname(descriptor))
-           |> maybe_put("camera_metadata", map_value(descriptor, ["metadata"]))
-       }}
+       maybe_put(
+         %{
+           uid: device_uid,
+           type: "camera",
+           type_id: 7,
+           name:
+             first_present([
+               string_value(descriptor, ["display_name", "displayName", "name"]),
+               descriptor_vendor_camera_id(descriptor),
+               device_uid
+             ]),
+           hostname: descriptor_hostname(descriptor),
+           ip: descriptor_ip(descriptor),
+           mac: descriptor_mac(descriptor),
+           vendor_name: string_value(descriptor, ["vendor"]),
+           model: descriptor_model(descriptor),
+           discovery_sources: [@camera_discovery_source],
+           is_managed: true,
+           is_active: true,
+           last_seen_time: observed_at,
+           metadata:
+             %{}
+             |> maybe_put("camera_vendor_camera_id", descriptor_vendor_camera_id(descriptor))
+             |> maybe_put("camera_host", descriptor_hostname(descriptor))
+             |> maybe_put("camera_metadata", map_value(descriptor, ["metadata"]))
+         },
+         :is_available,
+         descriptor_available?(descriptor, status)
+       )}
     end
   end
 
@@ -759,13 +788,17 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp held_device_address(_device), do: %{}
 
   defp camera_device_update_attrs(%Device{} = device, attrs) when is_map(attrs) do
-    common_attrs = %{
-      is_available: attrs.is_available,
-      discovery_sources:
-        merge_discovery_sources(device.discovery_sources, attrs.discovery_sources),
-      metadata: merge_device_metadata(device.metadata, attrs.metadata),
-      last_seen_time: attrs.last_seen_time
-    }
+    common_attrs =
+      maybe_put(
+        %{
+          discovery_sources:
+            merge_discovery_sources(device.discovery_sources, attrs.discovery_sources),
+          metadata: merge_device_metadata(device.metadata, attrs.metadata),
+          last_seen_time: attrs.last_seen_time
+        },
+        :is_available,
+        Map.get(attrs, :is_available)
+      )
 
     if camera_classified_device?(device) do
       common_attrs
@@ -1360,7 +1393,8 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     %{}
     |> maybe_put(
       :availability_status,
-      event_availability_status(latest_event) || status_availability(status, payload)
+      event_availability_status(latest_event) || descriptor_status(descriptor) ||
+        status_availability(status, payload)
     )
     |> maybe_put(
       :availability_reason,
@@ -1698,7 +1732,12 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     device_uid =
       first_present([
         serial,
-        string_value(device_info, ["MACAddress", "Network.HWaddress", "root.Network.HWaddress"]),
+        string_value(device_info, [
+          "MACAddress",
+          "root.Network.eth0.MACAddress",
+          "Network.HWaddress",
+          "root.Network.HWaddress"
+        ]),
         host
       ])
 
@@ -1717,7 +1756,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         "camera_id" => vendor_camera_id,
         "display_name" =>
           first_present([
-            string_value(device_info, ["ProductFullName", "ProdNbr", "Brand"]),
+            string_value(device_info, ["ProdFullName", "ProductFullName", "ProdNbr", "Brand"]),
             host
           ]),
         "source_origin" => first_stream_origin(streams),

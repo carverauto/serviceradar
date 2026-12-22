@@ -116,3 +116,64 @@ func relaySyntheticH264(t *testing.T, sps, pps []byte, units [][][]byte, n int) 
 	}
 	return chunks
 }
+
+// Cameras such as AXIS GStreamer RTSP servers announce SPS/PPS only in SDP and
+// omit them on subsequent IDRs. Every relayed IDR must still carry SPS/PPS so
+// NVR block boundaries and mid-stream WebRTC viewers can acquire on any GOP,
+// and updated in-band parameter sets must refresh the cached ones.
+func TestRTSPCameraRelayPrependsParameterSetsOnSubsequentIDRs(t *testing.T) {
+	t.Parallel()
+
+	sps1 := []byte{0x67, 0x42, 0xc0, 0x1e, 0xda, 0x02}
+	pps1 := []byte{0x68, 0xce, 0x3c, 0x80}
+	sps2 := []byte{0x67, 0x42, 0xc0, 0x28, 0xda, 0x05}
+	pps2 := []byte{0x68, 0xce, 0x06, 0xe2}
+	idr1 := []byte{0x65, 0x88, 0x84, 0x21, 0xa0}
+	idr2 := []byte{0x65, 0x88, 0x84, 0x22, 0xb0}
+	idr3 := []byte{0x65, 0x88, 0x84, 0x23, 0xc0}
+	nonIDR := []byte{0x41, 0x9a, 0x02, 0x01}
+
+	wantIDR1, err := codech264.AnnexB{sps1, pps1, idr1}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDR2, err := codech264.AnnexB{sps1, pps1, idr2}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDR3, err := codech264.AnnexB{sps2, pps2, idr3}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNonIDR, err := codech264.AnnexB{nonIDR}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	units := [][][]byte{
+		{idr1},
+		{nonIDR},
+		{idr2},             // second IDR without in-band SPS/PPS must get sps1/pps1
+		{sps2, pps2, idr3}, // camera refreshes parameter sets in-band
+		{nonIDR},
+		{idr3}, // subsequent IDR without in-band SPS/PPS must use refreshed sps2/pps2
+	}
+
+	chunks := relaySyntheticH264(t, sps1, pps1, units, len(units))
+
+	if !chunks[0].Keyframe || !bytes.Equal(chunks[0].Payload, wantIDR1) {
+		t.Fatalf("first IDR: keyframe=%t payload=%x, want %x", chunks[0].Keyframe, chunks[0].Payload, wantIDR1)
+	}
+	if chunks[1].Keyframe || !bytes.Equal(chunks[1].Payload, wantNonIDR) {
+		t.Fatalf("non-IDR: keyframe=%t payload=%x, want %x", chunks[1].Keyframe, chunks[1].Payload, wantNonIDR)
+	}
+	if !chunks[2].Keyframe || !bytes.Equal(chunks[2].Payload, wantIDR2) {
+		t.Fatalf("second IDR missing cached SDP parameter sets: keyframe=%t payload=%x, want %x", chunks[2].Keyframe, chunks[2].Payload, wantIDR2)
+	}
+	if !chunks[3].Keyframe || !bytes.Equal(chunks[3].Payload, wantIDR3) {
+		t.Fatalf("refreshed in-band IDR: keyframe=%t payload=%x, want %x", chunks[3].Keyframe, chunks[3].Payload, wantIDR3)
+	}
+	if !chunks[5].Keyframe || !bytes.Equal(chunks[5].Payload, wantIDR3) {
+		t.Fatalf("post-refresh IDR did not use updated parameter sets: keyframe=%t payload=%x, want %x", chunks[5].Keyframe, chunks[5].Payload, wantIDR3)
+	}
+}

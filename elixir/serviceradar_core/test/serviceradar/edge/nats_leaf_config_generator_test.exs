@@ -186,4 +186,83 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       assert {_, 0} = System.cmd("bash", ["-n", path], stderr_to_stdout: true)
     end
   end
+
+  describe "native MQTT listener on edge leaf" do
+    @site %{
+      id: "00000000-0000-4000-8000-000000000199",
+      name: "Site Alpha",
+      slug: "site-alpha"
+    }
+    @leaf %{upstream_url: "tls://hub.example.test:7422", local_listen: "0.0.0.0:4222"}
+
+    test "omits mqtt block by default" do
+      config = NatsLeafConfigGenerator.generate_config(@site, @leaf)
+      assert mqtt_block(config) == nil
+    end
+
+    test "renders a TLS MQTT listener on 8883 that only admits mapped client certificates" do
+      config = NatsLeafConfigGenerator.generate_config(@site, @leaf, mqtt: %{enabled: true})
+
+      assert %{
+               "port" => "8883",
+               "tls" => %{
+                 "cert_file" => ~s("/etc/nats/certs/nats-server.pem"),
+                 "key_file" => ~s("/etc/nats/certs/nats-server-key.pem"),
+                 "ca_file" => ~s("/etc/nats/certs/ca-chain.pem"),
+                 "verify" => "true",
+                 "verify_and_map" => "true"
+               }
+             } == mqtt_block(config)
+
+      refute Enum.any?(String.split(config, "\n"), &String.starts_with?(&1, "max_payload"))
+    end
+
+    test "refuses plaintext MQTT without explicit allow_insecure_plaintext" do
+      assert_raise ArgumentError, ~r/allow_insecure_plaintext/, fn ->
+        NatsLeafConfigGenerator.generate_config(@site, @leaf, mqtt: %{enabled: true, tls: false})
+      end
+    end
+
+    test "allows plaintext MQTT only when allow_insecure_plaintext is explicitly true" do
+      config =
+        NatsLeafConfigGenerator.generate_config(@site, @leaf,
+          mqtt: %{enabled: true, port: 1883, tls: false, allow_insecure_plaintext: true}
+        )
+
+      assert %{"port" => "1883"} == mqtt_block(config)
+    end
+  end
+
+  # Reads the top-level `mqtt { ... }` block of a generated NATS config into a
+  # nested map of `key => value` strings, so assertions bind to that listener.
+  defp mqtt_block(config) do
+    lines =
+      config
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == "" or String.starts_with?(&1, "#")))
+
+    case Enum.drop_while(lines, &(&1 != "mqtt {")) do
+      ["mqtt {" | rest] ->
+        {block, _rest} = parse_block(rest, %{})
+        block
+
+      [] ->
+        nil
+    end
+  end
+
+  defp parse_block(["}" | rest], acc), do: {acc, rest}
+
+  defp parse_block([line | rest], acc) do
+    case Regex.run(~r/\A([a-z_]+)\s*\{\z/, line) do
+      [_, key] ->
+        {child, rest} = parse_block(rest, %{})
+        parse_block(rest, Map.put(acc, key, child))
+
+      nil ->
+        [key, value] = String.split(line, ":", parts: 2)
+        parse_block(rest, Map.put(acc, String.trim(key), String.trim(value)))
+    end
+  end
 end
