@@ -57,7 +57,7 @@ defmodule ServiceRadar.Audit.AuditEventRelayTest do
 
     create_api = fn
       "$JS.API.STREAM.INFO.AUDIT_CHANGE_EVENTS", "" ->
-        {:ok, %{"error" => %{"err_code" => 10_059}}}
+        {:ok, %{"error" => %{"code" => 404, "err_code" => 10_059}}}
 
       "$JS.API.STREAM.CREATE.AUDIT_CHANGE_EVENTS", body ->
         send(parent, {:created, Jason.decode!(body)})
