@@ -43,6 +43,9 @@ const (
 
 const (
 	maxCameraSnapshotBytes = 256 * 1024
+	// A still is decoded once to prove it is whole; this bounds the memory the
+	// decode may take, well above a 4K frame.
+	maxCameraSnapshotPixels = 4096 * 4096
 	// A wall asks for many cameras at once. Two runs at a time leave plugin
 	// slots for scheduled checks; the rest wait inside the command's lifetime.
 	maxConcurrentCameraSnapshots  = 2
@@ -241,17 +244,26 @@ func decodeCameraSnapshot(result []byte) ([]byte, string) {
 	return normalizeCameraSnapshotImage(image)
 }
 
-// normalizeCameraSnapshotImage accepts a bounded JPEG and drops the padding
-// some cameras send after its end marker.
+// normalizeCameraSnapshotImage accepts a bounded JPEG that decodes whole and
+// drops the padding some cameras send after its end marker.
 func normalizeCameraSnapshotImage(image []byte) ([]byte, string) {
 	if len(image) > maxCameraSnapshotBytes {
 		return nil, cameraSnapshotFailureTooLarge
 	}
 	end := bytes.LastIndex(image, []byte{0xFF, 0xD9})
-	if _, err := jpeg.DecodeConfig(bytes.NewReader(image)); err != nil || end < 0 {
+	if end < 0 {
 		return nil, cameraSnapshotFailureNotJPEG
 	}
-	return image[:end+2], ""
+	image = image[:end+2]
+	config, err := jpeg.DecodeConfig(bytes.NewReader(image))
+	if err != nil || config.Width <= 0 || config.Height <= 0 ||
+		config.Width*config.Height > maxCameraSnapshotPixels {
+		return nil, cameraSnapshotFailureNotJPEG
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(image)); err != nil {
+		return nil, cameraSnapshotFailureNotJPEG
+	}
+	return image, ""
 }
 
 func isCameraSnapshotFailureClass(class string) bool {

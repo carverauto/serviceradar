@@ -64,6 +64,18 @@ func TestDecodeCameraSnapshot(t *testing.T) {
 	require.Greater(t, len(oversize), maxCameraSnapshotBytes)
 	encode := base64.StdEncoding.EncodeToString
 
+	// The header of a real still with its scan cut out: every marker a quick
+	// check reads is present, but there is no picture.
+	scan := bytes.Index(still, []byte{0xFF, 0xDA})
+	require.Positive(t, scan)
+	headerOnly := append(bytes.Clone(still[:scan]), 0xFF, 0xD9)
+
+	// The same still whose frame header claims 65535x65535 pixels.
+	frame := bytes.Index(still, []byte{0xFF, 0xC0})
+	require.Positive(t, frame)
+	huge := bytes.Clone(still)
+	copy(huge[frame+5:frame+9], []byte{0xFF, 0xFF, 0xFF, 0xFF})
+
 	cases := []struct {
 		name      string
 		result    []byte
@@ -84,6 +96,16 @@ func TestDecodeCameraSnapshot(t *testing.T) {
 		{
 			name:      "login page instead of an image",
 			result:    snapshotDocument(t, map[string]string{"image_base64": encode([]byte("<html>sign in</html>"))}),
+			wantClass: "image_invalid",
+		},
+		{
+			name:      "a header and end marker without the picture",
+			result:    snapshotDocument(t, map[string]string{"image_base64": encode(headerOnly)}),
+			wantClass: "image_invalid",
+		},
+		{
+			name:      "a frame too large to decode",
+			result:    snapshotDocument(t, map[string]string{"image_base64": encode(huge)}),
 			wantClass: "image_invalid",
 		},
 		{

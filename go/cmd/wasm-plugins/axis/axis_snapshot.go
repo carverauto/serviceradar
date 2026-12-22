@@ -107,7 +107,7 @@ func handleAxisSnapshot(raw []byte) bool {
 }
 
 func fetchAxisSnapshot(ctx context.Context, raw []byte, cameraID string) ([]byte, string) {
-	ctx, cfg, identified, failure := selectAxisTarget(ctx, raw, cameraID)
+	ctx, cfg, failure := selectAxisTarget(ctx, raw, cameraID)
 	if failure != nil {
 		return nil, failure.class
 	}
@@ -117,18 +117,16 @@ func fetchAxisSnapshot(ctx context.Context, raw []byte, cameraID string) ([]byte
 	}
 	ctx, cancel := context.WithTimeout(ctx, cameraSnapshotTimeout)
 	defer cancel()
-	if !identified {
-		if failure := checkAxisStandaloneCamera(ctx, client, cfg, cameraID); failure != nil {
-			return nil, failure.class
-		}
+	if failure := checkAxisCameraIdentity(ctx, client, cfg, cameraID); failure != nil {
+		return nil, failure.class
 	}
 	return fetchAxisSnapshotFromCamera(ctx, client)
 }
 
-// checkAxisStandaloneCamera confirms that the camera at a standalone
-// assignment's address is the one requested, so a camera replaced or
-// repointed since inventory ran does not answer for the old one.
-func checkAxisStandaloneCamera(ctx context.Context, client cameraHTTPGetter, cfg Config, cameraID string) *axisSourceFailure {
+// checkAxisCameraIdentity confirms that the camera answering at the selected
+// address is the one requested, so a camera replaced or repointed since
+// inventory ran does not answer for the old one.
+func checkAxisCameraIdentity(ctx context.Context, client cameraHTTPGetter, cfg Config, cameraID string) *axisSourceFailure {
 	if strings.EqualFold(cameraID, strings.TrimSpace(cfg.Host)) {
 		return nil
 	}

@@ -60,7 +60,7 @@ func handleAxisSourceResolution(raw []byte) bool {
 }
 
 func resolveAxisCameraSource(ctx context.Context, raw []byte, request sdk.CameraSourceResolutionRequest) (string, *axisSourceFailure) {
-	ctx, cfg, _, failure := selectAxisTarget(ctx, raw, request.VendorCameraID)
+	ctx, cfg, failure := selectAxisTarget(ctx, raw, request.VendorCameraID)
 	if failure != nil {
 		return "", failure
 	}
@@ -76,28 +76,26 @@ func resolveAxisSourceFromTarget(ctx context.Context, cfg Config, profileID stri
 }
 
 // selectAxisTarget returns the context and config to contact the camera a
-// vendor camera id names, and whether that camera was matched to the id. A
-// fleet envelope, inline or paged, is always matched by identity, even with one
-// target, because inventory may not yet have marked a removed camera missing.
-// A standalone host is returned unmatched: the caller decides whether the
-// camera at that address must be checked against the id.
-func selectAxisTarget(ctx context.Context, raw []byte, vendorCameraID string) (context.Context, Config, bool, *axisSourceFailure) {
+// vendor camera id names. A fleet envelope, inline or paged, is always matched
+// by identity, even with one target, because inventory may not yet have marked
+// a removed camera missing; a standalone host is returned as it is. The match
+// uses the assignment's identifiers, so it does not prove which camera now
+// answers at the address; a caller that needs that proof checks the camera.
+func selectAxisTarget(ctx context.Context, raw []byte, vendorCameraID string) (context.Context, Config, *axisSourceFailure) {
 	cfg, batch, err := decodeTargets(raw)
 	if err != nil {
-		return ctx, cfg, false, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration is not readable"}
+		return ctx, cfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration is not readable"}
 	}
 	if len(batch.Targets) == 0 {
 		if layout := inspectPluginInputsLayout(raw); layout.isEnvelope {
-			pagedCtx, pagedCfg, failure := locatePagedAxisTarget(ctx, cfg, layout, vendorCameraID)
-			return pagedCtx, pagedCfg, true, failure
+			return locatePagedAxisTarget(ctx, cfg, layout, vendorCameraID)
 		}
-		return ctx, cfg, false, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
+		return ctx, cfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
 	}
 	if !batch.fleet {
-		return ctx, cfg, false, nil
+		return ctx, cfg, nil
 	}
-	ctx, cfg, failure := locateAxisFleetTarget(ctx, cfg, batch, vendorCameraID)
-	return ctx, cfg, true, failure
+	return locateAxisFleetTarget(ctx, cfg, batch, vendorCameraID)
 }
 
 // locatePagedAxisTarget scans get_target_page pages without loading an entire

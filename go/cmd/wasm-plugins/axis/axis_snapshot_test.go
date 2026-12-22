@@ -21,8 +21,8 @@ const (
 	wantAxisStill4x3 = "GET /axis-cgi/jpg/image.cgi?compression=40&resolution=640x480"
 )
 
-// The device identity reads a standalone camera answers before its still: the
-// VAPIX basicdeviceinfo JSON-RPC call, then the legacy GET form.
+// The device identity reads a camera answers before its still: the VAPIX
+// basicdeviceinfo JSON-RPC call, then the legacy GET form.
 const (
 	wantAxisDeviceInfoPost = "POST /axis-cgi/basicdeviceinfo.cgi"
 	wantAxisDeviceInfoGet  = "GET /axis-cgi/basicdeviceinfo.cgi"
@@ -37,10 +37,26 @@ func TestAxisSnapshot(t *testing.T) {
 	shrunk := multiCameraEnvelope([]map[string]any{
 		{"uid": "sr:cam-22", "ip": "192.0.2.22", "mac": "02:00:5E:10:00:22"},
 	}, false)
+	// The same two cameras delivered one page at a time.
+	pages := []map[string]any{
+		{"uid": "sr:cam-21", "ip": "192.0.2.21", "mac": "02:00:5E:10:00:21"},
+		{"uid": "sr:cam-22", "ip": "192.0.2.22", "mac": "02:00:5E:10:00:22"},
+	}
+	// What camera 22 reports about itself, and what a camera installed at its
+	// address in its place reports.
+	camera22 := map[string]fakeAxisRoute{
+		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "SerialNumber=INVENTED0022\nMACAddress=02:00:5E:10:00:22\n"},
+		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
+	}
+	replacement := map[string]fakeAxisRoute{
+		wantAxisDeviceInfoGet: {status: http.StatusOK, body: "SerialNumber=INVENTED0099\nMACAddress=02:00:5E:10:00:99\n"},
+		wantAxisStill:         {status: http.StatusOK, body: fakeAxisStill},
+	}
 
 	cases := []struct {
 		name         string
 		config       map[string]any
+		pages        []map[string]any
 		cameraID     string
 		routes       map[string]fakeAxisRoute
 		wantClass    string
@@ -127,11 +143,37 @@ func TestAxisSnapshot(t *testing.T) {
 			wantClass: cameraSnapshotFailureInvalidRequest,
 		},
 		{
-			name:         "a fleet asks only the named camera",
+			name:         "a fleet asks only the named camera, once it has confirmed who answers",
 			config:       fleet,
 			cameraID:     "02005E100022",
-			routes:       map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}},
-			wantRequests: []string{wantAxisStill},
+			routes:       camera22,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.22",
+		},
+		{
+			name:         "a replaced fleet camera does not answer for the one it replaced",
+			config:       fleet,
+			cameraID:     "02005E100022",
+			routes:       replacement,
+			wantClass:    sdk.CameraSourceFailureNotFound,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet},
+			wantHost:     "192.0.2.22",
+		},
+		{
+			name:         "a paged fleet asks only the named camera, once it has confirmed who answers",
+			pages:        pages,
+			cameraID:     "02005E100022",
+			routes:       camera22,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+			wantHost:     "192.0.2.22",
+		},
+		{
+			name:         "a replaced camera in a paged fleet does not answer for the one it replaced",
+			pages:        pages,
+			cameraID:     "02005E100022",
+			routes:       replacement,
+			wantClass:    sdk.CameraSourceFailureNotFound,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet},
 			wantHost:     "192.0.2.22",
 		},
 		{
@@ -148,6 +190,10 @@ func TestAxisSnapshot(t *testing.T) {
 			camera := newFakeAxisCamera(tc.routes)
 			var hosts []string
 			config := tc.config
+			if tc.pages != nil {
+				installNativeHostABI(t, &nativeHostABIHooks{getTargetPage: paginatedTargetPageHandler(tc.pages)})
+				config = pagedAxisEnvelope(len(tc.pages))
+			}
 			if config == nil {
 				config = axisConfig(true)
 			}
@@ -204,5 +250,28 @@ func TestAxisSnapshot(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// pagedAxisEnvelope is a fleet assignment whose targets the host delivers
+// through get_target_page, one camera per page.
+func pagedAxisEnvelope(itemCount int) map[string]any {
+	return map[string]any{
+		"schema": sdk.PluginInputsSchemaV1,
+		"template": map[string]any{
+			"scheme":     "https",
+			"username":   "invented-user",
+			"password":   "invented-pass",
+			"batch_size": 1,
+		},
+		"inputs": []map[string]any{
+			{
+				"name":       "targets",
+				"entity":     "devices",
+				"delivery":   "paginated",
+				"item_count": itemCount,
+				"items":      []any{},
+			},
+		},
 	}
 }
