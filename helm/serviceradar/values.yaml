@@ -3476,6 +3476,21 @@ cameraRecordingEvents:
   # ("45d"), from 120 to 9223372036 seconds. null keeps Core's default of 30 days.
   maxAge: null
 
+auditEvents:
+  # Opt-in durable audit change stream (AUDIT_CHANGE_EVENTS) carrying audit.changes.v1.>,
+  # audit.scope.v1, and audit.capture.v1.status.
+  enabled: false
+  # Enabled source IDs reconciled into platform.audit_event_sources (for example,
+  # recording.holds, recording.policies, recording.archive_settings,
+  # recording.storage_settings, recording.dispositions, recording.camera_availability,
+  # recording.access, ash_events:api_events).
+  sources: []
+  # 3Mi on tenant-2g, 32Mi on medium, 64Mi elsewhere when enabled.
+  maxBytes: null
+  replicas: 1
+  # Whole seconds or days with a d suffix (120..9223372036s). null uses Core's 30d default.
+  maxAge: null
+
 nvr:
   enabled: false
   replicas: 2

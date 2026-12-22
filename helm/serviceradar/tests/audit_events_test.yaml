@@ -1,0 +1,62 @@
+suite: audit change events
+templates:
+  - templates/core.yaml
+  - templates/nats.yaml
+tests:
+  - it: disables audit change events by default and blocks extraEnv overrides
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      auditEvents.enabled: false
+      core.extraEnv.SERVICERADAR_AUDIT_EVENTS_ENABLED: "true"
+      core.extraEnvValueFrom.SERVICERADAR_AUDIT_EVENTS_SOURCES.configMapKeyRef:
+        name: override
+        key: sources
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_AUDIT_EVENTS_ENABLED
+            value: "false"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_AUDIT_EVENTS_SOURCES
+          any: true
+  - it: injects audit event env vars and JetStream budget when enabled
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      auditEvents.enabled: true
+      auditEvents.sources:
+        - recording.holds
+        - recording.policies
+      auditEvents.maxAge: 45d
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_AUDIT_EVENTS_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_AUDIT_EVENTS_SOURCES
+            value: "recording.holds,recording.policies"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_JS_AUDIT_CHANGE_EVENTS_MAX_AGE
+            value: "45d"
+  - it: rejects invalid auditEvents.maxAge values
+    template: templates/core.yaml
+    set:
+      auditEvents.enabled: true
+      auditEvents.maxAge: "60"
+    asserts:
+      - failedTemplate:
+          errorMessage: auditEvents.maxAge must be at least 120 seconds, the stream's duplicate window

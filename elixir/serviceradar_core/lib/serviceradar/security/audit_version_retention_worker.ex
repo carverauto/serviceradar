@@ -35,6 +35,7 @@ defmodule ServiceRadar.Security.AuditVersionRetentionWorker do
     unique: [period: 3_600, states: :incomplete]
 
   alias Ecto.Adapters.SQL
+  alias ServiceRadar.Audit.AuditEventRelay
   alias ServiceRadar.Repo
 
   require Logger
@@ -122,6 +123,11 @@ defmodule ServiceRadar.Security.AuditVersionRetentionWorker do
 
     case SQL.query(Repo, sql, [retention_days, batch_size], timeout: @query_timeout_ms) do
       {:ok, %Postgrex.Result{num_rows: rows}} ->
+        if rows > 0 do
+          cutoff = DateTime.shift(DateTime.utc_now(), day: -retention_days)
+          AuditEventRelay.record_retention_purge(table, rows, cutoff, "retention")
+        end
+
         rows
 
       {:error, reason} ->
