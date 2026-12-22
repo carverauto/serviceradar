@@ -8,7 +8,7 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
   and unknown-`kid` refetch throttles in `ServiceRadarWebNGWeb.Auth.ConfigCache`.
   """
 
-  @behaviour ServiceRadarWebNG.Mcp.OAuth.IdPRefreshClient
+  @behaviour ServiceRadarWebNG.OAuth.IdPRefreshClient
 
   alias Palisade.JWT.Verifier
   alias Palisade.OIDC.Client, as: PalisadeOIDC

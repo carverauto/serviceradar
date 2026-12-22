@@ -152,7 +152,8 @@ ServiceRadar can keep the grant bound to the IdP session:
   to the web OIDC scopes (Settings → Authentication) so Authentik issues a
   refresh token, and include the `sid` claim on the id_token.
 
-Revoke a grant under **Settings → MCP Sessions**.
+Revoke a grant under **Settings → MCP Sessions**. Its access tokens
+stop working on their next request, not when they expire.
 
 ### Codex
 

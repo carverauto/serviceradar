@@ -844,6 +844,8 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/user_live/settings_test.exs",
         "test/phoenix/live/web_property_live_test.exs",
         "test/phoenix/mcp_oauth_test.exs",
+        "test/phoenix/mobile_oauth_rotation_db_test.exs",
+        "test/phoenix/mobile_oauth_test.exs",
         "test/phoenix/plugs/gateway_auth_policy_test.exs",
         "test/serviceradar/identity/policy_test.exs",
         "test/serviceradar/identity/timezone_migration_db_test.exs",

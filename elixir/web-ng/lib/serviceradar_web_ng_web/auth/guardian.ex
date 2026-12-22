@@ -32,6 +32,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   use Guardian, otp_app: :serviceradar_web_ng
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.Hooks
@@ -162,16 +163,32 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   - Validates scopes for API tokens
   - Checks if token has been revoked
   - Checks if all user tokens have been revoked
+  - Checks that the authorization grant behind the token, if any, is active
   """
   @impl Guardian
   def verify_claims(claims, opts) do
     expected_type = Keyword.get(opts, :token_type)
 
     with :ok <- verify_token_type(claims, expected_type),
-         :ok <- verify_not_revoked(claims) do
+         :ok <- verify_not_revoked(claims),
+         :ok <- verify_grant(claims) do
       {:ok, claims}
     end
   end
+
+  # Tokens issued under an authorization grant die with it, on every path that
+  # verifies a token, rather than living on until they expire. A grant that
+  # cannot be read counts as revoked.
+  defp verify_grant(%{"grant_id" => grant_id}) when is_binary(grant_id) do
+    case McpOAuthGrant.get_by_id(grant_id, actor: SystemActor.system(:oauth_token)) do
+      {:ok, %McpOAuthGrant{revoked_at: nil}} -> :ok
+      _revoked_or_unreadable -> {:error, :grant_revoked}
+    end
+  end
+
+  defp verify_grant(%{"grant_id" => _malformed}), do: {:error, :grant_revoked}
+
+  defp verify_grant(_claims), do: :ok
 
   @default_allowed_token_types ~w(access api)
 

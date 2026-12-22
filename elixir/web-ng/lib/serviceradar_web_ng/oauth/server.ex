@@ -1,0 +1,378 @@
+defmodule ServiceRadarWebNG.OAuth.Server do
+  @moduledoc """
+  Issues authorization codes, access tokens and rotating refresh tokens to the
+  first-party clients in `ServiceRadarWebNG.OAuth.Client`.
+
+  Code exchange and refresh decide and write under the grant's row lock, so
+  concurrent requests cannot each obtain a usable refresh token.
+  """
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.McpOAuthCode
+  alias ServiceRadar.Identity.McpOAuthGrant
+  alias ServiceRadar.Identity.McpOAuthRefreshToken
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.User
+  alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNG.OAuth
+  alias ServiceRadarWebNG.OAuth.Audit
+  alias ServiceRadarWebNG.OAuth.Client
+  alias ServiceRadarWebNG.OAuth.Grants
+  alias ServiceRadarWebNG.OAuth.IdPSession
+  alias ServiceRadarWebNG.OAuth.Pkce
+  alias ServiceRadarWebNG.OAuth.RedirectURI
+  alias ServiceRadarWebNG.OAuth.RefreshRotation
+  alias ServiceRadarWebNG.OAuth.SessionLimits
+
+  require Logger
+
+  @actor SystemActor.system(:oauth_token)
+
+  @type token_error ::
+          :invalid_client | :invalid_grant | :invalid_request | :client_disabled | :temporarily_unavailable
+
+  @doc "Whether the user may authorize the client at all."
+  @spec permitted?(User.t(), Client.t()) :: boolean()
+  def permitted?(_user, %Client{permission: nil}), do: true
+  def permitted?(user, %Client{permission: permission}), do: RBAC.has_permission?(user, permission)
+
+  @doc "Records consent and returns the redirect that carries the code to the client."
+  @spec complete_authorization(User.t(), map(), map()) ::
+          {:ok, McpOAuthGrant.t(), String.t()} | {:error, term()}
+  def complete_authorization(%User{} = user, request, idp) when is_map(request) and is_map(idp) do
+    with {:ok, client} <- fetch_client(request["client_id"]),
+         :ok <- ensure_permitted(user, client),
+         {:ok, grant} <- Grants.open(user, client, request, idp),
+         {:ok, code} <- issue_code(grant, request) do
+      Audit.authorize_approved(
+        actor_id: user.id,
+        client_id: client.id,
+        grant_id: grant.id,
+        scope: grant.scope,
+        idp_sid: idp[:idp_sid],
+        route: "/oauth/consent"
+      )
+
+      {:ok, grant, RedirectURI.append_query(request["redirect_uri"], %{"code" => code, "state" => request["state"]})}
+    end
+  end
+
+  @spec exchange_code(map()) :: {:ok, map()} | {:error, token_error()}
+  def exchange_code(params) do
+    with {:ok, client} <- fetch_client(params["client_id"]),
+         {:ok, plaintext} <- require_binary(params["code"]),
+         {:ok, _} <- require_binary(params["redirect_uri"]),
+         {:ok, _} <- require_binary(params["code_verifier"]),
+         {:ok, code} <- fetch_code(plaintext) do
+      fn -> exchange_locked(client, code.grant_id, plaintext, params) end
+      |> Grants.transact()
+      |> finish(&Audit.token_issued/1)
+    end
+  end
+
+  @spec refresh(map()) :: {:ok, map()} | {:error, token_error()}
+  def refresh(params) do
+    with {:ok, plaintext} <- require_binary(params["refresh_token"]),
+         {:ok, token} <- fetch_refresh(plaintext),
+         {:ok, client} <- refresh_client(token, params["client_id"]),
+         {:ok, grant} <- active_grant(token.grant_id),
+         :ok <- ensure_idp_session(token, grant) do
+      fn -> refresh_locked(client, grant.id, plaintext) end
+      |> Grants.transact()
+      |> finish(&Audit.refreshed/1)
+    end
+  end
+
+  @doc """
+  RFC 7009 revocation by refresh or access token. Ends the whole grant.
+
+  An unknown token, or one issued to another client, is not an error.
+  """
+  @spec revoke_token(map()) :: :ok | {:error, token_error()}
+  def revoke_token(params) do
+    with {:ok, client} <- Client.fetch(params["client_id"]),
+         {:ok, plaintext} <- require_binary(params["token"]) do
+      case grant_for_token(plaintext) do
+        {:ok, %McpOAuthGrant{} = grant} when grant.client_id == client.id -> revoke_grant(grant)
+        _ -> :ok
+      end
+    else
+      :error -> {:error, :invalid_client}
+      {:error, _} = error -> error
+    end
+  end
+
+  @spec revoke_grant(McpOAuthGrant.t()) :: :ok | {:error, :temporarily_unavailable}
+  def revoke_grant(%McpOAuthGrant{} = grant) do
+    with {:error, reason} <- Grants.revoke(grant), do: unavailable(reason)
+  end
+
+  @spec revoke_by_idp_sid(term(), term()) :: :ok | {:error, :temporarily_unavailable}
+  def revoke_by_idp_sid(iss, sid) do
+    with {:error, reason} <- Grants.revoke_by_idp_sid(iss, sid), do: unavailable(reason)
+  end
+
+  # Inside these transactions a refusal is an ordinary value, so writes that go
+  # with it (ending a reused family) commit. `{:error, _}` rolls back.
+
+  defp exchange_locked(client, grant_id, plaintext, params) do
+    with {:ok, grant} <- Grants.lock(grant_id),
+         {:ok, code} <- McpOAuthCode.get_by_code_hash(OAuth.sha256_hex(plaintext), actor: @actor) do
+      if usable?(grant) and code_matches?(code, client, params) do
+        with {:ok, _} <- McpOAuthCode.consume(code, actor: @actor) do
+          issue(client, grant, Ecto.UUID.generate(), fn _new -> :ok end)
+        end
+      else
+        {:refused, :invalid_grant}
+      end
+    end
+  end
+
+  defp refresh_locked(client, grant_id, plaintext) do
+    with {:ok, grant} <- Grants.lock(grant_id),
+         {:ok, token} <- McpOAuthRefreshToken.get_by_token_hash(OAuth.sha256_hex(plaintext), actor: @actor),
+         {:ok, successor} <- fetch_successor(token) do
+      if usable?(grant) do
+        token
+        |> RefreshRotation.decide(successor, DateTime.utc_now(), client.refresh_retry_seconds)
+        |> apply_decision(client, grant, token)
+      else
+        {:refused, :invalid_grant}
+      end
+    end
+  end
+
+  defp apply_decision(:rotate, client, grant, token) do
+    issue(client, grant, token.family_id, fn new ->
+      revoke_refresh(token, %{replaced_by_id: new.id})
+    end)
+  end
+
+  defp apply_decision({:retry, successor}, client, grant, token) do
+    issue(client, grant, token.family_id, fn new ->
+      with :ok <- revoke_refresh(successor, %{}),
+           {:ok, _} <- McpOAuthRefreshToken.replace_successor(token, %{replaced_by_id: new.id}, actor: @actor) do
+        :ok
+      end
+    end)
+  end
+
+  defp apply_decision(:expired, _client, _grant, _token), do: {:refused, :invalid_grant}
+
+  defp apply_decision(:reuse, client, grant, token) do
+    with :ok <- end_family(client, grant, token), do: {:reused, grant}
+  end
+
+  # One grant is one sign-in for a per-installation client, so reuse ends the
+  # grant and with it the unexpired access tokens. An MCP grant is shared by
+  # several clients, so only the reused family ends.
+  defp end_family(%Client{per_installation?: true}, grant, _token) do
+    case Grants.revoke_locked(grant.id) do
+      {:error, _} = error -> error
+      _ -> :ok
+    end
+  end
+
+  defp end_family(_client, _grant, token) do
+    with {:ok, tokens} <- McpOAuthRefreshToken.list_by_family(token.family_id, actor: @actor) do
+      Grants.revoke_tokens(tokens)
+    end
+  end
+
+  defp issue(client, grant, family_id, after_insert) do
+    now = DateTime.utc_now()
+
+    case SessionLimits.refresh_expires_at(client, grant, now) do
+      {:ok, expires_at} ->
+        with {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
+             :ok <- after_insert.(new),
+             {:ok, response} <- access_response(grant) do
+          {:issued, grant, Map.put(response, :refresh_token, plaintext)}
+        end
+
+      :not_refreshable ->
+        with {:ok, response} <- access_response(grant), do: {:issued, grant, response}
+
+      :expired ->
+        {:refused, :invalid_grant}
+    end
+  end
+
+  defp access_response(grant) do
+    with {:ok, _} <- McpOAuthGrant.touch(grant, actor: @actor),
+         {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor),
+         {:ok, access, _claims} <- mint_access(user, grant) do
+      {:ok,
+       %{
+         access_token: access,
+         token_type: "Bearer",
+         expires_in: OAuth.access_ttl_seconds(),
+         scope: grant.scope
+       }}
+    end
+  end
+
+  # `grant_id` lets `Auth.Guardian` reject the token as soon as the grant is revoked.
+  defp mint_access(user, grant) do
+    Guardian.create_api_token(user,
+      scopes: String.split(grant.scope),
+      claims: %{"client_id" => grant.client_id, "scope" => grant.scope, "grant_id" => grant.id},
+      ttl: {OAuth.access_ttl_seconds(), :second}
+    )
+  end
+
+  defp finish({:ok, {:issued, grant, response}}, audit) do
+    audit.(actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id, scope: grant.scope)
+    {:ok, response}
+  end
+
+  defp finish({:ok, {:reused, grant}}, _audit) do
+    Audit.refresh_reuse(actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id)
+    {:error, :invalid_grant}
+  end
+
+  defp finish({:ok, {:refused, reason}}, _audit), do: {:error, reason}
+  defp finish({:error, reason}, _audit), do: unavailable(reason)
+
+  # A failed write is not the client's fault: answering `invalid_grant` would
+  # make an app discard a session that still works.
+  defp unavailable(reason) do
+    kind = if is_exception(reason), do: inspect(reason.__struct__), else: "unexpected error"
+    Logger.error("OAuth token request failed: #{kind}")
+    {:error, :temporarily_unavailable}
+  end
+
+  defp issue_code(grant, request) do
+    plaintext = OAuth.random_token()
+
+    attrs = %{
+      grant_id: grant.id,
+      user_id: grant.user_id,
+      client_id: grant.client_id,
+      code_hash: OAuth.sha256_hex(plaintext),
+      redirect_uri: request["redirect_uri"],
+      code_challenge: request["code_challenge"],
+      scope: grant.scope,
+      expires_at: DateTime.shift(DateTime.utc_now(), second: OAuth.code_ttl_seconds())
+    }
+
+    with {:ok, _code} <- McpOAuthCode.create(attrs, actor: @actor), do: {:ok, plaintext}
+  end
+
+  defp insert_refresh(grant, family_id, expires_at) do
+    plaintext = OAuth.random_token()
+
+    attrs = %{
+      family_id: family_id,
+      grant_id: grant.id,
+      user_id: grant.user_id,
+      client_id: grant.client_id,
+      token_hash: OAuth.sha256_hex(plaintext),
+      scope: grant.scope,
+      expires_at: expires_at
+    }
+
+    with {:ok, token} <- McpOAuthRefreshToken.create(attrs, actor: @actor), do: {:ok, plaintext, token}
+  end
+
+  defp revoke_refresh(token, attrs) do
+    with {:ok, _} <- McpOAuthRefreshToken.revoke(token, attrs, actor: @actor), do: :ok
+  end
+
+  defp fetch_successor(%McpOAuthRefreshToken{replaced_by_id: nil}), do: {:ok, nil}
+  defp fetch_successor(%McpOAuthRefreshToken{replaced_by_id: id}), do: McpOAuthRefreshToken.get_by_id(id, actor: @actor)
+
+  defp usable?(%McpOAuthGrant{revoked_at: nil}), do: true
+  defp usable?(_grant), do: false
+
+  defp code_matches?(code, client, params) do
+    is_nil(code.consumed_at) and DateTime.after?(code.expires_at, DateTime.utc_now()) and
+      code.client_id == client.id and code.redirect_uri == params["redirect_uri"] and
+      Client.redirect_allowed?(client, code.redirect_uri) and
+      Pkce.valid_s256?(params["code_verifier"], code.code_challenge)
+  end
+
+  # The identity provider is asked outside the transaction: a slow provider must
+  # not hold a row lock. A spent token skips the question, because the answer is
+  # already decided or belongs to a retry whose first attempt asked it.
+  defp ensure_idp_session(%McpOAuthRefreshToken{revoked_at: revoked_at}, _grant) when not is_nil(revoked_at), do: :ok
+  defp ensure_idp_session(_token, %McpOAuthGrant{auth_method: :password}), do: :ok
+
+  defp ensure_idp_session(_token, grant) do
+    if SessionLimits.verifiable?(grant), do: check_idp_session(grant), else: :ok
+  end
+
+  defp check_idp_session(grant) do
+    case IdPSession.check(grant) do
+      {:ok, new_refresh} when is_binary(new_refresh) and new_refresh != "" ->
+        case McpOAuthGrant.bind_idp(grant, %{idp_refresh_token: new_refresh}, actor: @actor) do
+          {:ok, _} -> :ok
+          {:error, reason} -> unavailable(reason)
+        end
+
+      {:ok, _} ->
+        :ok
+
+      _ ->
+        Audit.idp_refresh_denied(
+          actor_id: grant.user_id,
+          client_id: grant.client_id,
+          grant_id: grant.id,
+          idp_sid: grant.idp_sid
+        )
+
+        with :ok <- revoke_grant(grant), do: {:error, :invalid_grant}
+    end
+  end
+
+  defp grant_for_token(plaintext) do
+    case fetch_refresh(plaintext) do
+      {:ok, token} ->
+        McpOAuthGrant.get_by_id(token.grant_id, actor: @actor)
+
+      _ ->
+        with {:ok, _user, %{"grant_id" => id}} <- Guardian.verify_token(plaintext, token_type: "api") do
+          McpOAuthGrant.get_by_id(id, actor: @actor)
+        end
+    end
+  end
+
+  defp active_grant(grant_id) do
+    case McpOAuthGrant.get_by_id(grant_id, actor: @actor) do
+      {:ok, %McpOAuthGrant{revoked_at: nil} = grant} -> {:ok, grant}
+      _ -> {:error, :invalid_grant}
+    end
+  end
+
+  defp fetch_code(plaintext) do
+    case McpOAuthCode.get_by_code_hash(OAuth.sha256_hex(plaintext), actor: @actor) do
+      {:ok, %McpOAuthCode{} = code} -> {:ok, code}
+      _ -> {:error, :invalid_grant}
+    end
+  end
+
+  defp fetch_refresh(plaintext) do
+    case McpOAuthRefreshToken.get_by_token_hash(OAuth.sha256_hex(plaintext), actor: @actor) do
+      {:ok, %McpOAuthRefreshToken{} = token} -> {:ok, token}
+      _ -> {:error, :invalid_grant}
+    end
+  end
+
+  # MCP clients may omit client_id on refresh; the token names its client.
+  defp refresh_client(token, client_id) when client_id in [nil, token.client_id], do: fetch_client(token.client_id)
+  defp refresh_client(_token, _client_id), do: {:error, :invalid_grant}
+
+  defp fetch_client(id) do
+    case Client.fetch(id) do
+      {:ok, client} -> if Client.enabled?(client), do: {:ok, client}, else: {:error, :client_disabled}
+      :error -> {:error, :invalid_client}
+    end
+  end
+
+  defp ensure_permitted(user, client) do
+    if permitted?(user, client), do: :ok, else: {:error, :forbidden}
+  end
+
+  defp require_binary(value) when is_binary(value) and value != "", do: {:ok, value}
+  defp require_binary(_value), do: {:error, :invalid_request}
+end

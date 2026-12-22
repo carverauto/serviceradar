@@ -1211,6 +1211,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     pipe_through(:oauth_token)
 
     post("/token", OAuthController, :token)
+    post("/revoke", OAuthRevocationController, :create)
   end
 
   scope "/oauth", ServiceRadarWebNGWeb do

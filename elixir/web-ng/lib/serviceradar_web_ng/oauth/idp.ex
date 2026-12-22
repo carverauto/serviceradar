@@ -1,4 +1,4 @@
-defmodule ServiceRadarWebNG.Mcp.OAuth.IdP do
+defmodule ServiceRadarWebNG.OAuth.IdP do
   @moduledoc false
 
   alias ServiceRadarWebNG.Accounts.Scope

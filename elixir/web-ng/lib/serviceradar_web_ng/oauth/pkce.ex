@@ -1,4 +1,4 @@
-defmodule ServiceRadarWebNG.Mcp.OAuth.Pkce do
+defmodule ServiceRadarWebNG.OAuth.Pkce do
   @moduledoc false
 
   @spec challenge_s256(String.t()) :: String.t()

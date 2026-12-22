@@ -262,6 +262,8 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/web_property_live_test.exs",
     "test/phoenix/mcp_oauth_test.exs",
     "test/phoenix/mcp_test.exs",
+    "test/phoenix/mobile_oauth_rotation_db_test.exs",
+    "test/phoenix/mobile_oauth_test.exs",
     "test/phoenix/plugs/gateway_auth_policy_test.exs",
     "test/phoenix/settings/pending_approvals_test.exs",
     "test/phoenix/user_auth_test.exs",

@@ -34,6 +34,7 @@ defmodule ServiceRadarWebNGWeb do
       ServiceRadarWebNG.Edge,
       ServiceRadarWebNG.Homepage,
       ServiceRadarWebNG.Mcp,
+      ServiceRadarWebNG.OAuth,
       ServiceRadarWebNG.Plugins,
       ServiceRadarWebNG.RBAC,
       ServiceRadarWebNG.SRQL,

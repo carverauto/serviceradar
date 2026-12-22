@@ -1,14 +1,14 @@
-defmodule ServiceRadarWebNG.Mcp.OAuth.IdPSessionTest do
+defmodule ServiceRadarWebNG.OAuth.IdPSessionTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadar.Identity.McpOAuthGrant
-  alias ServiceRadarWebNG.Mcp.OAuth.IdPSession
+  alias ServiceRadarWebNG.OAuth.IdPSession
 
   @moduletag :db_free
 
   defmodule RefreshClient do
     @moduledoc false
-    @behaviour ServiceRadarWebNG.Mcp.OAuth.IdPRefreshClient
+    @behaviour ServiceRadarWebNG.OAuth.IdPRefreshClient
 
     @impl true
     def refresh_tokens("synthetic-refresh"), do: {:ok, %{"refresh_token" => "synthetic-rotated-refresh"}}

@@ -1,4 +1,4 @@
-defmodule ServiceRadarWebNG.Mcp.OAuth.RedirectURI do
+defmodule ServiceRadarWebNG.OAuth.RedirectURI do
   @moduledoc false
 
   alias Palisade.RedirectOrigin
