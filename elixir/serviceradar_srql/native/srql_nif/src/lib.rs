@@ -51,11 +51,31 @@ fn parse_ast(env: Env, srql_query: String) -> Term {
 /// `partitioned`), both from core. StarRocks trace summary queries are refused
 /// without the horizon, and a horizon without a layout, or with an unknown
 /// one, is refused.
+///
+/// `camera_scope` is the caller's trusted camera scope, `:all` or
+/// `{:device_groups, ids}`. `nil` means none was supplied, and
+/// `in:camera_sources` fails closed.
 #[derive(rustler::NifMap)]
 struct TranslateOptions {
     permitted_signals: Option<Vec<String>>,
     trace_summary_horizon_seconds: Option<i64>,
     trace_layout: Option<String>,
+    camera_scope: Option<CameraScope>,
+}
+
+#[derive(rustler::NifTaggedEnum)]
+enum CameraScope {
+    All,
+    DeviceGroups(Vec<String>),
+}
+
+impl From<CameraScope> for srql::config::CameraScope {
+    fn from(scope: CameraScope) -> Self {
+        match scope {
+            CameraScope::All => Self::All,
+            CameraScope::DeviceGroups(ids) => Self::DeviceGroups(ids),
+        }
+    }
 }
 
 fn trace_summary_read(
@@ -109,6 +129,7 @@ fn translate_with_options(
 
     let mut config = srql::config::AppConfig::embedded("postgres://unused/db".to_string());
     config.trace_summary_read = trace_summary_read;
+    config.camera_scope = options.camera_scope.map(Into::into);
 
     let response = match srql::query::translate_request(&config, request) {
         Ok(response) => response,

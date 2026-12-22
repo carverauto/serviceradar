@@ -56,13 +56,18 @@ defmodule ServiceRadarSRQL.Native do
   writer's late-span horizon, and `"trace_layout"`, the warehouse's trace
   layout (`"legacy"` or `"partitioned"`). StarRocks trace summary queries are
   refused without the horizon, and a horizon without a layout is refused, as is
-  an unknown layout. Unknown keys are ignored.
+  an unknown layout.
+
+  `"camera_scope"` is the caller's camera scope as `ServiceRadar.Camera.Access.scope/2`
+  returns it, `:all` or `{:device_groups, ids}`. `in:camera_sources` applies it
+  inside the query and is refused as forbidden without one. Unknown keys are ignored.
   """
   def translate(query, limit, cursor, direction, mode, permitted_signals, options) do
     translate_with_options(query, limit, cursor, direction, mode, %{
       permitted_signals: permitted_signals,
       trace_summary_horizon_seconds: horizon_option(options),
-      trace_layout: layout_option(options)
+      trace_layout: layout_option(options),
+      camera_scope: camera_scope_option(options)
     })
   end
 
@@ -71,6 +76,9 @@ defmodule ServiceRadarSRQL.Native do
 
   defp layout_option(%{"trace_layout" => layout}) when is_binary(layout), do: layout
   defp layout_option(_options), do: nil
+
+  defp camera_scope_option(%{"camera_scope" => scope}), do: scope
+  defp camera_scope_option(_options), do: nil
 
   @doc false
   def translate_with_options(_query, _limit, _cursor, _direction, _mode, _options), do: :erlang.nif_error(:nif_not_loaded)

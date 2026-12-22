@@ -341,8 +341,8 @@ to update several devices at once, only covered devices are updated. The
 their live video. `devices.cameras.recordings.view` opens those cameras'
 recordings, timelines, thumbnails, clips and clip search. Each is separate, and
 neither needs any fleet-wide permission: a user with only a camera grant can open
-the Cameras page and sees only their cameras. SRQL `in:cameras` queries still
-require fleet-wide `devices.cameras.view`.
+the Cameras page and sees only their cameras. SRQL `in:cameras` queries return,
+count and page over the same cameras.
 
 A grant never confers deleting, restoring or bulk-deleting devices, and never
 confers changing group membership. Those stay fleet-wide permissions.

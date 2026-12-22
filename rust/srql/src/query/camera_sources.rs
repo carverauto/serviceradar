@@ -7,9 +7,16 @@
 //! Source URLs, per-profile URL overrides and free-form metadata are never
 //! selected: RTSP URLs routinely embed device credentials, and the relay opens
 //! the upstream stream on the agent, so a viewer never needs them.
+//!
+//! The caller's camera scope is part of the WHERE clause, so rows, counts, stats
+//! and pages all cover only the cameras the caller may see.
+
+mod device;
+mod stats;
 
 use super::{BindParam, QueryPlan, bind_sql_param, rewrite_placeholders};
 use crate::{
+    config::CameraScope,
     error::{Result, ServiceError},
     jsonb::DbJson,
     parser::{Entity, Filter, FilterOp, FilterValue, OrderClause, OrderDirection},
@@ -30,11 +37,14 @@ struct JsonPayload {
     payload: DbJson,
 }
 
-pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> Result<Vec<Value>> {
-    ensure_entity(plan)?;
+pub(super) async fn execute(
+    conn: &mut AsyncPgConnection,
+    plan: &QueryPlan,
+    scope: Option<&CameraScope>,
+) -> Result<Vec<Value>> {
     // Execute exactly the SQL `to_sql_and_params` returns; see public_endpoints.rs
     // for why a second `?`-form build must never reach Diesel.
-    let query = execution_query(plan)?;
+    let query = execution_query(plan, scope)?;
 
     let rows: Vec<JsonPayload> = query
         .load::<JsonPayload>(conn)
@@ -47,8 +57,11 @@ pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> R
         .collect())
 }
 
-pub(super) fn execution_query(plan: &QueryPlan) -> Result<BoxedSqlQuery<'static, Pg, SqlQuery>> {
-    let (sql, binds) = to_sql_and_params(plan)?;
+pub(super) fn execution_query(
+    plan: &QueryPlan,
+    scope: Option<&CameraScope>,
+) -> Result<BoxedSqlQuery<'static, Pg, SqlQuery>> {
+    let (sql, binds) = to_sql_and_params(plan, scope)?;
     let mut query = sql_query(sql).into_boxed::<Pg>();
 
     for bind in binds {
@@ -58,9 +71,12 @@ pub(super) fn execution_query(plan: &QueryPlan) -> Result<BoxedSqlQuery<'static,
     Ok(query)
 }
 
-pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindParam>)> {
+pub(super) fn to_sql_and_params(
+    plan: &QueryPlan,
+    scope: Option<&CameraScope>,
+) -> Result<(String, Vec<BindParam>)> {
     ensure_entity(plan)?;
-    let built = build_sql(plan)?;
+    let built = build_sql(plan, scope)?;
     Ok((rewrite_placeholders(&built.sql), built.binds))
 }
 
@@ -75,9 +91,9 @@ fn ensure_entity(plan: &QueryPlan) -> Result<()> {
             "entity not supported by camera_sources query".into(),
         ));
     }
-    if plan.stats.is_some() {
+    if plan.downsample.is_some() || plan.rollup_stats.is_some() {
         return Err(ServiceError::InvalidRequest(
-            "camera_sources does not support stats queries".into(),
+            "camera_sources does not support downsampling or rollup_stats".into(),
         ));
     }
     Ok(())
@@ -143,9 +159,12 @@ const PAYLOAD_SQL: &str = concat!(
  )"
 );
 
-fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
-    let mut where_parts = Vec::new();
+fn build_sql(plan: &QueryPlan, scope: Option<&CameraScope>) -> Result<BuiltSql> {
     let mut binds = Vec::new();
+    // Access first: without a scope nothing else about the query is evaluated.
+    let mut where_parts: Vec<String> = device::scope_condition(scope, &mut binds)?
+        .into_iter()
+        .collect();
 
     if let Some(TimeRange { start, end }) = &plan.time_range {
         where_parts.push("cs.updated_at >= ? AND cs.updated_at <= ?".to_string());
@@ -171,15 +190,16 @@ fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
     binds.push(BindParam::Int(plan.limit));
     binds.push(BindParam::Int(plan.offset));
 
-    Ok(BuiltSql {
-        sql: format!(
+    let sql = match plan.stats.as_ref().map(|stats| stats.as_raw().trim()) {
+        Some(raw) if !raw.is_empty() => stats::StatsSpec::parse(raw)?.sql(&where_sql),
+        _ => format!(
             "SELECT {PAYLOAD_SQL} AS payload \
              FROM platform.camera_sources AS cs\
              {where_sql}{} LIMIT ? OFFSET ?",
             order_sql(&plan.order)?
         ),
-        binds,
-    })
+    };
+    Ok(BuiltSql { sql, binds })
 }
 
 /// Whether the query asked for retired cameras: `include_retired:true`,
@@ -196,7 +216,7 @@ fn shows_retired(plan: &QueryPlan) -> Result<bool> {
                 }
                 shows |= parse_bool_filter(filter)?;
             }
-            "lifecycle_state" | "retired_reason" => shows = true,
+            "lifecycle_state" | "lifecycle" | "retired_reason" => shows = true,
             _ => {}
         }
     }
@@ -210,8 +230,13 @@ fn filter_condition(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<Optio
         "relay_eligible" | "viewable" | "has_viewable_profile" => {
             return viewable_condition(filter).map(Some);
         }
-        "lifecycle_state" => return lifecycle_condition(filter, binds).map(Some),
+        "lifecycle_state" | "lifecycle" => return lifecycle_condition(filter, binds).map(Some),
+        "group" | "device_group" => return device::group_condition(filter, binds).map(Some),
         _ => {}
+    }
+    if let Some(key) = filter.field.strip_prefix("tags.") {
+        device::bind_tag_key(key, binds)?;
+        return text_condition(device::TAG_SQL, filter, binds).map(Some);
     }
 
     let field_sql = field_column(filter.field.as_str()).ok_or_else(|| {
@@ -236,6 +261,8 @@ fn field_column(field: &str) -> Option<&'static str> {
         "assigned_gateway_id" | "gateway_id" => Some("cs.assigned_gateway_id"),
         "last_event_type" => Some("cs.last_event_type"),
         "retired_reason" => Some("cs.retired_reason"),
+        "region" => Some(device::REGION_SQL),
+        "model" => Some(device::MODEL_SQL),
         _ => None,
     }
 }
@@ -328,14 +355,24 @@ fn text_condition(field_sql: &str, filter: &Filter, binds: &mut Vec<BindParam>) 
             binds.push(BindParam::Text(filter.value.as_scalar()?.to_string()));
             Ok(format!("{field_sql} ILIKE ?"))
         }
-        FilterOp::In => {
+        FilterOp::NotLike => {
+            binds.push(BindParam::Text(filter.value.as_scalar()?.to_string()));
+            Ok(format!("COALESCE({field_sql}, '') NOT ILIKE ?"))
+        }
+        FilterOp::In | FilterOp::NotIn => {
             let values = filter.value.as_list()?.to_vec();
             if values.is_empty() {
-                Ok("TRUE".into())
-            } else {
-                binds.push(BindParam::TextArray(values));
-                Ok(format!("{field_sql} = ANY(?)"))
+                return Err(ServiceError::InvalidRequest(format!(
+                    "camera_sources '{}' filter needs at least one value",
+                    filter.field
+                )));
             }
+            binds.push(BindParam::TextArray(values));
+            Ok(if matches!(filter.op, FilterOp::In) {
+                format!("{field_sql} = ANY(?)")
+            } else {
+                format!("NOT (COALESCE({field_sql}, '') = ANY(?))")
+            })
         }
         _ => Err(ServiceError::InvalidRequest(format!(
             "unsupported operator for camera_sources text filter: {:?}",
@@ -391,6 +428,10 @@ mod tests {
         parser,
         query::{QueryRequest, build_query_plan},
     };
+
+    fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindParam>)> {
+        super::to_sql_and_params(plan, Some(&CameraScope::All))
+    }
 
     fn plan(query: &str) -> QueryPlan {
         let request = QueryRequest {
@@ -514,8 +555,106 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_fields_and_stats() {
+    fn rejects_unknown_fields() {
         assert!(to_sql_and_params(&plan("in:camera_sources source_url:x limit:5")).is_err());
         assert!(to_sql_and_params(&plan("in:camera_sources metadata:x limit:5")).is_err());
+    }
+
+    #[test]
+    fn refuses_a_query_without_a_camera_scope() {
+        for query in [
+            "in:cameras limit:5",
+            "in:cameras stats:\"count() as total\"",
+            "in:cameras lifecycle_state:gone",
+        ] {
+            let result = super::to_sql_and_params(&plan(query), None);
+            assert!(
+                matches!(result, Err(ServiceError::Forbidden(_))),
+                "{query}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn device_group_scope_restricts_rows_and_counts_alike() {
+        let group = "00000000-0000-4000-8000-000000000001".to_string();
+        let scope = CameraScope::DeviceGroups(vec![group.clone()]);
+        let restriction = "WHERE EXISTS (SELECT 1 FROM platform.device_group_memberships AS granted \
+             WHERE granted.device_uid = cs.device_uid \
+             AND granted.device_group_id = ANY($1::text[]::uuid[])) AND ";
+
+        for query in [
+            "in:cameras vendor:acme sort:vendor:desc limit:5",
+            "in:cameras include_retired:true vendor:acme limit:5",
+            "in:cameras vendor:acme stats:\"count() as total\"",
+            "in:cameras vendor:acme stats:\"count() as total by region\"",
+        ] {
+            let (sql, binds) = super::to_sql_and_params(&plan(query), Some(&scope)).expect("sql");
+            assert!(sql.contains(restriction), "{query}: {sql}");
+            assert!(
+                matches!(&binds[0], BindParam::TextArray(ids) if ids == &[group.clone()]),
+                "{query}: {binds:?}"
+            );
+            assert!(sql.contains("cs.vendor = $2"), "{query}: {sql}");
+        }
+
+        let (sql, _) = to_sql_and_params(&plan("in:cameras limit:5")).expect("sql");
+        assert!(!sql.contains("device_group_memberships"), "{sql}");
+    }
+
+    #[test]
+    fn device_filters_bind_in_query_order() {
+        let (sql, binds) = to_sql_and_params(&plan(
+            "in:cameras tags.Gate:B12 region:west model:(m1,m2) group:\"Gate B12\" limit:5",
+        ))
+        .expect("sql");
+        for fragment in [
+            "(SELECT d.tags ->> $1::text FROM platform.ocsf_devices AS d WHERE d.uid = cs.device_uid) = $2",
+            "(SELECT d.region FROM platform.ocsf_devices AS d WHERE d.uid = cs.device_uid) = $3",
+            "(SELECT d.model FROM platform.ocsf_devices AS d WHERE d.uid = cs.device_uid) = ANY($4)",
+            "ARRAY[g.id::text, g.name::text] && $5::text[]",
+            "JOIN subtree ON child.parent_id = subtree.id",
+            "LIMIT $6 OFFSET $7",
+        ] {
+            assert!(sql.contains(fragment), "missing {fragment}: {sql}");
+        }
+        assert!(
+            matches!(&binds[0], BindParam::Text(key) if key == "Gate"),
+            "tag keys keep their case: {binds:?}"
+        );
+        assert_eq!(binds.len(), 7);
+
+        let (sql, _) = to_sql_and_params(&plan("in:cameras !group:west limit:5")).expect("sql");
+        assert!(sql.contains("NOT (cs.device_uid IN ("), "{sql}");
+        assert!(to_sql_and_params(&plan("in:cameras group:>west limit:5")).is_err());
+    }
+
+    #[test]
+    fn stats_group_by_supported_fields_only() {
+        let (sql, binds) = to_sql_and_params(&plan(
+            "in:cameras stats:\"count() as total by lifecycle_state, model\" limit:5",
+        ))
+        .expect("sql");
+        assert!(
+            sql.contains("jsonb_build_object('lifecycle_state', g0, 'model', g1, 'total', n)"),
+            "{sql}"
+        );
+        assert!(sql.contains(HIDES_RETIRED), "{sql}");
+        assert!(sql.contains("GROUP BY 1, 2"), "{sql}");
+        assert!(
+            sql.ends_with("ORDER BY n DESC, g0, g1 LIMIT $1 OFFSET $2"),
+            "{sql}"
+        );
+        assert_eq!(binds.len(), 2);
+
+        for stats in [
+            "count() as total by source_url",
+            "count() as total by",
+            "sum(id) as total",
+            "count() as to'tal",
+        ] {
+            let query = format!("in:cameras stats:\"{stats}\"");
+            assert!(to_sql_and_params(&plan(&query)).is_err(), "{stats}");
+        }
     }
 }

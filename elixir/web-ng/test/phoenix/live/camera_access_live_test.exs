@@ -10,12 +10,14 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
   import Phoenix.LiveViewTest
 
   import ServiceRadar.Test.CameraAccessFixtures,
-    only: [assign!: 3, camera!: 1, grant!: 3, group!: 0, group!: 1, revoke!: 2, user!: 1]
+    only: [assign!: 3, camera!: 1, grant!: 3, group!: 0, group!: 1, revoke!: 2, system: 0, user!: 1]
 
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraFleetSummary
+  alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNG.TestSupport.CameraRelaySessionManagerStub
   alias ServiceRadarWebNGWeb.CameraArchiveAccess
   alias ServiceRadarWebNGWeb.DashboardLive.Data.ServiceSparklines
@@ -93,6 +95,63 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
 
     assign!(ctx.granted.device_uid, [], [ctx.gate])
     assert {:error, :recording_block_not_found} = CameraArchiveAccess.source(scope, ctx.granted.id)
+  end
+
+  test "in:cameras returns, counts and pages only the caller's cameras", ctx do
+    scope = Scope.for_user(ctx.member)
+    assert {:error, :forbidden} = SRQL.query("in:cameras", %{scope: scope})
+    assert {:error, :forbidden} = SRQL.query("in:cameras", %{})
+
+    second = camera!([ctx.gate])
+    grant = grant!(ctx.member, ctx.region, [@view])
+    update_device!(ctx.granted, %{region: "invented-west", model: "INV-1", tags: %{"Gate" => "B12"}})
+    update_device!(ctx.other, %{region: "invented-west", model: "INV-1", tags: %{"Gate" => "B12"}})
+    granted = Enum.sort([ctx.granted.id, second.id])
+
+    assert ids("in:cameras", scope) == granted
+    assert ids("in:cameras include_retired:true sort:vendor:desc", scope) == granted
+    assert [%{"total" => 2}] = rows(~s|in:cameras stats:"count() as total"|, scope)
+
+    assert {:ok, %{"results" => [first], "pagination" => %{"next_cursor" => cursor}}} =
+             SRQL.query("in:cameras", %{scope: scope, limit: 1})
+
+    assert {:ok, %{"results" => [last]}} = SRQL.query("in:cameras", %{scope: scope, limit: 1, cursor: cursor})
+    assert Enum.sort([first["id"], last["id"]]) == granted
+
+    for filter <- ["tags.Gate:B12", "region:invented-west", "model:INV-1"] do
+      assert ids("in:cameras #{filter}", scope) == [ctx.granted.id], filter
+    end
+
+    assert ids("in:cameras group:#{ctx.region.name}", scope) == granted
+    assert ids("in:cameras !group:#{ctx.gate.id}", scope) == []
+
+    revoke!(ctx.member, grant)
+    assert {:error, :forbidden} = SRQL.query("in:cameras", %{scope: scope})
+  end
+
+  test "in:cameras group: finds a camera through any membership, for a fleet-wide viewer", ctx do
+    second_group = group!()
+    assign!(ctx.granted.device_uid, [second_group], [])
+    scope = Scope.for_user(user!([@view]))
+
+    for group <- [ctx.region, ctx.gate, second_group] do
+      assert ids("in:cameras group:#{group.name}", scope) == [ctx.granted.id]
+    end
+
+    assert ids("in:cameras device_uid:(#{ctx.granted.device_uid},#{ctx.other.device_uid})", scope) ==
+             Enum.sort([ctx.granted.id, ctx.other.id])
+  end
+
+  defp rows(query, scope) do
+    assert {:ok, %{"results" => rows}} = SRQL.query(query, %{scope: scope})
+    rows
+  end
+
+  defp ids(query, scope), do: query |> rows(scope) |> Enum.map(& &1["id"]) |> Enum.sort()
+
+  defp update_device!(camera, attrs) do
+    {:ok, device} = Device.get_by_uid(camera.device_uid, false, actor: system())
+    device |> Ash.Changeset.for_update(:update, attrs, actor: system()) |> Ash.update!()
   end
 
   # Records every relay the page asks for and answers with an opening session.

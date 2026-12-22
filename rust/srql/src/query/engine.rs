@@ -97,6 +97,10 @@ impl QueryEngine {
             // Ahead of the downsample branch: this entity's access check lives in
             // its own builder, so no other builder may ever run it.
             otel_services::execute(&mut conn, &plan, request.permitted_signals.as_deref()).await?
+        } else if matches!(plan.entity, Entity::CameraSources) {
+            // For the same reason: the caller's camera scope is applied in this
+            // entity's builder.
+            camera_sources::execute(&mut conn, &plan, self.config.camera_scope.as_ref()).await?
         } else if plan.downsample.is_some()
             && !is_profile_stats
             && !super::sysmon::is_entity(&plan.entity)
@@ -111,7 +115,10 @@ impl QueryEngine {
                 }
                 Entity::AddonStatuses => addon_statuses::execute(&mut conn, &plan).await?,
                 Entity::PublicEndpoints => public_endpoints::execute(&mut conn, &plan).await?,
-                Entity::CameraSources => camera_sources::execute(&mut conn, &plan).await?,
+                Entity::CameraSources => {
+                    camera_sources::execute(&mut conn, &plan, self.config.camera_scope.as_ref())
+                        .await?
+                }
                 Entity::Websites => websites::execute(&mut conn, &plan).await?,
                 Entity::SecurityEvents => security_events::execute(&mut conn, &plan).await?,
                 Entity::MergeAudit => identity::merge_audit::execute(&mut conn, &plan).await?,

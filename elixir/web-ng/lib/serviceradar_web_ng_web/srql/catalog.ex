@@ -2039,7 +2039,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "viewable",
         "lifecycle_state",
         "retired_reason",
-        "include_retired"
+        "include_retired",
+        "group",
+        "region",
+        "model"
       ],
       # Retired cameras are hidden unless the query asks: `include_retired:true`, or a
       # `lifecycle_state` / `retired_reason` filter. Missing cameras stay listed.

@@ -82,6 +82,10 @@ pub fn translate_request(
         // Ahead of the downsample branch: this entity's access check lives in its
         // own builder, so no other builder may ever compile it.
         otel_services::to_sql_and_params(&plan, request.permitted_signals.as_deref())?
+    } else if matches!(plan.entity, Entity::CameraSources) {
+        // Ahead of the downsample branch for the same reason: the caller's camera
+        // scope is applied in this entity's builder.
+        camera_sources::to_sql_and_params(&plan, config.camera_scope.as_ref())?
     } else if plan.downsample.is_some()
         && !is_profile_stats
         && !super::sysmon::is_entity(&plan.entity)
@@ -96,7 +100,9 @@ pub fn translate_request(
             }
             Entity::AddonStatuses => addon_statuses::to_sql_and_params(&plan)?,
             Entity::PublicEndpoints => public_endpoints::to_sql_and_params(&plan)?,
-            Entity::CameraSources => camera_sources::to_sql_and_params(&plan)?,
+            Entity::CameraSources => {
+                camera_sources::to_sql_and_params(&plan, config.camera_scope.as_ref())?
+            }
             Entity::Websites => websites::to_sql_and_params(&plan)?,
             Entity::SecurityEvents => security_events::to_sql_and_params(&plan)?,
             Entity::MergeAudit => identity::merge_audit::to_sql_and_params(&plan)?,
