@@ -15,6 +15,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadar.Camera.RelaySessionManager
   alias ServiceRadarCoreElx.CameraMediaSessionTracker
+  alias ServiceRadarCoreElx.CameraRelay.PipelineManager
 
   require Logger
 
@@ -130,6 +131,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
       state
       |> cancel_close_timer(relay_session_id)
       |> update_viewers(relay_session_id, &Map.put(&1, viewer_id, media_path(join)))
+
+    if media_path(join) != :webrtc, do: PipelineManager.websocket_viewer_joined(relay_session_id)
 
     :ok =
       session_tracker(state).sync_viewer_count(

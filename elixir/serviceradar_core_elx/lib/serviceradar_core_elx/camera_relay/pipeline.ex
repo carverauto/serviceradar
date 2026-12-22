@@ -65,6 +65,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
     {[notify_child: {@source, {:media_chunk, chunk}}], offer_recording(state, chunk)}
   end
 
+  def handle_info(:websocket_viewer_joined, _ctx, state) do
+    {[notify_child: {:browser_pubsub_sink, :viewer_joined}], state}
+  end
+
   def handle_info(:end_of_stream, _ctx, state) do
     if state.recorder, do: Inbox.finish(state.recorder.inbox)
     {[notify_child: {@source, :end_of_stream}], state}

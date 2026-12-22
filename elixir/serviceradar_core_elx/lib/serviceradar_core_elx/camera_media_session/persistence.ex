@@ -4,8 +4,11 @@ defmodule ServiceRadarCoreElx.CameraMediaSession.Persistence do
 
   Renewals and viewer syncs run one at a time in a task, so they reach the
   database in the order they were asked for while media keeps flowing. What
-  waits behind the running one is bounded: at most one renewal, one viewer
-  sync, and one release per viewer that left in the meantime.
+  waits behind the running one is bounded: the latest viewer snapshot, whether
+  a renewal is due, and the ids of up to 64 viewers that left in the
+  meantime. Every write carries the latest snapshot, so a departed viewer is
+  never acquired again; past the bound the oldest id is dropped and its lease
+  expires on its own.
 
   Opening and closing are waited for. Both are the relay's own lifecycle and
   hold up nobody else's.
@@ -15,6 +18,7 @@ defmodule ServiceRadarCoreElx.CameraMediaSession.Persistence do
 
   @task_supervisor ServiceRadarCoreElx.CameraMediaSession.TaskSupervisor
   @close_settle_ms 1_000
+  @max_released 64
 
   @enforce_keys [:module, :opts, :relay_session_id, :media_ingest_id]
   defstruct [
@@ -23,9 +27,9 @@ defmodule ServiceRadarCoreElx.CameraMediaSession.Persistence do
     :relay_session_id,
     :media_ingest_id,
     :running,
-    renew: nil,
     viewers: nil,
-    released: %{}
+    renew?: false,
+    released: []
   ]
 
   def new(relay_session_id, media_ingest_id) do
@@ -39,19 +43,15 @@ defmodule ServiceRadarCoreElx.CameraMediaSession.Persistence do
 
   def activate(store, attrs), do: await(store, :activate_session, attrs)
 
-  @doc "Queues a lease renewal. A renewal carries the viewers, so it replaces a waiting viewer sync."
-  def renew(store, viewer_attrs) do
-    run_next(%{store | renew: Map.put(viewer_attrs, :renew_ingest?, true), viewers: nil})
-  end
+  @doc "Queues a lease renewal, which also writes the viewers."
+  def renew(store, viewer_attrs), do: run_next(%{store | viewers: viewer_attrs, renew?: true})
 
   @doc "Queues the current viewers and, when one left, the release of its lease."
-  def sync_viewers(store, viewer_attrs, nil) do
-    run_next(%{store | viewers: Map.put(viewer_attrs, :renew_ingest?, false)})
-  end
+  def sync_viewers(store, viewer_attrs, nil), do: run_next(%{store | viewers: viewer_attrs})
 
   def sync_viewers(store, viewer_attrs, released_viewer_id) do
-    attrs = Map.merge(viewer_attrs, %{renew_ingest?: false, released_viewer_id: released_viewer_id})
-    run_next(%{store | released: Map.put(store.released, released_viewer_id, attrs)})
+    released = Enum.take(List.delete(store.released, released_viewer_id) ++ [released_viewer_id], -@max_released)
+    run_next(%{store | viewers: viewer_attrs, released: released})
   end
 
   @doc """
@@ -74,24 +74,35 @@ defmodule ServiceRadarCoreElx.CameraMediaSession.Persistence do
 
   def fail(store, attrs), do: store |> settle() |> await(:fail_session, attrs)
 
-  defp run_next(%{running: nil, renew: %{} = attrs} = store), do: start(%{store | renew: nil}, :renew, attrs)
-
-  defp run_next(%{running: nil, released: released} = store) when map_size(released) > 0 do
-    {viewer_id, attrs} = Enum.at(released, 0)
-    start(%{store | released: Map.delete(released, viewer_id)}, :sync_viewers, attrs)
-  end
-
-  defp run_next(%{running: nil, viewers: %{} = attrs} = store) do
-    start(%{store | viewers: nil}, :sync_viewers, attrs)
+  defp run_next(%{running: nil, viewers: %{} = viewers} = store) do
+    {operation, attrs, store} = next_write(store, viewers)
+    start(store, operation, attrs)
   end
 
   defp run_next(store), do: store
+
+  defp next_write(%{renew?: true} = store, viewers) do
+    {:renew, Map.put(viewers, :renew_ingest?, true), %{store | renew?: false, viewers: keep(viewers, store.released)}}
+  end
+
+  defp next_write(%{released: []} = store, viewers) do
+    {:sync_viewers, Map.put(viewers, :renew_ingest?, false), %{store | viewers: nil}}
+  end
+
+  defp next_write(%{released: [viewer_id | rest]} = store, viewers) do
+    attrs = Map.merge(viewers, %{renew_ingest?: false, released_viewer_id: viewer_id})
+    {:sync_viewers, attrs, %{store | viewers: keep(viewers, rest), released: rest}}
+  end
+
+  # Releases still waiting are written with the latest snapshot.
+  defp keep(_viewers, []), do: nil
+  defp keep(viewers, _released), do: viewers
 
   defp start(store, operation, attrs), do: %{store | running: {async(store, :heartbeat_session, attrs), operation}}
 
   # The close must be the last write, so the running one gets a moment to
   # finish and is stopped (its transaction rolls back) if it does not.
-  defp settle(%{running: nil} = store), do: %{store | renew: nil, viewers: nil, released: %{}}
+  defp settle(%{running: nil} = store), do: %{store | viewers: nil, renew?: false, released: []}
 
   defp settle(%{running: {task, _operation}} = store) do
     _ = Task.yield(task, @close_settle_ms) || Task.shutdown(task, :brutal_kill)

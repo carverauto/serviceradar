@@ -68,14 +68,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
           pending_reply_to: from
       })
 
-    case config.pipeline_manager.add_webrtc_viewer(
-           state.relay_session_id,
-           state.viewer_session_id,
-           signaling,
-           ice_servers: peer_ice_servers(state, opts),
-           timeout: config.offer_timeout_ms,
-           notify: self()
-         ) do
+    case add_viewer(state, signaling, opts) do
       :ok ->
         :ok =
           config.relay_pubsub.viewer_join(state.relay_session_id, state.viewer_session_id, %{
@@ -88,6 +81,11 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
       {:error, reason} ->
         close_signaling(state)
         {:stop, :normal, {:error, reason}, state}
+
+      {:exit, _reason} ->
+        remove_viewer(state)
+        close_signaling(state)
+        {:stop, :normal, {:error, :pipeline_unavailable}, state}
     end
   end
 
@@ -220,7 +218,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
   defp release(%{config: config} = state, close_reason) do
     {:via, Registry, {registry, key}} = state.name
     :ok = Registry.unregister(registry, key)
-    _ = config.pipeline_manager.remove_webrtc_viewer(state.relay_session_id, state.viewer_session_id)
+    remove_viewer(state)
     close_signaling(state)
 
     :ok =
@@ -228,6 +226,26 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
         transport: "membrane_webrtc",
         reason: close_reason
       })
+  end
+
+  defp add_viewer(%{config: config} = state, signaling, opts) do
+    config.pipeline_manager.add_webrtc_viewer(
+      state.relay_session_id,
+      state.viewer_session_id,
+      signaling,
+      ice_servers: peer_ice_servers(state, opts),
+      timeout: config.offer_timeout_ms,
+      notify: self()
+    )
+  catch
+    :exit, reason -> {:exit, reason}
+  end
+
+  defp remove_viewer(%{config: config} = state) do
+    _ = config.pipeline_manager.remove_webrtc_viewer(state.relay_session_id, state.viewer_session_id)
+    :ok
+  catch
+    :exit, _reason -> :ok
   end
 
   defp mark(state, stage), do: %{state | timing: ViewerStartTiming.mark(state.timing, stage)}

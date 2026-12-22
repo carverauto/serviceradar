@@ -962,7 +962,7 @@ export class CameraRelayViewer {
       return
     }
 
-    if (this.earlyPlayer?.decodedFrameCount > 0 && this.isStatusSocketOpen()) {
+    if (this.earlyPlayer && this.isStatusSocketOpen()) {
       this.destroyWebRtc()
       this.transportSelection = {...this.transportSelection, selectedTransport: CAMERA_RELAY_WEBCODECS_TRANSPORT}
       this.player = this.earlyPlayer

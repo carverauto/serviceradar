@@ -79,6 +79,25 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
     end
   end
 
+  # A pipeline too busy to answer: Membrane.Pipeline.call exits on its timeout.
+  defmodule BusyPipelineManagerStub do
+    @moduledoc false
+
+    def add_webrtc_viewer(relay_session_id, viewer_session_id, signaling, opts) do
+      if Application.get_env(:serviceradar_core_elx, :camera_relay_webrtc_test_add_exits, false) do
+        exit({:timeout, {Membrane.Pipeline, :call, [relay_session_id]}})
+      else
+        PipelineManagerStub.add_webrtc_viewer(relay_session_id, viewer_session_id, signaling, opts)
+      end
+    end
+
+    def remove_webrtc_viewer(relay_session_id, viewer_session_id) do
+      test_pid = Application.fetch_env!(:serviceradar_core_elx, :camera_relay_webrtc_test_pid)
+      send(test_pid, {:remove_webrtc_viewer, relay_session_id, viewer_session_id})
+      exit({:timeout, {Membrane.Pipeline, :call, [relay_session_id]}})
+    end
+  end
+
   # Stands in for the WebRTC sink on the far side of the signaling channel:
   # sends the offer and reports every message the manager signals to it.
   defmodule SinkPeerPipelineManagerStub do
@@ -228,6 +247,51 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
 
     assert_receive {:remove_webrtc_viewer, ^relay_session_id, ^viewer_session_id}
     assert reason == "viewer closed webrtc signaling session"
+  end
+
+  test "a viewer whose pipeline does not answer still leaves and closes its signaling" do
+    relay_session_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: BusyPipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    assert {:ok, %{viewer_session_id: viewer_session_id}} =
+             WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+
+    assert {:ok, %{signaling_state: "closed"}} =
+             WebRTCSignalingManager.close_session(relay_session_id, viewer_session_id, server: server_name)
+
+    assert_receive {:remove_webrtc_viewer, ^relay_session_id, ^viewer_session_id}
+    assert_receive {:camera_relay_viewer_leave, %{relay_session_id: ^relay_session_id, viewer_id: ^viewer_session_id}}
+  end
+
+  test "an add the pipeline does not answer is removed again and reported as an error" do
+    previous = Application.get_env(:serviceradar_core_elx, :camera_relay_webrtc_test_add_exits)
+    Application.put_env(:serviceradar_core_elx, :camera_relay_webrtc_test_add_exits, true)
+    on_exit(fn -> restore_env(:camera_relay_webrtc_test_add_exits, previous) end)
+
+    relay_session_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: BusyPipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    assert {:error, :pipeline_unavailable} =
+             WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+
+    assert_receive {:remove_webrtc_viewer, ^relay_session_id, _viewer_session_id}
+    refute_receive {:camera_relay_viewer_join, %{relay_session_id: ^relay_session_id}}, 50
   end
 
   test "configures the viewer's sink with TURN credentials minted for this peer" do

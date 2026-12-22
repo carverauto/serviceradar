@@ -20,15 +20,15 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebsocketViewerReplayTest do
     %{relay: relay_session_id, observer: observer}
   end
 
-  test "a viewer joining mid-GOP gets the keyframe and every frame since, then live media, in order", ctx do
+  test "a viewer joining mid-GOP gets the keyframe and every frame since at once, then live media, in order", ctx do
     feed(ctx, 1..4)
     viewer = join(ctx.relay, "late")
-    refute_received {:camera_relay_viewer_chunk, %{viewer_id: ^viewer}}
+
+    assert received(viewer, 4) == [{1, @keyframe}, {2, @delta}, {3, @delta}, {4, @delta}]
 
     feed(ctx, 5..6)
 
-    assert received(viewer, 6) == [{1, @keyframe}, {2, @delta}, {3, @delta}, {4, @delta}, {5, @delta}, {6, @delta}]
-    assert drain(viewer) == []
+    assert drain(viewer) == [{5, @delta}, {6, @delta}]
   end
 
   test "a GOP too long to cache whole shows its picture and resumes at the next keyframe", ctx do

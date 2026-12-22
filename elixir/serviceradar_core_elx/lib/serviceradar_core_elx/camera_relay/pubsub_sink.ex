@@ -2,9 +2,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.PubSubSink do
   @moduledoc """
   Membrane sink that republishes processed relay chunks to websocket viewers.
 
-  A viewer that joined since the last chunk is first sent the cached GOP, so it
-  can decode a picture at once instead of waiting for the camera's next
-  keyframe. The live chunks then follow in order. When the GOP was too long to
+  A viewer that joins is sent the cached GOP as soon as the pipeline reports the
+  join, so it can decode a picture at once instead of waiting for the next
+  upload or the camera's next keyframe. Joins and chunks are handled in this one
+  process, so the live chunks then follow in order and none is sent twice. When the GOP was too long to
   cache whole, live deltas would refer to pictures the viewer never got, so it
   holds the cached picture until the next keyframe instead.
   """
@@ -34,14 +35,21 @@ defmodule ServiceRadarCoreElx.CameraRelay.PubSubSink do
   @impl true
   def handle_buffer(:input, buffer, _ctx, state) do
     state = %{state | cache: GopCache.put(state.cache, buffer)}
-    chunk = chunk(buffer, state.relay_session_id)
+    {[], fan_out(state, chunk(buffer, state.relay_session_id))}
+  end
 
+  @impl true
+  def handle_parent_notification(:viewer_joined, _ctx, state) do
+    {[], fan_out(state, nil)}
+  end
+
+  defp fan_out(state, chunk) do
     viewers =
       for {viewer_id, _node} = viewer <- ViewerRegistry.media_viewers(state.relay_session_id), into: %{} do
         {viewer_id, deliver(viewer, chunk, Map.get(state.viewers, viewer_id, :joining), state)}
       end
 
-    {[], %{state | viewers: viewers}}
+    %{state | viewers: viewers}
   end
 
   defp deliver(_viewer, _chunk, :holding, %{cache: %GopCache{gop_truncated?: true}}), do: :holding
@@ -49,20 +57,25 @@ defmodule ServiceRadarCoreElx.CameraRelay.PubSubSink do
   defp deliver(viewer, chunk, :joining, state) do
     case GopCache.burst(state.cache) do
       [] ->
-        ViewerRegistry.send_chunk(state.relay_session_id, viewer, chunk)
+        send_chunk(viewer, chunk, state)
         :joining
 
-      # The burst ends with the buffer being handled.
+      # On a buffer, the burst ends with the buffer being handled.
       burst ->
-        Enum.each(burst, &ViewerRegistry.send_chunk(state.relay_session_id, viewer, chunk(&1, state.relay_session_id)))
+        Enum.each(burst, &send_chunk(viewer, chunk(&1, state.relay_session_id), state))
         if GopCache.truncated?(state.cache), do: :holding, else: :live
     end
   end
 
+  defp deliver(_viewer, nil, status, _state), do: status
+
   defp deliver(viewer, chunk, _live, state) do
-    ViewerRegistry.send_chunk(state.relay_session_id, viewer, chunk)
+    send_chunk(viewer, chunk, state)
     :live
   end
+
+  defp send_chunk(_viewer, nil, _state), do: :ok
+  defp send_chunk(viewer, chunk, state), do: ViewerRegistry.send_chunk(state.relay_session_id, viewer, chunk)
 
   defp chunk(buffer, relay_session_id) do
     metadata = Map.get(buffer, :metadata, %{})

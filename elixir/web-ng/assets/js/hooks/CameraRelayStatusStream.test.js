@@ -675,6 +675,24 @@ describe("CameraRelayStatusStream", () => {
       expect(decoders[0].decodeQueueSize).toBe(1)
     })
 
+    it("keeps the decoder that has the keyframe when WebRTC fails before its first picture", async () => {
+      const {receive, canvasHidden, peer, sockets, statusSocket, decoders} = await mountWithEarlyMedia()
+      receive(1, true)
+
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+      await vi.advanceTimersByTimeAsync(8000)
+
+      expect(peer.closed).toBe(true)
+      expect(decoders).toHaveLength(1)
+      expect(decoders[0].state).not.toBe("closed")
+      decoders[0].outputAll()
+
+      expect(canvasHidden()).toBe(false)
+      expect(sockets).toHaveLength(1)
+      expect(statusSocket.closed).toBe(false)
+    })
+
     it("asks for no media on the status socket when the browser has no WebCodecs", async () => {
       const {statusSocket} = await mountWithEarlyMedia()
       delete globalThis.window.VideoDecoder

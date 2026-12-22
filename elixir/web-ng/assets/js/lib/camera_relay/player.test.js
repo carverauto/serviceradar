@@ -9,8 +9,16 @@ import {
   parseRelayChunkFrame,
   selectRelayPlaybackTransport,
   CameraRelayCanvasPlayer,
+  CameraRelayMsePlayer,
 } from "./player"
 import {encodeFrame, fakeVideoDecoder} from "./test_media"
+
+vi.mock("jmuxer", () => ({
+  default: class {
+    feed() {}
+    destroy() {}
+  },
+}))
 
 describe("camera relay player framing", () => {
   it("prefers the WebRTC relay transport when advertised and browser support is present", () => {
@@ -185,5 +193,35 @@ describe("CameraRelayCanvasPlayer", () => {
     expect(feed(3, true).decoded).toBe(true)
     expect(decoders).toHaveLength(2)
     expect(() => player.close()).not.toThrow()
+  })
+})
+
+describe("CameraRelayMsePlayer", () => {
+  function mountPlayer() {
+    const video = new EventTarget()
+    const onFirstFrame = vi.fn()
+    const player = new CameraRelayMsePlayer({video, onFirstFrame})
+    const feed = (sequence, keyframe = false) => player.consume(encodeFrame({sequence, keyframe, pts: sequence * 33_000_000}))
+    return {player, video, feed, onFirstFrame}
+  }
+
+  it("reports its first picture when the video element plays, not when media is fed", () => {
+    const {video, feed, onFirstFrame} = mountPlayer()
+    feed(1, true)
+    feed(2)
+    expect(onFirstFrame).not.toHaveBeenCalled()
+
+    video.dispatchEvent(new Event("playing"))
+    video.dispatchEvent(new Event("playing"))
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports no picture after it is closed", () => {
+    const {player, video, feed, onFirstFrame} = mountPlayer()
+    feed(1, true)
+    player.close()
+
+    video.dispatchEvent(new Event("playing"))
+    expect(onFirstFrame).not.toHaveBeenCalled()
   })
 })

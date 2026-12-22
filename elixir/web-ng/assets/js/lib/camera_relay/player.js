@@ -438,14 +438,30 @@ export class CameraRelayMsePlayer {
     this.muxer = null
     this.lastTimestampUs = null
     this.fedFrameCount = 0
+    this.playingHandler = null
   }
 
   close() {
+    this.stopWatchingPlayback()
+
     if (this.muxer && typeof this.muxer.destroy === "function") {
       this.muxer.destroy()
     }
 
     this.muxer = null
+  }
+
+  watchPlayback() {
+    this.playingHandler = () => {
+      this.stopWatchingPlayback()
+      this.onFirstFrame()
+    }
+    this.video.addEventListener("playing", this.playingHandler)
+  }
+
+  stopWatchingPlayback() {
+    if (this.playingHandler) this.video.removeEventListener("playing", this.playingHandler)
+    this.playingHandler = null
   }
 
   consume(data) {
@@ -488,7 +504,6 @@ export class CameraRelayMsePlayer {
     })
 
     this.setStatus(`Streaming live video via MSE (${this.fedFrameCount} frames)`)
-    if (this.fedFrameCount === 1) this.onFirstFrame()
     return {decoded: true, frame}
   }
 
@@ -510,6 +525,7 @@ export class CameraRelayMsePlayer {
     this.video.autoplay = true
     this.video.muted = true
     this.video.playsInline = true
+    this.watchPlayback()
 
     this.muxer = new JMuxer({
       node: this.video,

@@ -50,8 +50,9 @@ var (
 const (
 	defaultCameraRelayCloseTimeout = 10 * time.Second
 	defaultCameraRelayUploadBatch  = 8
-	// Uploads prove the relay is alive between heartbeats, so a heartbeat only
-	// has to be frequent enough to renew the 30 second upstream lease.
+	// A heartbeat goes out at most every 5 s, after an upload. Uploads prove
+	// the relay is alive between heartbeats, so a heartbeat only has to be
+	// frequent enough to renew the 30 second upstream lease.
 	cameraRelayHeartbeatInterval = 5 * time.Second
 
 	cameraRelayReasonUploadFailed    = "camera relay upload failed"
