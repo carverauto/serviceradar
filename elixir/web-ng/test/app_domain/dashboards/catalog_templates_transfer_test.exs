@@ -297,7 +297,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
 
     clone = authored!(ctx.scope, "Clone #{ctx.tag}", folder_id: ctx.t1.id)
     {:ok, clone} = Dashboards.get_authored_dashboard(ctx.scope, clone.id, load: [:panels])
-    {:ok, cloned} = Dashboards.create_authored_panel(ctx.scope, PanelParams.duplicate_attrs(linked, clone))
+    cloned = panel!(clone, PanelParams.duplicate_attrs(linked, clone))
     assert cloned.metadata["source_query_id"] == source_query.id
 
     {:ok, document} = Transfer.export(ctx.scope, ctx.t1.id)
