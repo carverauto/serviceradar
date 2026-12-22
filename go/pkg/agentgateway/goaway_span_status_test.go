@@ -144,7 +144,7 @@ func TestControlStreamSpanStatusWhenGatewayGoesAway(t *testing.T) {
 			}, 5*time.Second, 10*time.Millisecond, "control stream span never ended")
 
 			assert.Equal(t, tc.wantStatus, span.Status().Code, "span status: %+v", span.Status())
-			assert.Contains(t, span.Attributes(), attribute.String("rpc.response.status_code", "UNAVAILABLE"))
+			assert.Contains(t, span.Attributes(), attribute.String("rpc.status_code", "UNAVAILABLE"))
 
 			goAway := attribute.String("rpc.grpc.goaway", "NO_ERROR")
 			if tc.wantGoAway {
