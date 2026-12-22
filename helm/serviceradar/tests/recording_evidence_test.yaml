@@ -124,6 +124,9 @@ tests:
           errorMessage: webNg.recordingEvidence.exportEnabled requires webNg.recordingEvidence.enabled
   - it: injects SERVICERADAR_RECORDING_EVIDENCE_EXPORT_ENABLED when exportEnabled is true
     template: templates/web.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
     set:
       cameraRecordingEvents.enabled: true
       webNg.recordingEvidence.enabled: true

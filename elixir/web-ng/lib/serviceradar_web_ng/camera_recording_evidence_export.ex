@@ -149,13 +149,19 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidenceExport do
   defp parse_capabilities(_other), do: {:error, :invalid_capabilities_response}
 
   defp validate_export_request(
-         %{id: hold_id, state: :accepted, camera_source_id: camera_source_id, start_us: start_us, end_us: end_us} = hold,
+         %{
+           id: hold_id,
+           state: :accepted,
+           camera_source_id: camera_source_id,
+           start_us: start_us,
+           end_us: end_us
+         } = hold,
          authorized_camera_source_ids,
          actor_id
        )
-       when is_binary(hold_id) and hold_id != "" and is_binary(camera_source_id) and camera_source_id != "" and
-              is_integer(start_us) and is_integer(end_us) and end_us > start_us and is_list(authorized_camera_source_ids) and
-              is_binary(actor_id) do
+       when is_binary(hold_id) and hold_id != "" and is_binary(camera_source_id) and
+              camera_source_id != "" and is_integer(start_us) and is_integer(end_us) and
+              end_us > start_us and is_list(authorized_camera_source_ids) and is_binary(actor_id) do
     actor = String.trim(actor_id)
 
     authorized =

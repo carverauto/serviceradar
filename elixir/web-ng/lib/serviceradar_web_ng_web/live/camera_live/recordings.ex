@@ -1355,8 +1355,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   end
 
   def handle_event("export_hold_evidence_bundle", %{"hold_id" => hold_id}, socket) do
+    export_fn = deps(socket).evidence_bundle_export
+
     with true <- socket.assigns.evidence_export_available? || {:error, :export_unavailable},
-         export_fn when is_function(export_fn, 4) <- deps(socket).evidence_bundle_export || {:error, :export_unavailable},
+         true <- is_function(export_fn, 4) || {:error, :export_unavailable},
          {:ok, scope, source} <- authorize_timeline_hold(socket),
          hold when not is_nil(hold) <-
            Enum.find(socket.assigns.timeline_holds, &(&1.id == hold_id and &1.state == :accepted)) ||
