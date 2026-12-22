@@ -18,14 +18,21 @@ kt_android_library(
     plugins = [":compose_compiler"],
     resource_files = glob(["res/**"]),
     deps = [
+        "//android/appmodel",
         "//android/core",
+        "@mobile_maven//:androidx_activity_activity",
         "@mobile_maven//:androidx_activity_activity_compose",
+        "@mobile_maven//:androidx_annotation_annotation_jvm",
+        "@mobile_maven//:androidx_compose_foundation_foundation",
         "@mobile_maven//:androidx_compose_foundation_foundation_layout",
         "@mobile_maven//:androidx_compose_material3_material3",
         "@mobile_maven//:androidx_compose_runtime_runtime",
         "@mobile_maven//:androidx_compose_runtime_runtime_saveable",
         "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:androidx_compose_ui_ui_text",
         "@mobile_maven//:androidx_compose_ui_ui_unit",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
     ],
 )
 

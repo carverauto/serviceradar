@@ -1,0 +1,60 @@
+package com.serviceradar.mobile.appmodel
+
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.delay
+
+/** Storage that outlives an [AppModel], as files outlive the app's process. */
+class MemoryStorage : AppStorage {
+    /** While this is set, nothing can be written or deleted. */
+    var isReadOnly = false
+
+    /** How long every call takes. */
+    var callMillis = CALL_MILLIS
+
+    /** While this is set, the Keystore does not open the tokens. */
+    var isLocked = false
+
+    private val documents = mutableMapOf<String, ByteArray>()
+    val cached = mutableSetOf<UUID>()
+
+    /** Everything that is stored, in the clear. */
+    val texts: Map<String, String>
+        get() = documents.mapValues { (_, bytes) -> bytes.decodeToString() }
+
+    override val registry: Document = MemoryDocument("registry")
+    override val pendingSignIn: Document = MemoryDocument("pending")
+
+    override fun tokens(id: UUID): Document = MemoryDocument("tokens/$id")
+
+    override suspend fun deleteCache(id: UUID) {
+        change { cached -= id }
+    }
+
+    override suspend fun deleteEverything() = change {
+        documents.clear()
+        cached.clear()
+    }
+
+    private suspend fun change(block: () -> Unit) {
+        delay(callMillis)
+        if (isReadOnly) throw IOException("read-only")
+        block()
+    }
+
+    private inner class MemoryDocument(private val name: String) : Document {
+        override suspend fun read(): ByteArray? {
+            delay(callMillis)
+            if (isLocked && name.startsWith("tokens/")) throw IOException("locked")
+            return documents[name]
+        }
+
+        override suspend fun write(bytes: ByteArray) = change { documents[name] = bytes }
+
+        override suspend fun delete() = change { documents.remove(name) }
+    }
+
+    companion object {
+        const val CALL_MILLIS = 4L
+    }
+}
