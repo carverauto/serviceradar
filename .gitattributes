@@ -17,3 +17,6 @@ third_party/netprobe_corpora/** -text
 
 # Generated ELK bundle retains vendor template-string whitespace verbatim.
 js/topology-layout/elk_layout.bundle.js -whitespace linguist-generated=true
+
+# Written by the server's Arrow encoder and compared byte for byte.
+contracts/mobile/arrow/*.arrow binary

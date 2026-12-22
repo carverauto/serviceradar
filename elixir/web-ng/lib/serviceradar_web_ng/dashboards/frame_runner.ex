@@ -67,7 +67,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
 
     cond do
       is_nil(query) ->
-        Map.merge(base, %{"status" => "error", "error" => "missing query", "results" => []})
+        error_frame(base, "missing query")
 
       requested_encoding == "arrow_ipc" ->
         run_arrow_or_json_frame(base, query, srql_opts, srql_module, device_resolver, fields)
@@ -87,6 +87,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
       "required" => true,
       "status" => "error",
       "error" => "data frame must be an object",
+      "error_code" => "query_failed",
       "results" => []
     }
   end
@@ -511,6 +512,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
     Map.merge(base, %{
       "status" => "error",
       "error" => format_error(reason),
+      "error_code" => error_code(reason),
       "results" => []
     })
   end
@@ -532,6 +534,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
       "required" => required?(frame),
       "status" => "error",
       "error" => format_error(reason),
+      "error_code" => error_code(reason),
       "results" => []
     }
   end
@@ -546,6 +549,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
       "required" => true,
       "status" => "error",
       "error" => format_error(reason),
+      "error_code" => error_code(reason),
       "results" => []
     }
   end
@@ -709,6 +713,10 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
 
   defp format_error(reason) when is_binary(reason), do: reason
   defp format_error(reason), do: inspect(reason)
+
+  # For callers that show their own message: the text can hold the query.
+  defp error_code(reason) when reason in [:forbidden, :starrocks_required], do: Atom.to_string(reason)
+  defp error_code(_reason), do: "query_failed"
 
   defp srql_module do
     Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
