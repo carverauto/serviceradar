@@ -35,7 +35,9 @@ swift_test(
         "6",
         "-warnings-as-errors",
     ],
+    data = ["@arrow_files"],
     discover_tests = False,
+    env = {"ARROW_FIXTURES": "$(rootpaths @arrow_files)"},
     deps = [
         ":ServiceRadarCore",
         "@swift_property_based//:PropertyBased",

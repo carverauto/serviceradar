@@ -71,3 +71,33 @@ swift_test(
     linkopts = ["-fsanitize=fuzzer"],
     deps = [":ServiceRadarCore"],
 )
+
+# libFuzzer wants its seeds separated by commas.
+genrule(
+    name = "arrow_seeds",
+    testonly = True,
+    srcs = ["@arrow_files"],
+    outs = ["arrow_seeds.txt"],
+    cmd = "printf %s '$(rootpaths @arrow_files)' | tr ' ' ',' > $@",
+)
+
+# The largest seed is cut off by max_len. The others have every type of column.
+swift_test(
+    name = "arrow_fuzz_test",
+    size = "small",
+    srcs = ["ArrowFuzz.swift"],
+    args = [
+        "-runs=100000",
+        "-max_len=4096",
+        "-seed=1",
+        "-seed_inputs=@$(rootpath :arrow_seeds)",
+    ],
+    copts = FUZZ_COPTS,
+    data = [
+        ":arrow_seeds",
+        "@arrow_files",
+    ],
+    discover_tests = False,
+    linkopts = ["-fsanitize=fuzzer"],
+    deps = [":ServiceRadarCore"],
+)
