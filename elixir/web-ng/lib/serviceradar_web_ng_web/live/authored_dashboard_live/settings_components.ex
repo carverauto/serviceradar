@@ -34,7 +34,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         :if={@visibility}
         dashboard={@dashboard}
         selected={@visibility}
-        shared?={@grants_unknown? or @access_grants != []}
+        shared?={@access_grants != []}
+        grants_unknown?={@grants_unknown?}
       />
 
       <div class="grid grid-cols-1 gap-6 p-3 lg:grid-cols-[1fr_360px]">
@@ -129,6 +130,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
   attr :dashboard, :any, required: true
   attr :selected, :atom, required: true
   attr :shared?, :boolean, required: true
+  attr :grants_unknown?, :boolean, required: true
 
   defp visibility_form(assigns) do
     assigns =
@@ -152,11 +154,11 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         Private is open only to the owner and administrators who can view all dashboards. Shared adds
         the people and groups below. Public adds everyone with analytics access.
       </p>
-      <p :if={@selected == :private and not @shared?} class="text-xs text-sr-muted">
+      <p :if={@selected == :private and not @shared? and not @grants_unknown?} class="text-xs text-sr-muted">
         Adding a person or group changes a private dashboard to Shared.
       </p>
       <p
-        :if={@selected == :private and @shared? and @dashboard.visibility != :private}
+        :if={@selected == :private and (@grants_unknown? or (@shared? and @dashboard.visibility != :private))}
         id="dashboard-private-warning"
         class="text-xs text-amber-700"
         role="status"
@@ -165,7 +167,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SettingsComponents do
         again. Their grants are kept.
       </p>
       <p
-        :if={@selected == :private and @shared? and @dashboard.visibility == :private}
+        :if={@selected == :private and not @grants_unknown? and @shared? and @dashboard.visibility == :private}
         id="dashboard-private-notice"
         class="text-xs text-amber-700"
         role="status"
