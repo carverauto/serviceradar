@@ -85,8 +85,7 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   # the earlier one, so a later login that is refreshable again cannot revive them.
   defp end_refresh(client, grant) do
     with :not_refreshable <- SessionLimits.refresh_expires_at(client, grant, DateTime.utc_now()),
-         {:ok, tokens} <- McpOAuthRefreshToken.list_by_grant(grant.id, actor: @actor),
-         :ok <- revoke_tokens(tokens) do
+         :ok <- revoke_tokens(grant_id: grant.id) do
       {:ok, grant}
     else
       {:error, _} = error -> error
@@ -285,23 +284,29 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   defp close(nil), do: :ok
 
   defp close(%McpOAuthGrant{} = grant) do
-    with {:ok, _} <- McpOAuthGrant.revoke(grant, actor: @actor),
-         {:ok, tokens} <- McpOAuthRefreshToken.list_by_grant(grant.id, actor: @actor) do
-      revoke_tokens(tokens)
+    with {:ok, _} <- McpOAuthGrant.revoke(grant, actor: @actor) do
+      revoke_tokens(grant_id: grant.id)
     end
   end
 
-  @doc "Revokes the given refresh tokens that are still usable."
-  @spec revoke_tokens([McpOAuthRefreshToken.t()]) :: :ok | {:error, term()}
-  def revoke_tokens(tokens) do
-    tokens
-    |> Enum.filter(&is_nil(&1.revoked_at))
-    |> Enum.reduce_while(:ok, fn token, :ok ->
-      case McpOAuthRefreshToken.revoke(token, actor: @actor) do
-        {:ok, _} -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
+  @doc "Revokes the refresh tokens of one grant or one family that are still usable."
+  @spec revoke_tokens([grant_id: Ecto.UUID.t()] | [family_id: Ecto.UUID.t()]) :: :ok | {:error, term()}
+  def revoke_tokens([{owner, id}] = owned_by) when owner in [:grant_id, :family_id] and is_binary(id) do
+    McpOAuthRefreshToken
+    |> Ash.Query.for_read(:unrevoked, %{}, actor: @actor)
+    |> Ash.Query.do_filter(owned_by)
+    |> Ash.read(actor: @actor)
+    |> case do
+      {:ok, tokens} -> Enum.reduce_while(tokens, :ok, &revoke_token/2)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp revoke_token(token, :ok) do
+    case McpOAuthRefreshToken.revoke(token, actor: @actor) do
+      {:ok, _} -> {:cont, :ok}
+      {:error, _} = error -> {:halt, error}
+    end
   end
 
   defp lock_by_idp_sid(iss, sid) do

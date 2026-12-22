@@ -49,6 +49,11 @@ defmodule ServiceRadar.Identity.McpOAuthRefreshToken do
       filter expr(grant_id == ^arg(:grant_id))
     end
 
+    read :unrevoked do
+      description "Refresh tokens that are still usable"
+      filter expr(is_nil(revoked_at))
+    end
+
     create :create do
       accept [
         :family_id,

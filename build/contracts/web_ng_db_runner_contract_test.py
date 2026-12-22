@@ -280,6 +280,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/oauth_refresh_client_id_db_test.exs",
     "test/phoenix/oauth_refresh_expiry_db_test.exs",
     "test/phoenix/oauth_revoke_access_token_db_test.exs",
+    "test/phoenix/oauth_revoke_spent_tokens_db_test.exs",
     "test/phoenix/plugs/gateway_auth_policy_test.exs",
     "test/phoenix/settings/pending_approvals_test.exs",
     "test/phoenix/user_auth_test.exs",

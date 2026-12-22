@@ -196,9 +196,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   end
 
   defp end_family(_client, _grant, token) do
-    with {:ok, tokens} <- McpOAuthRefreshToken.list_by_family(token.family_id, actor: @actor) do
-      Grants.revoke_tokens(tokens)
-    end
+    Grants.revoke_tokens(family_id: token.family_id)
   end
 
   # `spend` retires the refresh token being exchanged. Only a code exchange has
