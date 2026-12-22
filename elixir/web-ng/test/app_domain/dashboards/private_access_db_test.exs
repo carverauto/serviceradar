@@ -16,9 +16,10 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
   @moduletag :web_ng_shared_fixture_db
 
   @share "analytics.dashboards.share"
+  @query "devices.view"
 
   setup do
-    owner = scope!(["analytics.view", "analytics.dashboards.create", @share])
+    owner = scope!(["analytics.view", @query, "analytics.dashboards.create", @share])
     {:ok, group} = UserGroup.create_group(%{name: "private-access-#{unique()}"}, actor: system_actor())
 
     %{owner: owner, group: group}
@@ -47,17 +48,17 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
       end
 
       assert {:ok, _dashboard} = rename(editor, dashboard)
-      assert {:error, _reason} = rename(viewer, dashboard)
+      assert {:error, %Ash.Error.Forbidden{}} = rename(viewer, dashboard)
     end
 
     assert_open.()
 
-    {:ok, _dashboard} = Dashboards.update_authored_dashboard(owner, dashboard, %{visibility: :private})
+    set_visibility(owner, dashboard, :private)
 
     for scope <- [editor, viewer] do
       refute readable?(scope, dashboard)
       assert Dashboards.list_authored_panels(scope, dashboard.id) == []
-      assert {:error, _reason} = rename(scope, dashboard)
+      assert {:error, %Ash.Error.Forbidden{}} = rename(scope, dashboard)
     end
 
     for scope <- [owner, bypass] do
@@ -68,24 +69,25 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
     assert {:ok, _dashboard} = rename(owner, dashboard)
 
     # The kept edit grant no longer lets its holder share the dashboard.
-    assert {:error, _reason} = grant_user(editor, dashboard, viewer, :view)
+    assert {:error, %Ash.Error.Forbidden{}} = grant_user(editor, dashboard, viewer, :view)
     assert stored(dashboard).visibility == :private
 
-    {:ok, _dashboard} = Dashboards.update_authored_dashboard(owner, dashboard, %{visibility: :shared})
+    set_visibility(owner, dashboard, :shared)
     assert_open.()
+    assert {:ok, _grant} = grant_user(editor, dashboard, viewer, :view)
   end
 
   test "the edit permission alone reaches a dashboard and its panels only while it is not private", %{owner: owner} do
     dashboard = dashboard!(owner, :private)
     {:ok, panel} = create_panel(owner, dashboard)
-    editor = scope!(["analytics.view", "analytics.dashboards.edit"])
-    admin = scope!(["analytics.view", "analytics.dashboards.edit", "analytics.dashboards.view_all"])
+    editor = scope!(["analytics.view", @query, "analytics.dashboards.edit"])
+    admin = scope!(["analytics.view", @query, "analytics.dashboards.edit", "analytics.dashboards.view_all"])
 
-    assert {:error, _reason} = rename(editor, dashboard)
-    assert {:error, _reason} = restore(editor, dashboard)
-    assert {:error, _reason} = create_panel(editor, dashboard)
-    assert {:error, _reason} = Dashboards.update_authored_panel(editor, panel, %{title: "Refused"})
-    assert {:error, _reason} = Dashboards.delete_authored_panel(editor, panel)
+    assert {:error, %Ash.Error.Forbidden{}} = rename(editor, dashboard)
+    assert {:error, %Ash.Error.Forbidden{}} = restore(editor, dashboard)
+    assert {:error, %Ash.Error.Forbidden{}} = create_panel(editor, dashboard)
+    assert {:error, %Ash.Error.Forbidden{}} = Dashboards.update_authored_panel(editor, panel, %{title: "Refused"})
+    assert {:error, %Ash.Error.Forbidden{}} = Dashboards.delete_authored_panel(editor, panel)
     assert [%{title: "Synthetic panel"}] = Dashboards.list_authored_panels(owner, dashboard.id)
 
     assert_editable = fn scope ->
@@ -99,8 +101,10 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
     assert_editable.(owner)
     assert_editable.(admin)
 
-    {:ok, _dashboard} = Dashboards.update_authored_dashboard(owner, dashboard, %{visibility: :shared})
+    set_visibility(owner, dashboard, :shared)
     assert_editable.(editor)
+    assert {:ok, _panel} = Dashboards.update_authored_panel(editor, panel, %{title: "Shared edit"})
+    assert :ok = Dashboards.delete_authored_panel(editor, panel)
   end
 
   test "the delete permission reaches a private dashboard only for its owner or a view-all holder", %{owner: owner} do
@@ -110,15 +114,15 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
     admin = scope!(["analytics.view", "analytics.dashboards.view_all", delete])
 
     dashboard = dashboard!(owner, :private)
-    assert {:error, _reason} = archive(operator, dashboard)
-    assert {:error, _reason} = destroy(operator, dashboard)
+    assert {:error, %Ash.Error.Forbidden{}} = archive(operator, dashboard)
+    assert {:error, %Ash.Error.Forbidden{}} = destroy(operator, dashboard)
     assert stored(dashboard).status == :active
 
     # Ownership does not replace the delete permission.
-    assert {:error, _reason} = archive(owner, dashboard)
-    assert {:error, _reason} = destroy(owner, dashboard)
+    assert {:error, %Ash.Error.Forbidden{}} = archive(owner, dashboard)
+    assert {:error, %Ash.Error.Forbidden{}} = destroy(owner, dashboard)
 
-    {:ok, _dashboard} = Dashboards.update_authored_dashboard(owner, dashboard, %{visibility: :shared})
+    set_visibility(owner, dashboard, :shared)
     assert {:ok, _dashboard} = archive(operator, dashboard)
     assert :ok = destroy(operator, dashboard)
 
@@ -182,15 +186,24 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
 
     refute Homepage.audience_gap?(owner, homepage, group.id)
 
-    {:ok, _dashboard} = Dashboards.update_authored_dashboard(owner, dashboard, %{visibility: :private})
+    set_visibility(owner, dashboard, :private)
     assert Homepage.audience_gap?(owner, homepage, group.id)
   end
 
   defp readable?(scope, dashboard) do
     listed? = Enum.any?(Dashboards.list_authored_dashboards(scope, %{limit: 200}), &(&1.id == dashboard.id))
-    opened? = match?({:ok, _dashboard}, Dashboards.get_authored_dashboard(scope, dashboard.id))
+    opened? =
+      case Dashboards.get_authored_dashboard(scope, dashboard.id) do
+        {:ok, _dashboard} -> true
+        {:error, :not_found} -> false
+      end
     assert listed? == opened?
     opened?
+  end
+
+  defp set_visibility(scope, dashboard, visibility) do
+    assert {:ok, _dashboard} = Dashboards.update_authored_dashboard(scope, stored(dashboard), %{visibility: visibility})
+    assert stored(dashboard).visibility == visibility
   end
 
   defp rename(scope, dashboard) do
