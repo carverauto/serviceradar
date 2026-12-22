@@ -611,6 +611,14 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     end
   end
 
+  defp has_approved_package?(%PluginAssignment{} = assignment) do
+    Logger.warning(
+      "Skipping plugin assignment #{assignment.id}: package is not approved or was not loaded"
+    )
+
+    false
+  end
+
   defp agent_can_instantiate?(%PluginAssignment{plugin_package: package} = assignment, caps) do
     case PluginPackage.missing_agent_capabilities(package, caps) do
       [] ->
@@ -624,14 +632,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
         false
     end
-  end
-
-  defp has_approved_package?(%PluginAssignment{} = assignment) do
-    Logger.warning(
-      "Skipping plugin assignment #{assignment.id}: package is not approved or was not loaded"
-    )
-
-    false
   end
 
   defp wasm_available?(%PluginPackage{} = package) do

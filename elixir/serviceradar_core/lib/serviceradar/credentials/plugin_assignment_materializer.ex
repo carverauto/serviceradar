@@ -441,7 +441,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     if single_instance_owner?(consumer, rule, agent_id) do
       case approved_plugin_package(
              CredentialIntegration.plugin_id(consumer),
-             resolve_agent_capabilities(agent_id, actor, opts),
+             fn -> resolve_agent_capabilities(agent_id, actor, opts) end,
              actor,
              opts
            ) do
@@ -644,7 +644,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     cached(opts, {:runs_plugin, plugin_id, candidate_agent_uid(candidate)}, fn ->
       case approved_plugin_package(
              plugin_id,
-             candidate_capabilities(candidate, actor, opts),
+             fn -> candidate_capabilities(candidate, actor, opts) end,
              actor,
              opts
            ) do
@@ -999,7 +999,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     end
   end
 
-  defp approved_plugin_package(plugin_id, agent_capabilities, actor, opts) do
+  defp approved_plugin_package(plugin_id, load_capabilities, actor, opts) do
     case Keyword.fetch(opts, :plugin_package) do
       {:ok, package} ->
         {:ok, package}
@@ -1007,7 +1007,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
       :error ->
         LatestApprovedPluginPackage.resolve(plugin_id,
           actor: actor,
-          agent_capabilities: agent_capabilities
+          agent_capabilities: load_capabilities.()
         )
     end
   end
