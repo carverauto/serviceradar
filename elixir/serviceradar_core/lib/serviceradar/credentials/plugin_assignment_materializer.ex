@@ -32,6 +32,8 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.Plugins.ValueUtils
 
+  require Logger
+
   @reconcile_telemetry_event [:serviceradar, :credential_rules, :reconcile]
   @policy_recovery_executor SystemActor.system(:plugin_policy_assignment_recovery_executor)
 
@@ -439,7 +441,12 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
          opts
        ) do
     if single_instance_owner?(consumer, rule, agent_id) do
-      case approved_plugin_package(CredentialIntegration.plugin_id(consumer), actor, opts) do
+      case approved_plugin_package(
+             CredentialIntegration.plugin_id(consumer),
+             agent_id,
+             actor,
+             opts
+           ) do
         {:ok, resolved_package} ->
           case reconcile_rule(
                  profile,
@@ -455,6 +462,14 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
             {:ok, result} -> {:cont, {:ok, merge_summary(acc, result)}}
             {:error, reason} -> maybe_skip_policy_rejection(consumer, reason, acc)
           end
+
+        {:error, {:no_compatible_plugin_package, plugin_id, missing}} ->
+          Logger.warning(
+            "Skipping plugin credential rule: agent missing required Wasm host capabilities " <>
+              "agent_uid=#{agent_id} plugin_id=#{plugin_id} missing=#{Enum.join(missing, ",")}"
+          )
+
+          {:cont, {:ok, merge_summary(acc, skip_summary(:incompatible_agent_capabilities))}}
 
         {:error, reason} ->
           {:halt, {:error, reason}}
@@ -949,6 +964,45 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     case Keyword.fetch(opts, :plugin_package) do
       {:ok, package} -> {:ok, package}
       :error -> LatestApprovedPluginPackage.resolve(plugin_id, actor: actor)
+    end
+  end
+
+  defp approved_plugin_package(plugin_id, agent_id, actor, opts) do
+    case Keyword.fetch(opts, :plugin_package) do
+      {:ok, package} ->
+        {:ok, package}
+
+      :error ->
+        agent_capabilities = resolve_agent_capabilities(agent_id, actor, opts)
+
+        LatestApprovedPluginPackage.resolve(plugin_id,
+          actor: actor,
+          agent_capabilities: agent_capabilities
+        )
+    end
+  end
+
+  defp resolve_agent_capabilities(agent_id, actor, opts) do
+    case connected_agent_capabilities(agent_id, opts) do
+      {:ok, caps} ->
+        caps
+
+      :error ->
+        case load_agent(agent_id, actor) do
+          %Agent{capabilities: caps} when is_list(caps) -> caps
+          _ -> []
+        end
+    end
+  end
+
+  defp connected_agent_capabilities(agent_id, opts) do
+    opts
+    |> Keyword.get(:connected_agents, [])
+    |> Enum.find(&(value_string(&1, [:uid, "uid", :agent_id, "agent_id"]) == agent_id))
+    |> case do
+      %{capabilities: caps} when is_list(caps) -> {:ok, caps}
+      %{"capabilities" => caps} when is_list(caps) -> {:ok, caps}
+      _ -> :error
     end
   end
 

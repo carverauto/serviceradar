@@ -354,6 +354,15 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   def within_capability_ceiling?(_package, _source), do: true
 
   @impl true
+  def incompatibility(%PluginPackage{} = package, agent) do
+    agent_capabilities = Map.get(agent, :capabilities) || Map.get(agent, "capabilities") || []
+
+    case PluginPackage.missing_agent_capabilities(package, agent_capabilities) do
+      [] -> nil
+      _missing -> "missing_required_agent_capability"
+    end
+  end
+
   def incompatibility(_package, _agent), do: nil
 
   # Target materialization.
