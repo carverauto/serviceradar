@@ -696,6 +696,30 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
     refute quick =~ "viewer start"
   end
 
+  test "a viewer the browser closes before it connected is recorded once as a failed start" do
+    relay_session_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: PipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    assert {:ok, %{viewer_session_id: viewer_session_id}} =
+             WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, %{signaling_state: "closed"}} =
+                 WebRTCSignalingManager.close_session(relay_session_id, viewer_session_id, server: server_name)
+      end)
+
+    assert length(String.split(log, "Camera viewer start failed: reason=closed_before_connected")) == 2
+  end
+
   test "a start that already connected is not reported as failed when it ends" do
     viewer = %{relay_session_id: "relay-ended", viewer_session_id: "viewer-ended", started_at: 0}
 

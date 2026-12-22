@@ -8,8 +8,8 @@ defmodule ServiceRadarCoreElx.CameraMediaSession do
   for that either. The session is published as this process's registry value;
   readers never call the process.
 
-  An agent's heartbeat renews the database lease at most once per
-  `renew_interval_ms`, well inside the 30 second lease. The heartbeats between
+  An agent's heartbeat requests a renewal of the database lease at most once
+  per `renew_interval_ms` (5 s), well inside the 30 second lease. The heartbeats between
   are answered from here. A renewal that finds the relay closing starts the
   drain; one that finds it closed, or that fails, is reported to the agent on
   its next upload or heartbeat.

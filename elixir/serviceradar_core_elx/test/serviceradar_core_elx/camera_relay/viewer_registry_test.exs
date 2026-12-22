@@ -172,6 +172,15 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryTest do
     :ok = RelayPubSub.viewer_leave(idle, "viewer-gone")
     assert_receive {:close_blocked, closer}
 
+    on_exit(fn ->
+      ref = Process.monitor(closer)
+      Process.exit(closer, :kill)
+
+      receive do
+        {:DOWN, ^ref, :process, _pid, _reason} -> :ok
+      end
+    end)
+
     :ok = RelayPubSub.viewer_join(other, "viewer-new")
     assert_receive {:sync_viewer_count, ^other, 1}
 

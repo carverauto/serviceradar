@@ -115,6 +115,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
 
   def handle_call({:close_session, _relay_session_id, opts}, _from, state) do
     close_reason = close_reason(opts)
+    ViewerStartTiming.failed(state.timing, "closed_before_connected")
     release(state, close_reason)
 
     {:stop, :normal,
