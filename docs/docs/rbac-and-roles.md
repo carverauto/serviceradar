@@ -316,8 +316,9 @@ from under a granted parent removes that coverage on the members' next request.
 
 A grant accepts three permission keys. Only `devices.update` currently changes
 access. It allows ordinary edits such as changing a device's name, tags or
-metadata when **any** of its groups is covered. An ordinary bulk update affects
-only covered devices.
+metadata when **any** of its groups is covered. When a user relies on a grant
+to update several devices at once, only covered devices are updated. The
+**Bulk Edit** button in the device list still requires `devices.bulk_edit`.
 
 You can save `devices.cameras.view` and `devices.cameras.recordings.view` in a
 grant, but camera pages and SRQL `in:cameras` queries do not use grants yet.
@@ -332,8 +333,8 @@ permission keeps it for every device; a grant cannot take it away. Device
 fleet-wide `devices.view` permission.
 
 Changing membership needs `devices.groups.assign` (**Assign devices to
-groups**), a fleet-wide permission that no grant can confer, so a user whose
-write access comes from a grant cannot move devices into their own scope. Every
+groups**), a fleet-wide permission that no grant can confer. A scoped editor
+without this separate permission cannot move devices into their own scope. Every
 built-in role and role profile that held `devices.update` when this permission
 was introduced was given `devices.groups.assign` too.
 

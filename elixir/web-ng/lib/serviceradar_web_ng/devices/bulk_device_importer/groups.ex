@@ -1,16 +1,12 @@
 defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter.Groups do
   @moduledoc """
-  The CSV import's `device_groups` column: one or more device group paths per
-  row, separated by `;` or `|`, each path using `/` between levels
-  (`Region West / Site 12; Entrance cameras`).
+  Resolves `device_groups` paths for dry runs and writes. Within a write
+  chunk, rows with the same set of group IDs share one `Device :assign_to_group`
+  call. Keep each row's label so a failed batch can report every affected
+  row separately from device write errors.
 
-  After a row's device is created or updated, it is added to every named group
-  through `Device :assign_to_group`, so the import needs `devices.groups.assign`
-  for rows that use the column. Groups are only ever added, never removed: an
-  import that omits a group leaves existing memberships alone. A path that names
-  no existing group, a path more than one group answers to (names differing
-  only in case), or a refused assignment, is reported against the row and no
-  group is assigned for it; the device itself is still imported.
+  See "Managing device groups and grants" in `docs/docs/rbac-and-roles.md`
+  for the path format and membership rules.
   """
 
   alias ServiceRadarWebNG.DeviceGroups
