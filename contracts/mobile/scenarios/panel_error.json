@@ -1,0 +1,101 @@
+{
+  "about": "One panel cannot answer. It shows the server's reason, and the other panels show their data.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000003": {
+          "file": "dashboard.json"
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000003/panels/00000000-0000-4000-8000-0000000000a0/data": {
+          "file": "panel_value.json"
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000003/panels/00000000-0000-4000-8000-0000000000a1/data": {
+          "file": "panel_error.json"
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000003/panels/00000000-0000-4000-8000-0000000000a2/data": {
+          "json": {
+            "panel_id": "00000000-0000-4000-8000-0000000000a2",
+            "type": "stat",
+            "generated_at": "2026-06-12T12:00:05Z",
+            "error": null,
+            "data": {
+              "kind": "value",
+              "value": null,
+              "text": "quiet",
+              "unit": null,
+              "label": null,
+              "severity": null,
+              "trend": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "open_dashboard",
+      "dashboard": "00000000-0000-4000-8000-000000000003",
+      "folder": "00000000-0000-4000-8000-0000000000f2"
+    },
+    {
+      "expect": {
+        "panels": {
+          "00000000-0000-4000-8000-0000000000a0": {
+            "text": "42.00"
+          },
+          "00000000-0000-4000-8000-0000000000a1": {
+            "error": "starrocks_required",
+            "message": "This panel needs the StarRocks warehouse, which this installation does not have."
+          },
+          "00000000-0000-4000-8000-0000000000a2": {
+            "text": "quiet"
+          }
+        },
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000003",
+            "query": {
+              "folder": "00000000-0000-4000-8000-0000000000f2"
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000003/panels/00000000-0000-4000-8000-0000000000a0/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {
+                "minimum": "3",
+                "site": "SITE01",
+                "hall": "A"
+              },
+              "time": null
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000003/panels/00000000-0000-4000-8000-0000000000a1/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {
+                "minimum": "3",
+                "site": "SITE01",
+                "hall": "A"
+              },
+              "time": null
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000003/panels/00000000-0000-4000-8000-0000000000a2/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {
+                "minimum": "3",
+                "site": "SITE01",
+                "hall": "A"
+              },
+              "time": null
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

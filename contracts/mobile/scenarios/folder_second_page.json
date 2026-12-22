@@ -1,0 +1,112 @@
+{
+  "about": "A folder has more dashboards than one page holds.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/mobile/v1/dashboards": {
+          "file": "dashboards_folder.json"
+        }
+      }
+    },
+    {
+      "do": "open_folder",
+      "folder": "00000000-0000-4000-8000-0000000000f2"
+    },
+    {
+      "expect": {
+        "pages": [
+          [
+            "SITE01 overview"
+          ]
+        ],
+        "more": true,
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/dashboards",
+            "query": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "page": "0"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/mobile/v1/dashboards": {
+          "json": {
+            "folder": {
+              "id": "00000000-0000-4000-8000-0000000000f2",
+              "title": "Hall A"
+            },
+            "breadcrumbs": [],
+            "folders": [],
+            "dashboards": [
+              {
+                "type": "authored",
+                "id": "00000000-0000-4000-8000-000000000004",
+                "title": "Core switches",
+                "description": null,
+                "favorite": false,
+                "template": false,
+                "folder_id": null,
+                "path": [],
+                "web_path": "/dashboard/site01-core-switches"
+              },
+              {
+                "type": "authored",
+                "id": "00000000-0000-4000-8000-000000000005",
+                "title": "Wireless",
+                "description": null,
+                "favorite": false,
+                "template": false,
+                "folder_id": null,
+                "path": [],
+                "web_path": "/dashboard/site01-wireless"
+              }
+            ],
+            "templates": [],
+            "favorites": [],
+            "next_page": null
+          }
+        }
+      }
+    },
+    {
+      "do": "load_more"
+    },
+    {
+      "expect": {
+        "pages": [
+          [
+            "SITE01 overview"
+          ],
+          [
+            "Core switches",
+            "Wireless"
+          ]
+        ],
+        "more": false,
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/dashboards",
+            "query": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "page": "1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "load_more"
+    },
+    {
+      "expect": {
+        "more": false,
+        "sent": []
+      }
+    }
+  ]
+}

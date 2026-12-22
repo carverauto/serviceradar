@@ -1,0 +1,52 @@
+load("@rules_java//java:java_binary.bzl", "java_binary")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
+
+# A package of its own, because the runner also needs the dashboards library.
+package(default_testonly = True)
+
+kt_jvm_test(
+    name = "ScenarioTest",
+    size = "small",
+    srcs = [
+        "Scenario.kt",
+        "ScenarioPhone.kt",
+        "ScenarioServer.kt",
+        "ScenarioTest.kt",
+    ],
+    data = [
+        "//:features.json",
+        "@mobile_contracts//:BUILD.bazel",
+        "@mobile_contracts//:files",
+    ],
+    env = {
+        "CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)",
+        "FEATURES": "$(rootpath //:features.json)",
+    },
+    test_class = "com.serviceradar.mobile.appmodel.parity.ScenarioTest",
+    deps = [
+        "//android/appmodel",
+        "//android/appmodel:test_support",
+        "//android/core",
+        "//android/dashboards",
+        "@mobile_maven//:junit_junit",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+    ],
+)
+
+kt_jvm_library(
+    name = "feature_ids_main",
+    srcs = ["FeatureIds.kt"],
+    deps = [
+        "//android/appmodel",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+    ],
+)
+
+java_binary(
+    name = "feature_ids",
+    main_class = "com.serviceradar.mobile.appmodel.parity.FeatureIdsKt",
+    visibility = ["//parity:__pkg__"],
+    runtime_deps = [":feature_ids_main"],
+)

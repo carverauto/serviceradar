@@ -1,0 +1,193 @@
+{
+  "features": [
+    {
+      "id": "installations.manage",
+      "title": "Add, switch and remove installations",
+      "requirement": "mobile-app: Several installations can be saved",
+      "scenarios": [
+        "certificate_refused.json",
+        "not_serviceradar.json",
+        "app_too_old.json",
+        "offline.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "signin.browser",
+      "title": "Sign in with the browser",
+      "requirement": "mobile-app: Users sign in with their normal account",
+      "scenarios": [
+        "sign_in.json",
+        "sign_in_cancelled.json",
+        "sign_in_unanswered.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "session.end",
+      "title": "Sign out, and learn that a session has ended",
+      "requirement": "mobile-app: Users sign in with their normal account",
+      "scenarios": [
+        "refresh_refused.json",
+        "refresh_unanswered.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "home.dashboard",
+      "title": "See the home dashboard or the favourites",
+      "requirement": "mobile-observability: The app browses the dashboard folder tree",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "dashboards.catalog",
+      "title": "Browse the dashboard folders",
+      "requirement": "mobile-observability: The app browses the dashboard folder tree",
+      "scenarios": [
+        "folder_second_page.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "dashboards.search",
+      "title": "Search dashboards and folders",
+      "requirement": "mobile-observability: The app browses the dashboard folder tree",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "dashboards.favorite",
+      "title": "Mark a dashboard as a favourite",
+      "requirement": "mobile-observability: The app browses the dashboard folder tree",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "dashboards.view",
+      "title": "Open a dashboard",
+      "requirement": "mobile-observability: Authored dashboards render natively",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "dashboards.panels",
+      "title": "See the panels of a dashboard",
+      "requirement": "mobile-observability: Authored dashboards render natively",
+      "scenarios": [
+        "panel_error.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "dashboards.variables",
+      "title": "Change the variables and the time range",
+      "requirement": "mobile-observability: Authored dashboards render natively",
+      "scenarios": [
+        "variable_change.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "dashboards.package_link",
+      "title": "Open a package dashboard in the browser",
+      "requirement": "mobile-observability: Package dashboards stay reachable",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "fieldsurvey",
+      "title": "Capture, review, import and upload surveys",
+      "requirement": "mobile-field-survey: FieldSurvey is part of the iOS app",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "exception_pending",
+        "reason": "owner_decision",
+        "instead": "The app does not mention surveys. They can be reviewed in the browser.",
+        "approval": null,
+        "review_by": "2027-06-30"
+      }
+    }
+  ]
+}

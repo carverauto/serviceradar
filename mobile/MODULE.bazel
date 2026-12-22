@@ -75,6 +75,10 @@ mobile_sources = use_repo_rule("//quality:sources.bzl", "mobile_sources")
 
 mobile_sources(name = "mobile_sources")
 
+mobile_contracts = use_repo_rule("//parity:contracts.bzl", "mobile_contracts")
+
+mobile_contracts(name = "mobile_contracts")
+
 new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
 
 # Arrow files written by the server's encoder. They are outside this module, and their own

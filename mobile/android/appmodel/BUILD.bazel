@@ -4,7 +4,10 @@ load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
 kt_jvm_library(
     name = "appmodel",
     srcs = glob(["src/**/*.kt"]),
-    visibility = ["//android/app:__pkg__"],
+    visibility = [
+        "//android/app:__pkg__",
+        "//android/appmodel/tests/parity:__pkg__",
+    ],
     deps = [
         "//android/core",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
@@ -16,6 +19,7 @@ kt_jvm_library(
     name = "test_support",
     testonly = True,
     srcs = glob(["tests/support/*.kt"]),
+    visibility = ["//android/appmodel/tests/parity:__pkg__"],
     deps = [
         ":appmodel",
         "//android/core",

@@ -29,3 +29,10 @@ swift_test(
         "@swift_property_based//:PropertyBased",
     ],
 )
+
+filegroup(
+    name = "memory_storage",
+    testonly = True,
+    srcs = ["Tests/Support/MemoryStorage.swift"],
+    visibility = ["//ios/appmodel/Tests/Parity:__pkg__"],
+)

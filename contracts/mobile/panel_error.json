@@ -1,0 +1,10 @@
+{
+  "data": null,
+  "error": {
+    "code": "starrocks_required",
+    "message": "This panel needs the StarRocks warehouse, which this installation does not have."
+  },
+  "generated_at": "2026-06-12T12:00:05Z",
+  "panel_id": "00000000-0000-4000-8000-0000000000a1",
+  "type": "line"
+}

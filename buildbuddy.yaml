@@ -1391,7 +1391,8 @@ actions:
       # Private output base, as in the Go race step: mobile/ is another Bazel workspace, and
       # sharing the default one would restart the server BazelCI left warm on this runner. The
       # final `bazel info` in the repository root is there for the same reason as in that step.
-      # A stale mobile/MODULE.bazel.lock fails the test command.
+      # A stale mobile/MODULE.bazel.lock fails the test command. The parity check reads the
+      # commits since the merge base (mobile/AGENTS.md), and fails when there is none.
       - run: |
           set -euo pipefail
           [ -e "${SERVICERADAR_SKIP_MARKER:-/tmp/serviceradar-skip-mobile}" ] && { echo "no mobile input changed: mobile tests skipped"; exit 0; }
@@ -1400,6 +1401,7 @@ actions:
           set +e
           bazel --output_base="$mobile_output_base" test --config=ci --lockfile_mode=error //...
           status=$?
+          bazel --output_base="$mobile_output_base" run --config=ci --lockfile_mode=error //parity:pull_request_check -- --base "origin/$GIT_BASE_BRANCH" || status=$?
           set -e
           bazel --output_base="$mobile_output_base" shutdown
           cd ..

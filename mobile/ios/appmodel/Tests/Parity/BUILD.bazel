@@ -1,0 +1,50 @@
+load("@rules_swift//swift:swift.bzl", "swift_binary", "swift_test")
+
+# A package of its own, because the runner also needs the dashboards library.
+package(default_testonly = True)
+
+COPTS = [
+    "-swift-version",
+    "6",
+    "-warnings-as-errors",
+]
+
+swift_test(
+    name = "scenario_test",
+    size = "medium",
+    srcs = [
+        "Scenario.swift",
+        "ScenarioPhone.swift",
+        "ScenarioServer.swift",
+        "ScenarioTests.swift",
+        "//ios/appmodel:memory_storage",
+        "//ios/testing:SwiftTestingMain.swift",
+    ],
+    copts = COPTS,
+    data = [
+        "//:features.json",
+        "@mobile_contracts//:BUILD.bazel",
+        "@mobile_contracts//:files",
+    ],
+    discover_tests = False,
+    env = {
+        "CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)",
+        "FEATURES": "$(rootpath //:features.json)",
+    },
+    deps = [
+        "//ios/appmodel:ServiceRadarAppModel",
+        "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
+    ],
+)
+
+swift_binary(
+    name = "feature_ids",
+    srcs = ["FeatureIDs.swift"],
+    copts = COPTS,
+    # The static library needs libcurl and libxml2, which the executor image has no
+    # development packages for.
+    features = ["-swift.static_stdlib"],
+    visibility = ["//parity:__pkg__"],
+    deps = ["//ios/appmodel:ServiceRadarAppModel"],
+)

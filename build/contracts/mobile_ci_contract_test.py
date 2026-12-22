@@ -26,7 +26,7 @@ class MobileCiContractTest(unittest.TestCase):
         cls.action = cls.actions["BazelCI Mobile"]
         cls.select, cls.test = (step["run"] for step in cls.action["steps"])
 
-    def run_test_step(self, changed: bool, bazel_status: int = 0) -> tuple[int, list[str]]:
+    def run_test_step(self, changed: bool, test_status: int = 0, check_status: int = 0) -> tuple[int, list[str]]:
         """Run the test step with a stub `bazel`; return its exit status and the Bazel calls."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "checkout"
@@ -35,7 +35,7 @@ class MobileCiContractTest(unittest.TestCase):
             bazel.parent.mkdir()
             bazel.write_text(
                 f'#!/bin/sh\necho "$(basename "$PWD") $*" >> "{log}"\n'
-                f'case "$*" in *" test "*) exit {bazel_status};; esac\n',
+                f'case "$*" in *" test "*) exit {test_status};; *" run "*) exit {check_status};; esac\n',
                 encoding="utf-8",
             )
             bazel.chmod(0o755)
@@ -46,6 +46,7 @@ class MobileCiContractTest(unittest.TestCase):
                 cwd=root,
                 env={
                     **os.environ,
+                    **self.action["env"],
                     "PATH": f"{bazel.parent}{os.pathsep}{os.environ.get('PATH', '')}",
                     "SERVICERADAR_SKIP_MARKER": str(marker),
                 },
@@ -70,16 +71,19 @@ class MobileCiContractTest(unittest.TestCase):
         self.assertEqual((0, []), self.run_test_step(changed=False))
 
     def test_a_mobile_change_tests_the_module_and_reports_the_result(self):
-        for bazel_status in (0, 3):
-            with self.subTest(bazel_status=bazel_status):
-                status, calls = self.run_test_step(changed=True, bazel_status=bazel_status)
-                self.assertEqual(bazel_status, status)
+        for test_status, check_status, expected in ((0, 0, 0), (3, 0, 3), (0, 1, 1)):
+            with self.subTest(test_status=test_status, check_status=check_status):
+                status, calls = self.run_test_step(True, test_status, check_status)
+                self.assertEqual(expected, status)
                 # A private output base, so BazelCI's idle server on the same runner stays warm.
                 base = "mobile --output_base=/home/buildbuddy/output-base-mobile"
                 self.assertEqual(
                     [
                         # Without the lock file mode, a stale lock is rewritten on the runner and passes.
                         f"{base} test --config=ci --lockfile_mode=error //...",
+                        # Whether a pull request that changes one app only says why.
+                        f"{base} run --config=ci --lockfile_mode=error //parity:pull_request_check"
+                        " -- --base origin/staging",
                         f"{base} shutdown",
                         # ci_runner repeats the last command's startup options after the action, so
                         # the last command must use the default server in the repository root.
