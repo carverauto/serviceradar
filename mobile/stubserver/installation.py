@@ -4,6 +4,7 @@ The certificate comes from an authority made for one test run. The caller instal
 on the device, because the apps accept only what the system trusts.
 """
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -72,6 +73,8 @@ def start(directory: Path, log: Path, port: int = PORT) -> tuple[subprocess.Pope
         process = subprocess.Popen(
             [sys.executable, server.absolute(), *map(str, options)],
             cwd=directory,
+            # Under Bazel, Python does not look for modules next to the script.
+            env={**os.environ, "PYTHONPATH": str(server.absolute().parent)},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=errors,
