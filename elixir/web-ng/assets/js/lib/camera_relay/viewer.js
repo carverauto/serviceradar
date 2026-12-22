@@ -235,6 +235,7 @@ export class CameraRelayViewer {
     this.startedAt = null
     this.picturedTransports = new Set()
     this.pictureSource = null
+    this.holdPlayerStatus = false
     this.state = null
   }
 
@@ -254,8 +255,16 @@ export class CameraRelayViewer {
     this.onPlayingChange(false, failed)
   }
 
+  // A player error lost the source's picture: its error text stays until the
+  // next picture, whatever the player reports while it recovers.
   loseSource(source) {
-    if (this.pictureSource === source) this.losePicture(true)
+    if (this.pictureSource !== source) return
+    this.holdPlayerStatus = true
+    this.losePicture(true)
+  }
+
+  reportPlayerStatus(value) {
+    if (!this.holdPlayerStatus) this.report("player-status", value)
   }
 
   // The viewer's last media source closed: nothing will take over, so the
@@ -428,7 +437,7 @@ export class CameraRelayViewer {
     const source = this.statusSocket
     this.earlyPlayer ||= new CameraRelayCanvasPlayer({
       canvas: this.getCanvas(),
-      setStatus: (value) => this.report("player-status", value),
+      setStatus: (value) => this.reportPlayerStatus(value),
       onFirstFrame: () => {
         if (this.earlyMediaDone || !this.isLiveSource(source)) return
         this.setSurfaceVisibility(CAMERA_RELAY_WEBCODECS_TRANSPORT)
@@ -439,7 +448,8 @@ export class CameraRelayViewer {
 
     try {
       this.earlyPlayer.consume(data)
-    } catch (_error) {
+    } catch (error) {
+      this.report("player-status", `Browser playback error: ${error.message}`)
       this.closeEarlyPlayer()
       this.loseSource(source)
     }
@@ -466,6 +476,7 @@ export class CameraRelayViewer {
     if (this.destroyedFlag || this.state === CAMERA_VIEWER_STATES.FAILED || !this.isLiveSource(source)) return
     const wasShowing = this.pictureSource !== null
     this.pictureSource = source
+    this.holdPlayerStatus = false
     if (!wasShowing) this.onPlayingChange(true)
     this.setState(CAMERA_VIEWER_STATES.PLAYING, {transport})
 
@@ -1125,7 +1136,7 @@ export class CameraRelayViewer {
       case CAMERA_RELAY_WEBCODECS_TRANSPORT:
         return new CameraRelayCanvasPlayer({
           canvas: this.getCanvas(),
-          setStatus: (value) => this.report("player-status", value),
+          setStatus: (value) => this.reportPlayerStatus(value),
           onFirstFrame,
           onPictureLost: () => this.loseSource(this.socket),
         })
@@ -1133,7 +1144,7 @@ export class CameraRelayViewer {
       case CAMERA_RELAY_MSE_TRANSPORT:
         return new CameraRelayMsePlayer({
           video: this.getVideo(),
-          setStatus: (value) => this.report("player-status", value),
+          setStatus: (value) => this.reportPlayerStatus(value),
           onFirstFrame,
           onPictureLost: () => this.loseSource(this.socket),
         })

@@ -154,6 +154,48 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       for view <- [multiview, detail], do: refute(render_async(view) =~ name)
     end
 
+    test "keeps a spare revoked while the layout opens off /cameras", %{conn: conn} = ctx do
+      kept_group = group!()
+      spare_group = group!()
+      kept = camera!([kept_group])
+      spare = camera!([spare_group])
+
+      grants = %{
+        ctx.granted.id => grant!(ctx.member, ctx.region, [@view]),
+        kept.id => grant!(ctx.member, kept_group, [@view]),
+        spare.id => grant!(ctx.member, spare_group, [@view])
+      }
+
+      names = Map.new([ctx.granted, kept, spare], &{&1.id, &1.source.display_name})
+      parent = self()
+
+      put_env!(:camera_relay_session_manager_open_result, fn source_id, _profile_id, _opts ->
+        send(parent, {:open_requested, source_id, self()})
+
+        receive do
+          {:answer, result} -> result
+        end
+      end)
+
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras?layout=2")
+      assert_receive {:open_requested, failing_id, failing}, 5_000
+      assert_receive {:open_requested, kept_id, kept_opener}, 5_000
+      [spare_id] = Map.keys(grants) -- [failing_id, kept_id]
+
+      revoke!(ctx.member, grants[spare_id])
+      send(view.pid, :recheck_camera_access)
+      render(view)
+      send(failing, {:answer, {:error, "camera unreachable"}})
+      assert_receive {:open_requested, ^spare_id, spare_opener}, 5_000
+
+      for opener <- [spare_opener, kept_opener],
+          do: send(opener, {:answer, {:ok, %RelaySession{id: Ecto.UUID.generate(), status: :opening}}})
+
+      html = render_async(view)
+      refute html =~ names[spare_id]
+      assert html =~ names[kept_id]
+    end
+
     test "empties a revoked /cameras camera's slot and keeps the other camera in its own",
          %{conn: conn} = ctx do
       kept_group = group!()

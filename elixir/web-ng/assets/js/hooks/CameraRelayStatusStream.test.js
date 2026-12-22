@@ -709,7 +709,8 @@ describe("CameraRelayStatusStream", () => {
     })
 
     it("lays the decode error over the still until a new decoder draws a picture", async () => {
-      const {receive, decoders, playing, failed} = await mountWithEarlyMedia()
+      const {element, receive, decoders, playing, failed} = await mountWithEarlyMedia()
+      const status = () => element.roles.get("player-status").textContent
       receive(1, true)
       decoders[0].outputAll()
       expect(playing()).toBe(true)
@@ -718,10 +719,30 @@ describe("CameraRelayStatusStream", () => {
       expect(playing()).toBe(false)
       expect(failed()).toBe(true)
 
-      receive(2, true)
+      receive(2, false)
+      receive(3, true)
+      expect(status()).toBe("Video decode error: invented decode failure")
+
       decoders[1].outputAll()
       expect(playing()).toBe(true)
       expect(failed()).toBe(false)
+      receive(4, false)
+      decoders[1].outputAll()
+      expect(status()).toMatch(/^Rendering live video/)
+    })
+
+    it("lays a broken early-media frame's error over the still", async () => {
+      const {element, receive, statusSocket, decoders, playing, failed} = await mountWithEarlyMedia()
+      receive(1, true)
+      decoders[0].outputAll()
+      expect(playing()).toBe(true)
+
+      statusSocket.emit("message", {data: new Uint8Array([1, 2, 3]).buffer})
+      expect(playing()).toBe(false)
+      expect(failed()).toBe(true)
+      expect(element.roles.get("player-status").textContent).toBe(
+        "Browser playback error: camera relay media frame is truncated"
+      )
     })
 
     it("ignores a picture decoded after its socket closed", async () => {

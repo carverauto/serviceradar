@@ -47,6 +47,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:stream_quality, @default_stream_quality)
       |> assign(:camera_tiles, [])
       |> assign(:removed_camera_ids, MapSet.new())
+      |> assign(:camera_layout_candidate_ids, [])
       |> assign(:camera_relay_subscriptions, MapSet.new())
       |> assign(:camera_layout_open_in_flight?, false)
       |> assign(:camera_layout_request, nil)
@@ -681,6 +682,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
     {:noreply,
      socket
+     |> assign(:camera_layout_candidate_ids, ids)
      |> update(:camera_tiles, &LayoutOpening.show_candidates(&1, opening, removed))
      |> start_async(:camera_recording_access, fn ->
        {request, ids, CameraAccess.recording_camera_ids(scope, ids)}
@@ -875,14 +877,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     |> subscribe_camera_tiles(tiles)
   end
 
+  # The layout still opening may yet show any of its candidates, so they are
+  # checked with the cameras on the page.
   defp recheck_camera_access(socket) do
     tiles = socket.assigns.camera_tiles
-    ids = Enum.map(tiles, &Map.get(&1, :camera_source_id))
+    candidates = for id <- socket.assigns.camera_layout_candidate_ids, do: %{camera_source_id: id}
+    shown = tiles ++ candidates
+    ids = Enum.map(shown, &Map.get(&1, :camera_source_id))
 
     case CameraAccessRecheck.check(socket.assigns.current_scope, ids) do
       {:ok, %{viewable: viewable, recordings: recordings}} ->
         socket = assign(socket, :recording_camera_ids, recordings)
-        lost = for tile <- tiles, CameraAccessRecheck.lost?(tile, viewable), do: tile.camera_source_id
+        lost = for tile <- shown, CameraAccessRecheck.lost?(tile, viewable), uniq: true, do: tile.camera_source_id
 
         if lost == [], do: socket, else: drop_lost_cameras(socket, MapSet.new(lost))
 
@@ -942,6 +948,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         socket
         |> assign(:camera_layout_open_in_flight?, true)
         |> assign(:removed_camera_ids, MapSet.new())
+        |> assign(:camera_layout_candidate_ids, [])
         |> assign(:camera_layout_request, request)
         |> assign(:recording_access_request, request)
         |> assign(:pending_layout_request, nil)
@@ -968,6 +975,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:camera_layout_open_in_flight?, false)
       |> assign(:camera_layout_request, nil)
       |> assign(:removed_camera_ids, MapSet.new())
+      |> assign(:camera_layout_candidate_ids, [])
       |> assign(:pending_layout_request, nil)
 
     case pending do
