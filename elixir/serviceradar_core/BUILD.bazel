@@ -696,6 +696,29 @@ write_source_files(
 )
 
 ash_schema(
+    name = "camera_recording_rules_schema",
+    # do not sort: generator arguments are positional.
+    outs = [
+        "generated_camera_recording_rules/rule.json",
+        "generated_camera_recording_rules/rule_version.json",
+        "generated_camera_recording_rules/migration.exs",
+    ],
+    app = ":erlang_app",
+    generator = "//build:camera_recording_rules_schema.exs",
+    tags = ["manual"],
+)
+
+write_source_files(
+    name = "update_camera_recording_rules_schema",
+    diff_test = False,
+    files = {
+        "priv/resource_snapshots/repo/platform.camera_recording_rules/20261222100000.json": ":generated_camera_recording_rules/rule.json",
+        "priv/resource_snapshots/repo/platform.camera_recording_rules_versions/20261222100000.json": ":generated_camera_recording_rules/rule_version.json",
+        "priv/repo/migrations/20261222100000_create_camera_recording_rules.exs": ":generated_camera_recording_rules/migration.exs",
+    },
+)
+
+ash_schema(
     name = "camera_recording_policy_and_storage_settings_schema",
     # do not sort: generator arguments are positional.
     outs = [

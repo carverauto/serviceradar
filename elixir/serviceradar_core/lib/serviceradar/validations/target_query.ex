@@ -10,6 +10,8 @@ defmodule ServiceRadar.Validations.TargetQuery do
       (default `:devices`).
     * `:entity` -- the only entity a query may target. Without it any entity
       the parser accepts is allowed.
+    * `:validator` -- a module whose `validate/1` checks a query in place of
+      `ServiceRadar.SRQLTargetQuery.validate/2`, for a feature with narrower rules.
     * `:required?` -- whether a blank query is an error (default `false`, where
       a blank query means "no target query").
     * `:shape` -- where the queries sit in the attribute value:
@@ -119,15 +121,25 @@ defmodule ServiceRadar.Validations.TargetQuery do
 
   defp queries(_value, :input_definitions, _default_target), do: []
 
+  defp validate_query(query, default_target, opts) do
+    case Keyword.fetch(opts, :validator) do
+      {:ok, validator} ->
+        validator.validate(query)
+
+      :error ->
+        SRQLTargetQuery.validate(query,
+          default_target: default_target,
+          entity: Keyword.get(opts, :entity)
+        )
+    end
+  end
+
   defp query_error({query, default_target}, opts) do
     attribute = Keyword.fetch!(opts, :attribute)
 
     cond do
       is_binary(query) and String.trim(query) != "" ->
-        case SRQLTargetQuery.validate(query,
-               default_target: default_target,
-               entity: Keyword.get(opts, :entity)
-             ) do
+        case validate_query(query, default_target, opts) do
           {:ok, _normalized} -> nil
           {:error, message} -> {:error, field: attribute, message: message}
         end

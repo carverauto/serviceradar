@@ -17,9 +17,9 @@ and should follow it. The other tasks can start now.
 
 ## 2. Rules
 
-- [ ] 2.1 Rule resource and migration: fields of D2, unique name and order, permissions, change history.
-- [ ] 2.2 Query check with the allowed fields of D8, and a message for each refused kind.
-- [ ] 2.3 Work out a camera's result from own settings and rules (D3) and choose its stream (D2), as functions without database access.
+- [x] 2.1 Rule resource and migration: fields of D2, unique name and order, permissions, change history.
+- [x] 2.2 Query check with the allowed fields of D8, and a message for each refused kind.
+- [x] 2.3 Work out a camera's result from own settings and rules (D3) and choose its stream (D2), as functions without database access.
 
 ## 3. Stored result and recorders
 
