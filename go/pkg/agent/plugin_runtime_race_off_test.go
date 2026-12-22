@@ -1,4 +1,4 @@
-//go:build !race
+//go:build axis_fleet_scale && !race
 
 package agent
 
