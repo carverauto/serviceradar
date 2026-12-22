@@ -33,7 +33,7 @@ struct RowsView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: description ?? ""))
-        .sheet(item: $details) { DetailsView(row: $0.row) }
+        .sheet(item: $details) { details in SheetView { RowDetails(row: details.row) } }
     }
 
     @ViewBuilder private func item(_ index: Int, _ row: RowView) -> some View {
@@ -51,7 +51,7 @@ struct RowsView: View {
     }
 }
 
-private struct RowItem: View {
+struct RowItem: View {
     let row: RowView
 
     var body: some View {
@@ -73,36 +73,5 @@ private struct RowItem: View {
         .multilineTextAlignment(.leading)
         .padding(.vertical, Spacing.small)
         .contentShape(Rectangle())
-    }
-}
-
-/// Everything there is to say about a row.
-private struct DetailsView: View {
-    let row: RowView
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(Array(row.fields.enumerated()), id: \.offset) { _, field in
-                    VStack(alignment: .leading, spacing: Spacing.xsmall) {
-                        Text(field.label).font(TypeScale.caption).foregroundStyle(Palette.muted)
-                        Text(field.value).font(TypeScale.body).textSelection(.enabled)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .listRowBackground(Palette.surface)
-                }
-            }
-            .screenBackground()
-            .navigationTitle(row.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("OK") { dismiss() }
-                }
-            }
-        }
-        .foregroundStyle(Palette.ink)
-        .tint(Palette.brand)
     }
 }

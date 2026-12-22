@@ -18,15 +18,21 @@ class MapDrawing private constructor(
     private val palette: MapPalette,
 ) {
     companion object {
-        /** Takes the layers that have not changed from [previous]. */
-        fun of(layers: List<MapLayerRows>, palette: MapPalette, assets: String, previous: MapDrawing?): MapDrawing {
+        /** Takes the layers that have not changed from [previous]. [tiles] is the address of a background map, if any. */
+        fun of(
+            layers: List<MapLayerRows>,
+            palette: MapPalette,
+            tiles: String?,
+            assets: String,
+            previous: MapDrawing?,
+        ): MapDrawing {
             val reusable = previous?.takeIf { it.palette === palette }?.layers.orEmpty()
             val drawn = layers.map { source ->
                 reusable.find { it.source === source }
                     ?: DrawnLayer(source, MapFeatures.of(source.layer, source.rows, palette))
             }
             return MapDrawing(
-                mapStyle(layers.map { it.layer }, palette, assets),
+                mapStyle(layers.map { it.layer }, palette, tiles, assets),
                 drawn,
                 MapBounds.around(drawn.mapNotNull { it.features.bounds }),
                 palette,

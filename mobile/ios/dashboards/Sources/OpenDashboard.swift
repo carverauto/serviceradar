@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import ServiceRadarCore
 
@@ -6,40 +7,29 @@ import ServiceRadarCore
 /// It loads nothing before the first `reload` or `keepFresh`. Data for older inputs is never shown.
 @MainActor @Observable
 public final class OpenDashboard {
-    public struct PanelState: Equatable, Sendable {
-        /// The last answer for the current inputs.
-        public internal(set) var result: PanelResult?
-        /// Why the newest load failed. `result` is then from a load before it.
-        public internal(set) var failure: APIError?
-        public internal(set) var isLoading: Bool
-
-        public init(result: PanelResult? = nil, failure: APIError? = nil, isLoading: Bool = false) {
-            self.result = result
-            self.failure = failure
-            self.isLoading = isLoading
-        }
-    }
-
     public let dashboard: Dashboard
     public private(set) var inputs: PanelInputs
     /// By panel ID. A panel that was not loaded for the current inputs is missing.
     public private(set) var states: [String: PanelState] = [:]
 
     @ObservationIgnored private let api: DashboardsAPI
+    @ObservationIgnored private let onPanelGone: @MainActor () -> Void
     /// The request of each panel that is loading. They go on when the caller is cancelled.
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let time: ScreenTime
     /// When each panel was loaded last.
     @ObservationIgnored private var loadedAt: [String: ContinuousClock.Instant] = [:]
 
-    public init(_ dashboard: Dashboard, api: DashboardsAPI, time: ScreenTime = .system) {
+    /// Calls `onPanelGone` when the server no longer has a panel, because somebody changed the dashboard.
+    public init(
+        _ dashboard: Dashboard, api: DashboardsAPI, time: ScreenTime = .system,
+        onPanelGone: @escaping @MainActor () -> Void = {}
+    ) {
         self.dashboard = dashboard
         self.api = api
         self.time = time
-        inputs = PanelInputs(
-            folderID: dashboard.folder?.id,
-            variables: Dictionary(dashboard.variables.map { ($0.name, $0.defaultValue) }) { first, _ in first },
-            time: nil)
+        self.onPanelGone = onPanelGone
+        inputs = PanelInputs(of: dashboard)
     }
 
     /// Does nothing for a variable the dashboard does not have.
@@ -81,10 +71,19 @@ public final class OpenDashboard {
         }
     }
 
+    /// Frees the rows of all maps, which can take much memory. For use when the dashboard leaves the screen;
+    /// `keepFresh` loads them again.
+    public func dropMaps() {
+        for panel in dashboard.panels where panel.isMap {
+            requests.removeValue(forKey: panel.id)?.cancel()
+            states[panel.id] = nil
+            loadedAt[panel.id] = nil
+        }
+    }
+
     private func wait(for panel: Panel, at now: ContinuousClock.Instant) -> Duration {
         guard let last = loadedAt[panel.id], let seconds = panel.refreshSeconds else { return .zero }
-        var pause = Double(seconds)
-        if case .serverUnavailable(let retryAfter?) = states[panel.id]?.failure { pause = max(pause, retryAfter) }
+        let pause = max(Double(seconds), states[panel.id]?.pause ?? 0)
         return last + .seconds(pause) - now
     }
 
@@ -93,22 +92,62 @@ public final class OpenDashboard {
         if let request = requests[panel.id] { return request }
         loadedAt[panel.id] = time.now()
         let inputs = inputs
-        let last = states[panel.id]?.result
-        states[panel.id] = PanelState(result: last, isLoading: true)
+        var state = states[panel.id] ?? PanelState()
+        state.isLoading = true
+        state.failure = nil
+        states[panel.id] = state
         let request = Task {
-            let state: PanelState
+            let answer: Result<PanelResult, APIError>
             do throws(APIError) {
-                state = PanelState(result: try await api.panel(panel.id, of: dashboard.id, inputs: inputs))
+                answer = .success(try await api.panel(panel.id, of: dashboard, inputs: inputs))
             } catch {
-                state = PanelState(result: last, failure: error)
+                answer = .failure(error)
             }
             // The answer can arrive although the request was cancelled.
             guard !Task.isCancelled else { return }
+            switch answer {
+            case .success(let result):
+                await loadLayers(of: panel, result, before: state.layers, inputs)
+                guard !Task.isCancelled else { return }
+            case .failure(let error): states[panel.id]?.failure = error
+            }
+            states[panel.id]?.isLoading = false
             requests[panel.id] = nil
-            states[panel.id] = state
+            if states[panel.id]?.isGone == true { onPanelGone() }
         }
         requests[panel.id] = request
         return request
+    }
+
+    /// Asks for all layers at once. A layer keeps its rows until its answer is here.
+    private func loadLayers(
+        of panel: Panel, _ result: PanelResult, before: [String: LayerState], _ inputs: PanelInputs
+    ) async {
+        var layers: [String: LayerState] = [:]
+        if case .map(let map)? = result.data {
+            for layer in map.drawable {
+                let last = before[layer.id].flatMap { $0.drawn.layer == layer ? $0 : nil }
+                layers[layer.id] = last ?? LayerState(layer)
+                layers[layer.id]?.failure = nil
+            }
+        }
+        states[panel.id] = PanelState(result: result, isLoading: true, layers: layers)
+        await withTaskGroup(of: Void.self) { group in
+            for id in layers.keys {
+                group.addTask { await self.loadLayer(id, of: panel, result.generatedAt, inputs) }
+            }
+        }
+    }
+
+    private func loadLayer(_ id: String, of panel: Panel, _ time: Date, _ inputs: PanelInputs) async {
+        let answer: Result<LayerResult, APIError>
+        do throws(APIError) {
+            answer = .success(try await api.layer(id, of: panel.id, in: dashboard, inputs: inputs))
+        } catch {
+            answer = .failure(error)
+        }
+        guard !Task.isCancelled else { return }
+        states[panel.id]?.layers[id]?.finish(answer, at: time)
     }
 
     /// Data for the inputs before would be misleading, so it goes at once.

@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonObject
 /** A type this app does not know is edited as [STRING]. */
 enum class VariableType { STRING, INTEGER, NUMBER, BOOLEAN }
 
-class DashboardVariable private constructor(
+data class DashboardVariable(
     val name: String,
     val label: String,
     val type: VariableType,
@@ -40,6 +40,9 @@ data class Panel(
     val isValue: Boolean
         get() = type == "stat" || type == "count"
 
+    internal val isMap: Boolean
+        get() = type == "map"
+
     internal companion object {
         fun decode(entry: JsonObject) = Panel(
             id = entry.id("id"),
@@ -58,8 +61,19 @@ data class DashboardFolder(val id: String, val path: List<FolderLink>) {
     }
 }
 
-/** The definition of an authored dashboard, without data. */
+/** Pictures of a map to draw below the layers of a map panel. The addresses have `{z}`, `{x}` and `{y}` for a tile. */
+data class Basemap(private val lightUrl: String, private val darkUrl: String, val attribution: String) {
+    fun tiles(isDark: Boolean): String = if (isDark) darkUrl else lightUrl
+
+    internal companion object {
+        fun decode(basemap: JsonObject) =
+            Basemap(basemap.text("light_url"), basemap.text("dark_url"), basemap.text("attribution"))
+    }
+}
+
+/** The definition of an authored dashboard or of the mobile view of a package, without data. */
 class Dashboard private constructor(
+    val type: DashboardType,
     val id: String,
     val title: String,
     val description: String?,
@@ -72,20 +86,34 @@ class Dashboard private constructor(
     val variables: List<DashboardVariable>,
     /** In stored order. [phoneRows] and [tabletGrid] arrange them. */
     val panels: List<Panel>,
+    /** Null when maps have only the app's own outline. */
+    val basemap: Basemap?,
 ) {
+    /** Whether this shows the same as [other], apart from the title and the favorite mark. */
+    fun hasSameContentAs(other: Dashboard): Boolean = content == other.content
+
+    private val content: List<Any?>
+        get() = listOf(description, folder, variables, panels, basemap)
+
     companion object {
-        /** @throws ApiException.Unexpected when [body] is not a dashboard. */
-        fun decode(body: ByteArray): Dashboard = decodeDocument(body) { document ->
+        /**
+         * The document does not say its [type].
+         *
+         * @throws ApiException.Unexpected when [body] is not a dashboard.
+         */
+        fun decode(body: ByteArray, type: DashboardType = DashboardType.AUTHORED): Dashboard = decodeDocument(body) {
             Dashboard(
-                id = document.id("id"),
-                title = document.text("title"),
-                description = document.string("description"),
-                isFavorite = document.flag("favorite"),
-                isTemplate = document.flag("template"),
-                webPath = WebPath.parse(document.text("web_path")),
-                folder = document.nestedOrNull("folder")?.let(DashboardFolder::decode),
-                variables = document.objects("variables", DashboardVariable::decode).distinctBy { it.name },
-                panels = document.objects("panels", Panel::decode),
+                type = type,
+                id = it.id("id"),
+                title = it.text("title"),
+                description = it.string("description"),
+                isFavorite = it.flag("favorite"),
+                isTemplate = it.flag("template"),
+                webPath = WebPath.parse(it.text("web_path")),
+                folder = it.nestedOrNull("folder")?.let(DashboardFolder::decode),
+                variables = it.objects("variables", DashboardVariable::decode).distinctBy { it.name },
+                panels = it.objects("panels", Panel::decode),
+                basemap = (it["basemap"] as? JsonObject)?.let(Basemap::decode),
             )
         }
     }

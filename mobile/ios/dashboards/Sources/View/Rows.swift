@@ -25,7 +25,7 @@ public struct RowView: Equatable, Sendable {
     /// A longer list shows this many rows until the user asks for all.
     public static let first = 10
     /// A phone has no room for more columns next to the first. The others are in the fields.
-    private static let detailColumns = 2
+    static let detailColumns = 2
 
     init(title: String, detail: String? = nil, value: String? = nil, status: Severity? = nil, bar: Bar? = nil) {
         self.title = title

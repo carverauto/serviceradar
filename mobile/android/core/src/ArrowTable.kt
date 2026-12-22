@@ -1,11 +1,30 @@
 package com.serviceradar.mobile.core
 
+import com.serviceradar.mobile.core.map.MapRows
+
 /** The bytes are not an Arrow file this app reads. The message says what is wrong or unsupported. */
 class ArrowException(message: String) : Exception(message)
 
 /** The rows of a map layer. [columns] are in file order. */
-class ArrowTable internal constructor(val rowCount: Int, val columns: Map<String, ArrowColumn>) {
+class ArrowTable internal constructor(val rowCount: Int, val columns: Map<String, ArrowColumn>) : MapRows {
+    override val count: Int
+        get() = rowCount
+
+    override fun value(field: String, row: Int): Any? {
+        val column = columns[field]
+        if (column == null || column.isNull(row)) return null
+        return when (column) {
+            is ArrowColumn.Bool -> column[row]
+            is ArrowColumn.Int64 -> column[row]
+            is ArrowColumn.Float64 -> column[row]
+            is ArrowColumn.Utf8 -> column[row]
+        }
+    }
+
     companion object {
+        /** A larger file is refused. */
+        const val MAX_BYTES = 32 * 1024 * 1024
+
         /**
          * Reads an Arrow file. The table reads its values from [file], so the bytes must not change afterwards.
          *

@@ -84,7 +84,7 @@ private struct CatalogRow: View {
                 } label: {
                     RowLabel(
                         symbol: "square.grid.2x2", title: row.title, detail: row.detail,
-                        note: entry.type == .package ? "Opens in the browser" : nil)
+                        note: entry.opensInApp ? nil : "Opens in the browser")
                 }
                 FavoriteButton(title: row.title, isFavorite: entry.isFavorite) { actions.setFavorite(entry, $0) }
             }

@@ -44,7 +44,10 @@ swift_test(
         "//ios/testing:SwiftTestingMain.swift",
     ],
     copts = COPTS,
-    data = [":examples"],
+    data = [
+        ":examples",
+        "//map:shared_cases",
+    ],
     discover_tests = False,
     env = {"EXAMPLES": "$(rootpaths :examples)"},
     deps = [

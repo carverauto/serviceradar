@@ -12,9 +12,10 @@ func panelResult(_ data: String = "null", error: String = "null") throws -> Pane
 }
 
 /// What a device in Berlin shows.
+let berlin = Formats(timeZone: TimeZone(identifier: "Europe/Berlin")!, locale: Locale(identifier: "de_DE"))
+
 func panelView(_ state: OpenDashboard.PanelState?) throws -> PanelView {
-    let zone = try #require(TimeZone(identifier: "Europe/Berlin"))
-    return PanelView(state, Formats(timeZone: zone, locale: Locale(identifier: "de_DE"))) { _ in "Not reachable." }
+    PanelView(state, berlin) { _ in "Not reachable." }
 }
 
 func panelBody(_ data: String) throws -> PanelView.Body {

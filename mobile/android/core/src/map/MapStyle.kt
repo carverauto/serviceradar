@@ -9,7 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 const val MAX_MAP_ZOOM = 22.0
 
 /** The style layer with the clusters of this layer, or null when it has none. */
-val MapLayer.clusterLayerId: String?
+internal val MapLayer.clusterLayerId: String?
     get() = if ((this as? MapLayer.Points)?.cluster != null) "$id:clusters" else null
 
 /**
@@ -18,18 +18,27 @@ val MapLayer.clusterLayerId: String?
  * Each layer has a source and a style layer with its own ID. The sources start empty and are filled with
  * [MapFeatures]. The names of everything else contain a colon, which layer IDs cannot.
  *
- * [assets] is the address of the bundled files of mobile/map.
+ * [assets] is the address of the bundled files of mobile/map, and [tiles] that of a background map with 256 pixels
+ * for each tile, as in `https://tiles.example.com/{z}/{x}/{y}.png`. The outline stays below the tiles, for when they
+ * cannot be loaded.
  */
-fun mapStyle(layers: List<MapLayer>, palette: MapPalette, assets: String): String = json(
+fun mapStyle(layers: List<MapLayer>, palette: MapPalette, tiles: String?, assets: String): String = json(
     mapOf(
         "version" to 8,
         "glyphs" to "$assets/glyphs/{fontstack}/{range}.pbf",
         "sources" to
             mapOf("map:countries" to mapOf("type" to "geojson", "data" to "$assets/countries.geojson")) +
+            tiles?.let { mapOf("map:tiles" to tileSource(it)) }.orEmpty() +
             layers.associate { it.id to source(it) },
-        "layers" to outline(palette) + layers.flatMap { styleLayers(it, palette) },
+        "layers" to
+            outline(palette) + listOfNotNull(TILES.takeIf { tiles != null }) +
+            layers.flatMap { styleLayers(it, palette) },
     ),
 ).toString()
+
+private val TILES = mapOf("id" to "map:tiles", "type" to "raster", "source" to "map:tiles")
+
+private fun tileSource(address: String) = mapOf("type" to "raster", "tiles" to listOf(address), "tileSize" to 256)
 
 private fun outline(palette: MapPalette) = listOf(
     mapOf(

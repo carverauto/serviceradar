@@ -20,6 +20,7 @@ internal fun panelData(data: JsonObject): PanelData = when (val kind = data.text
     "status_list" -> statusList(data)
     "table" -> table(data)
     "pivot" -> pivot(data)
+    "map" -> MapData.decode(data)
     else -> PanelData.Unsupported(kind)
 }
 

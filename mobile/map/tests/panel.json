@@ -1,0 +1,190 @@
+{
+  "about": "What a map panel says. `panels`: the panel's data, the answer of each layer (a number of rows, an error of the server, or `failed` when it could not be asked, for the reason 'Not reachable.'), and what the user sees. `rows`: the title, details and link of one row.",
+  "panels": [
+    {
+      "name": "one complete layer needs no words",
+      "data": {
+        "kind": "map", "fit": true, "view": null,
+        "layers": [{"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"]}]
+      },
+      "answers": {"sites": {"count": 1}},
+      "description": "Map. Sites: 1 row.",
+      "notes": [],
+      "can_retry": false
+    },
+    {
+      "name": "the name of a layer says which one is incomplete",
+      "data": {
+        "kind": "map", "fit": false, "view": {"longitude": 10, "latitude": 50, "zoom": 4.5},
+        "layers": [
+          {"id": "links", "type": "line", "source_position": ["a_lng", "a_lat"], "target_position": ["b_lng", "b_lat"]},
+          {"id": "heat", "type": "heatmap"},
+          {"id": "access-points", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "site_names", "type": "text", "position": ["longitude", "latitude"], "text_field": "name"}
+        ]
+      },
+      "answers": {
+        "links": {"error": {"code": "forbidden", "message": "You may not see links."}},
+        "access-points": {"count": 2, "truncated": true, "unplaced": 1},
+        "site_names": {"count": 2, "unplaced": 12}
+      },
+      "description": "Map. Links: 0 rows. Access points: 2 rows. Site names: 2 rows.",
+      "notes": [
+        "Links: You may not see links.",
+        "This app cannot show the map layer \"Heat\" of the type \"heatmap\" yet.",
+        "Access points: Not all rows are shown, because there are too many.",
+        "Access points: 1 row is not shown, because it has no position.",
+        "Site names: 12 rows are not shown, because they have no position."
+      ],
+      "can_retry": false
+    },
+    {
+      "name": "a failed query can be tried again",
+      "data": {
+        "kind": "map", "fit": true, "view": null,
+        "layers": [{"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"]}]
+      },
+      "answers": {"sites": {"error": {"code": "query_failed", "message": "The query failed."}}},
+      "description": "Map. Sites: 0 rows.",
+      "notes": ["The query failed."],
+      "can_retry": true
+    },
+    {
+      "name": "a layer that could not be asked can be tried again",
+      "data": {
+        "kind": "map", "fit": true, "view": null,
+        "layers": [{"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"]}]
+      },
+      "answers": {"sites": {"failed": true}},
+      "description": "Map. Sites: 0 rows.",
+      "notes": ["Not reachable."],
+      "can_retry": true
+    },
+    {
+      "name": "an empty map says so",
+      "data": {
+        "kind": "map", "fit": true, "view": null,
+        "layers": [
+          {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "names", "type": "text", "position": ["longitude", "latitude"], "text_field": "name"}
+        ]
+      },
+      "answers": {"sites": {"count": 0}, "names": {"count": 0}},
+      "description": "Map. Sites: 0 rows. Names: 0 rows.",
+      "notes": ["There is nothing to show on this map."],
+      "can_retry": false
+    },
+    {
+      "name": "a map is not empty while a layer is on its way",
+      "data": {
+        "kind": "map", "fit": true, "view": null,
+        "layers": [
+          {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "names", "type": "text", "position": ["longitude", "latitude"], "text_field": "name"}
+        ]
+      },
+      "answers": {"sites": {"count": 0}},
+      "description": "Map. Sites: 0 rows. Names: 0 rows.",
+      "notes": [],
+      "can_retry": false
+    }
+  ],
+  "only_newer_layers": {
+    "data": {
+      "kind": "map", "fit": true, "view": null,
+      "layers": [{"id": "heat", "type": "heatmap"}, {"id": "zones", "type": "polygon"}]
+    },
+    "message": "This app cannot show the map layer \"Heat\" of the type \"heatmap\" yet.\nThis app cannot show the map layer \"Zones\" of the type \"polygon\" yet."
+  },
+  "rows": [
+    {
+      "name": "the sheet, with the field that gives the colour first",
+      "layer": {
+        "id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"],
+        "fill_color_field": "status", "fill_color_map": {"up": "ok"},
+        "sheet": {
+          "title_field": "name", "fields": ["ap_count", "load", "guarded", "contact"],
+          "link": {"type": "device", "field": "device_uid"}
+        }
+      },
+      "row": {
+        "name": "SITE01", "status": "up", "ap_count": 12, "load": 0.5, "guarded": true, "contact": null,
+        "device_uid": "sr:host01.example.com"
+      },
+      "title": "SITE01",
+      "detail": "Status: up, Ap count: 12",
+      "fields": [["Status", "up"], ["Ap count", "12"], ["Load", "0.5"], ["Guarded", "Yes"], ["Contact", "-"]],
+      "link": {"label": "Open device in browser", "web_path": "/devices/sr:host01.example.com"}
+    },
+    {
+      "name": "a field is not listed twice",
+      "layer": {
+        "id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"],
+        "fill_color_field": "status", "fill_color_map": {"up": "ok"},
+        "sheet": {"title_field": "name", "fields": ["status"], "link": {"type": "alert", "field": "alert_id"}}
+      },
+      "row": {"name": " ", "status": "", "alert_id": 7},
+      "title": "Sites 1",
+      "detail": "Status: -",
+      "fields": [["Status", "-"]],
+      "link": {"label": "Open alert in browser", "web_path": "/alerts/7"}
+    },
+    {
+      "name": "labels without a sheet have their text as the title",
+      "layer": {"id": "names", "type": "text", "position": ["longitude", "latitude"], "text_field": "name"},
+      "row": {"name": "SITE01"},
+      "title": "SITE01",
+      "detail": null,
+      "fields": [],
+      "link": null
+    },
+    {
+      "name": "a number leads to an authored dashboard",
+      "layer": {
+        "id": "site-links", "type": "arc", "source_position": ["a_lng", "a_lat"], "target_position": ["b_lng", "b_lat"],
+        "sheet": {"fields": [], "link": {"type": "dashboard", "field": "target"}}
+      },
+      "row": {"target": "d1000000-0000-4000-8000-000000000001"},
+      "title": "Site links 1",
+      "detail": null,
+      "fields": [],
+      "link": {"label": "Open dashboard", "type": "authored", "id": "d1000000-0000-4000-8000-000000000001"}
+    },
+    {
+      "name": "a name leads to a package",
+      "layer": {
+        "id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"],
+        "sheet": {"fields": [], "link": {"type": "dashboard", "field": "target"}}
+      },
+      "row": {"target": "example-package"},
+      "title": "Sites 1",
+      "detail": null,
+      "fields": [],
+      "link": {"label": "Open dashboard", "type": "package", "id": "example-package"}
+    },
+    {
+      "name": "a value that is not an ID leads nowhere",
+      "layer": {
+        "id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"],
+        "sheet": {"fields": [], "link": {"type": "device", "field": "device_uid"}}
+      },
+      "row": {"device_uid": "../settings"},
+      "title": "Sites 1",
+      "detail": null,
+      "fields": [],
+      "link": null
+    },
+    {
+      "name": "a link of a newer type is left out",
+      "layer": {
+        "id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"],
+        "sheet": {"title_field": "name", "fields": [], "link": {"type": "camera", "field": "camera_id"}}
+      },
+      "row": {"name": "SITE01", "camera_id": "c-1"},
+      "title": "SITE01",
+      "detail": null,
+      "fields": [],
+      "link": null
+    }
+  ]
+}

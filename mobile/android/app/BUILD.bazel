@@ -2,6 +2,7 @@ load("@rules_android//android:rules.bzl", "android_application")
 load("@rules_java//java:java_test.bzl", "java_test")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 kt_compiler_plugin(
     name = "compose_compiler",
@@ -22,6 +23,7 @@ kt_android_library(
         "//android/appmodel",
         "//android/core",
         "//android/dashboards",
+        "//android/map",
         "//design:tokens_kotlin",
         "@mobile_maven//:androidx_activity_activity",
         "@mobile_maven//:androidx_activity_activity_compose",
@@ -69,4 +71,12 @@ java_test(
     main_class = "com.android.tools.build.bundletool.BundleToolMain",
     use_testrunner = False,
     runtime_deps = ["@bundletool//jar"],
+)
+
+py_test(
+    name = "bundle_content_test",
+    size = "small",
+    srcs = ["tests/bundle_content_test.py"],
+    data = [":ServiceRadar_unsigned.aab"],
+    env = {"BUNDLE": "$(rootpath :ServiceRadar_unsigned.aab)"},
 )

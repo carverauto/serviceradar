@@ -8,17 +8,24 @@ public enum MapStyle {
     /// The closest zoom level the map allows.
     public static let maxZoom = 22.0
 
-    /// The style as JSON. `assets` is the address of the bundled files of mobile/map.
-    public static func json(layers: [MapLayer], palette: MapPalette, assets: String) throws -> String {
+    /// The style as JSON. `assets` is the address of the bundled files of mobile/map, and `tiles` that of a background
+    /// map with 256 pixels for each tile, as in `https://tiles.example.com/{z}/{x}/{y}.png`. The outline stays below
+    /// the tiles, for when they cannot be loaded.
+    public static func json(layers: [MapLayer], palette: MapPalette, tiles: String?, assets: String) throws -> String {
         var sources: [String: Any] = [
             "map:countries": ["type": "geojson", "data": "\(assets)/countries.geojson"]
         ]
+        var background = outline(palette)
+        if let tiles {
+            sources["map:tiles"] = ["type": "raster", "tiles": [tiles], "tileSize": 256] as [String: Any]
+            background.append(["id": "map:tiles", "type": "raster", "source": "map:tiles"])
+        }
         for layer in layers { sources[layer.id] = source(layer) }
         let style: [String: Any] = [
             "version": 8,
             "glyphs": "\(assets)/glyphs/{fontstack}/{range}.pbf",
             "sources": sources,
-            "layers": outline(palette) + layers.flatMap { styleLayers($0, palette) },
+            "layers": background + layers.flatMap { styleLayers($0, palette) },
         ]
         return String(decoding: try JSONSerialization.data(withJSONObject: style), as: UTF8.self)
     }

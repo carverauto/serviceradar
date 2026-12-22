@@ -63,14 +63,15 @@ private class RouteRows : MapRows {
 /** Keep in step with ProofData.swift. */
 private const val LAYERS = """
 [
-  {"id": "lines", "type": "line", "color": "muted", "width": 1,
+  {"id": "lines", "sheet": {"title_field": "name"}, "type": "line", "color": "muted", "width": 1,
    "source_position": ["from_longitude", "from_latitude"], "target_position": ["to_longitude", "to_latitude"]},
-  {"id": "arcs", "type": "arc", "color": "brand",
+  {"id": "arcs", "sheet": {"title_field": "name"}, "type": "arc", "color": "brand",
    "source_position": ["from_longitude", "from_latitude"], "target_position": ["to_longitude", "to_latitude"]},
-  {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"],
+  {"id": "sites", "sheet": {"title_field": "name"}, "type": "scatterplot", "position": ["longitude", "latitude"],
    "fill_color_field": "status", "fill_color_map": {"up": "ok", "down": "critical"},
    "radius_field": "ap_count",
    "cluster": {"aggregate_fields": ["ap_count", "down_count"]}},
-  {"id": "names", "type": "text", "position": ["longitude", "latitude"], "text_field": "name", "min_zoom": 7}
+  {"id": "names", "sheet": {"title_field": "name"}, "type": "text", "position": ["longitude", "latitude"],
+   "text_field": "name", "min_zoom": 7}
 ]
 """

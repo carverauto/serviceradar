@@ -2,7 +2,6 @@ package com.serviceradar.mobile.appmodel.screens
 
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.DashboardEntry
-import com.serviceradar.mobile.dashboards.DashboardType
 import com.serviceradar.mobile.dashboards.Folder
 import com.serviceradar.mobile.dashboards.FolderLink
 import com.serviceradar.mobile.dashboards.FolderPage
@@ -39,7 +38,7 @@ data class CatalogView(
         data class OfDashboard(val entry: DashboardEntry, override val key: String, override val detail: String?) :
             Row {
             override val title = entry.title
-            val opensInBrowser = entry.type == DashboardType.PACKAGE
+            val opensInBrowser = !entry.opensInApp
         }
     }
 

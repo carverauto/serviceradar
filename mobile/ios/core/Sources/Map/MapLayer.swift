@@ -14,12 +14,12 @@ public struct PositionFields: Decodable, Equatable, Sendable {
 }
 
 /// Which zoom levels show a layer; nil means no limit.
-public struct ZoomRange: Sendable {
+public struct ZoomRange: Equatable, Sendable {
     public let min: Double?
     public let max: Double?
 }
 
-public struct ClusterRule: Decodable, Sendable {
+public struct ClusterRule: Decodable, Equatable, Sendable {
     public let radius: Double
     /// From this zoom level on, every point is drawn by itself.
     public let disableAtZoom: Int
@@ -38,8 +38,8 @@ public struct ClusterRule: Decodable, Sendable {
 /// A layer of a map panel, as the mobile API describes it.
 ///
 /// Decoding fails when this app cannot draw the layer: an unknown type, or a required key is missing.
-public struct MapLayer: Decodable, Sendable {
-    public enum Kind: Sendable {
+public struct MapLayer: Decodable, Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
         case points(position: PositionFields, fill: ColorRule, radius: RadiusRule, cluster: ClusterRule?)
         case labels(position: PositionFields, textField: String, size: Double, color: ColorRule)
         case lines(source: PositionFields, target: PositionFields, curved: Bool, width: Double, color: ColorRule)
@@ -48,11 +48,14 @@ public struct MapLayer: Decodable, Sendable {
     public let id: String
     public let zoom: ZoomRange
     public let kind: Kind
+    /// Nil when the author names no details for a row.
+    public let sheet: MapSheet?
 
     public init(from decoder: any Decoder) throws {
         let layer = try decoder.container(keyedBy: LayerKey.self)
         id = try layer.decode(String.self, forKey: "id")
         zoom = ZoomRange(min: layer.optional("min_zoom"), max: layer.optional("max_zoom"))
+        sheet = layer.optional("sheet")
         let type = try layer.decode(String.self, forKey: "type")
         switch type {
         case "scatterplot":
@@ -84,8 +87,20 @@ public struct MapLayer: Decodable, Sendable {
         if case .points(_, _, _, let cluster) = kind { cluster } else { nil }
     }
 
+    /// The field whose value decides the colour of a row, if any.
+    public var colorField: String? {
+        switch kind {
+        case .points(_, let color, _, _), .labels(_, _, _, let color), .lines(_, _, _, _, let color): color.field
+        }
+    }
+
+    /// The field that a layer of labels writes on the map.
+    public var textField: String? {
+        if case .labels(_, let field, _, _) = kind { field } else { nil }
+    }
+
     /// The style layer with the clusters of this layer, or nil when it has none.
-    public var clusterLayerID: String? { cluster == nil ? nil : "\(id):clusters" }
+    var clusterLayerID: String? { cluster == nil ? nil : "\(id):clusters" }
 }
 
 /// Any key: the names of the colour keys depend on the layer type.

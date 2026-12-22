@@ -29,12 +29,17 @@ class ScreensTest {
     private val asked = mutableListOf<String>()
     private val favorites = mutableSetOf("d-1")
 
-    private fun entry(id: String, type: String = "authored") =
-        """{"type":"$type","id":"$id","title":"Dashboard $id","description":null,"favorite":${id in favorites},
+    /** The panels of every dashboard. The server has no data for them. */
+    private var panels = listOf<String>()
+
+    private fun entry(id: String, type: String = "authored", native: Boolean = false) =
+        """{"type":"$type","native":$native,"id":"$id","title":"Dashboard $id","description":null,"favorite":${id in favorites},
             "template":false,"folder_id":null,"path":[],"web_path":"/dashboard/$id"}"""
 
     private fun answer(path: String, request: HttpRequest): HttpResponse {
         asked += path
+        // "d-3" is a package without a mobile view.
+        if ("/panels/" in path || path == "/package/d-3") return host.json(404, "{}")
         return host.json(200, document(path, request))
     }
 
@@ -47,10 +52,13 @@ class ScreensTest {
             """{"favorite":$isFavorite}"""
         }
 
-        path.startsWith("/authored/") -> {
-            val id = path.removePrefix("/authored/").substringBefore("?")
+        path.startsWith("/authored/") || path.startsWith("/package/") -> {
+            val id = path.substringAfterLast("/").substringBefore("?")
+            val panels = panels.joinToString {
+                """{"id":"$it","title":"","type":"stat","layout":{},"refresh_seconds":0}"""
+            }
             """{"id":"$id","title":"Dashboard $id","description":null,"favorite":${id in favorites},"template":false,
-                "web_path":"/dashboard/$id","folder":null,"variables":[],"panels":[]}"""
+                "web_path":"/dashboard/$id","folder":null,"variables":[],"panels":[$panels]}"""
         }
 
         path.startsWith("/search") -> """{"folders":[],"dashboards":[${entry("d-2")}],"next_page":null}"""
@@ -59,7 +67,8 @@ class ScreensTest {
             val folder = Regex("folder=([^&]*)").find(path)?.groupValues?.get(1)
             """{"folder":${folder?.let { "{\"id\":\"$it\",\"title\":\"$it\"}" }},"breadcrumbs":[],
                 "folders":[{"id":"f-1","title":"SITE01","path":[]}],
-                "dashboards":[${entry("d-1")},${entry("d-2")},${entry("d-3", "package")}],"templates":[],
+                "dashboards":[${entry("d-1")},${entry("d-2")},${entry("d-3", "package")},
+                ${entry("d-4", "package", native = true)}],"templates":[],
                 "favorites":[${if (folder == null) favorites.joinToString { entry(it) } else ""}],"next_page":null}"""
         }
     }
@@ -131,6 +140,69 @@ class ScreensTest {
     }
 
     @Test
+    fun aPackageWithAMobileViewIsADashboardOfItsOwnType() = runTest {
+        val phone = signedInPhone()
+        val screens = phone.screens
+        val root = see<FolderScreen>(phone, Tab.DASHBOARDS)
+        screens.open(Tab.DASHBOARDS, root.view().entry("d-4"))
+        val shown = see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        assertEquals("/package/d-4", asked.last())
+        val address = checkNotNull(phone.state.installation).address
+        assertEquals("https://host01.example.com/dashboard/d-4", shown.state.value.fullDashboard?.on(address))
+        screens.setFavorite(DashboardType.PACKAGE, "d-4", true)
+        phone.settle()
+        assertEquals(true, shown.state.value.isFavorite)
+
+        // A row of a map can lead to an authored dashboard with any ID.
+        screens.openDashboard(Tab.DASHBOARDS, DashboardType.AUTHORED, "d-4", "SITE01")
+        assertEquals("SITE01", (phone.path(Tab.DASHBOARDS).last() as DashboardScreen).state.value.title)
+        val authored = see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        assertEquals("/authored/d-4", asked.last())
+        assertNull(authored.state.value.fullDashboard)
+
+        // Or to a package that only the browser can show.
+        screens.openDashboard(Tab.DASHBOARDS, DashboardType.PACKAGE, "d-3", "SITE02")
+        val unknown = see<DashboardScreen>(phone, Tab.DASHBOARDS).state.value
+        assertTrue(unknown.failure is ApiException.NotFound)
+        assertEquals("https://host01.example.com/dashboards/d-3", unknown.fullDashboard?.on(address))
+    }
+
+    @Test
+    fun aDashboardThatWasChangedIsLoadedAgain() = runTest {
+        panels = listOf("p-1")
+        val phone = signedInPhone()
+        val root = see<FolderScreen>(phone, Tab.DASHBOARDS)
+        asked.clear()
+        phone.screens.open(Tab.DASHBOARDS, root.view().entry("d-1"))
+        val screen = see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        phone.settle()
+        val before = screen.state.value.open
+        // The definition is the same, so asking for it once more is enough.
+        assertEquals(listOf("/authored/d-1", "/authored/d-1/panels/p-1/data", "/authored/d-1"), asked)
+
+        panels = listOf("p-2")
+        checkNotNull(before).reload()
+        phone.settle()
+        see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        val after = checkNotNull(screen.state.value.open)
+        assertEquals(setOf("p-2"), after.state.value.panels.keys)
+        phone.settle()
+        assertTrue("the new panel is loaded", "/authored/d-1/panels/p-2/data" in asked)
+
+        // What is on the screen stays while the server cannot be asked.
+        host.isReachable = false
+        after.reload()
+        phone.settle()
+        assertTrue(screen.state.value.open === after)
+        host.isReachable = true
+        host.dashboards = { _, _ -> host.json(404, "{}") }
+        after.reload()
+        phone.settle()
+        assertNull(screen.state.value.open)
+        assertTrue(screen.state.value.failure is ApiException.NotFound)
+    }
+
+    @Test
     fun aFavoriteChangesEverywhereOnceTheServerHasIt() = runTest {
         val phone = signedInPhone()
         val screens = phone.screens
@@ -197,13 +269,25 @@ class ScreensTest {
         phone.settle()
         assertTrue(phone.path(Tab.HOME).single() === first)
 
-        host.homeDashboard = """{"id":"map","path":"/dashboards/map","title":"Site map","type":"package"}"""
+        host.homeDashboard = """{"id":"d-4","path":"/dashboards/d-4","title":"Site map","type":"package"}"""
         phone.app.refresh()
         phone.settle()
+        val map = see<DashboardScreen>(phone, Tab.HOME)
+        assertEquals("d-4", map.state.value.open?.dashboard?.id)
+        assertEquals(Feature.HOME_DASHBOARD, map.feature)
+        // A row of the map leads to the map itself.
+        phone.screens.openDashboard(Tab.HOME, DashboardType.PACKAGE, "d-4", "SITE01")
+        assertTrue(phone.path(Tab.HOME).single() === map)
+
+        // Only the browser can show this one, which the app learns when it asks.
+        host.homeDashboard = """{"id":"d-3","path":"/dashboards/d-3","title":"Old map","type":"package"}"""
+        phone.app.refresh()
+        phone.settle()
+        see<DashboardScreen>(phone, Tab.HOME)
         val link = (phone.path(Tab.HOME).single() as FavoritesScreen).link
-        assertEquals("Site map", link?.title)
+        assertEquals("Old map", link?.title)
         val address = checkNotNull(phone.state.installation).address
-        assertEquals("https://host01.example.com/dashboards/map", link?.page?.on(address))
+        assertEquals("https://host01.example.com/dashboards/d-3", link?.page?.on(address))
 
         host.homeDashboard = "null"
         host.features = """{"id":"dashboards","available":false,"reason":"permission_required"}"""

@@ -51,7 +51,7 @@ extension HTTPResponse {
 
     /// The body of a successful response. A 401 is only `unexpected` here: whether the
     /// session is over is for `Session` to find out.
-    func successBody() throws(APIError) -> Data {
+    public func successBody() throws(APIError) -> Data {
         switch status {
         case 200..<300: return body
         case 403: throw .forbidden
@@ -63,9 +63,7 @@ extension HTTPResponse {
 
     /// The pause in seconds. The date form of the header is not used by the server.
     private var retryAfter: TimeInterval? {
-        guard let value = headers.first(where: { $0.key.lowercased() == "retry-after" })?.value,
-            let seconds = Int(value), seconds >= 0
-        else { return nil }
+        guard let value = header("retry-after"), let seconds = Int(value), seconds >= 0 else { return nil }
         return TimeInterval(min(seconds, Self.longestPause))
     }
 }

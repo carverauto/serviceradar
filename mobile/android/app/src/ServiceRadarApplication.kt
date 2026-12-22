@@ -7,6 +7,7 @@ import com.serviceradar.mobile.appmodel.AppModel
 import com.serviceradar.mobile.appmodel.FileStorage
 import com.serviceradar.mobile.appmodel.UrlConnectionTransport
 import com.serviceradar.mobile.platform.KeystoreKey
+import com.serviceradar.mobile.platform.PhoneStorage
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -20,9 +21,9 @@ class ServiceRadarApplication : Application() {
         super.onCreate()
         val key = KeystoreKey("com.serviceradar.mobile.storage")
         // The system leaves this directory out of every backup and transfer.
-        val storage = FileStorage(File(noBackupFilesDir, "installations"), Dispatchers.IO, key::getOrCreate)
+        val files = FileStorage(File(noBackupFilesDir, "installations"), Dispatchers.IO, key::getOrCreate)
         val deviceName = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
-        model = AppModel(UrlConnectionTransport(Dispatchers.IO), storage, MainScope(), deviceName)
+        model = AppModel(UrlConnectionTransport(Dispatchers.IO), PhoneStorage(this, files), MainScope(), deviceName)
         model.start()
     }
 }

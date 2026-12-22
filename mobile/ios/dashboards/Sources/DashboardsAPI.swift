@@ -34,17 +34,40 @@ public struct DashboardsAPI: Sendable {
         return try Favorite(document: answer).favorite
     }
 
-    /// An authored dashboard. A template needs the folder it is opened at.
-    public func dashboard(_ id: String, folder: String?) async throws(APIError) -> Dashboard {
-        let path = Self.root + "/authored/" + (try Self.segment(id))
-        return try Dashboard(document: await get(path, query: folder.map { ["folder": $0] } ?? [:]))
+    /// An authored dashboard, or a package that opens in the app. A template needs the folder it is opened at.
+    public func dashboard(
+        _ id: String, type: DashboardType = .authored, folder: String?
+    ) async throws(APIError) -> Dashboard {
+        let query = folder.map { ["folder": $0] } ?? [:]
+        var dashboard = try Dashboard(document: await get(Self.path(type, id), query: query))
+        dashboard.type = type
+        return dashboard
     }
 
     public func panel(
-        _ id: String, of dashboard: String, inputs: PanelInputs
+        _ id: String, of dashboard: Dashboard, inputs: PanelInputs
     ) async throws(APIError) -> PanelResult {
-        let path = Self.root + "/authored/" + (try Self.segment(dashboard)) + "/panels/" + (try Self.segment(id))
-        return try PanelResult(document: await post(path + "/data", json: inputs))
+        try PanelResult(document: await post(Self.path(id, of: dashboard) + "/data", json: inputs))
+    }
+
+    /// The rows of one layer of a map panel.
+    public func layer(
+        _ id: String, of panel: String, in dashboard: Dashboard, inputs: PanelInputs
+    ) async throws(APIError) -> LayerResult {
+        let path = try Self.path(panel, of: dashboard) + "/layers/" + Self.segment(id) + "/data"
+        do {
+            return try LayerResult(
+                await client.postForFile(
+                    path, json: inputs, type: LayerResult.mediaType, maximumBytes: ArrowTable.maximumBytes))
+        } catch { throw noticed(error) }
+    }
+
+    private static func path(_ type: DashboardType, _ id: String) throws(APIError) -> String {
+        "\(root)/\(type.rawValue)/\(try segment(id))"
+    }
+
+    private static func path(_ panel: String, of dashboard: Dashboard) throws(APIError) -> String {
+        try path(dashboard.type, dashboard.id) + "/panels/" + segment(panel)
     }
 
     private func get(_ path: String, query: [String: String]) async throws(APIError) -> Data {

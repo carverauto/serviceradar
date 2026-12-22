@@ -3,7 +3,7 @@ package com.serviceradar.mobile.core.map
 import java.math.BigDecimal
 import kotlin.math.abs
 
-/** The rows of one map layer. The Arrow reader's result needs only these two members. */
+/** The rows of one map layer. */
 interface MapRows {
     val count: Int
 
@@ -11,12 +11,19 @@ interface MapRows {
     fun value(field: String, row: Int): Any?
 }
 
+/** The rows of a layer that has none, or none yet. */
+object NoRows : MapRows {
+    override val count = 0
+
+    override fun value(field: String, row: Int): Any? = null
+}
+
 /** A finite number, or null. */
 internal fun MapRows.number(field: String, row: Int): Double? =
     (value(field, row) as? Number)?.toDouble()?.takeIf { it.isFinite() }
 
 /** The value as an author writes it in a colour map: `up`, `true`, `12`, `0.00015`. Null when it is not finite. */
-internal fun MapRows.text(field: String, row: Int): String? = when (val value = value(field, row)) {
+fun MapRows.text(field: String, row: Int): String? = when (val value = value(field, row)) {
     is Double -> when {
         !value.isFinite() -> null
 

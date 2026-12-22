@@ -21,6 +21,7 @@ SEEDS = [
     "//ios/dashboards:Tests/Examples/%s.json" % name
     for name in [
         "dashboard",
+        "dashboard_package",
         "dashboards_folder",
         "dashboards_root",
         "dashboards_search",
@@ -28,6 +29,7 @@ SEEDS = [
         "panel_categories",
         "panel_error",
         "panel_gauge",
+        "panel_map",
         "panel_pivot",
         "panel_series",
         "panel_status_list",

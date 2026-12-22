@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -45,7 +46,7 @@ import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.design.Status
 import com.serviceradar.mobile.ui.LocalPalette
 
-/** One panel. [onOpenInBrowser] is null when the dashboard has no page there. */
+/** One panel. [onOpenInBrowser] is null when the dashboard has no page there. [mapPanel] draws a map. */
 @Composable
 fun PanelCard(
     title: String,
@@ -53,6 +54,7 @@ fun PanelCard(
     onRetry: () -> Unit,
     onOpenInBrowser: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    mapPanel: @Composable ColumnScope.(PanelView.Body.Map) -> Unit,
 ) {
     val palette = LocalPalette.current
     Surface(
@@ -66,7 +68,7 @@ fun PanelCard(
                 Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                 if (view.isLoading) SmallProgress()
             }
-            PanelBody(view.body)
+            PanelBody(view.body) { mapPanel(it) }
             for (note in view.notes) Text(note, color = palette.muted, style = MaterialTheme.typography.bodySmall)
             if (view.canRetry) TextButton(onRetry) { Text(stringResource(R.string.try_again)) }
             if ((view.body as? PanelView.Body.Message)?.opensInBrowser == true && onOpenInBrowser != null) {
@@ -86,12 +88,13 @@ private fun SmallProgress() {
 }
 
 @Composable
-private fun PanelBody(body: PanelView.Body) = when (body) {
+private fun PanelBody(body: PanelView.Body, mapPanel: @Composable (PanelView.Body.Map) -> Unit) = when (body) {
     PanelView.Body.Empty -> Unit
     is PanelView.Body.Message -> Text(body.text, color = LocalPalette.current.muted)
     is PanelView.Body.Figure -> Figure(body)
     is PanelView.Body.Chart -> LineChartView(body.chart)
     is PanelView.Body.Rows -> Rows(body)
+    is PanelView.Body.Map -> mapPanel(body)
 }
 
 @Composable
@@ -140,7 +143,7 @@ private fun Rows(body: PanelView.Body.Rows) {
         val shown = if (showsAll) body.rows else body.rows.take(FIRST_ROWS)
         shown.forEachIndexed { index, row ->
             if (index > 0) HorizontalDivider()
-            RowItem(row, onDetails = { details = row })
+            RowItem(row, onDetails = { details = row }.takeIf { row.fields.isNotEmpty() })
         }
         if (shown.size < body.rows.size) {
             TextButton({ showsAll = true }) { Text(stringResource(R.string.show_all, body.rows.size)) }
@@ -149,12 +152,13 @@ private fun Rows(body: PanelView.Body.Rows) {
     details?.let { row -> DetailsDialog(row, onClose = { details = null }) }
 }
 
+/** [onDetails] is null when there is nothing more to say about the row. */
 @Composable
-private fun RowItem(row: RowView, onDetails: () -> Unit) {
+internal fun RowItem(row: RowView, onDetails: (() -> Unit)?) {
     val palette = LocalPalette.current
     val label = stringResource(R.string.details)
     val action =
-        if (row.fields.isEmpty()) Modifier else Modifier.clickable(onClickLabel = label, onClick = onDetails)
+        if (onDetails == null) Modifier else Modifier.clickable(onClickLabel = label, onClick = onDetails)
     Column(
         action.fillMaxWidth().padding(vertical = Spacing.small).semantics(mergeDescendants = true) {},
         verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
@@ -186,16 +190,17 @@ private fun DetailsDialog(row: RowView, onClose: () -> Unit) = AlertDialog(
             Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(Spacing.small),
         ) {
-            for (field in row.fields) {
-                Column(Modifier.semantics(mergeDescendants = true) {}) {
-                    Text(
-                        field.label,
-                        color = LocalPalette.current.muted,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(field.value)
-                }
-            }
+            Fields(row)
         }
     },
 )
+
+@Composable
+internal fun Fields(row: RowView) {
+    for (field in row.fields) {
+        Column(Modifier.semantics(mergeDescendants = true) {}) {
+            Text(field.label, color = LocalPalette.current.muted, style = MaterialTheme.typography.bodySmall)
+            Text(field.value)
+        }
+    }
+}

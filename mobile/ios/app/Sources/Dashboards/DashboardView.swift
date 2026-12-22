@@ -4,12 +4,13 @@ import ServiceRadarDashboards
 import ServiceRadarDesign
 import SwiftUI
 
-/// An authored dashboard, or why it is not here. `name` is the installation's.
+/// A dashboard, or why it is not here. `name` is the installation's.
 struct DashboardView: View {
     let screen: DashboardScreen
     let name: String
     let setFavorite: (Bool) -> Void
     let openPage: (String) -> Void
+    let openLink: (MapLink, _ title: String) -> Void
 
     var body: some View {
         content
@@ -27,12 +28,17 @@ struct DashboardView: View {
 
     @ViewBuilder private var content: some View {
         if let open = screen.open {
-            DashboardPanels(open: open, name: name, openPage: openPage)
+            DashboardPanels(
+                open: open, fullDashboard: screen.fullDashboard, name: name, openPage: openPage, openLink: openLink
+            )
+            // Another one when somebody changed the dashboard.
+            .id(ObjectIdentifier(open))
         } else if let failure = screen.failure {
             MessageView(
                 symbol: "exclamationmark.triangle", title: screen.title, message: failure.message(for: name)
             ) {
                 Button("Try again") { screen.load() }
+                if let page = screen.fullDashboard { Button("Open full dashboard") { openPage(page) } }
             }
         } else {
             ProgressView()
@@ -45,8 +51,10 @@ struct DashboardView: View {
 
 private struct DashboardPanels: View {
     let open: OpenDashboard
+    let fullDashboard: String?
     let name: String
     let openPage: (String) -> Void
+    let openLink: (MapLink, _ title: String) -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.dynamicTypeSize) private var textSize
@@ -71,6 +79,7 @@ private struct DashboardPanels: View {
         .task(id: scenePhase == .background) {
             if scenePhase != .background { await open.keepFresh() }
         }
+        .onDisappear { open.dropMaps() }
     }
 
     private var header: some View {
@@ -78,6 +87,7 @@ private struct DashboardPanels: View {
             if let description = dashboard.description, !description.isEmpty {
                 Text(description).font(TypeScale.body).foregroundStyle(Palette.muted)
             }
+            if let fullDashboard { Button("Open full dashboard") { openPage(fullDashboard) } }
             DashboardInputs(open: open)
             if dashboard.panels.isEmpty {
                 Text("This dashboard has no panels.").foregroundStyle(Palette.muted)
@@ -110,9 +120,9 @@ private struct DashboardPanels: View {
 
     private func card(_ panel: Panel, _ formats: Formats) -> some View {
         PanelCard(
-            title: panel.title,
+            title: panel.title, basemap: dashboard.basemap,
             view: PanelView(open.states[panel.id], formats) { $0.message(for: name) },
             retry: { Task { await open.reload(panel) } },
-            openInBrowser: { openPage(dashboard.webPath) })
+            openInBrowser: { openPage(dashboard.webPath) }, openLink: openLink)
     }
 }

@@ -15,6 +15,7 @@ public struct PanelView: Equatable, Sendable {
         case chart(LineChart)
         /// The description is what a screen reader says before the rows.
         case rows([RowView], description: String?)
+        case map(MapView)
     }
 
     /// One value, with a meter or a trend when the panel has one.
@@ -44,7 +45,7 @@ public struct PanelView: Equatable, Sendable {
     public init(_ state: OpenDashboard.PanelState?, _ formats: Formats, describe: (APIError) -> String) {
         isLoading = state?.isLoading ?? false
         let failure = state?.failure.map(describe)
-        guard let result = state?.result else {
+        guard let state, let result = state.result else {
             body = failure.map(Body.message) ?? .empty
             notes = []
             canRetry = failure != nil
@@ -52,13 +53,16 @@ public struct PanelView: Equatable, Sendable {
         }
         body =
             if let error = result.error { .message(error.message) } else {
-                result.data?.body(formats) ?? .message(noData)
+                result.data?.body(state, formats) ?? .message(noData)
             }
         let old = failure.map { "Data from \(formats.time(result.generatedAt)). \($0)" }
         let part = result.data?.isTruncated == true ? "Only a part of the data is shown." : nil
-        notes = [old, part].compactMap(\.self)
+        var notes = [old, part].compactMap(\.self)
+        if case .map(let map)? = result.data { notes += map.notes(state, formats, describe: describe) }
+        self.notes = notes
         // Asking again changes nothing for the other errors.
-        canRetry = failure != nil || result.error?.code == .queryFailed
+        canRetry =
+            failure != nil || result.error?.code == .queryFailed || state.layers.values.contains(where: \.canRetry)
     }
 }
 
@@ -71,10 +75,12 @@ extension PanelData {
         case .table(let data): data.truncated
         case .pivot(let data): data.truncated
         case .value, .gauge, .availability, .unsupported: false
+        // Each layer says it by itself.
+        case .map: false
         }
     }
 
-    fileprivate func body(_ formats: Formats) -> PanelView.Body {
+    fileprivate func body(_ state: OpenDashboard.PanelState, _ formats: Formats) -> PanelView.Body {
         switch self {
         case .value(let data): .figure(data.figure(formats))
         case .gauge(let data): .figure(data.figure)
@@ -84,6 +90,7 @@ extension PanelData {
         case .statusList(let data): Self.list(data.rowViews)
         case .table(let data): Self.list(data.rowViews(formats))
         case .pivot(let data): Self.list(data.rowViews(formats))
+        case .map(let data): data.body(state, formats)
         case .unsupported(let kind): .unsupported("This app cannot show a panel of the type \"\(kind)\" yet.")
         }
     }
