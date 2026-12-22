@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
   alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadarWebNGWeb.CameraLive.Index, as: CameraIndex
+  alias ServiceRadarWebNGWeb.CameraLive.LayoutOpening
   alias ServiceRadarWebNGWeb.CameraLive.Show, as: CameraShow
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.DashboardLive.Index, as: DashboardIndex
@@ -39,8 +40,17 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     end)
 
     relay_id = Ecto.UUID.generate()
-    tile = %{label: "Camera", session: %RelaySession{id: relay_id, status: :opening}}
-    other = %{label: "Other camera", session: %RelaySession{id: Ecto.UUID.generate(), status: :opening}}
+    tile = %{
+      camera_source_id: Ecto.UUID.generate(),
+      label: "Camera",
+      session: %RelaySession{id: relay_id, status: :opening}
+    }
+
+    other = %{
+      camera_source_id: Ecto.UUID.generate(),
+      label: "Other camera",
+      session: %RelaySession{id: Ecto.UUID.generate(), status: :opening}
+    }
 
     %{relay_id: relay_id, tile: tile, other: other}
   end
@@ -68,7 +78,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     assert [%{session: %RelaySession{status: :active}}, ^other] = socket.assigns.camera_tiles
   end
 
-  test "a tile whose session is no longer readable leaves the multiview; a failed read keeps it",
+  test "a tile whose session is no longer readable empties its slot; a failed read keeps it",
        %{relay_id: relay_id, tile: tile, other: other} do
     socket = socket(%{camera_tiles: [tile, other], layout_count: 2})
 
@@ -85,7 +95,10 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
       assert {:noreply, dropped} =
                CameraIndex.handle_info({:camera_relay_state, %{relay_session_id: relay_id}}, socket)
 
-      assert [^other, %{session: nil, error: "No relay-capable camera selected"}] = dropped.assigns.camera_tiles
+      assert [%{session: nil, error: "No relay-capable camera selected"} = emptied, ^other] =
+               dropped.assigns.camera_tiles
+
+      refute Map.has_key?(emptied, :camera_source_id)
 
       assert {:noreply, dashboard} =
                DashboardIndex.handle_info(
@@ -102,6 +115,30 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
 
       assert detail.assigns.camera_tile == CameraMultiview.unreadable_tile()
     end
+  end
+
+  test "a viewport shown before the layout finishes links by its own recording access",
+       %{tile: tile, other: other} do
+    request = make_ref()
+
+    socket =
+      socket(%{
+        camera_tiles: [LayoutOpening.opening_tile(0), LayoutOpening.opening_tile(1)],
+        camera_layout_request: request,
+        removed_camera_ids: MapSet.new(),
+        recording_camera_ids: MapSet.new([other.camera_source_id])
+      })
+
+    recorded = Map.put(tile, :recordings_viewable?, true)
+
+    assert {:noreply, socket} = CameraIndex.handle_info({:camera_layout_tile, request, 0, recorded}, socket)
+    assert [^recorded, %{session: nil}] = socket.assigns.camera_tiles
+    assert MapSet.member?(socket.assigns.recording_camera_ids, tile.camera_source_id)
+
+    live_only = Map.put(other, :recordings_viewable?, false)
+
+    assert {:noreply, socket} = CameraIndex.handle_info({:camera_layout_tile, request, 1, live_only}, socket)
+    assert socket.assigns.recording_camera_ids == MapSet.new([tile.camera_source_id])
   end
 
   test "dashboard previews refresh only the broadcasting tile when relay state changes",

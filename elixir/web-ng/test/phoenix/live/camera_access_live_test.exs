@@ -113,6 +113,23 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       refute render(view) =~ ctx.granted.source.display_name
     end
 
+    test "empties a revoked /cameras camera's slot and keeps the other camera in its own",
+         %{conn: conn} = ctx do
+      kept_group = group!()
+      kept = camera!([kept_group])
+      revoked = grant!(ctx.member, ctx.region, [@view])
+      grant!(ctx.member, kept_group, [@view])
+
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras")
+      render_async(view)
+      shown = slot_camera_ids(view)
+      assert shown |> Enum.reject(&is_nil/1) |> Enum.sort() == Enum.sort([ctx.granted.id, kept.id])
+
+      revoke!(ctx.member, revoked)
+      send(view.pid, :recheck_camera_access)
+      assert slot_camera_ids(view) == Enum.map(shown, &if(&1 == ctx.granted.id, do: nil, else: &1))
+    end
+
     test "keeps the /cameras tiles when the access read fails", %{conn: conn} = ctx do
       grant!(ctx.member, ctx.region, [@view])
 
@@ -415,6 +432,19 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       if previous_gate,
         do: System.put_env("SERVICERADAR_MIGRATIONS_GATE", previous_gate),
         else: System.delete_env("SERVICERADAR_MIGRATIONS_GATE")
+    end)
+  end
+
+  defp slot_camera_ids(view) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("[data-testid='camera-multiview'] > article")
+    |> Enum.map(fn slot ->
+      case slot |> LazyHTML.query("a[id^='camera-multiview-tile-link-']") |> LazyHTML.attribute("id") do
+        ["camera-multiview-tile-link-" <> id] -> id
+        [] -> nil
+      end
     end)
   end
 

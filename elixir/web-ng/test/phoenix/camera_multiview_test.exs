@@ -269,6 +269,59 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert_received {:tile_opened, {0, %{camera_source_id: "slow-camera"}}}
     end
 
+    test "each viewport reports its recording access as it opens, from one lookup for the layout" do
+      parent = self()
+      put_candidates(["slow-camera", "offline-camera", "fast-camera", "spare-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "slow-camera", _stream_profile_id, _opts ->
+            send(parent, {:open_blocked, self()})
+
+            receive do
+              :go -> {:ok, %{id: "session-slow-camera", status: :opening}}
+            end
+
+          "offline-camera", _stream_profile_id, _opts ->
+            {:error, {:agent_offline, "agent-test-01"}}
+
+          camera_source_id, _stream_profile_id, _opts ->
+            {:ok, %{id: "session-#{camera_source_id}", status: :active}}
+        end
+      )
+
+      recording_access = fn ids ->
+        send(parent, {:recording_lookup, ids})
+        MapSet.new(["slow-camera", "spare-camera"])
+      end
+
+      layout =
+        Task.async(fn ->
+          CameraMultiview.open_preview_tiles(nil, 3,
+            on_tile: &send(parent, {:tile_opened, &1}),
+            recording_access: recording_access
+          )
+        end)
+
+      assert_receive {:open_blocked, slow}
+      assert_receive {:tile_opened, {1, %{camera_source_id: "spare-camera", recordings_viewable?: true}}}
+      assert_receive {:tile_opened, {2, %{camera_source_id: "fast-camera", recordings_viewable?: false}}}
+      refute_received {:tile_opened, {0, _tile}}
+
+      send(slow, :go)
+
+      assert [
+               %{camera_source_id: "slow-camera", recordings_viewable?: true},
+               %{camera_source_id: "spare-camera", recordings_viewable?: true},
+               %{camera_source_id: "fast-camera", recordings_viewable?: false}
+             ] = Task.await(layout)
+
+      assert_received {:recording_lookup, ["slow-camera", "offline-camera", "fast-camera", "spare-camera"]}
+      refute_received {:recording_lookup, _ids}
+    end
+
     test "a viewport whose camera fails is filled from the next unused camera, in its own slot" do
       put_candidates(["offline-camera", "online-camera", "spare-camera"])
 

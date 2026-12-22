@@ -623,17 +623,16 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   def handle_async(:camera_layout_open, _result, %{assigns: %{camera_layout_request: nil}} = socket),
     do: {:noreply, finish_camera_layout_open(socket)}
 
-  def handle_async(:camera_layout_open, {:ok, {count, tiles}}, socket) do
-    tiles = LayoutOpening.finish(socket.assigns.camera_tiles, tiles, socket.assigns.removed_camera_ids)
-
-    camera_ids = for %{camera_source_id: id} <- tiles, is_binary(id), do: id
+  def handle_async(:camera_layout_open, {:ok, {count, results}}, socket) do
+    tiles = LayoutOpening.finish(socket.assigns.camera_tiles, results, socket.assigns.removed_camera_ids)
+    recording_ids = for %{camera_source_id: id, recordings_viewable?: true} <- results, into: MapSet.new(), do: id
 
     socket =
       socket
       |> schedule_refreshes(tiles)
       |> subscribe_camera_tiles(tiles)
       |> assign(:camera_tiles, pad_camera_tiles(tiles, count))
-      |> assign(:recording_camera_ids, CameraAccess.recording_camera_ids(socket.assigns.current_scope, camera_ids))
+      |> assign(:recording_camera_ids, recording_ids)
       |> assign(:relay_notice, camera_layout_notice(cameras(tiles), count))
 
     {:noreply, finish_camera_layout_open(socket)}
@@ -894,7 +893,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         |> assign(:camera_layout_request, request)
         |> assign(:pending_layout_request, nil)
         |> start_async(:camera_layout_open, fn ->
-          {count, CameraMultiview.open_preview_tiles(scope, count, quality: quality, on_tile: on_tile)}
+          {count,
+           CameraMultiview.open_preview_tiles(scope, count,
+             quality: quality,
+             on_tile: on_tile,
+             recording_access: &CameraAccess.recording_camera_ids(scope, &1)
+           )}
         end)
       end
     else
@@ -941,6 +945,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   defp visible_camera_tiles(tiles, count), do: Enum.take(tiles, count)
 
+  defp put_recording_access(ids, %{camera_source_id: id, recordings_viewable?: true}), do: MapSet.put(ids, id)
+  defp put_recording_access(ids, %{camera_source_id: id}), do: MapSet.delete(ids, id)
+  defp put_recording_access(ids, _tile), do: ids
+
   defp show_layout_tile(socket, slot, tile) do
     if MapSet.member?(socket.assigns.removed_camera_ids, Map.get(tile, :camera_source_id)) do
       socket
@@ -949,6 +957,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
       socket
       |> assign(:camera_tiles, tiles)
+      |> update(:recording_camera_ids, &put_recording_access(&1, tile))
       |> schedule_refreshes(tiles)
       |> subscribe_camera_tiles(tiles)
     end
