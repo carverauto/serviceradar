@@ -388,7 +388,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
   end
 
   defp group_error_count(meta) do
-    case length(Map.get(meta, :group_errors, [])) do
+    case Map.get(meta, :group_failed, 0) do
       0 -> ""
       count -> ", #{count} device group error(s)"
     end

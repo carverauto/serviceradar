@@ -295,7 +295,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexImportProgressTest do
       assert socket.assigns.import_result.summary =~ "1 valid device(s), 14 error(s)"
     end
 
-    test "a dry run reports device group errors apart from device errors" do
+    test "a dry run reports every device group failure, not only the messages kept" do
       dry_summary = %{
         dry_run: true,
         valid: 3,
@@ -303,13 +303,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexImportProgressTest do
         updated: 0,
         failed: 0,
         errors: [],
-        group_errors: ["Row 2: no such group: Nowhere"]
+        group_errors: ["Row 2: no such group: Nowhere", "... and 2 more error(s)"],
+        group_failed: 3
       }
 
-      {:noreply, socket} = Index.handle_async(:import_devices, {:ok, {:ok, dry_summary}}, importing_socket())
+      {:noreply, inline} = Index.handle_async(:import_devices, {:ok, {:ok, dry_summary}}, importing_socket())
+      assert inline.assigns.import_result.summary =~ "0 error(s), 3 device group error(s)."
 
-      assert socket.assigns.import_result.failed == 0
-      assert socket.assigns.import_result.summary =~ "3 valid device(s), 0 error(s), 1 device group error(s)."
+      {:noreply, background} =
+        Index.handle_info(
+          {:bulk_device_import_completed, "job-groups", dry_summary},
+          importing_socket(%{import_job_id: "job-groups"})
+        )
+
+      assert background.assigns.import_result.summary =~ "0 error(s), 3 device group error(s)."
     end
   end
 end

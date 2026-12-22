@@ -411,7 +411,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
     if summary.errors == [] and summary.group_errors == [] do
       {:ok, {summary.created, summary.updated}}
     else
-      {:error, Map.take(summary, [:created, :updated, :errors, :group_errors])}
+      {:error, Map.take(summary, [:created, :updated, :errors, :group_errors, :group_failed])}
     end
   end
 

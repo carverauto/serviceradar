@@ -58,6 +58,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           chunks: non_neg_integer(),
           errors: [String.t()],
           group_errors: [String.t()],
+          group_failed: non_neg_integer(),
           reconcile_enqueued: boolean(),
           persisted: [map()]
         }
@@ -137,6 +138,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           failed: non_neg_integer(),
           errors: [String.t()],
           group_errors: [String.t()],
+          group_failed: non_neg_integer(),
           persisted: [map()]
         }
   def import_chunk(scope, devices, opts \\ []) when is_list(devices) do
@@ -159,6 +161,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
     validation_errors = Enum.reverse(validation_errors_rev)
 
     if dry_run? do
+      group_errors = Groups.process(scope, Enum.map(validated, &{&1, nil}), index, &row_label/1)
+
       %{
         processed: length(devices),
         valid: length(validated),
@@ -167,7 +171,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
         updated: 0,
         failed: length(validation_errors),
         errors: validation_errors,
-        group_errors: Groups.process(scope, Enum.map(validated, &{&1, nil}), index, &row_label/1),
+        group_errors: group_errors,
+        group_failed: length(group_errors),
         persisted: []
       }
     else
@@ -187,6 +192,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
 
       pairs = Enum.reverse(persisted_rev)
       all_errors = validation_errors ++ Enum.reverse(persist_errors_rev)
+      group_errors = Groups.process(scope, pairs, index, &row_label/1)
 
       %{
         processed: length(devices),
@@ -196,7 +202,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
         updated: updated,
         failed: length(all_errors),
         errors: all_errors,
-        group_errors: Groups.process(scope, pairs, index, &row_label/1),
+        group_errors: group_errors,
+        group_failed: length(group_errors),
         persisted: Enum.map(pairs, &elem(&1, 1))
       }
     end
@@ -231,6 +238,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
       errors_dropped: 0,
       group_errors: [],
       groups_dropped: 0,
+      group_failed: 0,
       persisted_rev: []
     }
 
@@ -257,6 +265,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           errors_dropped: next_dropped,
           group_errors: group_errors,
           groups_dropped: groups_dropped,
+          group_failed: state.group_failed + chunk_result.group_failed,
           persisted_rev: Enum.reverse(chunk_result.persisted, state.persisted_rev)
         }
 
@@ -297,6 +306,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
        chunks: total_chunks,
        errors: errors,
        group_errors: finalize_errors(acc.group_errors, acc.groups_dropped),
+       group_failed: acc.group_failed,
        reconcile_enqueued: reconcile_enqueued,
        persisted: Enum.reverse(acc.persisted_rev)
      }}

@@ -262,7 +262,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
       row = %{hostname: "#{marker}.example.com", ip: "192.0.2.45", partition: marker, device_groups: [marker]}
       unknown = %{row | device_groups: ["#{marker}-missing"]}
 
-      assert {:ok, %{created: 0, failed: 0, group_errors: [error, overflow]}} =
+      assert {:ok, %{created: 0, failed: 0, group_failed: 2, group_errors: [error, overflow]}} =
                BulkDeviceImporter.import_chunks(scope, [row, unknown, unknown],
                  dry_run: true,
                  chunk_size: 1,
