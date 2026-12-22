@@ -377,9 +377,26 @@ By default, core-elx loads any docs bundles it finds in
 The `docs-search` health check warns if the loader finds no bundles or a
 load fails. A failed update leaves the previous docs searchable.
 
-Search uses BM25 when it can detect preloaded `pg_textsearch` and both
-search indexes. Otherwise, PostgreSQL full-text ranking keeps search
-available and the health check reports a warning.
+Search uses BM25 when PostgreSQL preloads `pg_textsearch` and both search
+indexes exist. The application role can detect preload without
+`pg_read_all_settings`. If preload or either index is missing, search
+selects PostgreSQL full-text ranking (`ts_rank_cd`) and the health check
+reports a warning.
+
+Before removing `pg_textsearch` from `shared_preload_libraries` or switching
+to an image without it, drop both indexes while the library is still loaded.
+ServiceRadar does not drop them automatically. The startup loader can
+recreate them, so keep it from running on any core-elx replica until
+PostgreSQL has restarted without the library.
+
+```sql
+DROP INDEX IF EXISTS platform.doc_chunks_body_bm25;
+DROP INDEX IF EXISTS platform.doc_chunks_title_bm25;
+```
+
+Restarting without the library while either index remains is unsupported.
+PostgreSQL refuses to query `platform.doc_chunks` (ERROR 55000), even when
+search selects `ts_rank_cd`.
 
 ## Resources (SRQL teaching documents)
 

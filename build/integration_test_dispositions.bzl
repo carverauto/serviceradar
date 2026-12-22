@@ -241,6 +241,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/integration/camera_recording_vantage_hooks_integration_test.exs": 1,
     "test/integration/credential_event_writer_resolution_integration_test.exs": 1,
     "test/integration/docs_bundle_concurrent_load_integration_test.exs": 1,
+    "test/integration/docs_ranking_integration_test.exs": 1,
     "test/integration/audit_history_retention_integration_test.exs": 1,
     "test/integration/managed_certificate_authorization_integration_test.exs": 1,
     "test/integration/netflow_ingestion_integration_test.exs": 1,
