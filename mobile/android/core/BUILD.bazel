@@ -5,36 +5,72 @@ kt_jvm_library(
     name = "core",
     srcs = glob(["src/**/*.kt"]),
     visibility = ["//visibility:public"],
-)
-
-kt_jvm_test(
-    name = "core_test",
-    size = "small",
-    srcs = glob(["tests/**/*.kt"]),
-    test_class = "com.serviceradar.mobile.core.InstallationAddressTest",
     deps = [
-        ":core",
-        "@mobile_maven//:io_kotest_kotest_property_jvm",
-        "@mobile_maven//:junit_junit",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
     ],
 )
 
-kt_jvm_test(
-    name = "installation_address_fuzz_test",
-    size = "small",
-    srcs = ["fuzz/InstallationAddressFuzz.kt"],
-    args = [
-        "--target_class=com.serviceradar.mobile.core.InstallationAddressFuzz",
-        "--instrumentation_includes=com.serviceradar.**",
-        "-runs=50000",
-        "-max_len=512",
-        "-seed=1",
-    ],
-    main_class = "com.code_intelligence.jazzer.Jazzer",
+kt_jvm_library(
+    name = "test_support",
+    testonly = True,
+    srcs = glob(["tests/support/*.kt"]),
     deps = [
         ":core",
-        "@mobile_maven//:com_code_intelligence_jazzer",
-        "@mobile_maven//:com_code_intelligence_jazzer_api",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",
     ],
 )
+
+# One target for each test class, named after its file.
+[
+    kt_jvm_test(
+        name = name,
+        size = "small",
+        srcs = ["tests/%s.kt" % name],
+        test_class = "com.serviceradar.mobile.core." + name,
+        deps = [
+            ":core",
+            ":test_support",
+            "@mobile_maven//:io_kotest_kotest_property_jvm",
+            "@mobile_maven//:junit_junit",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+        ],
+    )
+    for name in [
+        path.removeprefix("tests/").removesuffix(".kt")
+        for path in glob(["tests/*Test.kt"])
+    ]
+]
+
+# One target for each fuzz class, named after its file, with its own seeds in fuzz/corpus.
+# Jazzer instruments the core while it loads it.
+[
+    kt_jvm_test(
+        name = name,
+        size = "small",
+        srcs = ["fuzz/%s.kt" % name],
+        args = [
+            "--target_class=com.serviceradar.mobile.core." + name,
+            "--instrumentation_includes=com.serviceradar.**",
+            "-runs=50000",
+            "-max_len=1024",
+            "-seed=1",
+            "-seed_inputs=" + ",".join(["$(rootpath %s)" % seed for seed in seeds]),
+        ],
+        data = seeds,
+        main_class = "com.code_intelligence.jazzer.Jazzer",
+        deps = [
+            ":core",
+            "@mobile_maven//:com_code_intelligence_jazzer",
+            "@mobile_maven//:com_code_intelligence_jazzer_api",
+        ],
+    )
+    for name in [
+        path.removeprefix("fuzz/").removesuffix(".kt")
+        for path in glob(["fuzz/*Fuzz.kt"])
+    ]
+    for seeds in [glob(["fuzz/corpus/%s/*" % name])]
+]

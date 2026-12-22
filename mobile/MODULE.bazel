@@ -103,6 +103,9 @@ maven.install(
         "junit:junit:4.13.2",
         "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.5.0",
         "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.10.2",
+        # The version of kotlinx-serialization-core that AndroidX already brings in.
+        "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.9.0",
     ],
     lock_file = "//:maven_install.json",
     repositories = [

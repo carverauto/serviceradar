@@ -235,11 +235,13 @@
 
     ["org.jetbrains.kotlinx:kotlinx-coroutines-jdk8:1.10.2","f861f9fa3b3088e6f7c59bc92a91adacf687b5bdeb081cf3608c5454f7739625",-740832983],
 
-    ["org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.10.2","590a549f8c1db590c9d98a8a20424a1f581a34162a369e6a6bd884ce7d36d3d7",378411294],
+    ["org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.10.2","590a549f8c1db590c9d98a8a20424a1f581a34162a369e6a6bd884ce7d36d3d7",1348397516,{"requests":[{"force_version":true}]}],
 
     ["org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.9.0","1f0afa172110e45a7231ef1b44ae8fd84c1ebaff96f3fc3ad68ef8c48120b59c",839122756],
 
     ["org.jetbrains.kotlinx:kotlinx-serialization-core:1.7.3","4850682e0e5976862695330d84eb8699f1dc5d50849f625263995cc88bc6f37b",705197389],
+
+    ["org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.9.0","d94cc34cae39246a1af74fda63f9c4812ce12216ef641d5fa3bbbb539a6922d8",121566596,{"requests":[{"force_version":true}]}],
 
     ["org.jetbrains:annotations:23.0.0","7b0f19724082cbfcbc66e5abea2b9bc92cf08a1ea11e191933ed43801eb3cd05",-610085771],
 
@@ -992,6 +994,10 @@
     ],
     "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm": [
       "org.jetbrains.kotlin:kotlin-stdlib"
+    ],
+    "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm": [
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm"
     ]
   },
   "repositories": {
@@ -1116,6 +1122,7 @@
       "org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm",
       "org.jetbrains.kotlinx:kotlinx-serialization-core",
       "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm",
+      "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm",
       "org.jetbrains:annotations",
       "org.jspecify:jspecify",
       "org.opentest4j:opentest4j"
@@ -1241,6 +1248,7 @@
       "org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm",
       "org.jetbrains.kotlinx:kotlinx-serialization-core",
       "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm",
+      "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm",
       "org.jetbrains:annotations",
       "org.jspecify:jspecify",
       "org.opentest4j:opentest4j"
