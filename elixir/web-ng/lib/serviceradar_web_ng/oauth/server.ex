@@ -114,7 +114,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     with {:ok, client} <- Client.fetch(params["client_id"]),
          {:ok, plaintext} <- require_binary(params["token"]) do
       case grant_for_token(plaintext) do
-        {:ok, %McpOAuthGrant{} = grant} when grant.client_id == client.id -> revoke_grant(grant)
+        {:ok, %McpOAuthGrant{} = grant} when grant.client_id == client.id -> revoke_grant(grant, route: "/oauth/revoke")
         {:error, :temporarily_unavailable} = error -> error
         _ -> :ok
       end
@@ -124,9 +124,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     end
   end
 
-  @spec revoke_grant(McpOAuthGrant.t()) :: :ok | {:error, :temporarily_unavailable}
-  def revoke_grant(%McpOAuthGrant{} = grant) do
-    with {:error, reason} <- Grants.revoke(grant), do: unavailable(reason)
+  @spec revoke_grant(McpOAuthGrant.t(), keyword()) :: :ok | {:error, :temporarily_unavailable}
+  def revoke_grant(%McpOAuthGrant{} = grant, opts \\ []) do
+    with {:error, reason} <- Grants.revoke(grant, opts), do: unavailable(reason)
   end
 
   @spec revoke_by_idp_sid(term(), term()) :: :ok | {:error, :temporarily_unavailable}
