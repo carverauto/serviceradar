@@ -10,12 +10,14 @@ struct DashboardView: View {
     let name: String
     let setFavorite: (Bool) -> Void
     let openPage: (String) -> Void
+    @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
         content
             .task { screen.load() }
             .navigationTitle(screen.title)
-            .navigationBarTitleDisplayMode(.inline)
+            // On an iPad the tabs take the place of a small title.
+            .navigationBarTitleDisplayMode(width == .regular ? .large : .inline)
             .toolbar {
                 if let isFavorite = screen.isFavorite {
                     ToolbarItem(placement: .topBarTrailing) {
