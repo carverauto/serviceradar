@@ -36,6 +36,30 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     end
   end
 
+  test "a camera source whose stored metadata cannot be read is not upserted with the plugin's" do
+    attrs = %{vendor: "axis", metadata: %{"detection_roi_grid" => %{"focus" => [9]}}}
+    merge = &InventoryIngestor.merge_local_source_metadata/2
+
+    assert {:error, :invented_read_failure} =
+             InventoryIngestor.preserve_local_metadata(
+               attrs,
+               {:error, :invented_read_failure},
+               merge
+             )
+
+    saved = %{"focus" => [1], "ignore" => []}
+
+    assert {:ok, %{metadata: %{"detection_roi_grid" => ^saved}}} =
+             InventoryIngestor.preserve_local_metadata(
+               attrs,
+               {:ok, %{metadata: %{"detection_roi_grid" => saved}}},
+               merge
+             )
+
+    assert {:ok, %{metadata: %{"detection_roi_grid" => %{"focus" => [9]}}}} =
+             InventoryIngestor.preserve_local_metadata(attrs, {:ok, nil}, merge)
+  end
+
   test "upserts normalized sources and profiles from plugin camera descriptors" do
     parent = self()
 

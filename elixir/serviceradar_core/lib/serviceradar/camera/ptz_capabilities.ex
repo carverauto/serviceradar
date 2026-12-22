@@ -18,20 +18,15 @@ defmodule ServiceRadar.Camera.PtzCapabilities do
   @doc """
   Reads a descriptor's `ptz` value.
 
-  `{:ok, nil}` says the plugin reports the camera as not PTZ, which clears a stored
-  value. `:error` is a missing or malformed report, which leaves it as it is, so one
+  A report carries all three booleans. `{:ok, nil}` says the plugin reports the
+  camera as not PTZ, which clears a stored value. `:error` is a missing, partial
+  or malformed report, which leaves it as it is, so one
   failed read of a camera does not turn a PTZ camera into a fixed one.
   """
   @spec parse(term()) :: {:ok, t() | nil} | :error
-  def parse(%{} = reported) do
-    capabilities = Map.take(reported, @keys)
-    values = Map.values(capabilities)
-
-    cond do
-      values == [] or not Enum.all?(values, &is_boolean/1) -> :error
-      Enum.any?(values) -> {:ok, Map.merge(Map.new(@keys, &{&1, false}), capabilities)}
-      true -> {:ok, nil}
-    end
+  def parse(%{"pan_tilt" => pan_tilt, "zoom" => zoom, "presets" => presets} = reported)
+      when is_boolean(pan_tilt) and is_boolean(zoom) and is_boolean(presets) do
+    if pan_tilt or zoom or presets, do: {:ok, Map.take(reported, @keys)}, else: {:ok, nil}
   end
 
   def parse(_reported), do: :error

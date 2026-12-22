@@ -109,8 +109,7 @@ defmodule ServiceRadar.Camera.Source do
         :last_event_at,
         :last_event_type,
         :last_event_message,
-        :metadata,
-        :ptz_capabilities
+        :metadata
       ]
     end
 

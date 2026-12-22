@@ -39,6 +39,8 @@ func TestProtectPTZCapabilityFromFlagOrModelName(t *testing.T) {
 		{name: "flag cleared wins over the model name", path: "bootstrap", camera: `"marketName":"Invented PTZ","featureFlags":{"isPtz":false}`, want: &CameraPTZ{}},
 		{name: "no flag, ptz model", path: "bootstrap", camera: `"marketName":"Invented PTZ","featureFlags":{}`, want: &CameraPTZ{Presets: true}},
 		{name: "no flag, fixed model", path: "bootstrap", camera: `"type":"UVC Invented Dome"`, want: &CameraPTZ{}},
+		{name: "unreadable flag, ptz model", path: "bootstrap", camera: `"marketName":"Invented PTZ","featureFlags":{"isPtz":"unknown"}`},
+		{name: "unreadable feature flags, ptz model", path: "bootstrap", camera: `"marketName":"Invented PTZ","featureFlags":"invented"`},
 		{name: "public api, ptz model", path: "integration", camera: `"type":"UVC Invented PTZ","featureFlags":{"hasHdr":true}`, want: &CameraPTZ{Presets: true}},
 		{name: "only the operator's name says ptz", path: "integration", camera: `"type":null`},
 	}
@@ -71,19 +73,32 @@ func TestProtectPTZFlagIsAddedToPublicAPICameras(t *testing.T) {
 	}
 	t.Cleanup(func() { protectEventDial = previous })
 
-	config, controller := protectInventoryFixture("bootstrap")
-	config["collect_events"] = true
-	controller.routes["GET "+fakeIntegrationList] = fakeProtectRoute{
-		status: http.StatusOK,
-		body:   `[{"id":"` + fakeIntegrationCamID + `","mac":"02:00:5E:00:53:01","name":"Yard","type":"UVC Invented Dome"}]`,
-	}
-	controller.routes["GET "+fakeBootstrapPath] = fakeProtectRoute{
-		status: http.StatusOK,
-		body:   `{"cameras":[{"id":"` + fakeIntegrationCamID + `","featureFlags":{"isPtz":true}}],"lastUpdateId":"invented-update-id"}`,
+	cases := []struct {
+		name         string
+		featureFlags string
+		want         *CameraPTZ
+	}{
+		{name: "flag cleared", featureFlags: `{"isPtz":false}`, want: &CameraPTZ{}},
+		{name: "flag unreadable", featureFlags: `{"isPtz":"unknown"}`},
 	}
 
-	want := map[string]*CameraPTZ{fakeIntegrationCamID: {Presets: true}}
-	if got := protectReportedPTZ(t, config, controller); !reflect.DeepEqual(got, want) {
-		t.Fatalf("ptz = %+v, want presets for %s", got[fakeIntegrationCamID], fakeIntegrationCamID)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config, controller := protectInventoryFixture("bootstrap")
+			config["collect_events"] = true
+			controller.routes["GET "+fakeIntegrationList] = fakeProtectRoute{
+				status: http.StatusOK,
+				body:   `[{"id":"` + fakeIntegrationCamID + `","mac":"02:00:5E:00:53:01","name":"Yard","type":"UVC Invented PTZ"}]`,
+			}
+			controller.routes["GET "+fakeBootstrapPath] = fakeProtectRoute{
+				status: http.StatusOK,
+				body:   `{"cameras":[{"id":"` + fakeIntegrationCamID + `","featureFlags":` + tc.featureFlags + `}],"lastUpdateId":"invented-update-id"}`,
+			}
+
+			want := map[string]*CameraPTZ{fakeIntegrationCamID: tc.want}
+			if got := protectReportedPTZ(t, config, controller); !reflect.DeepEqual(got, want) {
+				t.Fatalf("ptz = %+v, want %+v", got[fakeIntegrationCamID], tc.want)
+			}
+		})
 	}
 }

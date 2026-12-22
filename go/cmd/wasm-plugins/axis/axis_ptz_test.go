@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -50,6 +51,18 @@ func TestAxisPTZCapabilityInInventory(t *testing.T) {
 			name:  "digital-only ptz",
 			route: fakeAxisRoute{status: http.StatusOK, body: axisDigitalPTZ + axisPTZSupport("true", "true", "true", "true")},
 			want:  &CameraPTZ{},
+		},
+		{
+			name:  "support flags cut short",
+			route: fakeAxisRoute{status: http.StatusOK, body: axisMechanicalPTZ + "root.PTZ.Support.S1.ContinuousPan=true\n"},
+		},
+		{
+			name:  "support flag not a boolean",
+			route: fakeAxisRoute{status: http.StatusOK, body: axisMechanicalPTZ + axisPTZSupport("true", "true", "1", "true")},
+		},
+		{
+			name:  "digital ptz flag not yes or no",
+			route: fakeAxisRoute{status: http.StatusOK, body: "root.Properties.PTZ.PTZ=yes\nroot.Properties.PTZ.DigitalPTZ=invented\n" + axisPTZSupport("true", "true", "true", "true")},
 		},
 		{
 			name:  "support flags not readable",
@@ -119,5 +132,44 @@ func TestAxisPTZCapabilityInBatchedFleetPoll(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ptz = %+v, want %+v", got, want)
+	}
+}
+
+func TestAxisPTZBatchFailureKeepsFleetInventory(t *testing.T) {
+	fleet := &fleetMockHandler{cameras: map[string]fleetMockCamera{
+		"192.0.2.41": {serial: "INVENTED0041", mac: "02:00:5E:10:00:41", model: "Q3999-TEST"},
+		"192.0.2.42": {serial: "INVENTED0042", mac: "02:00:5E:10:00:42", model: "P3999-TEST"},
+	}}
+	batch := batchHTTPHandlerFromSingle(fleet.handle, nil)
+	installNativeHostABI(t, &nativeHostABIHooks{
+		httpRequestBatch: func(reqBytes, respBuf []byte) int32 {
+			var payload batchHTTPRequestPayload
+			if err := json.Unmarshal(reqBytes, &payload); err != nil {
+				return hostErrCodeInvalid
+			}
+			for _, item := range payload.Requests {
+				if strings.HasSuffix(item.URL, axisParamPTZPath) {
+					return hostErrCodeInternal
+				}
+			}
+			return batch(reqBytes, respBuf)
+		},
+	})
+
+	_, status, summary, details := runFleetCheck(t, fleet, multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-41", "ip": "192.0.2.41"},
+		{"uid": "sr:cam-42", "ip": "192.0.2.42"},
+	}, false))
+	if status != string(sdk.StatusOK) {
+		t.Fatalf("status = %q, want OK (summary=%q)", status, summary)
+	}
+
+	got := map[string]*CameraPTZ{}
+	for _, descriptor := range details.CameraDescriptors {
+		got[descriptor.CameraID] = descriptor.PTZ
+	}
+	want := map[string]*CameraPTZ{"INVENTED0041": nil, "INVENTED0042": nil}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ptz = %+v, want both cameras without a report", got)
 	}
 }

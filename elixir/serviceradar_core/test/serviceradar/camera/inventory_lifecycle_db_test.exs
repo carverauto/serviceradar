@@ -181,10 +181,11 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
 
     for {fields, hours, expected} <- [
           {%{}, 0, nil},
-          {%{"ptz" => %{"presets" => true}}, 1, stored},
-          {%{}, 2, stored},
-          {%{"ptz" => "PTZ", "name" => "Renamed camera"}, 3, stored},
-          {%{"ptz" => %{"pan_tilt" => false, "zoom" => false, "presets" => false}}, 4, nil}
+          {%{"ptz" => stored}, 1, stored},
+          {%{"ptz" => %{"zoom" => false}}, 2, stored},
+          {%{}, 3, stored},
+          {%{"ptz" => "PTZ", "name" => "Renamed camera"}, 4, stored},
+          {%{"ptz" => %{"pan_tilt" => false, "zoom" => false, "presets" => false}}, 5, nil}
         ] do
       reported = Map.merge(camera, fields)
       assert :ok = ingest(ctx, [reported], later(@t0, hours))

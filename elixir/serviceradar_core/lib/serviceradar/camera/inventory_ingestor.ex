@@ -505,10 +505,11 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   defp upsert_source(attrs, actor) do
-    attrs
-    |> keep_known_discovery_assignment(actor)
-    |> preserve_source_local_metadata(actor)
-    |> Source.upsert_source(actor: actor)
+    attrs = keep_known_discovery_assignment(attrs, actor)
+
+    with {:ok, attrs} <- preserve_source_local_metadata(attrs, actor) do
+      Source.upsert_source(attrs, actor: actor)
+    end
   end
 
   # A result can arrive after its assignment was deleted (edge records are
@@ -524,9 +525,9 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp keep_known_discovery_assignment(attrs, _actor), do: attrs
 
   defp upsert_profile(attrs, actor) do
-    attrs
-    |> preserve_profile_local_metadata(actor)
-    |> StreamProfile.upsert_profile(actor: actor)
+    with {:ok, attrs} <- preserve_profile_local_metadata(attrs, actor) do
+      StreamProfile.upsert_profile(attrs, actor: actor)
+    end
   end
 
   defp preserve_source_local_metadata(
@@ -534,47 +535,45 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
          actor
        )
        when is_binary(vendor) and is_binary(vendor_camera_id) do
-    existing_metadata =
+    stored =
       Source
       |> Ash.Query.filter(expr(vendor == ^vendor and vendor_camera_id == ^vendor_camera_id))
       |> Ash.read_one(actor: actor)
-      |> existing_metadata()
 
-    Map.update(
-      attrs,
-      :metadata,
-      existing_metadata || %{},
-      &merge_local_source_metadata(existing_metadata, &1)
-    )
+    preserve_local_metadata(attrs, stored, &merge_local_source_metadata/2)
   end
 
-  defp preserve_source_local_metadata(attrs, _actor), do: attrs
+  defp preserve_source_local_metadata(attrs, _actor), do: {:ok, attrs}
 
   defp preserve_profile_local_metadata(
          %{camera_source_id: camera_source_id, profile_name: profile_name} = attrs,
          actor
        )
        when is_binary(camera_source_id) and is_binary(profile_name) do
-    existing_metadata =
+    stored =
       StreamProfile
       |> Ash.Query.filter(
         expr(camera_source_id == ^camera_source_id and profile_name == ^profile_name)
       )
       |> Ash.read_one(actor: actor)
-      |> existing_metadata()
 
-    Map.update(
-      attrs,
-      :metadata,
-      existing_metadata || %{},
-      &merge_local_relay_metadata(existing_metadata, &1)
-    )
+    preserve_local_metadata(attrs, stored, &merge_local_relay_metadata/2)
   end
 
-  defp preserve_profile_local_metadata(attrs, _actor), do: attrs
+  defp preserve_profile_local_metadata(attrs, _actor), do: {:ok, attrs}
 
-  defp existing_metadata({:ok, %{metadata: metadata}}) when is_map(metadata), do: metadata
-  defp existing_metadata(_result), do: nil
+  # A stored record that cannot be read fails the upsert, so its local metadata
+  # is never replaced by the plugin's.
+  @doc false
+  def preserve_local_metadata(attrs, stored, merge) do
+    with {:ok, record} <- stored do
+      existing = stored_metadata(record)
+      {:ok, Map.update(attrs, :metadata, existing || %{}, &merge.(existing, &1))}
+    end
+  end
+
+  defp stored_metadata(%{metadata: metadata}) when is_map(metadata), do: metadata
+  defp stored_metadata(_record), do: nil
 
   @doc false
   def merge_local_relay_metadata(existing_metadata, incoming_metadata) do

@@ -26,8 +26,9 @@ func collectAxisPTZ(ctx context.Context, client cameraHTTPGetter) *CameraPTZ {
 }
 
 // collectPTZBatch fills in the PTZ report of every identified camera. A camera
-// that does not answer keeps no report and stays otherwise healthy.
-func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState) error {
+// that does not answer, or a batch that fails, leaves no report and the cameras
+// otherwise healthy.
+func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState) {
 	specs := make([]batchCallSpec, 0, len(cameras))
 	for i, cam := range cameras {
 		if cam.client == nil || len(cam.deviceInfo) == 0 {
@@ -39,17 +40,16 @@ func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState) error {
 		})
 	}
 	if len(specs) == 0 {
-		return nil
+		return
 	}
 	results, err := b.execute(cameras, specs)
 	if err != nil {
-		return err
+		return
 	}
 	for i, spec := range specs {
 		cam := cameras[spec.camIdx]
 		cam.details.PTZ = axisPTZFromEndpoint(cam.toEndpointResult(axisParamPTZPath, results[i]))
 	}
-	return nil
 }
 
 func axisPTZFromEndpoint(res EndpointResult) *CameraPTZ {
@@ -61,7 +61,8 @@ func axisPTZFromEndpoint(res EndpointResult) *CameraPTZ {
 
 // parseAxisPTZ reads Properties.PTZ and PTZ.Support.S1, the flags of video
 // channel 1, which is the channel the reported streams show. It returns nil when
-// the answer does not say whether the camera is PTZ.
+// the answer does not say whether the camera is PTZ or a flag it needs cannot
+// be read.
 func parseAxisPTZ(body string) *CameraPTZ {
 	params := map[string]string{}
 	for _, line := range strings.Split(body, "\n") {
@@ -72,25 +73,45 @@ func parseAxisPTZ(body string) *CameraPTZ {
 		}
 	}
 
-	switch params["Properties.PTZ.PTZ"] {
-	case "yes":
-	case "no":
-		return &CameraPTZ{}
-	default:
+	isPTZ, ok := axisYesNo(params, "Properties.PTZ.PTZ")
+	if !ok {
 		return nil
 	}
-	// Digital PTZ moves a crop of the picture, not the camera.
-	if params["Properties.PTZ.DigitalPTZ"] == "yes" {
+	if !isPTZ {
 		return &CameraPTZ{}
+	}
+	// Digital PTZ moves a crop of the picture, not the camera.
+	if _, present := params["Properties.PTZ.DigitalPTZ"]; present {
+		digital, ok := axisYesNo(params, "Properties.PTZ.DigitalPTZ")
+		if !ok {
+			return nil
+		}
+		if digital {
+			return &CameraPTZ{}
+		}
 	}
 
 	const support = "PTZ.Support.S1."
-	if _, ok := params[support+"ContinuousPan"]; !ok {
-		return nil
+	var flags [4]bool
+	for i, name := range []string{"ContinuousPan", "ContinuousTilt", "ContinuousZoom", "ServerPreset"} {
+		switch params[support+name] {
+		case "true":
+			flags[i] = true
+		case "false":
+		default:
+			return nil
+		}
 	}
-	return &CameraPTZ{
-		PanTilt: params[support+"ContinuousPan"] == "true" && params[support+"ContinuousTilt"] == "true",
-		Zoom:    params[support+"ContinuousZoom"] == "true",
-		Presets: params[support+"ServerPreset"] == "true",
+	return &CameraPTZ{PanTilt: flags[0] && flags[1], Zoom: flags[2], Presets: flags[3]}
+}
+
+func axisYesNo(params map[string]string, key string) (value, ok bool) {
+	switch params[key] {
+	case "yes":
+		return true, true
+	case "no":
+		return false, true
+	default:
+		return false, false
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
@@ -114,7 +115,7 @@ var protectEventDial = func(rawURL string, headers map[string]string, insecureSk
 
 type ProtectCamera struct {
 	ID              string           `json:"id"`
-	FeatureFlags    ProtectFlags     `json:"featureFlags"`
+	FeatureFlags    json.RawMessage  `json:"featureFlags"`
 	MAC             string           `json:"mac"`
 	Host            string           `json:"host"`
 	ConnectionHost  string           `json:"connectionHost"`
