@@ -202,13 +202,6 @@ import XCTest
         }
     }
 
-    /// The page that the app has opened in Safari.
-    func seeInBrowser(_ page: String) {
-        let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 20))
-        see(browser.staticTexts[page])
-    }
-
     func seeNoLonger(_ element: XCUIElement) { waitUntil("\(element) is gone") { !element.exists } }
 
     /// Waits until the stub server has got such a request. The first `count` ones do not matter.
