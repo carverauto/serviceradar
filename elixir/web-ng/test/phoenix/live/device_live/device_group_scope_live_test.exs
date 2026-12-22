@@ -30,6 +30,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
   alias ServiceRadar.Inventory.DeviceGroupMembership
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter
+  alias ServiceRadarWebNG.Devices.BulkDeviceImportWorker
   alias ServiceRadarWebNG.Repo
   alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents
@@ -215,6 +217,62 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
       assert member_uids(site, system) == [uid_a]
       assert member_uids(cameras, system) == [uid_a]
       assert member_uids(region, system) == []
+    end
+
+    test "the worker reloads the importer and assigns serialized paths", %{marker: marker, system: system} do
+      group = group!(system, marker)
+      user = AshTestHelpers.admin_user_fixture()
+      row = %{hostname: "#{marker}.example.com", ip: "192.0.2.42", partition: marker, device_groups: [marker]}
+      unknown = %{row | hostname: "#{marker}-other.example.com", ip: "192.0.2.43", device_groups: ["#{marker}-missing"]}
+
+      args =
+        BulkDeviceImportWorker.build_job_args(marker, [row, unknown], requested_by_user_id: user.id, reconcile: false)
+
+      assert [%{"device_groups" => [^marker]}, _] = args["devices"]
+
+      pid = self()
+      assert :ok = BulkDeviceImportWorker.perform_args(args, broadcast_fn: fn _, event -> send(pid, event) end)
+      assert_received {:bulk_device_import_completed, ^marker, %{created: 2, failed: 0, group_errors: [error]}}
+      assert error =~ "no such group: #{marker}-missing"
+      assert [uid] = uids_for_hostname(row.hostname)
+      assert member_uids(group, system) == [uid]
+    end
+
+    test "a restricted scope imports devices without assigning groups", %{marker: marker, system: system} do
+      group = group!(system, marker)
+
+      scope =
+        Scope.for_user(AshTestHelpers.admin_user_fixture(),
+          permissions: MapSet.new(["devices.view", "devices.import", "devices.create"])
+        )
+
+      row = %{hostname: "#{marker}.example.com", ip: "192.0.2.44", partition: marker, device_groups: [marker]}
+
+      assert {:ok, %{created: 1, failed: 0, group_errors: [error]}} =
+               BulkDeviceImporter.import_chunks(scope, [row], reconcile: false)
+
+      assert error =~ "not authorized"
+      assert [_] = uids_for_hostname(row.hostname)
+      assert member_uids(group, system) == []
+    end
+
+    test "dry runs validate paths across chunks without writing", %{marker: marker, system: system} do
+      group = group!(system, marker)
+      scope = Scope.for_user(AshTestHelpers.admin_user_fixture())
+      row = %{hostname: "#{marker}.example.com", ip: "192.0.2.45", partition: marker, device_groups: [marker]}
+      unknown = %{row | device_groups: ["#{marker}-missing"]}
+
+      assert {:ok, %{created: 0, failed: 0, group_errors: [error, overflow]}} =
+               BulkDeviceImporter.import_chunks(scope, [row, unknown, unknown],
+                 dry_run: true,
+                 chunk_size: 1,
+                 max_reported_errors: 1
+               )
+
+      assert error =~ "no such group: #{marker}-missing"
+      assert overflow == "... and 1 more error(s)"
+      assert uids_for_hostname(row.hostname) == []
+      assert member_uids(group, system) == []
     end
   end
 

@@ -13,13 +13,19 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
   policies as an inline one. A job runs once: its failure broadcast is terminal.
   """
 
+  use Boundary,
+    top_level?: true,
+    deps: [ServiceRadarWebNG.Accounts, ServiceRadarWebNG.Devices.BulkDeviceImporter]
+
   use Oban.Worker,
     queue: :web_maintenance,
     max_attempts: 1
 
   alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.SweepJobs.ObanSupport
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Devices.BulkDeviceImporter
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter.Groups
 
   require Logger
 
@@ -110,7 +116,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
         case Map.get(args, "requested_by_user_id") do
           user_id when is_binary(user_id) and user_id != "" ->
             case CurrentUserAuthority.authorize(%{user: %{id: user_id}}, ["devices.import"]) do
-              {:ok, %{user: user}} -> {:ok, %{actor: user}}
+              {:ok, %{user: user, permissions: permissions}} -> {:ok, Scope.for_user(user, permissions: permissions)}
               {:error, reason} -> {:error, reason}
             end
 
@@ -189,6 +195,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
       "zone" => string_field(device, :zone),
       "partition" => string_field(device, :partition),
       "type" => string_field(device, :type),
+      "device_groups" => Groups.paths(device),
       "tags" => serialize_tags(Map.get(device, :tags) || Map.get(device, "tags")),
       "metadata" => serialize_metadata(Map.get(device, :metadata) || Map.get(device, "metadata")),
       "source_line" => Map.get(device, :source_line) || Map.get(device, "source_line")
@@ -196,6 +203,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
     |> Enum.reject(fn
       {_k, nil} -> true
       {_k, ""} -> true
+      {"device_groups", []} -> true
       {"tags", []} -> true
       {"metadata", m} when m == %{} -> true
       _ -> false

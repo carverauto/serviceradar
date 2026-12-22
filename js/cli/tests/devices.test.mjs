@@ -255,8 +255,8 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
   await writeFile(
     csvPath,
     [
-      "ip,hostname,name,mac,vendor_name,zone,tags,building",
-      '192.0.2.30,cam-30,"North, Gate Camera",02:00:00:00:00:30,Axis,site-alpha,vendor=axis|role=camera,HQ',
+      "ip,hostname,name,mac,vendor_name,zone,tags,building,device_groups",
+      '192.0.2.30,cam-30,"North, Gate Camera",02:00:00:00:00:30,Axis,site-alpha,vendor=axis|role=camera,HQ,North/Gate|West',
     ].join("\n"),
   )
 
@@ -275,6 +275,7 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
           updated: 0,
           failed: 0,
           errors: [],
+          group_errors: ["Row 1: no such group: West"],
           reconcile_enqueued: false,
         }),
       )
@@ -292,6 +293,7 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
         "--dry-run",
       ])
       assert.equal(result.code, 0, result.stderr)
+      assert.match(result.stderr, /no such group: West/)
       assert.match(result.stdout, /Dry run.*total=1 valid=1 invalid=0/)
     },
   )
@@ -304,6 +306,7 @@ test("devices import parses CSV with quoted fields, tags, and extra metadata col
   assert.equal(dev.mac, "02:00:00:00:00:30")
   assert.equal(dev.vendor_name, "Axis")
   assert.equal(dev.zone, "site-alpha")
+  assert.equal(dev.device_groups, "North/Gate|West")
   assert.deepEqual(dev.tags, ["vendor=axis", "role=camera"])
   assert.deepEqual(dev.metadata, {
     name: "North, Gate Camera",

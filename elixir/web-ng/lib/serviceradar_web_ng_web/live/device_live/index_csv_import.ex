@@ -5,9 +5,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   alias Ash.Error.Changes.Required
   alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Invalid
+  alias ServiceRadarWebNG.DeviceGroups
   alias ServiceRadarWebNG.Devices.BulkDeviceImporter
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
-  alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport.DeviceGroupsColumn
 
   require Logger
 
@@ -297,14 +297,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
             |> put_optional_csv_field(:vendor_name, trimmed_csv_value(values, header_map, "vendor_name"))
             |> put_optional_csv_field(:model, trimmed_csv_value(values, header_map, "model"))
             |> put_optional_csv_field(:zone, trimmed_csv_value(values, header_map, "zone"))
-            |> DeviceGroupsColumn.put_paths(get_csv_value(values, header_map, "device_groups"))
+            |> put_optional_csv_field(
+              :device_groups,
+              DeviceGroups.parse_paths(get_csv_value(values, header_map, "device_groups"))
+            )
 
           {:ok, row}
       end
     end
   end
 
-  defp put_optional_csv_field(row, _key, ""), do: row
+  defp put_optional_csv_field(row, _key, value) when value in ["", []], do: row
   defp put_optional_csv_field(row, key, value), do: Map.put(row, key, value)
 
   defp parse_row_partition(value) do
@@ -403,12 +406,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   end
 
   def import_devices(scope, devices) do
-    import_devices(
-      scope,
-      devices,
-      &ManualDeviceCreator.upsert/2,
-      &ManualDeviceCreator.resolve_hostname/1
-    )
+    {:ok, summary} = BulkDeviceImporter.import_chunks(scope, devices, reconcile: false)
+
+    if summary.errors == [] and summary.group_errors == [] do
+      {:ok, {summary.created, summary.updated}}
+    else
+      {:error, Map.take(summary, [:created, :updated, :errors, :group_errors])}
+    end
   end
 
   @doc false
@@ -509,44 +513,35 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   defp blank?(_value), do: false
 
   defp do_import_devices(prepared_rows, scope, persist_device) do
-    groups = DeviceGroupsColumn.index(scope, for({:device, row} <- prepared_rows, do: row))
+    {created, updated, errors} =
+      Enum.reduce(prepared_rows, {0, 0, []}, fn
+        {:device, device_data}, acc ->
+          process_device_import(device_data, scope, acc, persist_device)
 
-    {{created, updated, errors}, group_errors} =
-      Enum.reduce(prepared_rows, {{0, 0, []}, []}, fn
-        {:device, device_data}, {totals, group_errors} ->
-          {totals, device} = process_device_import(device_data, scope, totals, persist_device)
-          {totals, DeviceGroupsColumn.after_row(device, scope, device_data, groups, &row_label/1, group_errors)}
-
-        {:error, error}, {{created, updated, errors}, group_errors} ->
-          {{created, updated, [error | errors]}, group_errors}
+        {:error, error}, {created, updated, errors} ->
+          {created, updated, [error | errors]}
       end)
 
-    if errors == [] and group_errors == [] do
+    if errors == [] do
       {:ok, {created, updated}}
     else
-      {:error,
-       %{
-         created: created,
-         updated: updated,
-         errors: Enum.reverse(errors),
-         group_errors: Enum.reverse(group_errors)
-       }}
+      {:error, %{created: created, updated: updated, errors: Enum.reverse(errors)}}
     end
   end
 
   defp process_device_import(device_data, scope, {created, updated, errors}, persist_device) do
     case persist_device.(scope, device_data) do
-      {:ok, :created, device} ->
-        {{created + 1, updated, errors}, device}
+      {:ok, :created, _device} ->
+        {created + 1, updated, errors}
 
-      {:ok, :updated, device} ->
-        {{created, updated + 1, errors}, device}
+      {:ok, :updated, _device} ->
+        {created, updated + 1, errors}
 
-      {:ok, device} ->
-        {{created + 1, updated, errors}, device}
+      {:ok, _device} ->
+        {created + 1, updated, errors}
 
       {:error, :already_exists} ->
-        {{created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors]}, nil}
+        {created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors]}
 
       {:error, reason} ->
         # created + updated + 1 would count successes, not source rows: every
@@ -554,7 +549,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
         # on line 9 could report itself as "Row 3".
         Logger.warning("CSV device import failed for #{row_label(device_data)}: #{inspect(reason)}")
 
-        {{created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors]}, nil}
+        {created, updated, ["#{row_label(device_data)}: #{format_create_error(reason)}" | errors]}
     end
   end
 

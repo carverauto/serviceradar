@@ -9,11 +9,17 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
   requests one reconciliation after processing the final chunk.
   """
 
+  use Boundary,
+    top_level?: true,
+    deps: [ServiceRadarWebNG, ServiceRadarWebNG.DeviceGroups, ServiceRadarWebNG.RBAC],
+    exports: :all
+
   alias Ash.Error.Changes.InvalidAttribute
   alias Ash.Error.Changes.Required
   alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Invalid
   alias ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter.Groups
   alias ServiceRadarWebNG.Devices.CredentialRuleMatchPreview
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
 
@@ -51,6 +57,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           failed: non_neg_integer(),
           chunks: non_neg_integer(),
           errors: [String.t()],
+          group_errors: [String.t()],
           reconcile_enqueued: boolean(),
           persisted: [map()]
         }
@@ -129,9 +136,14 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           updated: non_neg_integer(),
           failed: non_neg_integer(),
           errors: [String.t()],
+          group_errors: [String.t()],
           persisted: [map()]
         }
   def import_chunk(scope, devices, opts \\ []) when is_list(devices) do
+    do_import_chunk(scope, devices, opts, Groups.index(scope, devices))
+  end
+
+  defp do_import_chunk(scope, devices, opts, index) do
     default_partition = ManualDeviceCreator.coerce_partition(Keyword.get(opts, :default_partition, "default"))
     dry_run? = Keyword.get(opts, :dry_run, false) == true
 
@@ -155,6 +167,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
         updated: 0,
         failed: length(validation_errors),
         errors: validation_errors,
+        group_errors: Groups.process(scope, Enum.map(validated, &{&1, nil}), index, &row_label/1),
         persisted: []
       }
     else
@@ -172,6 +185,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
             {c, u, [message | errs], persisted}
         end)
 
+      pairs = Enum.reverse(persisted_rev)
       all_errors = validation_errors ++ Enum.reverse(persist_errors_rev)
 
       %{
@@ -182,7 +196,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
         updated: updated,
         failed: length(all_errors),
         errors: all_errors,
-        persisted: Enum.reverse(persisted_rev)
+        group_errors: Groups.process(scope, pairs, index, &row_label/1),
+        persisted: Enum.map(pairs, &elem(&1, 1))
       }
     end
   end
@@ -200,6 +215,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
     on_progress = Keyword.get(opts, :on_progress)
     max_errors = Keyword.get(opts, :max_reported_errors, @max_reported_errors)
 
+    index = Groups.index(scope, devices)
     chunks = chunk_devices(devices, opts)
     total = length(devices)
     total_chunks = length(chunks)
@@ -213,6 +229,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
       failed: 0,
       errors: [],
       errors_dropped: 0,
+      group_errors: [],
+      groups_dropped: 0,
       persisted_rev: []
     }
 
@@ -220,7 +238,10 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
       chunks
       |> Enum.with_index(1)
       |> Enum.reduce(initial, fn {chunk, chunk_index}, state ->
-        chunk_result = import_chunk(scope, chunk, opts)
+        chunk_result = do_import_chunk(scope, chunk, opts, index)
+
+        {group_errors, groups_dropped} =
+          append_bounded_errors(state.group_errors, state.groups_dropped, chunk_result.group_errors, max_errors)
 
         {next_errors, next_dropped} =
           append_bounded_errors(state.errors, state.errors_dropped, chunk_result.errors, max_errors)
@@ -234,6 +255,8 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
           failed: state.failed + chunk_result.failed,
           errors: next_errors,
           errors_dropped: next_dropped,
+          group_errors: group_errors,
+          groups_dropped: groups_dropped,
           persisted_rev: Enum.reverse(chunk_result.persisted, state.persisted_rev)
         }
 
@@ -273,6 +296,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
        failed: acc.failed,
        chunks: total_chunks,
        errors: errors,
+       group_errors: finalize_errors(acc.group_errors, acc.groups_dropped),
        reconcile_enqueued: reconcile_enqueued,
        persisted: Enum.reverse(acc.persisted_rev)
      }}
@@ -314,6 +338,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
       zone: field_string(device, :zone),
       partition: partition,
       type: field_string(device, :type),
+      device_groups: Groups.paths(device),
       tags: normalize_tags(Map.get(device, :tags) || Map.get(device, "tags")),
       metadata: normalize_metadata(Map.get(device, :metadata) || Map.get(device, "metadata")),
       source_line: Map.get(device, :source_line) || Map.get(device, "source_line")
@@ -407,13 +432,13 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImporter do
   defp persist_device(device_data, scope, {created, updated, errors, persisted}, upsert_fn) do
     case upsert_fn.(scope, device_data) do
       {:ok, :created, device} ->
-        {created + 1, updated, errors, [device | persisted]}
+        {created + 1, updated, errors, [{device_data, device} | persisted]}
 
       {:ok, :updated, device} ->
-        {created, updated + 1, errors, [device | persisted]}
+        {created, updated + 1, errors, [{device_data, device} | persisted]}
 
       {:ok, device} ->
-        {created + 1, updated, errors, [device | persisted]}
+        {created + 1, updated, errors, [{device_data, device} | persisted]}
 
       {:error, :already_exists} ->
         {created, updated, ["#{row_label(device_data)}: device already exists and could not be updated" | errors],

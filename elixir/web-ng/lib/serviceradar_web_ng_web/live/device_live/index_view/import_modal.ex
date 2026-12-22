@@ -444,7 +444,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
 
         <div :if={@import_result[:group_errors] not in [nil, []]} id="import-group-errors">
           <h5 class="text-xs font-medium text-sr-muted mb-1">
-            Imported, but device groups not applied
+            {if @import_result[:dry_run],
+              do: "Device group validation errors",
+              else: "Imported, but device groups not applied"}
           </h5>
           <ul class="list-disc pl-5 text-sm space-y-0.5">
             <li :for={error <- @import_result.group_errors}>{error}</li>

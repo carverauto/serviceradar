@@ -29,6 +29,8 @@ defmodule ServiceRadarWebNGWeb do
       ServiceRadarWebNG.Collectors,
       ServiceRadarWebNG.Dashboards,
       ServiceRadarWebNG.DeviceGroups,
+      ServiceRadarWebNG.Devices.BulkDeviceImporter,
+      ServiceRadarWebNG.Devices.BulkDeviceImportWorker,
       ServiceRadarWebNG.Edge,
       ServiceRadarWebNG.Homepage,
       ServiceRadarWebNG.Mcp,
