@@ -58,6 +58,15 @@ public enum AppTab: CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// What the tab starts with. Nil while the app has nothing to show there.
+    public var feature: Feature? {
+        switch self {
+        case .home: .homeDashboard
+        case .dashboards: .dashboardCatalog
+        case .devices, .observe, .cameras: nil
+        }
+    }
+
     /// The areas behind the tab. Home has none, so it is always there.
     private var areas: [Area] {
         switch self {

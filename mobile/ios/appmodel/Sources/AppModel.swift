@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ServiceRadarCore
+import ServiceRadarDashboards
 
 /// Decides what the app shows. Views read the properties and call the methods.
 @MainActor @Observable
@@ -11,7 +12,9 @@ public final class AppModel {
         let client: APIClient
     }
 
-    public private(set) var state = AppState.starting
+    public private(set) var state = AppState.starting { didSet { updateScreens() } }
+    /// The screens of the installation that is `ready`.
+    public private(set) var screens: Screens?
     public private(set) var list = InstallationList()
     /// Installations that are being signed out and deleted.
     public var removing: Set<UUID> { Set(removals.keys) }
@@ -159,14 +162,15 @@ public final class AppModel {
             return
         }
         run(state) {
-            do {
+            do throws(APIError) {
                 return .ready(installation, try await connection.client.bootstrap())
-            } catch APIError.sessionEnded {
-                return self.sessionEnded(installation)
-            } catch APIError.incompatible(let mismatch) {
-                return .failed(AppFailure(APIError.incompatible(mismatch)), during: .open(installation))
             } catch {
-                return .ready(installation, known)
+                switch error {
+                case .sessionEnded: return self.sessionEnded(installation)
+                case .incompatible, .forbidden: return .failed(AppFailure(error), during: .open(installation))
+                // The user goes on with what is known.
+                default: return .ready(installation, known)
+                }
             }
         }
     }
@@ -185,6 +189,21 @@ public final class AppModel {
     private func show(_ next: AppState) {
         work?.cancel()
         state = next
+    }
+
+    /// Nothing of one installation's screens stays when the user leaves it.
+    private func updateScreens() {
+        guard case .ready(let installation, let bootstrap) = state, let connection = connections[installation.id]
+        else {
+            screens = nil
+            return
+        }
+        let home = Home(bootstrap)
+        if let screens { return screens.show(home) }
+        let api = DashboardsAPI(client: connection.client) { [weak self] in
+            Task { @MainActor in self?.refresh() }
+        }
+        screens = Screens(api: api, home: home)
     }
 
     private func showConnect() {
@@ -312,8 +331,9 @@ public final class AppModel {
         let isDataDeleted = (try? storage.deleteData(for: installation.id)) != nil
         let tokens = storage.tokens(for: installation.id)
         do {
-            // Without tokens there is no session to end, and no need to wait for an answer.
-            if connections[installation.id] == nil, try tokens.load() != nil {
+            // Without tokens there is no session to end, and no need to wait for an answer. Tokens
+            // that cannot be read are deleted all the same, and their session runs out by itself.
+            if connections[installation.id] == nil, (try? tokens.load()) != nil {
                 _ = try? await connection(to: installation)
             }
             if let known = connections[installation.id] {

@@ -1,3 +1,4 @@
+import ServiceRadarDesign
 import SwiftUI
 
 /// A message in the middle of the screen with what the user can do about it.
@@ -11,24 +12,26 @@ struct MessageView<Actions: View>: View {
     var body: some View {
         GeometryReader { screen in
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: Spacing.medium) {
                     Image(systemName: symbol)
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
+                        .font(TypeScale.metric)
+                        .foregroundStyle(Palette.muted)
                         .accessibilityHidden(true)
                     Text(title)
-                        .font(.title2.bold())
+                        .font(TypeScale.title)
                         .accessibilityAddTraits(.isHeader)
                     Text(message)
-                        .foregroundStyle(.secondary)
+                        .font(TypeScale.body)
+                        .foregroundStyle(Palette.muted)
                     actions()
                 }
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 480)
-                .padding()
+                .padding(Spacing.medium)
                 .frame(maxWidth: .infinity, minHeight: screen.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .background(Palette.canvas)
     }
 }

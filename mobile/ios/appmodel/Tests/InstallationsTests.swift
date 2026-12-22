@@ -187,6 +187,23 @@ import Testing
         #expect(app.list.installations.count == 1 && device.storage.content.tokens[other.id] == nil)
     }
 
+    /// The server cannot be told, but nothing stays on this device.
+    @Test(arguments: [false, true])
+    func anInstallationIsDeletedAlthoughItsTokensCannotBeRead(isRelaunched: Bool) async throws {
+        let other = try await device.signIn(to: otherHost)
+        try await device.signIn(to: host)
+        if isRelaunched {
+            device.relaunch()
+            app.start()
+            try await device.settle()
+        }
+        device.storage.change { $0.areTokensUnreadable = true }
+        app.remove(other)
+        try await device.settle()
+        #expect(app.notRemoved == nil && app.list.installations.count == 1)
+        #expect(device.storage.content.tokens[other.id] == nil && !device.storage.content.data.contains(other.id))
+    }
+
     // MARK: The stored list
 
     nonisolated private static let id = "00000000-0000-4000-8000-000000000001"

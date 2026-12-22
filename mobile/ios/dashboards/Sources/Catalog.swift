@@ -1,7 +1,7 @@
 import ServiceRadarCore
 
 /// A folder as a step of a path or a breadcrumb.
-public struct FolderLink: Decodable, Equatable, Sendable {
+public struct FolderLink: Decodable, Hashable, Sendable {
     public let id: String
     public let title: String
 }
@@ -23,7 +23,7 @@ public struct DashboardEntry: Decodable, Equatable, Sendable {
     public let id: String
     public let title: String
     public let description: String?
-    public let isFavorite: Bool
+    public fileprivate(set) var isFavorite: Bool
     public let isTemplate: Bool
     /// The folder to open a template at.
     public let folderID: String?
@@ -56,6 +56,16 @@ public struct FolderPage: ServerDocument, ResultPage, Equatable {
         case folder, breadcrumbs, folders, dashboards, templates, favorites
         case next = "nextPage"
     }
+
+    /// The page after the user changed a favorite. One that is new at the root comes with the next
+    /// refresh.
+    public func with(favorite isFavorite: Bool, _ type: DashboardType, id: String) -> Self {
+        var page = self
+        page.dashboards = dashboards.with(favorite: isFavorite, type, id: id)
+        page.templates = templates.with(favorite: isFavorite, type, id: id)
+        page.favorites = favorites.with(favorite: isFavorite, type, id: id).filter(\.isFavorite)
+        return page
+    }
 }
 
 public struct SearchPage: ServerDocument, ResultPage, Equatable {
@@ -66,5 +76,21 @@ public struct SearchPage: ServerDocument, ResultPage, Equatable {
     private enum CodingKeys: String, CodingKey {
         case folders, dashboards
         case next = "nextPage"
+    }
+
+    public func with(favorite isFavorite: Bool, _ type: DashboardType, id: String) -> Self {
+        var page = self
+        page.dashboards = dashboards.with(favorite: isFavorite, type, id: id)
+        return page
+    }
+}
+
+extension [DashboardEntry] {
+    fileprivate func with(favorite isFavorite: Bool, _ type: DashboardType, id: String) -> Self {
+        map { entry in
+            var entry = entry
+            if entry.type == type, entry.id == id { entry.isFavorite = isFavorite }
+            return entry
+        }
     }
 }

@@ -28,6 +28,7 @@ import Testing
             (#"[5]"#, nil, ["value"], [["value": .integer(5)]]),
             (#"[5,{"a":1,"b":2}]"#, #"["a","b"]"#, ["a", "b"], [["a": .integer(1), "b": .integer(2)]]),
             (#"[]"#, #"["a","b"]"#, ["a", "b"], []),
+            (#"[{"a":1}]"#, #"["b","a","b",5]"#, ["b", "a"], [["a": .integer(1)]]),
             (#"[]"#, nil, [], []),
         ] as [(String, String?, [String], [[String: JSONValue]])])
     func namesEveryValue(results: String, schema: String?, columns: [String], rows: [[String: JSONValue]]) throws {
@@ -36,6 +37,17 @@ import Testing
         let result = try SRQLResult(document: Data(document.utf8))
         #expect(result.columns == columns)
         #expect(result.rows == rows)
+        #expect(result.next == nil && result.notice == nil)
+    }
+
+    /// The rows are what the user asked for. What only helps to show them must not cost them.
+    @Test(arguments: [
+        #""schema":5,"pagination":"x","notice":{}"#, #""schema":{"columns":5},"pagination":{"next_cursor":7}"#,
+        #""schema":null,"pagination":null,"notice":null"#, #""pagination":{"next_cursor":""}"#,
+    ])
+    func aMalformedExtraDoesNotCostTheRows(extras: String) throws {
+        let result = try SRQLResult(document: Data(#"{"results":[{"a":1}],\#(extras)}"#.utf8))
+        #expect(result.columns == ["a"] && result.rows == [["a": .integer(1)]])
         #expect(result.next == nil && result.notice == nil)
     }
 }

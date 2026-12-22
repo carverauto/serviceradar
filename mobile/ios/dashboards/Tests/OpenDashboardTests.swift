@@ -28,11 +28,8 @@ import Testing
         return value.text
     }
 
-    @Test func loadsEveryPanelWithTheChosenInputs() async throws {
+    @Test func aChangedInputLoadsEveryPanelAgain() async throws {
         open.setVariable("host", to: "host02")
-        open.setVariable("not a variable", to: "x")
-        open.setTimeRange(.last6Hours)
-        let load = Task { await open.reload() }
         let requests = try await transport.received(3)
 
         let root = "https://host01.example.com/api/mobile/v1/dashboards/authored/\(open.dashboard.id)/panels/"
@@ -42,12 +39,23 @@ import Testing
             let variables = ["host": "host02", "limit": "10", "later": ""].mapValues(JSONValue.string)
             #expect(
                 try body(of: request)
-                    == .object(["folder": .string(folder), "variables": .object(variables), "time": .string("last_6h")])
-            )
+                    == .object(["folder": .string(folder), "variables": .object(variables), "time": .null]))
         }
 
-        // One panel that fails leaves the others alone.
-        for (index, request) in requests.enumerated() {
+        // The same inputs again change nothing.
+        open.setVariable("host", to: "host02")
+        open.setVariable("not a variable", to: "x")
+        open.setTimeRange(nil)
+        open.setTimeRange(.last6Hours)
+        for request in try await transport.received(6).dropFirst(3) {
+            guard case .object(let fields) = try body(of: request) else { return #expect(Bool(false)) }
+            #expect(fields["time"] == .string("last_6h"))
+        }
+    }
+
+    @Test func onePanelThatFailsLeavesTheOthersAlone() async throws {
+        let load = Task { await open.reload() }
+        for (index, request) in try await transport.received(3).enumerated() {
             await transport.answer(index, request.url.path.contains(panel.id) ? .failure(.offline) : answer("new"))
         }
         await load.value
@@ -56,74 +64,36 @@ import Testing
         #expect(open.states.values.allSatisfy { !$0.isLoading })
     }
 
-    @Test func aTimeRangeThatIsNotChosenIsSentAsNull() async throws {
-        let load = Task { await open.reload(panel) }
-        let request = try #require(try await transport.received(1).first)
-        guard case .object(let fields) = try body(of: request) else { return #expect(Bool(false)) }
-        #expect(fields["time"] == .null)
-        await transport.answer(0, answer("new"))
-        await load.value
-    }
-
     @Test(arguments: [true, false])
     func anAnswerForOlderInputsIsDropped(arrivesLast: Bool) async throws {
         let old = Task { await open.reload(panel) }
         _ = try await transport.received(1)
         open.setVariable("host", to: "host02")
-        if !arrivesLast {
-            await transport.answer(0, answer("old"))
-            await old.value
-            #expect(open.states.isEmpty)
-        }
-        let new = Task { await open.reload(panel) }
-        _ = try await transport.received(2)
-        await transport.answer(1, answer("new"))
-        await new.value
-        if arrivesLast {
-            await transport.answer(0, answer("old"))
-            await old.value
+        let requests = try await transport.received(4)
+        let new = try #require(requests.lastIndex { $0.url.path.contains(panel.id) })
+        for request in arrivesLast ? [new, 0] : [0, new] {
+            await transport.answer(request, answer(request == 0 ? "old" : "new"))
+            await request == 0 ? old.value : open.reload(panel)
         }
         #expect(text(panel) == "new")
         #expect(open.states[panel.id]?.isLoading == false)
     }
 
-    /// For example a pull to refresh that the system cancels while the first load is under way.
-    @Test(arguments: [true, false])
-    func aReloadThatIsGivenUpDoesNotCostTheAnswerBeforeIt(isGivenUpFirst: Bool) async throws {
+    @Test func aReloadWhileTheSameRequestRunsIsIgnored() async throws {
         let first = Task { await open.reload(panel) }
         _ = try await transport.received(1)
         let second = Task { await open.reload(panel) }
-        _ = try await transport.received(2)
-        if isGivenUpFirst {
-            await transport.answer(1, .failure(.cancelled))
-            await second.value
-            #expect(open.states[panel.id]?.isLoading == true)
-        }
-        await transport.answer(0, answer("first"))
-        await first.value
-        if !isGivenUpFirst {
-            #expect(open.states[panel.id]?.isLoading == true)
-            await transport.answer(1, .failure(.cancelled))
-            await second.value
-        }
-        #expect(text(panel) == "first")
-        #expect(open.states[panel.id]?.failure == nil && open.states[panel.id]?.isLoading == false)
-    }
-
-    @Test func anOlderAnswerDoesNotReplaceANewerOne() async throws {
-        let old = Task { await open.reload(panel) }
-        _ = try await transport.received(1)
-        let new = Task { await open.reload(panel) }
-        _ = try await transport.received(2)
-        await transport.answer(1, answer("new"))
-        await new.value
-        await transport.answer(0, answer("old"))
-        await old.value
-        #expect(text(panel) == "new" && open.states[panel.id]?.isLoading == false)
+        for _ in 0..<100 { await Task.yield() }
+        // The system cancels a pull to refresh when the screen changes.
+        first.cancel()
+        await transport.answer(0, answer("only"))
+        await second.value
+        #expect(await transport.requests.count == 1)
+        #expect(text(panel) == "only" && open.states[panel.id]?.isLoading == false)
     }
 
     @Test func aFailedReloadKeepsTheDataUntilTheInputsChange() async throws {
-        for (index, answer) in [answer("first"), .failure(.offline), .failure(.cancelled)].enumerated() {
+        for (index, answer) in [answer("first"), .failure(.offline)].enumerated() {
             let load = Task { await open.reload(panel) }
             _ = try await transport.received(index + 1)
             #expect(open.states[panel.id]?.isLoading == true)
@@ -133,9 +103,7 @@ import Testing
             #expect(open.states[panel.id]?.failure == (index == 1 ? .offline : nil))
             #expect(open.states[panel.id]?.isLoading == false)
         }
-        open.setTimeRange(nil)
-        #expect(text(panel) == "first")
         open.setTimeRange(.last7Days)
-        #expect(open.states.isEmpty)
+        #expect(text(panel) == nil && open.states[panel.id]?.failure == nil)
     }
 }

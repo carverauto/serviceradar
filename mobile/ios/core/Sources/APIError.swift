@@ -4,7 +4,8 @@ public enum APIError: Error, Equatable {
     case offline
     /// This device does not trust the server's certificate, or it is for another host.
     case untrustedCertificate
-    /// The server asked for a pause or cannot answer now. The session is unaffected.
+    /// The server asked for a pause, of an hour at most, or cannot answer now. The session
+    /// is unaffected.
     case serverUnavailable(retryAfter: TimeInterval?)
     /// There is no usable session. The user has to sign in again.
     case sessionEnded
@@ -45,6 +46,9 @@ extension HTTPTransport {
 }
 
 extension HTTPResponse {
+    /// A longer pause is a mistake, and must not stop the app for days.
+    private static let longestPause = 3600
+
     /// The body of a successful response. A 401 is only `unexpected` here: whether the
     /// session is over is for `Session` to find out.
     func successBody() throws(APIError) -> Data {
@@ -62,6 +66,6 @@ extension HTTPResponse {
         guard let value = headers.first(where: { $0.key.lowercased() == "retry-after" })?.value,
             let seconds = Int(value), seconds >= 0
         else { return nil }
-        return TimeInterval(seconds)
+        return TimeInterval(min(seconds, Self.longestPause))
     }
 }

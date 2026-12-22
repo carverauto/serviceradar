@@ -51,7 +51,8 @@ import Testing
         let server = FakeServer(clock: clock, store: store)
         /// The grant of the last sign-in, nil after a sign-out.
         var held: Int? = try await server.signIn()
-        var hasSignedOut = false
+        /// The user signed in or out, which ends the requests of the session before.
+        var hasChangedSession = false
         await server.slowDownNetwork()
         var app = try await App(server: server, store: store, clock: clock)
         var requests: [Task<APIError?, Never>] = []
@@ -70,6 +71,7 @@ import Testing
                 app.process.stop()
                 app = try await App(server: server, store: store, clock: clock)
             case .signIn(let user, let count):
+                hasChangedSession = true
                 let (grant, code) = try await server.consent(user: user)
                 let signIn = app.start { session async throws(APIError) in try await session.signIn(with: code) }
                 requests += (0..<count).map { _ in app.request() }
@@ -84,7 +86,7 @@ import Testing
                 case .some(let error): Issue.record("a sign-in failed with \(error)")
                 }
             case .signOut:
-                hasSignedOut = true
+                hasChangedSession = true
                 held = nil
                 if let error = await finish(app.signOut(), on: server) {
                     #expect(error == .storageUnavailable && !store.isAvailable)
@@ -106,7 +108,7 @@ import Testing
 
         let ended = await server.endedGrants
         #expect(errors.allSatisfy(Self.canHappen), "\(errors)")
-        #expect(hasSignedOut || !ended.isEmpty || !errors.contains(.sessionEnded))
+        #expect(hasChangedSession || !ended.isEmpty || !errors.contains(.sessionEnded))
         if let held, !ended.contains(held) {
             #expect(last == nil)
             #expect(await server.grant(of: store.tokens) == held)

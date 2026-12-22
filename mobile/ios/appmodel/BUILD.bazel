@@ -14,7 +14,10 @@ swift_library(
     copts = SWIFT_COPTS,
     module_name = "ServiceRadarAppModel",
     visibility = ["//ios:__subpackages__"],
-    deps = ["//ios/core:ServiceRadarCore"],
+    deps = [
+        "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
+    ],
 )
 
 swift_test(
@@ -26,6 +29,7 @@ swift_test(
     deps = [
         ":ServiceRadarAppModel",
         "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
         "@swift_property_based//:PropertyBased",
     ],
 )

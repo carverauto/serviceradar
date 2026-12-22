@@ -10,8 +10,6 @@ public actor Session {
     /// Refresh this long before expiry, so a request does not leave with a token that
     /// runs out on the way.
     static let refreshMargin: TimeInterval = 60
-    /// No pause the server asks for is longer, so a wrong value cannot stop refresh for good.
-    static let longestPause: TimeInterval = 3600
 
     private let oauth: OAuthClient
     private let store: any TokenStore
@@ -28,6 +26,15 @@ public actor Session {
     private var pause: Range<Date>?
     /// Goes up when the user signs in or out. The last of two that overlap wins.
     private var generation = 0
+    /// Goes up when a sign-in is done. A request from before must not go on in the new session,
+    /// which can be another user's.
+    private var signIns = 0
+
+    /// An access token and the sign-in it is from.
+    struct AccessToken {
+        let value: String
+        fileprivate let signIn: Int
+    }
 
     public init(
         endpoints: OAuthEndpoints, transport: any HTTPTransport, store: any TokenStore,
@@ -55,6 +62,7 @@ public actor Session {
         }
         drop()
         loaded = true
+        signIns += 1
         try adopt(pair)
     }
 
@@ -69,8 +77,15 @@ public actor Session {
         if !cleared { throw .storageUnavailable }
     }
 
-    /// An access token to send now. Pass the token a 401 answered to get a different one.
-    func accessToken(replacing rejected: String? = nil) async throws(APIError) -> String {
+    /// An access token to send now. Pass the token a 401 answered to get a different one of the
+    /// same session.
+    func accessToken(replacing rejected: AccessToken? = nil) async throws(APIError) -> AccessToken {
+        let signIn = signIns
+        if let rejected, rejected.signIn != signIn { throw .sessionEnded }
+        return AccessToken(value: try await usableToken(replacing: rejected?.value), signIn: signIn)
+    }
+
+    private func usableToken(replacing rejected: String?) async throws(APIError) -> String {
         let tokens = try currentTokens()
         let isAccepted = tokens.accessToken != rejected
         // Without a refresh token only the server can say that the session is over.
@@ -124,7 +139,7 @@ public actor Session {
         do { answer = .success(try await oauth.refresh(refreshToken)) } catch { answer = .failure(error) }
         do throws(APIError) {
             // The user signed in or out meanwhile. The answer is for the old session.
-            guard tokens == old else { return .success(try currentTokens()) }
+            guard tokens == old else { return .failure(.sessionEnded) }
             refreshTask = nil
             switch answer {
             case .success(let pair):
@@ -133,7 +148,7 @@ public actor Session {
                 forget()
             case .failure(.serverUnavailable(let seconds?)):
                 let start = now()
-                pause = start..<(start + min(seconds, Self.longestPause))
+                pause = start..<(start + seconds)
             case .failure:
                 break
             }

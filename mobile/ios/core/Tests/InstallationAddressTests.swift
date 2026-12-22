@@ -8,6 +8,7 @@ import Testing
         ("  ServiceRadar.Example.com \n", "https://serviceradar.example.com"),
         ("https://serviceradar.example.com:443/", "https://serviceradar.example.com"),
         ("https://serviceradar.example.com/dashboard?tab=1#top", "https://serviceradar.example.com"),
+        ("host_01.example.com", "https://host_01.example.com"),
         ("192.0.2.10:8443", "https://192.0.2.10:8443"),
         ("https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443"),
     ])
@@ -29,6 +30,9 @@ import Testing
     @Test(arguments: [
         ("/dashboard/7", "https://host01.example.com/dashboard/7"),
         ("/dashboard/7?folder=f-1&q=%20", "https://host01.example.com/dashboard/7?folder=f-1&q=%20"),
+        ("/dashboard/%2e%2e", nil),
+        ("/dashboard?a=%2", nil),
+        ("/dashboard?a=%zz", nil),
         ("https://host02.example.com/", nil),
         ("//host02.example.com/", nil),
         (".host02.example.com/", nil),

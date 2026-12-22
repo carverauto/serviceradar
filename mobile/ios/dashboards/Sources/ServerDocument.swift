@@ -9,11 +9,21 @@ extension ServerDocument {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .custom { decoder in
-            let text = try decoder.singleValueContainer().decode(String.self)
-            return try Date.ISO8601FormatStyle(includingFractionalSeconds: text.contains(".")).parse(text)
+            let container = try decoder.singleValueContainer()
+            if let date = Date(serverText: try container.decode(String.self)) { return date }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Not a time")
         }
         guard let value = try? decoder.decode(Self.self, from: document) else { throw .unexpected(status: nil) }
         self = value
+    }
+}
+
+extension Date {
+    /// Reads a time as the server writes it.
+    init?(serverText text: String) {
+        let style = Date.ISO8601FormatStyle(includingFractionalSeconds: text.contains("."))
+        guard let date = try? style.parse(text) else { return nil }
+        self = date
     }
 }
 

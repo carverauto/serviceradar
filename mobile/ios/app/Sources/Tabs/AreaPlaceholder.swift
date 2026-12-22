@@ -5,7 +5,7 @@ import SwiftUI
 struct AreaPlaceholder: View {
     let symbol: String
     let title: String
-    var access = Access.available
+    let access: Access
 
     var body: some View {
         MessageView(symbol: symbol, title: title, message: access.placeholderText) {}

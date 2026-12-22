@@ -1,21 +1,32 @@
 import ServiceRadarAppModel
+import ServiceRadarDesign
 import SwiftUI
 
 /// Shows the screen for the state the app is in.
 struct RootView: View {
     let model: AppModel
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isShowingInstallations = false
+    /// What is open over the screen.
+    @State private var opened: Feature?
+
+    private var isShowingInstallations: Binding<Bool> {
+        Binding(get: { opened == .manageInstallations }, set: { if !$0 { opened = nil } })
+    }
 
     var body: some View {
-        ZStack { screen }
-            .sheet(isPresented: $isShowingInstallations) { InstallationsView(model: model) }
-            // The sheet shows it itself, because nothing can appear over it from here.
-            .notRemovedAlert(for: isShowingInstallations ? nil : model.notRemoved, in: model)
-            .onAppear { model.start() }
-            .onChange(of: scenePhase) {
-                if scenePhase == .active { model.refresh() }
-            }
+        ZStack {
+            Palette.canvas.ignoresSafeArea()
+            screen
+        }
+        .sheet(isPresented: isShowingInstallations) { InstallationsView(model: model) }
+        // The sheet shows it itself, because nothing can appear over it from here.
+        .notRemovedAlert(for: opened == .manageInstallations ? nil : model.notRemoved, in: model)
+        .tint(Palette.brand)
+        .foregroundStyle(Palette.ink)
+        .onAppear { model.start() }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active { model.refresh() }
+        }
     }
 
     @ViewBuilder private var screen: some View {
@@ -25,19 +36,21 @@ struct RootView: View {
         case .connect, .checking, .failed(_, during: .check):
             ConnectView(model: model)
         case .ready(let installation, let bootstrap):
-            SignedInView(
-                model: model, installation: installation, bootstrap: bootstrap,
-                showInstallations: { isShowingInstallations = true }
-            )
-            // Nothing of one installation's screens may stay when the user opens another.
-            .id(installation.id)
+            if let screens = model.screens {
+                SignedInView(
+                    model: model, installation: installation, bootstrap: bootstrap, screens: screens,
+                    open: { opened = $0 }
+                )
+                // Nothing of one installation's screens may stay when the user opens another.
+                .id(installation.id)
+            }
         case .signIn, .signingIn, .loading, .signingOut, .failed:
             NavigationStack {
                 StatusView(model: model)
                     .toolbar {
                         if model.state.installation != nil {
                             ToolbarItem(placement: .topBarTrailing) {
-                                Button("Installations", systemImage: "building.2") { isShowingInstallations = true }
+                                Button("Installations", systemImage: "building.2") { opened = .manageInstallations }
                             }
                         }
                     }

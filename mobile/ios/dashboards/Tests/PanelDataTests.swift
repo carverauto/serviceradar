@@ -90,8 +90,8 @@ import Testing
         #expect(pivot.rows.map(\.cells) == [[.integer(1), .null]])
     }
 
-    @Test func aNewerKindIsUnsupported() throws {
-        #expect(try data("panel_unsupported") == .unsupported)
+    @Test func aNewerKindKeepsItsName() throws {
+        #expect(try data("panel_unsupported") == .unsupported(kind: "added_later"))
     }
 
     @Test(arguments: [

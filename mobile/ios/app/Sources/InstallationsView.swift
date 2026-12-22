@@ -1,4 +1,5 @@
 import ServiceRadarAppModel
+import ServiceRadarDesign
 import SwiftUI
 
 /// The saved installations: open, add or remove one.
@@ -19,8 +20,10 @@ struct InstallationsView: View {
                         model.addInstallation()
                         dismiss()
                     }
+                    .listRowBackground(Palette.surface)
                 }
             }
+            .screenBackground()
             .navigationTitle("Installations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -49,11 +52,11 @@ struct InstallationsView: View {
         } label: {
             HStack {
                 VStack(alignment: .leading) {
-                    Text(installation.name).foregroundStyle(Color.primary)
+                    Text(installation.name).foregroundStyle(Palette.ink)
                     if isBeingRemoved {
-                        Text("Removing").font(.footnote).foregroundStyle(.secondary)
+                        Text("Removing").font(TypeScale.caption).foregroundStyle(Palette.muted)
                     } else if isActive {
-                        Text("Current").font(.footnote).foregroundStyle(.secondary)
+                        Text("Current").font(TypeScale.caption).foregroundStyle(Palette.muted)
                     }
                 }
                 Spacer()
@@ -61,7 +64,8 @@ struct InstallationsView: View {
             }
         }
         .disabled(isBeingRemoved)
-        .swipeActions { removeButton(for: installation).tint(.red) }
+        .listRowBackground(Palette.surface)
+        .swipeActions { removeButton(for: installation).tint(Status.critical.foreground) }
         .contextMenu { removeButton(for: installation) }
     }
 

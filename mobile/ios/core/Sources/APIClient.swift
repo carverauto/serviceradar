@@ -37,9 +37,9 @@ public struct APIClient: Sendable {
         guard let url = address.url(path: path, query: query) else { throw .unexpected(status: nil) }
 
         let token = try await session.accessToken()
-        var response = try await send(method, url, body, token: token)
+        var response = try await send(method, url, body, token: token.value)
         if response.status == 401 {
-            response = try await send(method, url, body, token: session.accessToken(replacing: token))
+            response = try await send(method, url, body, token: session.accessToken(replacing: token).value)
         }
         if response.status == 400 {
             throw .rejected(reason: (try? JSONDecoder().decode(Refusal.self, from: response.body))?.error)

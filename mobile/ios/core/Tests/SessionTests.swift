@@ -88,7 +88,7 @@ import Testing
         app.expireAccessToken()
         await app.server.setRetryAfter(1_000_000_000)
         await app.server.inject(.slowDown)
-        await #expect(throws: APIError.serverUnavailable(retryAfter: 1_000_000_000)) {
+        await #expect(throws: APIError.serverUnavailable(retryAfter: 3600)) {
             try await app.client.bootstrap()
         }
         app.clock.advance(wait)

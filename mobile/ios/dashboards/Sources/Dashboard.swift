@@ -15,7 +15,7 @@ public struct Dashboard: ServerDocument, Equatable {
     public let isTemplate: Bool
     public let webPath: String
     public let folder: DashboardFolder?
-    @LenientList public var variables: [DashboardVariable]
+    @LenientList private var listedVariables: [DashboardVariable]
     /// In stored order. `phoneRows` and `tabletGrid` arrange them.
     @LenientList public var panels: [Panel]
 
@@ -23,7 +23,14 @@ public struct Dashboard: ServerDocument, Equatable {
         case id, title, description
         case isFavorite = "favorite"
         case isTemplate = "template"
-        case webPath, folder, variables, panels
+        case webPath, folder, panels
+        case listedVariables = "variables"
+    }
+
+    /// Of two variables with one name, the first counts.
+    public var variables: [DashboardVariable] {
+        var names: Set<String> = []
+        return listedVariables.filter { names.insert($0.name).inserted }
     }
 }
 

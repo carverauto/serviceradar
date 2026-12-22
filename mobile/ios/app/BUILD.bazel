@@ -13,8 +13,10 @@ swift_library(
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:ios"],
     deps = [
+        "//design:tokens_swift",
         "//ios/appmodel:ServiceRadarAppModel",
         "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
     ],
 )
 

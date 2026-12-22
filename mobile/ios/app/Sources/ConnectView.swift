@@ -1,5 +1,6 @@
 import Accessibility
 import ServiceRadarAppModel
+import ServiceRadarDesign
 import SwiftUI
 
 /// The user enters the address of an installation.
@@ -30,11 +31,12 @@ struct ConnectView: View {
                         .onSubmit { model.connect() }
                         .disabled(isChecking)
                         .accessibilityLabel("Installation address")
+                        .listRowBackground(Palette.surface)
                 } header: {
                     Text("Installation address")
                 } footer: {
                     if let problem {
-                        Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                        Label(problem, systemImage: Status.critical.symbol).foregroundStyle(Status.critical.foreground)
                     } else {
                         Text("The address you use to open ServiceRadar in the browser.")
                     }
@@ -50,8 +52,10 @@ struct ConnectView: View {
                         }
                     }
                     .disabled(isChecking || model.addressInput.isEmpty)
+                    .listRowBackground(Palette.surface)
                 }
             }
+            .screenBackground()
             .navigationTitle(model.list.active == nil ? "ServiceRadar" : "Add installation")
             .toolbar {
                 if isChecking || model.list.active != nil {

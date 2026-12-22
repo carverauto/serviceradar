@@ -70,6 +70,15 @@ import Testing
         try device.shown(host)
     }
 
+    @Test func aRefreshThatIsNoLongerAllowedSaysSo() async throws {
+        let installation = try await device.signIn(to: host)
+        device.network.set(.accessDenied, for: host)
+        app.refresh()
+        try await device.wait { app.state == .failed(.notAllowed, during: .open(installation)) }
+        #expect(app.screens == nil)
+        #expect(device.storage.content.tokens[installation.id] != nil)
+    }
+
     @Test(arguments: [false, true])
     func signingOutDeletesTokensAndData(isOffline: Bool) async throws {
         let installation = try await device.signIn(to: host)

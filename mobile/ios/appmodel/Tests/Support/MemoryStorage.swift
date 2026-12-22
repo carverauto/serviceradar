@@ -14,6 +14,8 @@ final class MemoryStorage: InstallationStorage {
         var tokens: [UUID: TokenPair] = [:]
         var data: Set<UUID> = []
         var locked: Set<Part> = []
+        /// The device can still delete them.
+        var areTokensUnreadable = false
     }
 
     private let state = Mutex(Content())
@@ -45,7 +47,10 @@ final class MemoryStorage: InstallationStorage {
         let storage: MemoryStorage
         let id: UUID
 
-        func load() throws -> TokenPair? { try storage.use(.tokens) { $0.tokens[id] } }
+        func load() throws -> TokenPair? {
+            if storage.content.areTokensUnreadable { throw Unavailable() }
+            return try storage.use(.tokens) { $0.tokens[id] }
+        }
         func save(_ tokens: TokenPair) throws { try storage.use(.tokens) { $0.tokens[id] = tokens } }
         func clear() throws { try storage.use(.tokens) { $0.tokens[id] = nil } }
     }

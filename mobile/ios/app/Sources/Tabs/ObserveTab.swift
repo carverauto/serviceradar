@@ -1,4 +1,5 @@
 import ServiceRadarAppModel
+import ServiceRadarDesign
 import SwiftUI
 
 /// Leaves out the part the user may not use.
@@ -9,11 +10,14 @@ struct ObserveTab: View {
     var body: some View {
         List {
             if observability != .hidden {
-                Section("Logs, metrics and events") { Text(observability.placeholderText) }
+                Section("Logs, metrics and events") {
+                    Text(observability.placeholderText).listRowBackground(Palette.surface)
+                }
             }
             if flows != .hidden {
-                Section("Flows") { Text(flows.placeholderText) }
+                Section("Flows") { Text(flows.placeholderText).listRowBackground(Palette.surface) }
             }
         }
+        .screenBackground()
     }
 }

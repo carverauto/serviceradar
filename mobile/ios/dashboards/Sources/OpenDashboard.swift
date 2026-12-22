@@ -3,7 +3,7 @@ import ServiceRadarCore
 
 /// A dashboard on the screen: what the user chose, and each panel's data for that choice.
 ///
-/// Call `reload` again whenever `inputs` changes. Data for older inputs is never shown.
+/// It loads nothing before the first `reload` or `keepFresh`. Data for older inputs is never shown.
 @MainActor @Observable
 public final class OpenDashboard {
     public struct PanelState: Equatable, Sendable {
@@ -11,7 +11,13 @@ public final class OpenDashboard {
         public internal(set) var result: PanelResult?
         /// Why the newest load failed. `result` is then from a load before it.
         public internal(set) var failure: APIError?
-        public internal(set) var isLoading = false
+        public internal(set) var isLoading: Bool
+
+        public init(result: PanelResult? = nil, failure: APIError? = nil, isLoading: Bool = false) {
+            self.result = result
+            self.failure = failure
+            self.isLoading = isLoading
+        }
     }
 
     public let dashboard: Dashboard
@@ -20,13 +26,16 @@ public final class OpenDashboard {
     public private(set) var states: [String: PanelState] = [:]
 
     @ObservationIgnored private let api: DashboardsAPI
-    @ObservationIgnored private var requests = 0
-    /// The requests whose answers are still wanted, by panel ID.
-    @ObservationIgnored private var waiting: [String: Set<Int>] = [:]
+    /// The request of each panel that is loading. They go on when the caller is cancelled.
+    @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let time: ScreenTime
+    /// When each panel was loaded last.
+    @ObservationIgnored private var loadedAt: [String: ContinuousClock.Instant] = [:]
 
-    public init(_ dashboard: Dashboard, api: DashboardsAPI) {
+    public init(_ dashboard: Dashboard, api: DashboardsAPI, time: ScreenTime = .system) {
         self.dashboard = dashboard
         self.api = api
+        self.time = time
         inputs = PanelInputs(
             folderID: dashboard.folder?.id,
             variables: Dictionary(dashboard.variables.map { ($0.name, $0.defaultValue) }) { first, _ in first },
@@ -44,38 +53,62 @@ public final class OpenDashboard {
         change { $0.time = range }
     }
 
-    /// Loads every panel.
+    /// Loads every panel that is not loading already, and waits for all of them.
     public func reload() async {
-        await withTaskGroup(of: Void.self) { group in
-            for panel in dashboard.panels {
-                group.addTask { await self.reload(panel) }
+        for request in dashboard.panels.map(load) { await request.value }
+    }
+
+    /// Loads one panel. Waits for the request that is under way instead when there is one.
+    public func reload(_ panel: Panel) async {
+        await load(panel).value
+    }
+
+    /// Loads each panel when its refresh time has come, until the calling task is cancelled. For
+    /// use while the dashboard is on the screen. What is missing, or became due before, is loaded
+    /// at once.
+    public func keepFresh() async {
+        for panel in dashboard.panels where loadedAt[panel.id] == nil { load(panel) }
+        let panels = dashboard.panels.filter { $0.refreshSeconds != nil }
+        while !panels.isEmpty, !Task.isCancelled {
+            let now = time.now()
+            for panel in panels where wait(for: panel, at: now) <= .zero {
+                load(panel)
+                loadedAt[panel.id] = now
             }
+            guard let next = panels.map({ wait(for: $0, at: now) }).min() else { return }
+            // A mistake in the dashboard can ask for more seconds than the clock takes.
+            do { try await time.sleep(min(next, .seconds(3600))) } catch { return }
         }
     }
 
-    public func reload(_ panel: Panel) async {
-        requests += 1
-        let request = requests
-        waiting[panel.id, default: []].insert(request)
-        states[panel.id] = PanelState(result: states[panel.id]?.result, isLoading: true)
+    private func wait(for panel: Panel, at now: ContinuousClock.Instant) -> Duration {
+        guard let last = loadedAt[panel.id], let seconds = panel.refreshSeconds else { return .zero }
+        var pause = Double(seconds)
+        if case .serverUnavailable(let retryAfter?) = states[panel.id]?.failure { pause = max(pause, retryAfter) }
+        return last + .seconds(pause) - now
+    }
 
-        let answer: Result<PanelResult, APIError>
-        do {
-            answer = .success(try await api.panel(panel.id, of: dashboard.id, inputs: inputs))
-        } catch {
-            answer = .failure(error)
+    @discardableResult
+    private func load(_ panel: Panel) -> Task<Void, Never> {
+        if let request = requests[panel.id] { return request }
+        loadedAt[panel.id] = time.now()
+        let inputs = inputs
+        let last = states[panel.id]?.result
+        states[panel.id] = PanelState(result: last, isLoading: true)
+        let request = Task {
+            let state: PanelState
+            do throws(APIError) {
+                state = PanelState(result: try await api.panel(panel.id, of: dashboard.id, inputs: inputs))
+            } catch {
+                state = PanelState(result: last, failure: error)
+            }
+            // The answer can arrive although the request was cancelled.
+            guard !Task.isCancelled else { return }
+            requests[panel.id] = nil
+            states[panel.id] = state
         }
-        // Dropped when the inputs changed or a newer request was answered.
-        guard waiting[panel.id]?.remove(request) != nil, var state = states[panel.id] else { return }
-        switch answer {
-        case .success(let result): state = PanelState(result: result)
-        case .failure(.cancelled): break
-        case .failure(let error): state.failure = error
-        }
-        // A request that was given up says nothing, so an older one still counts.
-        if answer != .failure(.cancelled) { waiting[panel.id] = waiting[panel.id]?.filter { $0 > request } }
-        state.isLoading = waiting[panel.id]?.isEmpty == false
-        states[panel.id] = state
+        requests[panel.id] = request
+        return request
     }
 
     /// Data for the inputs before would be misleading, so it goes at once.
@@ -83,7 +116,9 @@ public final class OpenDashboard {
         let before = inputs
         edit(&inputs)
         guard inputs != before else { return }
+        for request in requests.values { request.cancel() }
+        requests = [:]
         states = [:]
-        waiting = [:]
+        for panel in dashboard.panels { load(panel) }
     }
 }

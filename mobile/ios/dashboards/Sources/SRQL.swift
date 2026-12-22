@@ -14,7 +14,7 @@ public struct SRQLResult: ServerDocument, ResultPage, Equatable {
     private enum CodingKeys: CodingKey { case results, schema, pagination, notice }
 
     private struct Schema: Decodable {
-        let columns: [String]
+        @LenientList var columns: [String]
     }
 
     private struct Pagination: Decodable {
@@ -24,12 +24,16 @@ public struct SRQLResult: ServerDocument, ResultPage, Equatable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let results = try container.decode([JSONValue].self, forKey: .results)
-        // Entities that are not read from a database have no schema.
-        let schema = try container.decodeIfPresent(Schema.self, forKey: .schema)?.columns ?? []
+        // Entities that are not read from a database have no schema. The rows can be read without
+        // it, so one that is malformed counts as none.
+        var names: Set<String> = []
+        let schema = ((try? container.decode(Schema.self, forKey: .schema))?.columns ?? [])
+            .filter { names.insert($0).inserted }
         rows = results.compactMap { Self.row($0, schema: schema) }
         columns = schema.isEmpty ? Set(rows.flatMap(\.keys)).sorted() : schema
-        next = try container.decodeIfPresent(Pagination.self, forKey: .pagination)?.nextCursor
-        notice = try container.decodeIfPresent(String.self, forKey: .notice)
+        let cursor = (try? container.decode(Pagination.self, forKey: .pagination))?.nextCursor
+        next = cursor?.isEmpty == true ? nil : cursor
+        notice = try? container.decode(String.self, forKey: .notice)
     }
 
     /// The rows of a query with one column can be bare values.

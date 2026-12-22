@@ -44,7 +44,22 @@ extension AppFailure {
 
     private static func wait(_ seconds: TimeInterval) -> String {
         if seconds <= 60 { return "a minute" }
-        return "\(Int((min(seconds, 86400) / 60).rounded(.up))) minutes"
+        return "\(Int((seconds / 60).rounded(.up))) minutes"
+    }
+}
+
+extension APIError {
+    /// Why a screen of the installation with this name could not load or change something.
+    public func message(for name: String) -> String {
+        switch self {
+        case .rejected("starrocks_required"): "This needs StarRocks on this installation."
+        case .rejected(let reason?): reason
+        case .rejected(nil): "\(name) did not accept the request."
+        case .forbidden: "Your account may not see this. Ask an administrator of \(name) for access."
+        case .notFound: "This is no longer on \(name). It may have been moved or deleted."
+        case .sessionEnded: SignInNotice.sessionEnded.message
+        default: AppFailure(self).message(for: name)
+        }
     }
 }
 

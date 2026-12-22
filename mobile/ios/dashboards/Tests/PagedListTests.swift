@@ -38,7 +38,7 @@ import Testing
                 case .answer: if !isNewest { #expect(after == before) }
                 case .fail(_, let error):
                     #expect(after == before)
-                    if isNewest { #expect(screen.list.phase == (error == .cancelled ? .idle : .failed(error))) }
+                    if isNewest { #expect(screen.list.phase == .failed(error)) }
                     if isNewest { reached.failed += 1 }
                 }
                 if case .answer = step, !isNewest, screen.hadRequest { reached.late += 1 }
@@ -46,7 +46,7 @@ import Testing
 
             // On a network that works again, scrolling reaches every row.
             while !screen.server.waiting.isEmpty { await screen.run(.answer(0)) }
-            while screen.list.hasMore {
+            while screen.list.pages.isEmpty || screen.list.hasMore {
                 await screen.run(.loadMore)
                 try #require(screen.server.waiting.count == 1)
                 await screen.run(.answer(0))
@@ -60,13 +60,26 @@ import Testing
         #expect(reached.late > 0 && reached.failed > 0 && reached.complete > 0)
     }
 
-    /// For example a pull to refresh that the system cancels while the first load is under way.
-    @Test func aRefreshThatIsGivenUpDoesNotCostTheFirstPage() async {
+    @Test func aRefreshDuringTheFirstLoadAsksOnlyOnce() async {
         let screen = Screen(sizes: [2, 2])
+        #expect(!screen.list.hasMore)
         await screen.run(.open)
+        #expect(!screen.list.hasMore)
         await screen.run(.refresh)
-        while screen.server.waiting.count > 1 { await screen.run(.fail(1, .cancelled)) }
+        #expect(screen.server.requests == 1)
         await screen.run(.answer(0))
+        #expect(screen.list.pages.map(\.rows) == [[0, 1]] && screen.list.phase == .idle)
+    }
+
+    /// The system cancels a pull to refresh when the list changes on the screen.
+    @Test func aRefreshGoesOnWhenItsCallerIsCancelled() async {
+        let screen = Screen(sizes: [2, 2])
+        for step in [.open, .answer(0)] as [Step] { await screen.run(step) }
+        let caller = Task { await screen.list.refresh() }
+        await screen.server.wait { screen.server.requests == 2 }
+        caller.cancel()
+        _ = screen.server.answer(0, failure: nil)
+        await caller.value
         #expect(screen.list.pages.map(\.rows) == [[0, 1]] && screen.list.phase == .idle)
     }
 
@@ -153,6 +166,10 @@ private struct NumberPage: ResultPage {
     func run(_ step: PagedListTests.Step) async -> Bool {
         switch step {
         case .loadMore: await start { await $0.loadMore() }
+        case .refresh where list.phase == .loadingFirst:
+            // Waits for the request that is under way, so nothing shows that it has begun.
+            Task { await list.refresh() }
+            for _ in 0..<5 { await Task.yield() }
         case .refresh: await start { await $0.refresh() }
         case .retry: await start { await $0.retry() }
         case .open:

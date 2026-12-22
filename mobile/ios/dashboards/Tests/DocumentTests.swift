@@ -74,6 +74,17 @@ import Testing
         #expect(dashboard.panels[1].layout.place == [3, 0, 9, 6])
     }
 
+    @Test func theFirstOfTwoVariablesWithOneNameCounts() throws {
+        let variables = ["1", "2"].map {
+            #"{"name":"limit","label":"","type":"integer","options":[],"default":"\#($0)"}"#
+        }
+        let text = """
+            {"id":"d","title":"","description":null,"favorite":false,"template":false,"web_path":"/dashboard/d",
+             "folder":null,"panels":[],"variables":[\(variables.joined(separator: ","))]}
+            """
+        #expect(try Dashboard(document: Data(text.utf8)).variables.map(\.defaultValue) == ["1"])
+    }
+
     @Test(arguments: ["", "[]", "{}", "<html>", #"{"folders":{},"dashboards":[],"next_page":null}"#])
     func anotherDocumentIsAnUnexpectedAnswer(text: String) {
         let error = APIError.unexpected(status: nil)

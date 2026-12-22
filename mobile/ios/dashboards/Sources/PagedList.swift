@@ -11,7 +11,8 @@ public protocol ResultPage: Sendable {
 
 /// A list that grows page by page while the user scrolls.
 ///
-/// Only the newest request counts: the answer to one that was replaced is dropped.
+/// Only the newest request counts: the one before it is cancelled and its answer is dropped.
+/// A request goes on when the caller that waits for it is cancelled.
 @MainActor @Observable
 public final class PagedList<Page: ResultPage> {
     /// Loads the page at a cursor, or the first page for nil.
@@ -30,12 +31,12 @@ public final class PagedList<Page: ResultPage> {
     public private(set) var phase = Phase.idle
 
     @ObservationIgnored private var load: Load?
-    @ObservationIgnored private var newestRequest = 0
+    @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var newestPart = Phase.loadingFirst
 
     public init() {}
 
-    public var hasMore: Bool { pages.isEmpty || pages.last?.next != nil }
+    public var hasMore: Bool { pages.last?.next != nil }
 
     /// Shows another list, for example for a changed query. The old pages are gone at once.
     public func open(_ load: @escaping Load) async {
@@ -44,40 +45,58 @@ public final class PagedList<Page: ResultPage> {
         await fetch(.loadingFirst)
     }
 
-    /// Starts the same list again. The old pages stay until the new first page is here. Does
-    /// nothing while a first page is under way.
+    /// Shows nothing until the next `open`.
+    public func clear() {
+        request?.cancel()
+        load = nil
+        pages = []
+        phase = .idle
+    }
+
+    /// Changes the pages that are here, for example after the user changed an entry.
+    public func change(_ edit: (Page) -> Page) { pages = pages.map(edit) }
+
+    /// Starts the same list again. The old pages stay until the new first page is here. Waits
+    /// for the first page that is under way instead when there is one.
     public func refresh() async {
-        guard phase != .loadingFirst else { return }
-        await fetch(.loadingFirst)
+        if phase == .loadingFirst { await request?.value } else { await fetch(.loadingFirst) }
     }
 
     /// Does nothing while a request is under way or when the list is complete.
     public func loadMore() async {
-        guard hasMore, phase != .loadingFirst, phase != .loadingMore else { return }
-        await fetch(pages.isEmpty ? .loadingFirst : .loadingMore)
+        guard phase != .loadingFirst, phase != .loadingMore else { return }
+        if pages.isEmpty { await fetch(.loadingFirst) } else if hasMore { await fetch(.loadingMore) }
     }
 
     /// Repeats the request that failed.
     public func retry() async {
-        guard case .failed = phase else { return }
-        await fetch(newestPart)
+        if case .failed = phase { await fetch(newestPart) }
     }
 
     private func fetch(_ part: Phase) async {
         guard let load else { return }
-        let before = part == .loadingFirst ? [] : pages
-        newestRequest += 1
-        let request = newestRequest
+        request?.cancel()
         newestPart = part
         phase = part
-        do {
-            let page = try await load(before.last?.next)
-            guard request == newestRequest else { return }
-            pages = before + [page]
-            phase = .idle
-        } catch {
-            guard request == newestRequest else { return }
-            phase = error == .cancelled ? .idle : .failed(error)
+        let cursor = part == .loadingFirst ? nil : pages.last?.next
+        let request = Task {
+            let answer: Result<Page, APIError>
+            do throws(APIError) {
+                answer = .success(try await load(cursor))
+            } catch {
+                answer = .failure(error)
+            }
+            // The answer can arrive although the request was cancelled.
+            guard !Task.isCancelled else { return }
+            switch answer {
+            case .success(let page):
+                pages = part == .loadingFirst ? [page] : pages + [page]
+                phase = .idle
+            case .failure(let error):
+                phase = .failed(error)
+            }
         }
+        self.request = request
+        await request.value
     }
 }

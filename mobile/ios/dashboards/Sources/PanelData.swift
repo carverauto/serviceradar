@@ -13,7 +13,7 @@ public enum PanelData: Equatable, Sendable {
     case table(TableData)
     case pivot(PivotData)
     /// A kind that is newer than this app.
-    case unsupported
+    case unsupported(kind: String)
 }
 
 extension PanelData: Decodable {
@@ -31,7 +31,7 @@ extension PanelData: Decodable {
             case "status_list": .statusList(try StatusListData(from: decoder))
             case "table": .table(try TableData(from: decoder))
             case "pivot": .pivot(try PivotData(from: decoder))
-            default: .unsupported
+            default: .unsupported(kind: kind)
             }
     }
 }

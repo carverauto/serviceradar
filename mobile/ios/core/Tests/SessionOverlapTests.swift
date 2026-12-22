@@ -31,10 +31,22 @@ import Testing
         try await signIn.value
         await app.server.resume(.refresh)
 
-        // The waiting request goes on in the new session.
-        _ = try await request.value
+        await #expect(throws: APIError.sessionEnded) { try await request.value }
         #expect(await app.server.grant(of: app.store.tokens) == grant)
         #expect(await app.server.violations == [])
+    }
+
+    /// The answer to a request of the old session arrives when user 2 has signed in.
+    @Test func aRefusedRequestDoesNotGoOnInANewSession() async throws {
+        let app = try await SignedInFixture()
+        let (_, code) = try await app.server.consent(user: 2)
+        await app.server.rejectAccessTokens()
+        let request = try await app.hold(.other) { try await app.client.bootstrap() }
+        try await app.session.signIn(with: code)
+        await app.server.resume(.other)
+        await #expect(throws: APIError.sessionEnded) { try await request.value }
+        #expect(await app.server.apiRequests == 1)
+        _ = try await app.client.bootstrap()
     }
 
     @Test func aFailedSignInKeepsTheSessionAndItsRefresh() async throws {

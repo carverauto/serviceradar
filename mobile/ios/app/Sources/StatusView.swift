@@ -1,4 +1,5 @@
 import ServiceRadarAppModel
+import ServiceRadarDesign
 import SwiftUI
 
 /// Sign-in, waiting and failures of one installation.
@@ -30,6 +31,7 @@ struct StatusView: View {
         ) {
             Button("Sign in") { model.signIn() }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(Palette.onBrand)
                 .disabled(isBusy)
             if isBusy { ProgressView() }
         }
@@ -41,6 +43,7 @@ struct StatusView: View {
         ) {
             Button("Try again") { model.retry() }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(Palette.onBrand)
             if failure == .savedListUnreadable {
                 Button("Start over", role: .destructive) { isConfirmingStartOver = true }
                     .confirmationDialog(

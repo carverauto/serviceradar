@@ -62,6 +62,7 @@ import Testing
         (StubTransport(403), .forbidden),
         (StubTransport(404), .notFound),
         (StubTransport(429, headers: ["retry-after": "12"]), .serverUnavailable(retryAfter: 12)),
+        (StubTransport(503, headers: ["Retry-After": "86400"]), .serverUnavailable(retryAfter: 3600)),
         (StubTransport(503, headers: ["Retry-After": "soon"]), .serverUnavailable(retryAfter: nil)),
         (StubTransport(500), .serverUnavailable(retryAfter: nil)),
         (StubTransport(520), .serverUnavailable(retryAfter: nil)),
