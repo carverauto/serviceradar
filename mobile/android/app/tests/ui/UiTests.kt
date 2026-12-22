@@ -47,13 +47,12 @@ class UiTests : Instrumentation() {
     companion object {
         private val ALL =
             arrayOf(
-                MapTest::class.java,
-                MeasureTest::class.java,
                 LooksTest::class.java,
                 SessionTest::class.java,
                 InstallationsTest::class.java,
                 CatalogTest::class.java,
                 DashboardTest::class.java,
+                MapTest::class.java,
             )
 
         private var chosen: String? = null

@@ -16,7 +16,6 @@ py_library(
     srcs = [
         "arrow_file.py",
         "catalog.py",
-        "large_map.py",
         "stub_server.py",
         "tiles.py",
     ],

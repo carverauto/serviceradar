@@ -17,7 +17,6 @@ from pathlib import Path
 import re
 
 from arrow_file import arrow_file
-import large_map
 
 TIME_RANGES = {"last_1h", "last_6h", "last_24h", "last_7d", "last_30d"}
 ENTRY_LISTS = ("dashboards", "templates")
@@ -45,8 +44,6 @@ class Catalog:
     def folder(self, folder: str | None, page: str) -> dict:
         name = folder or "root"
         answer = self._read("dashboards", name if page == "0" else f"{name}.{page}")
-        if name == "root" and page == "1":
-            answer["dashboards"] += map(large_map.entry, large_map.NAMES)
         for entries in ENTRY_LISTS:
             answer[entries] = [self._current(entry) for entry in answer[entries]]
         is_first_root_page = folder is None and page == "0"
@@ -74,18 +71,13 @@ class Catalog:
         return {"favorite": favorite}
 
     def definition(self, kind: str, dashboard: str) -> dict:
-        if dashboard in large_map.NAMES:
-            return large_map.definition(dashboard)
         definition = self._read(kind, dashboard)
         favorite = self._favorites.get((kind, dashboard), definition["favorite"])
         return definition | {"favorite": favorite}
 
     def panel(self, dashboard: str, panel: str, body: dict) -> dict:
         _check_inputs(body)
-        if dashboard in large_map.NAMES:
-            answer = large_map.panel(dashboard)
-        else:
-            answer = self._read("panels", dashboard).get(panel)
+        answer = self._read("panels", dashboard).get(panel)
         if answer is None:
             raise NotFound
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -94,8 +86,6 @@ class Catalog:
     def layer(self, dashboard: str, panel: str, layer: str, body: dict) -> tuple[bytes, int]:
         """Returns the Arrow file, and how many rows have no position."""
         _check_inputs(body)
-        if dashboard in large_map.NAMES:
-            return large_map.rows(), 0
         path = self._path("layers", dashboard, f"{panel}.{layer}")
         file = path.with_name(path.name + ".arrow")
         if file.exists():
