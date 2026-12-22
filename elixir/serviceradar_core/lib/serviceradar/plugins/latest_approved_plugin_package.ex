@@ -36,7 +36,7 @@ defmodule ServiceRadar.Plugins.LatestApprovedPluginPackage do
   @spec resolve(String.t(), keyword()) ::
           {:ok, PluginPackage.t()}
           | {:error, {:plugin_package_not_found, String.t()}}
-          | {:error, {:no_compatible_plugin_package, String.t(), [String.t()]}}
+          | {:error, {:no_compatible_plugin_package, String.t()}}
           | {:error, term()}
   def resolve(plugin_id, opts) do
     actor = Keyword.fetch!(opts, :actor)
@@ -68,12 +68,9 @@ defmodule ServiceRadar.Plugins.LatestApprovedPluginPackage do
 
   @doc """
   The newest package in `packages` whose declared Wasm host imports are
-  supported by `agent_capabilities`. When `agent_capabilities` is `nil`, behaves
-  identically to `latest/1`.
+  supported by `agent_capabilities`.
   """
-  @spec latest_compatible([map()], [String.t()] | nil) :: map() | nil
-  def latest_compatible(packages, nil) when is_list(packages), do: latest(packages)
-
+  @spec latest_compatible([map()], [String.t()]) :: map() | nil
   def latest_compatible(packages, agent_capabilities)
       when is_list(packages) and is_list(agent_capabilities) do
     packages
@@ -85,16 +82,8 @@ defmodule ServiceRadar.Plugins.LatestApprovedPluginPackage do
 
   defp select_latest(packages, plugin_id, agent_capabilities) when is_list(agent_capabilities) do
     case latest_compatible(packages, agent_capabilities) do
-      nil ->
-        missing =
-          packages
-          |> latest()
-          |> PluginPackage.missing_agent_capabilities(agent_capabilities)
-
-        {:error, {:no_compatible_plugin_package, plugin_id, missing}}
-
-      package ->
-        {:ok, package}
+      nil -> {:error, {:no_compatible_plugin_package, plugin_id}}
+      package -> {:ok, package}
     end
   end
 

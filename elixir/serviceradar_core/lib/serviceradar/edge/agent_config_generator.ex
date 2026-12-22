@@ -543,6 +543,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       |> Enum.map(&PluginAssignment.put_effective_package/1)
       |> Enum.map(&ensure_plugin_package_loaded(&1, actor))
       |> Enum.filter(&has_approved_package?/1)
+      |> Enum.filter(&agent_can_instantiate?(&1, agent_capabilities))
       |> drop_conflicting_assignments()
       |> Enum.map(&build_plugin_assignment_config(&1, grant_mode, agent_capabilities))
       |> Enum.reject(&is_nil/1)
@@ -607,6 +608,21 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       )
 
       false
+    end
+  end
+
+  defp agent_can_instantiate?(%PluginAssignment{plugin_package: package} = assignment, caps) do
+    case PluginPackage.missing_agent_capabilities(package, caps) do
+      [] ->
+        true
+
+      missing ->
+        Logger.warning(
+          "Skipping plugin assignment #{assignment.id}: agent lacks Wasm host imports " <>
+            "#{Enum.join(missing, ",")} required by package #{package.id}"
+        )
+
+        false
     end
   end
 
