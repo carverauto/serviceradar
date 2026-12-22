@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.appmodel.parity
 
 import com.serviceradar.mobile.appmodel.AppState
+import com.serviceradar.mobile.appmodel.ConnectProblem
 import com.serviceradar.mobile.appmodel.Phone
 import com.serviceradar.mobile.appmodel.displayName
 import com.serviceradar.mobile.core.SignInAttempt
@@ -83,13 +84,20 @@ class ScenarioPhone(test: TestScope) {
     /** The dashboards of the installation the user is signed in to. */
     private fun dashboards() = DashboardsApi((phone.state as AppState.Ready).session, Dispatchers.Unconfined)
 
+    /** What went wrong, on its own screen or under the address field. */
+    private fun failure() = when (val state = phone.state) {
+        is AppState.Failed -> state.failure
+        is AppState.Connect -> (state.problem as? ConnectProblem.CheckFailed)?.failure
+        else -> null
+    }
+
     /** What the app shows for one key of an `expect` step. */
     fun value(key: String): JsonElement = when (key) {
         "screen" -> JsonPrimitive(screen())
 
         "address" -> JsonPrimitive((phone.state as? AppState.Connect)?.input)
 
-        "problem" -> JsonPrimitive((phone.state as? AppState.Failed)?.problem?.name?.lowercase())
+        "problem" -> JsonPrimitive(failure()?.problem?.name?.lowercase())
 
         "notice" -> JsonPrimitive((phone.state as? AppState.SignIn)?.notice?.name?.lowercase())
 
