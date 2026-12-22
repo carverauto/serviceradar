@@ -194,6 +194,30 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
     end
   end
 
+  test "saved detection zones survive the next inventory run, and cleared ones stay cleared",
+       ctx do
+    source = camera!(ctx)
+
+    reported =
+      source
+      |> descriptor()
+      |> Map.put("metadata", %{"detection_roi_grid" => %{"focus" => [9], "ignore" => []}})
+
+    for {zones, hours} <- [
+          {%{"focus" => [1, 2], "ignore" => [7]}, 0},
+          {%{"focus" => [], "ignore" => []}, 1}
+        ] do
+      saved = Map.put(source_for(reported).metadata, "detection_roi_grid", zones)
+      Source.update_source!(source_for(reported), %{metadata: saved}, actor: system_actor())
+
+      name = "Gate camera #{hours}"
+      assert :ok = ingest(ctx, [Map.put(reported, "name", name)], later(@t0, hours))
+
+      assert %Source{display_name: ^name, metadata: %{"detection_roi_grid" => ^zones}} =
+               source_for(reported)
+    end
+  end
+
   defp camera!(ctx) do
     uid = "sr:camera-lifecycle-#{unique()}"
     create_device!(uid)

@@ -544,7 +544,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       attrs,
       :metadata,
       existing_metadata || %{},
-      &merge_local_relay_metadata(existing_metadata, &1)
+      &merge_local_source_metadata(existing_metadata, &1)
     )
   end
 
@@ -591,6 +591,18 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         end
       end
     end)
+  end
+
+  # An operator saves detection zones on the camera source, so a plugin's report
+  # never replaces them, and zones cleared to empty lists stay cleared.
+  @doc false
+  def merge_local_source_metadata(existing_metadata, incoming_metadata) do
+    merged = merge_local_relay_metadata(existing_metadata, incoming_metadata)
+
+    case existing_metadata do
+      %{"detection_roi_grid" => zones} -> Map.put(merged, "detection_roi_grid", zones)
+      _no_saved_zones -> merged
+    end
   end
 
   defp metadata_has_key?(metadata, string_key, atom_key) do

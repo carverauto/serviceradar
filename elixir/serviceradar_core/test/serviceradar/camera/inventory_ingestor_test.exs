@@ -21,6 +21,21 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     end
   end
 
+  test "a camera source keeps its saved detection zones, even cleared ones, over the plugin's metadata" do
+    reported = %{"focus" => [9], "ignore" => []}
+
+    for saved <- [%{"focus" => [1, 2], "ignore" => [7]}, %{"focus" => [], "ignore" => []}],
+        incoming <- [
+          %{"site" => "SITE01"},
+          %{"site" => "SITE01", "detection_roi_grid" => reported}
+        ] do
+      assert InventoryIngestor.merge_local_source_metadata(
+               %{"detection_roi_grid" => saved, "site" => "SITE00"},
+               incoming
+             ) == %{"detection_roi_grid" => saved, "site" => "SITE01"}
+    end
+  end
+
   test "upserts normalized sources and profiles from plugin camera descriptors" do
     parent = self()
 
