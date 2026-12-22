@@ -575,7 +575,7 @@ actions:
     # Redirects work to pods in the self hosted cluster.
     self_hosted: true
 
-    # The pull-request fleet: five executors (32Gi/8 CPU requests each, one runner apiece), Helm
+    # The pull-request fleet: four executors (32Gi/8 CPU requests each, one runner apiece), Helm
     # release `buildbuddy-workflows-pr`. BazelCI and its two database actions run on it in
     # parallel. Matched against the executor's `poolName`, so the two must match at all times.
     pool: "workflows-pr"
@@ -716,7 +716,7 @@ actions:
     # Redirects work to pods in the self hosted cluster.
     self_hosted: true
 
-    # The pull-request fleet: five executors (32Gi/8 CPU requests each, one runner apiece), Helm
+    # The pull-request fleet: four executors (32Gi/8 CPU requests each, one runner apiece), Helm
     # release `buildbuddy-workflows-pr`. BazelCI and its two database actions run on it in
     # parallel. Matched against the executor's `poolName`, so the two must match at all times.
     pool: "workflows-pr"
@@ -1055,7 +1055,7 @@ actions:
     # Redirects work to pods in the self hosted cluster.
     self_hosted: true
 
-    # The pull-request fleet: five executors (32Gi/8 CPU requests each, one runner apiece), Helm
+    # The pull-request fleet: four executors (32Gi/8 CPU requests each, one runner apiece), Helm
     # release `buildbuddy-workflows-pr`. BazelCI and its two database actions run on it in
     # parallel. Matched against the executor's `poolName`, so the two must match at all times.
     pool: "workflows-pr"
