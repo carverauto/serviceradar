@@ -51,13 +51,13 @@ resources:
 # cache disk. Do not put caches back on root.
 
 # Placement: at most one executor per node (required), preferably away from the three k8s-cp2
-# workers. Those VMs share one Proxmox host whose assigned vCPUs are about 3.5 times its CPU threads; CPU steal on
-# them reached 47 to 55% on 2026-12-22 while a PR test timed out, with two of these three
-# executors there. The node rule is only preferred, so KEDA can still scale out onto them.
-# One per node is required because the node preference outweighs a preferred spread: with both
-# preferred, two executors landed on k8s-cp3-worker3 and took its CPU requests to 99%. Five
-# workers have room for one executor each, which is KEDA's live maxReplicaCount; an executor
-# beyond the nodes with room stays Pending.
+# workers. Those VMs share one Proxmox host whose assigned vCPUs are about 3.5 times its CPU
+# threads; CPU steal on them reached 47 to 55% on 2026-12-22 while a PR test timed out, with two
+# of these three executors there. The node rule is only preferred, so KEDA can still scale out
+# onto them. One per node is required because a preferred spread does not reliably win over the
+# node preference: with both preferred, two executors landed on k8s-cp3-worker3 and took its CPU
+# requests to 99%. The cost is burst capacity: with KEDA at its maximum of 5, four executors ran
+# and the fifth stayed Pending, because the other nodes lacked free CPU or memory requests.
 # matchLabelKeys compares only pods of one revision, so the outgoing pods of a rollout do not
 # push the new ones onto the wrong nodes.
 affinity:
