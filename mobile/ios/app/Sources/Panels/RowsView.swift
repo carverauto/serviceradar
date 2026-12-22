@@ -53,12 +53,17 @@ struct RowsView: View {
 
 private struct RowItem: View {
     let row: RowView
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        // The largest text has no room for two texts side by side.
+        let line =
+            textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.xsmall))
+            : AnyLayout(HStackLayout(spacing: Spacing.small))
         VStack(alignment: .leading, spacing: Spacing.xsmall) {
-            HStack(spacing: Spacing.small) {
-                Text(row.title).font(TypeScale.body)
-                Spacer(minLength: 0)
+            line {
+                Text(row.title).font(TypeScale.body).frame(maxWidth: .infinity, alignment: .leading)
                 if let status = row.status {
                     StatusMark(severity: status, word: row.value)
                 } else if let value = row.value {

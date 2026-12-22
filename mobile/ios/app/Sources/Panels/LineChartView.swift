@@ -8,11 +8,12 @@ struct LineChartView: View {
     let chart: LineChart
     /// Larger text needs more room between the lines of the grid.
     @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 160
+    /// The first and the last number of the axis reach this far out of the chart.
+    @ScaledMetric(relativeTo: .caption) private var halfLine: CGFloat = 6
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xsmall) {
-            // Half of the first number of the axis is above the chart.
-            if let unit = chart.unit { Text(unit).padding(.bottom, Spacing.small) }
+            if let unit = chart.unit { Text(unit) }
             ChartLines(chart: chart)
                 .chartYAxis {
                     AxisMarks(position: .leading, values: chart.ticks.map(\.y)) { value in
@@ -27,11 +28,14 @@ struct LineChartView: View {
                     }
                 }
                 .frame(height: min(height, 320))
+                .padding(.vertical, halfLine)
             HStack {
                 Text(chart.start)
                 Spacer()
                 if chart.end != chart.start { Text(chart.end) }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
             if chart.lines.count > 1 { legend }
         }
         .font(TypeScale.caption)
