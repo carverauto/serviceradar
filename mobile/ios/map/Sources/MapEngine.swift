@@ -36,6 +36,11 @@ final class MapEngine: NSObject {
         view.showsLogoView = false
         view.showsAttributionButton = false
 
+        // One finger scrolls the page around the map. Without this, nobody gets past a map that fills the screen.
+        for case let pan as UIPanGestureRecognizer in view.gestureRecognizers ?? [] {
+            pan.maximumNumberOfTouches = 2
+            pan.minimumNumberOfTouches = 2
+        }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
         // The map has its own tap gestures, such as a double tap to zoom. They come first.
         for case let other as UITapGestureRecognizer in view.gestureRecognizers ?? [] { tap.require(toFail: other) }

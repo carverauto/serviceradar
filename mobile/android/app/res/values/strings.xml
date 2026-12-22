@@ -66,6 +66,7 @@
     <string name="show_all">Show all (%1$d)</string>
     <string name="details">Show details</string>
     <string name="open_full_dashboard">Open full dashboard</string>
+    <string name="move_map">Use two fingers to move the map.</string>
     <string name="show_as_list">Show as list</string>
     <string name="layer_rows">%1$s (%2$d)</string>
     <string name="no_panels">This dashboard has no panels.</string>

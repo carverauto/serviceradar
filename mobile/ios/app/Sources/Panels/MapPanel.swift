@@ -30,6 +30,7 @@ struct MapPanel: View {
             MapWindow(map: map, basemap: basemap) { chosen = $0 }
                 // The page must stay reachable around the map on a phone that lies on its side.
                 .frame(minHeight: height == .compact ? 200 : 320, maxHeight: .infinity)
+            Text("Use two fingers to move the map.").font(TypeScale.caption).foregroundStyle(Palette.muted)
             Button("Show as list") { isListOpen = true }.foregroundStyle(Palette.brand)
         }
         .sheet(item: $chosen) { row in

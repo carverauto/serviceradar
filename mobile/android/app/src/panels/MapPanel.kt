@@ -83,6 +83,12 @@ fun MapPanel(
             onTap = { rows, index -> map.layer(rows)?.let { onChoose(it, index) } },
             if (fillsHeight) Modifier.weight(1f).heightIn(min = height) else Modifier.height(height),
         )
+        Text(
+            stringResource(R.string.move_map),
+            Modifier.padding(top = Spacing.small),
+            color = LocalPalette.current.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
         TextButton({ isListOpen = true }) { Text(stringResource(R.string.show_as_list)) }
     }
     if (isListOpen) RowList(map.layers, onChoose, onClose = { isListOpen = false })
