@@ -3,14 +3,11 @@ defmodule ServiceRadar.Dashboards.Folder do
   A folder in the dashboard catalog (add-camera-walls-and-dashboard-catalog, D3).
 
   Folders nest to any depth and hold authored dashboards and package instances
-  alike. A folder's `variables` are inherited by everything under it, nearer
-  folders winning (D4). Its grants (`FolderAccessGrant`) reach shared dashboards
-  in it and in every descendant folder; private dashboards are never reached.
+  alike. Only authored dashboards inherit variables from visible folders
+  (see `ServiceRadar.Dashboards.Calculations.ResolvedFolderVariables`).
 
-  Visibility of the folder itself: `:private` folders are the owner's alone and
-  stop grant inheritance, `:shared` folders are listed to grant holders, and
-  `:public` folders are listed to everyone. Listing a folder never exposes the
-  dashboards in it, which keep their own access rules.
+  Folder visibility controls listing independently of dashboard access.
+  Private folders stop grant inheritance (see `ServiceRadar.Dashboards.Checks.FolderGrant`).
   """
 
   use Ash.Resource,

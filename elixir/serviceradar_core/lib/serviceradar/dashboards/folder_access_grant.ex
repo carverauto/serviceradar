@@ -1,6 +1,6 @@
 defmodule ServiceRadar.Dashboards.FolderAccessGrant do
   @moduledoc """
-  A user or group grant on a dashboard folder, inherited by every folder below.
+  A user or group grant on a dashboard folder.
 
   Same subject vocabulary as `DashboardAccessGrant` and
   `DashboardInstanceAccessGrant`; the grant-matching walk is

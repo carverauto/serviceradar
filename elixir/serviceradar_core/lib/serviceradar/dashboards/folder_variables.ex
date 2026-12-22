@@ -2,8 +2,8 @@ defmodule ServiceRadar.Dashboards.FolderVariables do
   @moduledoc """
   Folder variable inheritance (add-camera-walls-and-dashboard-catalog, D4).
 
-  A folder's `variables` map (`name => value`) is inherited by every folder and
-  dashboard below it; along a chain, the nearer folder's value wins. A
+  Authored dashboards inherit `variables` (`name => value`) from visible
+  folders in the chain. The nearer folder's value wins. A
   dashboard's own variable *definitions* (label, options, type, default) stay
   with the dashboard; the resolved folder values replace their defaults and add
   plain string variables for names the dashboard does not define. A value the

@@ -179,9 +179,13 @@ Open a folder's **Access** panel to grant a user or group view or edit access.
 Folder grants apply to the folder and descend through non-private folders.
 They add to direct grants on shared authored dashboards and shared package
 instances. A private folder blocks inheritance, and grants on that folder
-have no effect. Folder grants never extend access to private dashboards.
-A private package instance is open only to its owner and to administrators
-with `view_all`; a direct grant on a private authored dashboard still applies.
+have no effect.
+
+Only the owner and users with the corresponding `view_all` permission can
+open a private authored dashboard or package instance. Neither direct nor
+inherited grants give access while the dashboard is private. Review existing
+grants before switching back to shared because they will apply again.
+
 Revoking a grant takes effect on the next request. Other grants still apply.
 
 Dashboard access is permission-aware:

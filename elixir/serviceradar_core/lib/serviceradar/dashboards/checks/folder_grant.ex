@@ -2,8 +2,8 @@ defmodule ServiceRadar.Dashboards.Checks.FolderGrant do
   @moduledoc """
   Folder-inherited access, the second half of the dashboard access predicate.
 
-  A folder grant reaches every folder under the granted one. The recursive walk
-  lives in one SQL function, `platform.dashboard_folders_granted_to/2` (see the
+  A folder grant stops at private folders, including the granted folder itself.
+  The recursive walk lives in `platform.dashboard_folders_granted_to/2` (see the
   `add_dashboard_catalog` migration), because Ash expressions cannot recurse.
   Every expression here calls it as an uncorrelated `IN (SELECT ...)`, which
   Postgres evaluates once per query rather than once per row.

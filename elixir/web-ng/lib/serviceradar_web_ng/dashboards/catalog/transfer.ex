@@ -12,10 +12,9 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
                         "variables" => %{"region" => "west"},
                         "dashboards" => [definition], "folders" => [...]}]}
 
-  Export includes only what the exporting user may see: folders they may list
-  (and nothing under a folder they may not) and dashboards they may open, so a
-  private dashboard of another user is never exported. Package instances are
-  not exported; they are signed artifacts published separately. A source
+  Export stops at folders the exporter cannot list. The scoped dashboard read
+  applies the same access rules as the catalog, including `view_all`.
+  Package instances are signed artifacts published separately. A source
   query also caches what its last run returned (rows, sample values, paths
   into returned objects). Export and import keep only the keys that define the
   query, its fields (name and type) and its outputs, so query results never
