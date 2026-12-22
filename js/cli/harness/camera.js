@@ -54,7 +54,9 @@ function nonNegativeInteger(value) {
 //                  `camera.budget()` (default 16)
 //   heldElsewhere  live sessions the viewer holds in other tabs; opens past
 //                  `budget - heldElsewhere` are refused with live_budget_exhausted
-// The per-renderer session cap is the live budget, or nine without one.
+// An issued budget is the only cap: opens past it fail with
+// live_budget_exhausted. A host without one caps a renderer at nine sessions
+// and throws session_limit past that.
 export function createHarnessCameraApi({
   onCall = () => {},
   documentRef = globalThis.document,
@@ -66,7 +68,6 @@ export function createHarnessCameraApi({
 } = {}) {
   const liveBudget = budget === null ? null : nonNegativeInteger(budget) ?? DEFAULT_LIVE_BUDGET
   const held = nonNegativeInteger(heldElsewhere) ?? 0
-  const sessionCap = liveBudget ?? DEFAULT_MAX_CAMERA_SESSIONS
   const estate = harnessCameraEstate(nonNegativeInteger(cameras) ?? DEFAULT_HARNESS_CAMERA_COUNT, now())
   const byId = new Map(estate.map((camera) => [camera.camera_source_id, camera]))
   const handles = new Set()
@@ -95,12 +96,12 @@ export function createHarnessCameraApi({
       throw cameraSetError(CAMERA_API_ERRORS.INVALID_REQUEST, "camera.open requires camera_source_id and stream_profile_id")
     }
 
-    if (handles.size >= sessionCap) {
-      throw cameraSetError(CAMERA_API_ERRORS.SESSION_LIMIT, `a dashboard may hold at most ${sessionCap} camera sessions`)
+    const refusal = refusalFor(cameraSourceId)
+    if (!refusal && liveBudget === null && handles.size >= DEFAULT_MAX_CAMERA_SESSIONS) {
+      throw cameraSetError(CAMERA_API_ERRORS.SESSION_LIMIT, `a dashboard may hold at most ${DEFAULT_MAX_CAMERA_SESSIONS} camera sessions`)
     }
 
     const label = request.label || byId.get(cameraSourceId)?.label || cameraSourceId
-    const refusal = refusalFor(cameraSourceId)
     const listeners = new Set()
     let event = null
     let canvas = null
@@ -194,12 +195,12 @@ export function createHarnessCameraApi({
     findCamera: (id) => byId.get(id) || null,
     resolveSet,
     openLive: (camera) => open(camera),
-    liveRoom: () => Math.min(liveBudget === null ? Infinity : liveBudget - held, sessionCap) - handles.size,
+    liveRoom: () => (liveBudget === null ? DEFAULT_MAX_CAMERA_SESSIONS : liveBudget - held) - handles.size,
     now,
   })
 
   const api = {
-    maxSessions: sessionCap,
+    maxSessions: liveBudget ?? DEFAULT_MAX_CAMERA_SESSIONS,
     errors: CAMERA_API_ERRORS,
     states: CAMERA_HANDLE_STATES,
     allowed: () => true,

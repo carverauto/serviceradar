@@ -134,9 +134,9 @@ session and mocks the camera host API offline:
   without `panel_id` resolves its first panel). Every 11th camera is `missing`
   and every 17th retired: retired cameras are never listed, and opening one
   (for example `harness-cam-017`) fails with `camera_retired`.
-- `budget()` reports the viewer's live budget, and the renderer's session cap
-  follows it. Opens past the budget left by sessions held in other tabs fail
-  with `live_budget_exhausted`.
+- `budget()` reports the viewer's live budget, which is the only cap: opens
+  past the budget left by sessions held in other tabs fail with
+  `live_budget_exhausted`, including every open under a zero budget.
 - `wall`, `playback` and `snapshot` render into the package's element and check
   `camera.stream.view`, `camera.recordings.view` and `camera.snapshot.view`.
 
@@ -148,7 +148,8 @@ export default {
 }
 ```
 
-`budget: null` models a host that issues no budget (nine sessions). Camera ids
+`budget: null` models a host that issues no budget: the tenth open throws
+`session_limit`. Camera ids
 outside the estate still open and play.
 
 ### Offline use

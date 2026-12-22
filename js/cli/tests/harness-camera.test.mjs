@@ -45,17 +45,34 @@ test("harness camera mock plays attached tiles and logs open and close", () => {
   assert.equal(camera.activeCount(), 0)
 })
 
-test("the per-renderer cap follows the live budget, and is nine on a host without one", async () => {
-  for (const [options, cap, limit] of [[{}, 16, 16], [{budget: 4}, 4, 4], [{budget: null}, 9, undefined]]) {
-    const camera = createHarnessCameraApi({...options, documentRef: fakeDocument()})
-    assert.equal(await camera.budget?.().then((budget) => budget.limit), limit)
+// camera-walls spec: an open beyond the viewer's live budget is refused with
+// live_budget_exhausted; only a host without a budget keeps the nine-session cap.
+test("an issued budget is the only cap; a host without one throws session_limit on the tenth open", async () => {
+  const budgeted = createHarnessCameraApi({budget: 4, documentRef: fakeDocument()})
+  assert.equal((await budgeted.budget()).limit, 4)
+  for (let i = 0; i < 4; i += 1) assert.equal(openAndWatch(budgeted, request).handle.state, "playing")
+  const fifth = openAndWatch(budgeted, request)
+  const retired = openAndWatch(budgeted, {...request, camera_source_id: "harness-cam-017"})
 
-    for (let i = 0; i < cap; i += 1) camera.open(request)
-    assert.throws(() => camera.open(request), (error) => error.code === CAMERA_API_ERRORS.SESSION_LIMIT)
+  const empty = createHarnessCameraApi({budget: 0, documentRef: fakeDocument()})
+  const first = openAndWatch(empty, request)
+  await settle()
 
-    camera.closeAll()
-    assert.equal(camera.activeCount(), 0)
-  }
+  assert.equal(fifth.states.at(-1).reason, CAMERA_API_ERRORS.LIVE_BUDGET_EXHAUSTED)
+  assert.equal(retired.states.at(-1).reason, CAMERA_API_ERRORS.CAMERA_RETIRED)
+  assert.equal(first.states.at(-1).reason, CAMERA_API_ERRORS.LIVE_BUDGET_EXHAUSTED)
+  assert.equal(budgeted.activeCount(), 4)
+
+  const unbudgeted = createHarnessCameraApi({budget: null, documentRef: fakeDocument()})
+  assert.equal(unbudgeted.budget, undefined)
+  for (let i = 0; i < 9; i += 1) unbudgeted.open(request)
+  assert.throws(() => unbudgeted.open(request), (error) => error.code === CAMERA_API_ERRORS.SESSION_LIMIT)
+  const retiredAtCap = openAndWatch(unbudgeted, {...request, camera_source_id: "harness-cam-017"})
+  await settle()
+  assert.equal(retiredAtCap.states.at(-1).reason, CAMERA_API_ERRORS.CAMERA_RETIRED)
+
+  unbudgeted.closeAll()
+  assert.equal(unbudgeted.activeCount(), 0)
 
   assert.throws(
     () => createHarnessCameraApi().open({camera_source_id: "cam-1"}),

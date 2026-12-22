@@ -6,8 +6,9 @@
   `camera.resolveSet` over a synthetic camera estate with missing and retired
   cameras, `camera.budget()` with `live_budget_exhausted` refusals, and
   `camera.wall`, `camera.playback` and `camera.snapshot`. Configure it with
-  `harness.camera` in `dashboard.config.mjs`. The renderer session cap now
-  follows the mock's live budget (default 16; nine with `budget: null`).
+  `harness.camera` in `dashboard.config.mjs`. An issued live budget (default
+  16) is the only cap; with `budget: null` a renderer keeps its nine-session
+  cap and `session_limit`.
 
 ## 0.3.0
 
