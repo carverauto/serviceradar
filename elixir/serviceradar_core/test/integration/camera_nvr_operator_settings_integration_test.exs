@@ -1928,6 +1928,8 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
         ])
     }
 
+    cache_actor!(admin)
+
     # Register Cloud-managed ArchiveBinding (non-"operator:" provisioning_ref)
     cloud_dest = Fixtures.archive_destination("cloud-recordings-#{Ecto.UUID.generate()}")
     assert {:ok, cloud_binding} = ArchiveBinding.register(cloud_dest, actor: system_actor)

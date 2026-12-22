@@ -154,7 +154,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotControllerDBTest do
       |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: actor)
       |> Ash.update!()
 
-    Cache.put(user.id, MapSet.new(permissions))
     on_exit(fn -> Cache.invalidate(user.id) end)
     log_in_user(build_conn(), user)
   end

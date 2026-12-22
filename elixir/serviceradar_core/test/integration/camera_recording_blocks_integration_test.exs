@@ -1775,6 +1775,8 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
         ])
     }
 
+    cache_actor!(hold_actor)
+
     base_t = ~U[2026-11-16 15:30:00.000000Z]
 
     # Run 6 independent races on distinct single-copy local-only catalog entries across
