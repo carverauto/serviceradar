@@ -148,6 +148,27 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     refute has_element?(view, player(medium))
   end
 
+  test "a layout change reopens a camera whose shown session ended", %{conn: conn} do
+    put_cameras(["camera-a"])
+    {:ok, view, _html} = live(conn, ~p"/cameras")
+    ended = answer_open("camera-a")
+    render_async(view)
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn id, _opts ->
+      {:ok, %RelaySession{id: id, status: :closed}}
+    end)
+
+    send(view.pid, {:camera_relay_state, %{relay_session_id: ended}})
+    render(view)
+
+    view |> element("#camera-multiview-layout-8") |> render_click()
+    reopened = answer_open("camera-a")
+    render_async(view)
+
+    assert slots(view) == [reopened, nil, nil, nil, nil, nil, nil, nil]
+    refute has_element?(view, player(ended))
+  end
+
   test "a shown session refreshed to a new one survives the finished layout", %{conn: conn} do
     put_cameras(["camera-a", "camera-b"])
     {:ok, view, _html} = live(conn, ~p"/cameras")

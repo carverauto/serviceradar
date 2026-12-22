@@ -26,6 +26,19 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
                LayoutOpening.place(tiles, 0, shown("cam-a", "low-session", "low"))
     end
 
+    test "a camera whose shown session ended is replaced where it is" do
+      tiles = [free(0), shown("cam-a", "ended", "medium", :closed)]
+
+      assert [%{session: nil}, %{session: %{id: "reopened"}}] =
+               LayoutOpening.place(tiles, 0, shown("cam-a", "reopened"))
+    end
+
+    test "a camera a refresh left without a session is replaced where it is" do
+      tiles = [free(0), failed("cam-a")]
+
+      assert [nil, "cam-a"] = ids(LayoutOpening.place(tiles, 0, shown("cam-a", "reopened")))
+    end
+
     test "a new camera takes its preferred slot when it shows no session" do
       assert ["cam-b", nil] = ids(LayoutOpening.place([free(0), free(1)], 0, shown("cam-b", "s")))
     end
@@ -54,6 +67,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
       assert %{session: %{id: "k"}} = Enum.at(finished, 2)
     end
 
+    test "a failed open replaces its camera's ended tile in place, so the failure is shown" do
+      tiles = [free(0), shown("cam-a", "ended", "medium", :failed)]
+
+      assert [%{session: nil, error: "No relay-capable camera selected"}, %{camera_source_id: "cam-a", session: nil}] =
+               LayoutOpening.finish(tiles, [failed("cam-a")], MapSet.new())
+    end
+
     test "a failed open of a camera still shown does not show it twice" do
       tiles = [free(0), shown("cam-a", "a")]
 
@@ -78,14 +98,23 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
     end
   end
 
+  test "keep turns an ended session into an opening slot" do
+    assert [nil, nil] = ids(LayoutOpening.keep([shown("cam-a", "ended", "medium", :closed)], 2))
+  end
+
   test "keep moves a shown camera out of a slot the new layout lacks" do
     tiles = [free(0), free(1), shown("cam-a", "a")]
 
     assert ["cam-a", nil] = ids(LayoutOpening.keep(tiles, 2))
   end
 
-  defp shown(source_id, session_id, profile \\ "medium"),
-    do: %{camera_source_id: source_id, stream_profile_id: "#{source_id}-#{profile}", session: %{id: session_id}}
+  defp shown(source_id, session_id, profile \\ "medium", status \\ :active) do
+    %{
+      camera_source_id: source_id,
+      stream_profile_id: "#{source_id}-#{profile}",
+      session: %{id: session_id, status: status}
+    }
+  end
 
   defp failed(source_id),
     do: %{camera_source_id: source_id, stream_profile_id: "#{source_id}-medium", session: nil, error: "Relay open failed"}

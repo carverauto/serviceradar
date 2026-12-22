@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # Opening a relay reads the source, reserves the relay and dispatches an
   # agent command; that has no bound of its own.
   @open_timeout_ms 30_000
+  @terminal_statuses [:closing, :closed, :failed, "closing", "closed", "failed"]
 
   def quality_options, do: @quality_options
 
@@ -238,6 +239,11 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
   def session_id(%{session: %{id: session_id}}) when is_binary(session_id), do: session_id
   def session_id(_tile), do: nil
+
+  @doc "Whether a relay session can still deliver media: it is not closing, closed or failed."
+  def live_session?(%{status: status}) when status in @terminal_statuses, do: false
+  def live_session?(%{}), do: true
+  def live_session?(_session), do: false
 
   def format_error({:agent_offline, agent_id}) when is_binary(agent_id), do: "Assigned agent #{agent_id} is offline"
 

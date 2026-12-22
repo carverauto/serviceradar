@@ -635,7 +635,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       socket.assigns.camera_tiles
       |> Enum.take(count)
       |> Enum.with_index()
-      |> Enum.map(fn {tile, slot} -> if tile.session, do: tile, else: LayoutOpening.empty_tile(slot) end)
+      |> Enum.map(fn {tile, slot} -> if LayoutOpening.live?(tile), do: tile, else: LayoutOpening.empty_tile(slot) end)
 
     socket =
       socket
